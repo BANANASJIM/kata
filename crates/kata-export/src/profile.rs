@@ -15,7 +15,15 @@ pub struct Profile {
     pub humanoid: Vec<Bone>,
     pub expressions: Expressions,
     pub meta: MetaRules,
+    pub facing: Facing,
     pub not_written: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Facing {
+    pub left: String,
+    pub right: String,
 }
 
 #[derive(Debug, Deserialize)]

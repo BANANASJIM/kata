@@ -3,12 +3,13 @@ mod profile;
 use std::collections::BTreeMap;
 
 use kata_kernel::weights::merged;
+use kata_kernel::world_matrices;
 use kata_lib::gltf;
 use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use profile::{Bone, MetaType, Profile};
+pub use profile::{Bone, Facing, MetaType, Profile};
 
 const VRM: &str = "VRMC_vrm";
 
@@ -69,6 +70,25 @@ pub fn export(
             humanoid.len()
         ),
     );
+    if let (Some(skeleton), Some(&left), Some(&right)) = (
+        &tree.skeleton,
+        humanoid.get(&profile.facing.left),
+        humanoid.get(&profile.facing.right),
+    ) {
+        let worlds = world_matrices(skeleton);
+        if worlds[left][0][3] < worlds[right][0][3] {
+            entry(
+                &mut manifest,
+                Kind::Suspect,
+                "skeleton",
+                format!(
+                    "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
+                     and Kata does not turn it, so viewers show it from behind",
+                    profile.facing.left, profile.facing.right, profile.name
+                ),
+            );
+        }
+    }
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {

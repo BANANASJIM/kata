@@ -3,6 +3,7 @@ import os
 import shutil
 import struct
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -57,10 +58,14 @@ def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path
     assert report["humanoid"] == mapping["bones"]
 
 
-def vrm_humanoid(file: Path) -> dict[str, str]:
+def gltf_json(file: Path) -> dict[str, Any]:
     data = file.read_bytes()
     (length,) = struct.unpack_from("<I", data, 12)
-    root = json.loads(data[20 : 20 + length])
+    root: dict[str, Any] = json.loads(data[20 : 20 + length])
+    return root
+
+
+def vrm_humanoid(root: dict[str, Any]) -> dict[str, str]:
     nodes = root["nodes"]
     extensions = root["extensions"]
     if "VRMC_vrm" in extensions:
@@ -92,7 +97,12 @@ def test_local_vrm_loads_round_trips_and_exports(file: Path, tmp_path: Path) -> 
     assert (diff.created, diff.changed, diff.removed) == ([], [], [])
     again.save(second)
     assert first.read_bytes() == second.read_bytes()
-    vrm, _ = kata.export(character, "vrm1", {"bones": vrm_humanoid(file)}, {"name": file.stem, "authors": ["tests"]})
+    root = gltf_json(file)
+    vrm, manifest = kata.export(
+        character, "vrm1", {"bones": vrm_humanoid(root)}, {"name": file.stem, "authors": ["tests"]}
+    )
+    faces_back = any(entry["note"].startswith("the character faces -Z") for entry in manifest)
+    assert faces_back == ("VRM" in root["extensions"]), "VRM 0.x files face -Z"
     (tmp_path / "out.vrm").write_bytes(vrm)
     validate(tmp_path / "out.vrm")
     print(file.stem, len(report.defaults), "defaults", len(report.losses), "losses")  # noqa: T201

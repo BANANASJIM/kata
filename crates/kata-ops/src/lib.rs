@@ -15,8 +15,8 @@ use kata_model::{
     Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
     Report, SemanticPath, Skeleton,
 };
-pub use kata_view::{Backend, Channel, Recipe, Render};
 pub use kata_rig::Moves;
+pub use kata_view::{Backend, Channel, Recipe, Render};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
