@@ -1,6 +1,6 @@
 [package]
 name = "kata-lib"
-description = "Kata L1: facades over mature libraries: glTF IO and triangle intersection"
+description = "Kata L1: facades over mature libraries: glTF IO, triangle intersection and mesh topology"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,9 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 bytemuck.workspace = true
+glam.workspace = true
 gltf.workspace = true
+meshopt.workspace = true
 parry3d.workspace = true
 robust.workspace = true
 serde.workspace = true

@@ -127,7 +127,7 @@ fn skinned_character() -> PartTree {
         )]),
     };
     let skeleton = Skeleton {
-        names: [path("hips"), path("spine"), path("head")].into(),
+        names: ["hips".into(), "spine".into(), "head".into()].into(),
         parents: [-1, 0, 1].into(),
         translations: [[0.0, 1.0, 0.0], [0.0, 0.2, 0.01], [0.0, 0.3, 0.0]].into(),
         rotations: [
@@ -172,7 +172,7 @@ fn skinned_character() -> PartTree {
             rigid_attachments: vec![RigidAttachment {
                 part: path("hair.bangs.L"),
                 region: Some("scalp".into()),
-                joint: path("head"),
+                joint: "head".into(),
                 tolerance: 0.001,
             }],
         },

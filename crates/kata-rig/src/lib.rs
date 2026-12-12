@@ -1,0 +1,208 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::Mat4;
+use kata_kernel::weights::merged;
+use kata_kernel::world_matrices;
+use kata_model::{Mesh, PartTree, Relations, Skeleton};
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Error(String);
+
+pub type Moves = BTreeMap<String, Option<String>>;
+
+pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
+    let skeleton = skeleton(tree)?;
+    known(skeleton, keep.iter())?;
+    let kept: Vec<usize> = (0..skeleton.names.len())
+        .filter(|&joint| keep.contains(&skeleton.names[joint]))
+        .collect();
+    let mut slot = vec![None; skeleton.names.len()];
+    for (new, &old) in kept.iter().enumerate() {
+        slot[old] = Some(new);
+    }
+    let into: Vec<Option<usize>> = (0..skeleton.names.len())
+        .map(|joint| lineage(&skeleton.parents, joint).find_map(|joint| slot[joint]))
+        .collect();
+    let worlds: Vec<Mat4> = world_matrices(skeleton)
+        .iter()
+        .map(|rows| Mat4::from_cols_array_2d(rows).transpose())
+        .collect();
+    let mut pruned = Skeleton::default();
+    let (mut parents, mut translations, mut rotations, mut scales) = (vec![], vec![], vec![], vec![]);
+    for &joint in &kept {
+        let above = lineage(&skeleton.parents, joint)
+            .skip(1)
+            .find(|&joint| slot[joint].is_some());
+        parents.push(above.and_then(|joint| slot[joint]).map_or(-1, index));
+        if above.map_or(-1, index) == skeleton.parents[joint] {
+            translations.push(skeleton.translations[joint]);
+            rotations.push(skeleton.rotations[joint]);
+            scales.push(skeleton.scales[joint]);
+        } else {
+            let parent = above.map_or(Mat4::IDENTITY, |above| worlds[above]);
+            let (scale, rotation, translation) = (parent.inverse() * worlds[joint]).to_scale_rotation_translation();
+            translations.push(translation.to_array());
+            rotations.push(rotation.to_array());
+            scales.push(scale.to_array());
+        }
+    }
+    pruned.names = kept.iter().map(|&joint| skeleton.names[joint].clone()).collect();
+    pruned.inverse_binds = kept.iter().map(|&joint| skeleton.inverse_binds[joint]).collect();
+    pruned.parents = parents.into();
+    pruned.translations = translations.into();
+    pruned.rotations = rotations.into();
+    pruned.scales = scales.into();
+    let moves: Moves = (0..skeleton.names.len())
+        .filter(|&joint| slot[joint].is_none())
+        .map(|joint| {
+            let to = into[joint].map(|new| pruned.names[new].clone());
+            (skeleton.names[joint].clone(), to)
+        })
+        .collect();
+    let pruned = rebind(tree, pruned, &into)?;
+    Ok((with_relations(pruned, &moves), moves))
+}
+
+pub fn rename(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
+    let skeleton = skeleton(tree)?;
+    known(skeleton, names.keys())?;
+    let renamed = Skeleton {
+        names: skeleton
+            .names
+            .iter()
+            .map(|name| names.get(name).unwrap_or(name).clone())
+            .collect(),
+        ..skeleton.clone()
+    };
+    let moves = names
+        .iter()
+        .map(|(from, to)| (from.clone(), Some(to.clone())))
+        .collect();
+    Ok(with_relations(
+        PartTree {
+            skeleton: Some(renamed),
+            ..tree.clone()
+        },
+        &moves,
+    ))
+}
+
+pub fn retarget(
+    tree: &PartTree,
+    target: &Skeleton,
+    joints: Option<&BTreeMap<String, String>>,
+) -> Result<(PartTree, Moves), Error> {
+    let skeleton = skeleton(tree)?;
+    let same: BTreeMap<String, String> = skeleton
+        .names
+        .iter()
+        .filter(|name| target.names.contains(name))
+        .map(|name| (name.clone(), name.clone()))
+        .collect();
+    let joints = joints.unwrap_or(&same);
+    known(skeleton, joints.keys())?;
+    if let Some(missing) = joints.values().find(|to| !target.names.contains(to)) {
+        return Err(Error(format!(
+            "joints maps to {missing}, which the target skeleton lacks; target joints: {}",
+            target.names.join(", ")
+        )));
+    }
+    let position = |name: &String| target.names.iter().position(|known| known == name);
+    let into: Vec<Option<usize>> = (0..skeleton.names.len())
+        .map(|joint| {
+            lineage(&skeleton.parents, joint).find_map(|joint| joints.get(&skeleton.names[joint]).and_then(position))
+        })
+        .collect();
+    let moves: Moves = skeleton
+        .names
+        .iter()
+        .zip(&into)
+        .map(|(name, to)| (name.clone(), to.map(|to| target.names[to].clone())))
+        .collect();
+    let retargeted = rebind(tree, target.clone(), &into)?;
+    Ok((with_relations(retargeted, &moves), moves))
+}
+
+fn skeleton(tree: &PartTree) -> Result<&Skeleton, Error> {
+    tree.skeleton
+        .as_ref()
+        .ok_or_else(|| Error("the character has no skeleton; set one with with_skeleton".into()))
+}
+
+fn known<'a>(skeleton: &Skeleton, names: impl Iterator<Item = &'a String>) -> Result<(), Error> {
+    let unknown: Vec<&String> = names.filter(|name| !skeleton.names.contains(name)).collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(Error(format!(
+        "no joints {unknown:?}; joints: {}",
+        skeleton.names.join(", ")
+    )))
+}
+
+fn lineage(parents: &[i32], joint: usize) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(joint), |&joint| usize::try_from(parents[joint]).ok())
+}
+
+fn index(slot: usize) -> i32 {
+    i32::try_from(slot).expect("joint counts fit u16")
+}
+
+fn rebind(tree: &PartTree, skeleton: Skeleton, into: &[Option<usize>]) -> Result<PartTree, Error> {
+    let mut stranded = BTreeSet::new();
+    let parts = tree
+        .parts
+        .iter()
+        .map(|(path, mesh)| {
+            let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+                return (path.clone(), mesh.clone());
+            };
+            let (mut new_joints, mut new_weights) =
+                (Vec::with_capacity(joints.len()), Vec::with_capacity(joints.len()));
+            for (&joints, &weights) in joints.iter().zip(weights.iter()) {
+                let mut mapped = [0; 4];
+                for ((to, &joint), &weight) in mapped.iter_mut().zip(&joints).zip(&weights) {
+                    match into[usize::from(joint)] {
+                        Some(new) => *to = u16::try_from(new).expect("joint counts fit u16"),
+                        None if weight != 0.0 => {
+                            stranded.insert(usize::from(joint));
+                        }
+                        None => {}
+                    }
+                }
+                let (slots, values) = merged(mapped, weights);
+                new_joints.push(slots);
+                new_weights.push(values);
+            }
+            let mesh = Mesh {
+                joints: Some(new_joints.into()),
+                weights: Some(new_weights.into()),
+                ..mesh.clone()
+            };
+            (path.clone(), mesh)
+        })
+        .collect();
+    if !stranded.is_empty() {
+        let names = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names);
+        let stranded: Vec<&String> = stranded.into_iter().map(|joint| &names[joint]).collect();
+        return Err(Error(format!(
+            "joints {stranded:?} carry weight, and neither they nor any joint above them is kept; keep one of them or an ancestor"
+        )));
+    }
+    Ok(PartTree {
+        parts,
+        skeleton: Some(skeleton),
+        ..tree.clone()
+    })
+}
+
+fn with_relations(tree: PartTree, moves: &Moves) -> PartTree {
+    let mut relations: Relations = tree.relations.clone();
+    for attachment in &mut relations.rigid_attachments {
+        if let Some(Some(to)) = moves.get(&attachment.joint) {
+            attachment.joint.clone_from(to);
+        }
+    }
+    PartTree { relations, ..tree }
+}

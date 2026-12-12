@@ -53,6 +53,30 @@ const VERBS: &[Verb] = &[
         flags: &["pose"],
     },
     Verb {
+        words: "skeleton get",
+        ops: &["skeleton", "load"],
+        positional: &["file"],
+        flags: &["format"],
+    },
+    Verb {
+        words: "skeleton prune",
+        ops: &["prune_joints", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["keep", "format"],
+    },
+    Verb {
+        words: "skeleton rename",
+        ops: &["rename_joints", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["names"],
+    },
+    Verb {
+        words: "skeleton retarget",
+        ops: &["retarget", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["skeleton", "joints", "format"],
+    },
+    Verb {
         words: "check run",
         ops: &["check", "load"],
         positional: &["file"],
@@ -224,6 +248,10 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model pose" => pose(&load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
+        "skeleton get" => skeleton(&load(positional[0])?),
+        "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
+            edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
+        }
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         _ => json!({"convention": CONVENTION, "ops": OPS}),
@@ -323,6 +351,68 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         .as_ref()
         .map_or(report.problems > 0, |delta| delta.increased > 0);
     if worse { Err(Failure::Found(output)) } else { Ok(output) }
+}
+
+fn edit_skeleton(
+    words: &str,
+    tree: &PartTree,
+    out: &str,
+    flags: &BTreeMap<&str, String>,
+    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
+    let (edited, data) = match words {
+        "skeleton prune" => {
+            let keep: Vec<String> = needed(flags, "keep", words)?;
+            let (edited, moves) = kata_ops::prune_joints(tree, &keep)?;
+            (edited, moved(&moves))
+        }
+        "skeleton rename" => {
+            let edited = kata_ops::rename_joints(tree, &needed(flags, "names", words)?)?;
+            let diff = json!(kata_ops::diff(tree, &edited));
+            (edited, diff)
+        }
+        _ => {
+            let target = flags
+                .get("skeleton")
+                .ok_or_else(|| Failure::Usage(format!("{words} needs --skeleton=GLB")))?;
+            let skeleton = load(target)?.skeleton.ok_or_else(|| {
+                Failure::Usage(format!("--skeleton={target} has no skeleton; give a GLB with a skin"))
+            })?;
+            let (edited, moves) = kata_ops::retarget(tree, &skeleton, read_json(flags, "joints")?.as_ref())?;
+            (edited, moved(&moves))
+        }
+    };
+    kata_ops::save(&edited, Path::new(out))?;
+    Ok(data)
+}
+
+fn needed<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str, verb: &str) -> Result<T, Failure> {
+    read_json(flags, flag)?.ok_or_else(|| Failure::Usage(format!("{verb} needs --{flag}=FILE")))
+}
+
+fn moved(moves: &kata_ops::Moves) -> Value {
+    moves
+        .iter()
+        .map(|(from, to)| json!({"joint": from, "to": to}))
+        .collect()
+}
+
+fn skeleton(tree: &PartTree) -> Value {
+    let Some(skeleton) = &tree.skeleton else {
+        return json!([]);
+    };
+    (0..skeleton.names.len())
+        .map(|joint| {
+            json!({
+                "name": skeleton.names[joint],
+                "parent": usize::try_from(skeleton.parents[joint]).ok().map(|parent| &skeleton.names[parent]),
+                "translation": skeleton.translations[joint],
+                "rotation": skeleton.rotations[joint],
+                "scale": skeleton.scales[joint],
+                "inverse_bind": skeleton.inverse_binds[joint],
+            })
+        })
+        .collect()
 }
 
 fn read_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {

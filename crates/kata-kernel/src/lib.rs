@@ -1,3 +1,5 @@
+pub mod weights;
+
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
@@ -9,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub struct Pose {
     pub name: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub joints: BTreeMap<SemanticPath, Turn>,
+    pub joints: BTreeMap<String, Turn>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morphs: Vec<MorphBind>,
 }
@@ -26,13 +28,13 @@ pub enum PoseError {
     #[error("pose {pose} names joints {joints:?} and part morphs {morphs:?} that the character lacks")]
     Unresolved {
         pose: String,
-        joints: Vec<SemanticPath>,
+        joints: Vec<String>,
         morphs: Vec<String>,
     },
     #[error(
         "pose {pose} turns joints {joints:?} about a zero or non-finite axis or by non-finite degrees; give an axis like [1, 0, 0]"
     )]
-    Turn { pose: String, joints: Vec<SemanticPath> },
+    Turn { pose: String, joints: Vec<String> },
 }
 
 pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, PoseError> {
@@ -169,7 +171,7 @@ fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {
         .collect()
 }
 
-fn turned(skeleton: &Skeleton, turns: &BTreeMap<SemanticPath, Turn>) -> Skeleton {
+fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
     let worlds = worlds(skeleton);
     let rotations = skeleton
         .names

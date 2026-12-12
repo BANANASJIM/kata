@@ -46,7 +46,7 @@ pub struct Anchor {
 
 #[derive(Clone, Debug, Default)]
 pub struct Skeleton {
-    pub names: Column<SemanticPath>,
+    pub names: Column<String>,
     pub parents: Column<i32>,
     pub translations: Column<[f32; 3]>,
     pub rotations: Column<[f32; 4]>,
@@ -101,7 +101,7 @@ pub struct RigidAttachment {
     pub part: SemanticPath,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
-    pub joint: SemanticPath,
+    pub joint: String,
     pub tolerance: f32,
 }
 
@@ -127,6 +127,8 @@ pub struct Convention {
     pub angles: &'static str,
     pub quaternion: &'static str,
     pub matrix: &'static str,
+    pub part_paths: &'static str,
+    pub joint_names: &'static str,
 }
 
 pub const CONVENTION: Convention = Convention {
@@ -137,6 +139,9 @@ pub const CONVENTION: Convention = Convention {
     angles: "degrees in parameters, counterclockwise about the axis (right hand); stored rotations are quaternions",
     quaternion: "x, y, z, w",
     matrix: "row-major, acting on column vectors (m @ v)",
+    part_paths: "dot-separated segments of letters, digits and _, like hair.bangs.L; load derives them from glTF node \
+                 names (part_path shows how) and reports each one that differs",
+    joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are",
 };
 
 pub const EXTRAS_SCHEMA: u32 = 1;

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, SemanticPath};
+use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
@@ -370,14 +370,7 @@ const SKELETON_FIELDS: [&str; 6] = [
 fn set_skeleton(skeleton: &mut kata_model::Skeleton, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
     match field {
         "names" => {
-            skeleton.names = value
-                .extract::<Vec<String>>()?
-                .iter()
-                .map(|name| {
-                    name.parse::<SemanticPath>()
-                        .map_err(|e| PyValueError::new_err(e.to_string()))
-                })
-                .collect::<PyResult<_>>()?;
+            skeleton.names = value.extract::<Vec<String>>()?.into();
         }
         "parents" => skeleton.parents = array(value, field, "int32", &[])?.into(),
         "translations" => skeleton.translations = column(value, field, "float32")?,
@@ -432,7 +425,7 @@ impl Skeleton {
 
     #[getter]
     fn names(&self) -> Vec<String> {
-        self.0.names.iter().map(ToString::to_string).collect()
+        self.0.names.to_vec()
     }
 
     #[getter]
@@ -496,8 +489,14 @@ impl Character {
         kata_ops::without_part(&self.0, path).map(Self).map_err(error)
     }
 
-    fn with_skeleton(&self, skeleton: Option<&Skeleton>) -> PyResult<Self> {
-        kata_ops::with_skeleton(&self.0, skeleton.map(|s| s.0.clone()))
+    #[pyo3(signature = (skeleton, parts=None))]
+    fn with_skeleton(
+        &self,
+        skeleton: Option<&Skeleton>,
+        parts: Option<BTreeMap<String, PyRef<'_, Part>>>,
+    ) -> PyResult<Self> {
+        let parts = parts.into_iter().flatten().map(|(path, part)| (path, part.0.clone()));
+        kata_ops::with_skeleton(&self.0, skeleton.map(|s| s.0.clone()), parts)
             .map(Self)
             .map_err(error)
     }
@@ -833,6 +832,117 @@ fn intersecting_faces<'py>(
 }
 
 #[pyfunction]
+fn part_path(name: &str) -> PyResult<String> {
+    kata_ops::part_path(name).map(String::from).map_err(error)
+}
+
+#[pyfunction]
+fn prune_joints(py: Python<'_>, character: &Character, keep: Vec<String>) -> PyResult<(Character, kata_ops::Moves)> {
+    let (tree, moves) = py
+        .detach(move || kata_ops::prune_joints(&character.0, &keep))
+        .map_err(error)?;
+    Ok((Character(tree), moves))
+}
+
+#[pyfunction]
+fn rename_joints(py: Python<'_>, character: &Character, names: BTreeMap<String, String>) -> PyResult<Character> {
+    py.detach(move || kata_ops::rename_joints(&character.0, &names))
+        .map(Character)
+        .map_err(error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, skeleton, joints=None))]
+fn retarget(
+    py: Python<'_>,
+    character: &Character,
+    skeleton: &Skeleton,
+    joints: Option<BTreeMap<String, String>>,
+) -> PyResult<(Character, kata_ops::Moves)> {
+    let (tree, moves) = py
+        .detach(move || kata_ops::retarget(&character.0, &skeleton.0, joints.as_ref()))
+        .map_err(error)?;
+    Ok((Character(tree), moves))
+}
+
+#[pyfunction]
+fn vertex_normals<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let positions = column(positions, "positions", "float32")?;
+    let faces = column(faces, "faces", "uint32")?;
+    let normals = py
+        .detach(|| kata_ops::vertex_normals(&positions, &faces))
+        .map_err(error)?;
+    owned(py, normals.as_flattened(), &[normals.len(), 3])
+}
+
+#[pyfunction]
+fn weld<'py>(py: Python<'py>, part: &Part) -> PyResult<(Part, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let (mesh, remap, report) = py.detach(|| kata_ops::weld(&part.0));
+    Ok((Part(mesh), owned(py, &remap, &[remap.len()])?, to_python(py, &report)?))
+}
+
+#[pyfunction]
+fn boundary_loops<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    let positions = column(positions, "positions", "float32")?;
+    let faces = column(faces, "faces", "uint32")?;
+    let loops = py
+        .detach(|| kata_ops::boundary_loops(&positions, &faces))
+        .map_err(error)?;
+    loops
+        .iter()
+        .map(|vertices| owned(py, vertices, &[vertices.len()]))
+        .collect()
+}
+
+fn skin<'py>(py: Python<'py>, (joints, weights): &kata_ops::Skin) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    Ok((
+        owned(py, joints.as_flattened(), &[joints.len(), 4])?,
+        owned(py, weights.as_flattened(), &[weights.len(), 4])?,
+    ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (joints, weights, limit=4))]
+fn limit_weights<'py>(
+    py: Python<'py>,
+    joints: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    limit: usize,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let joints = column(joints, "joints", "uint16")?;
+    let weights = column(weights, "weights", "float32")?;
+    skin(py, &kata_ops::limit_weights(&joints, &weights, limit).map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature = (dense, limit=4))]
+fn pack_weights<'py>(
+    py: Python<'py>,
+    dense: &Bound<'py, PyAny>,
+    limit: usize,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let numpy = py.import("numpy")?;
+    let dense = numpy.call_method1("asarray", (dense,))?;
+    let width = dense
+        .getattr("shape")?
+        .extract::<Vec<usize>>()?
+        .get(1)
+        .copied()
+        .filter(|&width| width > 0)
+        .ok_or_else(|| PyValueError::new_err("dense needs shape (N, J) with J >= 1, one column per joint"))?;
+    let values = array::<f32>(&dense, "dense", "float32", &[width])?;
+    skin(py, &kata_ops::pack_weights(&values, width, limit).map_err(error)?)
+}
+
+#[pyfunction]
 fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::DEFAULT_POSES)
 }
@@ -876,5 +986,14 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
     module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;
+    module.add_function(wrap_pyfunction!(part_path, module)?)?;
+    module.add_function(wrap_pyfunction!(prune_joints, module)?)?;
+    module.add_function(wrap_pyfunction!(rename_joints, module)?)?;
+    module.add_function(wrap_pyfunction!(retarget, module)?)?;
+    module.add_function(wrap_pyfunction!(vertex_normals, module)?)?;
+    module.add_function(wrap_pyfunction!(weld, module)?)?;
+    module.add_function(wrap_pyfunction!(boundary_loops, module)?)?;
+    module.add_function(wrap_pyfunction!(limit_weights, module)?)?;
+    module.add_function(wrap_pyfunction!(pack_weights, module)?)?;
     Ok(())
 }

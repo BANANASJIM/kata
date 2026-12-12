@@ -27,7 +27,7 @@ const HIP_UP: [[f32; 4]; 4] = [
 
 fn rig() -> PartTree {
     let skeleton = Skeleton {
-        names: [path("hips"), path("thigh"), path("ribbon")].into(),
+        names: ["hips".into(), "thigh".into(), "ribbon".into()].into(),
         parents: [-1, 0, 0].into(),
         translations: [[0.0, 1.0, 0.0], [0.0; 3], [0.0; 3]].into(),
         rotations: [[0.0, 0.0, 0.0, 1.0]; 3].into(),
@@ -67,11 +67,11 @@ fn pin(z: f32) -> Mesh {
     quad([[-0.1, 0.9, z], [0.1, 0.9, z], [-0.1, 0.5, z], [0.1, 0.5, z]], None)
 }
 
-fn turn(joint: &str, axis: [f32; 3], degrees: f32) -> (SemanticPath, Turn) {
-    (path(joint), Turn { axis, degrees })
+fn turn(joint: &str, axis: [f32; 3], degrees: f32) -> (String, Turn) {
+    (joint.into(), Turn { axis, degrees })
 }
 
-fn poses(poses: impl IntoIterator<Item = (&'static str, Vec<(SemanticPath, Turn)>)>) -> PoseSet {
+fn poses(poses: impl IntoIterator<Item = (&'static str, Vec<(String, Turn)>)>) -> PoseSet {
     PoseSet {
         schema: 2,
         poses: poses
@@ -108,7 +108,7 @@ fn locates_a_known_intersecting_pair() {
     assert_eq!((finding.kind, &finding.pose), (Kind::Intersection, &"rest".to_owned()));
     assert_eq!(
         (&finding.a.path, &finding.b.path),
-        (&path("coat.pin"), &path("coat.skirt"))
+        (&"coat.pin".to_owned(), &"coat.skirt".to_owned())
     );
     assert_eq!(
         (finding.a.faces.clone(), finding.b.faces.clone()),
@@ -149,18 +149,21 @@ fn a_pose_dependent_failure_appears_only_at_its_angles() {
     let report = run(&rig(), &sweep, &Relations::default(), None);
     let failing: Vec<_> = report.findings.iter().map(|f| (f.pose.as_str(), f.kind)).collect();
     assert_eq!(failing, vec![("squat_60", Kind::Intersection)]);
-    assert_eq!(report.findings[0].a.joints, vec![path("thigh")]);
+    assert_eq!(report.findings[0].a.joints, vec!["thigh".to_owned()]);
     assert_eq!(report.coverage.poses, ["squat_30", "squat_60", "squat_90"]);
-    assert_eq!(report.coverage.unturned_joints, [path("hips"), path("ribbon")]);
+    assert_eq!(
+        report.coverage.unturned_joints,
+        ["hips".to_owned(), "ribbon".to_owned()]
+    );
 }
 
 #[test]
 fn a_rigid_attachment_drifting_from_its_joint_is_detached() {
-    let relations = |joint, region: Option<&str>| Relations {
+    let relations = |joint: &str, region: Option<&str>| Relations {
         rigid_attachments: vec![RigidAttachment {
             part: path("coat.pad"),
             region: region.map(Into::into),
-            joint: path(joint),
+            joint: joint.into(),
             tolerance: 0.001,
         }],
         ..Relations::default()
@@ -176,9 +179,9 @@ fn a_rigid_attachment_drifting_from_its_joint_is_detached() {
     let finding = detached[0];
     assert_eq!(
         (finding.pose.as_str(), &finding.a.path, &finding.b.path),
-        ("flutter", &path("coat.pad"), &path("hips"))
+        ("flutter", &"coat.pad".to_owned(), &"hips".to_owned())
     );
-    assert_eq!((finding.count, &finding.a.joints), (4, &vec![path("ribbon")]));
+    assert_eq!((finding.count, &finding.a.joints), (4, &vec!["ribbon".to_owned()]));
     assert!(finding.size > 0.1, "{}", finding.size);
     let base = run(&rig(), &swing, &relations("hips", Some("base")), None);
     let scoped = base
@@ -240,7 +243,7 @@ fn coverage_lists_what_was_not_checked() {
         rigid_attachments: vec![RigidAttachment {
             part: path("coat.epaulet"),
             region: None,
-            joint: path("hips"),
+            joint: "hips".into(),
             tolerance: 0.001,
         }],
         ..Relations::default()
@@ -297,7 +300,7 @@ fn unusable_relations_are_listed_as_skipped() {
         rigid_attachments: vec![RigidAttachment {
             part: path("coat.pad"),
             region: Some("empty".into()),
-            joint: path("hips"),
+            joint: "hips".into(),
             tolerance: 0.001,
         }],
     };

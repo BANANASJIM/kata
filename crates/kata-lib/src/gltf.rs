@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use glam::Mat4;
 use gltf::accessor::{Dimensions, Iter};
 use gltf::binary::{Glb, Header};
 use gltf::image::Source;
@@ -56,7 +57,11 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         .losses
         .extend(dropped_document_parts(&document, &library.kept_extensions));
 
-    let (skeleton, joints) = read_skins(&document, data, &mut report)?;
+    let Skins {
+        skeleton,
+        nodes: joints,
+        remaps,
+    } = read_skins(&document, data, &mut report)?;
 
     let mut tree = PartTree {
         skeleton,
@@ -65,7 +70,6 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         images: library.images,
         ..PartTree::default()
     };
-    let mut named_by_gltf = 0;
     for node in document.nodes() {
         let extras = kata_extras(node.extras())?;
         if extras.is_none() && node.extras().is_some() {
@@ -92,26 +96,16 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         let base = if let Some(kata) = &extras {
             kata.path.clone()
         } else {
-            named_by_gltf += 1;
-            node_path(&node)?
+            let name = node
+                .name()
+                .or_else(|| mesh.name())
+                .map_or_else(|| format!("node{}", node.index()), str::to_owned);
+            part_path(&name, &mut report)
+                .map_err(|error| Error::Unsupported(format!("node {}: {error}", label(&node))))?
         };
         let primitives: Vec<_> = mesh.primitives().collect();
         for primitive in &primitives {
-            let path = if primitives.len() == 1 {
-                base.clone()
-            } else {
-                let suffix = primitive.material().name().map_or_else(
-                    || {
-                        report.defaults.push(format!(
-                            "{base}: primitive {0} has no material name; named {base}.{0}",
-                            primitive.index()
-                        ));
-                        primitive.index().to_string()
-                    },
-                    str::to_owned,
-                );
-                SemanticPath::from_name(&format!("{base}.{suffix}"))?
-            };
+            let path = primitive_path(&base, primitive, primitives.len(), &tree, &mut report)?;
             if primitive.mode() != Mode::Triangles {
                 report.losses.push(format!(
                     "dropped part {path}: mode {:?}, Kata reads triangles",
@@ -119,48 +113,248 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 ));
                 continue;
             }
-            let mut part = read_primitive(primitive, &path, &mesh_extras, data, &mut report)?;
+            let primitive_extras: MeshExtras = parse_extras(primitive.extras())?;
+            let names = if mesh_extras.target_names.is_empty() {
+                &primitive_extras
+            } else {
+                &mesh_extras
+            };
+            let mut part = read_primitive(primitive, &path, names, data, &mut report)?;
+            if let (Some(skin), Some(joints)) = (node.skin(), &part.joints) {
+                part.joints = Some(remapped(joints, &remaps[skin.index()], &path)?);
+            }
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
             }
-            if tree.parts.insert(path.clone(), part).is_some() {
-                return Err(Error::Unsupported(format!(
-                    "two glTF meshes map to part path {path}; rename one so names differ in letters or digits"
-                )));
-            }
+            tree.parts.insert(path, part);
         }
     }
-    if named_by_gltf > 0 {
-        report.defaults.push(format!(
-            "paths of {named_by_gltf} glTF nodes derived from their names (no Kata extras)"
-        ));
-    }
     Ok((tree, report))
+}
+
+fn primitive_path(
+    base: &SemanticPath,
+    primitive: &gltf::Primitive,
+    count: usize,
+    tree: &PartTree,
+    report: &mut Report,
+) -> Result<SemanticPath, Error> {
+    let path = if count == 1 {
+        base.clone()
+    } else {
+        let suffix = primitive.material().name().map_or_else(
+            || {
+                report.defaults.push(format!(
+                    "{base}: primitive {0} has no material name; named {base}.{0}",
+                    primitive.index()
+                ));
+                primitive.index().to_string()
+            },
+            str::to_owned,
+        );
+        part_path(&format!("{base}.{suffix}"), report)?
+    };
+    let mut unique = path.clone();
+    for suffix in 1.. {
+        if !tree.parts.contains_key(&unique) {
+            break;
+        }
+        unique = format!("{path}.{suffix}").parse()?;
+    }
+    if unique != path {
+        report
+            .defaults
+            .push(format!("part path {path} is taken; named this glTF primitive {unique}"));
+    }
+    Ok(unique)
+}
+
+fn remapped(joints: &[[u16; 4]], remap: &[u16], path: &SemanticPath) -> Result<Column<[u16; 4]>, Error> {
+    joints
+        .iter()
+        .map(|slots| {
+            let mut global = [0; 4];
+            for (to, &local) in global.iter_mut().zip(slots) {
+                *to = *remap.get(usize::from(local)).ok_or_else(|| {
+                    Error::Unsupported(format!(
+                        "part {path} uses joint {local} of a skin with {} joints",
+                        remap.len()
+                    ))
+                })?;
+            }
+            Ok(global)
+        })
+        .collect()
+}
+
+pub fn part_path(name: &str, report: &mut Report) -> Result<SemanticPath, PathError> {
+    let path = SemanticPath::from_name(name)?;
+    if path.as_str() != name {
+        report
+            .defaults
+            .push(format!("part path {path} derived from glTF name {name:?}"));
+    }
+    Ok(path)
+}
+
+struct Skins {
+    skeleton: Option<Skeleton>,
+    nodes: BTreeSet<usize>,
+    remaps: Vec<Vec<u16>>,
+}
+
+struct Joint<'a> {
+    node: Node<'a>,
+    bind: [[f32; 4]; 4],
+    rebinds: Option<usize>,
 }
 
 fn read_skins<'s>(
     document: &Document,
     data: impl Clone + Fn(gltf::Buffer) -> Option<&'s [u8]>,
     report: &mut Report,
-) -> Result<(Option<Skeleton>, Vec<usize>), Error> {
-    let skins: Vec<_> = document.skins().collect();
-    let skeleton = match skins.as_slice() {
-        [] => None,
-        [skin] => Some(read_skeleton(skin, document, data, report)?),
-        _ => {
-            return Err(Error::Unsupported(format!(
-                "file has {} skins; Kata reads at most one",
-                skins.len()
-            )));
-        }
+) -> Result<Skins, Error> {
+    let (joints, names, remaps) = union_of_skins(document, data, report)?;
+    if joints.is_empty() {
+        return Ok(Skins {
+            skeleton: None,
+            nodes: BTreeSet::new(),
+            remaps,
+        });
+    }
+    let (parents, trs) = rest_pose(document, &joints, report);
+    let skeleton = Skeleton {
+        names: names.into(),
+        parents: parents
+            .into_iter()
+            .map(|parent| parent.map_or(-1, |slot| i32::try_from(slot).expect("joint counts fit u16")))
+            .collect(),
+        translations: trs.iter().map(|(t, _, _)| *t).collect(),
+        rotations: trs.iter().map(|(_, r, _)| *r).collect(),
+        scales: trs.iter().map(|(_, _, s)| *s).collect(),
+        inverse_binds: joints.iter().map(|joint| joint.bind).collect(),
     };
-    let joints: Vec<usize> = skins
-        .iter()
-        .flat_map(|skin| skin.joints().map(|joint| joint.index()))
-        .collect();
-    Ok((skeleton, joints))
+    Ok(Skins {
+        skeleton: Some(skeleton),
+        nodes: joints.iter().map(|joint| joint.node.index()).collect(),
+        remaps,
+    })
+}
+
+type Union<'a> = (Vec<Joint<'a>>, Vec<String>, Vec<Vec<u16>>);
+
+fn union_of_skins<'a, 's>(
+    document: &'a Document,
+    data: impl Clone + Fn(gltf::Buffer) -> Option<&'s [u8]>,
+    report: &mut Report,
+) -> Result<Union<'a>, Error> {
+    let mut joints: Vec<Joint<'a>> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut remaps = Vec::new();
+    for skin in document.skins() {
+        let binds: Vec<_> = skin.reader(data.clone()).read_inverse_bind_matrices().map_or_else(
+            || {
+                report.defaults.push(format!(
+                    "skin {} has no inverseBindMatrices; used identity matrices",
+                    skin.index()
+                ));
+                vec![IDENTITY; skin.joints().len()]
+            },
+            |matrices| matrices.map(transpose).collect(),
+        );
+        let mut rebound = Vec::new();
+        let mut remap = Vec::new();
+        for (node, bind) in skin.joints().zip(binds) {
+            let index = joints
+                .iter()
+                .position(|joint| joint.node.index() == node.index() && joint.bind == bind)
+                .unwrap_or_else(|| {
+                    let rebinds = joints
+                        .iter()
+                        .position(|joint| joint.node.index() == node.index() && joint.rebinds.is_none());
+                    let name = rebinds.map_or_else(
+                        || node.name().map(str::to_owned),
+                        |original| {
+                            rebound.push(names[original].clone());
+                            Some(format!("{}@skin{}", names[original], skin.index()))
+                        },
+                    );
+                    names.push(name_of(name.as_deref(), "joint", node.index(), &names, report));
+                    joints.push(Joint { node, bind, rebinds });
+                    joints.len() - 1
+                });
+            remap.push(u16::try_from(index).map_err(|_| Error::Unsupported("skins have over 65536 joints".into()))?);
+        }
+        if !rebound.is_empty() {
+            report.defaults.push(format!(
+                "skin {0} binds joints {rebound:?} differently from an earlier skin; its meshes use added joints \
+                 <joint>@skin{0}, children of those joints with identity transforms, that keep its binds",
+                skin.index()
+            ));
+        }
+        remaps.push(remap);
+    }
+    Ok((joints, names, remaps))
+}
+
+type Trs = ([f32; 3], [f32; 4], [f32; 3]);
+
+fn rest_pose(document: &Document, joints: &[Joint], report: &mut Report) -> (Vec<Option<usize>>, Vec<Trs>) {
+    let mut parent = vec![None; document.nodes().len()];
+    for node in document.nodes() {
+        for child in node.children() {
+            parent[child.index()] = Some(node.index());
+        }
+    }
+    let original = |node: usize| {
+        joints
+            .iter()
+            .position(|joint| joint.node.index() == node && joint.rebinds.is_none())
+    };
+    let nodes: Vec<Node> = document.nodes().collect();
+    let mut parents: Vec<Option<usize>> = Vec::with_capacity(joints.len());
+    let mut trs = Vec::with_capacity(joints.len());
+    for joint in joints {
+        if let Some(rebinds) = joint.rebinds {
+            parents.push(Some(rebinds));
+            trs.push(([0.0; 3], [0.0, 0.0, 0.0, 1.0], [1.0; 3]));
+            continue;
+        }
+        let mut between = Vec::new();
+        let mut above = parent[joint.node.index()];
+        while let Some(node) = above.filter(|&node| original(node).is_none()) {
+            between.push(&nodes[node]);
+            above = parent[node];
+        }
+        parents.push(above.and_then(original));
+        if matches!(joint.node.transform(), gltf::scene::Transform::Matrix { .. }) {
+            report.losses.push(format!(
+                "joint {} matrix decomposed into translation, rotation, scale",
+                label(&joint.node)
+            ));
+        }
+        if between.iter().all(|node| node.transform().matrix() == IDENTITY) {
+            trs.push(joint.node.transform().decomposed());
+            continue;
+        }
+        let folded = between
+            .iter()
+            .rev()
+            .chain([&&joint.node])
+            .fold(Mat4::IDENTITY, |world, node| {
+                world * Mat4::from_cols_array_2d(&node.transform().matrix())
+            });
+        let (scale, rotation, translation) = folded.to_scale_rotation_translation();
+        trs.push((translation.to_array(), rotation.to_array(), scale.to_array()));
+        report.losses.push(format!(
+            "joint {}: transforms of nodes {} between it and its parent joint folded into its own",
+            label(&joint.node),
+            between.iter().map(|node| label(node)).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    (parents, trs)
 }
 
 struct Library {
@@ -460,68 +654,6 @@ fn float_values<'s>(
     }
 }
 
-fn read_skeleton<'s>(
-    skin: &gltf::Skin,
-    document: &Document,
-    data: impl Clone + Fn(gltf::Buffer) -> Option<&'s [u8]>,
-    report: &mut Report,
-) -> Result<Skeleton, Error> {
-    let joints: Vec<Node> = skin.joints().collect();
-    let mut parent = vec![None; document.nodes().len()];
-    for node in document.nodes() {
-        for child in node.children() {
-            parent[child.index()] = Some(node.index());
-        }
-    }
-    let mut names: Vec<SemanticPath> = Vec::with_capacity(joints.len());
-    for joint in &joints {
-        let name = match kata_extras(joint.extras())? {
-            Some(kata) => kata.path,
-            None => node_path(joint)?,
-        };
-        if names.contains(&name) {
-            return Err(Error::Unsupported(format!(
-                "two joints map to name {name}; rename joint {} so names differ in letters or digits",
-                label(joint)
-            )));
-        }
-        names.push(name);
-    }
-    let inverse_binds = skin.reader(data).read_inverse_bind_matrices().map_or_else(
-        || {
-            report
-                .defaults
-                .push("skin has no inverseBindMatrices; used identity matrices".into());
-            vec![IDENTITY; joints.len()].into()
-        },
-        |matrices| matrices.map(transpose).collect(),
-    );
-    for joint in &joints {
-        if matches!(joint.transform(), gltf::scene::Transform::Matrix { .. }) {
-            report.losses.push(format!(
-                "joint {} matrix decomposed into translation, rotation, scale",
-                label(joint)
-            ));
-        }
-    }
-    let trs: Vec<_> = joints.iter().map(|joint| joint.transform().decomposed()).collect();
-    Ok(Skeleton {
-        names: names.into(),
-        parents: joints
-            .iter()
-            .map(|joint| {
-                parent[joint.index()]
-                    .and_then(|node| joints.iter().position(|other| other.index() == node))
-                    .map_or(-1, |slot| i32::try_from(slot).expect("glTF joint counts fit i32"))
-            })
-            .collect(),
-        translations: trs.iter().map(|(t, _, _)| *t).collect(),
-        rotations: trs.iter().map(|(_, r, _)| *r).collect(),
-        scales: trs.iter().map(|(_, _, s)| *s).collect(),
-        inverse_binds,
-    })
-}
-
 fn transpose(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     std::array::from_fn(|row| std::array::from_fn(|column| m[column][row]))
 }
@@ -536,14 +668,6 @@ const IDENTITY: [[f32; 4]; 4] = [
 fn label(node: &Node) -> String {
     node.name()
         .map_or_else(|| format!("#{}", node.index()), |name| format!("{name:?}"))
-}
-
-fn node_path(node: &Node) -> Result<SemanticPath, Error> {
-    let name = node
-        .name()
-        .or_else(|| node.mesh().and_then(|mesh| mesh.name()))
-        .unwrap_or_default();
-    SemanticPath::from_name(name).map_err(|error| Error::Unsupported(format!("node {}: {error}", label(node))))
 }
 
 fn mesh_extras(mesh: &gltf::Mesh, report: &mut Report) -> Result<MeshExtras, Error> {
@@ -713,7 +837,6 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
                 "translation": skeleton.translations[index],
                 "rotation": skeleton.rotations[index],
                 "scale": skeleton.scales[index],
-                "extras": node_extras(name, &Mesh::default())?,
             });
             if !children[index].is_empty() {
                 node["children"] = json!(children[index]);

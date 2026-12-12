@@ -10,7 +10,7 @@ fn path(text: &str) -> SemanticPath {
 fn arm() -> PartTree {
     let root_frame = [0.707_106_77, 0.0, 0.0, 0.707_106_77];
     let skeleton = Skeleton {
-        names: [path("shoulder"), path("elbow")].into(),
+        names: ["shoulder".into(), "elbow".into()].into(),
         parents: [-1, 0].into(),
         translations: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into(),
         rotations: [root_frame, [0.0, 0.0, 0.0, 1.0]].into(),
@@ -64,7 +64,7 @@ fn bend(degrees: f32) -> Pose {
     Pose {
         name: "bend".into(),
         joints: BTreeMap::from([(
-            path("elbow"),
+            "elbow".into(),
             Turn {
                 axis: [1.0, 0.0, 0.0],
                 degrees,
@@ -119,7 +119,7 @@ fn unknown_names_are_listed() {
     let wrong = Pose {
         name: "reach".into(),
         joints: BTreeMap::from([(
-            path("wrist"),
+            "wrist".into(),
             Turn {
                 axis: [0.0, 1.0, 0.0],
                 degrees: 10.0,
@@ -136,7 +136,7 @@ fn unknown_names_are_listed() {
         error,
         PoseError::Unresolved {
             pose: "reach".into(),
-            joints: vec![path("wrist")],
+            joints: vec!["wrist".into()],
             morphs: vec!["arm/blink".into()],
         }
     );
@@ -150,7 +150,7 @@ fn zero_or_non_finite_turns_are_rejected() {
         ([1.0, 0.0, 0.0], f32::INFINITY),
     ] {
         let bad = Pose {
-            joints: BTreeMap::from([(path("elbow"), Turn { axis, degrees })]),
+            joints: BTreeMap::from([("elbow".into(), Turn { axis, degrees })]),
             ..bend(0.0)
         };
         let error = pose(&arm(), &bad).expect_err("bad turn");

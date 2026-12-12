@@ -19,10 +19,12 @@ kata-ops = { path = "crates/kata-ops" }
 kata-kernel = { path = "crates/kata-kernel" }
 kata-check = { path = "crates/kata-check" }
 kata-view = { path = "crates/kata-view" }
+kata-rig = { path = "crates/kata-rig" }
 bytemuck = "1.25.2"
 glam = "0.33.12"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 gltf = { version = "1.4.1", features = ["extras", "names"] }
+meshopt = "0.7.0"
 numpy = "0.30.0"
 parry3d = "0.31.1"
 png = "0.18.1"
