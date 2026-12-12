@@ -11,23 +11,45 @@ type Params = dict[str, float]
 
 
 class Data:
-    def __init__(self, raw: dict[str, Any]) -> None:
+    def __init__(self, raw: dict[str, Any], params: Params | None = None) -> None:
         self._raw = raw
+        self.params = params or {}
 
     def __getitem__(self, key: str) -> "Data":
-        return Data(self._raw[key])
+        return Data(self._raw[key], self.params)
+
+    def with_params(self, params: Params) -> "Data":
+        return Data(self._raw, params)
 
     def __contains__(self, key: str) -> bool:
         return key in self._raw
 
     def get(self, key: str) -> "Data":
-        return Data(self._raw.get(key, {}))
+        return Data(self._raw.get(key, {}), self.params)
+
+    def each(self, key: str) -> list["Data"]:
+        return [Data(item, self.params) for item in self._raw[key]]
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._raw)
 
     def f(self, key: str) -> float:
-        return float(self._raw[key])
+        value = self._raw[key]
+        if isinstance(value, str):
+            return self.params[value]
+        if isinstance(value, list):
+            name, factor = value
+            return float(self.params[name] * factor)
+        return float(value)
+
+    def i(self, key: str) -> int:
+        return int(self._raw[key])
+
+    def pairs(self, key: str) -> list[tuple[str, str]]:
+        return [(str(name), str(parent or "")) for name, parent in self._raw[key]]
+
+    def floats(self) -> dict[str, float]:
+        return {key: self.f(key) for key in self._raw}
 
     def s(self, key: str) -> str:
         return str(self._raw[key])

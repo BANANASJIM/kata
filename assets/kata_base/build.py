@@ -1,5 +1,6 @@
 import kata
 from kata_base import makehuman
+from kata_base.anime.build import character as anime_character
 from kata_base.fetch import fetch
 from kata_base.humanoid import prune
 from kata_base.manifest import Data, Params, resolve
@@ -16,6 +17,8 @@ def source(manifest: Data, params: Params) -> kata.Character:
 
 
 def build(manifest: Data, params: Params) -> kata.Character:
+    if manifest["source"].s("kind") == "anime":
+        return anime_character(manifest.with_params(params))
     humanoid = manifest["humanoid"]
     keep = set(humanoid["bones"].raw().values()) | set(humanoid.names("keep"))
     reference = annotate(prune(source(manifest, resolve(manifest, {})), keep), manifest)
