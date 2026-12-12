@@ -37,7 +37,7 @@ fn diff_reports_fields_bit_for_bit() {
     let error = with_part(&PartTree::default(), "hair.bangs", triangle()).expect_err("no skeleton");
     assert!(error.to_string().contains("with_skeleton"), "{error}");
 
-    let empty = with_skeleton(&PartTree::default(), Some(root())).expect("skeleton");
+    let empty = with_skeleton(&PartTree::default(), Some(root()), []).expect("skeleton");
     let tree = with_part(&empty, "hair.bangs", triangle()).expect("add");
     assert_eq!(
         diff(&empty, &tree).created,
@@ -75,7 +75,7 @@ fn structural_errors_say_what_is_valid() {
         indices: [[0, 1, 3]].into(),
         ..triangle()
     };
-    let tree = with_skeleton(&PartTree::default(), Some(root())).expect("skeleton");
+    let tree = with_skeleton(&PartTree::default(), Some(root()), []).expect("skeleton");
     let error = with_part(&tree, "body", broken).expect_err("bad index").to_string();
     assert_eq!(error, "indices reference vertex 3; valid vertices are 0..3");
     let error = without_part(&tree, "body").expect_err("missing").to_string();

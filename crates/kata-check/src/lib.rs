@@ -25,7 +25,7 @@ pub struct PoseSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bones: BTreeMap<String, Turn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub joints: BTreeMap<SemanticPath, Turn>,
+    pub joints: BTreeMap<String, Turn>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub expressions: BTreeMap<String, f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -84,13 +84,13 @@ pub struct Finding {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Site {
-    pub path: SemanticPath,
+    pub path: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub faces: Vec<[u32; 2]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub joints: Vec<SemanticPath>,
+    pub joints: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -120,7 +120,7 @@ pub struct Coverage {
     pub parts: Vec<SemanticPath>,
     pub skipped_parts: Vec<Skip>,
     pub part_pairs: usize,
-    pub unturned_joints: Vec<SemanticPath>,
+    pub unturned_joints: Vec<String>,
     pub relations: Relations,
     pub skipped_relations: Vec<Skip>,
 }
@@ -144,8 +144,8 @@ pub struct Delta {
 pub struct Change {
     pub pose: String,
     pub kind: Kind,
-    pub a: SemanticPath,
-    pub b: SemanticPath,
+    pub a: String,
+    pub b: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     pub before: usize,
@@ -155,7 +155,7 @@ pub struct Change {
 impl Finding {
     #[must_use]
     pub fn row(&self) -> Row {
-        let words = |items: &[SemanticPath]| items.iter().map(SemanticPath::as_str).collect::<Vec<_>>().join(" ");
+        let words = |items: &[String]| items.join(" ");
         let faces = |ranges: &[[u32; 2]]| {
             ranges
                 .iter()
@@ -172,11 +172,11 @@ impl Finding {
         Row {
             pose: self.pose.clone(),
             kind: self.kind,
-            a: self.a.path.to_string(),
+            a: self.a.path.clone(),
             a_faces: faces(&self.a.faces),
             a_regions: self.a.regions.join(" "),
             a_joints: words(&self.a.joints),
-            b: self.b.path.to_string(),
+            b: self.b.path.clone(),
             b_faces: faces(&self.b.faces),
             b_regions: self.b.regions.join(" "),
             b_joints: words(&self.b.joints),
@@ -273,7 +273,7 @@ pub fn check(
 fn usable(
     tree: &PartTree,
     parts: &[(&SemanticPath, &Mesh)],
-    joints: &[SemanticPath],
+    joints: &[String],
     relations: &Relations,
 ) -> (Relations, Vec<Skip>) {
     let names_part = |prefix: &SemanticPath| parts.iter().any(|(path, _)| path.is_within(prefix));
@@ -318,7 +318,7 @@ fn resolve(spec: &PoseSpec, mapping: Option<&Mapping>) -> Result<Pose, String> {
     let mut joints = spec.joints.clone();
     let mut missing = Vec::new();
     for (bone, turn) in &spec.bones {
-        match mapping.bones.get(bone).and_then(|joint| joint.parse().ok()) {
+        match mapping.bones.get(bone).cloned() {
             Some(joint) => {
                 joints.insert(joint, *turn);
             }
@@ -505,7 +505,7 @@ fn site(tree: &PartTree, path: &SemanticPath, faces: &BTreeSet<u32>) -> Site {
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
     let names = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names);
     Site {
-        path: path.clone(),
+        path: path.to_string(),
         faces: ranges,
         regions: mesh
             .regions
@@ -520,7 +520,7 @@ fn site(tree: &PartTree, path: &SemanticPath, faces: &BTreeSet<u32>) -> Site {
     }
 }
 
-type Key<'a> = (&'a String, Kind, &'a SemanticPath, &'a SemanticPath, &'a Option<String>);
+type Key<'a> = (&'a String, Kind, &'a String, &'a String, &'a Option<String>);
 
 fn counts<'a>(findings: &'a [Finding], poses: &[String]) -> BTreeMap<Key<'a>, usize> {
     findings

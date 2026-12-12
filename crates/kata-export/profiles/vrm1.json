@@ -65,5 +65,6 @@
     "types": {"name": "string", "version": "string", "copyrightInformation": "string", "contactInformation": "string", "thirdPartyLicenses": "string", "licenseUrl": "string", "otherLicenseUrl": "string", "authors": "strings", "references": "strings", "allowExcessivelyViolentUsage": "boolean", "allowExcessivelySexualUsage": "boolean", "allowPoliticalOrReligiousUsage": "boolean", "allowAntisocialOrHateUsage": "boolean", "allowRedistribution": "boolean", "avatarPermission": "string", "commercialUsage": "string", "creditNotation": "string", "modification": "string"},
     "enums": {"avatarPermission": ["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"], "commercialUsage": ["personalNonProfit", "personalProfit", "corporation"], "creditNotation": ["required", "unnecessary"], "modification": ["prohibited", "allowModification", "allowModificationRedistribution"]}
   },
+  "facing": {"left": "leftUpperLeg", "right": "rightUpperLeg"},
   "notWritten": ["springBone", "lookAt", "firstPerson"]
 }

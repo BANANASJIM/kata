@@ -7,11 +7,15 @@ use bytemuck::Pod;
 pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
-use kata_lib::{gltf, intersect};
+use kata_kernel::weights;
+pub use kata_kernel::weights::Skin;
+pub use kata_lib::mesh::Welded;
+use kata_lib::{gltf, intersect, mesh};
 use kata_model::{
     Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
     Report, SemanticPath, Skeleton,
 };
+pub use kata_rig::Moves;
 pub use kata_view::{Backend, Channel, Recipe, Render};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -89,6 +93,12 @@ const RELATIONS: Param = param(
      an allowed contact covers every part at or under a and b",
 );
 const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
+const POSITIONS: Param = param("positions", "vertex positions, (N, 3)");
+const FACES: Param = param("faces", "triangles, (F, 3)");
+const LIMIT: Param = Param {
+    default: Some("4"),
+    ..param("limit", "influences kept per vertex, 1 to 4")
+};
 
 pub const OPS: &[OpSpec] = &[
     op(
@@ -127,9 +137,157 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "with_skeleton",
-        "Return a new character with this skeleton, or none",
-        &[param("skeleton", "the skeleton value, or None")],
-        &["skeleton/*"],
+        "Return a new character with this skeleton, or none, and these parts added or replaced in the same step; \
+         every part is checked against the new skeleton only after both are in place",
+        &[
+            param(
+                "skeleton",
+                "the skeleton value, or None; joint names are any unique strings, parents are -1 for a root",
+            ),
+            Param {
+                default: Some("None"),
+                ..param("parts", "{path: part} to add or replace together with the skeleton")
+            },
+        ],
+        &["skeleton/*", "<path>/*"],
+    ),
+    op(
+        "skeleton",
+        "The character's skeleton, or None: per joint its name, parent, rest translation, rotation and scale \
+         (relative to the parent) and inverse bind matrix",
+        &[],
+        &[],
+    ),
+    op(
+        "part_path",
+        "The part path load derives from a glTF node name: characters other than letters, digits, _ and . \
+         become _, repeated or edge _ and empty segments go",
+        &[param("name", "a glTF node, mesh or material name")],
+        &[],
+    ),
+    OpSpec {
+        footprint: Footprint {
+            changes: &[
+                "skeleton/*",
+                "<part>/joints",
+                "<part>/weights",
+                "relations/rigid_attachments",
+            ],
+            knock_on: &[
+                "kept joints keep their world transforms and inverse binds; skinned positions stay put where the \
+                 skeleton sits in its bind pose (world times inverse bind is identity)",
+            ],
+            side_effects: &[
+                "bends between a removed joint and its kept ancestor are lost; its vertices follow the ancestor",
+                "a removed joint's non-uniform scale under a rotated kept child leaves a shear that translation, \
+                 rotation and scale cannot hold, so that child's world transform changes",
+            ],
+        },
+        ..op(
+            "prune_joints",
+            "Return a new character with only these joints. Each removed joint's weights go to its nearest kept \
+             ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their \
+             joint's weights (one whose joint has no destination keeps its name, and check skips it). Pruning every \
+             joint leaves no skeleton. Also returns {removed joint: the joint that took its weights, or None}",
+            &[
+                CHARACTER,
+                param("keep", "joint names to keep; in the CLI, a JSON file holding the list"),
+            ],
+            &[],
+        )
+    },
+    OpSpec {
+        footprint: Footprint {
+            changes: &["skeleton/names", "relations/rigid_attachments"],
+            knock_on: &[],
+            side_effects: &[],
+        },
+        ..op(
+            "rename_joints",
+            "Return a new character with joints renamed; joints left out keep their names; rigid attachments follow",
+            &[
+                CHARACTER,
+                param("names", "{old name: new name}, a JSON file in the CLI"),
+            ],
+            &[],
+        )
+    },
+    OpSpec {
+        footprint: Footprint {
+            changes: &[
+                "skeleton/*",
+                "<part>/joints",
+                "<part>/weights",
+                "relations/rigid_attachments",
+            ],
+            knock_on: &[
+                "skinned positions stay put where the target sits in its bind pose; elsewhere they follow the \
+                 target's world times inverse bind",
+            ],
+            side_effects: &[],
+        },
+        ..op(
+            "retarget",
+            "Return a new character bound to the target skeleton. Each source joint's weights go to the target \
+             joint it maps to, or else to the mapping of its nearest mapped ancestor; rigid attachments follow the \
+             same way (one whose joint has no destination keeps its name). Also returns {source joint: target \
+             joint, or None}",
+            &[
+                CHARACTER,
+                param(
+                    "skeleton",
+                    "the target skeleton; in the CLI, a GLB whose skeleton it is",
+                ),
+                Param {
+                    default: Some("None"),
+                    ..param(
+                        "joints",
+                        "{source joint: target joint}, a JSON file in the CLI; None maps joints with equal names",
+                    )
+                },
+            ],
+            &[],
+        )
+    },
+    op(
+        "vertex_normals",
+        "Smooth vertex normals (meshoptimizer: faces weighted by corner angle and edge lengths), averaged over \
+         the faces around each position that are joined by edges, so UV seams stay smooth; where faces only touch \
+         at a point, a vertex takes one fan's normal; a vertex on no face gets [0, 0, 0]",
+        &[POSITIONS, FACES],
+        &[],
+    ),
+    op(
+        "weld",
+        "Merge vertices with equal positions into the first of them. Returns the part, remap (old vertex -> \
+         new vertex), and a report: vertices [before, after], differing {field: vertices whose value differed \
+         from the one kept}, degenerate_faces. Faces, regions and landmarks keep their numbers",
+        &[param("part", "a part")],
+        &["<part>/*"],
+    ),
+    op(
+        "boundary_loops",
+        "Ordered vertex loops along edges used by one face, following face winding; vertices with equal \
+         positions count as one (the first of them), so UV seams are not boundaries",
+        &[POSITIONS, FACES],
+        &[],
+    ),
+    op(
+        "limit_weights",
+        "Per vertex: sum the weights of repeated joints, keep the largest limit influences, rescale them to sum \
+         1 (a vertex whose kept weights sum to 0 stays as it is) and pad unused slots with joint 0, weight 0",
+        &[
+            param("joints", "joints of a part, (N, 4)"),
+            param("weights", "weights of a part, (N, 4)"),
+            LIMIT,
+        ],
+        &[],
+    ),
+    op(
+        "pack_weights",
+        "Dense weights (N, joints) to the (N, 4) joints and weights a part holds, the way limit_weights does",
+        &[param("dense", "one column per joint, (N, J)"), LIMIT],
+        &[],
     ),
     op(
         "with_material",
@@ -413,20 +571,25 @@ pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Er
     let path = parse(path)?;
     check_mesh(&mesh)?;
     check_skin(&path, &mesh, tree.skeleton.as_ref())?;
-    if let Some(name) = mesh
-        .material
-        .as_ref()
-        .filter(|name| !tree.materials.contains_key(*name))
-    {
-        let known: Vec<_> = tree.materials.keys().map(String::as_str).collect();
-        return Err(Error::Input(format!(
-            "part {path} uses material {name}; materials: {} (add it with with_material)",
-            known.join(", ")
-        )));
-    }
+    check_material(tree, &path, &mesh)?;
     let mut tree = tree.clone();
     tree.parts.insert(path, mesh);
     Ok(tree)
+}
+
+fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
+    let Some(name) = mesh
+        .material
+        .as_ref()
+        .filter(|name| !tree.materials.contains_key(*name))
+    else {
+        return Ok(());
+    };
+    let known: Vec<_> = tree.materials.keys().map(String::as_str).collect();
+    Err(Error::Input(format!(
+        "part {path} uses material {name}; materials: {} (add it with with_material)",
+        known.join(", ")
+    )))
 }
 
 pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
@@ -436,17 +599,98 @@ pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     Ok(tree)
 }
 
-pub fn with_skeleton(tree: &PartTree, skeleton: Option<Skeleton>) -> Result<PartTree, Error> {
+pub fn with_skeleton(
+    tree: &PartTree,
+    skeleton: Option<Skeleton>,
+    parts: impl IntoIterator<Item = (String, Mesh)>,
+) -> Result<PartTree, Error> {
     if let Some(skeleton) = &skeleton {
         check_skeleton(skeleton)?;
     }
-    for (path, mesh) in &tree.parts {
-        check_skin(path, mesh, skeleton.as_ref())?;
-    }
-    Ok(PartTree {
+    let mut tree = PartTree {
         skeleton,
         ..tree.clone()
-    })
+    };
+    for (path, mesh) in parts {
+        let path = parse(&path)?;
+        check_mesh(&mesh)?;
+        check_material(&tree, &path, &mesh)?;
+        tree.parts.insert(path, mesh);
+    }
+    for (path, mesh) in &tree.parts {
+        check_skin(path, mesh, tree.skeleton.as_ref())?;
+    }
+    Ok(tree)
+}
+
+pub fn part_path(name: &str) -> Result<SemanticPath, Error> {
+    gltf::part_path(name, &mut Report::default()).map_err(|error| Error::Input(error.to_string()))
+}
+
+fn rig<T>(result: Result<T, kata_rig::Error>) -> Result<T, Error> {
+    result.map_err(|error| Error::Input(error.to_string()))
+}
+
+pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
+    rig(kata_rig::prune(tree, keep))
+}
+
+pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
+    let renamed = rig(kata_rig::rename(tree, names))?;
+    renamed.skeleton.as_ref().map(check_skeleton).transpose()?;
+    Ok(renamed)
+}
+
+pub fn retarget(
+    tree: &PartTree,
+    skeleton: &Skeleton,
+    joints: Option<&BTreeMap<String, String>>,
+) -> Result<(PartTree, Moves), Error> {
+    check_skeleton(skeleton)?;
+    rig(kata_rig::retarget(tree, skeleton, joints))
+}
+
+pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Column<[f32; 3]>, Error> {
+    check_faces("faces", positions, faces)?;
+    Ok(mesh::vertex_normals(positions, faces))
+}
+
+#[must_use]
+pub fn weld(part: &Mesh) -> (Mesh, Column<u32>, Welded) {
+    mesh::weld(part)
+}
+
+pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Vec<Vec<u32>>, Error> {
+    check_faces("faces", positions, faces)?;
+    Ok(mesh::boundary_loops(positions, faces))
+}
+
+pub fn limit_weights(joints: &[[u16; 4]], weights: &[[f32; 4]], limit: usize) -> Result<Skin, Error> {
+    if joints.len() != weights.len() {
+        return Err(Error::Input(format!(
+            "joints has {} rows and weights {}; they need the same",
+            joints.len(),
+            weights.len()
+        )));
+    }
+    weights::limit(joints, weights, limit).map_err(|error| Error::Input(error.to_string()))
+}
+
+pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, Error> {
+    weights::pack(dense, joints, limit).map_err(|error| Error::Input(error.to_string()))
+}
+
+fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<(), Error> {
+    faces
+        .iter()
+        .flatten()
+        .find(|&&vertex| vertex as usize >= positions.len())
+        .map_or(Ok(()), |vertex| {
+            Err(Error::Input(format!(
+                "{name} reference vertex {vertex}; valid vertices are 0..{}",
+                positions.len()
+            )))
+        })
 }
 
 pub fn with_material(tree: &PartTree, name: &str, material: Material) -> Result<PartTree, Error> {
@@ -676,10 +920,9 @@ fn bone_bounds(
         .iter()
         .position(|name| name.as_str() == joint)
         .ok_or_else(|| {
-            let names: Vec<_> = skeleton.names.iter().map(SemanticPath::as_str).collect();
             Error::Input(format!(
                 "no joint {joint} for bone {bone}; give a mapping that names it, or use a joint: {}",
-                names.join(", ")
+                skeleton.names.join(", ")
             ))
         })?;
     let points = tree.parts.iter().flat_map(|(path, mesh)| {
@@ -714,18 +957,8 @@ pub fn intersecting_faces(
     a: (&[[f32; 3]], &[[u32; 3]]),
     b: (&[[f32; 3]], &[[u32; 3]]),
 ) -> Result<Vec<[u32; 2]>, Error> {
-    for (name, (positions, faces)) in [("a", a), ("b", b)] {
-        if let Some(&vertex) = faces
-            .iter()
-            .flatten()
-            .find(|&&vertex| vertex as usize >= positions.len())
-        {
-            return Err(Error::Input(format!(
-                "{name}_faces reference vertex {vertex}; valid vertices are 0..{}",
-                positions.len()
-            )));
-        }
-    }
+    check_faces("a_faces", a.0, a.1)?;
+    check_faces("b_faces", b.0, b.1)?;
     Ok(match (intersect::surface(a.0, a.1), intersect::surface(b.0, b.1)) {
         (Some(a), Some(b)) => intersect::intersecting_faces(&a, &b),
         _ => Vec::new(),
@@ -815,6 +1048,9 @@ pub fn check_mesh(mesh: &Mesh) -> Result<(), Error> {
 pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
     let joints = skeleton.names.len();
     let invalid = |message: String| Err(Error::Input(message));
+    if joints == 0 {
+        return invalid("a skeleton has at least one joint; give None for no skeleton".into());
+    }
     for (name, count) in [
         ("parents", skeleton.parents.len()),
         ("translations", skeleton.translations.len()),
@@ -843,14 +1079,31 @@ pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
 }
 
 fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
-    let Some(joints) = &mesh.joints else { return Ok(()) };
+    let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+        return Ok(());
+    };
     let count = skeleton.map_or(0, |skeleton| skeleton.names.len());
-    match joints.iter().flatten().max() {
-        Some(&joint) if usize::from(joint) >= count => Err(Error::Input(format!(
-            "part {path} joints reference joint {joint}; the skeleton has {count} joints (set one with with_skeleton)"
-        ))),
-        _ => Ok(()),
+    let slots = joints
+        .iter()
+        .zip(weights.iter())
+        .enumerate()
+        .flat_map(|(vertex, (joints, weights))| {
+            joints
+                .iter()
+                .zip(weights)
+                .enumerate()
+                .map(move |(slot, pair)| (vertex, slot, pair))
+        });
+    for (vertex, slot, (&joint, &weight)) in slots {
+        if usize::from(joint) >= count {
+            return Err(Error::Input(format!(
+                "part {path} vertex {vertex} slot {slot} names joint {joint} (weight {weight}); the skeleton has \
+                 {count} joints (set it with with_skeleton, parts and all, to change both at once). glTF needs a \
+                 valid joint even in a slot of weight 0, so pad unused slots with joint 0"
+            )));
+        }
     }
+    Ok(())
 }
 
 fn bytes<T: Pod>(column: &[T]) -> Cow<'_, [u8]> {

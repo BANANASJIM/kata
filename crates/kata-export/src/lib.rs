@@ -2,12 +2,14 @@ mod profile;
 
 use std::collections::BTreeMap;
 
+use kata_kernel::weights::merged;
+use kata_kernel::world_matrices;
 use kata_lib::gltf;
 use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use profile::{Bone, MetaType, Profile};
+pub use profile::{Bone, Facing, MetaType, Profile};
 
 const VRM: &str = "VRMC_vrm";
 
@@ -68,6 +70,25 @@ pub fn export(
             humanoid.len()
         ),
     );
+    if let (Some(skeleton), Some(&left), Some(&right)) = (
+        &tree.skeleton,
+        humanoid.get(&profile.facing.left),
+        humanoid.get(&profile.facing.right),
+    ) {
+        let worlds = world_matrices(skeleton);
+        if worlds[left][0][3] < worlds[right][0][3] {
+            entry(
+                &mut manifest,
+                Kind::Suspect,
+                "skeleton",
+                format!(
+                    "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
+                     and Kata does not turn it, so viewers show it from behind",
+                    profile.facing.left, profile.facing.right, profile.name
+                ),
+            );
+        }
+    }
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -130,9 +151,8 @@ pub fn export(
 
 fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTreeMap<String, usize>, Error> {
     let skeleton = tree.skeleton.as_ref();
-    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
-        skeleton.names.iter().map(SemanticPath::as_str).collect()
-    });
+    let joints: Vec<&str> =
+        skeleton.map_or_else(Vec::new, |skeleton| skeleton.names.iter().map(String::as_str).collect());
     let known: Vec<&str> = profile.humanoid.iter().map(|bone| bone.name.as_str()).collect();
     let unknown: Vec<&str> = mapping
         .bones
@@ -211,9 +231,8 @@ fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTr
 
 fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, usize>) -> Result<(), Error> {
     let skeleton = tree.skeleton.as_ref();
-    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
-        skeleton.names.iter().map(SemanticPath::as_str).collect()
-    });
+    let joints: Vec<&str> =
+        skeleton.map_or_else(Vec::new, |skeleton| skeleton.names.iter().map(String::as_str).collect());
     let by_name: BTreeMap<&str, &Bone> = profile.humanoid.iter().map(|bone| (bone.name.as_str(), bone)).collect();
     let parents = skeleton.map_or(&[][..], |skeleton| &skeleton.parents);
     let scales = skeleton.map_or(&[][..], |skeleton| &skeleton.scales);
@@ -313,6 +332,34 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         .collect();
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
+        }
+        if let (Some(joints), Some(weights)) = (&mut mesh.joints, &mut mesh.weights) {
+            let nonzero = |weights: &[f32; 4]| weights.iter().filter(|&&weight| weight != 0.0).count();
+            let mut repeated = 0;
+            let (single, summed): (Vec<_>, Vec<_>) = joints
+                .iter()
+                .zip(weights.iter())
+                .map(|(&slots, &values)| {
+                    let once = merged(slots, values);
+                    if nonzero(&once.1) < nonzero(&values) {
+                        repeated += 1;
+                        return once;
+                    }
+                    (slots, values)
+                })
+                .unzip();
+            if repeated > 0 {
+                (*joints, *weights) = (single.into(), summed.into());
+                entry(
+                    manifest,
+                    Kind::Converted,
+                    format!("part {path}"),
+                    format!(
+                        "{repeated} vertices name a joint in more than one slot; its weights are summed into one slot \
+                         (glTF allows a joint once per vertex)"
+                    ),
+                );
+            }
         }
     }
     tree

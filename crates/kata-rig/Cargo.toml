@@ -1,0 +1,19 @@
+[package]
+name = "kata-rig"
+description = "Kata L2: skeleton edits that keep every part's skin in step, and weight packing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+kata-kernel.workspace = true
+glam.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

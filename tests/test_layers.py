@@ -7,6 +7,7 @@ LAYERS = {
     "kata-view": 1,
     "kata-check": 2,
     "kata-export": 2,
+    "kata-rig": 2,
     "kata-ops": 3,
     "kata-py": 4,
     "kata-cli": 4,
