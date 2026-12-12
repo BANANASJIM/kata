@@ -78,6 +78,8 @@ def eye_pieces(cfg: Data, head: Head, state: dict[str, float], tag: str, side: s
         layer = spec[name]
         flat, uv, faces = disc(layer.i("rings"), layer.i("slots"))
         center = layer.v("center") * width
+        if name == "highlight":
+            center[0] *= np.sign(feat.lateral[0])
         offset = np.outer(flat[:, 0] * layer.f("width") * width + center[0], feat.lateral)
         offset += np.outer(flat[:, 1] * layer.f("height") * width + center[1], feat.up)
         points = on_shell(feat.center, feat.normal, radius + layer.f("lift"), offset)
@@ -113,32 +115,53 @@ def lashes(cfg: Data, head: Head, tag: str) -> Piece:
     corners = np.flatnonzero(loop.upper + loop.lower == 0)
     inner, outer = corners[np.argsort(loop.t[corners])]
     upper = np.concatenate([[inner], np.flatnonzero(loop.upper)[np.argsort(loop.t[loop.upper > 0])], [outer]])
-    margin, toward = points[0][upper], points[1][upper]
-    out = unit(margin - feat.center)
-    t = loop.t[upper]
+    margin = points[0][upper]
+    t = np.union1d(loop.t[upper].astype(np.float32), spec.v("t").astype(np.float32)).astype(np.float64)
+    edge = np.stack([np.interp(t, loop.t[upper], component) for component in margin.T], -1)
+    out = unit(edge - feat.center)
+    base = edge + out * spec.f("lift")
     height = np.interp(t, spec.v("t"), spec.v("height")) * width
-    base = margin + out * spec.f("lift")
-    top = base + unit(toward - margin) * height[:, None]
+    fold = spec["crease"]
+    arc = (t > fold.f("start")) & (t < fold.f("end"))
+    crease_out = out[arc]
+    crease = (
+        base[arc]
+        + crease_out * fold.f("lift")
+        + np.outer((fold.f("raise") + t[arc] * fold.f("slope")) * width, feat.up)
+    )
+    line = crease + np.outer(np.interp(t[arc], fold.v("t"), fold.v("width")) * width, feat.up)
+    base -= np.outer(height * spec.f("overhang"), feat.up)
+    top = base + np.outer(height, feat.up)
     flick = spec["flick"]
     steps = flick.v("offsets") * width
     tip = base[-1] + np.outer(steps[:, 0], feat.lateral) + np.outer(steps[:, 1], feat.up)
-    tip_top = tip + unit(top[-1] - base[-1]) * (flick.v("height") * width)[:, None]
+    tip_top = tip + np.outer(flick.v("height") * width, feat.up)
     base, top = np.vstack([base, tip]), np.vstack([top, tip_top])
     out = np.vstack([out, np.broadcast_to(out[-1], tip.shape)])
-    thickness = np.full(len(base), spec.f("thickness"))
     lower = np.flatnonzero((loop.lower > 0) & (loop.t > spec.f("lower_from")))
     lower = lower[np.argsort(loop.t[lower])]
     lmargin = points[0][lower]
     lout = unit(lmargin - feat.center)
-    lbase = lmargin + lout * spec.f("lift")
-    ltop = lbase + unit(points[1][lower] - lmargin) * spec.f("lower_height") * width
-    upper_points, upper_faces = ribbon(base, top, out, thickness)
-    lower_points, lower_faces = ribbon(lbase, ltop, lout, np.full(len(lbase), spec.f("thickness")))
-    positions = np.vstack([upper_points, lower_points])
-    faces = np.vstack([upper_faces, lower_faces + len(upper_points)])
-    uvs = np.vstack([strip_uv(len(base)) * [1.0, 0.5], strip_uv(len(lbase)) * [1.0, 0.5] + [0.0, 0.5]])
-    regions = {"upper": np.arange(len(upper_faces)), "lower": np.arange(len(upper_faces), len(faces))}
-    return Piece(head.world(positions), faces, uvs, "head", regions)
+    lbase = lmargin + feat.normal * spec.f("lower_lift")
+    ltop = lbase - np.outer(loop.t[lower] * spec.f("lower_height") * width, feat.up)
+    positions, faces, uvs = [], [], []
+    regions = {}
+    vertex = face = 0
+    for name, low, high, normal in (
+        ("upper", base, top, out),
+        ("lower", lbase, ltop, lout),
+        ("crease", crease, line, crease_out),
+    ):
+        points_on, indices = ribbon(low, high, normal, np.full(len(low), spec.f("thickness")))
+        positions.append(points_on)
+        faces.append(indices + vertex)
+        uv = strip_uv(len(low))
+        uv[:, 1] = np.interp(uv[:, 1], [0, 1], spec["bands"].v(name))
+        uvs.append(uv)
+        regions[name] = np.arange(face, face + len(indices))
+        vertex += len(points_on)
+        face += len(indices)
+    return Piece(head.world(np.vstack(positions)), np.vstack(faces), np.vstack(uvs), "head", regions)
 
 
 def brow(cfg: Data, head: Head, state: dict[str, float], tag: str) -> Piece:
@@ -168,20 +191,17 @@ def brow(cfg: Data, head: Head, state: dict[str, float], tag: str) -> Piece:
 
 def ear(cfg: Data, head: Head, sign: float) -> Piece:
     spec = cfg["parts"]["ear"]
-    rows, cols = spec.i("rows"), spec.i("cols")
-    lat = np.linspace(-np.pi / 2, np.pi / 2, rows + 2)[1:-1]
-    lon = 2 * np.pi * np.arange(cols) / cols
-    cl, sl = np.cos(lat)[:, None], np.sin(lat)[:, None]
-    radii = spec.v("radii")
-    outward = np.cos(lon)[None, :] * cl
-    cup = spec.f("cup") * np.clip(outward, 0, None) ** 2 * cl
-    local = np.stack(
-        np.broadcast_arrays(radii[2] * outward - cup, radii[0] * sl, radii[1] * np.sin(lon)[None, :] * cl), -1
-    ).reshape(-1, 3)
-    local = np.vstack([local, [[0.0, -radii[0], 0.0], [0.0, radii[0], 0.0]]])
+    cols = spec.i("cols")
+    radius, depth = spec.v("helix").T
+    rows = len(radius)
+    angle = 2 * np.pi * np.arange(cols) / cols
+    y = radius[:, None] * np.cos(angle)
+    z = radius[:, None] * np.sin(angle) * (1 + spec.f("flare") * y)
+    local = np.stack([np.broadcast_to(depth[:, None], y.shape), y, z], -1).reshape(-1, 3)
+    local = np.vstack([local, np.outer(spec.v("caps"), X)]) * spec.v("radii")
     local = rotate(local, Y, np.full(len(local), -spec.f("yaw")))
     local = rotate(local, unit(spec.v("tilt_axis")), np.full(len(local), spec.f("tilt")))
-    anchor = head.shape.project(np.array([1.0, spec.f("y"), spec.f("z")]) * [sign * spec.f("reach"), 1.0, 1.0])
+    anchor = head.shape.project(spec.v("anchor") * [sign, 1.0, 1.0])
     points = anchor + X * sign * spec.f("out") + local * [sign, 1.0, 1.0]
     count = rows * cols
     faces = np.vstack(
@@ -192,13 +212,8 @@ def ear(cfg: Data, head: Head, sign: float) -> Piece:
         ]
     )
     faces = closed(points - points.mean(0), faces)
-    uv = np.vstack(
-        [
-            np.stack(np.meshgrid(lon / (2 * np.pi), (lat + np.pi / 2) / np.pi), -1).reshape(-1, 2),
-            [[0.5, 0.0], [0.5, 1.0]],
-        ]
-    )
-    return Piece(head.world(points), faces, uv, "head", {}, {"tip": count + 1})
+    uv = np.vstack([np.stack([z, y], -1).reshape(-1, 2), np.zeros((2, 2))]) * 0.5 + 0.5
+    return Piece(head.world(points), faces, uv, "head", {}, {"tip": int(y.argmax())})
 
 
 def pieces(cfg: Data, head: Head, state: dict[str, float]) -> dict[str, Piece]:

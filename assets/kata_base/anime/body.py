@@ -52,7 +52,7 @@ def layout(cfg: Data) -> Layout:
         joints[f"{side}Shoulder"] = shoulder * np.array([arm.f("clavicle"), 1.0, 1.0])
         joint = shoulder
         joints[f"{side}UpperArm"] = joint
-        for name, length in (("LowerArm", "upper_arm"), ("Hand", "forearm"), ("HandTip", "hand")):
+        for name, length in (("LowerArm", "upper_arm"), ("Hand", "forearm")):
             joint = joint + sign * X * p[length] * head
             joints[f"{side}{name}"] = joint
         x = sign * p["hip_joint_width"] * head / 2
@@ -184,9 +184,9 @@ def arms(b: Builder, cfg: Data, lay: Layout, trunk: Torso) -> None:
         ring0 = trunk.ids[rr, cc % trunk.segments]
         root = lay.joints[f"{side}UpperArm"]
         axis = sign * X
-        reach = (cfg.params["upper_arm"] + cfg.params["forearm"] + cfg.params["hand"]) * lay.head
-        offsets = np.array([[s.f("x") * reach, s.f("dy") * lay.head, 0.0] for s in stations])
-        centers = root + offsets[:, 0, None] * axis + offsets[:, 1, None] * Y
+        reach = (cfg.params["upper_arm"] + cfg.params["forearm"]) * lay.head
+        offsets = np.array([s.f("x") * reach + s.f("palm") * cfg.params["hand"] * lay.head for s in stations])
+        centers = root + np.outer(offsets, axis) + np.outer([s.f("dy") * lay.head for s in stations], Y)
         centers = np.vstack([b.positions()[ring0].mean(0), centers])
         radii = np.array([[0.0, 0.0]] + [[s.f("ry"), s.f("rz")] for s in stations]) * lay.head
         ids = tube(b, ring0, Sweep(centers, radii, axis, Y, (arm.f("settle"), arm.f("shape_settle"))), f"arm.{tag}")
@@ -195,17 +195,66 @@ def arms(b: Builder, cfg: Data, lay: Layout, trunk: Torso) -> None:
         c0 = thumb.i(f"col_{tag}")
         skip = block_mask((len(ids) - 1, ids.shape[1]), t0, t1, c0, c0 + thumb.i("cols"))
         b.grid(ids, limb_uv(cfg, f"arm.{tag}", ids, 0.0, 1.0), f"arm.{tag}", skip)
-        cap(b, cfg, ids[-1], centers[-1] + axis * arm.f("tip") * lay.head, (f"tip.{tag}", f"arm.{tag}"))
         tr, tc = block_loop(t0, t1, c0, c0 + thumb.i("cols"))
-        tring = ids[tr, tc % ids.shape[1]]
-        base = b.positions()[tring].mean(0)
-        direction = unit(thumb.v("direction") * np.array([sign, 1.0, 1.0]))
-        tcenters = np.vstack([base, base + np.outer([s.f("d") * lay.head for s in thumb.each("stations")], direction)])
-        tradii = np.array([[0.0, 0.0]] + [[s.f("r1"), s.f("r2")] for s in thumb.each("stations")]) * lay.head
-        settle = (thumb.f("settle"), thumb.f("shape_settle"))
-        tids = tube(b, tring, Sweep(tcenters, tradii, direction, Y, settle), f"arm.{tag}")
-        b.grid(tids, limb_uv(cfg, f"thumb.{tag}", tids, 0.0, 1.0), f"arm.{tag}")
-        cap(b, cfg, tids[-1], tcenters[-1] + direction * thumb.f("tip") * lay.head, (f"thumb_tip.{tag}", f"arm.{tag}"))
+        palm = arm["palm"]
+        step = int(sign)
+        rim = ids[-1, (palm.i(f"start_{tag}") + step * np.arange(ids.shape[1])) % ids.shape[1]]
+        ports = knuckles(b, palm, rim, f"arm.{tag}")
+        roots = [ids[tr, tc % ids.shape[1]], *(port[::step] for port in ports)]
+        for digit, ring in zip(arm.each("digits"), roots, strict=True):
+            finger(b, cfg, lay, (ring, digit), (tag, side, sign))
+
+
+def knuckles(b: Builder, palm: Data, rim: Index, kind: str) -> list[Index]:
+    # The webs divide the palm rim into four closed loops with shared edges.
+    n = palm.i("across")
+    half = len(rim) // 2
+    top = rim[half : half + n + 1][::-1]
+    webs = [np.roll(rim, half - n)[: half - n + 1][::-1]]
+    t = np.linspace(0.0, 1.0, half - n + 1)[1:-1, None]
+    points = b.positions()
+    for i in range(2, n, 2):
+        seam = (1 - t) * points[rim[i]] + t * points[top[i]]
+        webs.append(np.r_[rim[i], b.add(seam, kind), top[i]])
+    webs.append(rim[n : half + 1])
+    return [np.r_[rim[i], webs[k + 1], top[i], webs[k][::-1]] for k, i in enumerate(range(1, n, 2))]
+
+
+def finger(b: Builder, cfg: Data, lay: Layout, root: tuple[Index, Data], hand: tuple[str, str, float]) -> None:
+    tag, side, sign = hand
+    ring, digit = root
+    arm = cfg["body"]["arm"]
+    kind = f"{digit.s('name')}.{tag}"
+    base = b.positions()[ring].mean(0)
+    length = cfg.params["hand"] * lay.head
+    tip = lay.joints[f"{side}Hand"] + digit.v("tip") * length * [sign, 1.0, 1.0]
+    axis = unit((tip - base) * digit.v("frame"))
+
+    def at(t: F) -> F:
+        return base + np.outer(t, tip - base) + np.outer(t * (1 - t) * length * digit.f("curl"), Y)
+
+    for name, pivot in zip(digit.names("bones"), at(arm.v("pivots")), strict=True):
+        lay.joints[side + name] = pivot
+    t, width = arm.v("profile").T
+    radii = np.outer(width, digit.v("radii")) * length
+    ids = tube(b, ring, Sweep(at(t), radii, axis, Y, (arm.f("round"), arm.f("web"))), kind)
+    b.grid(ids, limb_uv(cfg, kind, ids, 0.0, 1.0), kind)
+    cap(b, cfg, ids[-1], tip, (f"tip.{kind}", kind))
+
+
+def blend_hips(b: Builder, cfg: Data, lay: Layout) -> None:
+    # Relax the join between the single pelvis ring and the two thigh rings.
+    spec = cfg["body"]["crotch"]
+    points = b.positions()
+    rim = smoothstep(spec.f("reach"), 0.0, abs(points[:, 1] - lay.level(spec.f("center"))) / lay.head)
+    faces = np.concatenate(b.faces)
+    i, j = faces.ravel(), np.roll(faces, -1, axis=1).ravel()
+    near = rim[i] > 0
+    i, j = i[near], j[near]
+    step = rim / np.maximum(1, np.bincount(i, minlength=len(points)))
+    for _ in range(spec.i("passes")):
+        np.add.at(points, i, (points[j] - points[i]) * step[i, None])
+    b.chunks = [points]
 
 
 def crotch(b: Builder, cfg: Data, lay: Layout, trunk: Torso) -> Index:

@@ -1,7 +1,6 @@
 import hashlib
 import io
 import json
-import os
 import urllib.request
 from pathlib import Path
 
@@ -13,6 +12,7 @@ from kata_base import fetch, makehuman
 from kata_base.anime.build import mapping
 from kata_base.anime.measure import measure
 from kata_base.build import build
+from kata_base.geometry import heads
 from kata_base.manifest import Data, hints, load, resolve
 from kata_base.retarget import reshape
 from kata_base.vocabulary import annotate
@@ -189,7 +189,7 @@ def test_base_manifests_name_their_license_and_map_to_vrm_humanoid() -> None:
 
 @pytest.mark.local_resource
 def test_makehuman_base_is_closed_param_stable_and_exports_to_vrm(tmp_path: Path) -> None:
-    manifest = load(BASES / os.environ["KATA_BASE_MANIFEST"])
+    manifest = load(BASES / "makehuman_female.json")
     base = build(manifest, resolve(manifest, {}))
     varied = build(manifest, resolve(manifest, {"head_ratio": 5.5, "leg_length": 1.1, "height": 1.75}))
     assert kata.diff(base, varied).changed == [
@@ -233,10 +233,6 @@ def anime() -> tuple[Data, kata.Character]:
     return manifest, build(manifest, resolve(manifest, {}))
 
 
-def self_intersections(part: kata.Part, points: np.ndarray) -> int:
-    return len(kata.intersecting_faces(points, part.indices)["crossing"])
-
-
 def test_anime_base_is_closed_with_the_standard_loops_and_parts(anime: tuple[Data, kata.Character]) -> None:
     manifest, character = anime
     body = character.part("body")
@@ -249,7 +245,15 @@ def test_anime_base_is_closed_with_the_standard_loops_and_parts(anime: tuple[Dat
     }
     assert 22 <= loops["eye.L"] == loops["eye.R"] <= 25
     assert 24 <= loops["mouth"] <= 30
-    assert len(manifest["head"]["eye"].v("rings")) - 1 >= 4
+    for feature in ("eye", "mouth"):
+        assert len(manifest["head"][feature].v("rings")) - 1 >= 4
+    regions = manifest["measure"]["regions"].names("face_triangles")
+    assert 1645 <= sum(len(body.regions[key]) for key in regions) <= 2152
+    for path in character.parts():
+        part = character.part(path)
+        assert part.material in character.materials
+        assert part.normals is not None
+        assert np.allclose(np.linalg.norm(part.normals, axis=1), 1.0)
     for side in "LR":
         assert {
             f"eye.{side}.sclera",
@@ -274,9 +278,6 @@ def test_expressions_cover_vrm_presets_and_check_finds_exactly_the_known_problem
     manifest, character = anime
     mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
     assert set(mapped["expressions"]) >= VRM_PRESETS
-    morphs = {name for path in character.parts() for name in character.part(path).morphs}
-    assert len(morphs) >= 50
-    assert {name.split(".")[0] for name in morphs} == {"eye", "brow", "mouth"}
     blink = {entry["part"] for entry in mapped["expressions"]["blink"]}
     assert {"body", "eye.L.lashes", "eye.L.sclera"} <= blink
     report = kata.check(character, mapping=mapped)
@@ -287,30 +288,46 @@ def test_expressions_cover_vrm_presets_and_check_finds_exactly_the_known_problem
     )
     assert problems == json.loads((Path(__file__).parent / "data" / "anime-base-problems.json").read_text())
     assert report["coverage"]["skipped_poses"] == []
+    assert set(report["coverage"]["poses"]) >= VRM_PRESETS
 
 
-def test_eyes_and_mouth_shapes_fold_only_where_known(anime: tuple[Data, kata.Character]) -> None:
+def test_individual_morphs_do_not_cross_or_detach(anime: tuple[Data, kata.Character]) -> None:
     _, character = anime
+    morphs: dict[str, list[dict[str, str | float]]] = {}
+    for path in character.parts():
+        for name in character.part(path).morphs:
+            morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
+    assert len(morphs) >= 50
+    assert {name.split(".")[0] for name in morphs} == {"eye", "brow", "mouth"}
+    poses = [{"name": name, "morphs": binds} for name, binds in sorted(morphs.items())]
+    report = kata.check(character, poses={"schema": 2, "poses": poses})
+    assert report["coverage"]["skipped_poses"] == []
+    assert report["problems"] == 0, [f for f in report["findings"] if f["kind"] in {"intersection", "detached"}]
+
+
+def test_finger_joints_drive_each_digit_and_curl_without_folds(anime: tuple[Data, kata.Character]) -> None:
+    manifest, character = anime
     body = character.part("body")
-    assert self_intersections(body, body.positions) == 0
-    shapes = [
-        n
-        for n in body.morphs
-        if n.startswith("eye.") or n.split(".")[1] in ("aa", "ih", "ou", "ee", "oh", "smile", "open")
-    ]
-    folds = {}
-    for name in shapes:
-        posed = kata.evaluate(
-            kata.pose(character, {"name": name, "morphs": [{"part": "body", "morph": name, "weight": 1.0}]})
-        )
-        folds[name] = self_intersections(body, posed["body"])
-    assert {name: count for name, count in folds.items() if count} == {
-        "eye.blink": 2,
-        "eye.blink.L": 2,
-        "eye.smile": 1,
-        "eye.smile.L": 1,
-        "eye.wink.L": 1,
-    }
+    skeleton = character.skeleton
+    assert skeleton is not None
+    assert body.joints is not None
+    assert body.weights is not None
+    mapped = manifest["humanoid"]["bones"]
+    turns = {}
+    for side, sign in (("left", -1), ("right", 1)):
+        for digit in ("Thumb", "Index", "Middle", "Ring", "Little"):
+            parent = mapped.s(side + "Hand")
+            links = ("Metacarpal", "Proximal", "Distal") if digit == "Thumb" else ("Proximal", "Intermediate", "Distal")
+            for link in links:
+                bone = mapped.s(side + digit + link)
+                index = skeleton.names.index(bone)
+                assert skeleton.names[skeleton.parents[index]] == parent
+                assert np.any((body.joints == index) & (body.weights > 0))
+                parent = bone
+                if digit != "Thumb":
+                    turns[bone] = {"axis": [0, 0, sign], "degrees": 55}
+    curled = kata.evaluate(kata.pose(character, {"name": "curl", "joints": turns}))["body"]
+    assert len(kata.intersecting_faces(curled, body.indices)["crossing"]) == 0
 
 
 def test_anime_params_regenerate_with_the_same_topology(anime: tuple[Data, kata.Character]) -> None:
@@ -326,8 +343,18 @@ def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata
     manifest, character = anime
     mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
     vrm, notes = kata.export(character, "vrm1", dict(mapped), manifest["export"]["meta"].raw())
-    (tmp_path / "base.vrm").write_bytes(vrm)
-    assert validate(tmp_path / "base.vrm")["issues"]["numErrors"] == 0
+    path = tmp_path / "base.vrm"
+    path.write_bytes(vrm)
+    issues = validate(path)["issues"]
+    assert issues["numErrors"] == 0
+    assert issues["numWarnings"] == 0
+    restored, _ = kata.load(path)
+    joints = heads(restored)
+    for side, sign in (("left", 1), ("right", -1)):
+        arm = [joints[mapped["bones"][side + bone]] for bone in ("UpperArm", "LowerArm", "Hand")]
+        reach = np.diff(arm, axis=0)
+        assert np.all(sign * reach[:, 0] > 0)
+        assert np.allclose(reach[:, 1:], 0, atol=1e-6)
     assert any(note["subject"] == "morphs" for note in notes)
     assert any(note["subject"] == "rest pose" and "leftUpperArm" in note["note"] for note in notes)
 

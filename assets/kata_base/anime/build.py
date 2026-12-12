@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import TypedDict
 
@@ -6,6 +7,7 @@ import numpy as np
 import kata
 from kata_base.anime import body, rig
 from kata_base.anime.head import Head, build_head, build_neck
+from kata_base.anime.materials import palette
 from kata_base.anime.mesh import Builder, Surface, finish
 from kata_base.anime.parts import Piece, pieces
 from kata_base.geometry import B, F, Index, split_seams
@@ -23,14 +25,20 @@ class Skin:
         return np.searchsorted(self.used, old)
 
 
-def skin(cfg: Data, lay: body.Layout, state: dict[str, float]) -> Skin:
+def skins(cfg: Data, lay: body.Layout, presets: dict[str, dict[str, float]]) -> tuple[Skin, dict[str, Skin]]:
     b = Builder()
     trunk = body.torso(b, cfg, lay)
     body.arms(b, cfg, lay, trunk)
     body.legs(b, cfg, lay, trunk, body.crotch(b, cfg, lay, trunk))
-    head = build_head(b, cfg, lay, state)
-    build_neck(b, cfg, trunk.ids[-1], head)
-    return Skin(finish(b), head, np.unique(np.concatenate(b.faces)))
+    body.blend_hips(b, cfg, lay)
+
+    def with_face(state: dict[str, float]) -> Skin:
+        mesh = deepcopy(b)
+        head = build_head(mesh, cfg, lay, state)
+        build_neck(mesh, cfg, trunk.ids[-1], head)
+        return Skin(finish(mesh), head, np.unique(np.concatenate(mesh.faces)))
+
+    return with_face(neutral(cfg)), {name: with_face(state) for name, state in presets.items()}
 
 
 def neutral(cfg: Data) -> dict[str, float]:
@@ -125,7 +133,7 @@ def morphs(base: F, base_normals: F, shapes: dict[str, tuple[F, F]], source: Ind
     return out
 
 
-def piece_part(piece: Piece, shapes: dict[str, Piece], bone: int) -> kata.Part:
+def piece_part(piece: Piece, shapes: dict[str, Piece], bone: int, material: str) -> kata.Part:
     normals = kata.vertex_normals(piece.positions, piece.faces).astype(np.float64)
     variants = {
         name: (p.positions, kata.vertex_normals(p.positions, p.faces).astype(np.float64)) for name, p in shapes.items()
@@ -139,6 +147,7 @@ def piece_part(piece: Piece, shapes: dict[str, Piece], bone: int) -> kata.Part:
         joints=np.tile([bone, 0, 0, 0], (count, 1)),
         weights=np.tile([1.0, 0.0, 0.0, 0.0], (count, 1)),
         morphs=morphs(piece.positions, normals, variants, np.arange(count)),
+        material=material,
         regions=piece.regions,
         landmarks={name: anchor(piece.faces, v) for name, v in piece.landmarks.items()},
     )
@@ -155,8 +164,7 @@ def character(cfg: Data) -> kata.Character:
     lay = body.layout(cfg)
     presets = states(cfg)
     still = neutral(cfg)
-    base = skin(cfg, lay, still)
-    variants = {name: skin(cfg, lay, state) for name, state in presets.items()}
+    base, variants = skins(cfg, lay, presets)
     joints = rig.joint_positions(cfg, lay, base.head)
     names = list(joints)
     surface = base.surface
@@ -179,15 +187,17 @@ def character(cfg: Data) -> kata.Character:
         joints=bone[source],
         weights=weight[source],
         morphs=morphs(surface.positions, normals, shapes, source),
+        material=cfg["vocabulary"]["materials"].s("skin"),
         regions=regions(cfg, base, lay),
         landmarks=marks,
     )
-    result = kata.Character().with_skeleton(rig.skeleton(cfg, joints)).with_part(cfg["vocabulary"].s("skin"), part)
+    result = palette(cfg).with_skeleton(rig.skeleton(cfg, joints)).with_part(cfg["vocabulary"].s("skin"), part)
     neutral_pieces = pieces(cfg, base.head, still)
     variant_pieces = {name: pieces(cfg, v.head, presets[name]) for name, v in variants.items()}
     for path, piece in neutral_pieces.items():
         shapes_for = {name: found[path] for name, found in variant_pieces.items()}
-        result = result.with_part(path, piece_part(piece, shapes_for, names.index(piece.bone)))
+        look = cfg["vocabulary"]["materials"].s(path)
+        result = result.with_part(path, piece_part(piece, shapes_for, names.index(piece.bone), look))
     return rig.rest_pose(result.with_relations(relations(cfg)), cfg)
 
 

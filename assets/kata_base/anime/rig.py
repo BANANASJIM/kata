@@ -46,6 +46,7 @@ def weights(cfg: Data, lay: Layout, joints: dict[str, F], surface: Surface, head
     unit = lay.head
     left = smoothstep(-spec.f("midline") * unit, spec.f("midline") * unit, points[:, 0])
     vertical = spec["vertical"]
+    left = np.where(points[:, 1] < joints[vertical.s("separate_below")][1], (points[:, 0] > 0).astype(float), left)
     bounds = np.array([joints[name][1] for name in vertical.names("at")]) + vertical.v("shift") * unit
     shares = chain(points[:, 1], bounds, vertical.v("widths") * unit)
     for column, bone in enumerate(vertical.names("bones")):
@@ -68,6 +69,7 @@ def weights(cfg: Data, lay: Layout, joints: dict[str, F], surface: Surface, head
     for tag, side, sign in SIDES:
         bones = [f"{side}{bone}" for bone in lateral.names("bones")]
         bounds = np.array([joints[f"{side}{name}"][0] * sign for name in lateral.names("at")])
+        bounds += lateral.v("shift") * unit
         arm = chain(points[:, 0] * sign, bounds, lateral.v("widths") * unit)
         blend = np.where(
             kind == f"arm.{tag}",
@@ -79,6 +81,16 @@ def weights(cfg: Data, lay: Layout, joints: dict[str, F], surface: Surface, head
         out *= (1 - blend)[:, None]
         for column, bone in enumerate(bones):
             out[:, names.index(bone)] += arm[:, column] * blend
+        for digit in cfg["body"]["arm"].each("digits"):
+            mask = kind == f"{digit.s('name')}.{tag}"
+            chain_names = [side + bone for bone in digit.names("bones")]
+            pivots = np.array([joints[name] for name in chain_names])
+            axis = pivots[-1] - pivots[0]
+            axis /= np.linalg.norm(axis)
+            widths = spec.v("fingers") * unit * cfg.params["hand"]
+            out[mask] = 0.0
+            indices = [names.index(name) for name in [side + "Hand", *chain_names]]
+            out[np.ix_(mask, indices)] = chain(points[mask] @ axis, pivots @ axis, widths)
     on_head = kind == "head"
     rim = spec["head"]
     share = smoothstep(
@@ -99,21 +111,4 @@ def rest_pose(character: kata.Character, cfg: Data) -> kata.Character:
         for turn in cfg["skeleton"].each("rest")
         for _, side, sign in SIDES
     }
-    posed = kata.pose(character, {"name": "rest", "joints": turns})
-    placed = kata.evaluate(posed)
-    heads = kata.world_matrices(posed)[:, :3, 3].astype(np.float64)
-    skeleton = character.skeleton
-    if skeleton is None:
-        msg = "rest_pose needs a skeleton"
-        raise ValueError(msg)
-    result = character
-    for path in character.parts():
-        part = character.part(path)
-        result = result.with_part(
-            path, part.replace(positions=placed[path], normals=kata.vertex_normals(placed[path], part.indices))
-        )
-    parents = np.asarray(skeleton.parents)
-    local = heads - np.where(parents[:, None] >= 0, heads[parents], 0.0)
-    binds = np.tile(np.eye(4), (len(heads), 1, 1))
-    binds[:, :3, 3] = -heads
-    return result.with_skeleton(skeleton.replace(translations=local, inverse_binds=binds))
+    return kata.bake_rest_pose(character, {"name": "rest", "joints": turns})
