@@ -93,17 +93,38 @@ fn rotation(turn: &Turn) -> Option<Quat> {
 
 #[must_use]
 pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
-    let skinning: Vec<Mat4> = tree.skeleton.as_ref().map_or_else(Vec::new, |skeleton| {
+    let skinning = skinning(tree);
+    tree.parts
+        .iter()
+        .map(|(path, mesh)| {
+            (
+                path.clone(),
+                skinned(mesh, &mesh.positions, &skinning, Mat4::transform_point3),
+            )
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
+    let skinning = skinning(tree);
+    tree.parts
+        .iter()
+        .filter_map(|(path, mesh)| {
+            let normals = mesh.normals.as_ref()?;
+            Some((path.clone(), skinned(mesh, normals, &skinning, Mat4::transform_vector3)))
+        })
+        .collect()
+}
+
+fn skinning(tree: &PartTree) -> Vec<Mat4> {
+    tree.skeleton.as_ref().map_or_else(Vec::new, |skeleton| {
         worlds(skeleton)
             .into_iter()
             .zip(skeleton.inverse_binds.iter())
             .map(|(world, inverse_bind)| world * matrix(inverse_bind))
             .collect()
-    });
-    tree.parts
-        .iter()
-        .map(|(path, mesh)| (path.clone(), skinned(mesh, &skinning)))
-        .collect()
+    })
 }
 
 #[must_use]
@@ -207,18 +228,18 @@ fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
     }
 }
 
-fn skinned(mesh: &Mesh, skinning: &[Mat4]) -> Column<[f32; 3]> {
+fn skinned(mesh: &Mesh, values: &[[f32; 3]], skinning: &[Mat4], apply: fn(&Mat4, Vec3) -> Vec3) -> Column<[f32; 3]> {
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
-        return mesh.positions.clone();
+        return values.into();
     };
-    mesh.positions
+    values
         .iter()
         .zip(joints.iter().zip(weights.iter()))
-        .map(|(&point, (joints, weights))| {
+        .map(|(&value, (joints, weights))| {
             joints
                 .iter()
                 .zip(weights)
-                .map(|(&joint, &weight)| skinning[usize::from(joint)].transform_point3(point.into()) * weight)
+                .map(|(&joint, &weight)| apply(&skinning[usize::from(joint)], value.into()) * weight)
                 .sum::<Vec3>()
                 .to_array()
         })

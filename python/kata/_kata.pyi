@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from os import PathLike
 from typing import Any, Self, final
 
@@ -10,16 +10,19 @@ __all__ = [
     "Diff",
     "Morph",
     "Part",
+    "Render",
     "Report",
     "Skeleton",
     "check",
     "default_poses",
+    "default_recipes",
     "diff",
     "evaluate",
     "export",
     "intersecting_faces",
     "load",
     "pose",
+    "render",
     "spec",
     "world_matrices",
 ]
@@ -155,6 +158,19 @@ class Report:
     def losses(self) -> list[str]: ...
 
 @final
+class Render:
+    @property
+    def channels(self) -> dict[str, NDArray[Any]]: ...
+    @property
+    def size(self) -> list[int]: ...
+    @property
+    def parts(self) -> list[str]: ...
+    @property
+    def summary(self) -> dict[str, Any]: ...
+    def project(self, points: ArrayLike) -> _Floats: ...
+    def png(self, channel: str) -> bytes: ...
+
+@final
 class Diff:
     @property
     def created(self) -> list[str]: ...
@@ -180,7 +196,23 @@ def check(
     baseline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
 def default_poses() -> dict[str, Any]: ...
+def default_recipes() -> dict[str, Any]: ...
 def pose(character: Character, pose: Mapping[str, Any]) -> Character: ...
+def render(
+    character: Character,
+    recipe: str | Mapping[str, Any],
+    *,
+    pose: Mapping[str, Any] | None = None,
+    part: str | None = None,
+    at: tuple[float, float, float] | None = None,
+    radius: float | None = None,
+    isolate: bool | None = None,
+    size: tuple[int, int] | None = None,
+    crop: tuple[int, int, int, int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    channels: Sequence[str] | None = None,
+) -> Render: ...
 def evaluate(character: Character) -> dict[str, _Floats]: ...
 def world_matrices(character: Character) -> _Floats: ...
 def intersecting_faces(

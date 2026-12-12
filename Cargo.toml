@@ -18,11 +18,15 @@ kata-export = { path = "crates/kata-export" }
 kata-ops = { path = "crates/kata-ops" }
 kata-kernel = { path = "crates/kata-kernel" }
 kata-check = { path = "crates/kata-check" }
+kata-view = { path = "crates/kata-view" }
 bytemuck = "1.25.2"
 glam = "0.33.12"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 gltf = { version = "1.4.1", features = ["extras", "names"] }
 numpy = "0.30.0"
 parry3d = "0.31.1"
+png = "0.18.1"
+pollster = "1.0.3"
 pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
 rayon = "1.12.0"
 robust = "1.2.0"
@@ -30,6 +34,7 @@ serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2.0.21"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,0 +1,553 @@
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
+
+use bytemuck::Pod;
+use glam::Vec3;
+use kata_model::{AlphaMode, Material, PartTree, TextureRef};
+use serde::Serialize;
+use wgpu::util::{BufferInitDescriptor, DeviceExt, TextureDataOrder};
+
+use crate::Error;
+use crate::recipe::{Backend, Camera, Lens, Options, Shading};
+use crate::scene::Scene;
+
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const ATTACHMENT_BYTES: [u32; 3] = [4, 8, 16];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Adapter {
+    pub name: String,
+    pub driver: String,
+    pub kind: String,
+    pub backend: String,
+}
+
+pub struct Drawn {
+    pub adapter: Adapter,
+    pub color: Vec<[u8; 4]>,
+    pub id: Vec<[u32; 2]>,
+    pub surface: Vec<[f32; 4]>,
+}
+
+struct Context {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter: Adapter,
+}
+
+fn gpu<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, Error> {
+    result.map_err(|error| Error::Gpu(error.to_string()))
+}
+
+fn context(backend: Backend) -> Result<Context, Error> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = gpu(pollster::block_on(instance.request_adapter(
+        &wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: backend == Backend::Cpu,
+            compatible_surface: None,
+            apply_limit_buckets: false,
+        },
+    )))?;
+    let info = adapter.get_info();
+    let (device, queue) = gpu(pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: wgpu::Features::PRIMITIVE_INDEX,
+        ..Default::default()
+    })))?;
+    Ok(Context {
+        device,
+        queue,
+        adapter: Adapter {
+            name: info.name,
+            driver: format!("{} {}", info.driver, info.driver_info).trim().to_owned(),
+            kind: format!("{:?}", info.device_type),
+            backend: format!("{:?}", info.backend),
+        },
+    })
+}
+
+static CONTEXTS: Mutex<BTreeMap<Backend, Context>> = Mutex::new(BTreeMap::new());
+
+pub fn draw(
+    tree: &PartTree,
+    scene: &Scene,
+    camera: &Camera,
+    options: &Options,
+    size: [u32; 2],
+) -> Result<Drawn, Error> {
+    with_context(options.backend, |context| {
+        draw_with(context, tree, scene, camera, options, size)
+    })
+}
+
+fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Result<T, Error>) -> Result<T, Error> {
+    let mut contexts = CONTEXTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let context = match contexts.entry(backend) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(context(backend)?),
+    };
+    let result = run(context);
+    drop(contexts);
+    result
+}
+
+fn draw_with(
+    context: &Context,
+    tree: &PartTree,
+    scene: &Scene,
+    camera: &Camera,
+    options: &Options,
+    size: [u32; 2],
+) -> Result<Drawn, Error> {
+    let device = &context.device;
+    let layouts = Layouts::new(device);
+    let pipeline = pipeline(device, &layouts);
+    let camera_group = camera_group(device, &layouts.camera, camera, &options.shading);
+    let materials = material_groups(context, &layouts.material, tree, scene, options)?;
+    let (vertices, indices, draws) = geometry(device, scene);
+    let [width, height] = size;
+    let attachment = |format| {
+        device.create_texture(&texture_descriptor(
+            size,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        ))
+    };
+    let textures = [attachment(COLOR), attachment(ID), attachment(SURFACE)];
+    let zbuffer = attachment(ZBUFFER).create_view(&wgpu::TextureViewDescriptor::default());
+    let views = textures
+        .each_ref()
+        .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+    let [r, g, b] = options.shading.background.map(f64::from);
+    let clears = [
+        wgpu::Color { r, g, b, a: 0.0 },
+        wgpu::Color {
+            r: f64::from(u32::MAX),
+            g: f64::from(u32::MAX),
+            b: 0.0,
+            a: 0.0,
+        },
+        wgpu::Color::TRANSPARENT,
+    ];
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let attachments = [0, 1, 2].map(|slot| {
+            Some(wgpu::RenderPassColorAttachment {
+                view: &views[slot],
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clears[slot]),
+                    store: wgpu::StoreOp::Store,
+                },
+            })
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &zbuffer,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &camera_group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (part, ((range, base_vertex), material)) in draws.iter().zip(&materials).enumerate() {
+            let part = u32::try_from(part).expect("parts fit");
+            pass.set_bind_group(1, material, &[]);
+            pass.draw_indexed(range.clone(), *base_vertex, part..part + 1);
+        }
+    }
+    let readbacks = ATTACHMENT_BYTES.map(|bytes| readback(device, width, height, bytes));
+    for (texture, (buffer, row)) in textures.iter().zip(&readbacks) {
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(*row),
+                    rows_per_image: None,
+                },
+            },
+            extent(size),
+        );
+    }
+    context.queue.submit([encoder.finish()]);
+    let [color, id, surface] = &readbacks;
+    Ok(Drawn {
+        color: collect(device, color, size)?,
+        id: collect(device, id, size)?,
+        surface: collect(device, surface, size)?,
+        adapter: context.adapter.clone(),
+    })
+}
+
+struct Layouts {
+    camera: wgpu::BindGroupLayout,
+    material: wgpu::BindGroupLayout,
+}
+
+impl Layouts {
+    fn new(device: &wgpu::Device) -> Self {
+        let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let texture = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries })
+        };
+        Self {
+            camera: layout(&[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)]),
+            material: layout(&[
+                uniform(0, wgpu::ShaderStages::FRAGMENT),
+                texture(1),
+                texture(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ]),
+        }
+    }
+}
+
+fn pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&layouts.camera), Some(&layouts.material)],
+        immediate_size: 0,
+    });
+    let target = |format| {
+        Some(wgpu::ColorTargetState {
+            format,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vertex_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 32,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fragment_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[target(COLOR), target(ID), target(SURFACE)],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: ZBUFFER,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn uniform(device: &wgpu::Device, values: &[f32]) -> wgpu::Buffer {
+    device.create_buffer_init(&BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::cast_slice(values),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+fn camera_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    camera: &Camera,
+    shading: &Shading,
+) -> wgpu::BindGroup {
+    let perspective = matches!(camera.lens, Lens::Perspective { .. });
+    let [right, up, back] = [camera.right, camera.up, camera.forward.map(|value| -value)].map(Vec3::from);
+    let [x, y, z] = shading.light;
+    let light = (right * x + up * y + back * z).normalize();
+    let mut values = camera.matrix().to_cols_array().to_vec();
+    for vector in [camera.eye, camera.forward, light.to_array()] {
+        values.extend([vector[0], vector[1], vector[2], 0.0]);
+    }
+    values.extend([
+        shading.ambient,
+        f32::from(u8::from(perspective)),
+        camera.near,
+        camera.far,
+    ]);
+    let buffer = uniform(device, &values);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    })
+}
+
+fn base_texture(material: &Material) -> Option<&TextureRef> {
+    material.pbr_metallic_roughness.as_ref()?.base_color_texture.as_ref()
+}
+
+fn shade_texture(material: &Material) -> Option<&TextureRef> {
+    material.mtoon.as_ref()?.shade_multiply_texture.as_ref()
+}
+
+fn material_values(material: Option<&Material>, options: &Options) -> [f32; 12] {
+    let shading = &options.shading;
+    let pbr = material.and_then(|material| material.pbr_metallic_roughness.as_ref());
+    let [r, g, b, a] =
+        pbr.and_then(|pbr| pbr.base_color_factor)
+            .unwrap_or([shading.base[0], shading.base[1], shading.base[2], 1.0]);
+    let toon = material.and_then(|material| material.mtoon.as_ref());
+    let [sr, sg, sb] = toon
+        .and_then(|toon| toon.shade_color_factor)
+        .unwrap_or(shading.toon.shade);
+    let cutoff = match material.and_then(|material| material.alpha_mode.as_ref()) {
+        Some(AlphaMode::Mask) => material.and_then(|material| material.alpha_cutoff).unwrap_or(0.5),
+        Some(AlphaMode::Blend) => 0.5,
+        _ => 0.0,
+    };
+    [
+        r,
+        g,
+        b,
+        a,
+        sr,
+        sg,
+        sb,
+        f32::from(u8::from(toon.is_some())),
+        toon.and_then(|toon| toon.shading_shift_factor)
+            .unwrap_or(shading.toon.shift),
+        toon.and_then(|toon| toon.shading_toony_factor)
+            .unwrap_or(shading.toon.toony),
+        cutoff,
+        0.0,
+    ]
+}
+
+fn upload(context: &Context, size: [u32; 2], rgba: &[u8]) -> wgpu::TextureView {
+    context
+        .device
+        .create_texture_with_data(
+            &context.queue,
+            &texture_descriptor(size, TEXTURE, wgpu::TextureUsages::TEXTURE_BINDING),
+            TextureDataOrder::LayerMajor,
+            rgba,
+        )
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn material_groups(
+    context: &Context,
+    layout: &wgpu::BindGroupLayout,
+    tree: &PartTree,
+    scene: &Scene,
+    options: &Options,
+) -> Result<Vec<wgpu::BindGroup>, Error> {
+    let device = &context.device;
+    let fallback = upload(context, [1, 1], &[u8::MAX; 4]);
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let materials: Vec<Option<&Material>> = scene
+        .shown
+        .iter()
+        .map(|part| part.mesh.material.as_ref().and_then(|name| tree.materials.get(name)))
+        .collect();
+    let mut views: BTreeMap<&str, wgpu::TextureView> = BTreeMap::new();
+    for texture in materials
+        .iter()
+        .flatten()
+        .flat_map(|material| [base_texture(material), shade_texture(material)])
+        .flatten()
+    {
+        let name = texture.image.as_str();
+        let image = tree
+            .images
+            .get(name)
+            .ok_or_else(|| Error::Gpu(format!("no image {name}")))?;
+        if !views.contains_key(name) {
+            let pixels = gpu(image::load_from_memory(&image.data))?.to_rgba8();
+            views.insert(
+                name,
+                upload(context, [pixels.width(), pixels.height()], pixels.as_raw()),
+            );
+        }
+    }
+    let pick = |texture: Option<&TextureRef>| {
+        texture
+            .and_then(|texture| views.get(texture.image.as_str()))
+            .unwrap_or(&fallback)
+    };
+    Ok(materials
+        .iter()
+        .map(|material| {
+            let values = uniform(device, &material_values(*material, options));
+            let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout,
+                entries: &[
+                    entry(0, values.as_entire_binding()),
+                    entry(
+                        1,
+                        wgpu::BindingResource::TextureView(pick(material.and_then(base_texture))),
+                    ),
+                    entry(
+                        2,
+                        wgpu::BindingResource::TextureView(pick(material.and_then(shade_texture))),
+                    ),
+                    entry(3, wgpu::BindingResource::Sampler(&sampler)),
+                ],
+            })
+        })
+        .collect())
+}
+
+fn geometry(device: &wgpu::Device, scene: &Scene) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
+    let mut vertices: Vec<[f32; 8]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut draws = Vec::new();
+    for part in &scene.shown {
+        let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
+        let first = u32::try_from(indices.len()).expect("indices fit");
+        vertices.extend(
+            part.points
+                .iter()
+                .zip(part.normals.iter())
+                .enumerate()
+                .map(|(vertex, (p, n))| {
+                    let [u, v] = part.mesh.uvs.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]);
+                    [p[0], p[1], p[2], n[0], n[1], n[2], u, v]
+                }),
+        );
+        indices.extend(part.mesh.indices.as_flattened());
+        draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
+    }
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    (
+        buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+        buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+        draws,
+    )
+}
+
+const fn extent([width, height]: [u32; 2]) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    }
+}
+
+const fn texture_descriptor(
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: None,
+        size: extent(size),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    }
+}
+
+fn readback(device: &wgpu::Device, width: u32, height: u32, bytes: u32) -> (wgpu::Buffer, u32) {
+    let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let row = (width * bytes).div_ceil(alignment) * alignment;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    (buffer, row)
+}
+
+fn collect<T: Pod>(
+    device: &wgpu::Device,
+    (buffer, row): &(wgpu::Buffer, u32),
+    [width, height]: [u32; 2],
+) -> Result<Vec<T>, Error> {
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| ());
+    gpu(device.poll(wgpu::PollType::wait_indefinitely()))?;
+    let data = gpu(buffer.slice(..).get_mapped_range())?;
+    let size = std::mem::size_of::<T>();
+    let used = width as usize * size;
+    Ok((0..height as usize)
+        .flat_map(|y| {
+            data[y * *row as usize..][..used]
+                .chunks_exact(size)
+                .map(bytemuck::pod_read_unaligned)
+        })
+        .collect())
+}
