@@ -1,5 +1,10 @@
 mod modeling;
-pub use modeling::{closest_points, garment_shell, hair_cards, transfer_weights};
+mod primitives;
+
+pub use modeling::{
+    closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,
+};
+pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,7 +16,7 @@ pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
 use kata_kernel::weights;
-pub use kata_kernel::weights::Skin;
+pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
 pub use kata_lib::mesh::Welded;
 use kata_lib::{gltf, intersect, mesh};
 use kata_model::{
@@ -58,6 +63,7 @@ const fn param(name: &'static str, help: &'static str) -> Param {
         name,
         help,
         default: None,
+        defaults: None,
         per_unit: None,
     }
 }
@@ -104,6 +110,11 @@ const LIMIT: Param = Param {
 };
 
 pub const OPS: &[OpSpec] = &[
+    primitives::APPEND,
+    primitives::STRIP,
+    primitives::PROFILE,
+    primitives::MERGE,
+    primitives::BLEND,
     modeling::CLOSEST,
     modeling::TRANSFER,
     modeling::HAIR,
@@ -132,7 +143,7 @@ pub const OPS: &[OpSpec] = &[
     op("part", "Read one part", &[PATH], &[]),
     op(
         "with_part",
-        "Return a new character with this part added or replaced",
+        "Add or replace this part. New arrays or edits to generated data receive agent provenance.",
         &[PATH, param("part", "the part value")],
         &["<path>/*"],
     ),
@@ -574,8 +585,18 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     })
 }
 
-pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
-    insert_part(tree.clone(), parse(path)?, mesh)
+pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
+    let path = parse(path)?;
+    let old = tree.parts.get(&path);
+    if old != Some(&mesh)
+        && mesh.source.as_ref().is_none_or(|source| {
+            source.params.get("path").is_some_and(|p| p != path.as_str())
+                || old.is_some_and(|prior| prior.source == mesh.source)
+        })
+    {
+        mark_edited(&mut mesh);
+    }
+    insert_part(tree.clone(), path, mesh)
 }
 
 fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
@@ -675,13 +696,7 @@ pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Vec<
 }
 
 pub fn limit_weights(joints: &[[u16; 4]], weights: &[[f32; 4]], limit: usize) -> Result<Skin, Error> {
-    if joints.len() != weights.len() {
-        return Err(Error::Input(format!(
-            "joints has {} rows and weights {}; they need the same",
-            joints.len(),
-            weights.len()
-        )));
-    }
+    primitives::matching_rows(joints.len(), weights.len())?;
     weights::limit(joints, weights, limit).map_err(|error| Error::Input(error.to_string()))
 }
 
@@ -1212,4 +1227,9 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         fields.insert("skeleton/inverse_binds".into(), bytes(&skeleton.inverse_binds));
     }
     fields
+}
+
+#[must_use]
+pub fn spec() -> Value {
+    serde_json::json!({"convention":kata_model::CONVENTION,"ops":OPS})
 }

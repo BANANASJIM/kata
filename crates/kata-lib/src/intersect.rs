@@ -9,9 +9,12 @@ type Point = Coord3D<f32>;
 
 #[must_use]
 pub fn surface(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Option<Surface> {
-    TriMesh::new(positions.iter().copied().map(Vector::from).collect(), faces.to_vec())
-        .ok()
-        .map(Surface)
+    triangles(positions, faces.to_vec()).ok().map(Surface)
+}
+
+pub(crate) fn triangles(positions: &[[f32; 3]], faces: Vec<[u32; 3]>) -> Result<TriMesh, String> {
+    TriMesh::new(positions.iter().copied().map(Vector::from).collect(), faces)
+        .map_err(|e| format!("need a surface with triangles: {e}"))
 }
 
 #[must_use]

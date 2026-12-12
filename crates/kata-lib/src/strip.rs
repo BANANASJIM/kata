@@ -1,4 +1,4 @@
-use glam::Vec3;
+use crate::mesh::vertex_normals;
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
@@ -16,14 +16,32 @@ impl Default for Profile {
 }
 
 impl Profile {
-    pub fn values(&self, field: &str, len: usize) -> Result<Vec<f32>, String> {
-        match self {
-            Self::Constant(value) => Ok(vec![*value; len]),
-            Self::Samples(samples) if samples.len() == len => Ok(samples.clone()),
-            Self::Samples(samples) => Err(format!(
+    fn checked(&self, field: &str, len: usize) -> Result<&Self, String> {
+        if let Self::Samples(samples) = self
+            && samples.len() != len
+        {
+            return Err(format!(
                 "{field} has {} samples; give one number or {len} samples",
                 samples.len()
-            )),
+            ));
+        }
+        Ok(self)
+    }
+
+    pub fn at(&self, field: &str, index: usize, len: usize) -> Result<f32, String> {
+        match self.checked(field, len)? {
+            Self::Constant(value) => Ok(*value),
+            Self::Samples(samples) => samples
+                .get(index)
+                .copied()
+                .ok_or_else(|| format!("no {field} sample {index}")),
+        }
+    }
+
+    pub fn values(&self, field: &str, len: usize) -> Result<Vec<f32>, String> {
+        match self.checked(field, len)? {
+            Self::Constant(value) => Ok(vec![*value; len]),
+            Self::Samples(samples) => Ok(samples.clone()),
         }
     }
 }
@@ -32,21 +50,25 @@ impl Profile {
 pub struct Strip {
     pub positions: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
-    seams: Vec<[usize; 2]>,
+    columns: usize,
     pub indices: Vec<[u32; 3]>,
 }
 
 impl Strip {
-    pub fn row(&mut self, points: &[[f32; 3]], v: f32, first: bool, closed: bool) -> Result<(), String> {
+    pub fn row(&mut self, points: &[[f32; 3]], v: f32, first: bool) -> Result<(), String> {
         if points.len() < 2 {
             return Err("a strip needs at least two columns".into());
         }
-        if closed {
-            self.seams
-                .push([self.positions.len(), self.positions.len() + points.len() - 1]);
+        if !first && self.columns != points.len() {
+            return Err(format!(
+                "expected {} columns from previous row, got {}; use first to start a strip",
+                self.columns,
+                points.len()
+            ));
         }
         let start = u32::try_from(self.positions.len()).map_err(|e| e.to_string())?;
         let n = u16::try_from(points.len() - 1).map_err(|_| "too many columns in strip")?;
+        self.columns = points.len();
         for i in 0..=n {
             self.uvs.push([f32::from(i) / f32::from(n), v]);
             if !first && i < n {
@@ -61,23 +83,11 @@ impl Strip {
 
     #[must_use]
     pub fn finish(self) -> Mesh {
-        let mut normals = vec![Vec3::ZERO; self.positions.len()];
-        for &face in &self.indices {
-            let [a, b, c] = face.map(|i| Vec3::from(self.positions[i as usize]));
-            let normal = (b - a).cross(c - a);
-            for i in face {
-                normals[i as usize] += normal;
-            }
-        }
-        for [a, b] in self.seams {
-            let normal = normals[a] + normals[b];
-            normals[a] = normal;
-            normals[b] = normal;
-        }
+        let normals = vertex_normals(&self.positions, &self.indices);
         Mesh {
             positions: self.positions.into(),
             indices: self.indices.into(),
-            normals: Some(normals.into_iter().map(|n| n.normalize_or_zero().to_array()).collect()),
+            normals: Some(normals),
             uvs: Some(self.uvs.into()),
             ..Mesh::default()
         }

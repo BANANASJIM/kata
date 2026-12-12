@@ -14,7 +14,6 @@ kata-model.workspace = true
 glam.workspace = true
 serde.workspace = true
 kata-kernel.workspace = true
-serde_json.workspace = true
 kata-lib.workspace = true
 
 [lints]

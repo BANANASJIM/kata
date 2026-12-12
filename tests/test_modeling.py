@@ -91,14 +91,18 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
     assert part.source is not None
     assert part.source["params"]["shell"]["region"] == "panel"
     points = kata.closest_points(ch, "body", part.positions, "panel")
-    assert all(p["signed_distance"] is None for p in points)
-    np.testing.assert_allclose([p["distance"] for p in points], [0.01, 0.01, 0.02, 0.03])
+    assert np.isnan(points["signed_distance"]).all()
+    np.testing.assert_allclose(points["distance"], [0.01, 0.01, 0.02, 0.03])
     assert part.joints is not None
     assert part.joints[:, 0].tolist() == [2, 1, 0, 1]
     assert part.attributes["_DROPPED_WEIGHT"].sum() == 0
-    edited = first.with_part("dress", part.replace(layer=-2, source=None))
-    assert kata.diff(first, edited).changed == ["dress/layer"]
-    assert kata.diff(first, edited).removed == ["dress/source"]
+    assert part.replace(source=None).source is None
+    assert unchanged(kata.diff(first, first.with_part("dress", part)))
+    edited = first.with_part("dress", part.replace(layer=-2))
+    assert kata.diff(first, edited).changed == ["dress/layer", "dress/source"]
+    assert edited.part("dress").source == {"op": "agent", "params": {}}
+    custom = {"op": "tailor", "params": {"fold": 2}}
+    assert first.with_part("dress", part.replace(source=custom)).part("dress").source == custom
     for name, character in [("first", first), ("second", second)]:
         kata.hair_cards(character, "hair.new", GROUP).save(tmp_path / f"{name}.glb")
     assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()
@@ -116,16 +120,16 @@ def test_region_is_local_and_retains_source_face_number() -> None:
     )
     ch = ch.with_part("body", body)
     points = [[0.25, 0.125, 0.25], [0.25, -0.25, 0.25]]
-    inside, outside = kata.closest_points(ch, "body", points)
-    assert inside["signed_distance"] < 0 < outside["signed_distance"]
-    hit = kata.closest_points(ch, "body", points, "side")[0]
-    assert hit["signed_distance"] is None
-    assert hit["face"] == 1
-    np.testing.assert_allclose(hit["point"], [0.25, 0, 0.25])
-    np.testing.assert_allclose(hit["barycentric"], [0.5, 0.25, 0.25])
-    skin = kata.transfer_weights(ch, "body", points, "side")[0]
-    assert skin["joints"] == [0, 1, 2, 0]
-    np.testing.assert_allclose(skin["weights"], [0.5, 0.25, 0.25, 0])
+    inside, outside = kata.closest_points(ch, "body", points)["signed_distance"]
+    assert inside < 0 < outside
+    hit = kata.closest_points(ch, "body", points, "side")
+    assert np.isnan(hit["signed_distance"]).all()
+    assert hit["face"].tolist() == [1, 1]
+    np.testing.assert_allclose(hit["point"][0], [0.25, 0, 0.25])
+    np.testing.assert_allclose(hit["barycentric"][0], [0.5, 0.25, 0.25])
+    skin = kata.transfer_weights(ch, "body", points, "side")
+    assert skin["joints"][0].tolist() == [0, 1, 2, 0]
+    np.testing.assert_allclose(skin["weights"][0], [0.5, 0.25, 0.25, 0])
 
 
 def test_closed_loft_duplicates_only_the_seam_and_keeps_ends_open() -> None:
@@ -161,7 +165,15 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
         (tmp_path / f"{flag}.json").write_text(json.dumps(value))
     hair = run([*args, f"--group={tmp_path}/group.json"])
     assert hair.returncode == 0
-    assert "hair.new/source" in json.loads(hair.stdout)["created"]
+    receipt = json.loads(hair.stdout)
+    assert "hair.new/source" in receipt["created"]
+    assert receipt["defaults"]["group"]["guides"]["outer"] == {
+        "thickness": 0,
+        "twist": 0,
+        "across": [1, 0, 0],
+        "sides": 8,
+    }
+    assert "sides" not in receipt["defaults"]["group"]["guides"]["inner"]
     dress = run(
         [
             binary,
@@ -174,13 +186,20 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
         ]
     )
     assert dress.returncode == 0
-    assert "dress/layer" in json.loads(dress.stdout)["created"]
+    receipt = json.loads(dress.stdout)
+    assert "dress/layer" in receipt["created"]
+    assert receipt["defaults"]["shell"] == {"region": None, "blend": None}
+    assert receipt["losses"] == {"unweighted": 0, "dropped": 0}
     expected = kata.garment_shell(kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP), "dress", SHELL)
     assert unchanged(kata.diff(expected, kata.load(tmp_path / "both.glb")[0]))
     for words, query in [(["surface", "closest"], kata.closest_points), (["skin", "transfer"], kata.transfer_weights)]:
         result = run([binary, *words, str(sample_glb), "--path=body", f"--points={tmp_path}/points.json"])
         assert result.returncode == 0
-        assert json.loads(result.stdout) == query(expected, "body", [[0, 1.6, 0.2]])
+        (record,) = json.loads(result.stdout)
+        columns = query(expected, "body", [[0, 1.6, 0.2]])
+        assert record.keys() == columns.keys()
+        for name, value in record.items():
+            np.testing.assert_allclose(columns[name][0], np.nan if value is None else value)
 
 
 def test_numpy_guides_can_use_independent_chains() -> None:
@@ -208,4 +227,133 @@ def test_interior_loft_moves_out_of_a_closed_body() -> None:
     np.testing.assert_allclose(panel.positions[:, 2], -0.03)
     probes = np.vstack((panel.positions, panel.positions[panel.indices].mean(axis=1)))
     hits = kata.closest_points(ch, "body", probes)
-    np.testing.assert_allclose([hit["signed_distance"] for hit in hits], 0.03)
+    np.testing.assert_allclose(hits["signed_distance"], 0.03)
+
+
+def test_welded_topology_keeps_original_corner_bindings() -> None:
+    vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    positions = vertices[[0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]]
+    faces = np.arange(12).reshape(-1, 3)
+    points = [[0.25, 0.125, 0.25], [0.25, -0.25, 0.25]]
+    hits = kata.closest_points(positions, faces, points)
+    np.testing.assert_allclose(hits["signed_distance"], [-0.125, 0.25])
+    np.testing.assert_array_equal(hits["face"], [1, 1])
+    np.testing.assert_allclose(hits["barycentric"], [[0.5, 0.25, 0.25]] * 2)
+    joints = np.zeros((12, 4), dtype=np.uint16)
+    joints[3:6, 0] = [2, 1, 0]
+    body = kata.Part(positions, faces, joints=joints, weights=[[1, 0, 0, 0]] * 12)
+    skin = kata.transfer_weights(sample().with_part("body", body), "body", points)
+    np.testing.assert_array_equal(skin["joints"], [[2, 0, 1, 0]] * 2)
+    np.testing.assert_allclose(skin["weights"], [[0.5, 0.25, 0.25, 0]] * 2)
+
+
+def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+    ch = sample()
+    ch = ch.with_part("body", ch.part("body").replace(weights=np.zeros((4, 4))))
+    part = kata.garment_shell(ch, "panel", SHELL).part("panel")
+    assert part.weights is not None
+    np.testing.assert_array_equal(part.weights, np.zeros((4, 4)))
+    np.testing.assert_array_equal(part.attributes["_DROPPED_WEIGHT"], np.ones((4, 1)))
+    ch.save(tmp_path / "input.glb")
+    (tmp_path / "shell.json").write_text(json.dumps(SHELL))
+    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
+    result = run(
+        [
+            binary,
+            "garment",
+            "shell",
+            str(tmp_path / "input.glb"),
+            str(tmp_path / "out.glb"),
+            "--path=panel",
+            f"--shell={tmp_path}/shell.json",
+        ]
+    )
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["losses"] == {"unweighted": 4, "dropped": 4}
+
+
+def test_joint_blend_across_a_span_and_writable_samples() -> None:
+    across = {"ramps": [{"axis": "x", "start": 0, "end": 0.1}]}
+    down = {"ramps": [{"axis": "y", "start": 1.6, "end": 1.5}, {"axis": "z", "start": 0, "end": 0.04}]}
+    legs = {"from": "hips", "to": "spine", "amount": across}
+    blend = {"target": legs, "amount": down}
+    ch = sample()
+    params = {**SHELL, "blend": blend}
+    result = kata.garment_shell(ch, "panel", params)
+    part = result.part("panel")
+    assert part.source is not None
+    assert part.weights is not None
+    assert part.joints is not None
+    np.testing.assert_array_equal(part.joints[:, 0], [2, 2, 0, 1])
+    np.testing.assert_allclose(part.weights[:, 0], [1, 1, 0.5, 0.75])
+    resolved = part.source["params"]["shell"]
+    assert unchanged(kata.diff(result, kata.garment_shell(ch, "panel", resolved)))
+    resolved["blend"]["amount"] = [1, 0, 1, 0]
+    sample_part = kata.garment_shell(ch, "panel", resolved).part("panel")
+    assert sample_part.joints is not None
+    np.testing.assert_array_equal(sample_part.joints[:, 0], [0, 2, 0, 2])
+    with pytest.raises(ValueError, match="no blend joint"):
+        kata.garment_shell(ch, "panel", {**params, "blend": {"target": "missing", "amount": 1}})
+
+
+def test_building_blocks_and_provenance() -> None:
+    rows = np.array([[[0, y, 1], [1, y, 0], [0, y, -1], [-1, y, 0], [0, y, 1]] for y in [1, 0]])
+    part = kata.strip(rows, kata.profile([0, 1], 2))
+    assert part.normals is not None
+    np.testing.assert_array_equal(part.normals[[0, 5]], part.normals[[4, 9]])
+    np.testing.assert_allclose(kata.profile(0.25, 3), [0.25] * 3)
+    with pytest.raises(ValueError, match="row 1"):
+        kata.strip([rows[0], rows[1, :2]], [0, 1])
+    joints, weights = kata.merge_weights([[2, 1, 2, 0]], [[0.25, 0.5, 0.25, 0]])
+    np.testing.assert_array_equal(joints, [[2, 1, 0, 0]])
+    np.testing.assert_array_equal(weights, [[0.5, 0.5, 0, 0]])
+    skin = kata.blend_weights(np.array([[4, 5, 3, 4, 2, 1]]), np.array([[0.125, 0.125, 0.25, 0.125, 0.125, 0.25]]))
+    np.testing.assert_array_equal(skin["joints"], [[1, 3, 4, 2]])
+    np.testing.assert_allclose(skin["dropped"], [0.125])
+    ch = kata.append_chains(sample(), "head", [[("hair root / 1", [0, 1, 0])]])
+    new = kata.hair_cards(
+        ch,
+        "locks",
+        {"head": "hair root / 1", "guides": {"s": LOCK}, "chains": {"c": {"guides": ["s"], "joints": ["x / y"]}}},
+    )
+    assert new.skeleton is not None
+    assert new.skeleton.parents.tolist()[-2:] == [2, 3]
+    original = new.part("locks")
+    assert original.source is not None
+    guide = original.source["params"]["group"]["guides"]["s"]
+    spec = next(op for op in kata.spec()["ops"] if op["name"] == "hair_cards")
+    defaults = spec["params"][-1]["defaults"]["guides"]["*"]
+    assert defaults.items() <= guide.items()
+    agent = {"op": "agent", "params": {}}
+    assert original.replace(positions=original.positions + 1).source == agent
+    assert new.with_part("copy", original).part("copy").source == agent
+    assert original.source["op"] == "hair_cards"
+
+
+def test_primitive_commands(sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
+
+    def inputs(**data: object) -> list[str]:
+        for name, value in data.items():
+            (tmp_path / name).write_text(json.dumps(value))
+        return [f"--{name}={tmp_path / name}" for name in data]
+
+    def command(*args: str) -> str:
+        result = run([binary, *args])
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    assert json.loads(command("surface", "profile", *inputs(value=0.5), "--count=2")) == [0.5, 0.5]
+    rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
+    strip = json.loads(command("surface", "strip", *inputs(rows=rows, v=[0, 1])))
+    assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
+    assert strip["source"]["op"] == "strip"
+    flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
+    assert json.loads(command("skin", "merge", *flags))["weights"] == [[0.75, 0.25, 0, 0]]
+    assert json.loads(command("skin", "blend", *flags, "--limit=1"))[0]["dropped"] == 0.25
+    dest = tmp_path / "joints.glb"
+    chains = [[["new joint", [0, 1, 0]]]]
+    command("skeleton", "append", str(sample_glb), str(dest), "--parent=head", *inputs(chains=chains))
+    skeleton = kata.load(dest)[0].skeleton
+    assert skeleton is not None
+    assert skeleton.names[-1] == "new joint"

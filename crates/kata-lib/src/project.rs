@@ -47,9 +47,10 @@ impl Projector {
                 mesh.positions.len()
             ));
         }
-        let vertices = mesh.positions.iter().copied().map(Vector::from).collect();
-        let mut surface = TriMesh::new(vertices, indices).map_err(|e| format!("need a surface with triangles: {e}"))?;
-        let closed = surface.set_flags(TriMeshFlags::HALF_EDGE_TOPOLOGY).is_ok()
+        let mut surface = crate::intersect::triangles(&mesh.positions, indices)?;
+        let closed = surface
+            .set_flags(TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::HALF_EDGE_TOPOLOGY)
+            .is_ok()
             && surface
                 .topology()
                 .is_some_and(|t| t.half_edges.iter().all(|edge| edge.twin != u32::MAX));

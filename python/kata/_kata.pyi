@@ -13,6 +13,8 @@ __all__ = [
     "Render",
     "Report",
     "Skeleton",
+    "append_chains",
+    "blend_weights",
     "boundary_loops",
     "check",
     "closest_points",
@@ -26,14 +28,17 @@ __all__ = [
     "intersecting_faces",
     "limit_weights",
     "load",
+    "merge_weights",
     "pack_weights",
     "part_path",
     "pose",
+    "profile",
     "prune_joints",
     "rename_joints",
     "render",
     "retarget",
     "spec",
+    "strip",
     "transfer_weights",
     "vertex_normals",
     "weld",
@@ -252,9 +257,16 @@ def limit_weights(joints: ArrayLike, weights: ArrayLike, limit: int = 4) -> tupl
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], _Floats]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Character: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Character: ...
+def append_chains(
+    character: Character, parent: str, chains: Sequence[Sequence[tuple[str, ArrayLike]]]
+) -> Character: ...
+def profile(value: ArrayLike, count: int) -> _Floats: ...
+def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
+def merge_weights(joints: ArrayLike, weights: ArrayLike) -> tuple[NDArray[np.uint16], _Floats]: ...
+def blend_weights(joints: ArrayLike, weights: ArrayLike, limit: int = 4) -> dict[str, NDArray[Any]]: ...
 def closest_points(
-    character: Character, path: str, points: ArrayLike, region: str | None = None
-) -> list[dict[str, Any]]: ...
+    character: Character | ArrayLike, path: str | ArrayLike, points: ArrayLike, region: str | None = None
+) -> dict[str, NDArray[Any]]: ...
 def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
-) -> list[dict[str, Any]]: ...
+) -> dict[str, NDArray[Any]]: ...

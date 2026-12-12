@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use glam::{Mat4, Quat, Vec3};
-use kata_kernel::skin::blend;
-use kata_kernel::strip::{Profile, Strip};
-use kata_model::{Column, Mesh, SemanticPath, Skeleton, Source};
+use glam::{Quat, Vec3};
+use kata_kernel::skeleton::append_chains;
+use kata_kernel::weights::{INFLUENCES, pack_row};
+use kata_lib::strip::{Profile, Strip};
+use kata_model::{Column, Mesh, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,9 +26,14 @@ pub struct Guide {
     pub thickness: Profile,
     #[serde(default)]
     pub twist: Profile,
-    pub across: Option<[f32; 3]>,
+    #[serde(default = "default_across")]
+    pub across: [f32; 3],
     #[serde(default = "default_sides")]
     pub sides: u16,
+}
+
+const fn default_across() -> [f32; 3] {
+    Vec3::X.to_array()
 }
 
 const fn default_sides() -> u16 {
@@ -101,7 +106,7 @@ impl Cards {
             return Err("a thick section needs at least three sides".into());
         }
         let mut tangent = curve.tangent(0);
-        let mut side = Vec3::from(guide.across.unwrap_or(Vec3::X.to_array()))
+        let mut side = Vec3::from(guide.across)
             .reject_from_normalized(tangent)
             .try_normalize()
             .unwrap_or_else(|| tangent.any_orthonormal_vector());
@@ -124,16 +129,20 @@ impl Cards {
                 row.extend([(point - x).to_array(), (point + x).to_array()]);
             }
             let v = curve.lengths[i];
-            self.strip.row(&row, v, i == 0, solid)?;
+            self.strip.row(&row, v, i == 0)?;
             if !drivers.is_empty() {
                 let last = u16::try_from(drivers.len() - 1).map_err(|e| e.to_string())?;
                 let position = v * f32::from(last);
                 let a = (0..last).take_while(|&k| f32::from(k + 1) <= position).count();
                 let fraction = position.fract();
-                let weights = blend([
-                    (drivers[a], 1.0 - fraction),
-                    (drivers[(a + 1).min(usize::from(last))], fraction),
-                ])?;
+                let weights = pack_row(
+                    [
+                        (drivers[a], 1.0 - fraction),
+                        (drivers[(a + 1).min(usize::from(last))], fraction),
+                    ],
+                    INFLUENCES,
+                )
+                .map_err(|e| e.to_string())?;
                 self.joints.resize(self.strip.positions.len(), weights.joints);
                 self.weights.resize(self.strip.positions.len(), weights.weights);
             }
@@ -149,15 +158,7 @@ fn bind<'a>(
     chains: &'a BTreeMap<SemanticPath, Chain>,
     curves: &BTreeMap<&SemanticPath, Curve>,
 ) -> Result<BTreeMap<&'a SemanticPath, Column<u16>>, String> {
-    let mut drivers = BTreeMap::new();
-    let mut taken: BTreeSet<_> = skeleton.names.iter().cloned().collect();
-    let mut names = skeleton.names.to_vec();
-    let mut parents = skeleton.parents.to_vec();
-    let mut translations = skeleton.translations.to_vec();
-    let mut rotations = skeleton.rotations.to_vec();
-    let mut scales = skeleton.scales.to_vec();
-    let mut binds = skeleton.inverse_binds.to_vec();
-    let head_bind = Mat4::from_cols_array_2d(&binds[usize::from(head)]).transpose();
+    let mut layout = Vec::new();
     for (name, chain) in chains {
         let first = chain
             .guides
@@ -168,31 +169,18 @@ fn bind<'a>(
             .ok_or_else(|| format!("chain {name}: no guide {first}"))?;
         let count =
             u16::try_from(chain.joints.len()).map_err(|_| format!("chain {name}: joint indices must fit u16"))?;
-        let mut last = Vec3::ZERO;
-        let mut ids = vec![head];
-        for (i, joint) in (0..count).zip(&chain.joints) {
-            let id = u16::try_from(names.len()).map_err(|_| "joint indices must fit u16")?;
-            let point = head_bind.transform_point3(curve.sample(f32::from(i) / f32::from(count)));
-            let joint = format!("{path}.{name}.{joint}");
-            if !taken.insert(joint.clone()) {
-                return Err(format!(
-                    "joint {joint} already exists; choose a unique chain or joint name"
-                ));
-            }
-            names.push(joint);
-            parents.push(i32::from(ids[usize::from(i)]));
-            translations.push((point - last).to_array());
-            rotations.push(Quat::IDENTITY.to_array());
-            scales.push(Vec3::ONE.to_array());
-            binds.push(
-                (Mat4::from_translation(-point) * head_bind)
-                    .transpose()
-                    .to_cols_array_2d(),
-            );
-            ids.push(id);
-            last = point;
-        }
-        let ids: Column<_> = ids.into();
+        layout.push(
+            (0..count)
+                .zip(&chain.joints)
+                .map(|(i, joint)| {
+                    let position = curve.sample(f32::from(i) / f32::from(count));
+                    (format!("{path}.{name}.{joint}"), position.to_array())
+                })
+                .collect(),
+        );
+    }
+    let mut drivers = BTreeMap::new();
+    for ((name, chain), ids) in chains.iter().zip(append_chains(skeleton, head, &layout)?) {
         for guide in &chain.guides {
             if !curves.contains_key(guide) {
                 return Err(format!("chain {name}: no guide {guide}"));
@@ -202,14 +190,6 @@ fn bind<'a>(
             }
         }
     }
-    *skeleton = Skeleton {
-        names: names.into(),
-        parents: parents.into(),
-        translations: translations.into(),
-        rotations: rotations.into(),
-        scales: scales.into(),
-        inverse_binds: binds.into(),
-    };
     Ok(drivers)
 }
 
@@ -266,13 +246,6 @@ pub fn cards(
             regions,
             joints: head.map(|_| cards.joints.into()),
             weights: head.map(|_| cards.weights.into()),
-            source: Some(
-                Source {
-                    op: "hair_cards".into(),
-                    params: json!({"path":path,"group":group}),
-                }
-                .into(),
-            ),
             ..cards.strip.finish()
         },
         skeleton,

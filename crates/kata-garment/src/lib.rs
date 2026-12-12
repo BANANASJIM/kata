@@ -1,10 +1,14 @@
+pub mod blend;
+
+use blend::{Blend, Sample};
 use glam::Vec3;
-use kata_kernel::skin::transfer;
-use kata_kernel::strip::{Profile, Strip};
+use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
 use kata_lib::project::Projector;
-use kata_model::{Attribute, Mesh, SemanticPath, Source};
+use kata_lib::strip::{Profile, Strip};
+use kata_model::{Attribute, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+
+pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +19,7 @@ pub struct Shell {
     pub rows: Vec<Row>,
     #[serde(default)]
     pub open: bool,
+    pub blend: Option<Blend>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -60,7 +65,7 @@ fn fit(shell: &Shell, surface: &Projector, i: usize) -> Result<Vec<[f32; 3]>, St
     Ok(points)
 }
 
-pub fn loft(path: &SemanticPath, body: &Mesh, shell: &Shell) -> Result<Mesh, String> {
+pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String> {
     let rows = shell.rows.len();
     if rows < 2 {
         return Err("a loft needs at least two rows".into());
@@ -78,24 +83,34 @@ pub fn loft(path: &SemanticPath, body: &Mesh, shell: &Shell) -> Result<Mesh, Str
     let last = u16::try_from(rows - 1).map_err(|_| "too many rows")?;
     for i in 0..=last {
         let points = fit(shell, &surface, usize::from(i)).map_err(|e| format!("row {i}: {e}"))?;
-        strip.row(&points, f32::from(i) / f32::from(last), i == 0, !shell.open)?;
+        strip.row(&points, f32::from(i) / f32::from(last), i == 0)?;
     }
     let mut mesh = strip.finish();
     mesh.layer = Some(shell.layer);
-    mesh.source = Some(
-        Source {
-            op: "garment_shell".into(),
-            params: json!({"path":path,"shell":shell}),
-        }
-        .into(),
-    );
-    if body.weights.is_some() {
+    if body.weights.is_some() || shell.blend.is_some() {
+        let stride = columns + usize::from(!shell.open);
         let mut joints = Vec::new();
         let mut weights = Vec::new();
         let mut dropped = Vec::new();
         for (i, &point) in mesh.positions.iter().enumerate() {
-            let result = transfer(body, surface.closest(point).anchor)
-                .map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?;
+            let mut influences = if body.weights.is_some() {
+                interpolate(body, surface.closest(point).anchor)
+                    .map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?
+            } else {
+                Vec::new()
+            };
+            if let Some(blend) = &shell.blend {
+                let sample = Sample {
+                    names,
+                    position: point,
+                    index: i / stride * columns + (i % stride) % columns,
+                    count: rows * columns,
+                };
+                blend
+                    .apply(&sample, &mut influences)
+                    .map_err(|e| format!("vertex {i}: {e}"))?;
+            }
+            let result = pack_row(influences, INFLUENCES).map_err(|e| e.to_string())?;
             joints.push(result.joints);
             weights.push(result.weights);
             dropped.push(result.dropped);
@@ -103,7 +118,7 @@ pub fn loft(path: &SemanticPath, body: &Mesh, shell: &Shell) -> Result<Mesh, Str
         mesh.joints = Some(joints.into());
         mesh.weights = Some(weights.into());
         mesh.attributes.insert(
-            "_DROPPED_WEIGHT".into(),
+            DROPPED_WEIGHT.into(),
             Attribute {
                 width: 1,
                 values: dropped.into(),

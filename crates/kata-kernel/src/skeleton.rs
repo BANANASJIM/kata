@@ -1,0 +1,54 @@
+use std::collections::BTreeSet;
+
+use glam::{Mat4, Quat, Vec3};
+use kata_model::{Column, Skeleton};
+
+pub fn append_chains(
+    skeleton: &mut Skeleton,
+    parent: u16,
+    chains: &[Vec<(String, [f32; 3])>],
+) -> Result<Vec<Column<u16>>, String> {
+    let mut taken: BTreeSet<_> = skeleton.names.iter().map(String::as_str).collect();
+    let mut names = skeleton.names.to_vec();
+    let mut parents = skeleton.parents.to_vec();
+    let mut translations = skeleton.translations.to_vec();
+    let mut rotations = skeleton.rotations.to_vec();
+    let mut scales = skeleton.scales.to_vec();
+    let mut binds = skeleton.inverse_binds.to_vec();
+    let bind = binds
+        .get(usize::from(parent))
+        .ok_or_else(|| format!("no parent joint {parent}"))?;
+    let bind = Mat4::from_cols_array_2d(bind).transpose();
+    let mut paths = Vec::new();
+    for chain in chains {
+        let mut last = Vec3::ZERO;
+        let mut previous = parent;
+        let mut ids = vec![parent];
+        for (joint, position) in chain {
+            let id = u16::try_from(names.len()).map_err(|_| "joint indices must fit u16")?;
+            if !taken.insert(joint) {
+                return Err(format!("joint {joint} already exists; choose a unique joint name"));
+            }
+            let point = bind.transform_point3(Vec3::from(*position));
+            names.push(joint.clone());
+            parents.push(i32::from(previous));
+            translations.push((point - last).to_array());
+            rotations.push(Quat::IDENTITY.to_array());
+            scales.push(Vec3::ONE.to_array());
+            binds.push((Mat4::from_translation(-point) * bind).transpose().to_cols_array_2d());
+            ids.push(id);
+            previous = id;
+            last = point;
+        }
+        paths.push(ids.into());
+    }
+    *skeleton = Skeleton {
+        names: names.into(),
+        parents: parents.into(),
+        translations: translations.into(),
+        rotations: rotations.into(),
+        scales: scales.into(),
+        inverse_binds: binds.into(),
+    };
+    Ok(paths)
+}

@@ -219,6 +219,7 @@ impl Part {
         source: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut mesh = Mesh::default();
+        kata_ops::mark_edited(&mut mesh);
         let values = [
             Some(positions),
             Some(indices),
@@ -246,6 +247,9 @@ impl Part {
     #[pyo3(signature = (**changes))]
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut mesh = self.0.clone();
+        if changes.is_some_and(|fields| !fields.is_empty()) {
+            kata_ops::mark_edited(&mut mesh);
+        }
         for (field, value) in changes.into_iter().flatten() {
             set(&mut mesh, &field.extract::<String>()?, &value)?;
         }
@@ -984,20 +988,63 @@ fn garment_shell(py: Python<'_>, character: &Character, path: &str, shell: &Boun
         .map_err(error)
 }
 
+fn matrix<T: Element + Copy, const N: usize>(
+    py: Python<'_>,
+    rows: impl Iterator<Item = [T; N]>,
+) -> PyResult<Bound<'_, PyAny>> {
+    let values: Vec<_> = rows.collect();
+    owned(py, values.as_flattened(), &[values.len(), N])
+}
+
+fn vector<T: Element + Copy>(py: Python<'_>, values: impl Iterator<Item = T>) -> PyResult<Bound<'_, PyAny>> {
+    let values: Vec<_> = values.collect();
+    owned(py, &values, &[values.len()])
+}
+
+fn weight_columns<'py>(py: Python<'py>, rows: &[kata_ops::Weights]) -> PyResult<Bound<'py, PyDict>> {
+    let result = PyDict::new(py);
+    result.set_item("joints", matrix(py, rows.iter().map(|row| row.joints))?)?;
+    result.set_item("weights", matrix(py, rows.iter().map(|row| row.weights))?)?;
+    result.set_item("dropped", vector(py, rows.iter().map(|row| row.dropped))?)?;
+    Ok(result)
+}
+
 #[pyfunction]
 #[pyo3(signature=(character,path,points,region=None))]
 fn closest_points<'py>(
     py: Python<'py>,
-    character: &Character,
-    path: &str,
+    character: &Bound<'py, PyAny>,
+    path: &Bound<'py, PyAny>,
     points: &Bound<'py, PyAny>,
     region: Option<&str>,
-) -> PyResult<Bound<'py, PyAny>> {
+) -> PyResult<Bound<'py, PyDict>> {
     let points = column(points, "points", "float32")?;
-    let results = py
-        .detach(|| kata_ops::closest_points(&character.0, path, &points, region))
-        .map_err(error)?;
-    to_python(py, &results)
+    let hits = if let Ok(ch) = character.cast::<Character>() {
+        let tree = &ch.get().0;
+        let path = path.extract::<String>()?;
+        py.detach(|| kata_ops::closest_points(tree, &path, &points, region))
+    } else {
+        let surface = Mesh {
+            positions: column(character, "positions", "float32")?,
+            indices: column(path, "faces", "uint32")?,
+            ..Mesh::default()
+        };
+        py.detach(|| kata_ops::project_points(&surface, "surface", &points, region))
+    }
+    .map_err(error)?;
+    let result = PyDict::new(py);
+    result.set_item("point", matrix(py, hits.iter().map(|row| row.point))?)?;
+    result.set_item("face", vector(py, hits.iter().map(|row| row.anchor.face))?)?;
+    result.set_item(
+        "barycentric",
+        matrix(py, hits.iter().map(|row| row.anchor.barycentric))?,
+    )?;
+    result.set_item("distance", vector(py, hits.iter().map(|row| row.distance))?)?;
+    result.set_item(
+        "signed_distance",
+        vector(py, hits.iter().map(|row| row.signed_distance.unwrap_or(f32::NAN)))?,
+    )?;
+    Ok(result)
 }
 
 #[pyfunction]
@@ -1008,12 +1055,60 @@ fn transfer_weights<'py>(
     path: &str,
     points: &Bound<'py, PyAny>,
     region: Option<&str>,
-) -> PyResult<Bound<'py, PyAny>> {
+) -> PyResult<Bound<'py, PyDict>> {
     let points = column(points, "points", "float32")?;
     let results = py
         .detach(|| kata_ops::transfer_weights(&character.0, path, &points, region))
         .map_err(error)?;
-    to_python(py, &results)
+    weight_columns(py, &results)
+}
+
+#[pyfunction]
+fn profile<'py>(py: Python<'py>, value: &Bound<'py, PyAny>, count: usize) -> PyResult<Bound<'py, PyAny>> {
+    let values = kata_ops::profile(&from_python(value, "value")?, count).map_err(error)?;
+    owned(py, &values, &[count])
+}
+
+#[pyfunction]
+fn strip(rows: &Bound<'_, PyAny>, v: &Bound<'_, PyAny>) -> PyResult<Part> {
+    let v = array(v, "v", "float32", &[])?;
+    let points: Vec<_> = from_python(rows, "rows")?;
+    kata_ops::strip(&points, &v).map(Part).map_err(error)
+}
+
+#[pyfunction]
+fn append_chains(character: &Character, parent: &str, chains: &Bound<'_, PyAny>) -> PyResult<Character> {
+    let chains: Vec<_> = from_python(chains, "chains")?;
+    kata_ops::append_chains(&character.0, parent, &chains)
+        .map(Character)
+        .map_err(error)
+}
+
+#[pyfunction]
+fn merge_weights<'py>(
+    py: Python<'py>,
+    joints: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let joints = column(joints, "joints", "uint16")?;
+    let weights = column(weights, "weights", "float32")?;
+    skin(py, &kata_ops::merge_weights(&joints, &weights).map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature=(joints, weights, limit=4))]
+fn blend_weights<'py>(
+    py: Python<'py>,
+    joints: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    limit: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let joints: Vec<Vec<u16>> = joints.extract()?;
+    let weights: Vec<Vec<f32>> = weights.extract()?;
+    let result = py
+        .detach(|| kata_ops::blend_weights(&joints, &weights, limit))
+        .map_err(error)?;
+    weight_columns(py, &result)
 }
 
 #[pyfunction]
@@ -1021,21 +1116,9 @@ fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::DEFAULT_POSES)
 }
 
-#[derive(serde::Serialize)]
-struct Spec {
-    convention: kata_model::Convention,
-    ops: &'static [kata_model::OpSpec],
-}
-
 #[pyfunction]
 fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(
-        py,
-        &Spec {
-            convention: kata_model::CONVENTION,
-            ops: kata_ops::OPS,
-        },
-    )
+    to_python(py, &kata_ops::spec())
 }
 
 #[pymodule]
@@ -1047,6 +1130,11 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Skeleton>()?;
     module.add_class::<Report>()?;
     module.add_class::<Diff>()?;
+    module.add_function(wrap_pyfunction!(append_chains, module)?)?;
+    module.add_function(wrap_pyfunction!(blend_weights, module)?)?;
+    module.add_function(wrap_pyfunction!(merge_weights, module)?)?;
+    module.add_function(wrap_pyfunction!(profile, module)?)?;
+    module.add_function(wrap_pyfunction!(strip, module)?)?;
     module.add_function(wrap_pyfunction!(closest_points, module)?)?;
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;

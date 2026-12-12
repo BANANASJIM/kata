@@ -559,7 +559,6 @@ dependencies = [
  "kata-lib",
  "kata-model",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -568,9 +567,9 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "kata-kernel",
+ "kata-lib",
  "kata-model",
  "serde",
- "serde_json",
 ]
 
 [[package]]

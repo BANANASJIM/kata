@@ -40,11 +40,13 @@ def test_agent_built_skinned_part_joins_a_loaded_model(sample_glb: Path, tmp_pat
         "hair.ribbon/morphs.flutter.positions",
         "hair.ribbon/positions",
         "hair.ribbon/regions.tip",
+        "hair.ribbon/source",
         "hair.ribbon/weights",
     ]
     back = reloaded.part("hair.ribbon")
     assert back.positions.tobytes() == ribbon.positions.tobytes()
     assert back.landmarks == ribbon.landmarks
+    assert back.source == {"op": "agent", "params": {}}
 
 
 def test_values_are_read_only_and_edits_return_new_values(sample_glb: Path) -> None:

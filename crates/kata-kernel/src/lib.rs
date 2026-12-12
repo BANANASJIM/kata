@@ -1,6 +1,5 @@
+pub mod skeleton;
 pub mod weights;
-pub mod skin;
-pub mod strip;
 
 use std::collections::BTreeMap;
 
