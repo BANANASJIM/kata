@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -29,18 +30,21 @@ def test_python_example_prints_what_it_says(sample_glb: Path, monkeypatch: pytes
 
 def test_shell_example_runs(sample_glb: Path, cargo_metadata: dict[str, Any]) -> None:
     binary = Path(cargo_metadata["target_directory"]) / "debug"
-    env = {**os.environ, "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}"}
+    path = f"{binary}{os.pathsep}{os.environ['PATH']}"
+    bash = shutil.which("bash", path=path)
+    assert bash
     sample_glb.with_name("out.glb").write_bytes(sample_glb.read_bytes())
     outputs = [
         subprocess.run(  # noqa: S603
-            ["bash", "-c", line],  # noqa: S607
+            [bash, "-o", "pipefail", "-c", line],
             cwd=sample_glb.parent,
-            env=env,
+            env={**os.environ, "PATH": path},
             capture_output=True,
             text=True,
-            check=True,
+            check=False,
         )
         for line in block("sh").splitlines()
     ]
+    assert [(o.returncode, o.stderr) for o in outputs] == [(0, "")] * len(outputs)
     assert outputs[0].stdout.split() == ["path", "body", "hair.bangs", "hair.tail"]
     assert outputs[1].stdout.splitlines()[0] == "0.0,1.5,0.0"
