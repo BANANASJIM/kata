@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,16 @@ PNG = b"\x89PNG\r\n\x1a\n"
 CHANNELS = {"color": (4, np.uint8), "depth": (None, np.float32), "normal": (3, np.float32), "id": (2, np.int32)}
 
 
+def draw(character: kata.Character, recipe: str | Mapping[str, Any], **kwargs: Any) -> kata.Render:  # noqa: ANN401
+    return kata.render(character, recipe, **({"backend": "cpu", "size": (64, 64)} | kwargs))
+
+
 def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
-    render = kata.render(character, "front", size=(64, 64))
+    render = draw(
+        character,
+        "front",
+    )
     assert set(render.channels) == set(CHANNELS)
     for name, (width, dtype) in CHANNELS.items():
         array = render.channels[name]
@@ -27,14 +35,22 @@ def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) 
     hit = ids[..., 0] >= 0
     assert hit.any()
     assert set(np.unique(ids[hit][:, 0])) <= set(range(len(render.parts)))
-    assert sum(render.pixels.values()) == hit.sum()
+    assert sum(part["pixels"] for part in render.summary["parts"]) == hit.sum()
+    assert render.summary["adapter"]["kind"] == "Cpu"
+    assert render.summary["defaults"]
     assert np.isfinite(render.channels["depth"][hit]).all()
     assert render.png("color").startswith(PNG)
 
 
 def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
-    first, second = (kata.render(character, "three_quarter", size=(64, 64)) for _ in range(2))
+    first, second = (
+        draw(
+            character,
+            "three_quarter",
+        )
+        for _ in range(2)
+    )
     for name in CHANNELS:
         assert first.png(name) == second.png(name)
         assert np.array_equal(first.channels[name], second.channels[name], equal_nan=True)
@@ -43,35 +59,113 @@ def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
 def test_a_pose_moves_the_pixels(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     nod = {"name": "nod", "joints": {"head": {"axis": [0, 0, 1], "degrees": 90}}}
-    rest = kata.render(character, "front", size=(64, 64), channels=["id"])
-    nodded = kata.render(character, "front", pose=nod, size=(64, 64), channels=["id"])
+    rest = draw(
+        character,
+        "front",
+        channels=["id"],
+    )
+    nodded = draw(
+        character,
+        "front",
+        pose=nod,
+        channels=["id"],
+    )
     assert not np.array_equal(rest.channels["id"], nodded.channels["id"])
 
 
 def test_a_part_or_a_finding_frames_the_view_and_a_crop_is_a_window(sample_glb: Path) -> None:
     character = crossed(sample_glb)
     finding = next(f for f in kata.check(character)["findings"] if f["kind"] == "intersection")
-    framed = kata.render(character, "detail", at=finding["at"], radius=2 * finding["size"], size=(64, 64))
-    assert framed.pixels
-    only = kata.render(character, "front", part="hair.tail", isolate=True, size=(64, 64))
-    assert only.parts == ["hair.tail"]
-    window = kata.render(character, "front", size=(64, 64), crop=(8, 16, 32, 16))
-    assert window.channels["color"].shape == (16, 32, 4)
-    assert kata.render(character, "front", size=(64, 64)).channels["id"][16:32, 8:40].tolist() == (
-        window.channels["id"].tolist()
+    framed = draw(
+        character,
+        "detail",
+        at=finding["at"],
+        radius=2 * finding["size"],
     )
+    assert any(part["pixels"] for part in framed.summary["parts"])
+    only = draw(
+        character,
+        "front",
+        part="hair.tail",
+        isolate=True,
+    )
+    assert only.parts == ["hair.tail"]
+    window = draw(
+        character,
+        "front",
+        crop=(8, 16, 32, 16),
+    )
+    assert window.channels["color"].shape == (16, 32, 4)
+    assert draw(
+        character,
+        "front",
+    ).channels["id"][16:32, 8:40].tolist() == (window.channels["id"].tolist())
 
 
 def test_bad_inputs_say_what_to_do(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     with pytest.raises(ValueError, match="matches no part; parts: body"):
-        kata.render(character, "front", part="cape")
+        draw(
+            character,
+            "front",
+            part="cape",
+        )
     with pytest.raises(ValueError, match="at needs radius"):
-        kata.render(character, "front", at=(0, 0, 0))
+        draw(
+            character,
+            "front",
+            at=(0, 0, 0),
+        )
     with pytest.raises(ValueError, match="no recipe nope; bundled: back, detail"):
-        kata.render(character, "nope")
+        draw(
+            character,
+            "nope",
+        )
     with pytest.raises(ValueError, match="unknown channel"):
-        kata.render(character, "front", channels=["albedo"])
+        draw(
+            character,
+            "front",
+            channels=["albedo"],
+        )
+
+
+def test_a_bone_target_frames_the_vertices_skinned_to_it(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    recipe = {**kata.default_recipes()["recipes"]["front"], "target": {"bone": "neck"}}
+    mapping = {"bones": {"neck": "head"}}
+    render = draw(
+        character,
+        recipe,
+        mapping=mapping,
+    )
+    assert render.summary["recipe"]["target"]["bounds"]["max"][1] > 1.5
+    with pytest.raises(ValueError, match="no joint tail for bone tail"):
+        draw(
+            character,
+            {**recipe, "target": {"bone": "tail"}},
+        )
+
+
+def test_a_direction_parallel_to_up_is_refused(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    recipe = {**kata.default_recipes()["recipes"]["front"], "up": [0, 0, 1]}
+    with pytest.raises(ValueError, match="change up"):
+        draw(
+            character,
+            recipe,
+        )
+
+
+def test_project_maps_world_points_to_the_pixels_that_show_them(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    render = draw(
+        character,
+        "front",
+    )
+    center = kata.evaluate(character)["body"].mean(axis=0)
+    x, y, depth = render.project([center])[0]
+    assert render.channels["id"][int(y), int(x), 0] >= 0
+    assert abs(render.channels["depth"][int(y), int(x)] - depth) < 1e-2
 
 
 def test_cli_writes_a_png_and_reports_pixels_per_part(
@@ -88,8 +182,9 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
             str(out),
             "--recipe=left",
             "--channel=id",
-            "--size=32x32",
+            "--size=[32,32]",
             "--part=hair",
+            "--backend=cpu",
         ],
         capture_output=True,
         check=True,
@@ -99,6 +194,9 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
     summary = json.loads(done.stdout)
     assert summary["size"] == [32, 32]
     assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
+    assert summary["adapter"]["kind"] == "Cpu"
+    header = out.read_bytes()
+    assert (header[24], header[25]) == (16, 6)
 
 
 @pytest.mark.local_resource
@@ -109,15 +207,18 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     finding = max(findings, key=lambda f: f["count"])
     shots = {
         "front": {"recipe": "front"},
-        "face": {"recipe": "face_closeup"},
+        "face": {"recipe": "face_closeup", "mapping": mapping},
         "finding": {"recipe": "detail", "at": finding["at"], "radius": max(2 * finding["size"], 0.03)},
     }
-    for name, shot in shots.items():
-        start = time.perf_counter()
-        render = kata.render(character, **shot)
-        seconds = time.perf_counter() - start
-        (tmp_path / f"{name}.png").write_bytes(render.png("color"))
-        hit = int((render.channels["id"][..., 0] >= 0).sum())
-        top = sorted(render.pixels.items(), key=lambda item: -item[1])[:3]
-        print(name, f"{seconds * 1000:.0f}ms", hit, "px", top)  # noqa: T201
-        assert hit > 0
+    kata.render(character, "front", size=(16, 16))
+    for backend in ("auto", "cpu"):
+        for name, shot in shots.items():
+            start = time.perf_counter()
+            render = kata.render(character, backend=backend, **shot)
+            seconds = time.perf_counter() - start
+            (tmp_path / f"{backend}-{name}.png").write_bytes(render.png("color"))
+            hit = int((render.channels["id"][..., 0] >= 0).sum())
+            top = sorted(render.summary["parts"], key=lambda part: -part["pixels"])[:2]
+            print(backend, name, f"{seconds * 1000:.0f}ms", hit, "px", render.summary["adapter"]["name"], top)  # noqa: T201
+            assert hit > 0
+    print(render.summary["losses"])  # noqa: T201

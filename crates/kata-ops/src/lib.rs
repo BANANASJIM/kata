@@ -12,7 +12,7 @@ use kata_model::{
     Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
     Report, SemanticPath, Skeleton,
 };
-pub use kata_view::{Channel, Render};
+pub use kata_view::{Backend, Channel, Recipe, Render};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -24,6 +24,17 @@ pub enum Error {
     Gltf(#[from] gltf::Error),
     #[error("{file}: {source}")]
     Io { file: String, source: std::io::Error },
+    #[error("{0}")]
+    Render(String),
+}
+
+impl From<kata_view::Error> for Error {
+    fn from(error: kata_view::Error) -> Self {
+        match error {
+            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) => Self::Render(error.to_string()),
+            _ => Self::Input(error.to_string()),
+        }
+    }
 }
 
 impl From<kata_export::Error> for Error {
@@ -221,17 +232,20 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "render",
-        "Render a character from a camera recipe into color (RGBA), depth, normal and ID channels; ID is (index into \
-         parts, face index), -1 outside any part. Deterministic: the same input gives the same bytes. Also returns the \
-         resolved camera and the pixels each part covers",
+        "Render a character from a camera recipe into color (RGBA), depth (meters along the view direction), \
+         normal (world space, unflipped, smooth where the part has normals) and ID channels; ID is (index into \
+         parts, face index), -1 outside any part. Deterministic per backend: the same input gives the same bytes; \
+         across backends only within tolerance. The summary lists the resolved recipe, options, camera, defaults \
+         used, adapter used, and what the renderer ignored",
         &[
             CHARACTER,
             param(
                 "recipe",
-                "a bundled name (front, back, left, right, three_quarter, face_closeup, detail), a JSON file, or inline \
-                 JSON {direction: camera position seen from the target, up, projection: orthographic | {perspective: \
-                 {fov, near}}, target: whole | {part: PATH} | {point: {at, radius}}, window: fractions of the target \
-                 box to frame (optional), margin, isolate}",
+                "a name from default_recipes, or a recipe value {direction: camera position seen from the target, up, \
+                 projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
+                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME}, margin, isolate}; geometry nearer \
+                 than near is clipped; a bone resolves through mapping or as a joint name to the bounds of the \
+                 vertices mainly skinned to that joint",
             ),
             Param {
                 default: Some("None"),
@@ -267,10 +281,7 @@ pub const OPS: &[OpSpec] = &[
             },
             Param {
                 default: Some("None"),
-                ..param(
-                    "size",
-                    "[width, height] of the full frame; None keeps the bundled 1024x1024",
-                )
+                ..param("size", "[width, height] of the full frame; None keeps the bundled size")
             },
             Param {
                 default: Some("None"),
@@ -282,11 +293,28 @@ pub const OPS: &[OpSpec] = &[
             Param {
                 default: Some("None"),
                 ..param(
+                    "backend",
+                    "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..MAPPING
+            },
+            Param {
+                default: Some("None"),
+                ..param(
                     "channels",
                     "which of color, depth, normal, id to return in Python, None for all four; the CLI writes one PNG, chosen with --channel",
                 )
             },
         ],
+        &[],
+    ),
+    op(
+        "default_recipes",
+        "The bundled camera recipes and render options (size, backend, shading) that render uses",
+        &[],
         &[],
     ),
     op(
@@ -568,6 +596,8 @@ pub struct Overrides {
     pub isolate: Option<bool>,
     pub size: Option<[u32; 2]>,
     pub crop: Option<[u32; 4]>,
+    pub backend: Option<Backend>,
+    pub mapping: Option<Mapping>,
 }
 
 #[derive(serde::Deserialize)]
@@ -577,25 +607,29 @@ struct Bundle {
     recipes: BTreeMap<String, kata_view::Recipe>,
 }
 
-pub fn view(tree: &PartTree, recipe: &str, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
-    let bundle: Bundle = from_json("bundled recipes", RECIPES)?;
-    let mut recipe = if recipe.trim_start().starts_with('{') {
-        from_json("recipe", recipe)?
-    } else if let Some(bundled) = bundle.recipes.get(recipe) {
-        bundled.clone()
-    } else {
+pub fn recipe(name: &str) -> Result<Recipe, Error> {
+    let mut bundle: Bundle = from_json("bundled recipes", RECIPES)?;
+    bundle.recipes.remove(name).ok_or_else(|| {
         let known: Vec<_> = bundle.recipes.keys().map(String::as_str).collect();
-        let text = std::fs::read_to_string(recipe).map_err(|_| {
-            Error::Input(format!(
-                "no recipe {recipe}; bundled: {}; or give a JSON file or inline JSON",
-                known.join(", ")
-            ))
-        })?;
-        from_json(recipe, &text)?
-    };
-    let mut options = bundle.options;
+        Error::Input(format!(
+            "no recipe {name}; bundled: {}; or give a recipe value",
+            known.join(", ")
+        ))
+    })
+}
+
+pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
+    let mut options = from_json::<Bundle>("bundled recipes", RECIPES)?.options;
+    let mut defaults = vec!["shading: the bundled light, ambient, base and background".to_owned()];
+    if overrides.size.is_none() {
+        defaults.push(format!("size: {:?} (bundled)", options.size));
+    }
+    if overrides.backend.is_none() {
+        defaults.push(format!("backend: {:?} (bundled)", options.backend));
+    }
     options.size = overrides.size.unwrap_or(options.size);
     options.crop = overrides.crop.or(options.crop);
+    options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
     recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
         (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
@@ -606,8 +640,74 @@ pub fn view(tree: &PartTree, recipe: &str, overrides: &Overrides, pose: Option<&
     };
     let posed = pose.map(|pose| self::pose(tree, pose)).transpose()?;
     let tree = posed.as_ref().unwrap_or(tree);
-    kata_view::render(tree, &kata_kernel::evaluate(tree), &recipe, &options)
-        .map_err(|error| Error::Input(error.to_string()))
+    let positions = kata_kernel::evaluate(tree);
+    if let kata_view::Target::Bone(bone) = &recipe.target {
+        let (min, max) = bone_bounds(tree, &positions, bone, overrides.mapping.as_ref())?;
+        recipe.target = kata_view::Target::Bounds { min, max };
+    }
+    let mut normals = kata_kernel::evaluate_normals(tree);
+    let geometry = positions
+        .into_iter()
+        .map(|(path, positions)| {
+            let normals = normals.remove(&path);
+            (path, kata_view::Geometry { positions, normals })
+        })
+        .collect();
+    let mut render = kata_view::render(tree, &geometry, &recipe, &options)?;
+    render.defaults = defaults;
+    Ok(render)
+}
+
+fn bone_bounds(
+    tree: &PartTree,
+    positions: &BTreeMap<SemanticPath, Column<[f32; 3]>>,
+    bone: &str,
+    mapping: Option<&Mapping>,
+) -> Result<([f32; 3], [f32; 3]), Error> {
+    let skeleton = tree
+        .skeleton
+        .as_ref()
+        .ok_or_else(|| Error::Input(format!("target bone {bone} needs a skeleton")))?;
+    let joint = mapping
+        .and_then(|mapping| mapping.bones.get(bone))
+        .map_or(bone, String::as_str);
+    let root = skeleton
+        .names
+        .iter()
+        .position(|name| name.as_str() == joint)
+        .ok_or_else(|| {
+            let names: Vec<_> = skeleton.names.iter().map(SemanticPath::as_str).collect();
+            Error::Input(format!(
+                "no joint {joint} for bone {bone}; give a mapping that names it, or use a joint: {}",
+                names.join(", ")
+            ))
+        })?;
+    let points = tree.parts.iter().flat_map(|(path, mesh)| {
+        let skin = mesh
+            .joints
+            .iter()
+            .zip(mesh.weights.iter())
+            .flat_map(|(joints, weights)| joints.iter().zip(weights.iter()));
+        skin.zip(positions[path].iter())
+            .filter_map(move |((joints, weights), point)| {
+                let weight: f32 = joints
+                    .iter()
+                    .zip(weights)
+                    .filter(|&(&joint, _)| usize::from(joint) == root)
+                    .map(|(_, weight)| weight)
+                    .sum();
+                (weight > 0.5).then_some(*point)
+            })
+    });
+    let bounds = points.fold(None, |bounds: Option<([f32; 3], [f32; 3])>, point| {
+        Some(bounds.map_or((point, point), |(min, max)| {
+            (
+                std::array::from_fn(|axis| min[axis].min(point[axis])),
+                std::array::from_fn(|axis| max[axis].max(point[axis])),
+            )
+        }))
+    });
+    bounds.ok_or_else(|| Error::Input(format!("no vertex is mainly skinned to {joint}")))
 }
 
 pub fn intersecting_faces(

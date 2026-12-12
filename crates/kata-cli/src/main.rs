@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::str::FromStr;
 
 use kata_model::{CONVENTION, Mesh, PartTree};
 use kata_ops::{Error, OPS};
@@ -70,8 +69,14 @@ const VERBS: &[Verb] = &[
         ops: &["render", "load"],
         positional: &["file", "png"],
         flags: &[
-            "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "channel",
+            "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
         ],
+    },
+    Verb {
+        words: "view recipes",
+        ops: &["default_recipes"],
+        positional: &[],
+        flags: &[],
     },
     Verb {
         words: "spec",
@@ -85,7 +90,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ("png", "PNG file to write"),
     (
         "channel",
-        "color (default) | depth | normal | id; the PNG to write, the JSON on stdout is the same for all",
+        "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across camera.near to camera.far in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
     ),
     ("out", "GLB file to write"),
     (
@@ -100,7 +105,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
 
 const EXIT_CODES: &str = "Exit codes:
   0  success
-  1  a file could not be read or written, or is not valid glTF
+  1  a file could not be read or written, is not valid glTF, or rendering failed (no usable Vulkan adapter, or PNG encoding)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
   3  check run found problems: with --baseline, some count rose against it; without, findings other than allowed contacts; the report is on stdout";
 
@@ -132,6 +137,7 @@ fn main() -> ExitCode {
         Err(Failure::Usage(message) | Failure::Ops(Error::Input(message))) => fail(2, "usage", message),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
+        Err(Failure::Ops(error @ Error::Render(_))) => fail(1, "render", error.to_string()),
     }
 }
 
@@ -216,6 +222,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" => pose(&load(positional[0])?, positional[1], &flags)?,
+        "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
@@ -251,23 +258,34 @@ fn pose(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
 fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let overrides = kata_ops::Overrides {
         part: flags.get("part").cloned(),
-        at: list(flags, "at", "x,y,z", ',')?,
-        radius: one(flags, "radius", "meters")?,
-        isolate: one(flags, "isolate", "true or false")?,
-        size: list(flags, "size", "WIDTHxHEIGHT", 'x')?,
-        crop: list(flags, "crop", "x,y,width,height", ',')?,
+        at: json_flag(flags, "at")?,
+        radius: json_flag(flags, "radius")?,
+        isolate: json_flag(flags, "isolate")?,
+        size: json_flag(flags, "size")?,
+        crop: json_flag(flags, "crop")?,
+        backend: flags
+            .get("backend")
+            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
+            .transpose()?,
+        mapping: read_json(flags, "mapping")?,
     };
     let channel = flags
         .get("channel")
         .map_or("color", String::as_str)
         .parse::<kata_ops::Channel>()
         .map_err(|error| Failure::Usage(error.to_string()))?;
-    let pose = read_json(flags, "pose")?;
-    let recipe = flags
+    let name = flags
         .get("recipe")
-        .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME".into()))?;
-    let render = kata_ops::view(tree, recipe, &overrides, pose.as_ref())?;
-    let png = render.png(channel).map_err(|error| Failure::Usage(error.to_string()))?;
+        .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
+    let recipe = if name.trim_start().starts_with('{') {
+        kata_ops::from_json("--recipe", name)?
+    } else if Path::new(name).is_file() {
+        read_json(flags, "recipe")?.expect("the flag is set")
+    } else {
+        kata_ops::recipe(name)?
+    };
+    let render = kata_ops::view(tree, recipe, &overrides, read_json(flags, "pose")?.as_ref())?;
+    let png = render.png(channel).map_err(Error::from)?;
     std::fs::write(out, png).map_err(|source| {
         Failure::Ops(Error::Io {
             file: out.to_owned(),
@@ -277,29 +295,10 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
     Ok(json!(render.summary()))
 }
 
-fn one<T: FromStr>(flags: &BTreeMap<&str, String>, flag: &str, shape: &str) -> Result<Option<T>, Failure> {
+fn json_flag<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
     flags
         .get(flag)
-        .map(|text| {
-            text.parse()
-                .map_err(|_| Failure::Usage(format!("--{flag} takes {shape}")))
-        })
-        .transpose()
-}
-
-fn list<T: FromStr, const N: usize>(
-    flags: &BTreeMap<&str, String>,
-    flag: &str,
-    shape: &str,
-    separator: char,
-) -> Result<Option<[T; N]>, Failure> {
-    let usage = || Failure::Usage(format!("--{flag} takes {shape}"));
-    flags
-        .get(flag)
-        .map(|text| {
-            let items: Result<Vec<T>, _> = text.split(separator).map(str::parse).collect();
-            items.ok().and_then(|items| items.try_into().ok()).ok_or_else(usage)
-        })
+        .map(|text| Ok(kata_ops::from_json(&format!("--{flag}"), text)?))
         .transpose()
 }
 

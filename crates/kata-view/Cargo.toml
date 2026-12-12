@@ -11,14 +11,15 @@ categories.workspace = true
 
 [dependencies]
 kata-model.workspace = true
+bytemuck.workspace = true
 glam.workspace = true
+image.workspace = true
 png.workspace = true
-rayon.workspace = true
+pollster.workspace = true
 serde.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

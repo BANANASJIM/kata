@@ -1,6 +1,7 @@
 {
   "options": {
     "size": [1024, 1024],
+    "backend": "auto",
     "shading": {
       "light": [-0.4, 0.6, 0.7],
       "ambient": 0.35,
@@ -10,12 +11,12 @@
     }
   },
   "recipes": {
-    "front": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.05},
-    "back": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.05},
-    "left": {"direction": [1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.05},
-    "right": {"direction": [-1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.05},
-    "three_quarter": {"direction": [0.6, 0.2, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30, "near": 0.01}}, "target": "whole", "margin": 0.05},
-    "face_closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30, "near": 0.01}}, "target": "whole", "window": [[0.4, 0.84, 0], [0.6, 1, 1]], "margin": 0.05},
-    "detail": {"direction": [0.5, 0.3, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30, "near": 0.01}}, "target": "whole", "margin": 0.25}
+    "front": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "back": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "left": {"direction": [1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "right": {"direction": [-1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "three_quarter": {"direction": [0.6, 0.2, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": "whole", "margin": 0.05},
+    "face_closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone": "head"}, "margin": 0.1},
+    "detail": {"direction": [0.5, 0.3, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": "whole", "margin": 0.25}
   }
 }

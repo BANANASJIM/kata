@@ -5,7 +5,7 @@ use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, Sem
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
@@ -14,6 +14,7 @@ fn error(error: Error) -> PyErr {
         Error::Input(message) => PyValueError::new_err(message),
         error @ Error::Gltf(_) => PyValueError::new_err(error.to_string()),
         error @ Error::Io { .. } => PyOSError::new_err(error.to_string()),
+        Error::Render(message) => PyRuntimeError::new_err(message),
     }
 }
 
@@ -707,33 +708,25 @@ impl Render {
     }
 
     #[getter]
-    fn pixels(&self) -> BTreeMap<String, usize> {
-        self.inner
-            .parts
-            .iter()
-            .zip(&self.inner.pixels)
-            .map(|(path, &pixels)| (path.to_string(), pixels))
-            .collect()
+    fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.inner.summary())
     }
 
-    #[getter]
-    fn camera<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.camera)
+    fn project<'py>(&self, py: Python<'py>, points: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let points = array::<f32>(points, "points", "float32", &[3])?;
+        let pixels = self.inner.project(points.as_chunks().0);
+        owned(py, pixels.as_flattened(), &[pixels.len(), 3])
     }
 
     fn png<'py>(&self, py: Python<'py>, channel: &str) -> PyResult<Bound<'py, PyBytes>> {
-        let channel = channel
-            .parse::<kata_ops::Channel>()
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let bytes = py
-            .detach(|| self.inner.png(channel))
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let channel = channel.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))?;
+        let bytes = py.detach(|| self.inner.png(channel)).map_err(|e| error(e.into()))?;
         Ok(PyBytes::new(py, &bytes))
     }
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, channels=None))]
+#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
@@ -746,11 +739,13 @@ fn render(
     isolate: Option<bool>,
     size: Option<[u32; 2]>,
     crop: Option<[u32; 4]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
 ) -> PyResult<Render> {
-    let recipe = match recipe.extract::<String>() {
-        Ok(name) => name,
-        Err(_) => dumps(recipe)?,
+    let recipe: kata_ops::Recipe = match recipe.extract::<String>() {
+        Ok(name) => kata_ops::recipe(&name).map_err(error)?,
+        Err(_) => from_python(recipe, "recipe")?,
     };
     let pose: Option<kata_ops::Pose> = pose.map(|value| from_python(value, "pose")).transpose()?;
     let overrides = kata_ops::Overrides {
@@ -760,24 +755,24 @@ fn render(
         isolate,
         size,
         crop,
+        backend: backend
+            .map(|name| kata_ops::from_json("backend", &serde_json::json!(name).to_string()))
+            .transpose()
+            .map_err(error)?,
+        mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
     };
     let inner = py
-        .detach(|| kata_ops::view(&character.0, &recipe, &overrides, pose.as_ref()))
+        .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
         .map_err(error)?;
     let [width, height] = inner.size.map(|side| side as usize);
-    let wanted = channels.unwrap_or_else(|| ["color", "depth", "normal", "id"].map(str::to_owned).to_vec());
+    let wanted = channels.unwrap_or_else(|| kata_ops::Channel::ALL.map(|channel| channel.name().to_owned()).to_vec());
     let arrays = PyDict::new(py);
     for name in wanted {
-        let array = match name.as_str() {
-            "color" => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
-            "depth" => owned(py, &inner.depth, &[height, width])?,
-            "normal" => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
-            "id" => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "unknown channel {other}; use color, depth, normal or id"
-                )));
-            }
+        let array = match name.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))? {
+            kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
+            kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
+            kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
+            kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
         };
         arrays.set_item(name, array)?;
     }
@@ -785,6 +780,11 @@ fn render(
         inner,
         channels: arrays.unbind(),
     })
+}
+
+#[pyfunction]
+fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::RECIPES)
 }
 
 #[pyfunction]
@@ -872,6 +872,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(default_poses, module)?)?;
     module.add_function(wrap_pyfunction!(pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
+    module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
     module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;

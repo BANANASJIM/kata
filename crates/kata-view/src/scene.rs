@@ -1,112 +1,155 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{Column, Mesh, PartTree, SemanticPath};
-use rayon::prelude::*;
+use kata_model::{AlphaMode, Column, Mesh, PartTree, SemanticPath};
+use serde_json::Value;
 
-use crate::Error;
-use crate::raster::Triangle;
-use crate::recipe::{Camera, Lens, Recipe, Target};
+use crate::recipe::{Camera, Recipe, Shape, Target};
+use crate::{Error, Geometry};
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
-    pub bounds: [Vec3; 2],
+    pub shape: Shape,
 }
 
 pub struct Shown<'a> {
     pub path: &'a SemanticPath,
     pub mesh: &'a Mesh,
     pub points: &'a Column<[f32; 3]>,
-    pub start: usize,
-}
-
-pub struct Face {
-    pub normal: Vec3,
-    pub triangle: Option<Triangle>,
+    pub normals: Column<[f32; 3]>,
 }
 
 impl<'a> Scene<'a> {
     pub fn new(
         tree: &'a PartTree,
-        positions: &'a BTreeMap<SemanticPath, Column<[f32; 3]>>,
+        geometry: &'a BTreeMap<SemanticPath, Geometry>,
         recipe: &Recipe,
     ) -> Result<Self, Error> {
         let prefix = match &recipe.target {
             Target::Part(path) => Some(path),
-            Target::Whole | Target::Point { .. } => None,
+            _ => None,
         };
         let within = |path: &SemanticPath| prefix.is_none_or(|prefix| path.is_within(prefix));
-        let framed: Vec<_> = positions.iter().filter(|(path, _)| within(path)).collect();
-        if framed.is_empty() {
-            return Err(Error::Target {
-                target: prefix.map_or_else(String::new, ToString::to_string),
-                known: positions
-                    .keys()
-                    .map(SemanticPath::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            });
-        }
-        let bounds = match recipe.target {
-            Target::Point { at, radius } => [Vec3::from(at) - radius, Vec3::from(at) + radius],
-            _ => framed
+        let framed = || {
+            geometry
                 .iter()
-                .flat_map(|(_, points)| points.iter().copied().map(Vec3::from))
-                .fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], point| {
-                    [low.min(point), high.max(point)]
-                }),
+                .filter(|(path, _)| within(path))
+                .flat_map(|(_, geometry)| geometry.positions.iter().copied().map(Vec3::from))
         };
-        let mut start = 0;
+        let shape = match &recipe.target {
+            Target::Point { at, radius } => Shape::Sphere {
+                center: (*at).into(),
+                radius: *radius,
+            },
+            Target::Bounds { min, max } => Shape::Box([(*min).into(), (*max).into()]),
+            Target::Bone(bone) => return Err(Error::Unresolved(bone.clone())),
+            Target::Whole | Target::Part(_) => {
+                if framed().next().is_none() {
+                    return Err(Error::Target {
+                        target: prefix.map_or_else(String::new, ToString::to_string),
+                        known: geometry.keys().map(SemanticPath::as_str).collect::<Vec<_>>().join(", "),
+                    });
+                }
+                Shape::Box(
+                    framed().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], point| {
+                        [low.min(point), high.max(point)]
+                    }),
+                )
+            }
+        };
         let shown = tree
             .parts
             .iter()
             .filter(|(path, _)| !recipe.isolate || within(path))
             .map(|(path, mesh)| {
-                let part = Shown {
+                let posed = &geometry[path];
+                Shown {
                     path,
                     mesh,
-                    points: &positions[path],
-                    start,
-                };
-                start += mesh.indices.len();
-                part
+                    points: &posed.positions,
+                    normals: posed
+                        .normals
+                        .clone()
+                        .unwrap_or_else(|| vertex_normals(&posed.positions, &mesh.indices)),
+                }
             })
             .collect();
-        Ok(Self { shown, bounds })
+        Ok(Self { shown, shape })
     }
 
-    pub fn part_of(&self, face: usize) -> usize {
-        self.shown.partition_point(|part| part.start <= face) - 1
-    }
-
-    pub fn faces(&self, camera: &Camera, size: [u32; 2]) -> Vec<Face> {
-        let perspective = matches!(camera.lens, Lens::Perspective { .. });
-        let near = match camera.lens {
-            Lens::Perspective { near, .. } => near,
-            Lens::Orthographic { .. } => f32::NEG_INFINITY,
-        };
-        #[allow(clippy::cast_precision_loss)]
-        let (width, height) = (size[0] as f32, size[1] as f32);
+    pub fn far(&self, camera: &Camera) -> f32 {
+        let (eye, forward) = (Vec3::from(camera.eye), Vec3::from(camera.forward));
         self.shown
             .iter()
-            .flat_map(|part| {
-                part.mesh
-                    .indices
-                    .par_iter()
-                    .enumerate()
-                    .map(|(face, corners)| {
-                        let world = corners.map(|corner| Vec3::from(part.points[corner as usize]));
-                        let normal = (world[1] - world[0]).cross(world[2] - world[0]).normalize_or_zero();
-                        let projected = world.map(|point| camera.project(point));
-                        let triangle = projected.iter().all(|point| point[2] > near).then(|| Triangle {
-                            id: u32::try_from(part.start + face).expect("faces fit"),
-                            xy: projected.map(|[x, y, _]| [x.mul_add(0.5, 0.5) * width, y.mul_add(-0.5, 0.5) * height]),
-                            value: projected.map(|point| if perspective { point[2].recip() } else { point[2] }),
-                        });
-                        Face { normal, triangle }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+            .flat_map(|part| part.points.iter())
+            .map(|&point| (Vec3::from(point) - eye).dot(forward))
+            .fold(camera.near, f32::max)
+            + camera.near
     }
+
+    pub fn losses(&self, tree: &PartTree) -> Vec<String> {
+        let materials: BTreeMap<_, _> = self
+            .shown
+            .iter()
+            .filter_map(|part| part.mesh.material.as_ref())
+            .filter_map(|name| tree.materials.get(name).map(|material| (name, material)))
+            .collect();
+        let mut losses = BTreeSet::new();
+        for (name, material) in materials {
+            let json = material.to_json();
+            let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
+            if material.alpha_mode == Some(AlphaMode::Blend) {
+                note("alpha BLEND is drawn as MASK with cutoff 0.5, not blended");
+            }
+            if material.double_sided != Some(true) {
+                note("double_sided false is ignored; every face is drawn two-sided");
+            }
+            for (field, what) in IGNORED {
+                if active(&json, field) {
+                    note(&format!("{what} is not drawn"));
+                }
+            }
+        }
+        losses.into_iter().collect()
+    }
+}
+
+const IGNORED: [(&str, &str); 10] = [
+    ("normalTexture", "the normal map"),
+    ("occlusionTexture", "the occlusion map"),
+    ("emissiveTexture", "emission"),
+    ("emissiveFactor", "emission"),
+    (
+        "pbrMetallicRoughness.metallicRoughnessTexture",
+        "the metallic-roughness texture",
+    ),
+    ("mtoon.shadingShiftTexture", "the shading shift texture"),
+    ("mtoon.matcapTexture", "matcap"),
+    ("mtoon.parametricRimColorFactor", "rim lighting"),
+    ("mtoon.outlineWidthMode", "the outline"),
+    ("mtoon.uvAnimationMaskTexture", "UV animation"),
+];
+
+fn active(json: &Value, field: &str) -> bool {
+    field
+        .split('.')
+        .try_fold(json, |value, key| value.get(key))
+        .is_some_and(|value| match value {
+            Value::Array(items) => items.iter().any(|item| item.as_f64() != Some(0.0)),
+            Value::String(mode) => mode != "none",
+            Value::Null => false,
+            _ => true,
+        })
+}
+
+fn vertex_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
+    let mut sums = vec![Vec3::ZERO; points.len()];
+    for face in faces {
+        let [a, b, c] = face.map(|corner| Vec3::from(points[corner as usize]));
+        let area_normal = (b - a).cross(c - a);
+        for corner in face {
+            sums[*corner as usize] += area_normal;
+        }
+    }
+    sums.into_iter().map(|sum| sum.normalize_or_zero().to_array()).collect()
 }

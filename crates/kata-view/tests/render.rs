@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
-use kata_model::{Mesh, PartTree, SemanticPath};
-use kata_view::{Channel, Options, Recipe, Render, render};
+use kata_model::{AlphaMode, Image, Material, Mesh, PartTree, Pbr, SemanticPath, TextureRef};
+use kata_view::{Channel, Geometry, Options, Recipe, Render, render};
 
 const RECIPE: &str = r#"{
     "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-    "target": "whole", "margin": 0.0
+    "near": 0.01, "target": "whole", "margin": 0.0
 }"#;
 const OPTIONS: &str = r#"{
-    "size": [8, 8],
+    "size": [8, 8], "backend": "cpu",
     "shading": {
         "light": [0, 0, 1], "ambient": 0.2, "base": [0.5, 0.5, 0.5], "background": [0, 0, 0],
         "toon": {"shade": [1, 1, 1], "shift": 0.0, "toony": 0.9}
@@ -23,14 +23,22 @@ fn quad(z: f32) -> Mesh {
     }
 }
 
-fn scene(parts: &[(&str, Mesh)]) -> (PartTree, BTreeMap<SemanticPath, kata_model::Column<[f32; 3]>>) {
+fn scene(parts: &[(&str, Mesh)]) -> (PartTree, BTreeMap<SemanticPath, Geometry>) {
     let parts: BTreeMap<SemanticPath, Mesh> = parts
         .iter()
         .map(|(path, mesh)| (path.parse().expect("path"), mesh.clone()))
         .collect();
     let positions = parts
         .iter()
-        .map(|(path, mesh)| (path.clone(), mesh.positions.clone()))
+        .map(|(path, mesh)| {
+            (
+                path.clone(),
+                Geometry {
+                    positions: mesh.positions.clone(),
+                    normals: None,
+                },
+            )
+        })
         .collect();
     (
         PartTree {
@@ -93,7 +101,7 @@ fn the_nearer_part_wins_each_pixel() {
 
 #[test]
 fn the_same_input_gives_identical_bytes() {
-    let perspective = RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 30, "near": 0.01}}"#);
+    let perspective = RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 30}}"#);
     for recipe in [RECIPE, perspective.as_str()] {
         let parts = [("a", quad(0.0)), ("b", quad(0.3))];
         let (first, second) = (draw(&parts, recipe, OPTIONS), draw(&parts, recipe, OPTIONS));
@@ -144,4 +152,98 @@ fn an_unknown_target_names_the_parts() {
         .expect_err("no hair")
         .to_string();
     assert!(message.contains("quad"), "{message}");
+}
+
+#[test]
+fn a_direction_parallel_to_up_asks_to_change_up() {
+    let (tree, positions) = scene(&[("quad", quad(0.0))]);
+    let recipe =
+        serde_json::from_str::<Recipe>(&RECIPE.replace(r#""up": [0, 1, 0]"#, r#""up": [0, 0, 1]"#)).expect("recipe");
+    let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
+    let message = render(&tree, &positions, &recipe, &options)
+        .expect_err("parallel")
+        .to_string();
+    assert!(message.contains("change up"), "{message}");
+}
+
+#[test]
+fn normals_stay_unflipped_and_depth_is_metric() {
+    let back = RECIPE.replace(r#""direction": [0, 0, 1]"#, r#""direction": [0, 0, -1]"#);
+    let image = draw(&[("quad", quad(0.0))], &back, OPTIONS);
+    let hit = image.id.iter().position(|id| id[0] == 0).expect("a hit");
+    assert!((image.normal[hit][2] - 1.0).abs() < 1e-6);
+    assert!((image.depth[hit] - image.camera.eye[2].abs()).abs() < 1e-4);
+}
+
+#[test]
+fn project_maps_a_world_point_to_its_pixel() {
+    let image = draw(&[("quad", quad(0.0))], RECIPE, OPTIONS);
+    let [x, y, depth] = image.project(&[[0.0, 0.0, 0.0]])[0];
+    assert!((x - 0.0).abs() < 1e-3 && (y - 6.0).abs() < 1e-3, "{x} {y}");
+    assert!((depth - image.camera.eye[2]).abs() < 1e-4);
+}
+
+fn textured(alpha_mode: Option<AlphaMode>) -> (PartTree, BTreeMap<SemanticPath, Geometry>) {
+    let mut data = Vec::new();
+    let mut encoder = png::Encoder::new(&mut data, 2, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&[255, 0, 0, 255, 0, 255, 0, 0]))
+        .expect("png");
+    let mut mesh = quad(0.0);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [0.0, 0.0], [1.0, 0.0]].into());
+    mesh.material = Some("m".into());
+    let (mut tree, positions) = scene(&[("quad", mesh)]);
+    tree.images.insert(
+        "t".into(),
+        Image {
+            mime_type: "image/png".into(),
+            data: data.into(),
+        },
+    );
+    tree.materials.insert(
+        "m".into(),
+        Material {
+            pbr_metallic_roughness: Some(Pbr {
+                base_color_texture: Some(TextureRef {
+                    image: "t".into(),
+                    tex_coord: None,
+                    scale: None,
+                    strength: None,
+                    extensions: None,
+                }),
+                ..Pbr::default()
+            }),
+            alpha_mode,
+            ..Material::default()
+        },
+    );
+    (tree, positions)
+}
+
+fn draw_textured(alpha_mode: Option<AlphaMode>) -> Render {
+    let (tree, positions) = textured(alpha_mode);
+    render(
+        &tree,
+        &positions,
+        &serde_json::from_str::<Recipe>(RECIPE).expect("recipe"),
+        &serde_json::from_str::<Options>(OPTIONS).expect("options"),
+    )
+    .expect("render")
+}
+
+#[test]
+fn a_base_color_texture_is_sampled() {
+    let image = draw_textured(None);
+    let (left, right) = (image.color[3 * 8], image.color[3 * 8 + 7]);
+    assert!(left[0] > left[1] && right[1] > right[0], "{left:?} {right:?}");
+}
+
+#[test]
+fn a_masked_texel_leaves_the_pixel_empty() {
+    let image = draw_textured(Some(AlphaMode::Mask));
+    assert!(image.id[3 * 8][0] >= 0);
+    assert_eq!(image.id[3 * 8 + 7], [-1, -1]);
 }
