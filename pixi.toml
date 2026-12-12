@@ -1,0 +1,23 @@
+[workspace]
+name = "kata"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64", "osx-64", "win-64"]
+
+[dependencies]
+python = "3.12.*"
+numpy = "==2.5.5"
+scipy = "==1.18.1"
+trimesh = "==5.2.2"
+ruff = "==0.17.6"
+mypy = "==2.4.1"
+pytest = "==9.2.0"
+
+[pypi-dependencies]
+libigl = "==2.6.3"
+
+[tasks]
+fmt-check = "ruff format --check ."
+lint = "ruff check ."
+types = "mypy"
+test = "pytest -q"
+check = { depends-on = ["fmt-check", "lint", "types", "test"] }

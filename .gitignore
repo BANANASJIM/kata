@@ -1,0 +1,26 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pixi/
+*.egg-info/
+.DS_Store
+.env
+.env.*
+.claude/
+
+# Rust
+target/
+
+# Spike outputs and reference assets stay outside the repo
+out/
+*.blend
+*.blend1
+*.glb
+*.gltf
+*.png
+*.jpg
+*.exr
+*.npz
+*.npy
