@@ -816,12 +816,43 @@ fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::RECIPES)
 }
 
-#[pyfunction]
-fn pose(py: Python<'_>, character: &Character, pose: &Bound<'_, PyAny>) -> PyResult<Character> {
+type PoseOp =
+    fn(&kata_model::PartTree, &kata_ops::Pose, Option<&kata_model::Mapping>) -> Result<kata_model::PartTree, Error>;
+
+fn posed(
+    py: Python<'_>,
+    op: PoseOp,
+    character: &Character,
+    pose: &Bound<'_, PyAny>,
+    mapping: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Character> {
     let pose: kata_ops::Pose = from_python(pose, "pose")?;
-    py.detach(|| kata_ops::pose(&character.0, &pose))
+    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
+    py.detach(|| op(&character.0, &pose, mapping.as_ref()))
         .map(Character)
         .map_err(error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, pose, mapping=None))]
+fn pose(
+    py: Python<'_>,
+    character: &Character,
+    pose: &Bound<'_, PyAny>,
+    mapping: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Character> {
+    posed(py, kata_ops::pose, character, pose, mapping)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, pose, mapping=None))]
+fn bake_rest_pose(
+    py: Python<'_>,
+    character: &Character,
+    pose: &Bound<'_, PyAny>,
+    mapping: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Character> {
+    posed(py, kata_ops::bake_rest_pose, character, pose, mapping)
 }
 
 #[pyfunction]
@@ -839,26 +870,43 @@ fn world_matrices<'py>(py: Python<'py>, character: &Character) -> PyResult<Bound
     owned(py, matrices.as_flattened().as_flattened(), &[matrices.len(), 4, 4])
 }
 
+type Triangles = (Column<[f32; 3]>, Column<[u32; 3]>);
+
+fn triangles(positions: &Bound<'_, PyAny>, faces: &Bound<'_, PyAny>, mesh: &str) -> PyResult<Triangles> {
+    Ok((
+        column(positions, &format!("{mesh}_positions"), "float32")?,
+        column(faces, &format!("{mesh}_faces"), "uint32")?,
+    ))
+}
+
 #[pyfunction]
+#[pyo3(signature = (a_positions, a_faces, b_positions=None, b_faces=None, *, touch=None))]
 fn intersecting_faces<'py>(
     py: Python<'py>,
     a_positions: &Bound<'py, PyAny>,
     a_faces: &Bound<'py, PyAny>,
-    b_positions: &Bound<'py, PyAny>,
-    b_faces: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let a: (Column<[f32; 3]>, Column<[u32; 3]>) = (
-        column(a_positions, "a_positions", "float32")?,
-        column(a_faces, "a_faces", "uint32")?,
-    );
-    let b: (Column<[f32; 3]>, Column<[u32; 3]>) = (
-        column(b_positions, "b_positions", "float32")?,
-        column(b_faces, "b_faces", "uint32")?,
-    );
-    let pairs = py
-        .detach(|| kata_ops::intersecting_faces((&a.0, &a.1), (&b.0, &b.1)))
+    b_positions: Option<&Bound<'py, PyAny>>,
+    b_faces: Option<&Bound<'py, PyAny>>,
+    touch: Option<f32>,
+) -> PyResult<BTreeMap<&'static str, Bound<'py, PyAny>>> {
+    let a = triangles(a_positions, a_faces, "a")?;
+    let b = match (b_positions, b_faces) {
+        (Some(positions), Some(faces)) => Some(triangles(positions, faces, "b")?),
+        (None, None) => None,
+        _ => {
+            return Err(PyValueError::new_err(
+                "give b_positions and b_faces together, or neither",
+            ));
+        }
+    };
+    let hits = py
+        .detach(|| kata_ops::intersecting_faces((&a.0, &a.1), b.as_ref().map(|(p, f)| (&p[..], &f[..])), touch))
         .map_err(error)?;
-    owned(py, pairs.as_flattened(), &[pairs.len(), 2])
+    let pairs = |pairs: &[[u32; 2]]| owned(py, pairs.as_flattened(), &[pairs.len(), 2]);
+    Ok(BTreeMap::from([
+        ("crossing", pairs(&hits.crossing)?),
+        ("touching", pairs(&hits.touching)?),
+    ]))
 }
 
 #[pyfunction]
@@ -1117,6 +1165,11 @@ fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::THRESHOLDS)
+}
+
+#[pyfunction]
 fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     to_python(py, &kata_ops::spec())
 }
@@ -1146,7 +1199,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(check, module)?)?;
     module.add_function(wrap_pyfunction!(default_poses, module)?)?;
+    module.add_function(wrap_pyfunction!(default_thresholds, module)?)?;
     module.add_function(wrap_pyfunction!(pose, module)?)?;
+    module.add_function(wrap_pyfunction!(bake_rest_pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;

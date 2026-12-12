@@ -1,35 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_kernel::{Pose, PoseError, Turn, carry, evaluate, world_matrices};
-use kata_lib::intersect::{intersecting_faces, surface};
-use kata_model::{
-    AllowedContact, Column, Mapping, Mesh, MorphBind, PartTree, Relations, RigidAttachment, SemanticPath,
-};
+pub use kata_kernel::Pose;
+use kata_kernel::{PoseError, carry, evaluate, resolve, world_matrices};
+use kata_lib::intersect::{Hits, intersecting_faces, self_intersecting_faces, surface};
+use kata_model::{AllowedContact, Column, Mapping, Mesh, PartTree, Relations, RigidAttachment, SemanticPath};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const POSES_SCHEMA: u32 = 2;
-pub const REPORT_SCHEMA: u32 = 2;
+pub const REPORT_SCHEMA: u32 = 3;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoseSet {
     pub schema: u32,
-    pub poses: Vec<PoseSpec>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PoseSpec {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub bones: BTreeMap<String, Turn>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub joints: BTreeMap<String, Turn>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub expressions: BTreeMap<String, f32>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub morphs: Vec<MorphBind>,
+    pub poses: Vec<Pose>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +51,7 @@ pub struct Inputs {
 pub enum Kind {
     Intersection,
     Contact,
+    Touch,
     Detached,
 }
 
@@ -120,6 +106,7 @@ pub struct Coverage {
     pub parts: Vec<SemanticPath>,
     pub skipped_parts: Vec<Skip>,
     pub part_pairs: usize,
+    pub self_checks: usize,
     pub unturned_joints: Vec<String>,
     pub relations: Relations,
     pub skipped_relations: Vec<Skip>,
@@ -211,33 +198,26 @@ pub fn check(
         parts: parts.iter().map(|(path, _)| (*path).clone()).collect(),
         skipped_parts: empty.iter().map(|(path, _)| skip(path, "has no faces")).collect(),
         part_pairs: parts.len() * parts.len().saturating_sub(1) / 2,
+        self_checks: parts.len(),
         skipped_relations,
         ..Coverage::default()
     };
-    let rest = Evaluated::of(tree);
     let mut findings = Vec::new();
     let mut turned = BTreeSet::new();
     for spec in &poses.poses {
-        let pose = match resolve(spec, mapping) {
-            Ok(pose) => pose,
-            Err(reason) => {
-                coverage.skipped_poses.push(skip(&spec.name, &reason));
-                continue;
-            }
-        };
-        let now = match kata_kernel::pose(tree, &pose) {
-            Ok(turned) => Evaluated::of(&turned),
+        let (pose, now, shaped) = match states(tree, spec, mapping) {
+            Ok(states) => states,
             Err(error @ PoseError::Turn { .. }) => return Err(Error::Turn(error)),
             Err(error) => {
                 coverage.skipped_poses.push(skip(&spec.name, &error.to_string()));
                 continue;
             }
         };
-        findings.extend(intersections(tree, &parts, &now, &used.allowed_contacts, &spec.name));
+        findings.extend(intersections(tree, &parts, &now, &used, &spec.name));
         findings.extend(
             used.rigid_attachments
                 .iter()
-                .filter_map(|attachment| detached(tree, attachment, &rest, &now, &spec.name)),
+                .filter_map(|attachment| detached(tree, attachment, &shaped, &now, &spec.name)),
         );
         turned.extend(pose.joints.into_keys());
         coverage.poses.push(spec.name.clone());
@@ -261,7 +241,10 @@ pub fn check(
     let delta = baseline.map(|baseline| delta(&findings, &coverage, &inputs, baseline));
     Ok(Report {
         schema: REPORT_SCHEMA,
-        problems: findings.iter().filter(|finding| finding.kind != Kind::Contact).count(),
+        problems: findings
+            .iter()
+            .filter(|finding| matches!(finding.kind, Kind::Intersection | Kind::Detached))
+            .count(),
         defaults,
         inputs,
         findings,
@@ -308,41 +291,20 @@ fn usable(
     let used = Relations {
         allowed_contacts: contacts.into_iter().cloned().collect(),
         rigid_attachments: attachments.into_iter().cloned().collect(),
+        touch: relations.touch,
     };
     (used, skipped)
 }
 
-fn resolve(spec: &PoseSpec, mapping: Option<&Mapping>) -> Result<Pose, String> {
-    let none = Mapping::default();
-    let mapping = mapping.unwrap_or(&none);
-    let mut joints = spec.joints.clone();
-    let mut missing = Vec::new();
-    for (bone, turn) in &spec.bones {
-        match mapping.bones.get(bone).cloned() {
-            Some(joint) => {
-                joints.insert(joint, *turn);
-            }
-            None => missing.push(format!("bone {bone}")),
-        }
-    }
-    let mut morphs = spec.morphs.clone();
-    for (expression, weight) in &spec.expressions {
-        match mapping.expressions.get(expression) {
-            Some(binds) => morphs.extend(binds.iter().map(|bind| MorphBind {
-                weight: bind.weight * weight,
-                ..bind.clone()
-            })),
-            None => missing.push(format!("expression {expression}")),
-        }
-    }
-    if !missing.is_empty() {
-        return Err(format!("the mapping does not name {}", missing.join(", ")));
-    }
-    Ok(Pose {
-        name: spec.name.clone(),
-        joints,
-        morphs,
-    })
+fn states(tree: &PartTree, spec: &Pose, mapping: Option<&Mapping>) -> Result<(Pose, Evaluated, Evaluated), PoseError> {
+    let pose = resolve(spec, mapping)?;
+    let shape = Pose {
+        morphs: pose.morphs.clone(),
+        ..Pose::default()
+    };
+    let now = Evaluated::of(&kata_kernel::pose(tree, &pose, None)?);
+    let shaped = Evaluated::of(&kata_kernel::pose(tree, &shape, None)?);
+    Ok((pose, now, shaped))
 }
 
 fn digest(value: &impl Serialize) -> String {
@@ -378,52 +340,69 @@ fn intersections(
     tree: &PartTree,
     parts: &[(&SemanticPath, &Mesh)],
     posed: &Evaluated,
-    contacts: &[AllowedContact],
+    relations: &Relations,
     pose: &str,
 ) -> Vec<Finding> {
+    let touch = relations.touch.unwrap_or_default();
     let surfaces: Vec<_> = parts
         .par_iter()
         .map(|(path, mesh)| surface(&posed.positions[*path], &mesh.indices).expect("parts with faces"))
         .collect();
     let pairs: Vec<_> = (0..parts.len())
-        .flat_map(|a| (a + 1..parts.len()).map(move |b| (a, b)))
+        .flat_map(|a| (a..parts.len()).map(move |b| (a, b)))
         .collect();
     pairs
         .into_par_iter()
-        .filter_map(|(a, b)| {
-            let hits = intersecting_faces(&surfaces[a], &surfaces[b]);
-            if hits.is_empty() {
-                return None;
-            }
-            let ((a_path, a_mesh), (b_path, b_mesh)) = (parts[a], parts[b]);
-            let a_faces: BTreeSet<u32> = hits.iter().map(|hit| hit[0]).collect();
-            let b_faces: BTreeSet<u32> = hits.iter().map(|hit| hit[1]).collect();
-            let corners: Vec<[f32; 3]> = corners(&posed.positions[a_path], a_mesh, &a_faces)
-                .chain(corners(&posed.positions[b_path], b_mesh, &b_faces))
-                .collect();
-            let allowed = contacts.iter().any(|contact| {
+        .flat_map_iter(|(a, b)| {
+            let Hits { crossing, touching } = if a == b {
+                self_intersecting_faces(&surfaces[a], touch)
+            } else {
+                intersecting_faces(&surfaces[a], &surfaces[b], touch)
+            };
+            let ((a_path, _), (b_path, _)) = (parts[a], parts[b]);
+            let allowed = relations.allowed_contacts.iter().any(|contact| {
                 let within = |path: &SemanticPath, prefix| path.is_within(prefix);
                 (within(a_path, &contact.a) && within(b_path, &contact.b))
                     || (within(a_path, &contact.b) && within(b_path, &contact.a))
             });
-            Some(Finding {
-                pose: pose.into(),
-                kind: if allowed { Kind::Contact } else { Kind::Intersection },
-                a: site(tree, a_path, &a_faces),
-                b: site(tree, b_path, &b_faces),
-                region: None,
-                count: hits.len(),
-                size: diagonal(bounds(&corners)),
-                at: mean(&corners),
-            })
+            let crossed = if allowed { Kind::Contact } else { Kind::Intersection };
+            [(crossed, crossing), (Kind::Touch, touching)]
+                .into_iter()
+                .filter(|(_, hits)| !hits.is_empty())
+                .map(move |(kind, hits)| located(tree, posed, [parts[a], parts[b]], &hits, kind, pose))
         })
         .collect()
+}
+
+fn located(
+    tree: &PartTree,
+    posed: &Evaluated,
+    [(a_path, a_mesh), (b_path, b_mesh)]: [(&SemanticPath, &Mesh); 2],
+    hits: &[[u32; 2]],
+    kind: Kind,
+    pose: &str,
+) -> Finding {
+    let a_faces: BTreeSet<u32> = hits.iter().map(|hit| hit[0]).collect();
+    let b_faces: BTreeSet<u32> = hits.iter().map(|hit| hit[1]).collect();
+    let corners: Vec<[f32; 3]> = corners(&posed.positions[a_path], a_mesh, &a_faces)
+        .chain(corners(&posed.positions[b_path], b_mesh, &b_faces))
+        .collect();
+    Finding {
+        pose: pose.into(),
+        kind,
+        a: site(tree, a_path, &a_faces),
+        b: site(tree, b_path, &b_faces),
+        region: None,
+        count: hits.len(),
+        size: diagonal(bounds(&corners)),
+        at: mean(&corners),
+    }
 }
 
 fn detached(
     tree: &PartTree,
     attachment: &RigidAttachment,
-    rest: &Evaluated,
+    shaped: &Evaluated,
     posed: &Evaluated,
     pose: &str,
 ) -> Option<Finding> {
@@ -433,8 +412,8 @@ fn detached(
         .position(|name| *name == attachment.joint)
         .expect("resolved joint");
     let expected = carry(
-        &rest.positions[&attachment.part],
-        &rest.joints[joint],
+        &shaped.positions[&attachment.part],
+        &shaped.joints[joint],
         &posed.joints[joint],
     );
     let actual = &posed.positions[&attachment.part];

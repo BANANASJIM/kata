@@ -274,3 +274,32 @@ def test_manifest_reports_defaults_and_suspect_weights() -> None:
     assert by_subject["expression blink"]["kind"] == "suspect"
     assert "pbrMetallicRoughness.metallicFactor" in by_subject["material skin"]["note"]
     assert "mtoon.shadingToonyFactor" in by_subject["material skin"]["note"]
+
+
+def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Path) -> None:
+    mapping = {"bones": BONES}
+    down = {
+        "name": "a_pose",
+        "bones": {
+            "leftUpperArm": {"axis": [0, 0, 1], "degrees": -40},
+            "rightUpperArm": {"axis": [0, 0, 1], "degrees": 40},
+        },
+    }
+    a_pose = kata.bake_rest_pose(humanoid(), down, mapping)
+    data, manifest = kata.export(a_pose, "vrm1", mapping, META)
+    (rest,) = [entry for entry in manifest if entry["subject"] == "rest pose"]
+    assert rest["kind"] == "converted"
+    assert "leftUpperArm 40.0, rightUpperArm 40.0;" in rest["note"]
+    assert rest["note"].endswith("not aimed, as the mapping names no bone they point toward: leftHand, rightHand")
+    vrm = tmp_path / "out.vrm"
+    vrm.write_bytes(data)
+    validate(vrm)
+    back, _ = kata.load(vrm)
+    assert back.skeleton is not None
+    worlds = kata.world_matrices(back)
+    names = back.skeleton.names
+    for side, x in (("L", 1), ("R", -1)):
+        reach = worlds[names.index(f"LowerArm.{side}")][:3, 3] - worlds[names.index(f"UpperArm.{side}")][:3, 3]
+        assert np.allclose(reach / np.linalg.norm(reach), [x, 0, 0], atol=1e-5)
+    assert np.allclose(kata.evaluate(back)["head.face"], kata.evaluate(humanoid())["head.face"], atol=1e-6)
+    assert all(entry["subject"] != "rest pose" for entry in kata.export(humanoid(), "vrm1", mapping, META)[1])

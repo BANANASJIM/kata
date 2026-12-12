@@ -234,10 +234,7 @@ def anime() -> tuple[Data, kata.Character]:
 
 
 def self_intersections(part: kata.Part, points: np.ndarray) -> int:
-    _, welded = np.unique(np.round(points, 5), axis=0, return_inverse=True)
-    faces = welded.ravel()[part.indices.astype(np.int64)]
-    pairs = kata.intersecting_faces(points, part.indices, points, part.indices).astype(np.int64)
-    return sum(1 for a, b in pairs if a < b and not set(faces[a]) & set(faces[b]))
+    return len(kata.intersecting_faces(points, part.indices)["crossing"])
 
 
 def test_anime_base_is_closed_with_the_standard_loops_and_parts(anime: tuple[Data, kata.Character]) -> None:
@@ -271,7 +268,9 @@ def test_anime_base_measures_inside_the_standard_bands(anime: tuple[Data, kata.C
     assert outside == {}
 
 
-def test_expressions_cover_vrm_presets_and_check_finds_no_problems(anime: tuple[Data, kata.Character]) -> None:
+def test_expressions_cover_vrm_presets_and_check_finds_only_folds_within_parts(
+    anime: tuple[Data, kata.Character],
+) -> None:
     manifest, character = anime
     mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
     assert set(mapped["expressions"]) >= VRM_PRESETS
@@ -281,7 +280,9 @@ def test_expressions_cover_vrm_presets_and_check_finds_no_problems(anime: tuple[
     blink = {entry["part"] for entry in mapped["expressions"]["blink"]}
     assert {"body", "eye.L.lashes", "eye.L.sclera"} <= blink
     report = kata.check(character, mapping=mapped)
-    assert report["problems"] == 0
+    problems = [f for f in report["findings"] if f["kind"] in {"intersection", "detached"}]
+    assert all(f["kind"] == "intersection" and f["a"]["path"] == f["b"]["path"] for f in problems)
+    assert not [f for f in problems if f["a"]["path"] == "body" and f["pose"].startswith("blink")]
     assert report["coverage"]["skipped_poses"] == []
 
 
@@ -317,6 +318,7 @@ def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata
     (tmp_path / "base.vrm").write_bytes(vrm)
     assert validate(tmp_path / "base.vrm")["issues"]["numErrors"] == 0
     assert any(note["subject"] == "morphs" for note in notes)
+    assert any(note["subject"] == "rest pose" and "leftUpperArm" in note["note"] for note in notes)
 
 
 def test_anime_base_builds_the_same_bytes_twice(anime: tuple[Data, kata.Character], tmp_path: Path) -> None:

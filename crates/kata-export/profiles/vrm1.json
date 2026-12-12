@@ -65,6 +65,38 @@
     "types": {"name": "string", "version": "string", "copyrightInformation": "string", "contactInformation": "string", "thirdPartyLicenses": "string", "licenseUrl": "string", "otherLicenseUrl": "string", "authors": "strings", "references": "strings", "allowExcessivelyViolentUsage": "boolean", "allowExcessivelySexualUsage": "boolean", "allowPoliticalOrReligiousUsage": "boolean", "allowAntisocialOrHateUsage": "boolean", "allowRedistribution": "boolean", "avatarPermission": "string", "commercialUsage": "string", "creditNotation": "string", "modification": "string"},
     "enums": {"avatarPermission": ["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"], "commercialUsage": ["personalNonProfit", "personalProfit", "corporation"], "creditNotation": ["required", "unnecessary"], "modification": ["prohibited", "allowModification", "allowModificationRedistribution"]}
   },
+  "rest": {
+    "name": "T-pose",
+    "tolerance": 0.5,
+    "aims": [
+      {"bone": "leftUpperArm", "toward": "leftLowerArm", "direction": [1, 0, 0]},
+      {"bone": "leftLowerArm", "toward": "leftHand", "direction": [1, 0, 0]},
+      {"bone": "leftHand", "toward": "leftMiddleProximal", "direction": [1, 0, 0]},
+      {"bone": "leftThumbMetacarpal", "toward": "leftThumbProximal", "direction": [1, 0, 1]},
+      {"bone": "leftThumbProximal", "toward": "leftThumbDistal", "direction": [1, 0, 1]},
+      {"bone": "leftIndexProximal", "toward": "leftIndexIntermediate", "direction": [1, 0, 0]},
+      {"bone": "leftIndexIntermediate", "toward": "leftIndexDistal", "direction": [1, 0, 0]},
+      {"bone": "leftMiddleProximal", "toward": "leftMiddleIntermediate", "direction": [1, 0, 0]},
+      {"bone": "leftMiddleIntermediate", "toward": "leftMiddleDistal", "direction": [1, 0, 0]},
+      {"bone": "leftRingProximal", "toward": "leftRingIntermediate", "direction": [1, 0, 0]},
+      {"bone": "leftRingIntermediate", "toward": "leftRingDistal", "direction": [1, 0, 0]},
+      {"bone": "leftLittleProximal", "toward": "leftLittleIntermediate", "direction": [1, 0, 0]},
+      {"bone": "leftLittleIntermediate", "toward": "leftLittleDistal", "direction": [1, 0, 0]},
+      {"bone": "rightUpperArm", "toward": "rightLowerArm", "direction": [-1, 0, 0]},
+      {"bone": "rightLowerArm", "toward": "rightHand", "direction": [-1, 0, 0]},
+      {"bone": "rightHand", "toward": "rightMiddleProximal", "direction": [-1, 0, 0]},
+      {"bone": "rightThumbMetacarpal", "toward": "rightThumbProximal", "direction": [-1, 0, 1]},
+      {"bone": "rightThumbProximal", "toward": "rightThumbDistal", "direction": [-1, 0, 1]},
+      {"bone": "rightIndexProximal", "toward": "rightIndexIntermediate", "direction": [-1, 0, 0]},
+      {"bone": "rightIndexIntermediate", "toward": "rightIndexDistal", "direction": [-1, 0, 0]},
+      {"bone": "rightMiddleProximal", "toward": "rightMiddleIntermediate", "direction": [-1, 0, 0]},
+      {"bone": "rightMiddleIntermediate", "toward": "rightMiddleDistal", "direction": [-1, 0, 0]},
+      {"bone": "rightRingProximal", "toward": "rightRingIntermediate", "direction": [-1, 0, 0]},
+      {"bone": "rightRingIntermediate", "toward": "rightRingDistal", "direction": [-1, 0, 0]},
+      {"bone": "rightLittleProximal", "toward": "rightLittleIntermediate", "direction": [-1, 0, 0]},
+      {"bone": "rightLittleIntermediate", "toward": "rightLittleDistal", "direction": [-1, 0, 0]}
+    ]
+  },
   "facing": {"left": "leftUpperLeg", "right": "rightUpperLeg"},
   "notWritten": ["springBone", "lookAt", "firstPerson"]
 }

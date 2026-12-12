@@ -3,13 +3,13 @@ mod profile;
 use std::collections::BTreeMap;
 
 use kata_kernel::weights::merged;
-use kata_kernel::world_matrices;
+use kata_kernel::{aim, bake, world_matrices};
 use kata_lib::gltf;
 use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use profile::{Bone, Facing, MetaType, Profile};
+pub use profile::{Aim, Bone, Facing, MetaType, Profile, Rest};
 
 const VRM: &str = "VRMC_vrm";
 
@@ -89,6 +89,7 @@ pub fn export(
             );
         }
     }
+    let tree = &rest(tree, profile, &humanoid, &mut manifest);
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -147,6 +148,49 @@ pub fn export(
         .chain([json!(VRM)])
         .collect();
     Ok((built.to_glb()?, manifest))
+}
+
+fn rest(tree: &PartTree, profile: &Profile, humanoid: &BTreeMap<String, usize>, manifest: &mut Manifest) -> PartTree {
+    let Some(skeleton) = &tree.skeleton else {
+        return tree.clone();
+    };
+    let (aims, unaimed): (Vec<&Aim>, Vec<&Aim>) = profile
+        .rest
+        .aims
+        .iter()
+        .filter(|aim| humanoid.contains_key(&aim.bone))
+        .partition(|aim| humanoid.contains_key(&aim.toward));
+    let targets: Vec<_> = aims
+        .iter()
+        .map(|aim| ([humanoid[&aim.bone], humanoid[&aim.toward]], aim.direction))
+        .collect();
+    let (aimed, degrees) = aim(skeleton, &targets);
+    let turned: Vec<String> = aims
+        .iter()
+        .zip(degrees)
+        .filter(|&(_, degrees)| degrees > profile.rest.tolerance)
+        .map(|(aim, degrees)| format!("{} {degrees:.1}", aim.bone))
+        .collect();
+    if turned.is_empty() {
+        return tree.clone();
+    }
+    let mut note = format!(
+        "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow, as \
+         bake_rest_pose does; each bone keeps its roll",
+        profile.name,
+        profile.rest.name,
+        turned.join(", ")
+    );
+    if !unaimed.is_empty() {
+        let bones: Vec<&str> = unaimed.iter().map(|aim| aim.bone.as_str()).collect();
+        note.push_str("; not aimed, as the mapping names no bone they point toward: ");
+        note.push_str(&bones.join(", "));
+    }
+    entry(manifest, Kind::Converted, "rest pose", note);
+    bake(&PartTree {
+        skeleton: Some(aimed),
+        ..tree.clone()
+    })
 }
 
 fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTreeMap<String, usize>, Error> {

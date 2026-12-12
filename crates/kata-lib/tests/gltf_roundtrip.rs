@@ -165,18 +165,23 @@ fn skinned_character() -> PartTree {
         skeleton: Some(skeleton),
         materials: materials(),
         images: images(),
-        relations: Relations {
-            allowed_contacts: vec![AllowedContact {
-                a: path("hair"),
-                b: path("head.face"),
-            }],
-            rigid_attachments: vec![RigidAttachment {
-                part: path("hair.bangs.L"),
-                region: Some("scalp".into()),
-                joint: "head".into(),
-                tolerance: 0.001,
-            }],
-        },
+        relations: relations(),
+    }
+}
+
+fn relations() -> Relations {
+    Relations {
+        allowed_contacts: vec![AllowedContact {
+            a: path("hair"),
+            b: path("head.face"),
+        }],
+        rigid_attachments: vec![RigidAttachment {
+            part: path("hair.bangs.L"),
+            region: Some("scalp".into()),
+            joint: "head".into(),
+            tolerance: 0.001,
+        }],
+        touch: Some(0.0001),
     }
 }
 

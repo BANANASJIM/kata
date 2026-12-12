@@ -104,7 +104,13 @@ const VERBS: &[Verb] = &[
         words: "model pose",
         ops: &["pose", "load", "save"],
         positional: &["file", "out"],
-        flags: &["pose"],
+        flags: &["pose", "mapping"],
+    },
+    Verb {
+        words: "model bake-rest",
+        ops: &["bake_rest_pose", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["pose", "mapping"],
     },
     Verb {
         words: "skeleton get",
@@ -139,6 +145,12 @@ const VERBS: &[Verb] = &[
     Verb {
         words: "check poses",
         ops: &["default_poses"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "check thresholds",
+        ops: &["default_thresholds"],
         positional: &[],
         flags: &[],
     },
@@ -185,7 +197,7 @@ const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, or rendering failed (no usable Vulkan adapter, or PNG encoding)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, findings other than allowed contacts; the report is on stdout";
+  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout";
 
 enum Failure {
     Usage(String),
@@ -303,7 +315,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
-        "model pose" => pose(&load(positional[0])?, positional[1], &flags)?,
+        "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "skeleton get" => skeleton(&load(positional[0])?),
@@ -312,6 +324,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
+        "check thresholds" => kata_ops::from_json("default thresholds", kata_ops::THRESHOLDS)?,
         _ => kata_ops::spec(),
     };
     render(&data, format)
@@ -410,9 +423,14 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     Ok(json!(manifest))
 }
 
-fn pose(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let pose = read_json(flags, "pose")?.ok_or_else(|| Failure::Usage("model pose needs --pose=FILE".into()))?;
-    let posed = kata_ops::pose(tree, &pose)?;
+fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let pose = needed(flags, "pose", words)?;
+    let mapping = read_json(flags, "mapping")?;
+    let posed = if words == "model pose" {
+        kata_ops::pose(tree, &pose, mapping.as_ref())?
+    } else {
+        kata_ops::bake_rest_pose(tree, &pose, mapping.as_ref())?
+    };
     kata_ops::save(&posed, Path::new(out))?;
     Ok(json!(kata_ops::diff(tree, &posed)))
 }

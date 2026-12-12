@@ -15,8 +15,25 @@ pub struct Profile {
     pub humanoid: Vec<Bone>,
     pub expressions: Expressions,
     pub meta: MetaRules,
+    pub rest: Rest,
     pub facing: Facing,
     pub not_written: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rest {
+    pub name: String,
+    pub tolerance: f32,
+    pub aims: Vec<Aim>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Aim {
+    pub bone: String,
+    pub toward: String,
+    pub direction: [f32; 3],
 }
 
 #[derive(Debug, Deserialize)]
