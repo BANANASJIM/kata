@@ -25,6 +25,12 @@ __all__ = [
     "diff",
     "evaluate",
     "export",
+    "face_compare",
+    "face_controls",
+    "face_displace",
+    "face_edit",
+    "face_measure",
+    "face_sheet",
     "garment_shell",
     "hair_cards",
     "intersecting_faces",
@@ -282,3 +288,40 @@ def closest_points(
 def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[Any]]: ...
+def face_controls() -> dict[str, Any]: ...
+def face_edit(
+    character: Character, edits: Mapping[str, float], rig: Mapping[str, Any] | None = None
+) -> tuple[Character, dict[str, Any]]: ...
+def face_displace(
+    character: Character,
+    edits: Mapping[str, float],
+    points: ArrayLike,
+    path: str | None = None,
+    rig: Mapping[str, Any] | None = None,
+) -> _Floats: ...
+def face_measure(
+    character: Character,
+    expressions: Mapping[str, Mapping[str, float]] | None = None,
+    rig: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
+def face_sheet(
+    character: Character,
+    edits: Sequence[Mapping[str, float]] | None = None,
+    *,
+    rows: Sequence[str] | None = None,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: tuple[int, int] | Sequence[int] | None = None,
+    backend: str | None = None,
+    rig: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def face_compare(
+    character: Character,
+    reference: Mapping[str, Sequence[float]],
+    *,
+    view: str | Mapping[str, Any] | None = None,
+    expression: str | None = None,
+    image: bytes | None = None,
+    size: tuple[int, int] | Sequence[int] | None = None,
+    backend: str | None = None,
+    rig: Mapping[str, Any] | None = None,
+) -> tuple[bytes | None, dict[str, Any]]: ...

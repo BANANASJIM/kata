@@ -19,6 +19,7 @@ kata-ops = { path = "crates/kata-ops" }
 kata-kernel = { path = "crates/kata-kernel" }
 kata-hair = { path = "crates/kata-hair" }
 kata-garment = { path = "crates/kata-garment" }
+kata-face = { path = "crates/kata-face" }
 kata-check = { path = "crates/kata-check" }
 kata-view = { path = "crates/kata-view" }
 kata-rig = { path = "crates/kata-rig" }

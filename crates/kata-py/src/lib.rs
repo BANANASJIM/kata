@@ -774,10 +774,7 @@ fn render(
     mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
 ) -> PyResult<Render> {
-    let recipe: kata_ops::Recipe = match recipe.extract::<String>() {
-        Ok(name) => kata_ops::recipe(&name).map_err(error)?,
-        Err(_) => from_python(recipe, "recipe")?,
-    };
+    let recipe = recipe_value(recipe)?;
     let pose: Option<kata_ops::Pose> = pose.map(|value| from_python(value, "pose")).transpose()?;
     let overrides = kata_ops::Overrides {
         part,
@@ -786,10 +783,7 @@ fn render(
         isolate,
         size,
         crop,
-        backend: backend
-            .map(|name| kata_ops::from_json("backend", &serde_json::json!(name).to_string()))
-            .transpose()
-            .map_err(error)?,
+        backend: backend_value(backend)?,
         mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
     };
     let inner = py
@@ -811,6 +805,144 @@ fn render(
         inner,
         channels: arrays.unbind(),
     })
+}
+
+fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
+    value.extract::<String>().map_or_else(
+        |_| from_python(value, "recipe"),
+        |name| kata_ops::recipe(&name).map_err(error),
+    )
+}
+
+fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
+    name.map(|name| kata_ops::from_json("backend", &serde_json::json!(name).to_string()))
+        .transpose()
+        .map_err(error)
+}
+
+fn face_rig(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
+    kata_ops::face::rig(rig.map(|value| from_python(value, "rig")).transpose()?).map_err(error)
+}
+
+#[pyfunction]
+fn face_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::face::RIG)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, edits, rig=None))]
+fn face_edit<'py>(
+    py: Python<'py>,
+    character: &Character,
+    edits: &Bound<'py, PyAny>,
+    rig: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let edits: kata_ops::face::Edits = from_python(edits, "edits")?;
+    let rig = face_rig(rig)?;
+    let (edited, receipt) = py
+        .detach(|| kata_ops::face::edit(&character.0, &edits, &rig))
+        .map_err(error)?;
+    Ok((Character(edited), to_python(py, &receipt)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, edits, points, path=None, rig=None))]
+fn face_displace<'py>(
+    py: Python<'py>,
+    character: &Character,
+    edits: &Bound<'py, PyAny>,
+    points: &Bound<'py, PyAny>,
+    path: Option<&str>,
+    rig: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let edits: kata_ops::face::Edits = from_python(edits, "edits")?;
+    let points = array::<f32>(points, "points", "float32", &[3])?;
+    let rig = face_rig(rig)?;
+    let moved = py
+        .detach(|| kata_ops::face::displace(&character.0, &edits, points.as_chunks().0, path, &rig))
+        .map_err(error)?;
+    owned(py, moved.as_flattened(), &[moved.len(), 3])
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, expressions=None, rig=None))]
+fn face_measure<'py>(
+    py: Python<'py>,
+    character: &Character,
+    expressions: Option<&Bound<'py, PyAny>>,
+    rig: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let expressions: Option<BTreeMap<String, kata_ops::face::Expression>> =
+        expressions.map(|value| from_python(value, "expressions")).transpose()?;
+    let rig = face_rig(rig)?;
+    let report = py
+        .detach(|| kata_ops::face::measure(&character.0, expressions.as_ref(), &rig))
+        .map_err(error)?;
+    to_python(py, &report)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, edits=None, *, rows=None, views=None, size=None, backend=None, rig=None))]
+#[allow(clippy::too_many_arguments)]
+fn face_sheet<'py>(
+    py: Python<'py>,
+    character: &Character,
+    edits: Option<&Bound<'py, PyAny>>,
+    rows: Option<Vec<String>>,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    rig: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let edits: Vec<kata_ops::face::Edits> = edits
+        .map(|value| from_python(value, "edits"))
+        .transpose()?
+        .unwrap_or_else(|| vec![BTreeMap::new()]);
+    let views = views
+        .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
+        .transpose()?;
+    let request = kata_ops::face::Sheet {
+        edits: &edits,
+        rows,
+        views: views.as_deref(),
+        size,
+        backend: backend_value(backend)?,
+    };
+    let rig = face_rig(rig)?;
+    let (png, cells) = py
+        .detach(|| kata_ops::face::sheet(&character.0, &request, &rig))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &cells)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, reference, *, view=None, expression=None, image=None, size=None, backend=None, rig=None))]
+#[allow(clippy::too_many_arguments)]
+fn face_compare<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: &Bound<'py, PyAny>,
+    view: Option<&Bound<'py, PyAny>>,
+    expression: Option<&str>,
+    image: Option<&[u8]>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    rig: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Option<Bound<'py, PyBytes>>, Bound<'py, PyAny>)> {
+    let reference: BTreeMap<String, [f32; 2]> = from_python(reference, "reference")?;
+    let request = kata_ops::face::Comparison {
+        reference: &reference,
+        view: view.map(recipe_value).transpose()?,
+        expression,
+        image,
+        size,
+        backend: backend_value(backend)?,
+    };
+    let rig = face_rig(rig)?;
+    let (png, report) = py
+        .detach(|| kata_ops::face::compare(&character.0, &request, &rig))
+        .map_err(error)?;
+    Ok((png.map(|png| PyBytes::new(py, &png)), to_python(py, &report)?))
 }
 
 #[pyfunction]
@@ -1194,6 +1326,12 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
+    module.add_function(wrap_pyfunction!(face_controls, module)?)?;
+    module.add_function(wrap_pyfunction!(face_edit, module)?)?;
+    module.add_function(wrap_pyfunction!(face_displace, module)?)?;
+    module.add_function(wrap_pyfunction!(face_measure, module)?)?;
+    module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
+    module.add_function(wrap_pyfunction!(face_compare, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;

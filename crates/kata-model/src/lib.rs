@@ -153,6 +153,10 @@ pub const CONVENTION: Convention = Convention {
     joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are",
 };
 
+pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];
+pub const UP: [f32; 3] = [0.0, 1.0, 0.0];
+pub const FORWARD: [f32; 3] = [0.0, 0.0, 1.0];
+
 pub const EXTRAS_SCHEMA: u32 = 1;
 
 #[derive(Debug, Default, Serialize, Deserialize)]

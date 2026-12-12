@@ -71,6 +71,51 @@ const VERBS: &[Verb] = &[
         flags: &["path", "points", "region", "format"],
     },
     Verb {
+        words: "face controls",
+        ops: &["face_controls"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "face edit",
+        ops: &["face_edit", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["edits", "rig"],
+    },
+    Verb {
+        words: "face displace",
+        ops: &["face_displace", "load"],
+        positional: &["file"],
+        flags: &["edits", "points", "path", "rig", "format"],
+    },
+    Verb {
+        words: "face measure",
+        ops: &["face_measure", "load"],
+        positional: &["file"],
+        flags: &["expressions", "rig"],
+    },
+    Verb {
+        words: "face sheet",
+        ops: &["face_sheet", "load"],
+        positional: &["file", "png"],
+        flags: &["edits", "rows", "views", "size", "backend", "rig"],
+    },
+    Verb {
+        words: "face compare",
+        ops: &["face_compare", "load"],
+        positional: &["file"],
+        flags: &[
+            "reference",
+            "view",
+            "expression",
+            "image",
+            "png",
+            "size",
+            "backend",
+            "rig",
+        ],
+    },
+    Verb {
         words: "parts list",
         ops: &["parts", "load"],
         positional: &["file"],
@@ -325,6 +370,10 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::from_json("default thresholds", kata_ops::THRESHOLDS)?,
+        "face controls" => kata_ops::from_json("bundled face rig", kata_ops::face::RIG)?,
+        "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
+            face(verb.words, &load(positional[0])?, &positional, &flags)?
+        }
         _ => kata_ops::spec(),
     };
     render(&data, format)
@@ -404,6 +453,102 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     };
     kata_ops::save(&edited, Path::new(files[1]))?;
     Ok(kata_ops::generation_receipt(tree, &edited, path, flag, &raw)?)
+}
+
+fn write(file: &str, bytes: &[u8]) -> Result<(), Failure> {
+    std::fs::write(file, bytes).map_err(|source| {
+        Failure::Ops(Error::Io {
+            file: file.to_owned(),
+            source,
+        })
+    })
+}
+
+fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let rig = kata_ops::face::rig(read_json(flags, "rig")?)?;
+    let edits = || needed::<kata_ops::face::Edits>(flags, "edits", words);
+    let size = json_flag(flags, "size")?;
+    let backend = flags
+        .get("backend")
+        .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
+        .transpose()?;
+    let recipe = |text: &str| {
+        if text.trim_start().starts_with('{') {
+            kata_ops::from_json("--view", text)
+        } else {
+            kata_ops::recipe(text)
+        }
+    };
+    match words {
+        "face edit" => {
+            let (edited, receipt) = kata_ops::face::edit(tree, &edits()?, &rig)?;
+            kata_ops::save(&edited, Path::new(files[1]))?;
+            Ok(receipt)
+        }
+        "face displace" => {
+            let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
+            let path = flags.get("path").map(String::as_str);
+            Ok(json!(kata_ops::face::displace(tree, &edits()?, &points, path, &rig)?))
+        }
+        "face measure" => Ok(kata_ops::face::measure(
+            tree,
+            read_json(flags, "expressions")?.as_ref(),
+            &rig,
+        )?),
+        "face sheet" => {
+            let views: Option<Vec<Value>> = json_flag(flags, "views")?;
+            let views = views
+                .map(|views| {
+                    views
+                        .iter()
+                        .map(|view| view.as_str().map_or_else(|| recipe(&view.to_string()), recipe))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let edits: Vec<kata_ops::face::Edits> = read_json(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+            let request = kata_ops::face::Sheet {
+                edits: &edits,
+                rows: json_flag(flags, "rows")?,
+                views: views.as_deref(),
+                size,
+                backend,
+            };
+            let (png, cells) = kata_ops::face::sheet(tree, &request, &rig)?;
+            write(files[1], &png)?;
+            Ok(cells)
+        }
+        _ => {
+            let reference: BTreeMap<String, [f32; 2]> = needed(flags, "reference", words)?;
+            let image = flags
+                .get("image")
+                .map(|file| {
+                    std::fs::read(file).map_err(|source| Error::Io {
+                        file: file.clone(),
+                        source,
+                    })
+                })
+                .transpose()?;
+            let request = kata_ops::face::Comparison {
+                reference: &reference,
+                view: flags.get("view").map(|view| recipe(view)).transpose()?,
+                expression: flags.get("expression").map(String::as_str),
+                image: image.as_deref(),
+                size,
+                backend,
+            };
+            let (png, report) = kata_ops::face::compare(tree, &request, &rig)?;
+            match (png, flags.get("png")) {
+                (Some(png), Some(file)) => write(file, &png)?,
+                (None, Some(_)) => {
+                    return Err(Failure::Usage(
+                        "--png needs --image, the reference to draw beside".into(),
+                    ));
+                }
+                _ => {}
+            }
+            Ok(report)
+        }
+    }
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

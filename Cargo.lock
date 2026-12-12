@@ -552,6 +552,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-face"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "kata-kernel",
+ "kata-lib",
+ "kata-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-garment"
 version = "0.1.0"
 dependencies = [
@@ -616,6 +629,7 @@ dependencies = [
  "glam",
  "kata-check",
  "kata-export",
+ "kata-face",
  "kata-garment",
  "kata-hair",
  "kata-kernel",
