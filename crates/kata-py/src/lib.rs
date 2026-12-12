@@ -687,6 +687,106 @@ fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -
     Ok(PyArray::from_slice(py, flat).reshape(shape)?.into_any())
 }
 
+#[pyclass(frozen, module = "kata")]
+struct Render {
+    inner: kata_ops::Render,
+    #[pyo3(get)]
+    channels: Py<PyDict>,
+}
+
+#[pymethods]
+impl Render {
+    #[getter]
+    const fn size(&self) -> [u32; 2] {
+        self.inner.size
+    }
+
+    #[getter]
+    fn parts(&self) -> Vec<String> {
+        self.inner.parts.iter().map(ToString::to_string).collect()
+    }
+
+    #[getter]
+    fn pixels(&self) -> BTreeMap<String, usize> {
+        self.inner
+            .parts
+            .iter()
+            .zip(&self.inner.pixels)
+            .map(|(path, &pixels)| (path.to_string(), pixels))
+            .collect()
+    }
+
+    #[getter]
+    fn camera<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.inner.camera)
+    }
+
+    fn png<'py>(&self, py: Python<'py>, channel: &str) -> PyResult<Bound<'py, PyBytes>> {
+        let channel = channel
+            .parse::<kata_ops::Channel>()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let bytes = py
+            .detach(|| self.inner.png(channel))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, channels=None))]
+#[allow(clippy::too_many_arguments)]
+fn render(
+    py: Python<'_>,
+    character: &Character,
+    recipe: &Bound<'_, PyAny>,
+    pose: Option<&Bound<'_, PyAny>>,
+    part: Option<String>,
+    at: Option<[f32; 3]>,
+    radius: Option<f32>,
+    isolate: Option<bool>,
+    size: Option<[u32; 2]>,
+    crop: Option<[u32; 4]>,
+    channels: Option<Vec<String>>,
+) -> PyResult<Render> {
+    let recipe = match recipe.extract::<String>() {
+        Ok(name) => name,
+        Err(_) => dumps(recipe)?,
+    };
+    let pose: Option<kata_ops::Pose> = pose.map(|value| from_python(value, "pose")).transpose()?;
+    let overrides = kata_ops::Overrides {
+        part,
+        at,
+        radius,
+        isolate,
+        size,
+        crop,
+    };
+    let inner = py
+        .detach(|| kata_ops::view(&character.0, &recipe, &overrides, pose.as_ref()))
+        .map_err(error)?;
+    let [width, height] = inner.size.map(|side| side as usize);
+    let wanted = channels.unwrap_or_else(|| ["color", "depth", "normal", "id"].map(str::to_owned).to_vec());
+    let arrays = PyDict::new(py);
+    for name in wanted {
+        let array = match name.as_str() {
+            "color" => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
+            "depth" => owned(py, &inner.depth, &[height, width])?,
+            "normal" => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
+            "id" => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown channel {other}; use color, depth, normal or id"
+                )));
+            }
+        };
+        arrays.set_item(name, array)?;
+    }
+    Ok(Render {
+        inner,
+        channels: arrays.unbind(),
+    })
+}
+
 #[pyfunction]
 fn pose(py: Python<'_>, character: &Character, pose: &Bound<'_, PyAny>) -> PyResult<Character> {
     let pose: kata_ops::Pose = from_python(pose, "pose")?;
@@ -763,6 +863,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Skeleton>()?;
     module.add_class::<Report>()?;
     module.add_class::<Diff>()?;
+    module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;
     module.add_function(wrap_pyfunction!(export, module)?)?;
@@ -770,6 +871,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(check, module)?)?;
     module.add_function(wrap_pyfunction!(default_poses, module)?)?;
     module.add_function(wrap_pyfunction!(pose, module)?)?;
+    module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
     module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;

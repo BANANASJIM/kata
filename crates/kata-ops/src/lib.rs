@@ -12,6 +12,7 @@ use kata_model::{
     Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
     Report, SemanticPath, Skeleton,
 };
+pub use kata_view::{Channel, Render};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -64,6 +65,7 @@ const fn op(
 const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
 const NAME: Param = param("name", "name of the material or image");
 pub const DEFAULT_POSES: &str = include_str!("../../../assets/poses.json");
+pub const RECIPES: &str = include_str!("../../../assets/recipes.json");
 
 const MAPPING: Param = param(
     "mapping",
@@ -212,6 +214,76 @@ pub const OPS: &[OpSpec] = &[
                 ..param(
                     "baseline",
                     "an earlier check report to compare against, a JSON file in the CLI",
+                )
+            },
+        ],
+        &[],
+    ),
+    op(
+        "render",
+        "Render a character from a camera recipe into color (RGBA), depth, normal and ID channels; ID is (index into \
+         parts, face index), -1 outside any part. Deterministic: the same input gives the same bytes. Also returns the \
+         resolved camera and the pixels each part covers",
+        &[
+            CHARACTER,
+            param(
+                "recipe",
+                "a bundled name (front, back, left, right, three_quarter, face_closeup, detail), a JSON file, or inline \
+                 JSON {direction: camera position seen from the target, up, projection: orthographic | {perspective: \
+                 {fov, near}}, target: whole | {part: PATH} | {point: {at, radius}}, window: fractions of the target \
+                 box to frame (optional), margin, isolate}",
+            ),
+            Param {
+                default: Some("None"),
+                ..param("pose", "a pose to apply first, as for pose")
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "part",
+                    "frame this part path and everything under it; replaces the recipe's target",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "at",
+                    "[x, y, z] to frame, like a check finding's at; needs radius; replaces the recipe's target",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "radius",
+                    "meters around at that stay in frame; a finding's size is a good start",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "isolate",
+                    "draw only the framed part, so nothing occludes it; None keeps the recipe's value",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "size",
+                    "[width, height] of the full frame; None keeps the bundled 1024x1024",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "crop",
+                    "[x, y, width, height] in frame pixels; only that window is drawn and returned",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "channels",
+                    "which of color, depth, normal, id to return in Python, None for all four; the CLI writes one PNG, chosen with --channel",
                 )
             },
         ],
@@ -486,6 +558,56 @@ pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
 #[must_use]
 pub fn world_matrices(tree: &PartTree) -> Column<[[f32; 4]; 4]> {
     tree.skeleton.as_ref().map_or_default(kata_kernel::world_matrices)
+}
+
+#[derive(Debug, Default)]
+pub struct Overrides {
+    pub part: Option<String>,
+    pub at: Option<[f32; 3]>,
+    pub radius: Option<f32>,
+    pub isolate: Option<bool>,
+    pub size: Option<[u32; 2]>,
+    pub crop: Option<[u32; 4]>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundle {
+    options: kata_view::Options,
+    recipes: BTreeMap<String, kata_view::Recipe>,
+}
+
+pub fn view(tree: &PartTree, recipe: &str, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
+    let bundle: Bundle = from_json("bundled recipes", RECIPES)?;
+    let mut recipe = if recipe.trim_start().starts_with('{') {
+        from_json("recipe", recipe)?
+    } else if let Some(bundled) = bundle.recipes.get(recipe) {
+        bundled.clone()
+    } else {
+        let known: Vec<_> = bundle.recipes.keys().map(String::as_str).collect();
+        let text = std::fs::read_to_string(recipe).map_err(|_| {
+            Error::Input(format!(
+                "no recipe {recipe}; bundled: {}; or give a JSON file or inline JSON",
+                known.join(", ")
+            ))
+        })?;
+        from_json(recipe, &text)?
+    };
+    let mut options = bundle.options;
+    options.size = overrides.size.unwrap_or(options.size);
+    options.crop = overrides.crop.or(options.crop);
+    recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
+    recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
+        (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
+        (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
+        (None, Some(at), Some(radius)) => kata_view::Target::Point { at, radius },
+        (None, Some(_), None) => return Err(Error::Input("at needs radius, in meters".into())),
+        (None, None, _) => recipe.target,
+    };
+    let posed = pose.map(|pose| self::pose(tree, pose)).transpose()?;
+    let tree = posed.as_ref().unwrap_or(tree);
+    kata_view::render(tree, &kata_kernel::evaluate(tree), &recipe, &options)
+        .map_err(|error| Error::Input(error.to_string()))
 }
 
 pub fn intersecting_faces(

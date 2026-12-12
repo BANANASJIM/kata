@@ -1,0 +1,24 @@
+[package]
+name = "kata-view"
+description = "Kata L1: deterministic headless readback rendering: color, depth, normal and part/face ID channels from fixed camera recipes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+glam.workspace = true
+png.workspace = true
+rayon.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

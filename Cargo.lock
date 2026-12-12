@@ -405,6 +405,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "kata-view",
  "serde",
  "serde_json",
  "tempfile",
@@ -421,6 +422,19 @@ dependencies = [
  "pyo3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "kata-view"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "kata-model",
+ "png",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

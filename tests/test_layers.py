@@ -4,6 +4,7 @@ LAYERS = {
     "kata-model": 0,
     "kata-lib": 1,
     "kata-kernel": 1,
+    "kata-view": 1,
     "kata-check": 2,
     "kata-export": 2,
     "kata-ops": 3,

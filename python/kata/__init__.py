@@ -3,6 +3,7 @@ from kata._kata import (
     Diff,
     Morph,
     Part,
+    Render,
     Report,
     Skeleton,
     check,
@@ -13,6 +14,7 @@ from kata._kata import (
     intersecting_faces,
     load,
     pose,
+    render,
     spec,
     world_matrices,
 )
@@ -22,6 +24,7 @@ __all__ = [
     "Diff",
     "Morph",
     "Part",
+    "Render",
     "Report",
     "Skeleton",
     "check",
@@ -32,6 +35,7 @@ __all__ = [
     "intersecting_faces",
     "load",
     "pose",
+    "render",
     "spec",
     "world_matrices",
 ]

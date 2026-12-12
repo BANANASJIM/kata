@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::str::FromStr;
 
 use kata_model::{CONVENTION, Mesh, PartTree};
 use kata_ops::{Error, OPS};
@@ -65,6 +66,14 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "view render",
+        ops: &["render", "load"],
+        positional: &["file", "png"],
+        flags: &[
+            "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "channel",
+        ],
+    },
+    Verb {
         words: "spec",
         ops: &[],
         positional: &[],
@@ -73,6 +82,11 @@ const VERBS: &[Verb] = &[
 ];
 
 const CLI_PARAMS: &[(&str, &str)] = &[
+    ("png", "PNG file to write"),
+    (
+        "channel",
+        "color (default) | depth | normal | id; the PNG to write, the JSON on stdout is the same for all",
+    ),
     ("out", "GLB file to write"),
     (
         "field",
@@ -202,6 +216,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" => pose(&load(positional[0])?, positional[1], &flags)?,
+        "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         _ => json!({"convention": CONVENTION, "ops": OPS}),
@@ -231,6 +246,61 @@ fn pose(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
     let posed = kata_ops::pose(tree, &pose)?;
     kata_ops::save(&posed, Path::new(out))?;
     Ok(json!(kata_ops::diff(tree, &posed)))
+}
+
+fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let overrides = kata_ops::Overrides {
+        part: flags.get("part").cloned(),
+        at: list(flags, "at", "x,y,z", ',')?,
+        radius: one(flags, "radius", "meters")?,
+        isolate: one(flags, "isolate", "true or false")?,
+        size: list(flags, "size", "WIDTHxHEIGHT", 'x')?,
+        crop: list(flags, "crop", "x,y,width,height", ',')?,
+    };
+    let channel = flags
+        .get("channel")
+        .map_or("color", String::as_str)
+        .parse::<kata_ops::Channel>()
+        .map_err(|error| Failure::Usage(error.to_string()))?;
+    let pose = read_json(flags, "pose")?;
+    let recipe = flags
+        .get("recipe")
+        .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME".into()))?;
+    let render = kata_ops::view(tree, recipe, &overrides, pose.as_ref())?;
+    let png = render.png(channel).map_err(|error| Failure::Usage(error.to_string()))?;
+    std::fs::write(out, png).map_err(|source| {
+        Failure::Ops(Error::Io {
+            file: out.to_owned(),
+            source,
+        })
+    })?;
+    Ok(json!(render.summary()))
+}
+
+fn one<T: FromStr>(flags: &BTreeMap<&str, String>, flag: &str, shape: &str) -> Result<Option<T>, Failure> {
+    flags
+        .get(flag)
+        .map(|text| {
+            text.parse()
+                .map_err(|_| Failure::Usage(format!("--{flag} takes {shape}")))
+        })
+        .transpose()
+}
+
+fn list<T: FromStr, const N: usize>(
+    flags: &BTreeMap<&str, String>,
+    flag: &str,
+    shape: &str,
+    separator: char,
+) -> Result<Option<[T; N]>, Failure> {
+    let usage = || Failure::Usage(format!("--{flag} takes {shape}"));
+    flags
+        .get(flag)
+        .map(|text| {
+            let items: Result<Vec<T>, _> = text.split(separator).map(str::parse).collect();
+            items.ok().and_then(|items| items.try_into().ok()).ok_or_else(usage)
+        })
+        .transpose()
 }
 
 fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
