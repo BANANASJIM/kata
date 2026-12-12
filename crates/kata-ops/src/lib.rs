@@ -1,0 +1,340 @@
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+
+use bytemuck::Pod;
+use kata_lib::gltf;
+use kata_model::{Diff, Footprint, Mesh, OpSpec, Param, PartTree, Report, SemanticPath, Skeleton};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Input(String),
+    #[error("{0}")]
+    Gltf(#[from] gltf::Error),
+    #[error("{file}: {source}")]
+    Io { file: String, source: std::io::Error },
+}
+
+const fn param(name: &'static str, help: &'static str) -> Param {
+    Param {
+        name,
+        help,
+        default: None,
+        per_unit: None,
+    }
+}
+
+const fn op(
+    name: &'static str,
+    summary: &'static str,
+    params: &'static [Param],
+    changes: &'static [&'static str],
+) -> OpSpec {
+    OpSpec {
+        name,
+        summary,
+        params,
+        footprint: Footprint {
+            changes,
+            knock_on: &[],
+            side_effects: &[],
+        },
+    }
+}
+
+const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
+const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
+
+pub const OPS: &[OpSpec] = &[
+    op(
+        "load",
+        "Read a GLB or glTF file; also returns a report of defaults used and of what the file had that Kata does not keep",
+        &[FILE],
+        &[],
+    ),
+    op(
+        "save",
+        "Write GLB with Kata extras; loading it back gives the same values bit for bit",
+        &[FILE],
+        &[],
+    ),
+    op(
+        "parts",
+        "List part paths",
+        &[Param {
+            default: Some("None"),
+            ..param("prefix", "only paths at or under this one, matched by whole segments")
+        }],
+        &[],
+    ),
+    op("part", "Read one part", &[PATH], &[]),
+    op(
+        "with_part",
+        "Return a new character with this part added or replaced",
+        &[PATH, param("part", "the part value")],
+        &["<path>/*"],
+    ),
+    op(
+        "without_part",
+        "Return a new character without this part",
+        &[PATH],
+        &["<path>/*"],
+    ),
+    op(
+        "with_skeleton",
+        "Return a new character with this skeleton, or none",
+        &[param("skeleton", "the skeleton value, or None")],
+        &["skeleton/*"],
+    ),
+    op(
+        "diff",
+        "Field paths (like hair.bangs/positions) created, changed bit for bit, or removed from old to new",
+        &[param("old", "a character"), param("new", "a character")],
+        &[],
+    ),
+];
+
+fn parse(path: &str) -> Result<SemanticPath, Error> {
+    path.parse().map_err(|error| Error::Input(format!("{error}")))
+}
+
+pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
+    let io = |source| Error::Io {
+        file: file.display().to_string(),
+        source,
+    };
+    let mut bytes = Vec::new();
+    if file == Path::new("-") {
+        std::io::stdin().read_to_end(&mut bytes).map_err(io)?;
+    } else {
+        bytes = std::fs::read(file).map_err(io)?;
+    }
+    Ok(gltf::read(&bytes, file.parent())?)
+}
+
+pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
+    std::fs::write(file, gltf::write(tree)?).map_err(|source| Error::Io {
+        file: file.display().to_string(),
+        source,
+    })
+}
+
+pub fn parts<'a>(tree: &'a PartTree, prefix: Option<&str>) -> Result<Vec<&'a SemanticPath>, Error> {
+    let prefix = prefix.map(parse).transpose()?;
+    Ok(tree
+        .parts
+        .keys()
+        .filter(|path| prefix.as_ref().is_none_or(|prefix| path.is_within(prefix)))
+        .collect())
+}
+
+pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
+    tree.parts.get(&parse(path)?).ok_or_else(|| {
+        let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
+        Error::Input(format!("no part {path}; parts: {}", known.join(", ")))
+    })
+}
+
+pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
+    let path = parse(path)?;
+    check_mesh(&mesh)?;
+    check_skin(&path, &mesh, tree.skeleton.as_ref())?;
+    let mut tree = tree.clone();
+    tree.parts.insert(path, mesh);
+    Ok(tree)
+}
+
+pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
+    part(tree, path)?;
+    let mut tree = tree.clone();
+    tree.parts.remove(&parse(path)?);
+    Ok(tree)
+}
+
+pub fn with_skeleton(tree: &PartTree, skeleton: Option<Skeleton>) -> Result<PartTree, Error> {
+    if let Some(skeleton) = &skeleton {
+        check_skeleton(skeleton)?;
+    }
+    for (path, mesh) in &tree.parts {
+        check_skin(path, mesh, skeleton.as_ref())?;
+    }
+    Ok(PartTree {
+        parts: tree.parts.clone(),
+        skeleton,
+    })
+}
+
+#[must_use]
+pub fn diff(old: &PartTree, new: &PartTree) -> Diff {
+    let (old, new) = (fields(old), fields(new));
+    Diff {
+        created: new.keys().filter(|field| !old.contains_key(*field)).cloned().collect(),
+        changed: new
+            .iter()
+            .filter(|(field, value)| old.get(*field).is_some_and(|was| was != *value))
+            .map(|(field, _)| field.clone())
+            .collect(),
+        removed: old.keys().filter(|field| !new.contains_key(*field)).cloned().collect(),
+    }
+}
+
+pub fn check_mesh(mesh: &Mesh) -> Result<(), Error> {
+    let vertices = mesh.positions.len();
+    let faces = mesh.indices.len();
+    let invalid = |message: String| Err(Error::Input(message));
+    if let Some(&index) = mesh
+        .indices
+        .iter()
+        .flatten()
+        .max()
+        .filter(|&&index| index as usize >= vertices)
+    {
+        return invalid(format!(
+            "indices reference vertex {index}; valid vertices are 0..{vertices}"
+        ));
+    }
+    if mesh.joints.is_some() != mesh.weights.is_some() {
+        return invalid("joints and weights go together; give both or neither".into());
+    }
+    let mut rows = vec![
+        ("normals".to_owned(), mesh.normals.as_ref().map(|c| c.len())),
+        ("uvs".to_owned(), mesh.uvs.as_ref().map(|c| c.len())),
+        ("joints".to_owned(), mesh.joints.as_ref().map(|c| c.len())),
+        ("weights".to_owned(), mesh.weights.as_ref().map(|c| c.len())),
+    ];
+    for (name, attribute) in &mesh.attributes {
+        rows.push((
+            format!("attributes.{name}"),
+            Some(attribute.values.len() / attribute.width.max(1)),
+        ));
+    }
+    for (name, morph) in &mesh.morphs {
+        rows.push((format!("morphs.{name}.positions"), Some(morph.positions.len())));
+        rows.push((
+            format!("morphs.{name}.normals"),
+            morph.normals.as_ref().map(|c| c.len()),
+        ));
+    }
+    for (name, count) in rows {
+        if let Some(count) = count.filter(|&count| count != vertices) {
+            return invalid(format!(
+                "{name} has {count} rows; positions has {vertices}, so it needs {vertices}"
+            ));
+        }
+    }
+    for (name, region) in &mesh.regions {
+        if let Some(&face) = region.iter().find(|&&face| face as usize >= faces) {
+            return invalid(format!(
+                "regions.{name} references face {face}; valid faces are 0..{faces}"
+            ));
+        }
+    }
+    for (name, anchor) in &mesh.landmarks {
+        if anchor.face as usize >= faces {
+            return invalid(format!(
+                "landmarks.{name} is on face {}; valid faces are 0..{faces}",
+                anchor.face
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
+    let joints = skeleton.names.len();
+    let invalid = |message: String| Err(Error::Input(message));
+    for (name, count) in [
+        ("parents", skeleton.parents.len()),
+        ("translations", skeleton.translations.len()),
+        ("rotations", skeleton.rotations.len()),
+        ("scales", skeleton.scales.len()),
+        ("inverse_binds", skeleton.inverse_binds.len()),
+    ] {
+        if count != joints {
+            return invalid(format!(
+                "skeleton {name} has {count} rows; names has {joints}, so it needs {joints}"
+            ));
+        }
+    }
+    if let Some((joint, parent)) = skeleton.parents.iter().enumerate().find(|&(joint, &parent)| {
+        parent < -1 || usize::try_from(parent).is_ok_and(|parent| parent >= joints || parent == joint)
+    }) {
+        return invalid(format!(
+            "joint {joint} has parent {parent}; valid parents are -1 (root) or another joint 0..{joints}"
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    if let Some(name) = skeleton.names.iter().find(|name| !seen.insert(*name)) {
+        return invalid(format!("joint name {name} appears twice; joint names must be unique"));
+    }
+    Ok(())
+}
+
+fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
+    let Some(joints) = &mesh.joints else { return Ok(()) };
+    let count = skeleton.map_or(0, |skeleton| skeleton.names.len());
+    match joints.iter().flatten().max() {
+        Some(&joint) if usize::from(joint) >= count => Err(Error::Input(format!(
+            "part {path} joints reference joint {joint}; the skeleton has {count} joints (set one with with_skeleton)"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+fn bytes<T: Pod>(column: &[T]) -> Cow<'_, [u8]> {
+    Cow::Borrowed(bytemuck::cast_slice(column))
+}
+
+fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
+    let mut fields = BTreeMap::new();
+    for (path, mesh) in &tree.parts {
+        let mut put = |field: String, value| fields.insert(format!("{path}/{field}"), value);
+        put("positions".into(), bytes(&mesh.positions));
+        put("indices".into(), bytes(&mesh.indices));
+        mesh.normals.as_ref().map(|c| put("normals".into(), bytes(c)));
+        mesh.uvs.as_ref().map(|c| put("uvs".into(), bytes(c)));
+        mesh.joints.as_ref().map(|c| put("joints".into(), bytes(c)));
+        mesh.weights.as_ref().map(|c| put("weights".into(), bytes(c)));
+        for (name, attribute) in &mesh.attributes {
+            put(format!("attributes.{name}"), bytes(&attribute.values));
+        }
+        for (name, morph) in &mesh.morphs {
+            put(format!("morphs.{name}.positions"), bytes(&morph.positions));
+            morph
+                .normals
+                .as_ref()
+                .map(|c| put(format!("morphs.{name}.normals"), bytes(c)));
+        }
+        for (name, region) in &mesh.regions {
+            put(format!("regions.{name}"), bytes(region));
+        }
+        for (name, anchor) in &mesh.landmarks {
+            let words = [
+                anchor.face,
+                anchor.barycentric[0].to_bits(),
+                anchor.barycentric[1].to_bits(),
+                anchor.barycentric[2].to_bits(),
+            ];
+            put(
+                format!("landmarks.{name}"),
+                Cow::Owned(bytemuck::cast_slice(&words).to_vec()),
+            );
+        }
+    }
+    if let Some(skeleton) = &tree.skeleton {
+        let names = skeleton
+            .names
+            .iter()
+            .flat_map(|name| name.as_str().bytes().chain([0]))
+            .collect();
+        fields.insert("skeleton/names".into(), Cow::Owned(names));
+        fields.insert("skeleton/parents".into(), bytes(&skeleton.parents));
+        fields.insert("skeleton/translations".into(), bytes(&skeleton.translations));
+        fields.insert("skeleton/rotations".into(), bytes(&skeleton.rotations));
+        fields.insert("skeleton/scales".into(), bytes(&skeleton.scales));
+        fields.insert("skeleton/inverse_binds".into(), bytes(&skeleton.inverse_binds));
+    }
+    fields
+}

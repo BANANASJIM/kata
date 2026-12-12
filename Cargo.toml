@@ -1,0 +1,41 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/BANANASJIM/kata"
+readme = "README.md"
+keywords = ["3d", "gltf", "character", "rigging", "agent"]
+categories = ["graphics", "game-development"]
+
+[workspace.dependencies]
+kata-model = { path = "crates/kata-model" }
+kata-lib = { path = "crates/kata-lib" }
+kata-ops = { path = "crates/kata-ops" }
+bytemuck = "1.25.2"
+gltf = { version = "1.4.1", features = ["extras", "names"] }
+numpy = "0.30.0"
+pyo3 = { version = "0.30.1", features = ["abi3-py312"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tempfile = "3"
+thiserror = "2.0.21"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+multiple_crate_versions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "deny"

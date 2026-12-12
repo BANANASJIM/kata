@@ -1,0 +1,17 @@
+[package]
+name = "kata-model"
+description = "Kata L0: columnar data and vocabulary types for 3D characters"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

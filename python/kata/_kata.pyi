@@ -1,0 +1,136 @@
+from collections.abc import Mapping
+from os import PathLike
+from typing import Any, Self, final
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+
+__all__ = ["Character", "Diff", "Morph", "Part", "Report", "Skeleton", "diff", "load", "spec"]
+
+type _Anchor = tuple[int, tuple[float, float, float]]
+type _Floats = NDArray[np.float32]
+
+@final
+class Morph:
+    def __new__(cls, positions: ArrayLike, normals: ArrayLike | None = None) -> Self: ...
+    @property
+    def positions(self) -> _Floats: ...
+    @property
+    def normals(self) -> _Floats | None: ...
+
+@final
+class Part:
+    def __new__(
+        cls,
+        positions: ArrayLike,
+        indices: ArrayLike,
+        *,
+        normals: ArrayLike | None = None,
+        uvs: ArrayLike | None = None,
+        joints: ArrayLike | None = None,
+        weights: ArrayLike | None = None,
+        attributes: Mapping[str, ArrayLike] | None = None,
+        morphs: Mapping[str, Morph] | None = None,
+        regions: Mapping[str, ArrayLike] | None = None,
+        landmarks: Mapping[str, _Anchor] | None = None,
+    ) -> Self: ...
+    def replace(
+        self,
+        *,
+        positions: ArrayLike = ...,
+        indices: ArrayLike = ...,
+        normals: ArrayLike | None = ...,
+        uvs: ArrayLike | None = ...,
+        joints: ArrayLike | None = ...,
+        weights: ArrayLike | None = ...,
+        attributes: Mapping[str, ArrayLike] | None = ...,
+        morphs: Mapping[str, Morph] | None = ...,
+        regions: Mapping[str, ArrayLike] | None = ...,
+        landmarks: Mapping[str, _Anchor] | None = ...,
+    ) -> Part: ...
+    @property
+    def positions(self) -> _Floats: ...
+    @property
+    def indices(self) -> NDArray[np.uint32]: ...
+    @property
+    def normals(self) -> _Floats | None: ...
+    @property
+    def uvs(self) -> _Floats | None: ...
+    @property
+    def joints(self) -> NDArray[np.uint16] | None: ...
+    @property
+    def weights(self) -> _Floats | None: ...
+    @property
+    def attributes(self) -> dict[str, _Floats]: ...
+    @property
+    def morphs(self) -> dict[str, Morph]: ...
+    @property
+    def regions(self) -> dict[str, NDArray[np.uint32]]: ...
+    @property
+    def landmarks(self) -> dict[str, _Anchor]: ...
+
+@final
+class Skeleton:
+    def __new__(
+        cls,
+        names: list[str],
+        parents: ArrayLike,
+        translations: ArrayLike,
+        rotations: ArrayLike,
+        scales: ArrayLike,
+        inverse_binds: ArrayLike,
+    ) -> Self: ...
+    def replace(
+        self,
+        *,
+        names: list[str] = ...,
+        parents: ArrayLike = ...,
+        translations: ArrayLike = ...,
+        rotations: ArrayLike = ...,
+        scales: ArrayLike = ...,
+        inverse_binds: ArrayLike = ...,
+    ) -> Skeleton: ...
+    @property
+    def names(self) -> list[str]: ...
+    @property
+    def parents(self) -> NDArray[np.int32]: ...
+    @property
+    def translations(self) -> _Floats: ...
+    @property
+    def rotations(self) -> _Floats: ...
+    @property
+    def scales(self) -> _Floats: ...
+    @property
+    def inverse_binds(self) -> _Floats: ...
+
+@final
+class Character:
+    def __new__(cls) -> Self: ...
+    def parts(self, prefix: str | None = None) -> list[str]: ...
+    def part(self, path: str) -> Part: ...
+    def with_part(self, path: str, part: Part) -> Character: ...
+    def without_part(self, path: str) -> Character: ...
+    def with_skeleton(self, skeleton: Skeleton | None) -> Character: ...
+    @property
+    def skeleton(self) -> Skeleton | None: ...
+    def save(self, file: str | PathLike[str]) -> None: ...
+
+@final
+class Report:
+    @property
+    def defaults(self) -> list[str]: ...
+    @property
+    def losses(self) -> list[str]: ...
+
+@final
+class Diff:
+    @property
+    def created(self) -> list[str]: ...
+    @property
+    def changed(self) -> list[str]: ...
+    @property
+    def removed(self) -> list[str]: ...
+
+def load(file: str | PathLike[str]) -> tuple[Character, Report]: ...
+def diff(old: Character, new: Character) -> Diff: ...
+def spec() -> dict[str, Any]: ...

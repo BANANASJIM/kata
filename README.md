@@ -1,8 +1,25 @@
 # Kata
 
-Provisional name. A Rust kernel with a Python API toolkit.
-Currently in phase 0: Python spikes under `spikes/`.
+Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling, rig and skin, no animation.
+A Rust kernel with a Python API and a Unix CLI over the same ops (`kata.spec()` and `kata spec` list them).
+A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
+`pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 
-Run `pixi run check` for format, lint, type and test gates.
+```python
+import kata
 
-License: TBD
+ch, report = kata.load("in.glb")  # report.losses: what the file had that Kata does not keep
+print(ch.parts("hair"))  # ['hair.bangs', 'hair.tail']
+bangs = ch.part("hair.bangs")
+lifted = bangs.replace(positions=bangs.positions + [0.0, 0.01, 0.0])
+edited = ch.with_part("hair.bangs", lifted)
+print(kata.diff(ch, edited).changed)  # ['hair.bangs/positions']
+edited.save("out.glb")
+```
+
+```sh
+kata parts list in.glb --format=tsv | cut -f1
+kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
+```
+
+License: GPL-3.0-or-later.

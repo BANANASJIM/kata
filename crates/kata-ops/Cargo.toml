@@ -1,0 +1,22 @@
+[package]
+name = "kata-ops"
+description = "Kata L3: the operations every front end shares, with their specs and receipts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+kata-lib.workspace = true
+bytemuck.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

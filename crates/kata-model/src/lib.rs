@@ -1,0 +1,133 @@
+mod path;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+pub use path::{PathError, SemanticPath};
+
+pub type Column<T> = Arc<[T]>;
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub positions: Column<[f32; 3]>,
+    pub indices: Column<[u32; 3]>,
+    pub normals: Option<Column<[f32; 3]>>,
+    pub uvs: Option<Column<[f32; 2]>>,
+    pub joints: Option<Column<[u16; 4]>>,
+    pub weights: Option<Column<[f32; 4]>>,
+    pub attributes: BTreeMap<String, Attribute>,
+    pub morphs: Vec<(String, Morph)>,
+    pub regions: BTreeMap<String, Column<u32>>,
+    pub landmarks: BTreeMap<String, Anchor>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Attribute {
+    pub width: usize,
+    pub values: Column<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Morph {
+    pub positions: Column<[f32; 3]>,
+    pub normals: Option<Column<[f32; 3]>>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Anchor {
+    pub face: u32,
+    pub barycentric: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Skeleton {
+    pub names: Column<SemanticPath>,
+    pub parents: Column<i32>,
+    pub translations: Column<[f32; 3]>,
+    pub rotations: Column<[f32; 4]>,
+    pub scales: Column<[f32; 3]>,
+    pub inverse_binds: Column<[[f32; 4]; 4]>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PartTree {
+    pub parts: BTreeMap<SemanticPath, Mesh>,
+    pub skeleton: Option<Skeleton>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Report {
+    pub defaults: Vec<String>,
+    pub losses: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Diff {
+    pub created: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Convention {
+    pub unit: &'static str,
+    pub up: &'static str,
+    pub forward: &'static str,
+    pub handedness: &'static str,
+    pub angles: &'static str,
+    pub quaternion: &'static str,
+    pub matrix: &'static str,
+}
+
+pub const CONVENTION: Convention = Convention {
+    unit: "meter",
+    up: "+Y",
+    forward: "+Z (the character faces +Z; its left is +X)",
+    handedness: "right",
+    angles: "radians, counterclockwise about the axis",
+    quaternion: "x, y, z, w",
+    matrix: "row-major, acting on column vectors (m @ v)",
+};
+
+pub const EXTRAS_SCHEMA: u32 = 1;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Extras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kata: Option<KataExtras>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct KataExtras {
+    pub schema: u32,
+    pub path: SemanticPath,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub regions: BTreeMap<String, Column<u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub landmarks: BTreeMap<String, Anchor>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OpSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub params: &'static [Param],
+    pub footprint: Footprint,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Footprint {
+    pub changes: &'static [&'static str],
+    pub knock_on: &'static [&'static str],
+    pub side_effects: &'static [&'static str],
+}
+
+#[derive(Debug, Serialize)]
+pub struct Param {
+    pub name: &'static str,
+    pub help: &'static str,
+    pub default: Option<&'static str>,
+    pub per_unit: Option<&'static str>,
+}

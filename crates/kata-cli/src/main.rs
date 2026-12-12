@@ -1,0 +1,329 @@
+use std::collections::BTreeMap;
+use std::io::{IsTerminal, Write};
+use std::path::Path;
+use std::process::ExitCode;
+
+use kata_model::{CONVENTION, Mesh, PartTree};
+use kata_ops::{Error, OPS};
+use serde_json::{Value, json};
+
+struct Verb {
+    words: &'static str,
+    ops: &'static [&'static str],
+    positional: &'static [&'static str],
+    flags: &'static [&'static str],
+}
+
+const VERBS: &[Verb] = &[
+    Verb {
+        words: "parts list",
+        ops: &["parts", "load"],
+        positional: &["file"],
+        flags: &["prefix", "format"],
+    },
+    Verb {
+        words: "part get",
+        ops: &["part", "load"],
+        positional: &["file"],
+        flags: &["path", "field", "format"],
+    },
+    Verb {
+        words: "model convert",
+        ops: &["save", "load"],
+        positional: &["file", "out"],
+        flags: &[],
+    },
+    Verb {
+        words: "model diff",
+        ops: &["diff"],
+        positional: &["old", "new"],
+        flags: &["format"],
+    },
+    Verb {
+        words: "spec",
+        ops: &[],
+        positional: &[],
+        flags: &[],
+    },
+];
+
+const CLI_PARAMS: &[(&str, &str)] = &[
+    ("out", "GLB file to write"),
+    (
+        "field",
+        "one field, like positions, morphs.blink.positions or regions.scalp; omit to list fields",
+    ),
+    (
+        "format",
+        "json (default) | jsonl | csv | tsv; the last three print a list one record per line",
+    ),
+];
+
+const EXIT_CODES: &str = "Exit codes:
+  0  success
+  1  a file could not be read or written, or is not valid glTF
+  2  usage: unknown verb or flag, bad path, or no such part or field; fix the command";
+
+enum Failure {
+    Usage(String),
+    Ops(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Ops(error)
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(output) => {
+            let mut stdout = std::io::stdout().lock();
+            match stdout.write_all(output.as_bytes()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(1),
+            }
+        }
+        Err(failure) => {
+            let (code, reason, message) = match failure {
+                Failure::Usage(message) | Failure::Ops(Error::Input(message)) => (2, "usage", message),
+                Failure::Ops(error @ Error::Gltf(_)) => (1, "gltf", error.to_string()),
+                Failure::Ops(error @ Error::Io { .. }) => (1, "io", error.to_string()),
+            };
+            eprintln!("{}", json!({"code": reason, "message": message}));
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<String, Failure> {
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
+        return Ok(help(args));
+    }
+    let verb = VERBS
+        .iter()
+        .find(|verb| {
+            verb.words
+                .split(' ')
+                .eq(args.iter().take(verb.words.split(' ').count()).map(String::as_str))
+        })
+        .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))?;
+    let mut positional = Vec::new();
+    let mut flags = BTreeMap::new();
+    for arg in &args[verb.words.split(' ').count()..] {
+        match arg.strip_prefix("--").map(|flag| flag.split_once('=')) {
+            Some(Some((name, value))) if verb.flags.contains(&name) => {
+                flags.insert(name, value.to_owned());
+            }
+            Some(_) => {
+                return Err(Failure::Usage(format!(
+                    "unknown flag {arg}; {} takes --name=value for: {}",
+                    verb.words,
+                    verb.flags.join(", ")
+                )));
+            }
+            None => positional.push(arg.as_str()),
+        }
+    }
+    if positional.len() != verb.positional.len() {
+        return Err(Failure::Usage(format!("{} takes {}", verb.words, usage(verb))));
+    }
+    let load = |file: &str| -> Result<PartTree, Failure> {
+        let (tree, report) = kata_ops::load(Path::new(file))?;
+        for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
+            for note in notes {
+                eprintln!("{}", json!({ kind: note }));
+            }
+        }
+        Ok(tree)
+    };
+    let format = flags.get("format").map_or("json", String::as_str);
+    let data = match verb.words {
+        "parts list" => {
+            let tree = load(positional[0])?;
+            let records: Vec<Value> = kata_ops::parts(&tree, flags.get("prefix").map(String::as_str))?
+                .into_iter()
+                .map(|path| summary(path.as_str(), &tree.parts[path]))
+                .collect();
+            Value::Array(records)
+        }
+        "part get" => {
+            let tree = load(positional[0])?;
+            let path = flags
+                .get("path")
+                .ok_or_else(|| Failure::Usage("part get needs --path=PART".into()))?;
+            let fields = fields(kata_ops::part(&tree, path)?);
+            match flags.get("field") {
+                None => Value::Object(
+                    fields
+                        .iter()
+                        .map(|(name, value)| (name.clone(), shape(value)))
+                        .collect(),
+                ),
+                Some(field) => fields.get(field).cloned().ok_or_else(|| {
+                    let known: Vec<_> = fields.keys().map(String::as_str).collect();
+                    Failure::Usage(format!(
+                        "part {path} has no field {field}; fields: {}",
+                        known.join(", ")
+                    ))
+                })?,
+            }
+        }
+        "model convert" => {
+            let (tree, report) = kata_ops::load(Path::new(positional[0]))?;
+            kata_ops::save(&tree, Path::new(positional[1]))?;
+            json!(report)
+        }
+        "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
+        _ => json!({"convention": CONVENTION, "ops": OPS}),
+    };
+    render(&data, format)
+}
+
+fn summary(path: &str, mesh: &Mesh) -> Value {
+    json!({
+        "path": path,
+        "vertices": mesh.positions.len(),
+        "faces": mesh.indices.len(),
+        "skinned": mesh.joints.is_some(),
+        "morphs": mesh.morphs.len(),
+    })
+}
+
+fn fields(mesh: &Mesh) -> BTreeMap<String, Value> {
+    let mut fields = BTreeMap::from([
+        ("positions".to_owned(), json!(mesh.positions)),
+        ("indices".to_owned(), json!(mesh.indices)),
+    ]);
+    let optional = [
+        ("normals", mesh.normals.as_ref().map(|c| json!(c))),
+        ("uvs", mesh.uvs.as_ref().map(|c| json!(c))),
+        ("joints", mesh.joints.as_ref().map(|c| json!(c))),
+        ("weights", mesh.weights.as_ref().map(|c| json!(c))),
+    ];
+    fields.extend(
+        optional
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.to_owned(), value?))),
+    );
+    for (name, attribute) in &mesh.attributes {
+        let rows: Vec<_> = attribute.values.chunks(attribute.width).collect();
+        fields.insert(format!("attributes.{name}"), json!(rows));
+    }
+    for (name, morph) in &mesh.morphs {
+        fields.insert(format!("morphs.{name}.positions"), json!(morph.positions));
+        if let Some(normals) = &morph.normals {
+            fields.insert(format!("morphs.{name}.normals"), json!(normals));
+        }
+    }
+    for (name, region) in &mesh.regions {
+        fields.insert(format!("regions.{name}"), json!(region));
+    }
+    for (name, anchor) in &mesh.landmarks {
+        fields.insert(format!("landmarks.{name}"), json!(anchor));
+    }
+    fields
+}
+
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Array(rows) => match rows.first() {
+            Some(Value::Array(row)) => json!([rows.len(), row.len()]),
+            _ => json!([rows.len()]),
+        },
+        _ => json!([]),
+    }
+}
+
+fn render(data: &Value, format: &str) -> Result<String, Failure> {
+    let rows = || {
+        data.as_array().ok_or_else(|| {
+            Failure::Usage(format!(
+                "--format={format} prints a list, and this result is one object; use --format=json"
+            ))
+        })
+    };
+    let cell = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+    let line = |values: Vec<String>, separator: &str| values.join(separator) + "\n";
+    let delimited = |separator: &str| -> Result<String, Failure> {
+        let rows = rows()?;
+        let header = rows
+            .first()
+            .and_then(Value::as_object)
+            .map(|first| line(first.keys().cloned().collect(), separator));
+        let body = rows.iter().map(|row| match row {
+            Value::Array(items) => line(items.iter().map(cell).collect(), separator),
+            Value::Object(record) => line(record.values().map(cell).collect(), separator),
+            scalar => line(vec![cell(scalar)], separator),
+        });
+        Ok(header.into_iter().chain(body).collect())
+    };
+    match format {
+        "json" if std::io::stdout().is_terminal() => Ok(format!("{data:#}\n")),
+        "json" => Ok(format!("{data}\n")),
+        "jsonl" => Ok(rows()?.iter().map(|row| row.to_string() + "\n").collect()),
+        "csv" => delimited(","),
+        "tsv" => delimited("\t"),
+        other => Err(Failure::Usage(format!(
+            "unknown format {other}; use json, jsonl, csv or tsv"
+        ))),
+    }
+}
+
+fn param_help(verb: &Verb, name: &str) -> String {
+    let from_ops = OPS
+        .iter()
+        .filter(|op| verb.ops.contains(&op.name))
+        .flat_map(|op| op.params)
+        .find(|param| param.name == name)
+        .map(|param| param.help);
+    let from_cli = CLI_PARAMS
+        .iter()
+        .find(|(param, _)| *param == name)
+        .map(|(_, help)| *help);
+    from_ops.or(from_cli).unwrap_or_default().to_owned()
+}
+
+fn usage(verb: &Verb) -> String {
+    let positional = verb.positional.iter().map(|name| name.to_uppercase());
+    let flags = verb.flags.iter().map(|name| format!("[--{name}=…]"));
+    positional.chain(flags).collect::<Vec<_>>().join(" ")
+}
+
+fn verb_help(verb: &Verb) -> String {
+    let summary = OPS.iter().find(|op| verb.ops.first() == Some(&op.name)).map_or(
+        "Print the coordinate convention and every op's parameters, as JSON",
+        |op| op.summary,
+    );
+    let params = verb
+        .positional
+        .iter()
+        .chain(verb.flags)
+        .map(|name| format!("  {name}: {}\n", param_help(verb, name)));
+    format!(
+        "kata {} {}\n{summary}\n{}",
+        verb.words,
+        usage(verb),
+        params.collect::<String>()
+    )
+}
+
+fn help(args: &[String]) -> String {
+    let asked = args
+        .iter()
+        .filter(|arg| !arg.starts_with('-') && *arg != "help")
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(verb) = VERBS.iter().find(|verb| !asked.is_empty() && verb.words == asked) {
+        return verb_help(verb);
+    }
+    let verbs: String = VERBS.iter().map(verb_help).collect::<Vec<_>>().join("\n");
+    format!(
+        "kata <resource> <verb> [ARGS] [--name=value]...\n\
+         stdout is data only (JSON; --format=jsonl|csv|tsv for lists); errors are one JSON object on stderr.\n\
+         Loading also prints {{\"default\"}} and {{\"loss\"}} lines on stderr for defaults used and data not kept.\n\
+         FILE may be - for stdin. Nothing is kept between calls.\n\n{verbs}\n{EXIT_CODES}\n"
+    )
+}

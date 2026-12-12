@@ -1,0 +1,591 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use kata_model::{Anchor, Attribute, Column, Mesh, PartTree, SemanticPath};
+use kata_ops::Error;
+use numpy::ndarray::{ArrayView, IxDyn};
+use numpy::{Element, PyArray, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+
+fn error(error: Error) -> PyErr {
+    match error {
+        Error::Input(message) => PyValueError::new_err(message),
+        error @ Error::Gltf(_) => PyValueError::new_err(error.to_string()),
+        error @ Error::Io { .. } => PyOSError::new_err(error.to_string()),
+    }
+}
+
+#[allow(unsafe_code)]
+fn view<'py, T: Element>(owner: &Bound<'py, PyAny>, flat: &[T], shape: &[usize]) -> PyResult<Bound<'py, PyAny>> {
+    let values = ArrayView::from_shape(IxDyn(shape), flat).expect("shape matches the column");
+    // SAFETY: `owner` is a frozen pyclass holding the Arc behind `flat`; numpy keeps it alive as the array's base.
+    let array = unsafe { PyArray::borrow_from_array(&values, owner.clone()) };
+    array.getattr("flags")?.setattr("writeable", false)?;
+    Ok(array.into_any())
+}
+
+fn rows<'py, T: Element, const N: usize>(owner: &Bound<'py, PyAny>, column: &[[T; N]]) -> PyResult<Bound<'py, PyAny>> {
+    view(owner, column.as_flattened(), &[column.len(), N])
+}
+
+fn array<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str, tail: &[usize]) -> PyResult<Vec<T>> {
+    let numpy = value.py().import("numpy")?;
+    let given = numpy.call_method1("asarray", (value,))?;
+    let target = numpy.call_method1("dtype", (dtype,))?;
+    let kind = |dtype: &Bound<'_, PyAny>| dtype.getattr("kind")?.extract::<String>();
+    let casting = if kind(&target)? == "f" {
+        "same_kind"
+    } else {
+        if !matches!(kind(&given.getattr("dtype")?)?.as_str(), "i" | "u") {
+            return Err(PyValueError::new_err(format!(
+                "{name} needs integers; got {}",
+                given.getattr("dtype")?
+            )));
+        }
+        if given.getattr("size")?.extract::<usize>()? > 0 {
+            let limit = numpy.call_method1("iinfo", (&target,))?;
+            let (low, high) = (
+                limit.getattr("min")?.extract::<i128>()?,
+                limit.getattr("max")?.extract::<i128>()?,
+            );
+            for value in [
+                given.call_method0("min")?.extract::<i128>()?,
+                given.call_method0("max")?.extract::<i128>()?,
+            ] {
+                if !(low..=high).contains(&value) {
+                    return Err(PyValueError::new_err(format!(
+                        "{name} has {value}; {dtype} holds {low}..={high}"
+                    )));
+                }
+            }
+        }
+        "unsafe"
+    };
+    let kwargs = PyDict::new(value.py());
+    kwargs.set_item("casting", casting)?;
+    let converted = given
+        .call_method("astype", (target,), Some(&kwargs))
+        .map_err(|cause| PyValueError::new_err(format!("{name}: {cause}")))?;
+    let converted = numpy.call_method1("ascontiguousarray", (converted,))?;
+    let typed: PyReadonlyArrayDyn<'_, T> = converted.extract()?;
+    let shape = typed.shape();
+    if shape.len() != tail.len() + 1 || shape[1..] != *tail {
+        let want: Vec<String> = std::iter::once("N".to_owned())
+            .chain(tail.iter().map(ToString::to_string))
+            .collect();
+        return Err(PyValueError::new_err(format!(
+            "{name} needs shape ({}); got {shape:?}",
+            want.join(", ")
+        )));
+    }
+    Ok(typed.as_slice()?.to_vec())
+}
+
+fn column<T: Element + Copy, const N: usize>(
+    value: &Bound<'_, PyAny>,
+    name: &str,
+    dtype: &str,
+) -> PyResult<Column<[T; N]>> {
+    Ok(array::<T>(value, name, dtype, &[N])?.as_chunks().0.into())
+}
+
+fn optional<T: Element + Copy, const N: usize>(
+    value: &Bound<'_, PyAny>,
+    name: &str,
+    dtype: &str,
+) -> PyResult<Option<Column<[T; N]>>> {
+    (!value.is_none()).then(|| column(value, name, dtype)).transpose()
+}
+
+fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
+    if value.is_none() {
+        return Ok(Vec::new());
+    }
+    value
+        .cast::<PyDict>()?
+        .iter()
+        .map(|(key, item)| Ok((key.extract()?, item)))
+        .collect()
+}
+
+const PART_FIELDS: [&str; 10] = [
+    "positions",
+    "indices",
+    "normals",
+    "uvs",
+    "joints",
+    "weights",
+    "attributes",
+    "morphs",
+    "regions",
+    "landmarks",
+];
+
+fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    match field {
+        "positions" => mesh.positions = column(value, field, "float32")?,
+        "indices" => mesh.indices = column(value, field, "uint32")?,
+        "normals" => mesh.normals = optional(value, field, "float32")?,
+        "uvs" => mesh.uvs = optional(value, field, "float32")?,
+        "joints" => mesh.joints = optional(value, field, "uint16")?,
+        "weights" => mesh.weights = optional(value, field, "float32")?,
+        "attributes" => {
+            let numpy = value.py().import("numpy")?;
+            mesh.attributes = entries(value)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let item = numpy.call_method1("asarray", (item,))?;
+                    let width = item
+                        .getattr("shape")?
+                        .extract::<Vec<usize>>()?
+                        .get(1)
+                        .copied()
+                        .unwrap_or_default();
+                    let values = array(&item, &format!("attributes[{name:?}]"), "float32", &[width])?;
+                    Ok((
+                        name,
+                        Attribute {
+                            width,
+                            values: values.into(),
+                        },
+                    ))
+                })
+                .collect::<PyResult<_>>()?;
+        }
+        "morphs" => {
+            mesh.morphs = entries(value)?
+                .into_iter()
+                .map(|(name, item)| Ok((name, item.cast::<Morph>()?.get().0.clone())))
+                .collect::<PyResult<_>>()?;
+        }
+        "regions" => {
+            mesh.regions = entries(value)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let faces = array(&item, &format!("regions[{name:?}]"), "uint32", &[])?;
+                    Ok((name, faces.into()))
+                })
+                .collect::<PyResult<_>>()?;
+        }
+        "landmarks" => {
+            mesh.landmarks = entries(value)?
+                .into_iter()
+                .map(|(name, item)| {
+                    let (face, barycentric) = item.extract::<(u32, [f32; 3])>()?;
+                    Ok((name, Anchor { face, barycentric }))
+                })
+                .collect::<PyResult<_>>()?;
+        }
+        _ => {
+            return Err(PyTypeError::new_err(format!(
+                "Part has no field {field}; fields: {}",
+                PART_FIELDS.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[pyclass(frozen, module = "kata")]
+struct Part(Mesh);
+
+#[pymethods]
+impl Part {
+    #[new]
+    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        positions: &Bound<'_, PyAny>,
+        indices: &Bound<'_, PyAny>,
+        normals: Option<&Bound<'_, PyAny>>,
+        uvs: Option<&Bound<'_, PyAny>>,
+        joints: Option<&Bound<'_, PyAny>>,
+        weights: Option<&Bound<'_, PyAny>>,
+        attributes: Option<&Bound<'_, PyAny>>,
+        morphs: Option<&Bound<'_, PyAny>>,
+        regions: Option<&Bound<'_, PyAny>>,
+        landmarks: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let mut mesh = Mesh::default();
+        let values = [
+            Some(positions),
+            Some(indices),
+            normals,
+            uvs,
+            joints,
+            weights,
+            attributes,
+            morphs,
+            regions,
+            landmarks,
+        ];
+        for (field, value) in PART_FIELDS.iter().zip(values) {
+            if let Some(value) = value {
+                set(&mut mesh, field, value)?;
+            }
+        }
+        kata_ops::check_mesh(&mesh).map_err(error)?;
+        Ok(Self(mesh))
+    }
+
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut mesh = self.0.clone();
+        for (field, value) in changes.into_iter().flatten() {
+            set(&mut mesh, &field.extract::<String>()?, &value)?;
+        }
+        kata_ops::check_mesh(&mesh).map_err(error)?;
+        Ok(Self(mesh))
+    }
+
+    #[getter]
+    fn positions<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.positions)
+    }
+
+    #[getter]
+    fn indices<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.indices)
+    }
+
+    #[getter]
+    fn normals<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get().0.normals.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+    }
+
+    #[getter]
+    fn uvs<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get().0.uvs.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+    }
+
+    #[getter]
+    fn joints<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get().0.joints.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+    }
+
+    #[getter]
+    fn weights<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get().0.weights.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+    }
+
+    #[getter]
+    fn attributes<'py>(slf: &Bound<'py, Self>) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
+        let rows = |a: &Attribute| view(slf.as_any(), &a.values, &[a.values.len() / a.width.max(1), a.width]);
+        slf.get()
+            .0
+            .attributes
+            .iter()
+            .map(|(name, a)| Ok((name.clone(), rows(a)?)))
+            .collect()
+    }
+
+    #[getter]
+    fn morphs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let morphs = PyDict::new(py);
+        for (name, morph) in &self.0.morphs {
+            morphs.set_item(name, Morph(morph.clone()))?;
+        }
+        Ok(morphs)
+    }
+
+    #[getter]
+    fn regions<'py>(slf: &Bound<'py, Self>) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
+        let regions = &slf.get().0.regions;
+        regions
+            .iter()
+            .map(|(name, faces)| Ok((name.clone(), view(slf.as_any(), faces, &[faces.len()])?)))
+            .collect()
+    }
+
+    #[getter]
+    fn landmarks(&self) -> BTreeMap<String, (u32, (f32, f32, f32))> {
+        self.0
+            .landmarks
+            .iter()
+            .map(|(name, anchor)| (name.clone(), (anchor.face, anchor.barycentric.into())))
+            .collect()
+    }
+
+    fn __repr__(&self) -> String {
+        let mesh = &self.0;
+        let morphs: Vec<&str> = mesh.morphs.iter().map(|(name, _)| name.as_str()).collect();
+        let skinned = if mesh.joints.is_some() { "True" } else { "False" };
+        format!(
+            "Part(vertices={}, faces={}, skinned={skinned}, morphs={morphs:?})",
+            mesh.positions.len(),
+            mesh.indices.len()
+        )
+    }
+}
+
+#[pyclass(frozen, module = "kata")]
+struct Morph(kata_model::Morph);
+
+#[pymethods]
+impl Morph {
+    #[new]
+    #[pyo3(signature = (positions, normals=None))]
+    fn new(positions: &Bound<'_, PyAny>, normals: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        Ok(Self(kata_model::Morph {
+            positions: column(positions, "positions", "float32")?,
+            normals: normals
+                .map(|normals| optional(normals, "normals", "float32"))
+                .transpose()?
+                .flatten(),
+        }))
+    }
+
+    #[getter]
+    fn positions<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.positions)
+    }
+
+    #[getter]
+    fn normals<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        slf.get().0.normals.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+    }
+}
+
+const SKELETON_FIELDS: [&str; 6] = [
+    "names",
+    "parents",
+    "translations",
+    "rotations",
+    "scales",
+    "inverse_binds",
+];
+
+fn set_skeleton(skeleton: &mut kata_model::Skeleton, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+    match field {
+        "names" => {
+            skeleton.names = value
+                .extract::<Vec<String>>()?
+                .iter()
+                .map(|name| {
+                    name.parse::<SemanticPath>()
+                        .map_err(|e| PyValueError::new_err(e.to_string()))
+                })
+                .collect::<PyResult<_>>()?;
+        }
+        "parents" => skeleton.parents = array(value, field, "int32", &[])?.into(),
+        "translations" => skeleton.translations = column(value, field, "float32")?,
+        "rotations" => skeleton.rotations = column(value, field, "float32")?,
+        "scales" => skeleton.scales = column(value, field, "float32")?,
+        "inverse_binds" => {
+            let flat = array::<f32>(value, field, "float32", &[4, 4])?;
+            skeleton.inverse_binds = flat.as_chunks::<4>().0.as_chunks::<4>().0.into();
+        }
+        _ => {
+            let fields = SKELETON_FIELDS.join(", ");
+            return Err(PyTypeError::new_err(format!(
+                "Skeleton has no field {field}; fields: {fields}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[pyclass(frozen, module = "kata")]
+struct Skeleton(kata_model::Skeleton);
+
+#[pymethods]
+impl Skeleton {
+    #[new]
+    fn new(
+        names: &Bound<'_, PyAny>,
+        parents: &Bound<'_, PyAny>,
+        translations: &Bound<'_, PyAny>,
+        rotations: &Bound<'_, PyAny>,
+        scales: &Bound<'_, PyAny>,
+        inverse_binds: &Bound<'_, PyAny>,
+    ) -> PyResult<Self> {
+        let mut skeleton = kata_model::Skeleton::default();
+        let values = [names, parents, translations, rotations, scales, inverse_binds];
+        for (field, value) in SKELETON_FIELDS.iter().zip(values) {
+            set_skeleton(&mut skeleton, field, value)?;
+        }
+        kata_ops::check_skeleton(&skeleton).map_err(error)?;
+        Ok(Self(skeleton))
+    }
+
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let mut skeleton = self.0.clone();
+        for (field, value) in changes.into_iter().flatten() {
+            set_skeleton(&mut skeleton, &field.extract::<String>()?, &value)?;
+        }
+        kata_ops::check_skeleton(&skeleton).map_err(error)?;
+        Ok(Self(skeleton))
+    }
+
+    #[getter]
+    fn names(&self) -> Vec<String> {
+        self.0.names.iter().map(ToString::to_string).collect()
+    }
+
+    #[getter]
+    fn parents<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let parents = &slf.get().0.parents;
+        view(slf.as_any(), parents, &[parents.len()])
+    }
+
+    #[getter]
+    fn translations<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.translations)
+    }
+
+    #[getter]
+    fn rotations<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.rotations)
+    }
+
+    #[getter]
+    fn scales<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        rows(slf.as_any(), &slf.get().0.scales)
+    }
+
+    #[getter]
+    fn inverse_binds<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let binds = &slf.get().0.inverse_binds;
+        view(slf.as_any(), binds.as_flattened().as_flattened(), &[binds.len(), 4, 4])
+    }
+}
+
+#[pyclass(frozen, module = "kata")]
+struct Character(PartTree);
+
+#[pymethods]
+impl Character {
+    #[new]
+    fn new() -> Self {
+        Self(PartTree::default())
+    }
+
+    #[pyo3(signature = (prefix=None))]
+    fn parts(&self, prefix: Option<&str>) -> PyResult<Vec<String>> {
+        Ok(kata_ops::parts(&self.0, prefix)
+            .map_err(error)?
+            .into_iter()
+            .map(ToString::to_string)
+            .collect())
+    }
+
+    fn part(&self, path: &str) -> PyResult<Part> {
+        Ok(Part(kata_ops::part(&self.0, path).map_err(error)?.clone()))
+    }
+
+    fn with_part(&self, path: &str, part: &Part) -> PyResult<Self> {
+        kata_ops::with_part(&self.0, path, part.0.clone())
+            .map(Self)
+            .map_err(error)
+    }
+
+    fn without_part(&self, path: &str) -> PyResult<Self> {
+        kata_ops::without_part(&self.0, path).map(Self).map_err(error)
+    }
+
+    fn with_skeleton(&self, skeleton: Option<&Skeleton>) -> PyResult<Self> {
+        kata_ops::with_skeleton(&self.0, skeleton.map(|s| s.0.clone()))
+            .map(Self)
+            .map_err(error)
+    }
+
+    #[getter]
+    fn skeleton(&self) -> Option<Skeleton> {
+        self.0.skeleton.clone().map(Skeleton)
+    }
+
+    fn save(&self, py: Python<'_>, file: PathBuf) -> PyResult<()> {
+        py.detach(move || kata_ops::save(&self.0, &file)).map_err(error)
+    }
+
+    fn __repr__(&self) -> String {
+        let joints = self.0.skeleton.as_ref().map_or(0, |skeleton| skeleton.names.len());
+        format!("Character(parts={}, joints={joints})", self.0.parts.len())
+    }
+}
+
+#[pyclass(frozen, module = "kata", get_all)]
+struct Report {
+    defaults: Vec<String>,
+    losses: Vec<String>,
+}
+
+#[pymethods]
+impl Report {
+    fn __repr__(&self) -> String {
+        format!("Report(defaults={:?}, losses={:?})", self.defaults, self.losses)
+    }
+}
+
+#[pyclass(frozen, module = "kata", get_all)]
+struct Diff {
+    created: Vec<String>,
+    changed: Vec<String>,
+    removed: Vec<String>,
+}
+
+#[pymethods]
+impl Diff {
+    fn __repr__(&self) -> String {
+        format!(
+            "Diff(created={:?}, changed={:?}, removed={:?})",
+            self.created, self.changed, self.removed
+        )
+    }
+}
+
+#[pyfunction]
+fn load(py: Python<'_>, file: PathBuf) -> PyResult<(Character, Report)> {
+    let (tree, report) = py.detach(move || kata_ops::load(&file)).map_err(error)?;
+    Ok((
+        Character(tree),
+        Report {
+            defaults: report.defaults,
+            losses: report.losses,
+        },
+    ))
+}
+
+#[pyfunction]
+fn diff(old: &Character, new: &Character) -> Diff {
+    let diff = kata_ops::diff(&old.0, &new.0);
+    Diff {
+        created: diff.created,
+        changed: diff.changed,
+        removed: diff.removed,
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Spec {
+    convention: kata_model::Convention,
+    ops: &'static [kata_model::OpSpec],
+}
+
+#[pyfunction]
+fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    let text = serde_json::to_string(&Spec {
+        convention: kata_model::CONVENTION,
+        ops: kata_ops::OPS,
+    })
+    .expect("specs serialize");
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+#[pymodule]
+#[pyo3(name = "_kata")]
+fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<Character>()?;
+    module.add_class::<Part>()?;
+    module.add_class::<Morph>()?;
+    module.add_class::<Skeleton>()?;
+    module.add_class::<Report>()?;
+    module.add_class::<Diff>()?;
+    module.add_function(wrap_pyfunction!(load, module)?)?;
+    module.add_function(wrap_pyfunction!(diff, module)?)?;
+    module.add_function(wrap_pyfunction!(spec, module)?)?;
+    Ok(())
+}

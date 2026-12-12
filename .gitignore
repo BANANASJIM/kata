@@ -13,7 +13,7 @@ __pycache__/
 # Rust
 target/
 
-# Spike outputs and reference assets stay outside the repo
+# Reference assets and generated files stay outside the repo
 out/
 *.blend
 *.blend1
@@ -24,3 +24,6 @@ out/
 *.exr
 *.npz
 *.npy
+dist/
+python/kata/*.so
+python/kata/*.pyd
