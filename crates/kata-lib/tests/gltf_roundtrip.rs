@@ -13,7 +13,7 @@ fn materials() -> BTreeMap<String, Material> {
     let full = json!({
         "pbrMetallicRoughness": {
             "baseColorFactor": [0.1, 0.2, 0.3, 0.5],
-            "baseColorTexture": texture("albedo"),
+            "baseColorTexture": {"image": "albedo", "extensions": {"KHR_texture_transform": {"offset": [0.5, 0.0]}}},
             "metallicFactor": 0.0,
             "roughnessFactor": 0.85,
             "metallicRoughnessTexture": texture("albedo"),
@@ -208,4 +208,67 @@ fn invalid_attribute_name_names_part_and_fix() {
     )]);
     let error = gltf::write(&tree).expect_err("invalid name").to_string();
     assert!(error.contains("part head.face") && error.contains("_face"), "{error}");
+}
+
+fn read_json(value: &serde_json::Value) -> Result<(PartTree, kata_model::Report), gltf::Error> {
+    gltf::read(value.to_string().as_bytes(), None)
+}
+
+#[test]
+fn texture_extensions_survive_and_are_declared() {
+    let bytes = gltf::write(&skinned_character()).expect("write");
+    let built = gltf::build(&skinned_character()).expect("build");
+    assert_eq!(
+        built.root["extensionsUsed"],
+        json!(["KHR_texture_transform", "VRMC_materials_mtoon"])
+    );
+    let (_, report) = gltf::read(&bytes, None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+}
+
+#[test]
+fn valid_files_with_unkept_data_load_with_losses_and_renames() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "images": [{"uri": "a.png"}],
+        "textures": [{"source": 0}],
+        "materials": [
+            {"name": "m", "extras": {"a": 1}, "pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "extras": {}}},
+             "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.1", "extras": {}, "shadeMultiplyTexture": {"index": 0}}}},
+            {"name": "m"}
+        ],
+        "extensionsUsed": ["VRMC_materials_mtoon"]
+    });
+    let (tree, report) = read_json(&file).expect("loads");
+    assert_eq!(tree.materials.keys().collect::<Vec<_>>(), ["m", "m.1"]);
+    assert!(tree.images.is_empty());
+    let text = report.losses.join("\n");
+    for expected in [
+        "stored by uri",
+        "extras inside material",
+        "textures of images stored by uri",
+        "specVersion \"1.1\"",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(
+        report
+            .defaults
+            .iter()
+            .any(|note| note.contains("two materials are named")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn texture_index_out_of_range_names_material_and_count() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "materials": [{"name": "m", "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.0", "matcapTexture": {"index": 5}}}}],
+    });
+    let error = read_json(&file).expect_err("bad index").to_string();
+    assert!(
+        error.contains("material \"m\"") && error.contains("texture 5") && error.contains("0 textures"),
+        "{error}"
+    );
 }

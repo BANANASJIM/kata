@@ -106,11 +106,25 @@ def test_materials_round_trip_bit_identically(tmp_path: Path) -> None:
     assert first.read_bytes() == second.read_bytes()
 
 
+def test_materials_and_images_come_and_go_without_dangling_references() -> None:
+    character = humanoid()
+    with pytest.raises(ValueError, match="material skin; give it another"):
+        character.without_part("head.face").with_part("x", character.part("head.face")).without_material("skin")
+    bare = character.with_part("head.face", character.part("head.face").replace(material=None))
+    with pytest.raises(ValueError, match="material skin uses image albedo"):
+        bare.without_image("albedo")
+    gone = bare.without_material("skin").without_image("albedo")
+    assert (gone.materials, gone.images) == ({}, {})
+    assert "images/albedo/data" in kata.diff(character, gone).removed
+    with pytest.raises(ValueError, match="glTF images are image/png or image/jpeg"):
+        character.with_image("x", b"", "image/gif")
+
+
 def test_material_edits_show_in_diff() -> None:
     character = humanoid()
     edited = character.with_material("skin", {**MATERIAL, "doubleSided": False})
-    assert kata.diff(character, edited).changed == ["materials.skin"]
-    assert kata.diff(character, character.with_image("albedo", PNG[:-1], "image/png")).changed == ["images.albedo"]
+    assert kata.diff(character, edited).changed == ["materials/skin/doubleSided"]
+    assert kata.diff(character, character.with_image("albedo", PNG[:-1], "image/png")).changed == ["images/albedo/data"]
 
 
 @pytest.mark.parametrize(
@@ -137,7 +151,7 @@ def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
     assert kinds >= {
         ("defaulted", "meta.licenseUrl"),
         ("dropped", "part head.face"),
-        ("dropped", "springBone"),
+        ("defaulted", "not written"),
         ("converted", "skeleton"),
         ("converted", "morphs"),
     }
@@ -213,8 +227,50 @@ def test_cli_exports_and_prints_the_manifest(tmp_path: Path, cargo_metadata: dic
     ]
     result = run([*command, f"--meta={tmp_path / 'meta.json'}", "--format=jsonl"])
     assert result.returncode == 0, result.stderr
-    assert {json.loads(line)["subject"] for line in result.stdout.splitlines()} >= {"springBone", "skeleton"}
+    assert {json.loads(line)["subject"] for line in result.stdout.splitlines()} >= {"not written", "skeleton"}
     validate(out)
     failed = run(command)
     assert failed.returncode == 2
     assert "meta needs name, authors" in json.loads(failed.stderr)["message"]
+
+
+def with_skeleton_change(character: kata.Character, **changes: object) -> kata.Character:
+    skeleton = character.skeleton
+    assert skeleton is not None
+    return character.with_skeleton(skeleton.replace(**changes))  # type: ignore[arg-type]
+
+
+def test_export_checks_hierarchy_and_scale_against_the_skeleton() -> None:
+    character = humanoid()
+    swapped = {**BONES, "leftHand": "Hand.R", "rightHand": "Hand.L"}
+    with pytest.raises(ValueError, match=r"humanoid bone leftHand .* must be below leftLowerArm"):
+        kata.export(character, "vrm1", {"bones": swapped}, META)
+    skeleton = character.skeleton
+    assert skeleton is not None
+    scales = skeleton.scales.copy()
+    scales[skeleton.names.index("Head")] = [1, 0, 1]
+    with pytest.raises(ValueError, match="humanoid bones need positive scale"):
+        kata.export(with_skeleton_change(character, scales=scales), "vrm1", {"bones": BONES}, META)
+
+
+@pytest.mark.parametrize(
+    ("meta", "message"),
+    [
+        ({**META, "authors": "me"}, "meta.authors must be a non-empty list of strings"),
+        ({**META, "allowRedistribution": "yes"}, "meta.allowRedistribution must be true or false"),
+        ({**META, "commercialUsage": "free"}, "meta.commercialUsage must be one of personalNonProfit"),
+    ],
+)
+def test_export_type_checks_meta(meta: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        kata.export(humanoid(), "vrm1", {"bones": BONES}, meta)
+
+
+def test_manifest_reports_defaults_and_suspect_weights() -> None:
+    expressions = {"blink": [{"part": "head.face", "morph": "blink", "weight": 2.0}]}
+    _, manifest = kata.export(humanoid(), "vrm1", {"bones": BONES, "expressions": expressions}, META)
+    by_subject = {entry["subject"]: entry for entry in manifest}
+    assert by_subject["not written"]["note"].startswith("springBone, lookAt, firstPerson")
+    assert by_subject["expression blink"]["kind"] == "suspect"
+    assert "pbrMetallicRoughness.metallicFactor" in by_subject["material skin"]["note"]
+    assert "mtoon.shadingToonyFactor" in by_subject["material skin"]["note"]

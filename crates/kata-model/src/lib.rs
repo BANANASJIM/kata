@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-pub use material::{AlphaMode, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
+pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
 pub use path::{PathError, SemanticPath};
 
 pub type Column<T> = Arc<[T]>;

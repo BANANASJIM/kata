@@ -58,6 +58,12 @@
     {"name": "rightLittleIntermediate", "parent": "rightLittleProximal", "required": false, "requiresParent": true},
     {"name": "rightLittleDistal", "parent": "rightLittleIntermediate", "required": false, "requiresParent": true}
   ],
-  "expressions": {"preset": ["happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink", "blinkLeft", "blinkRight", "lookUp", "lookDown", "lookLeft", "lookRight", "neutral"]},
-  "meta": {"required": ["name", "authors"], "defaults": {"licenseUrl": "https://vrm.dev/licenses/1.0/"}}
+  "expressions": {"preset": ["happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink", "blinkLeft", "blinkRight", "lookUp", "lookDown", "lookLeft", "lookRight", "neutral"], "weightRange": [0.0, 1.0]},
+  "meta": {
+    "required": ["name", "authors"],
+    "defaults": {"licenseUrl": "https://vrm.dev/licenses/1.0/"},
+    "types": {"name": "string", "version": "string", "copyrightInformation": "string", "contactInformation": "string", "thirdPartyLicenses": "string", "licenseUrl": "string", "otherLicenseUrl": "string", "authors": "strings", "references": "strings", "allowExcessivelyViolentUsage": "boolean", "allowExcessivelySexualUsage": "boolean", "allowPoliticalOrReligiousUsage": "boolean", "allowAntisocialOrHateUsage": "boolean", "allowRedistribution": "boolean", "avatarPermission": "string", "commercialUsage": "string", "creditNotation": "string", "modification": "string"},
+    "enums": {"avatarPermission": ["onlyAuthor", "onlySeparatelyLicensedPerson", "everyone"], "commercialUsage": ["personalNonProfit", "personalProfit", "corporation"], "creditNotation": ["required", "unnecessary"], "modification": ["prohibited", "allowModification", "allowModificationRedistribution"]}
+  },
+  "notWritten": ["springBone", "lookAt", "firstPerson"]
 }

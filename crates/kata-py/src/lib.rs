@@ -509,12 +509,20 @@ impl Character {
             .map_err(error)
     }
 
-    fn with_image(&self, name: &str, data: &[u8], mime_type: &str) -> Self {
+    fn without_material(&self, name: &str) -> PyResult<Self> {
+        kata_ops::without_material(&self.0, name).map(Self).map_err(error)
+    }
+
+    fn with_image(&self, name: &str, data: &[u8], mime_type: &str) -> PyResult<Self> {
         let image = Image {
             mime_type: mime_type.to_owned(),
             data: data.into(),
         };
-        Self(kata_ops::with_image(&self.0, name, image))
+        kata_ops::with_image(&self.0, name, image).map(Self).map_err(error)
+    }
+
+    fn without_image(&self, name: &str) -> PyResult<Self> {
+        kata_ops::without_image(&self.0, name).map(Self).map_err(error)
     }
 
     #[getter]

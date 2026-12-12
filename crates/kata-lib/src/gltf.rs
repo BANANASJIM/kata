@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use gltf::accessor::{Dimensions, Iter};
@@ -50,11 +50,11 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     let Gltf { document, blob } = Gltf::from_slice(bytes)?;
     let buffers = gltf::import_buffers(&document, base, blob)?;
     let data = |buffer: gltf::Buffer| Some(&*buffers[buffer.index()]);
-    let mut report = Report {
-        losses: dropped_document_parts(&document),
-        ..Report::default()
-    };
+    let mut report = Report::default();
     let library = read_library(bytes, &document, &buffers, &mut report)?;
+    report
+        .losses
+        .extend(dropped_document_parts(&document, &library.kept_extensions));
 
     let (skeleton, joints) = read_skins(&document, data, &mut report)?;
 
@@ -167,16 +167,11 @@ struct Library {
     materials: BTreeMap<String, Material>,
     images: BTreeMap<String, Image>,
     names: Vec<String>,
+    kept_extensions: BTreeSet<String>,
 }
 
-fn name_of(
-    given: Option<&str>,
-    kind: &str,
-    index: usize,
-    taken: &[String],
-    report: &mut Report,
-) -> Result<String, Error> {
-    let name = given.map_or_else(
+fn name_of(given: Option<&str>, kind: &str, index: usize, taken: &[String], report: &mut Report) -> String {
+    let base = given.map_or_else(
         || {
             let name = format!("{kind}{index}");
             report
@@ -186,12 +181,18 @@ fn name_of(
         },
         str::to_owned,
     );
-    if taken.contains(&name) {
-        return Err(Error::Unsupported(format!(
-            "two {kind}s are named {name:?}; rename one so names differ"
-        )));
+    let mut name = base.clone();
+    let mut suffix = index;
+    while taken.contains(&name) {
+        name = format!("{base}.{suffix}");
+        suffix += 1;
     }
-    Ok(name)
+    if name != base {
+        report
+            .defaults
+            .push(format!("two {kind}s are named {base:?}; named {kind} {index} {name:?}"));
+    }
+    name
 }
 
 fn swap_key(
@@ -205,10 +206,36 @@ fn swap_key(
             if let Some(old) = map.remove(from) {
                 map.insert(to.into(), convert(old)?);
             }
-            map.values_mut().try_for_each(|item| swap_key(item, from, to, convert))
+            map.iter_mut()
+                .filter(|(key, _)| *key != "extensions")
+                .try_for_each(|(_, item)| swap_key(item, from, to, convert))
         }
         Value::Array(items) => items.iter_mut().try_for_each(|item| swap_key(item, from, to, convert)),
         _ => Ok(()),
+    }
+}
+
+fn clean(value: &mut Value, dropped: &dyn Fn(&Value) -> bool, lost: &mut BTreeSet<&'static str>) {
+    match value {
+        Value::Object(map) => {
+            let is_texture = map.contains_key("index");
+            if map.remove("extras").is_some() {
+                lost.insert("extras");
+            }
+            if !is_texture && map.remove("extensions").is_some() {
+                lost.insert("extensions");
+            }
+            let before = map.len();
+            map.retain(|_, item| !item.get("index").is_some_and(dropped));
+            if map.len() != before {
+                lost.insert("textures of images stored by uri");
+            }
+            map.iter_mut()
+                .filter(|(key, _)| *key != "extensions")
+                .for_each(|(_, item)| clean(item, dropped, lost));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| clean(item, dropped, lost)),
+        _ => {}
     }
 }
 
@@ -221,13 +248,16 @@ fn read_library(
     let json = Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |glb| glb.json);
     let root: Value = serde_json::from_slice(&json)?;
     let mut images = BTreeMap::new();
-    let mut image_names = Vec::new();
+    let mut taken = Vec::new();
+    let mut image_names: Vec<Option<String>> = Vec::new();
     for image in document.images() {
-        let name = name_of(image.name(), "image", image.index(), &image_names, report)?;
+        let name = name_of(image.name(), "image", image.index(), &taken, report);
         let Source::View { view, mime_type } = image.source() else {
-            return Err(Error::Unsupported(format!(
-                "image {name:?} is stored by uri; embed it in a GLB, which Kata reads images from"
-            )));
+            report.losses.push(format!(
+                "dropped image {name:?}: stored by uri; Kata reads images embedded in a GLB"
+            ));
+            image_names.push(None);
+            continue;
         };
         let start = view.offset();
         let data = &buffers[view.buffer().index()][start..start + view.length()];
@@ -238,14 +268,22 @@ fn read_library(
                 data: data.into(),
             },
         );
-        image_names.push(name);
+        taken.push(name.clone());
+        image_names.push(Some(name));
     }
-    let texture_names: Vec<&String> = document
+    let texture_names: Vec<Option<&String>> = document
         .textures()
-        .map(|texture| &image_names[texture.source().index()])
+        .map(|texture| image_names[texture.source().index()].as_ref())
         .collect();
+    let dropped = |index: &Value| {
+        index
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+            .is_some_and(|index| texture_names.get(index) == Some(&None))
+    };
     let mut materials = BTreeMap::new();
     let mut names = Vec::new();
+    let mut kept_extensions = BTreeSet::new();
     for (index, mut value) in root
         .get("materials")
         .and_then(Value::as_array)
@@ -261,22 +299,43 @@ fn read_library(
             index,
             &names,
             report,
-        )?;
-        if map.remove("extras").is_some() {
-            report.losses.push(format!("dropped extras of material {name:?}"));
-        }
+        );
         if let Some(Value::Object(mut mtoon)) = map
             .remove("extensions")
             .and_then(|mut extensions| extensions.get_mut(MTOON).map(Value::take))
         {
-            mtoon.remove("specVersion");
+            let version = mtoon.remove("specVersion");
+            if version.as_ref().and_then(Value::as_str) != Some(MTOON_SPEC_VERSION) {
+                report.losses.push(format!(
+                    "material {name:?}: MToon specVersion {} is written as {MTOON_SPEC_VERSION}",
+                    version.map_or_else(|| "(absent)".into(), |version| version.to_string())
+                ));
+            }
             map.insert("mtoon".into(), mtoon.into());
         }
+        let mut lost = BTreeSet::new();
+        clean(&mut value, &dropped, &mut lost);
+        report.losses.extend(
+            lost.into_iter()
+                .map(|what| format!("dropped {what} inside material {name:?}")),
+        );
         swap_key(&mut value, "index", "image", &|texture| {
-            Ok(json!(texture_names[serde_json::from_value::<usize>(texture)?]))
+            let index = serde_json::from_value::<usize>(texture)?;
+            texture_names
+                .get(index)
+                .copied()
+                .flatten()
+                .map(|image| json!(image))
+                .ok_or_else(|| {
+                    Error::Unsupported(format!(
+                        "material {name:?} uses texture {index}; the file has {} textures",
+                        texture_names.len()
+                    ))
+                })
         })?;
-        let material =
+        let material: Material =
             serde_json::from_value(value).map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
+        kept_extensions.extend(extension_names(&material));
         materials.insert(name.clone(), material);
         names.push(name);
     }
@@ -284,7 +343,15 @@ fn read_library(
         materials,
         images,
         names,
+        kept_extensions,
     })
+}
+
+fn extension_names(material: &Material) -> impl Iterator<Item = String> {
+    material
+        .textures()
+        .filter_map(|texture| texture.extensions.as_ref()?.as_object())
+        .flat_map(|extensions| extensions.keys().cloned())
 }
 
 fn read_primitive<'s>(
@@ -501,7 +568,7 @@ fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
     Ok(parse_extras::<Extras>(raw)?.kata)
 }
 
-fn dropped_document_parts(document: &Document) -> Vec<String> {
+fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<String> {
     let root = document.as_json();
     let mut warnings: Vec<String> = [
         ("samplers", root.samplers.len()),
@@ -512,7 +579,11 @@ fn dropped_document_parts(document: &Document) -> Vec<String> {
     .filter(|(_, count)| *count > 0)
     .map(|(what, count)| format!("dropped {count} {what} (Kata keeps geometry, skeleton, skin, morphs and materials)"))
     .collect();
-    let extensions: Vec<_> = root.extensions_used.iter().filter(|name| *name != MTOON).collect();
+    let extensions: Vec<_> = root
+        .extensions_used
+        .iter()
+        .filter(|name| *name != MTOON && !kept.contains(*name))
+        .collect();
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));
     }
@@ -533,6 +604,7 @@ fn dropped_document_parts(document: &Document) -> Vec<String> {
 pub struct Built {
     pub root: Value,
     pub bin: Vec<u8>,
+    pub joint_nodes: Vec<usize>,
     pub part_nodes: BTreeMap<SemanticPath, usize>,
 }
 
@@ -560,8 +632,8 @@ pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
 fn material_json(name: &str, material: &Material, images: &BTreeMap<&str, usize>) -> Result<Value, Error> {
     let mut value = material.to_json();
     swap_key(&mut value, "image", "index", &|image| {
-        let image = image.as_str().unwrap_or_default();
-        images.get(image).map(|index| json!(index)).ok_or_else(|| {
+        let image: String = serde_json::from_value(image)?;
+        images.get(image.as_str()).map(|index| json!(index)).ok_or_else(|| {
             let known: Vec<_> = images.keys().collect();
             Error::Unsupported(format!(
                 "material {name:?} uses image {image:?}; images: {known:?} (add it with with_image)"
@@ -575,6 +647,39 @@ fn material_json(name: &str, material: &Material, images: &BTreeMap<&str, usize>
     }
     value["name"] = json!(name);
     Ok(value)
+}
+
+type LibraryJson = (Vec<Value>, Vec<Value>, Vec<Value>);
+
+fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
+    let image_index: BTreeMap<&str, usize> = tree
+        .images
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect();
+    let materials = tree
+        .materials
+        .iter()
+        .map(|(name, material)| material_json(name, material, &image_index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut images = Vec::new();
+    let mut textures = Vec::new();
+    for (name, image) in &tree.images {
+        textures.push(json!({"source": images.len()}));
+        images.push(json!({"bufferView": out.view(&image.data), "mimeType": image.mime_type, "name": name}));
+    }
+    Ok((materials, textures, images))
+}
+
+fn used_extensions(tree: &PartTree) -> BTreeSet<String> {
+    tree.materials
+        .values()
+        .flat_map(|material| {
+            let mtoon = material.mtoon.as_ref().map(|_| MTOON.to_owned());
+            mtoon.into_iter().chain(extension_names(material))
+        })
+        .collect()
 }
 
 pub fn build(tree: &PartTree) -> Result<Built, Error> {
@@ -606,6 +711,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
             json!({"joints": (0..skeleton.names.len()).collect::<Vec<_>>(), "inverseBindMatrices": inverse_binds}),
         );
     }
+    let joint_nodes: Vec<usize> = (0..nodes.len()).collect();
     let mut meshes = Vec::new();
     let mut part_nodes = BTreeMap::new();
     for (path, mesh) in &tree.parts {
@@ -630,23 +736,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
     }
-    let image_index: BTreeMap<&str, usize> = tree
-        .images
-        .keys()
-        .enumerate()
-        .map(|(index, name)| (name.as_str(), index))
-        .collect();
-    let materials = tree
-        .materials
-        .iter()
-        .map(|(name, material)| material_json(name, material, &image_index))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut images = Vec::new();
-    let mut textures = Vec::new();
-    for (name, image) in &tree.images {
-        textures.push(json!({"source": images.len()}));
-        images.push(json!({"bufferView": out.view(&image.data), "mimeType": image.mime_type, "name": name}));
-    }
+    let (materials, textures, images) = library_json(tree, &mut out)?;
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
         "scene": 0,
@@ -669,12 +759,14 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     if !out.bin.is_empty() {
         root["buffers"] = json!([{"byteLength": out.bin.len()}]);
     }
-    if tree.materials.values().any(|material| material.mtoon.is_some()) {
-        root["extensionsUsed"] = json!([MTOON]);
+    let used = used_extensions(tree);
+    if !used.is_empty() {
+        root["extensionsUsed"] = json!(used);
     }
     Ok(Built {
         root,
         bin: out.bin,
+        joint_nodes,
         part_nodes,
     })
 }

@@ -3,6 +3,8 @@ use serde_json::Value;
 
 use crate::Column;
 
+pub const IMAGE_MIME_TYPES: [&str; 2] = ["image/png", "image/jpeg"];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TextureRef {
@@ -10,6 +12,7 @@ pub struct TextureRef {
     pub tex_coord: Option<u32>,
     pub scale: Option<f32>,
     pub strength: Option<f32>,
+    pub extensions: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,8 +111,32 @@ impl Material {
     }
 
     #[must_use]
+    pub fn defaulted(&self) -> Vec<String> {
+        let json = self.to_json();
+        let mtoon = self.mtoon.is_some().then(fields::<MToon>);
+        [("pbrMetallicRoughness", Some(fields::<Pbr>())), ("mtoon", mtoon)]
+            .into_iter()
+            .filter_map(|(section, fields)| Some((section, fields?)))
+            .flat_map(|(section, fields)| {
+                let present = json.get(section).cloned().unwrap_or(Value::Null);
+                fields
+                    .into_iter()
+                    .filter(move |field| present.get(field).is_none())
+                    .map(move |field| format!("{section}.{field}"))
+            })
+            .collect()
+    }
+
+    #[must_use]
     pub fn to_json(&self) -> Value {
         compact(serde_json::to_value(self).expect("materials serialize"))
+    }
+}
+
+fn fields<T: Default + Serialize>() -> Vec<String> {
+    match serde_json::to_value(T::default()).expect("materials serialize") {
+        Value::Object(map) => map.into_iter().map(|(field, _)| field).collect(),
+        _ => Vec::new(),
     }
 }
 

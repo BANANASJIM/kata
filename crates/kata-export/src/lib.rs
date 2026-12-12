@@ -7,7 +7,7 @@ use kata_model::{PartTree, SemanticPath};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub use profile::Profile;
+pub use profile::{Bone, MetaType, Profile};
 
 const VRM: &str = "VRMC_vrm";
 
@@ -41,6 +41,7 @@ pub enum Kind {
     Converted,
     Defaulted,
     Dropped,
+    Suspect,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,6 +84,17 @@ pub fn export(
             humanoid.len()
         ),
     );
+    for (name, material) in &tree.materials {
+        let defaulted = material.defaulted();
+        if !defaulted.is_empty() {
+            entry(
+                &mut manifest,
+                Kind::Defaulted,
+                format!("material {name}"),
+                format!("absent fields take the format defaults: {}", defaulted.join(", ")),
+            );
+        }
+    }
     let stripped = strip(tree, &mut manifest);
     let mut built = gltf::build(&stripped)?;
     for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
@@ -94,7 +106,7 @@ pub fn export(
         "node extras",
         "Kata paths, regions and landmarks live in node extras; node names keep the part paths",
     );
-    let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping)?;
+    let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
         entry(
             &mut manifest,
@@ -103,16 +115,22 @@ pub fn export(
             format!("{binds} morph binds written as expressions"),
         );
     }
-    entry(
-        &mut manifest,
-        Kind::Dropped,
-        "springBone",
-        "VRMC_springBone is not generated yet; joints stay plain nodes",
-    );
+    if !profile.not_written.is_empty() {
+        entry(
+            &mut manifest,
+            Kind::Defaulted,
+            "not written",
+            format!("{} (consumers use their defaults)", profile.not_written.join(", ")),
+        );
+    }
+    let human_bones: Map<String, Value> = humanoid
+        .iter()
+        .map(|(bone, &joint)| (bone.clone(), json!({"node": built.joint_nodes[joint]})))
+        .collect();
     built.root["extensions"] = json!({VRM: {
         "specVersion": profile.spec_version,
         "meta": meta,
-        "humanoid": {"humanBones": humanoid},
+        "humanoid": {"humanBones": human_bones},
         "expressions": expressions,
     }});
     let used = built.root["extensionsUsed"].take();
@@ -126,8 +144,9 @@ pub fn export(
     Ok((built.to_glb()?, manifest))
 }
 
-fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<Map<String, Value>, Error> {
-    let joints: Vec<&str> = tree.skeleton.as_ref().map_or_else(Vec::new, |skeleton| {
+fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTreeMap<String, usize>, Error> {
+    let skeleton = tree.skeleton.as_ref();
+    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
         skeleton.names.iter().map(SemanticPath::as_str).collect()
     });
     let known: Vec<&str> = profile.humanoid.iter().map(|bone| bone.name.as_str()).collect();
@@ -189,14 +208,55 @@ fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<Map
     }) {
         return invalid(format!("humanoid bone {bone} needs its parent {parent} mapped too"));
     }
-    Ok(mapping
+    let index: BTreeMap<String, usize> = mapping
         .bones
         .iter()
         .map(|(bone, joint)| {
-            let node = joints.iter().position(|name| name == joint);
-            (bone.clone(), json!({"node": node}))
+            (
+                bone.clone(),
+                joints
+                    .iter()
+                    .position(|name| name == joint)
+                    .expect("mapped joints were checked"),
+            )
         })
-        .collect())
+        .collect();
+    check_hierarchy(tree, profile, &index)?;
+    Ok(index)
+}
+
+fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, usize>) -> Result<(), Error> {
+    let skeleton = tree.skeleton.as_ref();
+    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
+        skeleton.names.iter().map(SemanticPath::as_str).collect()
+    });
+    let by_name: BTreeMap<&str, &Bone> = profile.humanoid.iter().map(|bone| (bone.name.as_str(), bone)).collect();
+    let parents = skeleton.map_or(&[][..], |skeleton| &skeleton.parents);
+    let scales = skeleton.map_or(&[][..], |skeleton| &skeleton.scales);
+    for (bone, &joint) in index {
+        if scales[joint].iter().any(|&scale| scale <= 0.0) {
+            return invalid(format!(
+                "joint {} of humanoid bone {bone} has scale {:?}; humanoid bones need positive scale",
+                joints[joint], scales[joint]
+            ));
+        }
+        let mut above = by_name[bone.as_str()].parent.as_deref();
+        while let Some(parent) = above.filter(|parent| !index.contains_key(*parent)) {
+            above = by_name[parent].parent.as_deref();
+        }
+        let Some(ancestor) = above else { continue };
+        let below = std::iter::successors(usize::try_from(parents[joint]).ok(), |&up| {
+            usize::try_from(parents[up]).ok()
+        })
+        .any(|up| up == index[ancestor]);
+        if !below {
+            return invalid(format!(
+                "humanoid bone {bone} (joint {}) must be below {ancestor} (joint {}) in the skeleton",
+                joints[joint], joints[index[ancestor]]
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn meta_with_defaults(
@@ -219,10 +279,29 @@ fn meta_with_defaults(
         .filter(|key| !meta.contains_key(*key))
         .collect();
     if !missing.is_empty() {
-        return invalid(format!(
-            "meta needs {}; pass them in meta, like {{\"name\": \"Perlica\", \"authors\": [\"you\"]}}",
-            missing.join(", ")
-        ));
+        return invalid(format!("meta needs {}; pass them in meta", missing.join(", ")));
+    }
+    for (key, value) in &meta {
+        let expected = profile.meta.types.get(key).and_then(|kind| match kind {
+            MetaType::String => (!value.is_string()).then_some("a string"),
+            MetaType::Boolean => (!value.is_boolean()).then_some("true or false"),
+            MetaType::Strings => {
+                let ok = value
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string));
+                (!ok).then_some("a non-empty list of strings")
+            }
+        });
+        if let Some(expected) = expected {
+            return invalid(format!("meta.{key} must be {expected}; got {value}"));
+        }
+        if let Some(allowed) = profile.meta.enums.get(key).filter(|allowed| {
+            value
+                .as_str()
+                .is_none_or(|text| !allowed.iter().any(|option| option == text))
+        }) {
+            return invalid(format!("meta.{key} must be one of {}; got {value}", allowed.join(", ")));
+        }
     }
     Ok(meta)
 }
@@ -260,6 +339,7 @@ fn expressions(
     part_nodes: &BTreeMap<SemanticPath, usize>,
     profile: &Profile,
     mapping: &Mapping,
+    manifest: &mut Manifest,
 ) -> Result<(Value, usize), Error> {
     let mut preset = Map::new();
     let mut custom = Map::new();
@@ -284,6 +364,18 @@ fn expressions(
                     known.join(", ")
                 ));
             };
+            let [low, high] = profile.expressions.weight_range;
+            if !(low..=high).contains(&bind.weight) {
+                entry(
+                    manifest,
+                    Kind::Suspect,
+                    format!("expression {name}"),
+                    format!(
+                        "weight {} of morph {} on part {} is outside {low}..{high}",
+                        bind.weight, bind.morph, bind.part
+                    ),
+                );
+            }
             targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
         }
         binds += targets.len();

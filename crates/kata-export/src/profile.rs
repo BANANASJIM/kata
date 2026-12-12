@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -13,6 +15,7 @@ pub struct Profile {
     pub humanoid: Vec<Bone>,
     pub expressions: Expressions,
     pub meta: MetaRules,
+    pub not_written: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,9 +28,18 @@ pub struct Bone {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Expressions {
     pub preset: Vec<String>,
+    pub weight_range: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetaType {
+    String,
+    Strings,
+    Boolean,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,6 +47,8 @@ pub struct Expressions {
 pub struct MetaRules {
     pub required: Vec<String>,
     pub defaults: Map<String, Value>,
+    pub types: BTreeMap<String, MetaType>,
+    pub enums: BTreeMap<String, Vec<String>>,
 }
 
 impl Profile {
