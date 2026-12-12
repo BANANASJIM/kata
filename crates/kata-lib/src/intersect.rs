@@ -31,15 +31,10 @@ pub fn intersecting_faces(a: &Surface, b: &Surface, touch: f32) -> Hits {
 
 #[must_use]
 pub fn self_intersecting_faces(a: &Surface, touch: f32) -> Hits {
-    let faces = a.0.indices();
-    let disjoint = |i: u32, j: u32| {
-        let other = faces[j as usize];
-        i < j && faces[i as usize].iter().all(|vertex| !other.contains(vertex))
-    };
     let pairs =
         a.0.bvh()
             .leaf_pairs(a.0.bvh(), BvhNode::intersects)
-            .filter(|&(i, j)| disjoint(i, j));
+            .filter(|&(i, j)| i < j);
     classify(a, a, pairs, touch)
 }
 
@@ -50,14 +45,36 @@ fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, t
         if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
             continue;
         }
-        let meet = s.iter().any(|p| t.iter().any(|q| apart_by(p, q) <= touch));
-        if meet { &mut hits.touching } else { &mut hits.crossing }.push([i, j]);
+        let shallow = depth(s, t).min(depth(t, s)) <= f64::from(touch);
+        if shallow {
+            &mut hits.touching
+        } else {
+            &mut hits.crossing
+        }
+        .push([i, j]);
     }
     hits
 }
 
-fn apart_by(p: &Point, q: &Point) -> f32 {
-    (p.x - q.x).hypot(p.y - q.y).hypot(p.z - q.z)
+fn depth(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
+    let along = |from: Point, to: Point| [to.x - from.x, to.y - from.y, to.z - from.z].map(f64::from);
+    let (side, other) = (along(a, b), along(a, c));
+    let area = [
+        side[1].mul_add(other[2], -side[2] * other[1]),
+        side[2].mul_add(other[0], -side[0] * other[2]),
+        side[0].mul_add(other[1], -side[1] * other[0]),
+    ]
+    .iter()
+    .map(|x| x * x)
+    .sum::<f64>()
+    .sqrt();
+    if area <= f64::MIN_POSITIVE {
+        return f64::INFINITY;
+    }
+    let heights = probe.map(|point| orient3d(a, b, c, point) / area);
+    let above = heights.iter().copied().fold(0.0, f64::max);
+    let below = heights.iter().copied().fold(0.0, f64::min);
+    above.min(-below)
 }
 
 fn corners(mesh: &TriMesh, face: u32) -> [Point; 3] {

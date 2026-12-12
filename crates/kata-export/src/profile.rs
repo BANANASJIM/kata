@@ -13,6 +13,7 @@ pub struct Profile {
     pub name: String,
     pub spec_version: String,
     pub humanoid: Vec<Bone>,
+    pub uniform_scale_tolerance: f32,
     pub expressions: Expressions,
     pub meta: MetaRules,
     pub rest: Rest,
@@ -21,11 +22,21 @@ pub struct Profile {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rest {
     pub name: String,
     pub tolerance: f32,
     pub aims: Vec<Aim>,
+    pub plane_tolerance: f32,
+    pub planes: Vec<Plane>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plane {
+    pub name: String,
+    pub bones: [String; 3],
+    pub normal: [f32; 3],
 }
 
 #[derive(Debug, Deserialize)]

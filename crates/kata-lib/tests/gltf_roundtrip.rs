@@ -181,7 +181,6 @@ fn relations() -> Relations {
             joint: "head".into(),
             tolerance: 0.001,
         }],
-        touch: Some(0.0001),
     }
 }
 

@@ -2,8 +2,9 @@ mod profile;
 
 use std::collections::BTreeMap;
 
+use glam::Vec3;
 use kata_kernel::weights::merged;
-use kata_kernel::{aim, bake, world_matrices};
+use kata_kernel::{Aimed, aim, bake, world_matrices};
 use kata_lib::gltf;
 use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
@@ -70,26 +71,31 @@ pub fn export(
             humanoid.len()
         ),
     );
-    if let (Some(skeleton), Some(&left), Some(&right)) = (
+    let backward = match (
         &tree.skeleton,
         humanoid.get(&profile.facing.left),
         humanoid.get(&profile.facing.right),
     ) {
-        let worlds = world_matrices(skeleton);
-        if worlds[left][0][3] < worlds[right][0][3] {
-            entry(
-                &mut manifest,
-                Kind::Suspect,
-                "skeleton",
-                format!(
-                    "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
-                     and Kata does not turn it, so viewers show it from behind",
-                    profile.facing.left, profile.facing.right, profile.name
-                ),
-            );
+        (Some(skeleton), Some(&left), Some(&right)) => {
+            let worlds = world_matrices(skeleton);
+            worlds[left][0][3] < worlds[right][0][3]
         }
+        _ => false,
+    };
+    if backward {
+        entry(
+            &mut manifest,
+            Kind::Suspect,
+            "skeleton",
+            format!(
+                "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
+                 and Kata does not turn it, so viewers show it from behind; rest-pose directions are mirrored to \
+                 match",
+                profile.facing.left, profile.facing.right, profile.name
+            ),
+        );
     }
-    let tree = &rest(tree, profile, &humanoid, &mut manifest);
+    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest);
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -150,43 +156,104 @@ pub fn export(
     Ok((built.to_glb()?, manifest))
 }
 
-fn rest(tree: &PartTree, profile: &Profile, humanoid: &BTreeMap<String, usize>, manifest: &mut Manifest) -> PartTree {
+fn rest(
+    tree: &PartTree,
+    profile: &Profile,
+    humanoid: &BTreeMap<String, usize>,
+    backward: bool,
+    manifest: &mut Manifest,
+) -> PartTree {
     let Some(skeleton) = &tree.skeleton else {
         return tree.clone();
     };
-    let (aims, unaimed): (Vec<&Aim>, Vec<&Aim>) = profile
-        .rest
+    let facing = |[x, y, z]: [f32; 3]| if backward { [-x, y, -z] } else { [x, y, z] };
+    let rest = &profile.rest;
+    let (aims, unmapped): (Vec<&Aim>, Vec<&Aim>) = rest
         .aims
         .iter()
         .filter(|aim| humanoid.contains_key(&aim.bone))
         .partition(|aim| humanoid.contains_key(&aim.toward));
     let targets: Vec<_> = aims
         .iter()
-        .map(|aim| ([humanoid[&aim.bone], humanoid[&aim.toward]], aim.direction))
+        .map(|aim| ([humanoid[&aim.bone], humanoid[&aim.toward]], facing(aim.direction)))
         .collect();
-    let (aimed, degrees) = aim(skeleton, &targets);
+    let (aimed, results) = aim(skeleton, &targets, rest.tolerance);
     let turned: Vec<String> = aims
         .iter()
-        .zip(degrees)
-        .filter(|&(_, degrees)| degrees > profile.rest.tolerance)
-        .map(|(aim, degrees)| format!("{} {degrees:.1}", aim.bone))
+        .zip(&results)
+        .filter_map(|(aim, result)| match result {
+            Aimed::Turned(degrees) => Some(format!("{} {degrees:.1}", aim.bone)),
+            _ => None,
+        })
         .collect();
+    let degenerate: Vec<&str> = aims
+        .iter()
+        .zip(&results)
+        .filter(|(_, result)| **result == Aimed::Degenerate)
+        .map(|(aim, _)| aim.bone.as_str())
+        .collect();
+    let unmapped: Vec<&str> = unmapped.iter().map(|aim| aim.bone.as_str()).collect();
+    let mut notes = Vec::new();
+    if !turned.is_empty() {
+        notes.push(format!(
+            "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow, as \
+             bake_rest_pose does; each bone keeps its roll",
+            profile.name,
+            rest.name,
+            turned.join(", ")
+        ));
+        if !unmapped.is_empty() {
+            notes.push(format!(
+                "not aimed, as the mapping names no bone they point toward: {}",
+                unmapped.join(", ")
+            ));
+        }
+    }
+    if !degenerate.is_empty() {
+        notes.push(format!(
+            "not aimed, as each sits where the bone it points toward does: {}",
+            degenerate.join(", ")
+        ));
+    }
+    if !notes.is_empty() {
+        let kind = if turned.is_empty() {
+            Kind::Suspect
+        } else {
+            Kind::Converted
+        };
+        entry(manifest, kind, "rest pose", notes.join("; "));
+    }
+    let worlds = world_matrices(&aimed);
+    let at = |bone: &String| {
+        let world = worlds[humanoid[bone]];
+        Vec3::new(world[0][3], world[1][3], world[2][3])
+    };
+    for plane in &rest.planes {
+        if !plane.bones.iter().all(|bone| humanoid.contains_key(bone)) {
+            continue;
+        }
+        let [origin, first, second] = [0, 1, 2].map(|corner| at(&plane.bones[corner]));
+        let Some(normal) = (first - origin).cross(second - origin).try_normalize() else {
+            continue;
+        };
+        let degrees = normal.angle_between(Vec3::from(facing(plane.normal))).to_degrees();
+        if degrees > rest.plane_tolerance {
+            entry(
+                manifest,
+                Kind::Suspect,
+                format!("rest pose {}", plane.name),
+                format!(
+                    "the plane through {} is {degrees:.1} degrees off the {} {}; Kata does not roll bones to fix it",
+                    plane.bones.join(", "),
+                    profile.name,
+                    rest.name
+                ),
+            );
+        }
+    }
     if turned.is_empty() {
         return tree.clone();
     }
-    let mut note = format!(
-        "turned to the {} {} (degrees): {}; positions, normals, morph deltas and inverse binds follow, as \
-         bake_rest_pose does; each bone keeps its roll",
-        profile.name,
-        profile.rest.name,
-        turned.join(", ")
-    );
-    if !unaimed.is_empty() {
-        let bones: Vec<&str> = unaimed.iter().map(|aim| aim.bone.as_str()).collect();
-        note.push_str("; not aimed, as the mapping names no bone they point toward: ");
-        note.push_str(&bones.join(", "));
-    }
-    entry(manifest, Kind::Converted, "rest pose", note);
     bake(&PartTree {
         skeleton: Some(aimed),
         ..tree.clone()
@@ -281,10 +348,15 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
     let parents = skeleton.map_or(&[][..], |skeleton| &skeleton.parents);
     let scales = skeleton.map_or(&[][..], |skeleton| &skeleton.scales);
     for (bone, &joint) in index {
-        if scales[joint].iter().any(|&scale| scale <= 0.0) {
+        let scale = scales[joint];
+        let spread = scale
+            .iter()
+            .fold(0.0_f32, |spread, axis| spread.max((axis - scale[0]).abs()));
+        if scale[0] <= 0.0 || spread > profile.uniform_scale_tolerance * scale[0] {
             return invalid(format!(
-                "joint {} of humanoid bone {bone} has scale {:?}; humanoid bones need positive scale",
-                joints[joint], scales[joint]
+                "joint {} of humanoid bone {bone} has scale {:?}; humanoid bones need a positive uniform scale \
+                 (axes within {} of each other, relative)",
+                joints[joint], scales[joint], profile.uniform_scale_tolerance
             ));
         }
         let mut above = by_name[bone.as_str()].parent.as_deref();

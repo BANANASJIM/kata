@@ -25,6 +25,11 @@ pub enum Error {
     Duplicate(String),
     #[error("{0}")]
     Turn(PoseError),
+    #[error(
+        "the baseline report is schema {0}; this Kata compares schema {REPORT_SCHEMA}: check the baseline character \
+         again without a baseline and compare against that report"
+    )]
+    BaselineSchema(u32),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,11 +44,13 @@ pub struct Report {
     pub delta: Option<Delta>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Inputs {
     pub poses: String,
     pub mapping: Option<String>,
     pub relations: String,
+    #[serde(default)]
+    pub touch: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -106,6 +113,7 @@ pub struct Coverage {
     pub parts: Vec<SemanticPath>,
     pub skipped_parts: Vec<Skip>,
     pub part_pairs: usize,
+    #[serde(default)]
     pub self_checks: usize,
     pub unturned_joints: Vec<String>,
     pub relations: Relations,
@@ -124,6 +132,8 @@ pub struct Delta {
     pub changed_inputs: Vec<String>,
     pub increased: usize,
     pub decreased: usize,
+    pub touch_increased: usize,
+    pub touch_decreased: usize,
     pub changes: Vec<Change>,
 }
 
@@ -182,10 +192,17 @@ pub fn check(
     poses: &PoseSet,
     mapping: Option<&Mapping>,
     relations: &Relations,
+    touch: f32,
     baseline: Option<&Report>,
 ) -> Result<Report, Error> {
     if poses.schema != POSES_SCHEMA {
         return Err(Error::Schema(poses.schema));
+    }
+    if let Some(found) = baseline
+        .map(|baseline| baseline.schema)
+        .filter(|&found| found != REPORT_SCHEMA)
+    {
+        return Err(Error::BaselineSchema(found));
     }
     let mut names = BTreeSet::new();
     if let Some(pose) = poses.poses.iter().find(|pose| !names.insert(&pose.name)) {
@@ -213,7 +230,14 @@ pub fn check(
                 continue;
             }
         };
-        findings.extend(intersections(tree, &parts, &now, &used, &spec.name));
+        findings.extend(intersections(
+            tree,
+            &parts,
+            &now,
+            &used.allowed_contacts,
+            touch,
+            &spec.name,
+        ));
         findings.extend(
             used.rigid_attachments
                 .iter()
@@ -237,13 +261,14 @@ pub fn check(
         poses: digest(poses),
         mapping: mapping.map(digest),
         relations: digest(relations),
+        touch,
     };
     let delta = baseline.map(|baseline| delta(&findings, &coverage, &inputs, baseline));
     Ok(Report {
         schema: REPORT_SCHEMA,
         problems: findings
             .iter()
-            .filter(|finding| matches!(finding.kind, Kind::Intersection | Kind::Detached))
+            .filter(|finding| PROBLEMS.contains(&finding.kind))
             .count(),
         defaults,
         inputs,
@@ -291,7 +316,6 @@ fn usable(
     let used = Relations {
         allowed_contacts: contacts.into_iter().cloned().collect(),
         rigid_attachments: attachments.into_iter().cloned().collect(),
-        touch: relations.touch,
     };
     (used, skipped)
 }
@@ -340,10 +364,10 @@ fn intersections(
     tree: &PartTree,
     parts: &[(&SemanticPath, &Mesh)],
     posed: &Evaluated,
-    relations: &Relations,
+    contacts: &[AllowedContact],
+    touch: f32,
     pose: &str,
 ) -> Vec<Finding> {
-    let touch = relations.touch.unwrap_or_default();
     let surfaces: Vec<_> = parts
         .par_iter()
         .map(|(path, mesh)| surface(&posed.positions[*path], &mesh.indices).expect("parts with faces"))
@@ -360,7 +384,7 @@ fn intersections(
                 intersecting_faces(&surfaces[a], &surfaces[b], touch)
             };
             let ((a_path, _), (b_path, _)) = (parts[a], parts[b]);
-            let allowed = relations.allowed_contacts.iter().any(|contact| {
+            let allowed = contacts.iter().any(|contact| {
                 let within = |path: &SemanticPath, prefix| path.is_within(prefix);
                 (within(a_path, &contact.a) && within(b_path, &contact.b))
                     || (within(a_path, &contact.b) && within(b_path, &contact.a))
@@ -541,16 +565,30 @@ fn delta(findings: &[Finding], coverage: &Coverage, inputs: &Inputs, baseline: &
             ("poses", was.poses != inputs.poses),
             ("mapping", was.mapping != inputs.mapping),
             ("relations", was.relations != inputs.relations),
+            ("touch", was.touch.to_bits() != inputs.touch.to_bits()),
         ]
         .into_iter()
         .filter(|&(_, changed)| changed)
         .map(|(name, _)| name.to_owned())
         .collect(),
-        increased: changes.iter().filter(|change| change.after > change.before).count(),
-        decreased: changes.iter().filter(|change| change.after < change.before).count(),
+        increased: moved(&changes, PROBLEMS, true),
+        decreased: moved(&changes, PROBLEMS, false),
+        touch_increased: moved(&changes, &[Kind::Touch], true),
+        touch_decreased: moved(&changes, &[Kind::Touch], false),
         poses,
         changes,
     }
+}
+
+const PROBLEMS: &[Kind] = &[Kind::Intersection, Kind::Detached];
+
+fn moved(changes: &[Change], kinds: &[Kind], up: bool) -> usize {
+    changes
+        .iter()
+        .filter(|change| {
+            kinds.contains(&change.kind) && (change.after > change.before) == up && change.after != change.before
+        })
+        .count()
 }
 
 fn corners<'a>(

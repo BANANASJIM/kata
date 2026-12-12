@@ -221,6 +221,7 @@ def check(
     poses: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
     relations: Mapping[str, Any] | None = None,
+    touch: float | None = None,
     baseline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
 def default_poses() -> dict[str, Any]: ...

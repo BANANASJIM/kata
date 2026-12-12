@@ -140,7 +140,7 @@ const VERBS: &[Verb] = &[
         words: "check run",
         ops: &["check", "load"],
         positional: &["file"],
-        flags: &["poses", "mapping", "relations", "baseline", "format"],
+        flags: &["poses", "mapping", "relations", "touch", "baseline", "format"],
     },
     Verb {
         words: "check poses",
@@ -488,6 +488,7 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         read_json(flags, "poses")?.as_ref(),
         read_json(flags, "mapping")?.as_ref(),
         read_json(flags, "relations")?.as_ref(),
+        json_flag(flags, "touch")?,
         read_json(flags, "baseline")?.as_ref(),
     )?;
     let data = if format == "json" {

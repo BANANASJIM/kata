@@ -685,13 +685,14 @@ fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bo
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, poses=None, mapping=None, relations=None, baseline=None))]
+#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None))]
 fn check<'py>(
     py: Python<'py>,
     character: &Character,
     poses: Option<&Bound<'py, PyAny>>,
     mapping: Option<&Bound<'py, PyAny>>,
     relations: Option<&Bound<'py, PyAny>>,
+    touch: Option<f32>,
     baseline: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let poses: Option<kata_ops::PoseSet> = poses.map(|value| from_python(value, "poses")).transpose()?;
@@ -706,6 +707,7 @@ fn check<'py>(
                 poses.as_ref(),
                 mapping.as_ref(),
                 relations.as_ref(),
+                touch,
                 baseline.as_ref(),
             )
         })

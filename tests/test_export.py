@@ -49,10 +49,10 @@ MATERIAL = {
 }
 
 
-def humanoid() -> kata.Character:
-    names = [joint for joint, _, _ in JOINTS.values()]
-    parents = [-1 if parent is None else list(JOINTS).index(parent) for _, parent, _ in JOINTS.values()]
-    offsets = np.array([offset for _, _, offset in JOINTS.values()], dtype=np.float32)
+def humanoid(joints: dict[str, tuple[str, str | None, list[float]]] = JOINTS) -> kata.Character:
+    names = [joint for joint, _, _ in joints.values()]
+    parents = [-1 if parent is None else list(joints).index(parent) for _, parent, _ in joints.values()]
+    offsets = np.array([offset for _, _, offset in joints.values()], dtype=np.float32)
     world = offsets.copy()
     for index, parent in enumerate(parents):
         if parent >= 0:
@@ -248,9 +248,10 @@ def test_export_checks_hierarchy_and_scale_against_the_skeleton() -> None:
     skeleton = character.skeleton
     assert skeleton is not None
     scales = skeleton.scales.copy()
-    scales[skeleton.names.index("Head")] = [1, 0, 1]
-    with pytest.raises(ValueError, match="humanoid bones need positive scale"):
-        kata.export(with_skeleton_change(character, scales=scales), "vrm1", {"bones": BONES}, META)
+    for scale in ([1, 0, 1], [1, 2, 1]):
+        scales[skeleton.names.index("Head")] = scale
+        with pytest.raises(ValueError, match="humanoid bones need a positive uniform scale"):
+            kata.export(with_skeleton_change(character, scales=scales), "vrm1", {"bones": BONES}, META)
 
 
 @pytest.mark.parametrize(
@@ -276,7 +277,11 @@ def test_manifest_reports_defaults_and_suspect_weights() -> None:
     assert "mtoon.shadingToonyFactor" in by_subject["material skin"]["note"]
 
 
-def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Path) -> None:
+TURN_AROUND = {"name": "turn", "bones": {"hips": {"axis": [0, 1, 0], "degrees": 180}}}
+
+
+@pytest.mark.parametrize(("facing", "x"), [("+Z", 1), ("-Z", -1)])
+def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Path, facing: str, x: int) -> None:
     mapping = {"bones": BONES}
     down = {
         "name": "a_pose",
@@ -285,7 +290,8 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
             "rightUpperArm": {"axis": [0, 0, 1], "degrees": 40},
         },
     }
-    a_pose = kata.bake_rest_pose(humanoid(), down, mapping)
+    start = humanoid() if facing == "+Z" else kata.bake_rest_pose(humanoid(), TURN_AROUND, mapping)
+    a_pose = kata.bake_rest_pose(start, down, mapping)
     data, manifest = kata.export(a_pose, "vrm1", mapping, META)
     (rest,) = [entry for entry in manifest if entry["subject"] == "rest pose"]
     assert rest["kind"] == "converted"
@@ -298,8 +304,20 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
     assert back.skeleton is not None
     worlds = kata.world_matrices(back)
     names = back.skeleton.names
-    for side, x in (("L", 1), ("R", -1)):
+    for side, sign in (("L", x), ("R", -x)):
         reach = worlds[names.index(f"LowerArm.{side}")][:3, 3] - worlds[names.index(f"UpperArm.{side}")][:3, 3]
-        assert np.allclose(reach / np.linalg.norm(reach), [x, 0, 0], atol=1e-5)
-    assert np.allclose(kata.evaluate(back)["head.face"], kata.evaluate(humanoid())["head.face"], atol=1e-6)
-    assert all(entry["subject"] != "rest pose" for entry in kata.export(humanoid(), "vrm1", mapping, META)[1])
+        assert np.allclose(reach / np.linalg.norm(reach), [sign, 0, 0], atol=1e-5)
+    assert np.allclose(kata.evaluate(back)["head.face"], kata.evaluate(start)["head.face"], atol=1e-6)
+    assert all(entry["subject"] != "rest pose" for entry in kata.export(start, "vrm1", mapping, META)[1])
+
+
+@pytest.mark.parametrize(("across", "expected"), [([0, 0, 0.02], []), ([0, 0.02, 0], ["suspect"])])
+def test_vrm_export_flags_a_palm_off_the_t_pose(across: list[float], expected: list[str]) -> None:
+    hand = {
+        "leftIndexProximal": ("Index.L", "leftHand", [0.08 + across[0], across[1], across[2]]),
+        "leftLittleProximal": ("Little.L", "leftHand", [0.08 - across[0], -across[1], -across[2]]),
+    }
+    bones = {**BONES, **{bone: joint for bone, (joint, _, _) in hand.items()}}
+    _, manifest = kata.export(humanoid({**JOINTS, **hand}), "vrm1", {"bones": bones}, META)
+    palms = [entry["kind"] for entry in manifest if entry["subject"] == "rest pose left palm (toward -Y)"]
+    assert palms == expected

@@ -3,7 +3,7 @@ pub mod weights;
 
 use std::collections::BTreeMap;
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
 use kata_model::{Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
@@ -159,8 +159,18 @@ pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 
         .iter()
         .filter_map(|(path, mesh)| {
             let normals = mesh.normals.as_ref()?;
-            Some((path.clone(), skinned(mesh, normals, &skinning, Mat4::transform_vector3)))
+            Some((
+                path.clone(),
+                skinned(mesh, normals, &normal_matrices(&skinning), Mat4::transform_vector3),
+            ))
         })
+        .collect()
+}
+
+fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
+    skinning
+        .iter()
+        .map(|matrix| Mat4::from_mat3(Mat3::from_mat4(*matrix).inverse().transpose()))
         .collect()
 }
 
@@ -243,10 +253,17 @@ fn local(skeleton: &Skeleton, worlds: &[Mat4], joint: usize, turn: Quat) -> [f32
         .to_array()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aimed {
+    Turned(f32),
+    Within(f32),
+    Degenerate,
+}
+
 #[must_use]
-pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])]) -> (Skeleton, Vec<f32>) {
+pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])], tolerance: f32) -> (Skeleton, Vec<Aimed>) {
     let mut skeleton = skeleton.clone();
-    let degrees = aims
+    let aimed = aims
         .iter()
         .map(|&([joint, toward], direction)| {
             let worlds = worlds(&skeleton);
@@ -254,21 +271,26 @@ pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])]) -> (Skeleton, V
                 .truncate()
                 .try_normalize()
             else {
-                return 0.0;
+                return Aimed::Degenerate;
             };
             let arc = Quat::from_rotation_arc(from, Vec3::from(direction).normalize());
+            let degrees = arc.angle_between(Quat::IDENTITY).to_degrees();
+            if degrees <= tolerance {
+                return Aimed::Within(degrees);
+            }
             let mut rotations = skeleton.rotations.to_vec();
             rotations[joint] = local(&skeleton, &worlds, joint, arc);
             skeleton.rotations = rotations.into();
-            arc.angle_between(Quat::IDENTITY).to_degrees()
+            Aimed::Turned(degrees)
         })
         .collect();
-    (skeleton, degrees)
+    (skeleton, aimed)
 }
 
 #[must_use]
 pub fn bake(tree: &PartTree) -> PartTree {
     let skinning = skinning(tree);
+    let turning = normal_matrices(&skinning);
     let parts = tree
         .parts
         .iter()
@@ -277,8 +299,9 @@ pub fn bake(tree: &PartTree) -> PartTree {
                 return (path.clone(), mesh.clone());
             }
             let vector = |values: &[[f32; 3]]| skinned(mesh, values, &skinning, Mat4::transform_vector3);
+            let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, Mat4::transform_vector3);
             let unit = |values: &[[f32; 3]]| {
-                vector(values)
+                normal(values)
                     .iter()
                     .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
                     .collect()
@@ -289,7 +312,7 @@ pub fn bake(tree: &PartTree) -> PartTree {
                 .map(|(name, morph)| {
                     let morph = Morph {
                         positions: vector(&morph.positions),
-                        normals: morph.normals.as_deref().map(vector),
+                        normals: morph.normals.as_deref().map(normal),
                     };
                     (name.clone(), morph)
                 })
@@ -308,7 +331,11 @@ pub fn bake(tree: &PartTree) -> PartTree {
         skeleton: tree.skeleton.as_ref().map(|skeleton| Skeleton {
             inverse_binds: worlds(skeleton)
                 .into_iter()
-                .map(|world| world.inverse().transpose().to_cols_array_2d())
+                .map(|world| {
+                    Mat4::from(Affine3A::from_mat4(world).inverse())
+                        .transpose()
+                        .to_cols_array_2d()
+                })
                 .collect(),
             ..skeleton.clone()
         }),

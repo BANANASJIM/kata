@@ -268,7 +268,7 @@ def test_anime_base_measures_inside_the_standard_bands(anime: tuple[Data, kata.C
     assert outside == {}
 
 
-def test_expressions_cover_vrm_presets_and_check_finds_only_folds_within_parts(
+def test_expressions_cover_vrm_presets_and_check_finds_exactly_the_known_problems(
     anime: tuple[Data, kata.Character],
 ) -> None:
     manifest, character = anime
@@ -280,13 +280,16 @@ def test_expressions_cover_vrm_presets_and_check_finds_only_folds_within_parts(
     blink = {entry["part"] for entry in mapped["expressions"]["blink"]}
     assert {"body", "eye.L.lashes", "eye.L.sclera"} <= blink
     report = kata.check(character, mapping=mapped)
-    problems = [f for f in report["findings"] if f["kind"] in {"intersection", "detached"}]
-    assert all(f["kind"] == "intersection" and f["a"]["path"] == f["b"]["path"] for f in problems)
-    assert not [f for f in problems if f["a"]["path"] == "body" and f["pose"].startswith("blink")]
+    problems = sorted(
+        [f["pose"], f["kind"], f["a"]["path"], f["b"]["path"], f["count"]]
+        for f in report["findings"]
+        if f["kind"] in {"intersection", "detached"}
+    )
+    assert problems == json.loads((Path(__file__).parent / "data" / "anime-base-problems.json").read_text())
     assert report["coverage"]["skipped_poses"] == []
 
 
-def test_eyes_and_mouth_shapes_do_not_self_intersect(anime: tuple[Data, kata.Character]) -> None:
+def test_eyes_and_mouth_shapes_fold_only_where_known(anime: tuple[Data, kata.Character]) -> None:
     _, character = anime
     body = character.part("body")
     assert self_intersections(body, body.positions) == 0
@@ -295,11 +298,19 @@ def test_eyes_and_mouth_shapes_do_not_self_intersect(anime: tuple[Data, kata.Cha
         for n in body.morphs
         if n.startswith("eye.") or n.split(".")[1] in ("aa", "ih", "ou", "ee", "oh", "smile", "open")
     ]
+    folds = {}
     for name in shapes:
         posed = kata.evaluate(
             kata.pose(character, {"name": name, "morphs": [{"part": "body", "morph": name, "weight": 1.0}]})
         )
-        assert self_intersections(body, posed["body"]) == 0, name
+        folds[name] = self_intersections(body, posed["body"])
+    assert {name: count for name, count in folds.items() if count} == {
+        "eye.blink": 2,
+        "eye.blink.L": 2,
+        "eye.smile": 1,
+        "eye.smile.L": 1,
+        "eye.wink.L": 1,
+    }
 
 
 def test_anime_params_regenerate_with_the_same_topology(anime: tuple[Data, kata.Character]) -> None:

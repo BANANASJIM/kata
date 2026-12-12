@@ -98,7 +98,7 @@ fn with(tree: &PartTree, part: &str, mesh: Mesh) -> PartTree {
 }
 
 fn run(tree: &PartTree, poses: &PoseSet, relations: &Relations, baseline: Option<&Report>) -> Report {
-    check(tree, poses, None, relations, baseline).expect("valid pose set")
+    check(tree, poses, None, relations, 0.0, baseline).expect("valid pose set")
 }
 
 #[test]
@@ -284,9 +284,9 @@ fn humanoid_bones_resolve_through_the_mapping_and_skip_without_it() {
         bones: BTreeMap::from([("leftUpperLeg".into(), "thigh".into())]),
         ..Mapping::default()
     };
-    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), None).expect("valid");
+    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), 0.0, None).expect("valid");
     assert_eq!((mapped.problems, mapped.defaults.len()), (1, 0));
-    let bare = check(&rig(), &squat, None, &Relations::default(), None).expect("valid");
+    let bare = check(&rig(), &squat, None, &Relations::default(), 0.0, None).expect("valid");
     assert_eq!(bare.coverage.poses, Vec::<String>::new());
     assert!(bare.coverage.skipped_poses[0].reason.contains("bone leftUpperLeg"));
     assert!(bare.defaults[0].starts_with("no mapping given"), "{:?}", bare.defaults);
@@ -305,7 +305,6 @@ fn unusable_relations_are_listed_as_skipped() {
             joint: "hips".into(),
             tolerance: 0.001,
         }],
-        ..Relations::default()
     };
     let tree = with(
         &rig(),
@@ -329,13 +328,13 @@ fn unusable_relations_are_listed_as_skipped() {
 #[test]
 fn malformed_pose_sets_are_rejected() {
     let bad = poses([("tilt", vec![turn("thigh", [0.0; 3], 30.0)])]);
-    let error = check(&rig(), &bad, None, &Relations::default(), None).expect_err("zero axis");
+    let error = check(&rig(), &bad, None, &Relations::default(), 0.0, None).expect_err("zero axis");
     assert!(matches!(error, Error::Turn(_)), "{error}");
     let twice = PoseSet {
         poses: [rest().poses[0].clone(), rest().poses[0].clone()].into(),
         ..rest()
     };
-    let error = check(&rig(), &twice, None, &Relations::default(), None).expect_err("duplicate");
+    let error = check(&rig(), &twice, None, &Relations::default(), 0.0, None).expect_err("duplicate");
     assert_eq!(error.to_string(), "pose rest appears twice; pose names must be unique");
 }
 
@@ -374,15 +373,12 @@ fn findings_flatten_to_rows_and_changed_inputs_show_in_the_delta() {
     );
 }
 
-fn shift(name: &str, x: f32) -> (String, Morph) {
-    let delta = [
-        [0.0; 3],
-        [0.0; 3],
-        [0.0; 3],
-        [x, 0.0, 0.0],
-        [x, 0.0, 0.0],
-        [x, 0.0, 0.0],
-    ];
+fn lower(name: &str, drops: [f32; 3]) -> (String, Morph) {
+    let delta: Vec<[f32; 3]> = [0.0; 3]
+        .into_iter()
+        .chain(drops)
+        .map(|drop| [0.0, -drop, 0.0])
+        .collect();
     (
         name.into(),
         Morph {
@@ -392,19 +388,19 @@ fn shift(name: &str, x: f32) -> (String, Morph) {
     )
 }
 
-fn lip() -> Mesh {
+fn lids() -> Mesh {
     Mesh {
         positions: [
-            [0.0, -5.0, 0.0],
-            [2.0, -5.0, -1.0],
-            [2.0, -5.0, 1.0],
-            [2.5, -5.0, 0.0],
-            [3.5, -6.0, 0.0],
-            [3.5, -4.0, 0.0],
+            [-1.0, -5.0, -1.0],
+            [1.0, -5.0, -1.0],
+            [0.0, -5.0, 1.0],
+            [-0.5, -4.000_01, -0.2],
+            [0.5, -3.999_99, -0.2],
+            [0.0, -3.999_99, 0.3],
         ]
         .into(),
         indices: [[0, 1, 2], [3, 4, 5]].into(),
-        morphs: vec![shift("frown", -2.6), shift("close", -2.5)],
+        morphs: vec![lower("frown", [1.3, 0.7, 0.7]), lower("close", [1.0; 3])],
         ..Mesh::default()
     }
 }
@@ -437,29 +433,47 @@ fn expressions(names: &[(&str, &str, &str)]) -> (PoseSet, Mapping) {
 
 #[test]
 fn a_morph_folding_one_part_is_a_self_intersection_and_a_closed_seam_only_touches() {
-    let tree = with(&rig(), "face.lip", lip());
-    let (poses, mapping) = expressions(&[("frown", "face.lip", "frown"), ("blink", "face.lip", "close")]);
-    let report = check(&tree, &poses, Some(&mapping), &Relations::default(), None).expect("valid");
-    let found: Vec<_> = report
-        .findings
-        .iter()
-        .map(|f| (f.pose.as_str(), f.kind, f.a.path.as_str(), f.b.path.as_str(), f.count))
-        .collect();
-    assert_eq!(
-        found,
-        [
-            ("frown", Kind::Intersection, "face.lip", "face.lip", 1),
-            ("blink", Kind::Touch, "face.lip", "face.lip", 1)
-        ]
-    );
-    assert_eq!(report.problems, 1);
-    let loose = Relations {
-        touch: Some(0.2),
-        ..Relations::default()
+    let tree = with(&rig(), "face.lids", lids());
+    let (poses, mapping) = expressions(&[("frown", "face.lids", "frown"), ("blink", "face.lids", "close")]);
+    let run = |touch| check(&tree, &poses, Some(&mapping), &Relations::default(), touch, None).expect("valid");
+    let found = |report: &Report| -> Vec<_> {
+        report
+            .findings
+            .iter()
+            .map(|f| (f.pose.clone(), f.kind, f.a.path.clone(), f.b.path.clone(), f.count))
+            .collect()
     };
-    let report = check(&tree, &poses, Some(&mapping), &loose, None).expect("valid");
-    assert!(report.findings.iter().all(|f| f.kind == Kind::Touch), "{report:#?}");
-    assert_eq!((report.problems, report.coverage.relations.touch), (0, Some(0.2)));
+    let lid = |pose: &str, kind| (pose.to_owned(), kind, "face.lids".to_owned(), "face.lids".to_owned(), 1);
+    let report = run(0.000_1);
+    assert_eq!(
+        found(&report),
+        [lid("frown", Kind::Intersection), lid("blink", Kind::Touch)]
+    );
+    assert_eq!((report.problems, report.inputs.touch), (1, 0.000_1));
+    let strict = run(0.0);
+    assert_eq!(
+        found(&strict),
+        [lid("frown", Kind::Intersection), lid("blink", Kind::Intersection)]
+    );
+    let delta = run(0.000_1);
+    let delta = check(&tree, &poses, Some(&mapping), &Relations::default(), 0.0, Some(&delta))
+        .expect("valid")
+        .delta
+        .expect("baseline");
+    assert_eq!(
+        (delta.increased, delta.touch_decreased, delta.changed_inputs),
+        (1, 1, vec!["touch".to_owned()])
+    );
+}
+
+#[test]
+fn a_baseline_of_another_schema_is_refused_with_what_to_do() {
+    let old = Report {
+        schema: 2,
+        ..run(&rig(), &rest(), &Relations::default(), None)
+    };
+    let error = check(&rig(), &rest(), None, &Relations::default(), 0.0, Some(&old)).expect_err("old schema");
+    assert!(error.to_string().contains("without a baseline"), "{error}");
 }
 
 #[test]
@@ -489,7 +503,7 @@ fn an_attachment_moved_by_its_own_morph_is_not_detached() {
         }],
         ..Relations::default()
     };
-    let report = check(&tree, &poses, Some(&mapping), &relations, None).expect("valid");
+    let report = check(&tree, &poses, Some(&mapping), &relations, 0.0, None).expect("valid");
     let detached: Vec<_> = report
         .findings
         .iter()

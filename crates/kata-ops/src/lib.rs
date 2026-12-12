@@ -106,11 +106,9 @@ const MAPPING: Param = param(
 const CHARACTER: Param = param("character", "a character");
 const RELATIONS: Param = param(
     "relations",
-    "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}], \
-     touch: meters (optional)}; an allowed contact covers every part at or under a and b, a part with itself included; \
-     a rigid attachment's drift is measured on skinning alone, so morphs of the pose move where it is expected too; \
-     crossing faces with corners within touch of each other are touching, not crossing (none: the bundled touch, \
-     as default_thresholds gives)",
+    "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}]}; \
+     an allowed contact covers every part at or under a and b, a part with itself included; a rigid attachment's \
+     drift is measured on skinning alone, so morphs of the pose move where it is expected too",
 );
 const POSE: Param = param(
     "pose",
@@ -123,8 +121,9 @@ const TOUCH: Param = Param {
     default: Some("None"),
     ..param(
         "touch",
-        "meters; a crossing pair whose corners come within touch of each other is touching, not crossing; None \
-         is the bundled touch check uses (default_thresholds)",
+        "meters; a crossing pair is touching, not crossing, when neither face reaches more than touch through the \
+         other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is the bundled \
+         touch (default_thresholds)",
     )
 };
 const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
@@ -397,12 +396,12 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "check",
-        "Pose the character through each pose and report: part pairs, and faces within one part that share no \
-         vertex, whose triangles cross (intersection, or contact where allowed), located by faces, regions, joints \
-         and a point; crossings where the faces' corners meet (relations.touch) apart, as touch; rigid attachments \
-         that drift past their tolerance (detached); coverage, including joints no pose turned; the defaults it \
-         used; digests of its inputs; and, given a baseline report, per finding what rose or fell. Expression \
-         poses fold morphs in like any pose. problems counts intersection and detached findings",
+        "Pose the character through each pose and report: part pairs, and faces within one part, whose triangles \
+         cross (intersection, or contact where allowed), located by faces, regions, joints and a point; crossings \
+         no deeper than touch apart, as touch; rigid attachments that drift past their tolerance (detached); \
+         coverage, including joints no pose turned; the defaults it used; its inputs; and, given a baseline report \
+         of the same schema, per finding what rose or fell, with problem and touch rises counted apart. \
+         Expression poses fold morphs in like any pose. problems counts intersection and detached findings",
         &[
             param("character", "the character, as loaded"),
             Param {
@@ -424,6 +423,7 @@ pub const OPS: &[OpSpec] = &[
                     "same shape as with_relations takes, a JSON file in the CLI; None uses the character's own",
                 )
             },
+            TOUCH,
             Param {
                 default: Some("None"),
                 ..param(
@@ -596,9 +596,9 @@ pub const OPS: &[OpSpec] = &[
     op(
         "intersecting_faces",
         "Pairs [face of a, face of b] whose triangles cross, by exact predicates (faces that meet without passing \
-         through, and coplanar overlap, do not cross), as {crossing, touching}: touching holds the pairs whose \
-         corners come within touch of each other, like a closed eyelid meeting the lower lid. Without b, faces of \
-         a against each other, skipping faces that share a vertex",
+         through, and coplanar overlap, do not cross), as {crossing, touching}; touching holds the pairs no deeper \
+         than touch. Without b, faces of a against each other; faces that share a vertex are tested on their \
+         other edges, so a seam of shared or duplicated vertices gives the same result",
         &[
             param("a_positions", "vertex positions of mesh a, (N, 3)"),
             param("a_faces", "triangles of mesh a, (F, 3)"),
@@ -900,18 +900,24 @@ pub fn check(
     poses: Option<&PoseSet>,
     mapping: Option<&Mapping>,
     relations: Option<&Relations>,
+    touch: Option<f32>,
     baseline: Option<&CheckReport>,
 ) -> Result<CheckReport, Error> {
     let bundled: PoseSet = from_json("bundled poses", DEFAULT_POSES)?;
-    let mut given = relations.unwrap_or(&tree.relations).clone();
-    let bundled_touch = given.touch.is_none().then(touch).transpose()?;
-    given.touch = given.touch.or(bundled_touch);
-    let mut report = kata_check::check(tree, poses.unwrap_or(&bundled), mapping, &given, baseline)
-        .map_err(|error| Error::Input(error.to_string()))?;
-    if let Some(touch) = bundled_touch {
+    let used = touch.map_or_else(bundled_touch, Ok)?;
+    let mut report = kata_check::check(
+        tree,
+        poses.unwrap_or(&bundled),
+        mapping,
+        relations.unwrap_or(&tree.relations),
+        used,
+        baseline,
+    )
+    .map_err(|error| Error::Input(error.to_string()))?;
+    if touch.is_none() {
         report
             .defaults
-            .push(format!("relations.touch: {touch} m, bundled (default_thresholds)"));
+            .push(format!("touch: {used} m, bundled (default_thresholds)"));
     }
     if poses.is_none() {
         report.defaults.push("poses: the bundled set (default_poses)".into());
@@ -1065,12 +1071,12 @@ fn bone_bounds(
 
 pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
 
-fn touch() -> Result<f32, Error> {
+fn bundled_touch() -> Result<f32, Error> {
     Ok(from_json::<Thresholds>("bundled thresholds", THRESHOLDS)?.touch)
 }
 
 pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Option<f32>) -> Result<Hits, Error> {
-    let touch = touch.map_or_else(self::touch, Ok)?;
+    let touch = touch.map_or_else(bundled_touch, Ok)?;
     check_faces("a_faces", a.0, a.1)?;
     let Some(a) = intersect::surface(a.0, a.1) else {
         return Ok(Hits::default());

@@ -19,7 +19,6 @@ MAPPING = {
 RELATIONS = {
     "allowed_contacts": [{"a": "hair", "b": "hair"}],
     "rigid_attachments": [{"part": "body", "joint": "hips", "tolerance": 0.001}],
-    "touch": 0.0001,
 }
 
 
@@ -40,7 +39,6 @@ def test_relations_are_data_that_save_keeps(sample_glb: Path, tmp_path: Path) ->
     assert kata.diff(character, edited).created == [
         "relations/allowed_contacts",
         "relations/rigid_attachments",
-        "relations/touch",
     ]
     edited.save(tmp_path / "out.glb")
     reloaded, report = kata.load(tmp_path / "out.glb")
@@ -61,7 +59,7 @@ def test_check_locates_pairs_detachments_and_deltas(sample_glb: Path) -> None:
     assert report["problems"] == 3
     assert report["findings"][-1]["a"]["joints"] == ["head"]
     later = kata.check(character.without_part("hair.tail"), poses=POSES, baseline=report)
-    assert (later["delta"]["decreased"], later["delta"]["increased"]) == (4, 0)
+    assert (later["delta"]["decreased"], later["delta"]["increased"]) == (2, 0)
     assert kata.check(character, poses=POSES, relations={})["problems"] == 4
 
 
@@ -70,12 +68,12 @@ def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sa
     names = [pose["name"] for pose in kata.default_poses()["poses"]]
     bare = kata.check(character)
     assert bare["coverage"]["poses"] == ["rest"]
-    assert [d.split(":")[0] for d in bare["defaults"]] == ["no mapping given", "relations.touch", "poses", "relations"]
+    assert [d.split(":")[0] for d in bare["defaults"]] == ["no mapping given", "touch", "poses", "relations"]
     mapped = kata.check(character, mapping=MAPPING, relations={})
     assert mapped["coverage"]["poses"] == ["rest", "head_turn_left", "head_turn_right", "head_down", "head_up", "blink"]
     skipped = [skip["what"] for skip in mapped["coverage"]["skipped_poses"]]
     assert sorted(mapped["coverage"]["poses"] + skipped) == sorted(names)
-    assert [d.split(":")[0] for d in mapped["defaults"]] == ["relations.touch", "poses"]
+    assert [d.split(":")[0] for d in mapped["defaults"]] == ["touch", "poses"]
 
 
 def test_wrong_shapes_say_where(sample_glb: Path) -> None:
@@ -111,6 +109,8 @@ def test_cli_check_prints_the_report_and_exits_3_on_problems(
     assert {len(line.split(",")) for line in lines} == {len(lines[0].split(","))}
     assert json.loads(run("check", "poses").stdout) == kata.default_poses()
     assert json.loads(run("check", "thresholds").stdout) == kata.default_thresholds()
+    given = run("check", "run", "crossed.glb", "--poses=poses.json", "--touch=0.5")
+    assert json.loads(given.stdout)["inputs"]["touch"] == 0.5
     missing = run("check", "run", str(sample_glb), "--baseline=nope.json")
     assert (missing.returncode, json.loads(missing.stderr)["code"]) == (1, "io")
 
@@ -159,15 +159,16 @@ def test_cli_model_pose_writes_the_posed_character(
 
 
 def test_intersecting_faces_checks_one_mesh_and_tells_touching_from_crossing() -> None:
-    fan, wing = [[0, 0, 0], [2, 0, -1], [2, 0, 1]], [[3, -1, 0], [3, 1, 0]]
+    flat = [[-1, 0, -1], [1, 0, -1], [0, 0, 1]]
     faces = [[0, 1, 2], [3, 4, 5]]
-    seam = kata.intersecting_faces(np.array([*fan, [0, 0, 0], *wing]), faces)
-    assert (seam["crossing"].tolist(), seam["touching"].tolist()) == ([], [[0, 1]])
-    near = np.array([*fan, [-0.001, 0, 0], *wing])
-    assert kata.intersecting_faces(near, faces)["crossing"].tolist() == [[0, 1]]
-    assert kata.intersecting_faces(near, faces, touch=0.002)["touching"].tolist() == [[0, 1]]
+    shallow = np.array([*flat, [-0.5, -0.001, -0.2], [0.5, 0.001, -0.2], [0, 0.001, 0.3]])
+    assert kata.intersecting_faces(shallow, faces)["crossing"].tolist() == [[0, 1]]
+    hits = kata.intersecting_faces(shallow, faces, touch=0.002)
+    assert (hits["crossing"].tolist(), hits["touching"].tolist()) == ([], [[0, 1]])
+    fin = np.array([[0, 0, 0], [2, 0, -1], [2, 0, 1], [0, 0, 0], [1, -1, 0], [1, 1, 0]])
+    assert kata.intersecting_faces(fin, faces, touch=0.01)["crossing"].tolist() == [[0, 1]]
     with pytest.raises(ValueError, match="together"):
-        kata.intersecting_faces(near, faces, near)
+        kata.intersecting_faces(fin, faces, fin)
 
 
 def test_pose_takes_the_pose_set_shape_through_a_mapping(sample_glb: Path) -> None:

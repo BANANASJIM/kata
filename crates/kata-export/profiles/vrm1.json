@@ -1,6 +1,7 @@
 {
   "name": "vrm1",
   "specVersion": "1.0",
+  "uniformScaleTolerance": 0.00001,
   "humanoid": [
     {"name": "hips", "parent": null, "required": true, "requiresParent": false},
     {"name": "spine", "parent": "hips", "required": true, "requiresParent": false},
@@ -95,6 +96,11 @@
       {"bone": "rightRingIntermediate", "toward": "rightRingDistal", "direction": [-1, 0, 0]},
       {"bone": "rightLittleProximal", "toward": "rightLittleIntermediate", "direction": [-1, 0, 0]},
       {"bone": "rightLittleIntermediate", "toward": "rightLittleDistal", "direction": [-1, 0, 0]}
+    ],
+    "planeTolerance": 20,
+    "planes": [
+      {"name": "left palm (toward -Y)", "bones": ["leftHand", "leftIndexProximal", "leftLittleProximal"], "normal": [0, 1, 0]},
+      {"name": "right palm (toward -Y)", "bones": ["rightHand", "rightIndexProximal", "rightLittleProximal"], "normal": [0, -1, 0]}
     ]
   },
   "facing": {"left": "leftUpperLeg", "right": "rightUpperLeg"},
