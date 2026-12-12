@@ -13,24 +13,33 @@ __all__ = [
     "Render",
     "Report",
     "Skeleton",
+    "append_chains",
+    "blend_weights",
     "boundary_loops",
     "check",
+    "closest_points",
     "default_poses",
     "default_recipes",
     "diff",
     "evaluate",
     "export",
+    "garment_shell",
+    "hair_cards",
     "intersecting_faces",
     "limit_weights",
     "load",
+    "merge_weights",
     "pack_weights",
     "part_path",
     "pose",
+    "profile",
     "prune_joints",
     "rename_joints",
     "render",
     "retarget",
     "spec",
+    "strip",
+    "transfer_weights",
     "vertex_normals",
     "weld",
     "world_matrices",
@@ -63,6 +72,8 @@ class Part:
         regions: Mapping[str, ArrayLike] | None = None,
         landmarks: Mapping[str, _Anchor] | None = None,
         material: str | None = None,
+        layer: int | None = None,
+        source: Mapping[str, Any] | None = None,
     ) -> Self: ...
     def replace(
         self,
@@ -78,6 +89,8 @@ class Part:
         regions: Mapping[str, ArrayLike] | None = ...,
         landmarks: Mapping[str, _Anchor] | None = ...,
         material: str | None = ...,
+        layer: int | None = ...,
+        source: Mapping[str, Any] | None = ...,
     ) -> Part: ...
     @property
     def positions(self) -> _Floats: ...
@@ -101,6 +114,10 @@ class Part:
     def landmarks(self) -> dict[str, _Anchor]: ...
     @property
     def material(self) -> str | None: ...
+    @property
+    def layer(self) -> int | None: ...
+    @property
+    def source(self) -> dict[str, Any] | None: ...
 
 @final
 class Skeleton:
@@ -238,3 +255,18 @@ def weld(part: Part) -> tuple[Part, NDArray[np.uint32], dict[str, Any]]: ...
 def boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
 def limit_weights(joints: ArrayLike, weights: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], _Floats]: ...
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], _Floats]: ...
+def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Character: ...
+def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Character: ...
+def append_chains(
+    character: Character, parent: str, chains: Sequence[Sequence[tuple[str, ArrayLike]]]
+) -> Character: ...
+def profile(value: ArrayLike, count: int) -> _Floats: ...
+def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
+def merge_weights(joints: ArrayLike, weights: ArrayLike) -> tuple[NDArray[np.uint16], _Floats]: ...
+def blend_weights(joints: ArrayLike, weights: ArrayLike, limit: int = 4) -> dict[str, NDArray[Any]]: ...
+def closest_points(
+    character: Character | ArrayLike, path: str | ArrayLike, points: ArrayLike, region: str | None = None
+) -> dict[str, NDArray[Any]]: ...
+def transfer_weights(
+    character: Character, path: str, points: ArrayLike, region: str | None = None
+) -> dict[str, NDArray[Any]]: ...

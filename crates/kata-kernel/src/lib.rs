@@ -1,3 +1,4 @@
+pub mod skeleton;
 pub mod weights;
 
 use std::collections::BTreeMap;

@@ -1,0 +1,129 @@
+pub mod blend;
+
+use blend::{Blend, Sample};
+use glam::Vec3;
+use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
+use kata_lib::project::Projector;
+use kata_lib::strip::{Profile, Strip};
+use kata_model::{Attribute, Mesh, SemanticPath};
+use serde::{Deserialize, Serialize};
+
+pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shell {
+    pub body: SemanticPath,
+    pub region: Option<String>,
+    pub layer: i32,
+    pub rows: Vec<Row>,
+    #[serde(default)]
+    pub open: bool,
+    pub blend: Option<Blend>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub points: Vec<[f32; 3]>,
+    pub clearance: Profile,
+}
+
+fn fit(shell: &Shell, surface: &Projector, i: usize) -> Result<Vec<[f32; 3]>, String> {
+    let row = &shell.rows[i];
+    let n = row.points.len();
+    let clearance = row.clearance.values("clearance", n)?;
+    let mut points = Vec::new();
+    for (j, (&point, c)) in row.points.iter().zip(clearance).enumerate() {
+        let hit = surface.closest(point);
+        let distance = hit.signed_distance.unwrap_or(hit.distance);
+        if distance >= c {
+            points.push(point);
+            continue;
+        }
+        let foot = Vec3::from(hit.point);
+        let outward = if distance == 0.0 {
+            let next = &shell.rows[(i + 1).min(shell.rows.len() - 1)];
+            let prev = &shell.rows[i.saturating_sub(1)];
+            let down = Vec3::from(next.points[j]) - Vec3::from(prev.points[j]);
+            let left = if shell.open {
+                j.saturating_sub(1)
+            } else {
+                (j + n - 1) % n
+            };
+            let right = if shell.open { (j + 1).min(n - 1) } else { (j + 1) % n };
+            let across = Vec3::from(row.points[right]) - Vec3::from(row.points[left]);
+            down.cross(across).normalize_or_zero()
+        } else {
+            (Vec3::from(point) - foot) / distance
+        };
+        points.push((foot + c * outward).to_array());
+    }
+    if !shell.open {
+        points.push(points[0]);
+    }
+    Ok(points)
+}
+
+pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String> {
+    let rows = shell.rows.len();
+    if rows < 2 {
+        return Err("a loft needs at least two rows".into());
+    }
+    let columns = shell.rows[0].points.len();
+    let minimum = if shell.open { 2 } else { 3 };
+    if columns < minimum {
+        return Err(format!("give at least {minimum} points per row"));
+    }
+    if let Some(i) = shell.rows.iter().position(|r| r.points.len() != columns) {
+        return Err(format!("row {i}: give {columns} points, as in row 0"));
+    }
+    let surface = Projector::new(body, shell.region.as_deref()).map_err(|e| format!("{}: {e}", shell.body))?;
+    let mut strip = Strip::default();
+    let last = u16::try_from(rows - 1).map_err(|_| "too many rows")?;
+    for i in 0..=last {
+        let points = fit(shell, &surface, usize::from(i)).map_err(|e| format!("row {i}: {e}"))?;
+        strip.row(&points, f32::from(i) / f32::from(last), i == 0)?;
+    }
+    let mut mesh = strip.finish();
+    mesh.layer = Some(shell.layer);
+    if body.weights.is_some() || shell.blend.is_some() {
+        let stride = columns + usize::from(!shell.open);
+        let mut joints = Vec::new();
+        let mut weights = Vec::new();
+        let mut dropped = Vec::new();
+        for (i, &point) in mesh.positions.iter().enumerate() {
+            let mut influences = if body.weights.is_some() {
+                interpolate(body, surface.closest(point).anchor)
+                    .map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?
+            } else {
+                Vec::new()
+            };
+            if let Some(blend) = &shell.blend {
+                let sample = Sample {
+                    names,
+                    position: point,
+                    index: i / stride * columns + (i % stride) % columns,
+                    count: rows * columns,
+                };
+                blend
+                    .apply(&sample, &mut influences)
+                    .map_err(|e| format!("vertex {i}: {e}"))?;
+            }
+            let result = pack_row(influences, INFLUENCES).map_err(|e| e.to_string())?;
+            joints.push(result.joints);
+            weights.push(result.weights);
+            dropped.push(result.dropped);
+        }
+        mesh.joints = Some(joints.into());
+        mesh.weights = Some(weights.into());
+        mesh.attributes.insert(
+            DROPPED_WEIGHT.into(),
+            Attribute {
+                width: 1,
+                values: dropped.into(),
+            },
+        );
+    }
+    Ok(mesh)
+}

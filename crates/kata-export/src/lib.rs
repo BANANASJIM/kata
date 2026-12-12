@@ -109,7 +109,7 @@ pub fn export(
         &mut manifest,
         Kind::Dropped,
         "node extras",
-        "Kata paths, regions and landmarks live in node extras; node names keep the part paths",
+        "Kata paths, regions, landmarks, layers and sources live in node extras; node names keep the part paths",
     );
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {

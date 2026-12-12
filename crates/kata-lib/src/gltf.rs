@@ -140,6 +140,8 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             }
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
+                part.layer = kata.layer;
+                part.source.clone_from(&kata.source);
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
             }
@@ -946,6 +948,8 @@ fn node_extras(path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
         kata: Some(KataExtras {
             schema: EXTRAS_SCHEMA,
             path: path.clone(),
+            source: mesh.source.clone(),
+            layer: mesh.layer,
             regions: mesh.regions.clone(),
             landmarks: mesh.landmarks.clone(),
         }),

@@ -1,0 +1,20 @@
+[package]
+name = "kata-hair"
+description = "Kata L2: guide-driven ribbons and shared skinning chains"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+glam.workspace = true
+serde.workspace = true
+kata-kernel.workspace = true
+kata-lib.workspace = true
+
+[lints]
+workspace = true

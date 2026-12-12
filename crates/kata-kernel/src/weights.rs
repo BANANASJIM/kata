@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use kata_model::Column;
+use kata_model::{Anchor, Column, Mesh};
+use serde::Serialize;
 
 pub const INFLUENCES: usize = 4;
 
@@ -45,28 +46,81 @@ pub fn pack(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, WeightEr
 }
 
 fn packed(rows: impl Iterator<Item = impl Iterator<Item = (u16, f32)>>, limit: usize) -> Result<Skin, WeightError> {
+    check_limit(limit)?;
+    let (mut joints, mut weights) = (Vec::new(), Vec::new());
+    for row in rows {
+        let result = ranked(row, limit);
+        joints.push(result.joints);
+        weights.push(result.weights);
+    }
+    Ok((joints.into(), weights.into()))
+}
+
+fn check_limit(limit: usize) -> Result<(), WeightError> {
     if !(1..=INFLUENCES).contains(&limit) {
         return Err(WeightError(format!(
             "limit is {limit}; a vertex holds 1 to {INFLUENCES} influences"
         )));
     }
-    let (mut joints, mut weights) = (Vec::new(), Vec::new());
-    for row in rows {
-        let mut sums: BTreeMap<u16, f32> = BTreeMap::new();
-        for (joint, weight) in row.filter(|&(_, weight)| weight != 0.0) {
-            *sums.entry(joint).or_default() += weight;
-        }
-        let mut ranked: Vec<(u16, f32)> = sums.into_iter().collect();
-        ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        ranked.truncate(limit);
-        let total: f32 = ranked.iter().map(|(_, weight)| weight).sum();
-        let (mut slots, mut values) = ([0; 4], [0.0; 4]);
-        for (slot, (joint, weight)) in ranked.into_iter().enumerate() {
-            slots[slot] = joint;
-            values[slot] = if total == 0.0 { weight } else { weight / total };
-        }
-        joints.push(slots);
-        weights.push(values);
+    Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct Weights {
+    pub joints: [u16; 4],
+    pub weights: [f32; 4],
+    pub dropped: f32,
+}
+
+pub fn pack_row(influences: impl IntoIterator<Item = (u16, f32)>, limit: usize) -> Result<Weights, WeightError> {
+    check_limit(limit)?;
+    Ok(ranked(influences.into_iter(), limit))
+}
+
+fn ranked(row: impl Iterator<Item = (u16, f32)>, limit: usize) -> Weights {
+    let mut sums: BTreeMap<u16, f32> = BTreeMap::new();
+    for (joint, weight) in row.filter(|&(_, weight)| weight != 0.0) {
+        *sums.entry(joint).or_default() += weight;
     }
-    Ok((joints.into(), weights.into()))
+    let mut ranked: Vec<_> = sums.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let (kept, rest) = ranked.split_at(limit.min(ranked.len()));
+    let total: f32 = kept.iter().map(|i| i.1).sum();
+    let mut result = Weights {
+        joints: [0; INFLUENCES],
+        weights: [0.0; INFLUENCES],
+        dropped: if kept.is_empty() {
+            1.0
+        } else {
+            rest.iter().map(|i| i.1).sum()
+        },
+    };
+    for (slot, &(joint, weight)) in kept.iter().enumerate() {
+        result.joints[slot] = joint;
+        result.weights[slot] = if total == 0.0 { weight } else { weight / total };
+    }
+    result
+}
+
+pub fn transfer(mesh: &Mesh, anchor: Anchor) -> Result<Weights, String> {
+    Ok(ranked(interpolate(mesh, anchor)?.into_iter(), INFLUENCES))
+}
+
+pub fn interpolate(mesh: &Mesh, anchor: Anchor) -> Result<Vec<(u16, f32)>, String> {
+    let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+        return Err("weight transfer needs source joints and weights".into());
+    };
+    let face = mesh
+        .indices
+        .get(anchor.face as usize)
+        .ok_or_else(|| format!("no face {}", anchor.face))?;
+    let mut influences = Vec::new();
+    for (&id, factor) in face.iter().zip(anchor.barycentric) {
+        let vertex = id as usize;
+        let Some((ids, values)) = joints.get(vertex).zip(weights.get(vertex)) else {
+            return Err(format!("missing joints or weights at vertex {id}"));
+        };
+        influences.extend(ids.iter().zip(values).map(|(&joint, &weight)| (joint, weight * factor)));
+    }
+    Ok(influences)
 }

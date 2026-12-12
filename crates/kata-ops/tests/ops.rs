@@ -45,6 +45,7 @@ fn diff_reports_fields_bit_for_bit() {
             "hair.bangs/indices",
             "hair.bangs/joints",
             "hair.bangs/positions",
+            "hair.bangs/source",
             "hair.bangs/weights"
         ])
     );
@@ -66,7 +67,7 @@ fn diff_reports_fields_bit_for_bit() {
     );
 
     let removed = without_part(&edited, "hair.bangs").expect("remove");
-    assert_eq!(diff(&edited, &removed).removed.len(), 4);
+    assert_eq!(diff(&edited, &removed).removed.len(), 5);
 }
 
 #[test]

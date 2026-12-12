@@ -3,7 +3,7 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use kata_model::{CONVENTION, Mesh, PartTree};
+use kata_model::{Mesh, PartTree};
 use kata_ops::{Error, OPS};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -16,6 +16,60 @@ struct Verb {
 }
 
 const VERBS: &[Verb] = &[
+    Verb {
+        words: "surface profile",
+        ops: &["profile"],
+        positional: &[],
+        flags: &["value", "count"],
+    },
+    Verb {
+        words: "surface strip",
+        ops: &["strip"],
+        positional: &[],
+        flags: &["rows", "v"],
+    },
+    Verb {
+        words: "skin blend",
+        ops: &["blend_weights"],
+        positional: &[],
+        flags: &["joints", "weights", "limit", "format"],
+    },
+    Verb {
+        words: "skin merge",
+        ops: &["merge_weights"],
+        positional: &[],
+        flags: &["joints", "weights"],
+    },
+    Verb {
+        words: "skeleton append",
+        ops: &["append_chains", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["parent", "chains"],
+    },
+    Verb {
+        words: "hair cards",
+        ops: &["hair_cards", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "group"],
+    },
+    Verb {
+        words: "garment shell",
+        ops: &["garment_shell", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "shell"],
+    },
+    Verb {
+        words: "surface closest",
+        ops: &["closest_points", "load"],
+        positional: &["file"],
+        flags: &["path", "points", "region", "format"],
+    },
+    Verb {
+        words: "skin transfer",
+        ops: &["transfer_weights", "load"],
+        positional: &["file"],
+        flags: &["path", "points", "region", "format"],
+    },
     Verb {
         words: "parts list",
         ops: &["parts", "load"],
@@ -208,6 +262,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
     };
     let format = flags.get("format").map_or("json", String::as_str);
     let data = match verb.words {
+        "surface profile" | "surface strip" | "skin blend" | "skin merge" => primitives(verb.words, &flags)?,
         "parts list" => {
             let tree = load(positional[0])?;
             let records: Vec<Value> = kata_ops::parts(&tree, flags.get("prefix").map(String::as_str))?
@@ -238,6 +293,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
                 })?,
             }
         }
+        "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
+            modeling(verb.words, &load(positional[0])?, &positional, &flags)?
+        }
         "model convert" => {
             let (tree, report) = kata_ops::load(Path::new(positional[0]))?;
             kata_ops::save(&tree, Path::new(positional[1]))?;
@@ -249,14 +307,90 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "skeleton get" => skeleton(&load(positional[0])?),
-        "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
+        "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
-        _ => json!({"convention": CONVENTION, "ops": OPS}),
+        _ => kata_ops::spec(),
     };
     render(&data, format)
+}
+
+fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let number = |name: &str, value: &str| {
+        value
+            .parse::<usize>()
+            .map_err(|e| Failure::Usage(format!("--{name}: {e}")))
+    };
+    match verb {
+        "surface profile" => {
+            let count = flags
+                .get("count")
+                .ok_or_else(|| Failure::Usage("missing --count=N".into()))?;
+            Ok(json!(kata_ops::profile(
+                &needed(flags, "value", verb)?,
+                number("count", count)?
+            )?))
+        }
+        "surface strip" => {
+            let rows: Vec<_> = needed(flags, "rows", verb)?;
+            let v: Vec<_> = needed(flags, "v", verb)?;
+            let mesh = kata_ops::strip(&rows, &v)?;
+            Ok(Value::Object(fields(&mesh).into_iter().collect()))
+        }
+        "skin merge" => {
+            let joints: Vec<_> = needed(flags, "joints", verb)?;
+            let weights: Vec<_> = needed(flags, "weights", verb)?;
+            let (joints, weights) = kata_ops::merge_weights(&joints, &weights)?;
+            Ok(json!({"joints":joints,"weights":weights}))
+        }
+        _ => {
+            let joints: Vec<_> = needed(flags, "joints", verb)?;
+            let weights: Vec<_> = needed(flags, "weights", verb)?;
+            let limit = flags
+                .get("limit")
+                .map_or(Ok(kata_ops::INFLUENCES), |s| number("limit", s))?;
+            Ok(records(&kata_ops::blend_weights(&joints, &weights, limit)?))
+        }
+    }
+}
+
+fn records(rows: &impl serde::Serialize) -> Value {
+    let json = serde_json::to_string(rows).expect("records serialize");
+    serde_json::from_str(&json).expect("records parse")
+}
+
+fn parameters<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Failure> {
+    T::deserialize(raw).map_err(|e| Failure::Usage(format!("--{flag}: {e}")))
+}
+
+fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let path = flags
+        .get("path")
+        .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
+    let flag = match verb {
+        "hair cards" => "group",
+        "garment shell" => "shell",
+        _ => {
+            let points: Vec<[f32; 3]> = needed(flags, "points", verb)?;
+            let region = flags.get("region").map(String::as_str);
+            return if verb == "surface closest" {
+                Ok(records(&kata_ops::closest_points(tree, path, &points, region)?))
+            } else {
+                Ok(records(&kata_ops::transfer_weights(tree, path, &points, region)?))
+            };
+        }
+    };
+    let raw: Value = needed(flags, flag, verb)?;
+
+    let edited = if flag == "group" {
+        kata_ops::hair_cards(tree, path, &parameters(flag, &raw)?)?
+    } else {
+        kata_ops::garment_shell(tree, path, &parameters(flag, &raw)?)?
+    };
+    kata_ops::save(&edited, Path::new(files[1]))?;
+    Ok(kata_ops::generation_receipt(tree, &edited, path, flag, &raw)?)
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -338,13 +472,17 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         read_json(flags, "relations")?.as_ref(),
         read_json(flags, "baseline")?.as_ref(),
     )?;
-    let rows: Vec<_> = report.findings.iter().map(kata_ops::CheckFinding::row).collect();
-    let text = if format == "json" {
-        serde_json::to_string(&report)
+    let data = if format == "json" {
+        records(&report)
     } else {
-        serde_json::to_string(&rows)
+        records(
+            &report
+                .findings
+                .iter()
+                .map(kata_ops::CheckFinding::row)
+                .collect::<Vec<_>>(),
+        )
     };
-    let data: Value = serde_json::from_str(&text.expect("reports serialize")).expect("reports parse");
     let output = render(&data, format)?;
     let worse = report
         .delta
@@ -366,8 +504,16 @@ fn edit_skeleton(
             let (edited, moves) = kata_ops::prune_joints(tree, &keep)?;
             (edited, moved(&moves))
         }
-        "skeleton rename" => {
-            let edited = kata_ops::rename_joints(tree, &needed(flags, "names", words)?)?;
+        "skeleton rename" | "skeleton append" => {
+            let edited = if words == "skeleton rename" {
+                kata_ops::rename_joints(tree, &needed(flags, "names", words)?)?
+            } else {
+                let parent = flags
+                    .get("parent")
+                    .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
+                let chains: Vec<_> = needed(flags, "chains", words)?;
+                kata_ops::append_chains(tree, parent, &chains)?
+            };
             let diff = json!(kata_ops::diff(tree, &edited));
             (edited, diff)
         }
@@ -440,6 +586,8 @@ fn fields(mesh: &Mesh) -> BTreeMap<String, Value> {
         ("indices".to_owned(), json!(mesh.indices)),
     ]);
     let optional = [
+        ("source", mesh.source.as_ref().map(|source| json!(source))),
+        ("layer", mesh.layer.map(|layer| json!(layer))),
         ("normals", mesh.normals.as_ref().map(|c| json!(c))),
         ("uvs", mesh.uvs.as_ref().map(|c| json!(c))),
         ("joints", mesh.joints.as_ref().map(|c| json!(c))),
@@ -520,12 +668,18 @@ fn param_help(verb: &Verb, name: &str) -> String {
         .filter(|op| verb.ops.contains(&op.name))
         .flat_map(|op| op.params)
         .find(|param| param.name == name)
-        .map(|param| param.help);
-    let from_cli = CLI_PARAMS
-        .iter()
-        .find(|(param, _)| *param == name)
-        .map(|(_, help)| *help);
-    from_ops.or(from_cli).unwrap_or_default().to_owned()
+        .map(|param| {
+            param.defaults.as_ref().map_or_else(
+                || param.help.to_owned(),
+                |defaults| format!("{} Defaults: {}", param.help, json!(defaults)),
+            )
+        });
+    from_ops.unwrap_or_else(|| {
+        CLI_PARAMS
+            .iter()
+            .find(|(param, _)| *param == name)
+            .map_or_else(String::new, |(_, help)| (*help).to_owned())
+    })
 }
 
 fn usage(verb: &Verb) -> String {

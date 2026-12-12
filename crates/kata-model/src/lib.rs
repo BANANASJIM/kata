@@ -11,7 +11,7 @@ pub use path::{PathError, SemanticPath};
 
 pub type Column<T> = Arc<[T]>;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub positions: Column<[f32; 3]>,
     pub indices: Column<[u32; 3]>,
@@ -24,21 +24,30 @@ pub struct Mesh {
     pub regions: BTreeMap<String, Column<u32>>,
     pub landmarks: BTreeMap<String, Anchor>,
     pub material: Option<String>,
+    pub layer: Option<i32>,
+    pub source: Option<Arc<Source>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub op: String,
+    pub params: serde_json::Value,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Attribute {
     pub width: usize,
     pub values: Column<f32>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Morph {
     pub positions: Column<[f32; 3]>,
     pub normals: Option<Column<[f32; 3]>>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
     pub face: u32,
     pub barycentric: [f32; 3],
@@ -156,6 +165,10 @@ pub struct Extras {
 pub struct KataExtras {
     pub schema: u32,
     pub path: SemanticPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Arc<Source>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<String, Column<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -195,5 +208,16 @@ pub struct Param {
     pub name: &'static str,
     pub help: &'static str,
     pub default: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<Defaults>,
     pub per_unit: Option<&'static str>,
+}
+
+#[derive(Debug)]
+pub struct Defaults(pub fn() -> serde_json::Value);
+
+impl Serialize for Defaults {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (self.0)().serialize(serializer)
+    }
 }

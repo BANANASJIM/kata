@@ -1,0 +1,78 @@
+use kata_model::{Anchor, Column, Mesh};
+use parry3d::math::Vector;
+use parry3d::query::PointQueryWithLocation;
+use parry3d::shape::{TriMesh, TriMeshFlags};
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+pub struct Projection {
+    pub point: [f32; 3],
+    #[serde(flatten)]
+    pub anchor: Anchor,
+    pub distance: f32,
+    pub signed_distance: Option<f32>,
+}
+
+pub struct Projector {
+    surface: TriMesh,
+    faces: Option<Column<u32>>,
+    closed: bool,
+}
+
+impl Projector {
+    pub fn new(mesh: &Mesh, region: Option<&str>) -> Result<Self, String> {
+        let faces = region
+            .map(|name| {
+                mesh.regions
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| format!("no region {name}; regions: {:?}", mesh.regions.keys()))
+            })
+            .transpose()?;
+        let indices = match &faces {
+            None => mesh.indices.to_vec(),
+            Some(ids) => ids
+                .iter()
+                .map(|&id| {
+                    mesh.indices
+                        .get(id as usize)
+                        .copied()
+                        .ok_or_else(|| format!("no face {id}; valid faces are 0..{}", mesh.indices.len()))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        if let Some(index) = indices.iter().flatten().find(|&&i| i as usize >= mesh.positions.len()) {
+            return Err(format!(
+                "no vertex {index}; valid vertices are 0..{}",
+                mesh.positions.len()
+            ));
+        }
+        let mut surface = crate::intersect::triangles(&mesh.positions, indices)?;
+        let closed = surface
+            .set_flags(TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::HALF_EDGE_TOPOLOGY)
+            .is_ok()
+            && surface
+                .topology()
+                .is_some_and(|t| t.half_edges.iter().all(|edge| edge.twin != u32::MAX));
+        if closed {
+            surface.set_flags(TriMeshFlags::ORIENTED).map_err(|e| e.to_string())?;
+        }
+        Ok(Self { surface, faces, closed })
+    }
+
+    #[must_use]
+    pub fn closest(&self, point: [f32; 3]) -> Projection {
+        let p = Vector::from(point);
+        let (hit, (id, location)) = self.surface.project_local_point_and_get_location(p, false);
+        let distance = p.distance(hit.point);
+        Projection {
+            point: hit.point.into(),
+            anchor: Anchor {
+                face: self.faces.as_ref().map_or(id, |faces| faces[id as usize]),
+                barycentric: location.barycentric_coordinates().expect("non-solid query"),
+            },
+            distance,
+            signed_distance: self.closed.then_some(if hit.is_inside { -distance } else { distance }),
+        }
+    }
+}
