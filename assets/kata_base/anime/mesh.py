@@ -82,7 +82,7 @@ class Builder:
         self.corners.append(uvs)
         self.tags.extend([tag] * len(tris))
 
-    def grid(self, ids: Index, uv: F, tag: str, skip: B | None = None) -> None:
+    def grid(self, ids: Index, uv: F, tag: str, skip: B | None = None, *, flip: B | None = None) -> None:
         rows, cols = ids.shape
         quads = cols if uv.shape[1] == cols + 1 else cols - 1
         r, c = (a.ravel() for a in np.meshgrid(np.arange(rows - 1), np.arange(quads), indexing="ij"))
@@ -90,10 +90,13 @@ class Builder:
             keep = ~skip[: rows - 1, :quads].ravel()
             r, c = r[keep], c[keep]
         n = (c + 1) % cols
-        a, b, d, e = ids[r, c], ids[r, n], ids[r + 1, n], ids[r + 1, c]
-        ua, ub, ud, ue = uv[r, c], uv[r, c + 1], uv[r + 1, c + 1], uv[r + 1, c]
-        tris = np.concatenate([np.stack([a, b, d], 1), np.stack([a, d, e], 1)])
-        self.triangles(tris, np.concatenate([np.stack([ua, ub, ud], 1), np.stack([ua, ud, ue], 1)]), tag)
+        quads_at = np.stack([ids[r, c], ids[r, n], ids[r + 1, n], ids[r + 1, c]], 1)
+        corners = np.stack([uv[r, c], uv[r, c + 1], uv[r + 1, c + 1], uv[r + 1, c]], 1)
+        order = np.array([[0, 1, 2], [0, 2, 3]])[:, None, :]
+        if flip is not None:
+            order = (order + flip[c][None, :, None]) % 4
+        index = np.arange(len(c))[None, :, None], order
+        self.triangles(quads_at[index].reshape(-1, 3), corners[index].reshape(-1, 3, 2), tag)
 
     def fan(self, ring: Index, center: int, uv: F, tip: F, tag: str) -> None:
         k = np.arange(len(ring))

@@ -44,6 +44,7 @@ def measure(character: kata.Character, manifest: Data) -> dict[str, float]:
     arm = [joint[name] for name in names.names("arm")]
     tip = float(((region(regions.s("arm")) - arm[2]) @ ((arm[2] - arm[1]) / np.linalg.norm(arm[2] - arm[1]))).max())
     trunk, legs = region(regions.s("trunk")), region(*regions.names("lower"))
+    foot = region(*regions.names("foot"))
     band = spec.f("band") * head
 
     def level(t: float) -> float:
@@ -73,5 +74,6 @@ def measure(character: kata.Character, manifest: Data) -> dict[str, float]:
         "upper_arm": float(np.linalg.norm(arm[1] - arm[0])) / head,
         "forearm": float(np.linalg.norm(arm[2] - arm[1])) / head,
         "hand": tip / head,
+        "foot": float(np.ptp(foot[foot[:, 1] <= ankle, 2])) / head,
         "arm_angle": float(np.degrees(np.arctan2(arm[0][1] - arm[1][1], abs(arm[1][0] - arm[0][0])))),
     }
