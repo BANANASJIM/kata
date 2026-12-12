@@ -67,6 +67,12 @@ def test_prune_and_retarget_keep_the_bind_pose() -> None:
     assert kata.diff(pruned, retargeted).changed == []
     with pytest.raises(ValueError, match="carry weight"):
         kata.prune_joints(character, [])
+    bare = character.with_skeleton(character.skeleton, parts={})
+    for path in bare.parts():
+        bare = bare.without_part(path)
+    assert kata.prune_joints(bare, [])[0].skeleton is None
+    with pytest.raises(ValueError, match="give None for no skeleton"):
+        character.with_skeleton(skeleton(character).replace(names=[], parents=np.zeros(0, dtype=np.int32)))
 
 
 def test_geometry_helpers_take_and_return_arrays() -> None:

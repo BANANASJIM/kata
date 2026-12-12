@@ -92,14 +92,22 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 .losses
                 .push(format!("dropped the transform of unskinned node {}", label(&node)));
         }
-        let mesh_extras = mesh_extras(&mesh, &mut report)?;
+        let mesh_extras = target_names(mesh.extras(), &format!("mesh {:?}", mesh.name()), &mut report)?;
         let base = if let Some(kata) = &extras {
             kata.path.clone()
         } else {
-            let name = node
-                .name()
-                .or_else(|| mesh.name())
-                .map_or_else(|| format!("node{}", node.index()), str::to_owned);
+            let name = node.name().map_or_else(
+                || {
+                    let name = mesh
+                        .name()
+                        .map_or_else(|| format!("node{}", node.index()), str::to_owned);
+                    report
+                        .defaults
+                        .push(format!("node {} has no name; named its part {name:?}", node.index()));
+                    name
+                },
+                str::to_owned,
+            );
             part_path(&name, &mut report)
                 .map_err(|error| Error::Unsupported(format!("node {}: {error}", label(&node))))?
         };
@@ -113,15 +121,22 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 ));
                 continue;
             }
-            let primitive_extras: MeshExtras = parse_extras(primitive.extras())?;
+            let primitive_extras = target_names(primitive.extras(), &format!("primitive {path}"), &mut report)?;
             let names = if mesh_extras.target_names.is_empty() {
                 &primitive_extras
             } else {
                 &mesh_extras
             };
             let mut part = read_primitive(primitive, &path, names, data, &mut report)?;
-            if let (Some(skin), Some(joints)) = (node.skin(), &part.joints) {
-                part.joints = Some(remapped(joints, &remaps[skin.index()], &path)?);
+            match (node.skin(), &part.joints) {
+                (Some(skin), Some(joints)) => part.joints = Some(remapped(joints, &remaps[skin.index()], &path)?),
+                (None, Some(_)) => {
+                    (part.joints, part.weights) = (None, None);
+                    report.losses.push(format!(
+                        "dropped joints and weights of part {path}: its node has no skin"
+                    ));
+                }
+                _ => {}
             }
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
@@ -224,7 +239,7 @@ fn read_skins<'s>(
             remaps,
         });
     }
-    let (parents, trs) = rest_pose(document, &joints, report);
+    let (parents, trs) = rest_pose(document, &joints, report)?;
     let skeleton = Skeleton {
         names: names.into(),
         parents: parents
@@ -301,7 +316,11 @@ fn union_of_skins<'a, 's>(
 
 type Trs = ([f32; 3], [f32; 4], [f32; 3]);
 
-fn rest_pose(document: &Document, joints: &[Joint], report: &mut Report) -> (Vec<Option<usize>>, Vec<Trs>) {
+fn rest_pose(
+    document: &Document,
+    joints: &[Joint],
+    report: &mut Report,
+) -> Result<(Vec<Option<usize>>, Vec<Trs>), Error> {
     let mut parent = vec![None; document.nodes().len()];
     for node in document.nodes() {
         for child in node.children() {
@@ -325,6 +344,12 @@ fn rest_pose(document: &Document, joints: &[Joint], report: &mut Report) -> (Vec
         let mut between = Vec::new();
         let mut above = parent[joint.node.index()];
         while let Some(node) = above.filter(|&node| original(node).is_none()) {
+            if between.len() == nodes.len() {
+                return Err(Error::Unsupported(format!(
+                    "the nodes above joint {} form a cycle; glTF nodes form trees",
+                    label(&joint.node)
+                )));
+            }
             between.push(&nodes[node]);
             above = parent[node];
         }
@@ -354,7 +379,7 @@ fn rest_pose(document: &Document, joints: &[Joint], report: &mut Report) -> (Vec
             between.iter().map(|node| label(node)).collect::<Vec<_>>().join(", ")
         ));
     }
-    (parents, trs)
+    Ok((parents, trs))
 }
 
 struct Library {
@@ -670,17 +695,16 @@ fn label(node: &Node) -> String {
         .map_or_else(|| format!("#{}", node.index()), |name| format!("{name:?}"))
 }
 
-fn mesh_extras(mesh: &gltf::Mesh, report: &mut Report) -> Result<MeshExtras, Error> {
-    if let Some(raw) = mesh.extras() {
+fn target_names(raw: &gltf::json::Extras, owner: &str, report: &mut Report) -> Result<MeshExtras, Error> {
+    if let Some(raw) = raw {
         let keys = serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())?;
         if keys.keys().any(|key| key != "targetNames") {
-            report.losses.push(format!(
-                "dropped extras of mesh {:?} other than targetNames",
-                mesh.name()
-            ));
+            report
+                .losses
+                .push(format!("dropped extras of {owner} other than targetNames"));
         }
     }
-    parse_extras(mesh.extras())
+    parse_extras(raw)
 }
 
 fn parse_extras<T: for<'de> Deserialize<'de> + Default>(raw: &gltf::json::Extras) -> Result<T, Error> {
@@ -826,7 +850,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     let mut nodes = Vec::new();
     let mut scene = Vec::new();
     let mut skins = Vec::new();
-    if let Some(skeleton) = &tree.skeleton {
+    if let Some(skeleton) = tree.skeleton.as_ref().filter(|skeleton| !skeleton.names.is_empty()) {
         let mut children = vec![Vec::new(); skeleton.names.len()];
         for (child, &parent) in skeleton.parents.iter().enumerate() {
             usize::try_from(parent).map_or_else(|_| scene.push(child), |parent| children[parent].push(child));

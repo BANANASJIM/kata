@@ -60,7 +60,8 @@ pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Erro
             (skeleton.names[joint].clone(), to)
         })
         .collect();
-    let pruned = rebind(tree, pruned, &into)?;
+    let mut pruned = rebind(tree, pruned, &into)?;
+    pruned.skeleton = pruned.skeleton.filter(|skeleton| !skeleton.names.is_empty());
     Ok((with_relations(pruned, &moves), moves))
 }
 

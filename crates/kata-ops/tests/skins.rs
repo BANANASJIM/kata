@@ -141,3 +141,41 @@ fn merged_skins_round_trip_bit_identically() {
     assert_eq!(kata_ops::diff(&tree, &again), kata_model::Diff::default());
     assert_eq!(gltf::write(&again).expect("write"), bytes);
 }
+
+#[test]
+fn an_unskinned_unnamed_node_loses_its_joints_and_says_so() {
+    let mut built = gltf::build(&tree()).expect("build");
+    let shoe = built.part_nodes[&"shoe".parse::<SemanticPath>().expect("path")];
+    let node = built.root["nodes"][shoe].as_object_mut().expect("node");
+    for key in ["skin", "extras", "name"] {
+        node.remove(key);
+    }
+    let (loaded, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
+    let shoe = &loaded.parts[&"shoe".parse::<SemanticPath>().expect("path")];
+    assert_eq!((shoe.joints.as_ref(), shoe.weights.as_ref()), (None, None));
+    assert!(
+        report
+            .losses
+            .iter()
+            .any(|note| note.contains("dropped joints and weights of part shoe"))
+    );
+    assert!(
+        report
+            .defaults
+            .iter()
+            .any(|note| note.contains("has no name; named its part \"shoe\""))
+    );
+}
+
+#[test]
+fn a_node_cycle_above_a_joint_is_refused() {
+    let mut built = gltf::build(&tree()).expect("build");
+    let nodes = built.root["nodes"].as_array_mut().expect("nodes");
+    let first = nodes.len();
+    nodes.push(json!({"children": [0, first + 1]}));
+    nodes.push(json!({"children": [first]}));
+    let error = gltf::read(&built.to_glb().expect("glb"), None)
+        .expect_err("cycle")
+        .to_string();
+    assert!(error.contains("form a cycle"), "{error}");
+}

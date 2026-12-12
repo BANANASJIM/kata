@@ -179,14 +179,20 @@ pub const OPS: &[OpSpec] = &[
             ],
             side_effects: &[
                 "bends between a removed joint and its kept ancestor are lost; its vertices follow the ancestor",
+                "a removed joint's non-uniform scale under a rotated kept child leaves a shear that translation, \
+                 rotation and scale cannot hold, so that child's world transform changes",
             ],
         },
         ..op(
             "prune_joints",
             "Return a new character with only these joints. Each removed joint's weights go to its nearest kept \
              ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their \
-             joint's weights. Also returns {removed joint: the joint that took its weights, or None}",
-            &[CHARACTER, param("keep", "joint names to keep, a JSON list in the CLI")],
+             joint's weights (one whose joint has no destination keeps its name, and check skips it). Pruning every \
+             joint leaves no skeleton. Also returns {removed joint: the joint that took its weights, or None}",
+            &[
+                CHARACTER,
+                param("keep", "joint names to keep; in the CLI, a JSON file holding the list"),
+            ],
             &[],
         )
     },
@@ -223,8 +229,9 @@ pub const OPS: &[OpSpec] = &[
         ..op(
             "retarget",
             "Return a new character bound to the target skeleton. Each source joint's weights go to the target \
-             joint it maps to, or else to the mapping of its nearest mapped ancestor. Also returns {source joint: \
-             target joint, or None}",
+             joint it maps to, or else to the mapping of its nearest mapped ancestor; rigid attachments follow the \
+             same way (one whose joint has no destination keeps its name). Also returns {source joint: target \
+             joint, or None}",
             &[
                 CHARACTER,
                 param(
@@ -244,8 +251,9 @@ pub const OPS: &[OpSpec] = &[
     },
     op(
         "vertex_normals",
-        "Smooth vertex normals (meshoptimizer: faces weighted by corner angle and edge lengths) across all faces \
-         at each position, so UV seams stay smooth; a vertex on no face gets [0, 0, 0]",
+        "Smooth vertex normals (meshoptimizer: faces weighted by corner angle and edge lengths), averaged over \
+         the faces around each position that are joined by edges, so UV seams stay smooth; where faces only touch \
+         at a point, a vertex takes one fan's normal; a vertex on no face gets [0, 0, 0]",
         &[POSITIONS, FACES],
         &[],
     ),
@@ -563,20 +571,25 @@ pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Er
     let path = parse(path)?;
     check_mesh(&mesh)?;
     check_skin(&path, &mesh, tree.skeleton.as_ref())?;
-    if let Some(name) = mesh
-        .material
-        .as_ref()
-        .filter(|name| !tree.materials.contains_key(*name))
-    {
-        let known: Vec<_> = tree.materials.keys().map(String::as_str).collect();
-        return Err(Error::Input(format!(
-            "part {path} uses material {name}; materials: {} (add it with with_material)",
-            known.join(", ")
-        )));
-    }
+    check_material(tree, &path, &mesh)?;
     let mut tree = tree.clone();
     tree.parts.insert(path, mesh);
     Ok(tree)
+}
+
+fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
+    let Some(name) = mesh
+        .material
+        .as_ref()
+        .filter(|name| !tree.materials.contains_key(*name))
+    else {
+        return Ok(());
+    };
+    let known: Vec<_> = tree.materials.keys().map(String::as_str).collect();
+    Err(Error::Input(format!(
+        "part {path} uses material {name}; materials: {} (add it with with_material)",
+        known.join(", ")
+    )))
 }
 
 pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
@@ -599,8 +612,10 @@ pub fn with_skeleton(
         ..tree.clone()
     };
     for (path, mesh) in parts {
+        let path = parse(&path)?;
         check_mesh(&mesh)?;
-        tree.parts.insert(parse(&path)?, mesh);
+        check_material(&tree, &path, &mesh)?;
+        tree.parts.insert(path, mesh);
     }
     for (path, mesh) in &tree.parts {
         check_skin(path, mesh, tree.skeleton.as_ref())?;
@@ -1033,6 +1048,9 @@ pub fn check_mesh(mesh: &Mesh) -> Result<(), Error> {
 pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
     let joints = skeleton.names.len();
     let invalid = |message: String| Err(Error::Input(message));
+    if joints == 0 {
+        return invalid("a skeleton has at least one joint; give None for no skeleton".into());
+    }
     for (name, count) in [
         ("parents", skeleton.parents.len()),
         ("translations", skeleton.translations.len()),
