@@ -125,6 +125,7 @@ fn skinned_character() -> PartTree {
                 barycentric: [0.2, 0.3, 0.5],
             },
         )]),
+        ..Mesh::default()
     };
     let skeleton = Skeleton {
         names: ["hips".into(), "spine".into(), "head".into()].into(),

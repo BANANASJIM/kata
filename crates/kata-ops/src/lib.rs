@@ -1,3 +1,6 @@
+mod modeling;
+pub use modeling::{closest_points, garment_shell, hair_cards, transfer_weights};
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -101,6 +104,10 @@ const LIMIT: Param = Param {
 };
 
 pub const OPS: &[OpSpec] = &[
+    modeling::CLOSEST,
+    modeling::TRANSFER,
+    modeling::HAIR,
+    modeling::GARMENT,
     op(
         "load",
         "Read a GLB or glTF file; also returns a report of defaults used and of what the file had that Kata does not keep",
@@ -568,11 +575,13 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
 }
 
 pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
-    let path = parse(path)?;
+    insert_part(tree.clone(), parse(path)?, mesh)
+}
+
+fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
     check_mesh(&mesh)?;
     check_skin(&path, &mesh, tree.skeleton.as_ref())?;
-    check_material(tree, &path, &mesh)?;
-    let mut tree = tree.clone();
+    check_material(&tree, &path, &mesh)?;
     tree.parts.insert(path, mesh);
     Ok(tree)
 }
@@ -1134,6 +1143,15 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         mesh.material
             .as_ref()
             .map(|name| put("material".into(), Cow::Borrowed(name.as_bytes())));
+        if let Some(layer) = &mesh.layer {
+            put("layer".into(), Cow::Borrowed(bytemuck::bytes_of(layer)));
+        }
+        if let Some(source) = &mesh.source {
+            put(
+                "source".into(),
+                Cow::Owned(serde_json::to_vec(source).expect("source serializes")),
+            );
+        }
         for (name, attribute) in &mesh.attributes {
             put(format!("attributes.{name}"), bytes(&attribute.values));
         }

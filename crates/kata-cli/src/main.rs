@@ -17,6 +17,30 @@ struct Verb {
 
 const VERBS: &[Verb] = &[
     Verb {
+        words: "hair cards",
+        ops: &["hair_cards", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "group"],
+    },
+    Verb {
+        words: "garment shell",
+        ops: &["garment_shell", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "shell"],
+    },
+    Verb {
+        words: "surface closest",
+        ops: &["closest_points", "load"],
+        positional: &["file"],
+        flags: &["path", "points", "region", "format"],
+    },
+    Verb {
+        words: "skin transfer",
+        ops: &["transfer_weights", "load"],
+        positional: &["file"],
+        flags: &["path", "points", "region", "format"],
+    },
+    Verb {
         words: "parts list",
         ops: &["parts", "load"],
         positional: &["file"],
@@ -238,6 +262,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
                 })?,
             }
         }
+        "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
+            modeling(verb.words, &load(positional[0])?, &positional, &flags)?
+        }
         "model convert" => {
             let (tree, report) = kata_ops::load(Path::new(positional[0]))?;
             kata_ops::save(&tree, Path::new(positional[1]))?;
@@ -257,6 +284,36 @@ fn run(args: &[String]) -> Result<String, Failure> {
         _ => json!({"convention": CONVENTION, "ops": OPS}),
     };
     render(&data, format)
+}
+
+fn required<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<T, Failure> {
+    read_json(flags, flag)?.ok_or_else(|| Failure::Usage(format!("missing --{flag}=FILE")))
+}
+
+fn records(rows: &impl serde::Serialize) -> Value {
+    let json = serde_json::to_string(rows).expect("records serialize");
+    serde_json::from_str(&json).expect("records parse")
+}
+
+fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let path = flags
+        .get("path")
+        .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
+    let edited = match verb {
+        "hair cards" => kata_ops::hair_cards(tree, path, &required(flags, "group")?)?,
+        "garment shell" => kata_ops::garment_shell(tree, path, &required(flags, "shell")?)?,
+        _ => {
+            let points: Vec<[f32; 3]> = required(flags, "points")?;
+            let region = flags.get("region").map(String::as_str);
+            return if verb == "surface closest" {
+                Ok(records(&kata_ops::closest_points(tree, path, &points, region)?))
+            } else {
+                Ok(records(&kata_ops::transfer_weights(tree, path, &points, region)?))
+            };
+        }
+    };
+    kata_ops::save(&edited, Path::new(files[1]))?;
+    Ok(json!(kata_ops::diff(tree, &edited)))
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -338,13 +395,17 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         read_json(flags, "relations")?.as_ref(),
         read_json(flags, "baseline")?.as_ref(),
     )?;
-    let rows: Vec<_> = report.findings.iter().map(kata_ops::CheckFinding::row).collect();
-    let text = if format == "json" {
-        serde_json::to_string(&report)
+    let data = if format == "json" {
+        records(&report)
     } else {
-        serde_json::to_string(&rows)
+        records(
+            &report
+                .findings
+                .iter()
+                .map(kata_ops::CheckFinding::row)
+                .collect::<Vec<_>>(),
+        )
     };
-    let data: Value = serde_json::from_str(&text.expect("reports serialize")).expect("reports parse");
     let output = render(&data, format)?;
     let worse = report
         .delta
@@ -440,6 +501,8 @@ fn fields(mesh: &Mesh) -> BTreeMap<String, Value> {
         ("indices".to_owned(), json!(mesh.indices)),
     ]);
     let optional = [
+        ("source", mesh.source.as_ref().map(|source| json!(source))),
+        ("layer", mesh.layer.map(|layer| json!(layer))),
         ("normals", mesh.normals.as_ref().map(|c| json!(c))),
         ("uvs", mesh.uvs.as_ref().map(|c| json!(c))),
         ("joints", mesh.joints.as_ref().map(|c| json!(c))),

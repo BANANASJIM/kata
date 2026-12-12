@@ -24,6 +24,15 @@ pub struct Mesh {
     pub regions: BTreeMap<String, Column<u32>>,
     pub landmarks: BTreeMap<String, Anchor>,
     pub material: Option<String>,
+    pub layer: Option<i32>,
+    pub source: Option<Arc<Source>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub op: String,
+    pub params: serde_json::Value,
 }
 
 #[derive(Clone, Debug)]
@@ -156,6 +165,10 @@ pub struct Extras {
 pub struct KataExtras {
     pub schema: u32,
     pub path: SemanticPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Arc<Source>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<String, Column<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

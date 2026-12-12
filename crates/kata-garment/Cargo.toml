@@ -1,0 +1,21 @@
+[package]
+name = "kata-garment"
+description = "Kata L2: lofted shells with regional clearance and skin transfer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+glam.workspace = true
+serde.workspace = true
+kata-kernel.workspace = true
+serde_json.workspace = true
+kata-lib.workspace = true
+
+[lints]
+workspace = true

@@ -23,4 +23,59 @@ kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
 
+## Hair and garment strips
+
+The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.
+
+```python
+import math
+import kata
+
+ch, _ = kata.load("in.glb")
+group = {
+    "head": "head",
+    "guides": {
+        "fringe": {"points": [[0, 1.7, 0.07], [0.01, 1.56, 0.11]], "width": [0.03, 0.001]},
+        "main": {
+            "points": [[0.08, 1.65, -0.06], [0.15, 1.54, -0.12], [0.13, 1.32, -0.17]],
+            "width": [0.015, 0.045, 0.002],
+            "thickness": 0.009,
+            "twist": [0, 10, 30],
+        },
+        "flyaway": {"points": [[0.08, 1.65, -0.06], [0.18, 1.42, -0.13]], "width": 0.004},
+    },
+    "chains": {"tail": {"guides": ["main", "flyaway"], "joints": ["root", "bend"]}},
+}
+haired = kata.hair_cards(ch, "hair.locks", group)
+
+angles = [math.tau * i / 48 for i in range(48)]
+shell = {
+    "body": "body",
+    "layer": 1,
+    "rows": [
+        {"points": [[rx * math.sin(a), y, rz * math.cos(a)] for a in angles], "clearance": gap}
+        for y, rx, rz, gap in [(1.15, 0.10, 0.08, 0.005), (1.0, 0.16, 0.12, 0.01), (0.74, 0.22, 0.18, 0.02)]
+    ],
+}
+dressed = kata.garment_shell(haired, "dress.skirt", shell)
+print(kata.diff(ch, dressed))
+print(dressed.part("hair.locks").regions["fringe"])
+print(dressed.part("dress.skirt").source["op"])
+```
+
+- Width, thickness, twist and clearance accept a number or one value per point. Lengths are meters and angles are degrees. Each card starts across +X projected onto the guide's normal plane. Set `across` to choose another direction. Nonzero thickness sweeps an ellipse with `sides` segments (default 8).
+- The first guide in each chain places the joints at equal arc intervals. The example creates `hair.locks.tail.root` and `hair.locks.tail.bend`. Both listed guides share the chain, and `fringe` follows the head. Give a chain one guide for independent control. Omit head and chains for unskinned cards.
+- Loft rows have matching columns. U runs across a row and V runs down the rows. Ends stay open. The seam repeats at U=1 unless you pass `open=True`. Set `region` to restrict fitting and skin transfer to named faces of the body. Larger layer numbers denote outer layers.
+- Clearance moves close vertices away from the nearest surface and preserves loose spans. Closed, outward-wound bodies supply a sign. On open regions, place the rows on the desired side. At contact the row direction crossed with the column direction gives the offset direction. Check the result for face crossings and deformation in poses.
+- `kata.closest_points(ch, "body", points)` returns the source face, barycentric coordinates, closest point, distance and signed distance (unknown on open surfaces). `kata.transfer_weights(ch, "body", points)` merges duplicate joints, keeps the four strongest and normalizes. Garments store discarded weight per vertex in `attributes["_DROPPED_WEIGHT"]`.
+
+The CLI reads the same objects from JSON files. Generation writes a GLB and prints the diff.
+
+```sh
+kata hair cards in.glb haired.glb --path=hair.locks --group=group.json
+kata garment shell haired.glb dressed.glb --path=dress.skirt --shell=shell.json
+kata surface closest in.glb --path=body --points=points.json
+kata skin transfer in.glb --path=body --points=points.json
+```
+
 License: GPL-3.0-or-later.

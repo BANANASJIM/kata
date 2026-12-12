@@ -111,7 +111,7 @@ fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, P
         .collect()
 }
 
-const PART_FIELDS: [&str; 11] = [
+const PART_FIELDS: [&str; 13] = [
     "positions",
     "indices",
     "normals",
@@ -123,6 +123,8 @@ const PART_FIELDS: [&str; 11] = [
     "regions",
     "landmarks",
     "material",
+    "layer",
+    "source",
 ];
 
 fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -181,6 +183,8 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
                 .collect::<PyResult<_>>()?;
         }
         "material" => mesh.material = value.extract()?,
+        "layer" => mesh.layer = value.extract()?,
+        "source" => mesh.source = from_python(value, "source")?,
         _ => {
             return Err(PyTypeError::new_err(format!(
                 "Part has no field {field}; fields: {}",
@@ -197,7 +201,7 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None))]
+    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
@@ -211,6 +215,8 @@ impl Part {
         regions: Option<&Bound<'_, PyAny>>,
         landmarks: Option<&Bound<'_, PyAny>>,
         material: Option<&Bound<'_, PyAny>>,
+        layer: Option<&Bound<'_, PyAny>>,
+        source: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut mesh = Mesh::default();
         let values = [
@@ -225,6 +231,8 @@ impl Part {
             regions,
             landmarks,
             material,
+            layer,
+            source,
         ];
         for (field, value) in PART_FIELDS.iter().zip(values) {
             if let Some(value) = value {
@@ -316,6 +324,16 @@ impl Part {
     #[getter]
     fn material(&self) -> Option<String> {
         self.0.material.clone()
+    }
+
+    #[getter]
+    const fn layer(&self) -> Option<i32> {
+        self.0.layer
+    }
+
+    #[getter]
+    fn source<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.source)
     }
 
     fn __repr__(&self) -> String {
@@ -639,7 +657,15 @@ fn export<'py>(
 }
 
 fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
-    value.py().import("json")?.call_method1("dumps", (value,))?.extract()
+    let py = value.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item(
+        "default",
+        py.import("operator")?.call_method1("methodcaller", ("tolist",))?,
+    )?;
+    py.import("json")?
+        .call_method("dumps", (value,), Some(&kwargs))?
+        .extract()
 }
 
 fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -852,6 +878,14 @@ fn rename_joints(py: Python<'_>, character: &Character, names: BTreeMap<String, 
 }
 
 #[pyfunction]
+fn hair_cards(py: Python<'_>, character: &Character, path: &str, group: &Bound<'_, PyAny>) -> PyResult<Character> {
+    let group = from_python(group, "group")?;
+    py.detach(|| kata_ops::hair_cards(&character.0, path, &group))
+        .map(Character)
+        .map_err(error)
+}
+
+#[pyfunction]
 #[pyo3(signature = (character, skeleton, joints=None))]
 fn retarget(
     py: Python<'_>,
@@ -943,6 +977,46 @@ fn pack_weights<'py>(
 }
 
 #[pyfunction]
+fn garment_shell(py: Python<'_>, character: &Character, path: &str, shell: &Bound<'_, PyAny>) -> PyResult<Character> {
+    let shell = from_python(shell, "shell")?;
+    py.detach(|| kata_ops::garment_shell(&character.0, path, &shell))
+        .map(Character)
+        .map_err(error)
+}
+
+#[pyfunction]
+#[pyo3(signature=(character,path,points,region=None))]
+fn closest_points<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    points: &Bound<'py, PyAny>,
+    region: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let points = column(points, "points", "float32")?;
+    let results = py
+        .detach(|| kata_ops::closest_points(&character.0, path, &points, region))
+        .map_err(error)?;
+    to_python(py, &results)
+}
+
+#[pyfunction]
+#[pyo3(signature=(character,path,points,region=None))]
+fn transfer_weights<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    points: &Bound<'py, PyAny>,
+    region: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let points = column(points, "points", "float32")?;
+    let results = py
+        .detach(|| kata_ops::transfer_weights(&character.0, path, &points, region))
+        .map_err(error)?;
+    to_python(py, &results)
+}
+
+#[pyfunction]
 fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::DEFAULT_POSES)
 }
@@ -973,6 +1047,10 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Skeleton>()?;
     module.add_class::<Report>()?;
     module.add_class::<Diff>()?;
+    module.add_function(wrap_pyfunction!(closest_points, module)?)?;
+    module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
+    module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
+    module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;
