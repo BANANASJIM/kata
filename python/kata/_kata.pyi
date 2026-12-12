@@ -5,7 +5,24 @@ from typing import Any, Self, final
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-__all__ = ["Character", "Diff", "Morph", "Part", "Report", "Skeleton", "diff", "export", "load", "spec"]
+__all__ = [
+    "Character",
+    "Diff",
+    "Morph",
+    "Part",
+    "Report",
+    "Skeleton",
+    "check",
+    "default_poses",
+    "diff",
+    "evaluate",
+    "export",
+    "intersecting_faces",
+    "load",
+    "pose",
+    "spec",
+    "world_matrices",
+]
 
 type _Anchor = tuple[int, tuple[float, float, float]]
 type _Floats = NDArray[np.float32]
@@ -125,6 +142,9 @@ class Character:
     def images(self) -> dict[str, tuple[str, bytes]]: ...
     @property
     def skeleton(self) -> Skeleton | None: ...
+    def with_relations(self, relations: Mapping[str, Any]) -> Character: ...
+    @property
+    def relations(self) -> dict[str, Any]: ...
     def save(self, file: str | PathLike[str]) -> None: ...
 
 @final
@@ -152,3 +172,17 @@ def export(
     meta: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, list[dict[str, str]]]: ...
 def spec() -> dict[str, Any]: ...
+def check(
+    character: Character,
+    poses: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    relations: Mapping[str, Any] | None = None,
+    baseline: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
+def default_poses() -> dict[str, Any]: ...
+def pose(character: Character, pose: Mapping[str, Any]) -> Character: ...
+def evaluate(character: Character) -> dict[str, _Floats]: ...
+def world_matrices(character: Character) -> _Floats: ...
+def intersecting_faces(
+    a_positions: ArrayLike, a_faces: ArrayLike, b_positions: ArrayLike, b_faces: ArrayLike
+) -> NDArray[np.uint32]: ...

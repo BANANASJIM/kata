@@ -13,8 +13,11 @@ categories.workspace = true
 kata-model.workspace = true
 kata-lib.workspace = true
 kata-export.workspace = true
-serde_json.workspace = true
+kata-check.workspace = true
+kata-kernel.workspace = true
 bytemuck.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -11,8 +11,8 @@ use gltf::json::validation::Checked;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
-    Attribute, Column, EXTRAS_SCHEMA, Extras, Image, KataExtras, Material, Mesh, Morph, PartTree, PathError, Report,
-    SemanticPath, Skeleton,
+    Attribute, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Material, Mesh, Morph, PartTree,
+    PathError, Relations, Report, SemanticPath, Skeleton,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,7 +58,13 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
 
     let (skeleton, joints) = read_skins(&document, data, &mut report)?;
 
-    let mut parts = BTreeMap::new();
+    let mut tree = PartTree {
+        skeleton,
+        relations: file_relations(&document, &mut report)?,
+        materials: library.materials,
+        images: library.images,
+        ..PartTree::default()
+    };
     let mut named_by_gltf = 0;
     for node in document.nodes() {
         let extras = kata_extras(node.extras())?;
@@ -119,7 +125,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
             }
-            if parts.insert(path.clone(), part).is_some() {
+            if tree.parts.insert(path.clone(), part).is_some() {
                 return Err(Error::Unsupported(format!(
                     "two glTF meshes map to part path {path}; rename one so names differ in letters or digits"
                 )));
@@ -131,12 +137,6 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             "paths of {named_by_gltf} glTF nodes derived from their names (no Kata extras)"
         ));
     }
-    let tree = PartTree {
-        parts,
-        skeleton,
-        materials: library.materials,
-        images: library.images,
-    };
     Ok((tree, report))
 }
 
@@ -568,6 +568,21 @@ fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
     Ok(parse_extras::<Extras>(raw)?.kata)
 }
 
+fn file_relations(document: &Document, report: &mut Report) -> Result<Relations, Error> {
+    let Some(raw) = &document.as_json().extras else {
+        return Ok(Relations::default());
+    };
+    let mut keys = serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())?;
+    let kata = keys
+        .remove("kata")
+        .map(serde_json::from_value::<KataFile>)
+        .transpose()?;
+    if !keys.is_empty() {
+        report.losses.push("dropped file extras other than kata".into());
+    }
+    Ok(kata.map_or_default(|kata| kata.relations))
+}
+
 fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<String> {
     let root = document.as_json();
     let mut warnings: Vec<String> = [
@@ -587,7 +602,7 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));
     }
-    let extras = [("file", &root.extras), ("asset", &root.asset.extras)].into_iter();
+    let extras = std::iter::once(("asset", &root.asset.extras));
     let scenes = root.scenes.iter().map(|scene| ("scene", &scene.extras));
     warnings.extend(
         extras
@@ -755,6 +770,14 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         if !items.is_empty() {
             root[key] = Value::Array(items);
         }
+    }
+    if tree.relations != Relations::default() {
+        root["extras"] = serde_json::to_value(FileExtras {
+            kata: Some(KataFile {
+                schema: EXTRAS_SCHEMA,
+                relations: tree.relations.clone(),
+            }),
+        })?;
     }
     if !out.bin.is_empty() {
         root["buffers"] = json!([{"byteLength": out.bin.len()}]);
