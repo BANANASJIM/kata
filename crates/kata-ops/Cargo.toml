@@ -14,6 +14,7 @@ kata-model.workspace = true
 kata-lib.workspace = true
 kata-export.workspace = true
 kata-check.workspace = true
+kata-kernel.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -4,12 +4,13 @@ use std::io::Read;
 use std::path::Path;
 
 use bytemuck::Pod;
-pub use kata_check::{DEFAULT_POSES, PoseSet, Report as CheckReport};
-use kata_export::{Manifest, Mapping, Profile};
-use kata_lib::gltf;
+pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
+use kata_export::{Manifest, Profile};
+pub use kata_kernel::Pose;
+use kata_lib::{gltf, intersect};
 use kata_model::{
-    Diff, Footprint, IMAGE_MIME_TYPES, Image, Material, Mesh, OpSpec, Param, PartTree, Relations, Report, SemanticPath,
-    Skeleton,
+    Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
+    Report, SemanticPath, Skeleton,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -62,6 +63,13 @@ const fn op(
 
 const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
 const NAME: Param = param("name", "name of the material or image");
+pub const DEFAULT_POSES: &str = include_str!("../../../assets/poses.json");
+
+const MAPPING: Param = param(
+    "mapping",
+    "{bones: {humanoid bone: joint name}, expressions: {name: [{part, morph, weight}]}}; a JSON file for the CLI",
+);
+const CHARACTER: Param = param("character", "a character");
 const RELATIONS: Param = param(
     "relations",
     "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}]}; \
@@ -153,10 +161,7 @@ pub const OPS: &[OpSpec] = &[
                 "profile",
                 "a built-in profile name (vrm1) or the path of a profile JSON file",
             ),
-            param(
-                "mapping",
-                "{bones: {humanoid bone: joint name}, expressions: {name: [{part, morph, weight}]}}; a JSON file for the CLI",
-            ),
+            MAPPING,
             Param {
                 default: Some("None"),
                 ..param(
@@ -178,25 +183,28 @@ pub const OPS: &[OpSpec] = &[
         "Pose the character through each pose and report: part pairs whose triangles cross, located by faces, \
          regions, joints and a point (touching and coplanar overlap do not count; nor do crossings within one \
          part); rigid attachments that drift past their tolerance; coverage, including joints no pose turned; \
-         and, given a baseline report, per pair what rose or fell. problems counts findings other than allowed \
-         contacts",
+         the defaults it used; digests of its inputs; and, given a baseline report, per finding what rose or fell. \
+         problems counts findings other than allowed contacts",
         &[
             param("character", "the character, as loaded"),
             Param {
                 default: Some("None"),
                 ..param(
                     "poses",
-                    "pose set {schema: 1, poses: [{name, joints: {JOINT: {axis: [x, y, z], degrees}}, \
-                     morphs: {NAME: weight}}]}, a JSON file in the CLI; each turn is about a model axis \
-                     through the joint, on top of the rest pose; None is default_poses",
+                    "pose set {schema: 2, poses: [{name, bones: {humanoid bone: TURN}, joints: {joint: TURN}, \
+                     expressions: {name: weight}, morphs: [{part, morph, weight}]}]}, a JSON file in the CLI; \
+                     bones and expressions resolve through mapping; TURN as in pose; None is default_poses",
                 )
+            },
+            Param {
+                default: Some("None"),
+                ..MAPPING
             },
             Param {
                 default: Some("None"),
                 ..param(
                     "relations",
-                    "same shape as with_relations takes (kata spec shows it), a JSON file in the CLI; None uses the \
-                     character's own",
+                    "same shape as with_relations takes, a JSON file in the CLI; None uses the character's own",
                 )
             },
             Param {
@@ -211,8 +219,45 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "default_poses",
-        "The bundled pose set check uses when given none",
+        "The bundled pose set check uses when given none; it names humanoid bones and expressions",
         &[],
+        &[],
+    ),
+    op(
+        "pose",
+        "Return a new character with joints turned and morphs applied to positions",
+        &[
+            CHARACTER,
+            param(
+                "pose",
+                "{name, joints: {joint: TURN}, morphs: [{part, morph, weight}]}, a JSON file in the CLI; TURN is \
+                 {axis: [x, y, z], degrees}, about a model axis through the joint on top of the rest pose, the axis \
+                 in the rest-pose model frame and carried by the turns of ancestor joints",
+            ),
+        ],
+        &["skeleton/rotations", "<part>/positions", "<part>/normals"],
+    ),
+    op(
+        "evaluate",
+        "World positions of every part after skinning (linear blend) with the current skeleton",
+        &[CHARACTER],
+        &[],
+    ),
+    op(
+        "world_matrices",
+        "World matrix of every joint, in skeleton order (row-major, m @ v)",
+        &[CHARACTER],
+        &[],
+    ),
+    op(
+        "intersecting_faces",
+        "Pairs [face of a, face of b] whose triangles cross; touching and coplanar overlap do not count",
+        &[
+            param("a_positions", "vertex positions of mesh a, (N, 3)"),
+            param("a_faces", "triangles of mesh a, (F, 3)"),
+            param("b_positions", "vertex positions of mesh b, (N, 3)"),
+            param("b_faces", "triangles of mesh b, (F, 3)"),
+        ],
         &[],
     ),
     op(
@@ -407,12 +452,62 @@ pub fn with_relations(tree: &PartTree, relations: Relations) -> PartTree {
 pub fn check(
     tree: &PartTree,
     poses: Option<&PoseSet>,
+    mapping: Option<&Mapping>,
     relations: Option<&Relations>,
     baseline: Option<&CheckReport>,
 ) -> Result<CheckReport, Error> {
-    let poses = poses.cloned().unwrap_or_else(kata_check::default_poses);
-    kata_check::check(tree, &poses, relations.unwrap_or(&tree.relations), baseline)
-        .map_err(|error| Error::Input(error.to_string()))
+    let bundled: PoseSet = from_json("bundled poses", DEFAULT_POSES)?;
+    let mut report = kata_check::check(
+        tree,
+        poses.unwrap_or(&bundled),
+        mapping,
+        relations.unwrap_or(&tree.relations),
+        baseline,
+    )
+    .map_err(|error| Error::Input(error.to_string()))?;
+    if poses.is_none() {
+        report.defaults.push("poses: the bundled set (default_poses)".into());
+    }
+    if relations.is_none() {
+        report.defaults.push("relations: the character's own".into());
+    }
+    Ok(report)
+}
+
+pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, Error> {
+    kata_kernel::pose(tree, pose).map_err(|error| Error::Input(error.to_string()))
+}
+
+#[must_use]
+pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
+    kata_kernel::evaluate(tree)
+}
+
+#[must_use]
+pub fn world_matrices(tree: &PartTree) -> Column<[[f32; 4]; 4]> {
+    tree.skeleton.as_ref().map_or_default(kata_kernel::world_matrices)
+}
+
+pub fn intersecting_faces(
+    a: (&[[f32; 3]], &[[u32; 3]]),
+    b: (&[[f32; 3]], &[[u32; 3]]),
+) -> Result<Vec<[u32; 2]>, Error> {
+    for (name, (positions, faces)) in [("a", a), ("b", b)] {
+        if let Some(&vertex) = faces
+            .iter()
+            .flatten()
+            .find(|&&vertex| vertex as usize >= positions.len())
+        {
+            return Err(Error::Input(format!(
+                "{name}_faces reference vertex {vertex}; valid vertices are 0..{}",
+                positions.len()
+            )));
+        }
+    }
+    Ok(match (intersect::surface(a.0, a.1), intersect::surface(b.0, b.1)) {
+        (Some(a), Some(b)) => intersect::intersecting_faces(&a, &b),
+        _ => Vec::new(),
+    })
 }
 
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {

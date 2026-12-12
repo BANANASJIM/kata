@@ -1,5 +1,7 @@
+import json
 import os
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -10,6 +12,7 @@ import kata
 pytestmark = pytest.mark.local_resource
 
 X = [1, 0, 0]
+MAPPING = json.loads((Path(__file__).parent / "data" / "perlica-mapping.json").read_text())
 BASE = {"part": "07_Coat_Ribbon", "region": "epaulet_base", "joint": "UpperArm.L", "tolerance": 0.002}
 
 
@@ -47,7 +50,7 @@ ARMS = (arms("t_pose", 37, -37), arms("raise", 84, -68))
 
 
 def poses(*items: dict[str, Any]) -> dict[str, Any]:
-    return {"schema": 1, "poses": list(items)}
+    return {"schema": 2, "poses": list(items)}
 
 
 def counts(report: dict[str, Any], a: str, b: str) -> dict[str, int]:
@@ -80,11 +83,12 @@ def rebind(character: kata.Character, joint: str) -> kata.Character:
 
 def test_default_poses_report(perlica: kata.Character) -> None:
     start = time.perf_counter()
-    report = kata.check(perlica)
+    report = kata.check(perlica, mapping=MAPPING)
     seconds = time.perf_counter() - start
     coverage = report["coverage"]
     print(f"{seconds:.2f}s", len(coverage["poses"]), "poses", len(coverage["parts"]), "parts", report["problems"])  # noqa: T201
-    assert coverage["skipped_poses"] == []
+    print(coverage["skipped_poses"], report["defaults"])  # noqa: T201
+    assert [skip["what"] for skip in coverage["skipped_poses"]] == ["aa", "blink"]
     assert coverage["part_pairs"] == len(coverage["parts"]) * (len(coverage["parts"]) - 1) // 2
 
 
@@ -109,7 +113,7 @@ def test_baseline_delta_flags_a_rise_hidden_by_a_fall(perlica: kata.Character) -
 
 
 def test_epaulet_base_bound_to_the_ribbon_detaches_and_rebinding_fixes_it(perlica: kata.Character) -> None:
-    assert "Ribbon.L" in kata.check(perlica)["coverage"]["unturned_joints"]
+    assert "Ribbon.L" in kata.check(perlica, mapping=MAPPING)["coverage"]["unturned_joints"]
     shipped = kata.check(perlica, poses=poses(*ARMS))
     detached = [f for f in shipped["findings"] if f["kind"] == "detached"]
     print([(f["pose"], f["count"], round(f["size"] * 1000, 1), f["a"]["joints"]) for f in detached])  # noqa: T201

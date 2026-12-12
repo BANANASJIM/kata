@@ -402,6 +402,7 @@ dependencies = [
  "bytemuck",
  "kata-check",
  "kata-export",
+ "kata-kernel",
  "kata-lib",
  "kata-model",
  "serde",

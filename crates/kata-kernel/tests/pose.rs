@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use kata_kernel::{Pose, Turn, carry, evaluate, pose, world_matrices};
-use kata_model::{Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use kata_kernel::{Pose, PoseError, Turn, carry, evaluate, pose, world_matrices};
+use kata_model::{Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton};
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
@@ -93,7 +93,11 @@ fn turns_about_model_axes_at_the_joint_whatever_its_local_frame() {
 #[test]
 fn morphs_apply_before_skinning() {
     let stretched = Pose {
-        morphs: BTreeMap::from([("stretch".into(), 0.5)]),
+        morphs: vec![MorphBind {
+            part: path("arm"),
+            morph: "stretch".into(),
+            weight: 0.5,
+        }],
         ..bend(90.0)
     };
     let posed = pose(&arm(), &stretched).expect("names exist");
@@ -121,11 +125,35 @@ fn unknown_names_are_listed() {
                 degrees: 10.0,
             },
         )]),
-        morphs: BTreeMap::from([("blink".into(), 1.0)]),
+        morphs: vec![MorphBind {
+            part: path("arm"),
+            morph: "blink".into(),
+            weight: 1.0,
+        }],
     };
     let error = pose(&arm(), &wrong).expect_err("unknown names");
     assert_eq!(
-        (error.joints, error.morphs),
-        (vec![path("wrist")], vec!["blink".to_owned()])
+        error,
+        PoseError::Unresolved {
+            pose: "reach".into(),
+            joints: vec![path("wrist")],
+            morphs: vec!["arm/blink".into()],
+        }
     );
+}
+
+#[test]
+fn zero_or_non_finite_turns_are_rejected() {
+    for (axis, degrees) in [
+        ([0.0; 3], 30.0),
+        ([f32::NAN, 0.0, 0.0], 30.0),
+        ([1.0, 0.0, 0.0], f32::INFINITY),
+    ] {
+        let bad = Pose {
+            joints: BTreeMap::from([(path("elbow"), Turn { axis, degrees })]),
+            ..bend(0.0)
+        };
+        let error = pose(&arm(), &bad).expect_err("bad turn");
+        assert!(matches!(error, PoseError::Turn { .. }), "{error}");
+    }
 }

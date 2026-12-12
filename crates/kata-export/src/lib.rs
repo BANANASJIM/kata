@@ -3,8 +3,8 @@ mod profile;
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{PartTree, SemanticPath};
-use serde::{Deserialize, Serialize};
+use kata_model::{Mapping, PartTree, SemanticPath};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 pub use profile::{Bone, MetaType, Profile};
@@ -17,22 +17,6 @@ pub enum Error {
     Input(String),
     #[error(transparent)]
     Gltf(#[from] gltf::Error),
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Mapping {
-    pub bones: BTreeMap<String, String>,
-    #[serde(default)]
-    pub expressions: BTreeMap<String, Vec<MorphBind>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MorphBind {
-    pub part: SemanticPath,
-    pub morph: String,
-    pub weight: f32,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]

@@ -65,6 +65,22 @@ pub struct PartTree {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Mapping {
+    pub bones: BTreeMap<String, String>,
+    #[serde(default)]
+    pub expressions: BTreeMap<String, Vec<MorphBind>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MorphBind {
+    pub part: SemanticPath,
+    pub morph: String,
+    pub weight: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Relations {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_contacts: Vec<AllowedContact>,
@@ -118,7 +134,7 @@ pub const CONVENTION: Convention = Convention {
     up: "+Y",
     forward: "+Z (the character faces +Z; its left is +X)",
     handedness: "right",
-    angles: "radians, counterclockwise about the axis",
+    angles: "degrees in parameters, counterclockwise about the axis (right hand); stored rotations are quaternions",
     quaternion: "x, y, z, w",
     matrix: "row-major, acting on column vectors (m @ v)",
 };

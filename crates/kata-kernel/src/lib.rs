@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
-use kata_model::{Column, Mesh, PartTree, SemanticPath, Skeleton};
+use kata_model::{Column, Mesh, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -10,8 +10,8 @@ pub struct Pose {
     pub name: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub joints: BTreeMap<SemanticPath, Turn>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub morphs: BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morphs: Vec<MorphBind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,42 +22,73 @@ pub struct Turn {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("pose {pose} names joints {joints:?} and morphs {morphs:?} that the character lacks")]
-pub struct Unresolved {
-    pub pose: String,
-    pub joints: Vec<SemanticPath>,
-    pub morphs: Vec<String>,
+pub enum PoseError {
+    #[error("pose {pose} names joints {joints:?} and part morphs {morphs:?} that the character lacks")]
+    Unresolved {
+        pose: String,
+        joints: Vec<SemanticPath>,
+        morphs: Vec<String>,
+    },
+    #[error(
+        "pose {pose} turns joints {joints:?} about a zero or non-finite axis or by non-finite degrees; give an axis like [1, 0, 0]"
+    )]
+    Turn { pose: String, joints: Vec<SemanticPath> },
 }
 
-pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, Unresolved> {
+pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, PoseError> {
+    let bad: Vec<_> = pose
+        .joints
+        .iter()
+        .filter(|(_, turn)| rotation(turn).is_none())
+        .map(|(joint, _)| joint.clone())
+        .collect();
+    if !bad.is_empty() {
+        return Err(PoseError::Turn {
+            pose: pose.name.clone(),
+            joints: bad,
+        });
+    }
     let names = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names);
-    let has_morph = |name: &String| {
+    let has_morph = |bind: &MorphBind| {
         tree.parts
-            .values()
-            .any(|mesh| mesh.morphs.iter().any(|(m, _)| m == name))
+            .get(&bind.part)
+            .is_some_and(|mesh| mesh.morphs.iter().any(|(name, _)| *name == bind.morph))
     };
-    let unresolved = Unresolved {
-        pose: pose.name.clone(),
-        joints: pose
-            .joints
-            .keys()
-            .filter(|joint| !names.contains(joint))
-            .cloned()
-            .collect(),
-        morphs: pose.morphs.keys().filter(|name| !has_morph(name)).cloned().collect(),
-    };
-    if !unresolved.joints.is_empty() || !unresolved.morphs.is_empty() {
-        return Err(unresolved);
+    let joints: Vec<_> = pose
+        .joints
+        .keys()
+        .filter(|joint| !names.contains(joint))
+        .cloned()
+        .collect();
+    let morphs: Vec<_> = pose
+        .morphs
+        .iter()
+        .filter(|bind| !has_morph(bind))
+        .map(|bind| format!("{}/{}", bind.part, bind.morph))
+        .collect();
+    if !joints.is_empty() || !morphs.is_empty() {
+        return Err(PoseError::Unresolved {
+            pose: pose.name.clone(),
+            joints,
+            morphs,
+        });
     }
     Ok(PartTree {
         parts: tree
             .parts
             .iter()
-            .map(|(path, mesh)| (path.clone(), morphed(mesh, &pose.morphs)))
+            .map(|(path, mesh)| (path.clone(), morphed(path, mesh, &pose.morphs)))
             .collect(),
         skeleton: tree.skeleton.as_ref().map(|skeleton| turned(skeleton, &pose.joints)),
         ..tree.clone()
     })
+}
+
+fn rotation(turn: &Turn) -> Option<Quat> {
+    let axis = Vec3::from(turn.axis).try_normalize()?;
+    turn.degrees
+        .is_finite()
+        .then(|| Quat::from_axis_angle(axis, turn.degrees.to_radians()))
 }
 
 #[must_use]
@@ -129,7 +160,7 @@ fn turned(skeleton: &Skeleton, turns: &BTreeMap<SemanticPath, Turn>) -> Skeleton
                 let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
                     worlds[parent].to_scale_rotation_translation().1
                 });
-                let turn = Quat::from_axis_angle(Vec3::from(turn.axis).normalize(), turn.degrees.to_radians());
+                let turn = rotation(turn).expect("turns checked in pose");
                 (parent.inverse() * turn * parent * Quat::from_array(local))
                     .normalize()
                     .to_array()
@@ -142,11 +173,14 @@ fn turned(skeleton: &Skeleton, turns: &BTreeMap<SemanticPath, Turn>) -> Skeleton
     }
 }
 
-fn morphed(mesh: &Mesh, weights: &BTreeMap<String, f32>) -> Mesh {
-    let active: Vec<_> = mesh
-        .morphs
+fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
+    let active: Vec<_> = binds
         .iter()
-        .filter_map(|(name, morph)| Some((weights.get(name).copied()?, morph)))
+        .filter(|bind| bind.part == *path)
+        .filter_map(|bind| {
+            let (_, morph) = mesh.morphs.iter().find(|(name, _)| *name == bind.morph)?;
+            Some((bind.weight, morph))
+        })
         .collect();
     if active.is_empty() {
         return mesh.clone();

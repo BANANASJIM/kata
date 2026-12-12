@@ -47,10 +47,16 @@ const VERBS: &[Verb] = &[
         flags: &["format"],
     },
     Verb {
+        words: "model pose",
+        ops: &["pose", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["pose"],
+    },
+    Verb {
         words: "check run",
         ops: &["check", "load"],
         positional: &["file"],
-        flags: &["poses", "relations", "baseline", "format"],
+        flags: &["poses", "mapping", "relations", "baseline", "format"],
     },
     Verb {
         words: "check poses",
@@ -195,23 +201,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
-        "check run" => {
-            let tree = load(positional[0])?;
-            let report = kata_ops::check(
-                &tree,
-                read_json(&flags, "poses")?.as_ref(),
-                read_json(&flags, "relations")?.as_ref(),
-                read_json(&flags, "baseline")?.as_ref(),
-            )?;
-            let text = serde_json::to_string(&report).expect("reports serialize");
-            let data: Value = kata_ops::from_json("report", &text)?;
-            let output = render(if format == "json" { &data } else { &data["findings"] }, format)?;
-            return if report.problems > 0 {
-                Err(Failure::Found(output))
-            } else {
-                Ok(output)
-            };
-        }
+        "model pose" => pose(&load(positional[0])?, positional[1], &flags)?,
+        "check run" => return check(&load(positional[0])?, &flags, format),
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         _ => json!({"convention": CONVENTION, "ops": OPS}),
     };
@@ -233,6 +224,36 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, &read(flag("mapping")?)?, meta.as_deref())?;
     std::fs::write(out, bytes).map_err(io(out))?;
     Ok(json!(manifest))
+}
+
+fn pose(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let pose = read_json(flags, "pose")?.ok_or_else(|| Failure::Usage("model pose needs --pose=FILE".into()))?;
+    let posed = kata_ops::pose(tree, &pose)?;
+    kata_ops::save(&posed, Path::new(out))?;
+    Ok(json!(kata_ops::diff(tree, &posed)))
+}
+
+fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+    let report = kata_ops::check(
+        tree,
+        read_json(flags, "poses")?.as_ref(),
+        read_json(flags, "mapping")?.as_ref(),
+        read_json(flags, "relations")?.as_ref(),
+        read_json(flags, "baseline")?.as_ref(),
+    )?;
+    let rows: Vec<_> = report.findings.iter().map(kata_ops::CheckFinding::row).collect();
+    let text = if format == "json" {
+        serde_json::to_string(&report)
+    } else {
+        serde_json::to_string(&rows)
+    };
+    let data: Value = serde_json::from_str(&text.expect("reports serialize")).expect("reports parse");
+    let output = render(&data, format)?;
+    let worse = report
+        .delta
+        .as_ref()
+        .map_or(report.problems > 0, |delta| delta.increased > 0);
+    if worse { Err(Failure::Found(output)) } else { Ok(output) }
 }
 
 fn read_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {

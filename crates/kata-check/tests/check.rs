@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
-use kata_check::{Kind, PoseSet, Report, check, default_poses};
-use kata_kernel::{Pose, Turn};
-use kata_model::{AllowedContact, Mesh, PartTree, Relations, RigidAttachment, SemanticPath, Skeleton};
+use kata_check::{Error, Kind, PoseSet, PoseSpec, Report, check};
+use kata_kernel::Turn;
+use kata_model::{AllowedContact, Mapping, Mesh, PartTree, Relations, RigidAttachment, SemanticPath, Skeleton};
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
@@ -73,13 +73,13 @@ fn turn(joint: &str, axis: [f32; 3], degrees: f32) -> (SemanticPath, Turn) {
 
 fn poses(poses: impl IntoIterator<Item = (&'static str, Vec<(SemanticPath, Turn)>)>) -> PoseSet {
     PoseSet {
-        schema: 1,
+        schema: 2,
         poses: poses
             .into_iter()
-            .map(|(name, joints)| Pose {
+            .map(|(name, joints)| PoseSpec {
                 name: name.into(),
                 joints: joints.into_iter().collect(),
-                ..Pose::default()
+                ..PoseSpec::default()
             })
             .collect(),
     }
@@ -96,7 +96,7 @@ fn with(tree: &PartTree, part: &str, mesh: Mesh) -> PartTree {
 }
 
 fn run(tree: &PartTree, poses: &PoseSet, relations: &Relations, baseline: Option<&Report>) -> Report {
-    check(tree, poses, relations, baseline).expect("valid pose set")
+    check(tree, poses, None, relations, baseline).expect("valid pose set")
 }
 
 #[test]
@@ -187,6 +187,16 @@ fn a_rigid_attachment_drifting_from_its_joint_is_detached() {
         .find(|f| f.kind == Kind::Detached)
         .expect("base drifts");
     assert_eq!((scoped.count, &scoped.a.regions), (3, &vec!["base".to_owned()]));
+    let mut both = relations("hips", None);
+    both.rigid_attachments
+        .extend(relations("hips", Some("base")).rigid_attachments);
+    let delta = run(&rig(), &swing, &both, Some(&report)).delta.expect("delta");
+    let keys: Vec<_> = delta
+        .changes
+        .iter()
+        .map(|c| (c.region.as_deref(), c.before, c.after))
+        .collect();
+    assert_eq!(keys, [(Some("base"), 0, 3)]);
     assert!(
         run(&rig(), &swing, &relations("ribbon", None), None)
             .findings
@@ -250,15 +260,110 @@ fn coverage_lists_what_was_not_checked() {
 }
 
 #[test]
-fn the_bundled_pose_set_parses_and_names_poses_once() {
-    let poses = default_poses();
-    let report = check(&PartTree::default(), &poses, &Relations::default(), None).expect("valid");
-    assert_eq!(report.coverage.poses, ["rest"]);
-    assert_eq!(report.coverage.skipped_poses.len(), poses.poses.len() - 1);
-    let twice = PoseSet {
-        poses: [poses.poses[0].clone(), poses.poses[0].clone()].into(),
-        ..poses
+fn humanoid_bones_resolve_through_the_mapping_and_skip_without_it() {
+    let squat = PoseSet {
+        schema: 2,
+        poses: vec![PoseSpec {
+            name: "squat_60".into(),
+            bones: BTreeMap::from([(
+                "leftUpperLeg".into(),
+                Turn {
+                    axis: [1.0, 0.0, 0.0],
+                    degrees: -60.0,
+                },
+            )]),
+            ..PoseSpec::default()
+        }],
     };
-    let error = check(&PartTree::default(), &twice, &Relations::default(), None).expect_err("duplicate");
+    let mapping = Mapping {
+        bones: BTreeMap::from([("leftUpperLeg".into(), "thigh".into())]),
+        ..Mapping::default()
+    };
+    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), None).expect("valid");
+    assert_eq!((mapped.problems, mapped.defaults.len()), (1, 0));
+    let bare = check(&rig(), &squat, None, &Relations::default(), None).expect("valid");
+    assert_eq!(bare.coverage.poses, Vec::<String>::new());
+    assert!(bare.coverage.skipped_poses[0].reason.contains("bone leftUpperLeg"));
+    assert!(bare.defaults[0].starts_with("no mapping given"), "{:?}", bare.defaults);
+}
+
+#[test]
+fn unusable_relations_are_listed_as_skipped() {
+    let relations = Relations {
+        allowed_contacts: vec![AllowedContact {
+            a: path("coat.cape"),
+            b: path("body"),
+        }],
+        rigid_attachments: vec![RigidAttachment {
+            part: path("coat.pad"),
+            region: Some("empty".into()),
+            joint: path("hips"),
+            tolerance: 0.001,
+        }],
+    };
+    let tree = with(
+        &rig(),
+        "coat.pad",
+        Mesh {
+            regions: BTreeMap::from([("empty".into(), [].into())]),
+            ..rig().parts[&path("coat.pad")].clone()
+        },
+    );
+    let coverage = run(&tree, &rest(), &relations, None).coverage;
+    let skipped: Vec<_> = coverage.skipped_relations.iter().map(|s| s.what.as_str()).collect();
+    assert_eq!(
+        skipped,
+        [
+            "allowed contact of coat.cape and body",
+            "rigid attachment of coat.pad to hips"
+        ]
+    );
+}
+
+#[test]
+fn malformed_pose_sets_are_rejected() {
+    let bad = poses([("tilt", vec![turn("thigh", [0.0; 3], 30.0)])]);
+    let error = check(&rig(), &bad, None, &Relations::default(), None).expect_err("zero axis");
+    assert!(matches!(error, Error::Turn(_)), "{error}");
+    let twice = PoseSet {
+        poses: [rest().poses[0].clone(), rest().poses[0].clone()].into(),
+        ..rest()
+    };
+    let error = check(&rig(), &twice, None, &Relations::default(), None).expect_err("duplicate");
     assert_eq!(error.to_string(), "pose rest appears twice; pose names must be unique");
+}
+
+#[test]
+fn the_same_input_gives_the_same_report() {
+    let tree = with(&rig(), "coat.pin", pin(0.45));
+    let flex = |name, degrees| (name, vec![turn("thigh", [1.0, 0.0, 0.0], degrees)]);
+    let sweep = poses([flex("squat_30", -30.0), flex("squat_60", -60.0)]);
+    let [first, second] =
+        [(); 2].map(|()| serde_json::to_string(&run(&tree, &sweep, &Relations::default(), None)).expect("serializes"));
+    assert_eq!(first, second);
+}
+
+#[test]
+fn findings_flatten_to_rows_and_changed_inputs_show_in_the_delta() {
+    let tree = with(&rig(), "coat.pin", pin(0.45));
+    let report = run(&tree, &rest(), &Relations::default(), None);
+    let row = serde_json::to_value(report.findings[0].row()).expect("serializes");
+    assert!(
+        row.as_object()
+            .expect("object")
+            .values()
+            .all(|cell| !cell.is_array() && !cell.is_object())
+    );
+    assert_eq!((&row["a_faces"], &row["b_regions"]), (&"0-1".into(), &"front".into()));
+    let flex = poses([
+        ("rest", vec![]),
+        ("squat_60", vec![turn("thigh", [1.0, 0.0, 0.0], -60.0)]),
+    ]);
+    let delta = run(&tree, &flex, &Relations::default(), Some(&report))
+        .delta
+        .expect("delta");
+    assert_eq!(
+        (delta.changed_inputs, delta.poses),
+        (vec!["poses".to_owned()], vec!["rest".to_owned()])
+    );
 }

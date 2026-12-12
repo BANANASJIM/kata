@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, SemanticPath};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
-use numpy::{Element, PyArray, PyReadonlyArrayDyn, PyUntypedArrayMethods};
+use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
@@ -651,31 +651,90 @@ fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &
 }
 
 fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bound<'py, PyAny>> {
-    loads(py, &serde_json::to_value(value).expect("values serialize").to_string())
+    loads(py, &serde_json::to_string(value).expect("values serialize"))
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, poses=None, relations=None, baseline=None))]
+#[pyo3(signature = (character, poses=None, mapping=None, relations=None, baseline=None))]
 fn check<'py>(
     py: Python<'py>,
     character: &Character,
     poses: Option<&Bound<'py, PyAny>>,
+    mapping: Option<&Bound<'py, PyAny>>,
     relations: Option<&Bound<'py, PyAny>>,
     baseline: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let poses: Option<kata_ops::PoseSet> = poses.map(|value| from_python(value, "poses")).transpose()?;
+    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
     let relations: Option<kata_model::Relations> =
         relations.map(|value| from_python(value, "relations")).transpose()?;
     let baseline: Option<kata_ops::CheckReport> = baseline.map(|value| from_python(value, "baseline")).transpose()?;
     let report = py
-        .detach(|| kata_ops::check(&character.0, poses.as_ref(), relations.as_ref(), baseline.as_ref()))
+        .detach(|| {
+            kata_ops::check(
+                &character.0,
+                poses.as_ref(),
+                mapping.as_ref(),
+                relations.as_ref(),
+                baseline.as_ref(),
+            )
+        })
         .map_err(error)?;
     to_python(py, &report)
 }
 
+fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -> PyResult<Bound<'py, PyAny>> {
+    Ok(PyArray::from_slice(py, flat).reshape(shape)?.into_any())
+}
+
+#[pyfunction]
+fn pose(py: Python<'_>, character: &Character, pose: &Bound<'_, PyAny>) -> PyResult<Character> {
+    let pose: kata_ops::Pose = from_python(pose, "pose")?;
+    py.detach(|| kata_ops::pose(&character.0, &pose))
+        .map(Character)
+        .map_err(error)
+}
+
+#[pyfunction]
+fn evaluate<'py>(py: Python<'py>, character: &Character) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
+    let positions = py.detach(|| kata_ops::evaluate(&character.0));
+    positions
+        .iter()
+        .map(|(path, rows)| Ok((path.to_string(), owned(py, rows.as_flattened(), &[rows.len(), 3])?)))
+        .collect()
+}
+
+#[pyfunction]
+fn world_matrices<'py>(py: Python<'py>, character: &Character) -> PyResult<Bound<'py, PyAny>> {
+    let matrices = kata_ops::world_matrices(&character.0);
+    owned(py, matrices.as_flattened().as_flattened(), &[matrices.len(), 4, 4])
+}
+
+#[pyfunction]
+fn intersecting_faces<'py>(
+    py: Python<'py>,
+    a_positions: &Bound<'py, PyAny>,
+    a_faces: &Bound<'py, PyAny>,
+    b_positions: &Bound<'py, PyAny>,
+    b_faces: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let a: (Column<[f32; 3]>, Column<[u32; 3]>) = (
+        column(a_positions, "a_positions", "float32")?,
+        column(a_faces, "a_faces", "uint32")?,
+    );
+    let b: (Column<[f32; 3]>, Column<[u32; 3]>) = (
+        column(b_positions, "b_positions", "float32")?,
+        column(b_faces, "b_faces", "uint32")?,
+    );
+    let pairs = py
+        .detach(|| kata_ops::intersecting_faces((&a.0, &a.1), (&b.0, &b.1)))
+        .map_err(error)?;
+    owned(py, pairs.as_flattened(), &[pairs.len(), 2])
+}
+
 #[pyfunction]
 fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    py.import("json")?.call_method1("loads", (kata_ops::DEFAULT_POSES,))
+    loads(py, kata_ops::DEFAULT_POSES)
 }
 
 #[derive(serde::Serialize)]
@@ -710,5 +769,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(check, module)?)?;
     module.add_function(wrap_pyfunction!(default_poses, module)?)?;
+    module.add_function(wrap_pyfunction!(pose, module)?)?;
+    module.add_function(wrap_pyfunction!(evaluate, module)?)?;
+    module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
+    module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;
     Ok(())
 }
