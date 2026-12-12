@@ -1,0 +1,627 @@
+{
+ "schema": 1,
+ "asset": "makehuman_female",
+ "version": "0.1.0",
+ "source": {
+  "kind": "makehuman",
+  "license": "CC0-1.0",
+  "license_url": "https://github.com/makehumancommunity/makehuman/blob/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/LICENSE.ASSETS.md",
+  "provenance": "MakeHuman 1.1 assets (base mesh hm08, default rig and weights, macro targets) released as CC0 by Data Collection AB, Joel Palmius, Jonas Hauquier; the rig and weight files carry license CC0 in their own headers. Only data is used; no MakeHuman program code.",
+  "base_url": "https://raw.githubusercontent.com/makehumancommunity/makehuman/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data/",
+  "files": {
+   "3dobjs/base.obj": {
+    "sha256": "8e761e6624b8f54536409135d1636da63b32486a90d4897f84e121d144f6fb4c"
+   },
+   "rigs/default.mhskel": {
+    "sha256": "99f179bce0aa850b45d4191a1d0d234c5851f881c057439470ded3bddf729a24"
+   },
+   "rigs/default_weights.mhw": {
+    "sha256": "0f3641d651ae3d00ad6b4ccee43142edb109d3bd909d27d9e4139ef1beed8625"
+   },
+   "targets/macrodetails/african-female-young.target": {
+    "sha256": "92d61eeb3c164b421fd5a7c3537ee45e7e1a51de4d49bf312e19c3df2be1d8fc"
+   },
+   "targets/macrodetails/asian-female-young.target": {
+    "sha256": "095fe79694fa19e1fe98d93009ec116199bd524e081c640351a10eccf2cca1eb"
+   },
+   "targets/macrodetails/caucasian-female-young.target": {
+    "sha256": "118379f6e8ba9266247fdb8788a20e1df40a239f97ced0b9905bcbcc74f6e820"
+   },
+   "targets/macrodetails/universal-female-young-minmuscle-averageweight.target": {
+    "sha256": "ab588aadac1ce474969f38b3dbc08c2dc081e861a223f70250e5cae135d054a3"
+   },
+   "targets/macrodetails/universal-female-young-averagemuscle-minweight.target": {
+    "sha256": "e53a4afc87ac2703460a59e8290b1111478aeee5c02ece6735328c1f8c62eb63"
+   },
+   "targets/macrodetails/height/female-young-averagemuscle-averageweight-maxheight.target": {
+    "sha256": "3baacc70187410ebba2b62c56a53775266ab859b7844d47e658d36ee78493621"
+   },
+   "targets/macrodetails/height/female-young-averagemuscle-averageweight-minheight.target": {
+    "sha256": "375857dff927f67da53786fc5ac0545c473f4959e3b326727b6b91f49ebdd2e3"
+   },
+   "targets/macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target": {
+    "sha256": "0a3bd099b7a88150d56d68b69c07d3d3538cb57279e0e775d13f19d3dc3e339d"
+   },
+   "targets/breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target": {
+    "sha256": "b5aaa1595cf4efcee69022fc60034d93ab6f6fc473e6f8e162e5526803b074bf"
+   },
+   "targets/breast/female-young-averagemuscle-averageweight-mincup-averagefirmness.target": {
+    "sha256": "65e4ca16353f6c0e23b420cf5d9b31d8993943b76e6cd3a6961943371dd6bc2f"
+   }
+  },
+  "roles": {
+   "mesh": "3dobjs/base.obj",
+   "skeleton": "rigs/default.mhskel",
+   "weights": "rigs/default_weights.mhw"
+  },
+  "groups": [
+   "body"
+  ],
+  "part": "body",
+  "unit": 0.1,
+  "targets": {
+   "targets/macrodetails/african-female-young.target": 0.3333333333333333,
+   "targets/macrodetails/asian-female-young.target": 0.3333333333333333,
+   "targets/macrodetails/caucasian-female-young.target": 0.3333333333333333
+  },
+  "driven": {
+   "slim": {
+    "targets/macrodetails/universal-female-young-averagemuscle-minweight.target": {
+     "knots": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       1
+      ]
+     ]
+    },
+    "targets/macrodetails/universal-female-young-minmuscle-averageweight.target": {
+     "knots": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       0.5
+      ]
+     ]
+    }
+   },
+   "ideal": {
+    "targets/macrodetails/proportions/female-young-averagemuscle-averageweight-idealproportions.target": {
+     "knots": [
+      [
+       0,
+       0
+      ],
+      [
+       1,
+       1
+      ]
+     ]
+    }
+   },
+   "bust": {
+    "targets/breast/female-young-averagemuscle-averageweight-maxcup-averagefirmness.target": {
+     "knots": [
+      [
+       0.5,
+       0
+      ],
+      [
+       1,
+       1
+      ]
+     ]
+    },
+    "targets/breast/female-young-averagemuscle-averageweight-mincup-averagefirmness.target": {
+     "knots": [
+      [
+       0,
+       1
+      ],
+      [
+       0.5,
+       0
+      ]
+     ]
+    }
+   }
+  }
+ },
+ "params": {
+  "height": {
+   "default": 1.6,
+   "min": 1.4,
+   "max": 1.8,
+   "unit": "m",
+   "help": "standing height, floor to crown; the whole model is scaled to it"
+  },
+  "head_ratio": {
+   "default": 6.5,
+   "min": 5.0,
+   "max": 8.0,
+   "unit": "heads",
+   "help": "height divided by head height; drives the head bone scale (provisional curve)"
+  },
+  "leg_length": {
+   "default": 1.0,
+   "min": 0.9,
+   "max": 1.15,
+   "unit": "factor",
+   "help": "upper and lower leg bone length factor"
+  },
+  "shoulder_width": {
+   "default": 1.0,
+   "min": 0.85,
+   "max": 1.1,
+   "unit": "factor",
+   "help": "clavicle length factor"
+  },
+  "bust": {
+   "default": 0.5,
+   "min": 0.0,
+   "max": 1.0,
+   "unit": "weight",
+   "help": "MakeHuman cup size: 0 min, 0.5 average, 1 max"
+  },
+  "slim": {
+   "default": 0.6,
+   "min": 0.0,
+   "max": 1.0,
+   "unit": "weight",
+   "help": "MakeHuman min-weight and min-muscle targets"
+  },
+  "ideal": {
+   "default": 1.0,
+   "min": 0.0,
+   "max": 1.0,
+   "unit": "weight",
+   "help": "MakeHuman ideal-proportions target"
+  }
+ },
+ "humanoid": {
+  "bones": {
+   "hips": "root",
+   "spine": "spine04",
+   "chest": "spine03",
+   "upperChest": "spine01",
+   "neck": "neck01",
+   "head": "head",
+   "jaw": "jaw",
+   "leftEye": "eye.L",
+   "rightEye": "eye.R",
+   "leftShoulder": "clavicle.L",
+   "leftUpperArm": "upperarm01.L",
+   "leftLowerArm": "lowerarm01.L",
+   "leftHand": "wrist.L",
+   "leftUpperLeg": "upperleg01.L",
+   "leftLowerLeg": "lowerleg01.L",
+   "leftFoot": "foot.L",
+   "leftThumbMetacarpal": "finger1_1.L",
+   "leftThumbProximal": "finger1_2.L",
+   "leftThumbDistal": "finger1_3.L",
+   "leftIndexProximal": "finger2_1.L",
+   "leftIndexIntermediate": "finger2_2.L",
+   "leftIndexDistal": "finger2_3.L",
+   "leftMiddleProximal": "finger3_1.L",
+   "leftMiddleIntermediate": "finger3_2.L",
+   "leftMiddleDistal": "finger3_3.L",
+   "leftRingProximal": "finger4_1.L",
+   "leftRingIntermediate": "finger4_2.L",
+   "leftRingDistal": "finger4_3.L",
+   "leftLittleProximal": "finger5_1.L",
+   "leftLittleIntermediate": "finger5_2.L",
+   "leftLittleDistal": "finger5_3.L",
+   "rightShoulder": "clavicle.R",
+   "rightUpperArm": "upperarm01.R",
+   "rightLowerArm": "lowerarm01.R",
+   "rightHand": "wrist.R",
+   "rightUpperLeg": "upperleg01.R",
+   "rightLowerLeg": "lowerleg01.R",
+   "rightFoot": "foot.R",
+   "rightThumbMetacarpal": "finger1_1.R",
+   "rightThumbProximal": "finger1_2.R",
+   "rightThumbDistal": "finger1_3.R",
+   "rightIndexProximal": "finger2_1.R",
+   "rightIndexIntermediate": "finger2_2.R",
+   "rightIndexDistal": "finger2_3.R",
+   "rightMiddleProximal": "finger3_1.R",
+   "rightMiddleIntermediate": "finger3_2.R",
+   "rightMiddleDistal": "finger3_3.R",
+   "rightRingProximal": "finger4_1.R",
+   "rightRingIntermediate": "finger4_2.R",
+   "rightRingDistal": "finger4_3.R",
+   "rightLittleProximal": "finger5_1.R",
+   "rightLittleIntermediate": "finger5_2.R",
+   "rightLittleDistal": "finger5_3.R"
+  },
+  "keep": []
+ },
+ "retarget": {
+  "height": "height",
+  "sides": [
+   "L",
+   "R"
+  ],
+  "bones": {
+   "head": {
+    "head_ratio": {
+     "length": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     },
+     "girth": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     }
+    }
+   },
+   "jaw": {
+    "head_ratio": {
+     "length": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     },
+     "girth": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     }
+    }
+   },
+   "eye.{side}": {
+    "head_ratio": {
+     "length": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     },
+     "girth": {
+      "knots": [
+       [
+        5.0,
+        1.5
+       ],
+       [
+        6.5,
+        1.18
+       ],
+       [
+        8.0,
+        0.98
+       ]
+      ]
+     }
+    }
+   },
+   "upperleg01.{side}": {
+    "leg_length": {
+     "length": {
+      "knots": [
+       [
+        0.9,
+        0.9
+       ],
+       [
+        1.15,
+        1.15
+       ]
+      ]
+     }
+    }
+   },
+   "lowerleg01.{side}": {
+    "leg_length": {
+     "length": {
+      "knots": [
+       [
+        0.9,
+        0.9
+       ],
+       [
+        1.15,
+        1.15
+       ]
+      ]
+     }
+    }
+   },
+   "clavicle.{side}": {
+    "shoulder_width": {
+     "length": {
+      "knots": [
+       [
+        0.85,
+        0.85
+       ],
+       [
+        1.1,
+        1.1
+       ]
+      ]
+     }
+    }
+   }
+  }
+ },
+ "vocabulary": {
+  "part": "body",
+  "regions": {
+   "head": {
+    "joints": [
+     "head",
+     "jaw",
+     "eye.L",
+     "eye.R"
+    ],
+    "min": 0.5
+   },
+   "neck": {
+    "joints": [
+     "neck01"
+    ],
+    "min": 0.5
+   },
+   "torso": {
+    "joints": [
+     "root",
+     "spine04",
+     "spine03",
+     "spine01"
+    ],
+    "min": 0.5
+   },
+   "arm.L": {
+    "joints": [
+     "clavicle.L",
+     "upperarm01.L",
+     "lowerarm01.L"
+    ],
+    "min": 0.5
+   },
+   "hand.L": {
+    "joints": [
+     "wrist.L",
+     "finger1_1.L",
+     "finger1_2.L",
+     "finger1_3.L",
+     "finger2_1.L",
+     "finger2_2.L",
+     "finger2_3.L",
+     "finger3_1.L",
+     "finger3_2.L",
+     "finger3_3.L",
+     "finger4_1.L",
+     "finger4_2.L",
+     "finger4_3.L",
+     "finger5_1.L",
+     "finger5_2.L",
+     "finger5_3.L"
+    ],
+    "min": 0.5
+   },
+   "leg.L": {
+    "joints": [
+     "upperleg01.L",
+     "lowerleg01.L"
+    ],
+    "min": 0.5
+   },
+   "foot.L": {
+    "joints": [
+     "foot.L"
+    ],
+    "min": 0.5
+   },
+   "arm.R": {
+    "joints": [
+     "clavicle.R",
+     "upperarm01.R",
+     "lowerarm01.R"
+    ],
+    "min": 0.5
+   },
+   "hand.R": {
+    "joints": [
+     "wrist.R",
+     "finger1_1.R",
+     "finger1_2.R",
+     "finger1_3.R",
+     "finger2_1.R",
+     "finger2_2.R",
+     "finger2_3.R",
+     "finger3_1.R",
+     "finger3_2.R",
+     "finger3_3.R",
+     "finger4_1.R",
+     "finger4_2.R",
+     "finger4_3.R",
+     "finger5_1.R",
+     "finger5_2.R",
+     "finger5_3.R"
+    ],
+    "min": 0.5
+   },
+   "leg.R": {
+    "joints": [
+     "upperleg01.R",
+     "lowerleg01.R"
+    ],
+    "min": 0.5
+   },
+   "foot.R": {
+    "joints": [
+     "foot.R"
+    ],
+    "min": 0.5
+   }
+  },
+  "landmarks": {
+   "crotch": {
+    "near": "root",
+    "offset": [
+     0,
+     -0.1,
+     0
+    ]
+   },
+   "shoulder.L": {
+    "near": "upperarm01.L",
+    "offset": [
+     0,
+     0.06,
+     0
+    ]
+   },
+   "elbow.L": {
+    "near": "lowerarm01.L",
+    "offset": [
+     0,
+     0.04,
+     0
+    ]
+   },
+   "wrist.L": {
+    "near": "wrist.L",
+    "offset": [
+     0,
+     0.03,
+     0
+    ]
+   },
+   "knee.L": {
+    "near": "lowerleg01.L",
+    "offset": [
+     0,
+     0,
+     0.06
+    ]
+   },
+   "heel.L": {
+    "near": "foot.L",
+    "offset": [
+     0,
+     -0.07,
+     -0.06
+    ]
+   },
+   "shoulder.R": {
+    "near": "upperarm01.R",
+    "offset": [
+     0,
+     0.06,
+     0
+    ]
+   },
+   "elbow.R": {
+    "near": "lowerarm01.R",
+    "offset": [
+     0,
+     0.04,
+     0
+    ]
+   },
+   "wrist.R": {
+    "near": "wrist.R",
+    "offset": [
+     0,
+     0.03,
+     0
+    ]
+   },
+   "knee.R": {
+    "near": "lowerleg01.R",
+    "offset": [
+     0,
+     0,
+     0.06
+    ]
+   },
+   "heel.R": {
+    "near": "foot.R",
+    "offset": [
+     0,
+     -0.07,
+     -0.06
+    ]
+   }
+  },
+  "correspondences": {}
+ },
+ "export": {
+  "meta": {
+   "name": "Kata base female (MakeHuman CC0 data)",
+   "authors": [
+    "MakeHuman Team (CC0 assets)"
+   ],
+   "otherLicenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "allowRedistribution": true,
+   "modification": "allowModificationRedistribution",
+   "commercialUsage": "corporation",
+   "creditNotation": "unnecessary"
+  }
+ }
+}

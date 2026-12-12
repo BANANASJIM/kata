@@ -29,7 +29,24 @@ stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"
 test = { cmd = "pytest -q", depends-on = ["develop", "cli", "vrm-validator"] }
 check = { depends-on = ["fmt-rs", "clippy", "test-rs", "fmt-check", "lint", "types", "stubtest", "test"] }
 wheel = "maturin build --release --locked --out dist"
+fetch-base = { cmd = "python -m kata_base fetch", env = { PYTHONPATH = "assets" } }
+build-base = { cmd = "python -m kata_base build", env = { PYTHONPATH = "assets" } }
 
 [target.linux-64.dependencies]
 mesa-lavapipe = "==26.3.1"
 libvulkan-loader = "==1.4.363.0"
+
+[feature.viz]
+platforms = ["linux-64"]
+
+[feature.viz.dependencies]
+python = "3.13.*"
+
+[feature.viz.pypi-dependencies]
+bpy = "==5.3.1"
+
+[feature.viz.tasks]
+render = "python tools/blender/view.py"
+
+[environments]
+viz = { features = ["viz"], no-default-feature = true }
