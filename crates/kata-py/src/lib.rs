@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kata_model::{Anchor, Attribute, Column, Mesh, PartTree, SemanticPath};
+use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, SemanticPath};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 
 fn error(error: Error) -> PyErr {
     match error {
@@ -110,7 +110,7 @@ fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, P
         .collect()
 }
 
-const PART_FIELDS: [&str; 10] = [
+const PART_FIELDS: [&str; 11] = [
     "positions",
     "indices",
     "normals",
@@ -121,6 +121,7 @@ const PART_FIELDS: [&str; 10] = [
     "morphs",
     "regions",
     "landmarks",
+    "material",
 ];
 
 fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -178,6 +179,7 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
                 })
                 .collect::<PyResult<_>>()?;
         }
+        "material" => mesh.material = value.extract()?,
         _ => {
             return Err(PyTypeError::new_err(format!(
                 "Part has no field {field}; fields: {}",
@@ -194,7 +196,7 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None))]
+    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
@@ -207,6 +209,7 @@ impl Part {
         morphs: Option<&Bound<'_, PyAny>>,
         regions: Option<&Bound<'_, PyAny>>,
         landmarks: Option<&Bound<'_, PyAny>>,
+        material: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut mesh = Mesh::default();
         let values = [
@@ -220,6 +223,7 @@ impl Part {
             morphs,
             regions,
             landmarks,
+            material,
         ];
         for (field, value) in PART_FIELDS.iter().zip(values) {
             if let Some(value) = value {
@@ -306,6 +310,11 @@ impl Part {
             .iter()
             .map(|(name, anchor)| (name.clone(), (anchor.face, anchor.barycentric.into())))
             .collect()
+    }
+
+    #[getter]
+    fn material(&self) -> Option<String> {
+        self.0.material.clone()
     }
 
     fn __repr__(&self) -> String {
@@ -492,6 +501,40 @@ impl Character {
             .map_err(error)
     }
 
+    fn with_material(&self, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let material: Material = serde_json::from_str(&dumps(material)?)
+            .map_err(|cause| PyValueError::new_err(format!("material {name}: {cause}")))?;
+        kata_ops::with_material(&self.0, name, material)
+            .map(Self)
+            .map_err(error)
+    }
+
+    fn with_image(&self, name: &str, data: &[u8], mime_type: &str) -> Self {
+        let image = Image {
+            mime_type: mime_type.to_owned(),
+            data: data.into(),
+        };
+        Self(kata_ops::with_image(&self.0, name, image))
+    }
+
+    #[getter]
+    fn materials<'py>(&self, py: Python<'py>) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
+        self.0
+            .materials
+            .iter()
+            .map(|(name, material)| Ok((name.clone(), loads(py, &material.to_json().to_string())?)))
+            .collect()
+    }
+
+    #[getter]
+    fn images<'py>(&self, py: Python<'py>) -> BTreeMap<String, (String, Bound<'py, PyBytes>)> {
+        self.0
+            .images
+            .iter()
+            .map(|(name, image)| (name.clone(), (image.mime_type.clone(), PyBytes::new(py, &image.data))))
+            .collect()
+    }
+
     #[getter]
     fn skeleton(&self) -> Option<Skeleton> {
         self.0.skeleton.clone().map(Skeleton)
@@ -559,6 +602,32 @@ fn diff(old: &Character, new: &Character) -> Diff {
     }
 }
 
+#[pyfunction]
+#[pyo3(signature = (character, profile, mapping, meta=None))]
+fn export<'py>(
+    py: Python<'py>,
+    character: &Character,
+    profile: &str,
+    mapping: &Bound<'py, PyAny>,
+    meta: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let mapping = dumps(mapping)?;
+    let meta = meta.map(dumps).transpose()?;
+    let (bytes, manifest) = py
+        .detach(|| kata_ops::export(&character.0, profile, &mapping, meta.as_deref()))
+        .map_err(error)?;
+    let manifest = serde_json::to_string(&manifest).expect("manifests serialize");
+    Ok((PyBytes::new(py, &bytes), loads(py, &manifest)?))
+}
+
+fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    value.py().import("json")?.call_method1("dumps", (value,))?.extract()
+}
+
+fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import("json")?.call_method1("loads", (text,))
+}
+
 #[derive(serde::Serialize)]
 struct Spec {
     convention: kata_model::Convention,
@@ -572,7 +641,7 @@ fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         ops: kata_ops::OPS,
     })
     .expect("specs serialize");
-    py.import("json")?.call_method1("loads", (text,))
+    loads(py, &text)
 }
 
 #[pymodule]
@@ -586,6 +655,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Diff>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;
+    module.add_function(wrap_pyfunction!(export, module)?)?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     Ok(())
 }

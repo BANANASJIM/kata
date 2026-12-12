@@ -14,6 +14,7 @@ categories = ["graphics", "game-development"]
 [workspace.dependencies]
 kata-model = { path = "crates/kata-model" }
 kata-lib = { path = "crates/kata-lib" }
+kata-export = { path = "crates/kata-export" }
 kata-ops = { path = "crates/kata-ops" }
 bytemuck = "1.25.2"
 gltf = { version = "1.4.1", features = ["extras", "names"] }

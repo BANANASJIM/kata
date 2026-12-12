@@ -34,6 +34,12 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "model export",
+        ops: &["export", "load"],
+        positional: &["file", "out"],
+        flags: &["profile", "mapping", "meta", "format"],
+    },
+    Verb {
         words: "model diff",
         ops: &["diff"],
         positional: &["old", "new"],
@@ -62,7 +68,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
 const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, or is not valid glTF
-  2  usage: unknown verb or flag, bad path, or no such part or field; fix the command";
+  2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command";
 
 enum Failure {
     Usage(String),
@@ -175,10 +181,28 @@ fn run(args: &[String]) -> Result<String, Failure> {
             kata_ops::save(&tree, Path::new(positional[1]))?;
             json!(report)
         }
+        "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         _ => json!({"convention": CONVENTION, "ops": OPS}),
     };
     render(&data, format)
+}
+
+fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let flag = |name: &str| {
+        flags
+            .get(name)
+            .ok_or_else(|| Failure::Usage(format!("model export needs --{name}=VALUE")))
+    };
+    let io = |file: &str| {
+        let file = file.to_owned();
+        move |source| Failure::Ops(Error::Io { file, source })
+    };
+    let read = |file: &String| std::fs::read_to_string(file).map_err(io(file));
+    let meta = flags.get("meta").map(read).transpose()?;
+    let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, &read(flag("mapping")?)?, meta.as_deref())?;
+    std::fs::write(out, bytes).map_err(io(out))?;
+    Ok(json!(manifest))
 }
 
 fn summary(path: &str, mesh: &Mesh) -> Value {

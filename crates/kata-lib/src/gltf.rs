@@ -1,16 +1,18 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use gltf::accessor::{Dimensions, Iter};
 use gltf::binary::{Glb, Header};
+use gltf::image::Source;
 use gltf::json::accessor::{ComponentType, Type};
 use gltf::json::mesh::Semantic;
 use gltf::json::validation::Checked;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
-    Attribute, Column, EXTRAS_SCHEMA, Extras, KataExtras, Mesh, Morph, PartTree, PathError, Report, SemanticPath,
-    Skeleton,
+    Attribute, Column, EXTRAS_SCHEMA, Extras, Image, KataExtras, Material, Mesh, Morph, PartTree, PathError, Report,
+    SemanticPath, Skeleton,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,6 +35,9 @@ struct MeshExtras {
     target_names: Vec<String>,
 }
 
+const MTOON: &str = "VRMC_materials_mtoon";
+const MTOON_SPEC_VERSION: &str = "1.0";
+
 const CORE: [Semantic; 5] = [
     Semantic::Positions,
     Semantic::Normals,
@@ -49,22 +54,9 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         losses: dropped_document_parts(&document),
         ..Report::default()
     };
+    let library = read_library(bytes, &document, &buffers, &mut report)?;
 
-    let skins: Vec<_> = document.skins().collect();
-    let skeleton = match skins.as_slice() {
-        [] => None,
-        [skin] => Some(read_skeleton(skin, &document, data, &mut report)?),
-        _ => {
-            return Err(Error::Unsupported(format!(
-                "file has {} skins; Kata reads at most one",
-                skins.len()
-            )));
-        }
-    };
-    let joints: Vec<usize> = skins
-        .iter()
-        .flat_map(|skin| skin.joints().map(|joint| joint.index()))
-        .collect();
+    let (skeleton, joints) = read_skins(&document, data, &mut report)?;
 
     let mut parts = BTreeMap::new();
     let mut named_by_gltf = 0;
@@ -122,6 +114,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 continue;
             }
             let mut part = read_primitive(primitive, &path, &mesh_extras, data, &mut report)?;
+            part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
@@ -138,7 +131,160 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             "paths of {named_by_gltf} glTF nodes derived from their names (no Kata extras)"
         ));
     }
-    Ok((PartTree { parts, skeleton }, report))
+    let tree = PartTree {
+        parts,
+        skeleton,
+        materials: library.materials,
+        images: library.images,
+    };
+    Ok((tree, report))
+}
+
+fn read_skins<'s>(
+    document: &Document,
+    data: impl Clone + Fn(gltf::Buffer) -> Option<&'s [u8]>,
+    report: &mut Report,
+) -> Result<(Option<Skeleton>, Vec<usize>), Error> {
+    let skins: Vec<_> = document.skins().collect();
+    let skeleton = match skins.as_slice() {
+        [] => None,
+        [skin] => Some(read_skeleton(skin, document, data, report)?),
+        _ => {
+            return Err(Error::Unsupported(format!(
+                "file has {} skins; Kata reads at most one",
+                skins.len()
+            )));
+        }
+    };
+    let joints: Vec<usize> = skins
+        .iter()
+        .flat_map(|skin| skin.joints().map(|joint| joint.index()))
+        .collect();
+    Ok((skeleton, joints))
+}
+
+struct Library {
+    materials: BTreeMap<String, Material>,
+    images: BTreeMap<String, Image>,
+    names: Vec<String>,
+}
+
+fn name_of(
+    given: Option<&str>,
+    kind: &str,
+    index: usize,
+    taken: &[String],
+    report: &mut Report,
+) -> Result<String, Error> {
+    let name = given.map_or_else(
+        || {
+            let name = format!("{kind}{index}");
+            report
+                .defaults
+                .push(format!("{kind} {index} has no name; named {name}"));
+            name
+        },
+        str::to_owned,
+    );
+    if taken.contains(&name) {
+        return Err(Error::Unsupported(format!(
+            "two {kind}s are named {name:?}; rename one so names differ"
+        )));
+    }
+    Ok(name)
+}
+
+fn swap_key(
+    value: &mut Value,
+    from: &str,
+    to: &str,
+    convert: &dyn Fn(Value) -> Result<Value, Error>,
+) -> Result<(), Error> {
+    match value {
+        Value::Object(map) => {
+            if let Some(old) = map.remove(from) {
+                map.insert(to.into(), convert(old)?);
+            }
+            map.values_mut().try_for_each(|item| swap_key(item, from, to, convert))
+        }
+        Value::Array(items) => items.iter_mut().try_for_each(|item| swap_key(item, from, to, convert)),
+        _ => Ok(()),
+    }
+}
+
+fn read_library(
+    bytes: &[u8],
+    document: &Document,
+    buffers: &[gltf::buffer::Data],
+    report: &mut Report,
+) -> Result<Library, Error> {
+    let json = Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |glb| glb.json);
+    let root: Value = serde_json::from_slice(&json)?;
+    let mut images = BTreeMap::new();
+    let mut image_names = Vec::new();
+    for image in document.images() {
+        let name = name_of(image.name(), "image", image.index(), &image_names, report)?;
+        let Source::View { view, mime_type } = image.source() else {
+            return Err(Error::Unsupported(format!(
+                "image {name:?} is stored by uri; embed it in a GLB, which Kata reads images from"
+            )));
+        };
+        let start = view.offset();
+        let data = &buffers[view.buffer().index()][start..start + view.length()];
+        images.insert(
+            name.clone(),
+            Image {
+                mime_type: mime_type.into(),
+                data: data.into(),
+            },
+        );
+        image_names.push(name);
+    }
+    let texture_names: Vec<&String> = document
+        .textures()
+        .map(|texture| &image_names[texture.source().index()])
+        .collect();
+    let mut materials = BTreeMap::new();
+    let mut names = Vec::new();
+    for (index, mut value) in root
+        .get("materials")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .enumerate()
+    {
+        let map = value.as_object_mut().expect("glTF materials are objects");
+        let name = name_of(
+            map.remove("name").as_ref().and_then(Value::as_str),
+            "material",
+            index,
+            &names,
+            report,
+        )?;
+        if map.remove("extras").is_some() {
+            report.losses.push(format!("dropped extras of material {name:?}"));
+        }
+        if let Some(Value::Object(mut mtoon)) = map
+            .remove("extensions")
+            .and_then(|mut extensions| extensions.get_mut(MTOON).map(Value::take))
+        {
+            mtoon.remove("specVersion");
+            map.insert("mtoon".into(), mtoon.into());
+        }
+        swap_key(&mut value, "index", "image", &|texture| {
+            Ok(json!(texture_names[serde_json::from_value::<usize>(texture)?]))
+        })?;
+        let material =
+            serde_json::from_value(value).map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
+        materials.insert(name.clone(), material);
+        names.push(name);
+    }
+    Ok(Library {
+        materials,
+        images,
+        names,
+    })
 }
 
 fn read_primitive<'s>(
@@ -358,18 +504,17 @@ fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
 fn dropped_document_parts(document: &Document) -> Vec<String> {
     let root = document.as_json();
     let mut warnings: Vec<String> = [
-        ("materials", root.materials.len()),
-        ("textures", root.textures.len()),
-        ("images", root.images.len()),
+        ("samplers", root.samplers.len()),
         ("animations", root.animations.len()),
         ("cameras", root.cameras.len()),
     ]
     .into_iter()
     .filter(|(_, count)| *count > 0)
-    .map(|(what, count)| format!("dropped {count} {what} (Kata M0 keeps geometry, skeleton, skin and morphs)"))
+    .map(|(what, count)| format!("dropped {count} {what} (Kata keeps geometry, skeleton, skin, morphs and materials)"))
     .collect();
-    if !root.extensions_used.is_empty() {
-        warnings.push(format!("dropped extensions {:?}", root.extensions_used));
+    let extensions: Vec<_> = root.extensions_used.iter().filter(|name| *name != MTOON).collect();
+    if !extensions.is_empty() {
+        warnings.push(format!("dropped extensions {extensions:?}"));
     }
     let extras = [("file", &root.extras), ("asset", &root.asset.extras)].into_iter();
     let scenes = root.scenes.iter().map(|scene| ("scene", &scene.extras));
@@ -385,7 +530,54 @@ fn dropped_document_parts(document: &Document) -> Vec<String> {
     warnings
 }
 
+pub struct Built {
+    pub root: Value,
+    pub bin: Vec<u8>,
+    pub part_nodes: BTreeMap<SemanticPath, usize>,
+}
+
+impl Built {
+    pub fn to_glb(&self) -> Result<Vec<u8>, Error> {
+        let glb = Glb {
+            header: Header {
+                magic: *b"glTF",
+                version: 2,
+                length: 0,
+            },
+            json: serde_json::to_vec(&self.root)?.into(),
+            bin: (!self.bin.is_empty()).then_some(Cow::Borrowed(self.bin.as_slice())),
+        };
+        let mut bytes = Vec::new();
+        glb.to_writer(&mut bytes)?;
+        Ok(bytes)
+    }
+}
+
 pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
+    build(tree)?.to_glb()
+}
+
+fn material_json(name: &str, material: &Material, images: &BTreeMap<&str, usize>) -> Result<Value, Error> {
+    let mut value = material.to_json();
+    swap_key(&mut value, "image", "index", &|image| {
+        let image = image.as_str().unwrap_or_default();
+        images.get(image).map(|index| json!(index)).ok_or_else(|| {
+            let known: Vec<_> = images.keys().collect();
+            Error::Unsupported(format!(
+                "material {name:?} uses image {image:?}; images: {known:?} (add it with with_image)"
+            ))
+        })
+    })?;
+    if let Some(mtoon) = value.as_object_mut().and_then(|map| map.remove("mtoon")) {
+        let mut mtoon = mtoon;
+        mtoon["specVersion"] = json!(MTOON_SPEC_VERSION);
+        value["extensions"] = json!({ MTOON: mtoon });
+    }
+    value["name"] = json!(name);
+    Ok(value)
+}
+
+pub fn build(tree: &PartTree) -> Result<Built, Error> {
     let mut out = Out::default();
     let mut nodes = Vec::new();
     let mut scene = Vec::new();
@@ -415,14 +607,45 @@ pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
         );
     }
     let mut meshes = Vec::new();
+    let mut part_nodes = BTreeMap::new();
     for (path, mesh) in &tree.parts {
         let mut node = json!({"name": path, "mesh": meshes.len(), "extras": node_extras(path, mesh)?});
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);
         }
-        meshes.push(out.mesh(path, mesh)?);
+        let material = mesh
+            .material
+            .as_ref()
+            .map(|name| {
+                tree.materials.keys().position(|known| known == name).ok_or_else(|| {
+                    let known: Vec<_> = tree.materials.keys().collect();
+                    Error::Unsupported(format!(
+                        "part {path} uses material {name:?}; materials: {known:?} (add it with with_material)"
+                    ))
+                })
+            })
+            .transpose()?;
+        meshes.push(out.mesh(path, mesh, material)?);
         scene.push(nodes.len());
+        part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
+    }
+    let image_index: BTreeMap<&str, usize> = tree
+        .images
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name.as_str(), index))
+        .collect();
+    let materials = tree
+        .materials
+        .iter()
+        .map(|(name, material)| material_json(name, material, &image_index))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut images = Vec::new();
+    let mut textures = Vec::new();
+    for (name, image) in &tree.images {
+        textures.push(json!({"source": images.len()}));
+        images.push(json!({"bufferView": out.view(&image.data), "mimeType": image.mime_type, "name": name}));
     }
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
@@ -433,6 +656,9 @@ pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
         ("nodes", nodes),
         ("meshes", meshes),
         ("skins", skins),
+        ("materials", materials),
+        ("textures", textures),
+        ("images", images),
         ("accessors", out.accessors),
         ("bufferViews", out.views),
     ] {
@@ -443,18 +669,14 @@ pub fn write(tree: &PartTree) -> Result<Vec<u8>, Error> {
     if !out.bin.is_empty() {
         root["buffers"] = json!([{"byteLength": out.bin.len()}]);
     }
-    let glb = Glb {
-        header: Header {
-            magic: *b"glTF",
-            version: 2,
-            length: 0,
-        },
-        json: serde_json::to_vec(&root)?.into(),
-        bin: (!out.bin.is_empty()).then(|| out.bin.into()),
-    };
-    let mut bytes = Vec::new();
-    glb.to_writer(&mut bytes)?;
-    Ok(bytes)
+    if tree.materials.values().any(|material| material.mtoon.is_some()) {
+        root["extensionsUsed"] = json!([MTOON]);
+    }
+    Ok(Built {
+        root,
+        bin: out.bin,
+        part_nodes,
+    })
 }
 
 fn node_extras(path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
@@ -476,13 +698,18 @@ struct Out {
 }
 
 impl Out {
-    fn push<T: bytemuck::Pod>(&mut self, items: &[T], count: usize, ty: Type, component: ComponentType) -> usize {
-        let start = self.bin.len();
-        self.bin.extend_from_slice(bytemuck::cast_slice(items));
+    fn view(&mut self, bytes: &[u8]) -> usize {
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         self.views
-            .push(json!({"buffer": 0, "byteOffset": start, "byteLength": self.bin.len() - start}));
+            .push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()}));
+        self.bin.extend_from_slice(bytes);
+        self.views.len() - 1
+    }
+
+    fn push<T: bytemuck::Pod>(&mut self, items: &[T], count: usize, ty: Type, component: ComponentType) -> usize {
+        let view = self.view(bytemuck::cast_slice(items));
         self.accessors.push(json!({
-            "bufferView": self.views.len() - 1,
+            "bufferView": view,
             "componentType": component.as_gl_enum(),
             "count": count,
             "type": ty,
@@ -502,7 +729,7 @@ impl Out {
         index
     }
 
-    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
+    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Result<Value, Error> {
         let mut attributes = serde_json::Map::new();
         let mut put = |semantic: &Semantic, accessor: usize| attributes.insert(semantic.to_string(), json!(accessor));
         put(&Semantic::Positions, self.vec3(&mesh.positions));
@@ -555,6 +782,9 @@ impl Out {
             put(&semantic, self.push(&attribute.values, count, ty, ComponentType::F32));
         }
         let mut primitive = json!({"attributes": attributes, "indices": self.push(&mesh.indices, mesh.indices.len() * 3, Type::Scalar, ComponentType::U32)});
+        if let Some(material) = material {
+            primitive["material"] = json!(material);
+        }
         let mut mesh_json = json!({"name": path, "primitives": []});
         if !mesh.morphs.is_empty() {
             let mut targets = Vec::new();

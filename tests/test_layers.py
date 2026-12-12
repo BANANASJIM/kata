@@ -1,6 +1,6 @@
 from typing import Any
 
-LAYERS = {"kata-model": 0, "kata-lib": 1, "kata-ops": 3, "kata-py": 4, "kata-cli": 4}
+LAYERS = {"kata-model": 0, "kata-lib": 1, "kata-export": 2, "kata-ops": 3, "kata-py": 4, "kata-cli": 4}
 
 
 def test_crates_depend_only_on_lower_layers(cargo_metadata: dict[str, Any]) -> None:

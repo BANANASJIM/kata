@@ -12,17 +12,19 @@ pip = "==26.3.1"
 ruff = "==0.17.6"
 mypy = "==2.4.1"
 pytest = "==9.2.0"
+nodejs = "==24.22.3"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"
 clippy = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 test-rs = "cargo test --workspace --locked"
 develop = "maturin develop --locked"
+vrm-validator = "npm ci --ignore-scripts --prefix tools/vrm-validator"
 cli = "cargo build -p kata-cli --locked"
 fmt-check = "ruff format --check ."
 lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"] }
-test = { cmd = "pytest -q", depends-on = ["develop", "cli"] }
+test = { cmd = "pytest -q", depends-on = ["develop", "cli", "vrm-validator"] }
 check = { depends-on = ["fmt-rs", "clippy", "test-rs", "fmt-check", "lint", "types", "stubtest", "test"] }
 wheel = "maturin build --release --locked --out dist"

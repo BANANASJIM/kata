@@ -216,6 +216,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-export"
+version = "0.1.0"
+dependencies = [
+ "kata-lib",
+ "kata-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-lib"
 version = "0.1.0"
 dependencies = [
@@ -232,6 +243,7 @@ name = "kata-model"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -240,8 +252,10 @@ name = "kata-ops"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "kata-export",
  "kata-lib",
  "kata-model",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]

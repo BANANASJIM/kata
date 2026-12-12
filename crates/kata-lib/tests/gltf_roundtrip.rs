@@ -1,10 +1,77 @@
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{Anchor, Attribute, Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use kata_model::{Anchor, Attribute, Image, Material, Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use serde_json::json;
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
+}
+
+fn materials() -> BTreeMap<String, Material> {
+    let texture = |image: &str| json!({"image": image, "texCoord": 1});
+    let full = json!({
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.1, 0.2, 0.3, 0.5],
+            "baseColorTexture": texture("albedo"),
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.85,
+            "metallicRoughnessTexture": texture("albedo"),
+        },
+        "normalTexture": {"image": "normal", "scale": 0.7},
+        "occlusionTexture": {"image": "albedo", "strength": 0.4},
+        "emissiveTexture": texture("albedo"),
+        "emissiveFactor": [0.0, 0.5, 1.0],
+        "alphaMode": "MASK",
+        "alphaCutoff": 0.25,
+        "doubleSided": true,
+        "mtoon": {
+            "transparentWithZWrite": true,
+            "renderQueueOffsetNumber": -3,
+            "shadeColorFactor": [0.9, 0.8, 0.7],
+            "shadeMultiplyTexture": texture("albedo"),
+            "shadingShiftFactor": -0.1,
+            "shadingShiftTexture": {"image": "normal", "scale": 0.3},
+            "shadingToonyFactor": 0.95,
+            "giEqualizationFactor": 0.5,
+            "matcapFactor": [1.0, 0.9, 0.8],
+            "matcapTexture": texture("normal"),
+            "parametricRimColorFactor": [0.1, 0.1, 0.1],
+            "rimMultiplyTexture": texture("normal"),
+            "rimLightingMixFactor": 0.6,
+            "parametricRimFresnelPowerFactor": 4.0,
+            "parametricRimLiftFactor": 0.05,
+            "outlineWidthMode": "worldCoordinates",
+            "outlineWidthFactor": 0.002,
+            "outlineWidthMultiplyTexture": texture("albedo"),
+            "outlineColorFactor": [0.0, 0.0, 0.1],
+            "outlineLightingMixFactor": 0.8,
+            "uvAnimationMaskTexture": texture("normal"),
+            "uvAnimationScrollXSpeedFactor": 0.1,
+            "uvAnimationScrollYSpeedFactor": -0.1,
+            "uvAnimationRotationSpeedFactor": 0.2,
+        },
+    });
+    let sparse = json!({"pbrMetallicRoughness": {"roughnessFactor": 0.5}});
+    BTreeMap::from([
+        ("skin".to_owned(), serde_json::from_value(full).expect("full material")),
+        (
+            "plain".to_owned(),
+            serde_json::from_value(sparse).expect("sparse material"),
+        ),
+        ("empty".to_owned(), Material::default()),
+    ])
+}
+
+fn images() -> BTreeMap<String, Image> {
+    let image = |mime_type: &str, data: &[u8]| Image {
+        mime_type: mime_type.into(),
+        data: data.into(),
+    };
+    BTreeMap::from([
+        ("albedo".to_owned(), image("image/png", &[137, 80, 78, 71, 1, 2, 3])),
+        ("normal".to_owned(), image("image/jpeg", &[255, 216, 255, 0])),
+    ])
 }
 
 fn skinned_character() -> PartTree {
@@ -47,6 +114,7 @@ fn skinned_character() -> PartTree {
             ),
         ],
         regions: BTreeMap::from([("scalp".into(), [1u32].into())]),
+        material: Some("skin".into()),
         landmarks: BTreeMap::from([(
             "brow".into(),
             Anchor {
@@ -91,6 +159,8 @@ fn skinned_character() -> PartTree {
     PartTree {
         parts: BTreeMap::from([(path("head.face"), mesh.clone()), (path("hair.bangs.L"), mesh)]),
         skeleton: Some(skeleton),
+        materials: materials(),
+        images: images(),
     }
 }
 
@@ -102,6 +172,27 @@ fn skinned_morphed_mesh_round_trips_bit_identically() {
     assert_eq!(format!("{tree:?}"), format!("{back:?}"));
     assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
     assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
+}
+
+#[test]
+fn dangling_material_names_the_part_and_fix() {
+    let mut tree = skinned_character();
+    tree.materials.remove("skin");
+    let error = gltf::write(&tree).expect_err("dangling").to_string();
+    assert!(
+        error.contains("uses material \"skin\"") && error.contains("with_material"),
+        "{error}"
+    );
+}
+
+#[test]
+fn material_values_are_kept_as_written() {
+    let tree = skinned_character();
+    let bytes = gltf::write(&tree).expect("write");
+    let (back, _) = gltf::read(&bytes, None).expect("read");
+    assert_eq!(back.materials, tree.materials);
+    assert_eq!(back.images, tree.images);
+    assert_eq!(back.parts[&path("hair.bangs.L")].material.as_deref(), Some("skin"));
 }
 
 #[test]
