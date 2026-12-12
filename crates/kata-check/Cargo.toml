@@ -1,0 +1,22 @@
+[package]
+name = "kata-check"
+description = "Kata L2: multi-pose checks of a character: part intersections, relation violations, coverage and baseline delta"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+kata-kernel.workspace = true
+kata-lib.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

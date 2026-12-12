@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "poses": [
+    {"name": "rest"},
+    {"name": "arms_out", "joints": {"UpperArm.L": {"axis": [0, 0, 1], "degrees": 40}, "UpperArm.R": {"axis": [0, 0, 1], "degrees": -40}}},
+    {"name": "arms_raised", "joints": {"Clavicle.L": {"axis": [0, 0, 1], "degrees": 15}, "UpperArm.L": {"axis": [0, 0, 1], "degrees": 100}, "LowerArm.L": {"axis": [0, 0, 1], "degrees": 20}, "Clavicle.R": {"axis": [0, 0, 1], "degrees": -15}, "UpperArm.R": {"axis": [0, 0, 1], "degrees": -100}, "LowerArm.R": {"axis": [0, 0, 1], "degrees": -20}}},
+    {"name": "arms_forward", "joints": {"UpperArm.L": {"axis": [1, 0, 0], "degrees": -80}, "UpperArm.R": {"axis": [1, 0, 0], "degrees": -80}, "LowerArm.L": {"axis": [1, 0, 0], "degrees": -30}, "LowerArm.R": {"axis": [1, 0, 0], "degrees": -30}}},
+    {"name": "head_turn_left", "joints": {"Neck": {"axis": [0, 1, 0], "degrees": 15}, "Head": {"axis": [0, 1, 0], "degrees": 45}}},
+    {"name": "head_turn_right", "joints": {"Neck": {"axis": [0, 1, 0], "degrees": -15}, "Head": {"axis": [0, 1, 0], "degrees": -45}}},
+    {"name": "head_down", "joints": {"Neck": {"axis": [1, 0, 0], "degrees": 10}, "Head": {"axis": [1, 0, 0], "degrees": 25}}},
+    {"name": "head_up", "joints": {"Neck": {"axis": [1, 0, 0], "degrees": -10}, "Head": {"axis": [1, 0, 0], "degrees": -25}}},
+    {"name": "squat_30", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -20}, "Shin.L": {"axis": [1, 0, 0], "degrees": 30}, "Foot.L": {"axis": [1, 0, 0], "degrees": -10}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -20}, "Shin.R": {"axis": [1, 0, 0], "degrees": 30}, "Foot.R": {"axis": [1, 0, 0], "degrees": -10}}},
+    {"name": "squat_45", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -30}, "Shin.L": {"axis": [1, 0, 0], "degrees": 45}, "Foot.L": {"axis": [1, 0, 0], "degrees": -15}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -30}, "Shin.R": {"axis": [1, 0, 0], "degrees": 45}, "Foot.R": {"axis": [1, 0, 0], "degrees": -15}}},
+    {"name": "squat_60", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -40}, "Shin.L": {"axis": [1, 0, 0], "degrees": 60}, "Foot.L": {"axis": [1, 0, 0], "degrees": -20}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -40}, "Shin.R": {"axis": [1, 0, 0], "degrees": 60}, "Foot.R": {"axis": [1, 0, 0], "degrees": -20}}},
+    {"name": "squat_75", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -50}, "Shin.L": {"axis": [1, 0, 0], "degrees": 75}, "Foot.L": {"axis": [1, 0, 0], "degrees": -25}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -50}, "Shin.R": {"axis": [1, 0, 0], "degrees": 75}, "Foot.R": {"axis": [1, 0, 0], "degrees": -25}}},
+    {"name": "squat_90", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -60}, "Shin.L": {"axis": [1, 0, 0], "degrees": 90}, "Foot.L": {"axis": [1, 0, 0], "degrees": -30}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -60}, "Shin.R": {"axis": [1, 0, 0], "degrees": 90}, "Foot.R": {"axis": [1, 0, 0], "degrees": -30}}},
+    {"name": "squat_105", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -70}, "Shin.L": {"axis": [1, 0, 0], "degrees": 105}, "Foot.L": {"axis": [1, 0, 0], "degrees": -35}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -70}, "Shin.R": {"axis": [1, 0, 0], "degrees": 105}, "Foot.R": {"axis": [1, 0, 0], "degrees": -35}}},
+    {"name": "squat_120", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -80}, "Shin.L": {"axis": [1, 0, 0], "degrees": 120}, "Foot.L": {"axis": [1, 0, 0], "degrees": -40}, "Thigh.R": {"axis": [1, 0, 0], "degrees": -80}, "Shin.R": {"axis": [1, 0, 0], "degrees": 120}, "Foot.R": {"axis": [1, 0, 0], "degrees": -40}}},
+    {"name": "leg_forward_left", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -60}}},
+    {"name": "leg_forward_right", "joints": {"Thigh.R": {"axis": [1, 0, 0], "degrees": -60}}},
+    {"name": "aa", "morphs": {"aa": 1.0}},
+    {"name": "blink", "morphs": {"blink": 1.0}}
+  ]
+}

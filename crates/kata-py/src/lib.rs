@@ -548,6 +548,16 @@ impl Character {
         self.0.skeleton.clone().map(Skeleton)
     }
 
+    fn with_relations(&self, relations: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let relations = from_python(relations, "relations")?;
+        Ok(Self(kata_ops::with_relations(&self.0, relations)))
+    }
+
+    #[getter]
+    fn relations<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.relations)
+    }
+
     fn save(&self, py: Python<'_>, file: PathBuf) -> PyResult<()> {
         py.detach(move || kata_ops::save(&self.0, &file)).map_err(error)
     }
@@ -636,6 +646,38 @@ fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("loads", (text,))
 }
 
+fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
+    kata_ops::from_json(what, &dumps(value)?).map_err(error)
+}
+
+fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bound<'py, PyAny>> {
+    loads(py, &serde_json::to_value(value).expect("values serialize").to_string())
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, poses=None, relations=None, baseline=None))]
+fn check<'py>(
+    py: Python<'py>,
+    character: &Character,
+    poses: Option<&Bound<'py, PyAny>>,
+    relations: Option<&Bound<'py, PyAny>>,
+    baseline: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let poses: Option<kata_ops::PoseSet> = poses.map(|value| from_python(value, "poses")).transpose()?;
+    let relations: Option<kata_model::Relations> =
+        relations.map(|value| from_python(value, "relations")).transpose()?;
+    let baseline: Option<kata_ops::CheckReport> = baseline.map(|value| from_python(value, "baseline")).transpose()?;
+    let report = py
+        .detach(|| kata_ops::check(&character.0, poses.as_ref(), relations.as_ref(), baseline.as_ref()))
+        .map_err(error)?;
+    to_python(py, &report)
+}
+
+#[pyfunction]
+fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    py.import("json")?.call_method1("loads", (kata_ops::DEFAULT_POSES,))
+}
+
 #[derive(serde::Serialize)]
 struct Spec {
     convention: kata_model::Convention,
@@ -644,12 +686,13 @@ struct Spec {
 
 #[pyfunction]
 fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let text = serde_json::to_string(&Spec {
-        convention: kata_model::CONVENTION,
-        ops: kata_ops::OPS,
-    })
-    .expect("specs serialize");
-    loads(py, &text)
+    to_python(
+        py,
+        &Spec {
+            convention: kata_model::CONVENTION,
+            ops: kata_ops::OPS,
+        },
+    )
 }
 
 #[pymodule]
@@ -665,5 +708,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(diff, module)?)?;
     module.add_function(wrap_pyfunction!(export, module)?)?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
+    module.add_function(wrap_pyfunction!(check, module)?)?;
+    module.add_function(wrap_pyfunction!(default_poses, module)?)?;
     Ok(())
 }

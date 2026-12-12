@@ -4,11 +4,14 @@ use std::io::Read;
 use std::path::Path;
 
 use bytemuck::Pod;
+pub use kata_check::{DEFAULT_POSES, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Mapping, Profile};
 use kata_lib::gltf;
 use kata_model::{
-    Diff, Footprint, IMAGE_MIME_TYPES, Image, Material, Mesh, OpSpec, Param, PartTree, Report, SemanticPath, Skeleton,
+    Diff, Footprint, IMAGE_MIME_TYPES, Image, Material, Mesh, OpSpec, Param, PartTree, Relations, Report, SemanticPath,
+    Skeleton,
 };
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +62,11 @@ const fn op(
 
 const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
 const NAME: Param = param("name", "name of the material or image");
+const RELATIONS: Param = param(
+    "relations",
+    "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}]}; \
+     an allowed contact covers every part at or under a and b",
+);
 const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
 
 pub const OPS: &[OpSpec] = &[
@@ -157,6 +165,54 @@ pub const OPS: &[OpSpec] = &[
                 )
             },
         ],
+        &[],
+    ),
+    op(
+        "with_relations",
+        "Return a new character with these relations; save keeps them",
+        &[RELATIONS],
+        &["relations/*"],
+    ),
+    op(
+        "check",
+        "Pose the character through each pose and report: part pairs whose triangles cross, located by faces, \
+         regions, joints and a point (touching and coplanar overlap do not count; nor do crossings within one \
+         part); rigid attachments that drift past their tolerance; coverage, including joints no pose turned; \
+         and, given a baseline report, per pair what rose or fell. problems counts findings other than allowed \
+         contacts",
+        &[
+            param("character", "the character, as loaded"),
+            Param {
+                default: Some("None"),
+                ..param(
+                    "poses",
+                    "pose set {schema: 1, poses: [{name, joints: {JOINT: {axis: [x, y, z], degrees}}, \
+                     morphs: {NAME: weight}}]}, a JSON file in the CLI; each turn is about a model axis \
+                     through the joint, on top of the rest pose; None is default_poses",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "relations",
+                    "same shape as with_relations takes (kata spec shows it), a JSON file in the CLI; None uses the \
+                     character's own",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "baseline",
+                    "an earlier check report to compare against, a JSON file in the CLI",
+                )
+            },
+        ],
+        &[],
+    ),
+    op(
+        "default_poses",
+        "The bundled pose set check uses when given none",
+        &[],
         &[],
     ),
     op(
@@ -338,6 +394,29 @@ pub fn export(tree: &PartTree, profile: &str, mapping: &str, meta: Option<&str>)
             .map_or_else(|| Ok(Map::new()), serde_json::from_str)
             .map_err(invalid("meta"))?,
     )?)
+}
+
+#[must_use]
+pub fn with_relations(tree: &PartTree, relations: Relations) -> PartTree {
+    PartTree {
+        relations,
+        ..tree.clone()
+    }
+}
+
+pub fn check(
+    tree: &PartTree,
+    poses: Option<&PoseSet>,
+    relations: Option<&Relations>,
+    baseline: Option<&CheckReport>,
+) -> Result<CheckReport, Error> {
+    let poses = poses.cloned().unwrap_or_else(kata_check::default_poses);
+    kata_check::check(tree, &poses, relations.unwrap_or(&tree.relations), baseline)
+        .map_err(|error| Error::Input(error.to_string()))
+}
+
+pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
+    serde_json::from_str(text).map_err(|error| Error::Input(format!("{what}: {error}")))
 }
 
 #[must_use]
@@ -525,6 +604,11 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
             format!("images/{name}/mime_type"),
             Cow::Borrowed(image.mime_type.as_bytes()),
         );
+    }
+    if let serde_json::Value::Object(relations) = serde_json::to_value(&tree.relations).expect("relations serialize") {
+        for (field, value) in relations {
+            fields.insert(format!("relations/{field}"), Cow::Owned(value.to_string().into_bytes()));
+        }
     }
     if let Some(skeleton) = &tree.skeleton {
         let names = skeleton

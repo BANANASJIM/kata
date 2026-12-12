@@ -1,3 +1,37 @@
-from kata._kata import Character, Diff, Morph, Part, Report, Skeleton, diff, export, load, spec
+from kata._kata import (
+    Character,
+    Diff,
+    Morph,
+    Part,
+    Report,
+    Skeleton,
+    check,
+    default_poses,
+    diff,
+    evaluate,
+    export,
+    intersecting_faces,
+    load,
+    pose,
+    spec,
+    world_matrices,
+)
 
-__all__ = ["Character", "Diff", "Morph", "Part", "Report", "Skeleton", "diff", "export", "load", "spec"]
+__all__ = [
+    "Character",
+    "Diff",
+    "Morph",
+    "Part",
+    "Report",
+    "Skeleton",
+    "check",
+    "default_poses",
+    "diff",
+    "evaluate",
+    "export",
+    "intersecting_faces",
+    "load",
+    "pose",
+    "spec",
+    "world_matrices",
+]

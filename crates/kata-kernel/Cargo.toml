@@ -1,0 +1,19 @@
+[package]
+name = "kata-kernel"
+description = "Kata L1: pure algorithms shared across domains, starting with LBS and morph posing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

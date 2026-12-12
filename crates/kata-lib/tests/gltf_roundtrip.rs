@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{Anchor, Attribute, Image, Material, Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use kata_model::{
+    AllowedContact, Anchor, Attribute, Image, Material, Mesh, Morph, PartTree, Relations, RigidAttachment,
+    SemanticPath, Skeleton,
+};
 use serde_json::json;
 
 fn path(text: &str) -> SemanticPath {
@@ -161,6 +164,18 @@ fn skinned_character() -> PartTree {
         skeleton: Some(skeleton),
         materials: materials(),
         images: images(),
+        relations: Relations {
+            allowed_contacts: vec![AllowedContact {
+                a: path("hair"),
+                b: path("head.face"),
+            }],
+            rigid_attachments: vec![RigidAttachment {
+                part: path("hair.bangs.L"),
+                region: Some("scalp".into()),
+                joint: path("head"),
+                tolerance: 0.001,
+            }],
+        },
     }
 }
 

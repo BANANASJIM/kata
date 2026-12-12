@@ -60,6 +60,33 @@ pub struct PartTree {
     pub skeleton: Option<Skeleton>,
     pub materials: BTreeMap<String, Material>,
     pub images: BTreeMap<String, Image>,
+    pub relations: Relations,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Relations {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_contacts: Vec<AllowedContact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rigid_attachments: Vec<RigidAttachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedContact {
+    pub a: SemanticPath,
+    pub b: SemanticPath,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RigidAttachment {
+    pub part: SemanticPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    pub joint: SemanticPath,
+    pub tolerance: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -112,6 +139,19 @@ pub struct KataExtras {
     pub regions: BTreeMap<String, Column<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub landmarks: BTreeMap<String, Anchor>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct FileExtras {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kata: Option<KataFile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct KataFile {
+    pub schema: u32,
+    #[serde(default)]
+    pub relations: Relations,
 }
 
 #[derive(Debug, Serialize)]

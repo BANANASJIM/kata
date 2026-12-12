@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use kata_model::{CONVENTION, Mesh, PartTree};
 use kata_ops::{Error, OPS};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 struct Verb {
@@ -46,6 +47,18 @@ const VERBS: &[Verb] = &[
         flags: &["format"],
     },
     Verb {
+        words: "check run",
+        ops: &["check", "load"],
+        positional: &["file"],
+        flags: &["poses", "relations", "baseline", "format"],
+    },
+    Verb {
+        words: "check poses",
+        ops: &["default_poses"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
         words: "spec",
         ops: &[],
         positional: &[],
@@ -61,18 +74,20 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
     (
         "format",
-        "json (default) | jsonl | csv | tsv; the last three print a list one record per line",
+        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check run: its findings)",
     ),
 ];
 
 const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, or is not valid glTF
-  2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command";
+  2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
+  3  check run found problems: with --baseline, some count rose against it; without, findings other than allowed contacts; the report is on stdout";
 
 enum Failure {
     Usage(String),
     Ops(Error),
+    Found(String),
 }
 
 impl From<Error> for Failure {
@@ -83,23 +98,20 @@ impl From<Error> for Failure {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let print = |output: String, code| match std::io::stdout().lock().write_all(output.as_bytes()) {
+        Ok(()) => ExitCode::from(code),
+        Err(_) => ExitCode::from(1),
+    };
+    let fail = |code, reason, message: String| {
+        eprintln!("{}", json!({"code": reason, "message": message}));
+        ExitCode::from(code)
+    };
     match run(&args) {
-        Ok(output) => {
-            let mut stdout = std::io::stdout().lock();
-            match stdout.write_all(output.as_bytes()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::from(1),
-            }
-        }
-        Err(failure) => {
-            let (code, reason, message) = match failure {
-                Failure::Usage(message) | Failure::Ops(Error::Input(message)) => (2, "usage", message),
-                Failure::Ops(error @ Error::Gltf(_)) => (1, "gltf", error.to_string()),
-                Failure::Ops(error @ Error::Io { .. }) => (1, "io", error.to_string()),
-            };
-            eprintln!("{}", json!({"code": reason, "message": message}));
-            ExitCode::from(code)
-        }
+        Ok(output) => print(output, 0),
+        Err(Failure::Found(output)) => print(output, 3),
+        Err(Failure::Usage(message) | Failure::Ops(Error::Input(message))) => fail(2, "usage", message),
+        Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
+        Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
     }
 }
 
@@ -183,6 +195,24 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
+        "check run" => {
+            let tree = load(positional[0])?;
+            let report = kata_ops::check(
+                &tree,
+                read_json(&flags, "poses")?.as_ref(),
+                read_json(&flags, "relations")?.as_ref(),
+                read_json(&flags, "baseline")?.as_ref(),
+            )?;
+            let text = serde_json::to_string(&report).expect("reports serialize");
+            let data: Value = kata_ops::from_json("report", &text)?;
+            let output = render(if format == "json" { &data } else { &data["findings"] }, format)?;
+            return if report.problems > 0 {
+                Err(Failure::Found(output))
+            } else {
+                Ok(output)
+            };
+        }
+        "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         _ => json!({"convention": CONVENTION, "ops": OPS}),
     };
     render(&data, format)
@@ -203,6 +233,15 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, &read(flag("mapping")?)?, meta.as_deref())?;
     std::fs::write(out, bytes).map_err(io(out))?;
     Ok(json!(manifest))
+}
+
+fn read_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    let Some(file) = flags.get(flag) else { return Ok(None) };
+    let text = std::fs::read_to_string(file).map_err(|source| Error::Io {
+        file: file.clone(),
+        source,
+    })?;
+    Ok(Some(kata_ops::from_json(&format!("--{flag}={file}"), &text)?))
 }
 
 fn summary(path: &str, mesh: &Mesh) -> Value {
