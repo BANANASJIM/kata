@@ -2,10 +2,17 @@ use parry3d::math::Vector;
 use parry3d::partitioning::BvhNode;
 use parry3d::shape::TriMesh;
 use robust::{Coord3D, orient3d};
+use serde::Serialize;
 
 pub struct Surface(TriMesh);
 
 type Point = Coord3D<f32>;
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Hits {
+    pub crossing: Vec<[u32; 2]>,
+    pub touching: Vec<[u32; 2]>,
+}
 
 #[must_use]
 pub fn surface(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Option<Surface> {
@@ -18,15 +25,56 @@ pub(crate) fn triangles(positions: &[[f32; 3]], faces: Vec<[u32; 3]>) -> Result<
 }
 
 #[must_use]
-pub fn intersecting_faces(a: &Surface, b: &Surface) -> Vec<[u32; 2]> {
-    a.0.bvh()
-        .leaf_pairs(b.0.bvh(), BvhNode::intersects)
-        .filter(|&(i, j)| {
-            let (s, t) = (corners(&a.0, i), corners(&b.0, j));
-            edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))
-        })
-        .map(Into::into)
-        .collect()
+pub fn intersecting_faces(a: &Surface, b: &Surface, touch: f32) -> Hits {
+    classify(a, b, a.0.bvh().leaf_pairs(b.0.bvh(), BvhNode::intersects), touch)
+}
+
+#[must_use]
+pub fn self_intersecting_faces(a: &Surface, touch: f32) -> Hits {
+    let pairs =
+        a.0.bvh()
+            .leaf_pairs(a.0.bvh(), BvhNode::intersects)
+            .filter(|&(i, j)| i < j);
+    classify(a, a, pairs, touch)
+}
+
+fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, touch: f32) -> Hits {
+    let mut hits = Hits::default();
+    for (i, j) in pairs {
+        let (s, t) = (corners(&a.0, i), corners(&b.0, j));
+        if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
+            continue;
+        }
+        let shallow = depth(s, t).min(depth(t, s)) <= f64::from(touch);
+        if shallow {
+            &mut hits.touching
+        } else {
+            &mut hits.crossing
+        }
+        .push([i, j]);
+    }
+    hits
+}
+
+fn depth(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
+    let along = |from: Point, to: Point| [to.x - from.x, to.y - from.y, to.z - from.z].map(f64::from);
+    let (side, other) = (along(a, b), along(a, c));
+    let area = [
+        side[1].mul_add(other[2], -side[2] * other[1]),
+        side[2].mul_add(other[0], -side[0] * other[2]),
+        side[0].mul_add(other[1], -side[1] * other[0]),
+    ]
+    .iter()
+    .map(|x| x * x)
+    .sum::<f64>()
+    .sqrt();
+    if area <= f64::MIN_POSITIVE {
+        return f64::INFINITY;
+    }
+    let heights = probe.map(|point| orient3d(a, b, c, point) / area);
+    let above = heights.iter().copied().fold(0.0, f64::max);
+    let below = heights.iter().copied().fold(0.0, f64::min);
+    above.min(-below)
 }
 
 fn corners(mesh: &TriMesh, face: u32) -> [Point; 3] {

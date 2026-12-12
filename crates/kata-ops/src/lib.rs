@@ -17,6 +17,7 @@ use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
 use kata_kernel::weights;
 pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
+pub use kata_lib::intersect::Hits;
 pub use kata_lib::mesh::Welded;
 use kata_lib::{gltf, intersect, mesh};
 use kata_model::{
@@ -90,6 +91,13 @@ const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
 const NAME: Param = param("name", "name of the material or image");
 pub const DEFAULT_POSES: &str = include_str!("../../../assets/poses.json");
 pub const RECIPES: &str = include_str!("../../../assets/recipes.json");
+pub const THRESHOLDS: &str = include_str!("../../../assets/check.json");
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Thresholds {
+    touch: f32,
+}
 
 const MAPPING: Param = param(
     "mapping",
@@ -99,8 +107,25 @@ const CHARACTER: Param = param("character", "a character");
 const RELATIONS: Param = param(
     "relations",
     "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}]}; \
-     an allowed contact covers every part at or under a and b",
+     an allowed contact covers every part at or under a and b, a part with itself included; a rigid attachment's \
+     drift is measured on skinning alone, so morphs of the pose move where it is expected too",
 );
+const POSE: Param = param(
+    "pose",
+    "{name, bones: {humanoid bone: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
+     weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
+     bones and expressions resolve through mapping; TURN is {axis: [x, y, z], degrees}, about a model axis through \
+     the joint on top of the rest pose, the axis in the rest-pose model frame and carried by the turns of ancestor joints",
+);
+const TOUCH: Param = Param {
+    default: Some("None"),
+    ..param(
+        "touch",
+        "meters; a crossing pair is touching, not crossing, when neither face reaches more than touch through the \
+         other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is the bundled \
+         touch (default_thresholds)",
+    )
+};
 const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
 const POSITIONS: Param = param("positions", "vertex positions, (N, 3)");
 const FACES: Param = param("faces", "triangles, (F, 3)");
@@ -343,7 +368,9 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "export",
-        "Write a lossy copy in another format and return what it lost; the character is unchanged",
+        "Write a lossy copy in another format and return what it lost or changed; the character is unchanged. A \
+         profile with a rest pose (vrm1: the T-pose VRM 1.0 requires) turns the mapped bones it aims (arms, hands, \
+         fingers) to it and bakes that as the rest, as bake_rest_pose does, and lists each turn",
         &[
             param("character", "a character"),
             param(
@@ -369,20 +396,20 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "check",
-        "Pose the character through each pose and report: part pairs whose triangles cross, located by faces, \
-         regions, joints and a point (touching and coplanar overlap do not count; nor do crossings within one \
-         part); rigid attachments that drift past their tolerance; coverage, including joints no pose turned; \
-         the defaults it used; digests of its inputs; and, given a baseline report, per finding what rose or fell. \
-         problems counts findings other than allowed contacts",
+        "Pose the character through each pose and report: part pairs, and faces within one part, whose triangles \
+         cross (intersection, or contact where allowed), located by faces, regions, joints and a point; crossings \
+         no deeper than touch apart, as touch; rigid attachments that drift past their tolerance (detached); \
+         coverage, including joints no pose turned; the defaults it used; its inputs; and, given a baseline report \
+         of the same schema, per finding what rose or fell, with problem and touch rises counted apart. \
+         Expression poses fold morphs in like any pose. problems counts intersection and detached findings",
         &[
             param("character", "the character, as loaded"),
             Param {
                 default: Some("None"),
                 ..param(
                     "poses",
-                    "pose set {schema: 2, poses: [{name, bones: {humanoid bone: TURN}, joints: {joint: TURN}, \
-                     expressions: {name: weight}, morphs: [{part, morph, weight}]}]}, a JSON file in the CLI; \
-                     bones and expressions resolve through mapping; TURN as in pose; None is default_poses",
+                    "pose set {schema: 2, poses: [POSE]}, a JSON file in the CLI; POSE as in pose; None is \
+                     default_poses",
                 )
             },
             Param {
@@ -396,6 +423,7 @@ pub const OPS: &[OpSpec] = &[
                     "same shape as with_relations takes, a JSON file in the CLI; None uses the character's own",
                 )
             },
+            TOUCH,
             Param {
                 default: Some("None"),
                 ..param(
@@ -494,8 +522,15 @@ pub const OPS: &[OpSpec] = &[
         &[],
     ),
     op(
+        "default_thresholds",
+        "The bundled thresholds check and intersecting_faces use where relations or arguments give none: touch, \
+         in meters, absorbs the rounding of posed positions where two surfaces meet",
+        &[],
+        &[],
+    ),
+    op(
         "default_poses",
-        "The bundled pose set check uses when given none; it names humanoid bones and expressions",
+        "The bundled pose set check uses when given none; it names humanoid bones and VRM preset expressions",
         &[],
         &[],
     ),
@@ -504,15 +539,48 @@ pub const OPS: &[OpSpec] = &[
         "Return a new character with joints turned and morphs applied to positions",
         &[
             CHARACTER,
-            param(
-                "pose",
-                "{name, joints: {joint: TURN}, morphs: [{part, morph, weight}]}, a JSON file in the CLI; TURN is \
-                 {axis: [x, y, z], degrees}, about a model axis through the joint on top of the rest pose, the axis \
-                 in the rest-pose model frame and carried by the turns of ancestor joints",
-            ),
+            POSE,
+            Param {
+                default: Some("None"),
+                ..MAPPING
+            },
         ],
         &["skeleton/rotations", "<part>/positions", "<part>/normals"],
     ),
+    OpSpec {
+        footprint: Footprint {
+            changes: &[
+                "skeleton/rotations",
+                "skeleton/inverse_binds",
+                "<part>/positions",
+                "<part>/normals",
+                "<part>/morphs.*",
+            ],
+            knock_on: &[
+                "the baked character at rest looks as the posed one did; skinning is identity there",
+                "posing it again starts from the baked rest: TURN axes are read in the new rest frame",
+            ],
+            side_effects: &[
+                "morph deltas are turned by the bake pose's skinning, so they match exactly at that pose and \
+                 approximately (as linear blend skinning does) elsewhere",
+            ],
+        },
+        ..op(
+            "bake_rest_pose",
+            "Return a new character whose rest is this pose: joints keep the posed rotations, inverse binds become \
+             the inverse of their posed world matrices, skinned parts take the posed positions and normals, and \
+             morph deltas turn with them; the pose's morphs stay applied, the only change to unskinned parts",
+            &[
+                CHARACTER,
+                POSE,
+                Param {
+                    default: Some("None"),
+                    ..MAPPING
+                },
+            ],
+            &[],
+        )
+    },
     op(
         "evaluate",
         "World positions of every part after skinning (linear blend) with the current skeleton",
@@ -527,12 +595,22 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "intersecting_faces",
-        "Pairs [face of a, face of b] whose triangles cross; touching and coplanar overlap do not count",
+        "Pairs [face of a, face of b] whose triangles cross, by exact predicates (faces that meet without passing \
+         through, and coplanar overlap, do not cross), as {crossing, touching}; touching holds the pairs no deeper \
+         than touch. Without b, faces of a against each other; faces that share a vertex are tested on their \
+         other edges, so a seam of shared or duplicated vertices gives the same result",
         &[
             param("a_positions", "vertex positions of mesh a, (N, 3)"),
             param("a_faces", "triangles of mesh a, (F, 3)"),
-            param("b_positions", "vertex positions of mesh b, (N, 3)"),
-            param("b_faces", "triangles of mesh b, (F, 3)"),
+            Param {
+                default: Some("None"),
+                ..param("b_positions", "vertex positions of mesh b, (N, 3)")
+            },
+            Param {
+                default: Some("None"),
+                ..param("b_faces", "triangles of mesh b, (F, 3)")
+            },
+            TOUCH,
         ],
         &[],
     ),
@@ -822,17 +900,25 @@ pub fn check(
     poses: Option<&PoseSet>,
     mapping: Option<&Mapping>,
     relations: Option<&Relations>,
+    touch: Option<f32>,
     baseline: Option<&CheckReport>,
 ) -> Result<CheckReport, Error> {
     let bundled: PoseSet = from_json("bundled poses", DEFAULT_POSES)?;
+    let used = touch.map_or_else(bundled_touch, Ok)?;
     let mut report = kata_check::check(
         tree,
         poses.unwrap_or(&bundled),
         mapping,
         relations.unwrap_or(&tree.relations),
+        used,
         baseline,
     )
     .map_err(|error| Error::Input(error.to_string()))?;
+    if touch.is_none() {
+        report
+            .defaults
+            .push(format!("touch: {used} m, bundled (default_thresholds)"));
+    }
     if poses.is_none() {
         report.defaults.push("poses: the bundled set (default_poses)".into());
     }
@@ -842,8 +928,12 @@ pub fn check(
     Ok(report)
 }
 
-pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, Error> {
-    kata_kernel::pose(tree, pose).map_err(|error| Error::Input(error.to_string()))
+pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
+    kata_kernel::pose(tree, pose, mapping).map_err(|error| Error::Input(error.to_string()))
+}
+
+pub fn bake_rest_pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
+    Ok(kata_kernel::bake(&self::pose(tree, pose, mapping)?))
 }
 
 #[must_use]
@@ -906,7 +996,9 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
         (None, Some(_), None) => return Err(Error::Input("at needs radius, in meters".into())),
         (None, None, _) => recipe.target,
     };
-    let posed = pose.map(|pose| self::pose(tree, pose)).transpose()?;
+    let posed = pose
+        .map(|pose| self::pose(tree, pose, overrides.mapping.as_ref()))
+        .transpose()?;
     let tree = posed.as_ref().unwrap_or(tree);
     let positions = kata_kernel::evaluate(tree);
     if let kata_view::Target::Bone(bone) = &recipe.target {
@@ -977,16 +1069,23 @@ fn bone_bounds(
     bounds.ok_or_else(|| Error::Input(format!("no vertex is mainly skinned to {joint}")))
 }
 
-pub fn intersecting_faces(
-    a: (&[[f32; 3]], &[[u32; 3]]),
-    b: (&[[f32; 3]], &[[u32; 3]]),
-) -> Result<Vec<[u32; 2]>, Error> {
+pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
+fn bundled_touch() -> Result<f32, Error> {
+    Ok(from_json::<Thresholds>("bundled thresholds", THRESHOLDS)?.touch)
+}
+
+pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Option<f32>) -> Result<Hits, Error> {
+    let touch = touch.map_or_else(bundled_touch, Ok)?;
     check_faces("a_faces", a.0, a.1)?;
+    let Some(a) = intersect::surface(a.0, a.1) else {
+        return Ok(Hits::default());
+    };
+    let Some(b) = b else {
+        return Ok(intersect::self_intersecting_faces(&a, touch));
+    };
     check_faces("b_faces", b.0, b.1)?;
-    Ok(match (intersect::surface(a.0, a.1), intersect::surface(b.0, b.1)) {
-        (Some(a), Some(b)) => intersect::intersecting_faces(&a, &b),
-        _ => Vec::new(),
-    })
+    Ok(intersect::surface(b.0, b.1).map_or_else(Hits::default, |b| intersect::intersecting_faces(&a, &b, touch)))
 }
 
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {

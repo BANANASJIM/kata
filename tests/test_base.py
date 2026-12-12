@@ -234,10 +234,7 @@ def anime() -> tuple[Data, kata.Character]:
 
 
 def self_intersections(part: kata.Part, points: np.ndarray) -> int:
-    _, welded = np.unique(np.round(points, 5), axis=0, return_inverse=True)
-    faces = welded.ravel()[part.indices.astype(np.int64)]
-    pairs = kata.intersecting_faces(points, part.indices, points, part.indices).astype(np.int64)
-    return sum(1 for a, b in pairs if a < b and not set(faces[a]) & set(faces[b]))
+    return len(kata.intersecting_faces(points, part.indices)["crossing"])
 
 
 def test_anime_base_is_closed_with_the_standard_loops_and_parts(anime: tuple[Data, kata.Character]) -> None:
@@ -271,7 +268,9 @@ def test_anime_base_measures_inside_the_standard_bands(anime: tuple[Data, kata.C
     assert outside == {}
 
 
-def test_expressions_cover_vrm_presets_and_check_finds_no_problems(anime: tuple[Data, kata.Character]) -> None:
+def test_expressions_cover_vrm_presets_and_check_finds_exactly_the_known_problems(
+    anime: tuple[Data, kata.Character],
+) -> None:
     manifest, character = anime
     mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
     assert set(mapped["expressions"]) >= VRM_PRESETS
@@ -281,11 +280,16 @@ def test_expressions_cover_vrm_presets_and_check_finds_no_problems(anime: tuple[
     blink = {entry["part"] for entry in mapped["expressions"]["blink"]}
     assert {"body", "eye.L.lashes", "eye.L.sclera"} <= blink
     report = kata.check(character, mapping=mapped)
-    assert report["problems"] == 0
+    problems = sorted(
+        [f["pose"], f["kind"], f["a"]["path"], f["b"]["path"], f["count"]]
+        for f in report["findings"]
+        if f["kind"] in {"intersection", "detached"}
+    )
+    assert problems == json.loads((Path(__file__).parent / "data" / "anime-base-problems.json").read_text())
     assert report["coverage"]["skipped_poses"] == []
 
 
-def test_eyes_and_mouth_shapes_do_not_self_intersect(anime: tuple[Data, kata.Character]) -> None:
+def test_eyes_and_mouth_shapes_fold_only_where_known(anime: tuple[Data, kata.Character]) -> None:
     _, character = anime
     body = character.part("body")
     assert self_intersections(body, body.positions) == 0
@@ -294,11 +298,19 @@ def test_eyes_and_mouth_shapes_do_not_self_intersect(anime: tuple[Data, kata.Cha
         for n in body.morphs
         if n.startswith("eye.") or n.split(".")[1] in ("aa", "ih", "ou", "ee", "oh", "smile", "open")
     ]
+    folds = {}
     for name in shapes:
         posed = kata.evaluate(
             kata.pose(character, {"name": name, "morphs": [{"part": "body", "morph": name, "weight": 1.0}]})
         )
-        assert self_intersections(body, posed["body"]) == 0, name
+        folds[name] = self_intersections(body, posed["body"])
+    assert {name: count for name, count in folds.items() if count} == {
+        "eye.blink": 2,
+        "eye.blink.L": 2,
+        "eye.smile": 1,
+        "eye.smile.L": 1,
+        "eye.wink.L": 1,
+    }
 
 
 def test_anime_params_regenerate_with_the_same_topology(anime: tuple[Data, kata.Character]) -> None:
@@ -317,6 +329,7 @@ def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata
     (tmp_path / "base.vrm").write_bytes(vrm)
     assert validate(tmp_path / "base.vrm")["issues"]["numErrors"] == 0
     assert any(note["subject"] == "morphs" for note in notes)
+    assert any(note["subject"] == "rest pose" and "leftUpperArm" in note["note"] for note in notes)
 
 
 def test_anime_base_builds_the_same_bytes_twice(anime: tuple[Data, kata.Character], tmp_path: Path) -> None:

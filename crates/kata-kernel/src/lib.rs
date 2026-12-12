@@ -3,8 +3,8 @@ pub mod weights;
 
 use std::collections::BTreeMap;
 
-use glam::{Mat4, Quat, Vec3};
-use kata_model::{Column, Mesh, MorphBind, PartTree, SemanticPath, Skeleton};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
+use kata_model::{Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -12,7 +12,11 @@ use serde::{Deserialize, Serialize};
 pub struct Pose {
     pub name: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bones: BTreeMap<String, Turn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub joints: BTreeMap<String, Turn>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expressions: BTreeMap<String, f32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morphs: Vec<MorphBind>,
 }
@@ -26,6 +30,8 @@ pub struct Turn {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PoseError {
+    #[error("pose {pose} names {names:?}, which the mapping does not name; give a mapping that does")]
+    Unmapped { pose: String, names: Vec<String> },
     #[error("pose {pose} names joints {joints:?} and part morphs {morphs:?} that the character lacks")]
     Unresolved {
         pose: String,
@@ -38,7 +44,45 @@ pub enum PoseError {
     Turn { pose: String, joints: Vec<String> },
 }
 
-pub fn pose(tree: &PartTree, pose: &Pose) -> Result<PartTree, PoseError> {
+pub fn resolve(pose: &Pose, mapping: Option<&Mapping>) -> Result<Pose, PoseError> {
+    let none = Mapping::default();
+    let mapping = mapping.unwrap_or(&none);
+    let mut joints = pose.joints.clone();
+    let mut morphs = pose.morphs.clone();
+    let mut missing = Vec::new();
+    for (bone, turn) in &pose.bones {
+        match mapping.bones.get(bone) {
+            Some(joint) => {
+                joints.insert(joint.clone(), *turn);
+            }
+            None => missing.push(format!("bone {bone}")),
+        }
+    }
+    for (expression, weight) in &pose.expressions {
+        match mapping.expressions.get(expression) {
+            Some(binds) => morphs.extend(binds.iter().map(|bind| MorphBind {
+                weight: bind.weight * weight,
+                ..bind.clone()
+            })),
+            None => missing.push(format!("expression {expression}")),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(PoseError::Unmapped {
+            pose: pose.name.clone(),
+            names: missing,
+        });
+    }
+    Ok(Pose {
+        name: pose.name.clone(),
+        joints,
+        morphs,
+        ..Pose::default()
+    })
+}
+
+pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, PoseError> {
+    let pose = &resolve(pose, mapping)?;
     let bad: Vec<_> = pose
         .joints
         .iter()
@@ -115,8 +159,18 @@ pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 
         .iter()
         .filter_map(|(path, mesh)| {
             let normals = mesh.normals.as_ref()?;
-            Some((path.clone(), skinned(mesh, normals, &skinning, Mat4::transform_vector3)))
+            Some((
+                path.clone(),
+                skinned(mesh, normals, &normal_matrices(&skinning), Mat4::transform_vector3),
+            ))
         })
+        .collect()
+}
+
+fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
+    skinning
+        .iter()
+        .map(|matrix| Mat4::from_mat3(Mat3::from_mat4(*matrix).inverse().transpose()))
         .collect()
 }
 
@@ -179,21 +233,113 @@ fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
         .iter()
         .enumerate()
         .map(|(joint, name)| {
-            let local = skeleton.rotations[joint];
-            turns.get(name).map_or(local, |turn| {
-                let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
-                    worlds[parent].to_scale_rotation_translation().1
-                });
-                let turn = rotation(turn).expect("turns checked in pose");
-                (parent.inverse() * turn * parent * Quat::from_array(local))
-                    .normalize()
-                    .to_array()
+            turns.get(name).map_or(skeleton.rotations[joint], |turn| {
+                local(skeleton, &worlds, joint, rotation(turn).expect("turns checked in pose"))
             })
         })
         .collect();
     Skeleton {
         rotations,
         ..skeleton.clone()
+    }
+}
+
+fn local(skeleton: &Skeleton, worlds: &[Mat4], joint: usize, turn: Quat) -> [f32; 4] {
+    let parent = usize::try_from(skeleton.parents[joint]).map_or(Quat::IDENTITY, |parent| {
+        worlds[parent].to_scale_rotation_translation().1
+    });
+    (parent.inverse() * turn * parent * Quat::from_array(skeleton.rotations[joint]))
+        .normalize()
+        .to_array()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Aimed {
+    Turned(f32),
+    Within(f32),
+    Degenerate,
+}
+
+#[must_use]
+pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])], tolerance: f32) -> (Skeleton, Vec<Aimed>) {
+    let mut skeleton = skeleton.clone();
+    let aimed = aims
+        .iter()
+        .map(|&([joint, toward], direction)| {
+            let worlds = worlds(&skeleton);
+            let Some(from) = (worlds[toward].w_axis - worlds[joint].w_axis)
+                .truncate()
+                .try_normalize()
+            else {
+                return Aimed::Degenerate;
+            };
+            let arc = Quat::from_rotation_arc(from, Vec3::from(direction).normalize());
+            let degrees = arc.angle_between(Quat::IDENTITY).to_degrees();
+            if degrees <= tolerance {
+                return Aimed::Within(degrees);
+            }
+            let mut rotations = skeleton.rotations.to_vec();
+            rotations[joint] = local(&skeleton, &worlds, joint, arc);
+            skeleton.rotations = rotations.into();
+            Aimed::Turned(degrees)
+        })
+        .collect();
+    (skeleton, aimed)
+}
+
+#[must_use]
+pub fn bake(tree: &PartTree) -> PartTree {
+    let skinning = skinning(tree);
+    let turning = normal_matrices(&skinning);
+    let parts = tree
+        .parts
+        .iter()
+        .map(|(path, mesh)| {
+            if mesh.joints.is_none() || mesh.weights.is_none() {
+                return (path.clone(), mesh.clone());
+            }
+            let vector = |values: &[[f32; 3]]| skinned(mesh, values, &skinning, Mat4::transform_vector3);
+            let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, Mat4::transform_vector3);
+            let unit = |values: &[[f32; 3]]| {
+                normal(values)
+                    .iter()
+                    .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
+                    .collect()
+            };
+            let morphs = mesh
+                .morphs
+                .iter()
+                .map(|(name, morph)| {
+                    let morph = Morph {
+                        positions: vector(&morph.positions),
+                        normals: morph.normals.as_deref().map(normal),
+                    };
+                    (name.clone(), morph)
+                })
+                .collect();
+            let baked = Mesh {
+                positions: skinned(mesh, &mesh.positions, &skinning, Mat4::transform_point3),
+                normals: mesh.normals.as_deref().map(unit),
+                morphs,
+                ..mesh.clone()
+            };
+            (path.clone(), baked)
+        })
+        .collect();
+    PartTree {
+        parts,
+        skeleton: tree.skeleton.as_ref().map(|skeleton| Skeleton {
+            inverse_binds: worlds(skeleton)
+                .into_iter()
+                .map(|world| {
+                    Mat4::from(Affine3A::from_mat4(world).inverse())
+                        .transpose()
+                        .to_cols_array_2d()
+                })
+                .collect(),
+            ..skeleton.clone()
+        }),
+        ..tree.clone()
     }
 }
 

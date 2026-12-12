@@ -88,7 +88,8 @@ def test_default_poses_report(perlica: kata.Character) -> None:
     coverage = report["coverage"]
     print(f"{seconds:.2f}s", len(coverage["poses"]), "poses", len(coverage["parts"]), "parts", report["problems"])  # noqa: T201
     print(coverage["skipped_poses"], report["defaults"])  # noqa: T201
-    assert [skip["what"] for skip in coverage["skipped_poses"]] == ["aa", "blink"]
+    expressions = [pose["name"] for pose in kata.default_poses()["poses"] if "expressions" in pose]
+    assert [skip["what"] for skip in coverage["skipped_poses"]] == expressions
     assert coverage["part_pairs"] == len(coverage["parts"]) * (len(coverage["parts"]) - 1) // 2
 
 

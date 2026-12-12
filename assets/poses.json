@@ -19,6 +19,17 @@
     {"name": "leg_forward_left", "bones": {"leftUpperLeg": {"axis": [1, 0, 0], "degrees": -60}}},
     {"name": "leg_forward_right", "bones": {"rightUpperLeg": {"axis": [1, 0, 0], "degrees": -60}}},
     {"name": "aa", "expressions": {"aa": 1.0}},
-    {"name": "blink", "expressions": {"blink": 1.0}}
+    {"name": "ih", "expressions": {"ih": 1.0}},
+    {"name": "ou", "expressions": {"ou": 1.0}},
+    {"name": "ee", "expressions": {"ee": 1.0}},
+    {"name": "oh", "expressions": {"oh": 1.0}},
+    {"name": "blink", "expressions": {"blink": 1.0}},
+    {"name": "blinkLeft", "expressions": {"blinkLeft": 1.0}},
+    {"name": "blinkRight", "expressions": {"blinkRight": 1.0}},
+    {"name": "happy", "expressions": {"happy": 1.0}},
+    {"name": "angry", "expressions": {"angry": 1.0}},
+    {"name": "sad", "expressions": {"sad": 1.0}},
+    {"name": "relaxed", "expressions": {"relaxed": 1.0}},
+    {"name": "surprised", "expressions": {"surprised": 1.0}}
   ]
 }

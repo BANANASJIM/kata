@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use kata_check::{Error, Kind, PoseSet, PoseSpec, Report, check};
+use kata_check::{Error, Kind, Pose, PoseSet, Report, check};
 use kata_kernel::Turn;
-use kata_model::{AllowedContact, Mapping, Mesh, PartTree, Relations, RigidAttachment, SemanticPath, Skeleton};
+use kata_model::{
+    AllowedContact, Mapping, Mesh, Morph, MorphBind, PartTree, Relations, RigidAttachment, SemanticPath, Skeleton,
+};
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
@@ -76,10 +78,10 @@ fn poses(poses: impl IntoIterator<Item = (&'static str, Vec<(String, Turn)>)>) -
         schema: 2,
         poses: poses
             .into_iter()
-            .map(|(name, joints)| PoseSpec {
+            .map(|(name, joints)| Pose {
                 name: name.into(),
                 joints: joints.into_iter().collect(),
-                ..PoseSpec::default()
+                ..Pose::default()
             })
             .collect(),
     }
@@ -96,7 +98,7 @@ fn with(tree: &PartTree, part: &str, mesh: Mesh) -> PartTree {
 }
 
 fn run(tree: &PartTree, poses: &PoseSet, relations: &Relations, baseline: Option<&Report>) -> Report {
-    check(tree, poses, None, relations, baseline).expect("valid pose set")
+    check(tree, poses, None, relations, 0.0, baseline).expect("valid pose set")
 }
 
 #[test]
@@ -121,7 +123,7 @@ fn locates_a_known_intersecting_pair() {
         "{:?}",
         finding.at
     );
-    assert_eq!(report.coverage.part_pairs, 6);
+    assert_eq!((report.coverage.part_pairs, report.coverage.self_checks), (6, 4));
 }
 
 #[test]
@@ -266,7 +268,7 @@ fn coverage_lists_what_was_not_checked() {
 fn humanoid_bones_resolve_through_the_mapping_and_skip_without_it() {
     let squat = PoseSet {
         schema: 2,
-        poses: vec![PoseSpec {
+        poses: vec![Pose {
             name: "squat_60".into(),
             bones: BTreeMap::from([(
                 "leftUpperLeg".into(),
@@ -275,16 +277,16 @@ fn humanoid_bones_resolve_through_the_mapping_and_skip_without_it() {
                     degrees: -60.0,
                 },
             )]),
-            ..PoseSpec::default()
+            ..Pose::default()
         }],
     };
     let mapping = Mapping {
         bones: BTreeMap::from([("leftUpperLeg".into(), "thigh".into())]),
         ..Mapping::default()
     };
-    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), None).expect("valid");
+    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), 0.0, None).expect("valid");
     assert_eq!((mapped.problems, mapped.defaults.len()), (1, 0));
-    let bare = check(&rig(), &squat, None, &Relations::default(), None).expect("valid");
+    let bare = check(&rig(), &squat, None, &Relations::default(), 0.0, None).expect("valid");
     assert_eq!(bare.coverage.poses, Vec::<String>::new());
     assert!(bare.coverage.skipped_poses[0].reason.contains("bone leftUpperLeg"));
     assert!(bare.defaults[0].starts_with("no mapping given"), "{:?}", bare.defaults);
@@ -326,13 +328,13 @@ fn unusable_relations_are_listed_as_skipped() {
 #[test]
 fn malformed_pose_sets_are_rejected() {
     let bad = poses([("tilt", vec![turn("thigh", [0.0; 3], 30.0)])]);
-    let error = check(&rig(), &bad, None, &Relations::default(), None).expect_err("zero axis");
+    let error = check(&rig(), &bad, None, &Relations::default(), 0.0, None).expect_err("zero axis");
     assert!(matches!(error, Error::Turn(_)), "{error}");
     let twice = PoseSet {
         poses: [rest().poses[0].clone(), rest().poses[0].clone()].into(),
         ..rest()
     };
-    let error = check(&rig(), &twice, None, &Relations::default(), None).expect_err("duplicate");
+    let error = check(&rig(), &twice, None, &Relations::default(), 0.0, None).expect_err("duplicate");
     assert_eq!(error.to_string(), "pose rest appears twice; pose names must be unique");
 }
 
@@ -369,4 +371,144 @@ fn findings_flatten_to_rows_and_changed_inputs_show_in_the_delta() {
         (delta.changed_inputs, delta.poses),
         (vec!["poses".to_owned()], vec!["rest".to_owned()])
     );
+}
+
+fn lower(name: &str, drops: [f32; 3]) -> (String, Morph) {
+    let delta: Vec<[f32; 3]> = [0.0; 3]
+        .into_iter()
+        .chain(drops)
+        .map(|drop| [0.0, -drop, 0.0])
+        .collect();
+    (
+        name.into(),
+        Morph {
+            positions: delta.into(),
+            normals: None,
+        },
+    )
+}
+
+fn lids() -> Mesh {
+    Mesh {
+        positions: [
+            [-1.0, -5.0, -1.0],
+            [1.0, -5.0, -1.0],
+            [0.0, -5.0, 1.0],
+            [-0.5, -4.000_01, -0.2],
+            [0.5, -3.999_99, -0.2],
+            [0.0, -3.999_99, 0.3],
+        ]
+        .into(),
+        indices: [[0, 1, 2], [3, 4, 5]].into(),
+        morphs: vec![lower("frown", [1.3, 0.7, 0.7]), lower("close", [1.0; 3])],
+        ..Mesh::default()
+    }
+}
+
+fn expressions(names: &[(&str, &str, &str)]) -> (PoseSet, Mapping) {
+    let poses = names
+        .iter()
+        .map(|&(expression, _, _)| Pose {
+            name: expression.into(),
+            expressions: BTreeMap::from([(expression.into(), 1.0)]),
+            ..Pose::default()
+        })
+        .collect();
+    let mapping = Mapping {
+        expressions: names
+            .iter()
+            .map(|&(expression, part, morph)| {
+                let bind = MorphBind {
+                    part: path(part),
+                    morph: morph.into(),
+                    weight: 1.0,
+                };
+                (expression.into(), vec![bind])
+            })
+            .collect(),
+        ..Mapping::default()
+    };
+    (PoseSet { schema: 2, poses }, mapping)
+}
+
+#[test]
+fn a_morph_folding_one_part_is_a_self_intersection_and_a_closed_seam_only_touches() {
+    let tree = with(&rig(), "face.lids", lids());
+    let (poses, mapping) = expressions(&[("frown", "face.lids", "frown"), ("blink", "face.lids", "close")]);
+    let run = |touch| check(&tree, &poses, Some(&mapping), &Relations::default(), touch, None).expect("valid");
+    let found = |report: &Report| -> Vec<_> {
+        report
+            .findings
+            .iter()
+            .map(|f| (f.pose.clone(), f.kind, f.a.path.clone(), f.b.path.clone(), f.count))
+            .collect()
+    };
+    let lid = |pose: &str, kind| (pose.to_owned(), kind, "face.lids".to_owned(), "face.lids".to_owned(), 1);
+    let report = run(0.000_1);
+    assert_eq!(
+        found(&report),
+        [lid("frown", Kind::Intersection), lid("blink", Kind::Touch)]
+    );
+    assert_eq!((report.problems, report.inputs.touch), (1, 0.000_1));
+    let strict = run(0.0);
+    assert_eq!(
+        found(&strict),
+        [lid("frown", Kind::Intersection), lid("blink", Kind::Intersection)]
+    );
+    let delta = run(0.000_1);
+    let delta = check(&tree, &poses, Some(&mapping), &Relations::default(), 0.0, Some(&delta))
+        .expect("valid")
+        .delta
+        .expect("baseline");
+    assert_eq!(
+        (delta.increased, delta.touch_decreased, delta.changed_inputs),
+        (1, 1, vec!["touch".to_owned()])
+    );
+}
+
+#[test]
+fn a_baseline_of_another_schema_is_refused_with_what_to_do() {
+    let old = Report {
+        schema: 2,
+        ..run(&rig(), &rest(), &Relations::default(), None)
+    };
+    let error = check(&rig(), &rest(), None, &Relations::default(), 0.0, Some(&old)).expect_err("old schema");
+    assert!(error.to_string().contains("without a baseline"), "{error}");
+}
+
+#[test]
+fn an_attachment_moved_by_its_own_morph_is_not_detached() {
+    let lift = Morph {
+        positions: [[0.0, 0.1, 0.0]; 4].into(),
+        normals: None,
+    };
+    let mut tree = rig();
+    tree.parts
+        .get_mut(&path("coat.pad"))
+        .expect("pad")
+        .morphs
+        .push(("lift".into(), lift));
+    let (mut poses, mapping) = expressions(&[("lift", "coat.pad", "lift")]);
+    poses.poses.push(Pose {
+        name: "flutter".into(),
+        joints: BTreeMap::from([turn("ribbon", [0.0, 0.0, 1.0], 30.0)]),
+        ..poses.poses[0].clone()
+    });
+    let relations = Relations {
+        rigid_attachments: vec![RigidAttachment {
+            part: path("coat.pad"),
+            region: None,
+            joint: "hips".into(),
+            tolerance: 0.001,
+        }],
+        ..Relations::default()
+    };
+    let report = check(&tree, &poses, Some(&mapping), &relations, 0.0, None).expect("valid");
+    let detached: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == Kind::Detached)
+        .map(|f| f.pose.as_str())
+        .collect();
+    assert_eq!(detached, ["flutter"]);
 }
