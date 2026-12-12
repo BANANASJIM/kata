@@ -36,6 +36,9 @@ build-base = { cmd = "python -m kata_base build", env = { PYTHONPATH = "assets" 
 mesa-lavapipe = "==26.3.1"
 libvulkan-loader = "==1.4.363.0"
 
+[target.linux-64.activation.env]
+VK_ADD_DRIVER_FILES = "$CONDA_PREFIX/share/vulkan/icd.d/lvp_icd.x86_64.json"
+
 [feature.viz]
 platforms = ["linux-64"]
 

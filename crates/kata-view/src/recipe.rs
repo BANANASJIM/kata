@@ -179,6 +179,16 @@ impl Camera {
     }
 
     #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn pixel(&self, depth: f32) -> f32 {
+        let height = self.frame[1] as f32;
+        match self.lens {
+            Lens::Orthographic { half_height } => 2.0 * half_height / height,
+            Lens::Perspective { tan_half_fov } => 2.0 * depth * tan_half_fov / height,
+        }
+    }
+
+    #[must_use]
     pub fn project(&self, points: &[[f32; 3]]) -> Vec<[f32; 3]> {
         let matrix = self.matrix();
         let eye = Vec3::from(self.eye);

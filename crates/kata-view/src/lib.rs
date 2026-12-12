@@ -2,6 +2,7 @@ mod gpu;
 mod image;
 mod recipe;
 mod scene;
+mod sheet;
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -11,6 +12,8 @@ use serde::Serialize;
 
 pub use gpu::Adapter;
 pub use recipe::{Backend, Camera, Lens, Options, Projection, Recipe, Shading, Shape, Target, Toon};
+
+pub use sheet::{Tile, sheet};
 
 use scene::Scene;
 
@@ -32,6 +35,8 @@ pub enum Error {
     Png(#[from] ::png::EncodingError),
     #[error("{0}")]
     Gpu(String),
+    #[error("image: {0}")]
+    Image(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

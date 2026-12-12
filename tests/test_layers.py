@@ -7,6 +7,7 @@ LAYERS = {
     "kata-view": 1,
     "kata-hair": 2,
     "kata-garment": 2,
+    "kata-face": 2,
     "kata-check": 2,
     "kata-export": 2,
     "kata-rig": 2,

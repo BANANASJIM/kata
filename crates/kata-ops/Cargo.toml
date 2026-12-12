@@ -15,6 +15,8 @@ kata-lib.workspace = true
 kata-export.workspace = true
 kata-hair.workspace = true
 kata-garment.workspace = true
+kata-face.workspace = true
+glam.workspace = true
 kata-check.workspace = true
 kata-kernel.workspace = true
 kata-view.workspace = true
@@ -25,7 +27,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-glam.workspace = true
 tempfile.workspace = true
 
 [lints]

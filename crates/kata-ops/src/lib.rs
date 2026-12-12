@@ -1,3 +1,4 @@
+pub mod face;
 mod modeling;
 mod primitives;
 
@@ -144,6 +145,12 @@ pub const OPS: &[OpSpec] = &[
     modeling::TRANSFER,
     modeling::HAIR,
     modeling::GARMENT,
+    face::CONTROLS,
+    face::EDIT,
+    face::DISPLACE,
+    face::MEASURE,
+    face::SHEET,
+    face::COMPARE,
     op(
         "load",
         "Read a GLB or glTF file; also returns a report of defaults used and of what the file had that Kata does not keep",

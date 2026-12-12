@@ -112,4 +112,33 @@ kata skin blend --joints=joints.json --weights=weights.json --limit=3
 kata skeleton append in.glb rigged.glb --parent=head --chains=chains.json
 ```
 
+## Face
+
+The base head carries its face vocabulary as data: landmarks, and correspondences such as `eye.L.upper.00`…`12` from the inner to the outer corner. `kata.face_controls()` (`kata face controls`) is the bundled face rig built on those names: features, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.
+
+```python
+import kata
+
+base, _ = kata.load("base.glb")
+before = kata.face_measure(base)["expressions"]["neutral"]["spans"]["eye_gap"]
+edited, receipt = kata.face_edit(base, {"eye_spacing": 0.002, "eye_tilt": 4, "mouth_width": 0.1})
+print(receipt["surprises"], receipt["hints"])  # [] []: only declared measures moved, all values typical
+after = kata.face_measure(edited)
+print(after["unclosed"])  # []: blink, winks and the smile still close
+print(round(after["expressions"]["neutral"]["spans"]["eye_gap"] - before, 4))  # 0.004 on the anime base
+png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"])
+```
+
+- An edit moves, scales or turns each feature in its own frame: lateral from the first to the last point of its first mark (inner to outer corner for eyes, a line that runs back around the head), up, and forward. Everything within `falloff[0]` feature extents follows exactly; the motion fades smoothly to nothing at `falloff[1]`, and nothing beyond moves, bit for bit. Where one control's features overlap, such as both eyes at the bridge of the nose, their motions are averaged by weight and fade with the strongest falloff, so the bridge moves no more than the eyes. `kata.face_displace(base, edits, points)` tells where points would go before you edit.
+- Morph targets go through the same displacement as the rest shape, so points that met in an expression still meet: lids still close, lips still touch. Eyeballs (the rig's `rigid` groups) do not bend: each moves by one similarity fitted to the field, and its eye joint moves with it, so gaze turns stay clean. The receipt's `unclosed` lists closures an edit left open.
+- `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening is above the rig's `gap`.
+- `face_sheet` draws one row per expression and one column per edit and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
+
+```sh
+kata face edit base.glb edited.glb --edits=edits.json
+kata face measure edited.glb | jq .unclosed
+kata face sheet base.glb sheet.png --edits=variants.json --views='["front","three_quarter"]'
+kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
+```
+
 License: GPL-3.0-or-later.
