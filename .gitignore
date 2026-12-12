@@ -27,3 +27,4 @@ out/
 dist/
 python/kata/*.so
 python/kata/*.pyd
+node_modules/

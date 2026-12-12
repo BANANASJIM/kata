@@ -4,8 +4,12 @@ use std::io::Read;
 use std::path::Path;
 
 use bytemuck::Pod;
+use kata_export::{Manifest, Mapping, Profile};
 use kata_lib::gltf;
-use kata_model::{Diff, Footprint, Mesh, OpSpec, Param, PartTree, Report, SemanticPath, Skeleton};
+use kata_model::{
+    Diff, Footprint, IMAGE_MIME_TYPES, Image, Material, Mesh, OpSpec, Param, PartTree, Report, SemanticPath, Skeleton,
+};
+use serde_json::{Map, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -15,6 +19,15 @@ pub enum Error {
     Gltf(#[from] gltf::Error),
     #[error("{file}: {source}")]
     Io { file: String, source: std::io::Error },
+}
+
+impl From<kata_export::Error> for Error {
+    fn from(error: kata_export::Error) -> Self {
+        match error {
+            kata_export::Error::Input(message) => Self::Input(message),
+            kata_export::Error::Gltf(error) => Self::Gltf(error),
+        }
+    }
 }
 
 const fn param(name: &'static str, help: &'static str) -> Param {
@@ -45,6 +58,7 @@ const fn op(
 }
 
 const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
+const NAME: Param = param("name", "name of the material or image");
 const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L");
 
 pub const OPS: &[OpSpec] = &[
@@ -87,6 +101,63 @@ pub const OPS: &[OpSpec] = &[
         "Return a new character with this skeleton, or none",
         &[param("skeleton", "the skeleton value, or None")],
         &["skeleton/*"],
+    ),
+    op(
+        "with_material",
+        "Return a new character with this material added or replaced; parts use it through their material field",
+        &[
+            NAME,
+            param(
+                "material",
+                "glTF PBR fields plus an mtoon object (VRMC_materials_mtoon 1.0); textures are {image: NAME}. Absent fields take the format default: baseColorFactor [1,1,1,1], metallicFactor 1, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode OPAQUE, alphaCutoff 0.5, doubleSided false; MToon transparentWithZWrite false, renderQueueOffsetNumber 0, shadeColorFactor [1,1,1], shadingShiftFactor 0, shadingToonyFactor 0.9, giEqualizationFactor 0.9, matcapFactor [1,1,1], parametricRimColorFactor [0,0,0], rimLightingMixFactor 1, parametricRimFresnelPowerFactor 5, parametricRimLiftFactor 0, outlineWidthMode none, outlineWidthFactor 0, outlineColorFactor [0,0,0], outlineLightingMixFactor 1, uvAnimation speeds 0",
+            ),
+        ],
+        &["materials/<name>/*"],
+    ),
+    op(
+        "without_material",
+        "Return a new character without this material; refused while a part still uses it",
+        &[NAME],
+        &["materials/<name>/*"],
+    ),
+    op(
+        "with_image",
+        "Return a new character with this image blob added or replaced; materials point at it by name",
+        &[
+            NAME,
+            param("data", "encoded PNG or JPEG bytes"),
+            param("mime_type", "image/png or image/jpeg"),
+        ],
+        &["images/<name>/*"],
+    ),
+    op(
+        "without_image",
+        "Return a new character without this image; refused while a material still uses it",
+        &[NAME],
+        &["images/<name>/*"],
+    ),
+    op(
+        "export",
+        "Write a lossy copy in another format and return what it lost; the character is unchanged",
+        &[
+            param("character", "a character"),
+            param(
+                "profile",
+                "a built-in profile name (vrm1) or the path of a profile JSON file",
+            ),
+            param(
+                "mapping",
+                "{bones: {humanoid bone: joint name}, expressions: {name: [{part, morph, weight}]}}; a JSON file for the CLI",
+            ),
+            Param {
+                default: Some("None"),
+                ..param(
+                    "meta",
+                    "format metadata the profile requires, like name and authors; a JSON file for the CLI",
+                )
+            },
+        ],
+        &[],
     ),
     op(
         "diff",
@@ -141,6 +212,17 @@ pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Er
     let path = parse(path)?;
     check_mesh(&mesh)?;
     check_skin(&path, &mesh, tree.skeleton.as_ref())?;
+    if let Some(name) = mesh
+        .material
+        .as_ref()
+        .filter(|name| !tree.materials.contains_key(*name))
+    {
+        let known: Vec<_> = tree.materials.keys().map(String::as_str).collect();
+        return Err(Error::Input(format!(
+            "part {path} uses material {name}; materials: {} (add it with with_material)",
+            known.join(", ")
+        )));
+    }
     let mut tree = tree.clone();
     tree.parts.insert(path, mesh);
     Ok(tree)
@@ -161,9 +243,101 @@ pub fn with_skeleton(tree: &PartTree, skeleton: Option<Skeleton>) -> Result<Part
         check_skin(path, mesh, skeleton.as_ref())?;
     }
     Ok(PartTree {
-        parts: tree.parts.clone(),
         skeleton,
+        ..tree.clone()
     })
+}
+
+pub fn with_material(tree: &PartTree, name: &str, material: Material) -> Result<PartTree, Error> {
+    if let Some(texture) = material
+        .textures()
+        .find(|texture| !tree.images.contains_key(&texture.image))
+    {
+        let known: Vec<_> = tree.images.keys().map(String::as_str).collect();
+        return Err(Error::Input(format!(
+            "material {name} uses image {}; images: {} (add it with with_image)",
+            texture.image,
+            known.join(", ")
+        )));
+    }
+    let mut tree = tree.clone();
+    tree.materials.insert(name.to_owned(), material);
+    Ok(tree)
+}
+
+pub fn with_image(tree: &PartTree, name: &str, image: Image) -> Result<PartTree, Error> {
+    if !IMAGE_MIME_TYPES.contains(&image.mime_type.as_str()) {
+        return Err(Error::Input(format!(
+            "image {name} has mime_type {}; glTF images are {}",
+            image.mime_type,
+            IMAGE_MIME_TYPES.join(" or ")
+        )));
+    }
+    let mut tree = tree.clone();
+    tree.images.insert(name.to_owned(), image);
+    Ok(tree)
+}
+
+pub fn without_material(tree: &PartTree, name: &str) -> Result<PartTree, Error> {
+    known(name, "material", tree.materials.keys())?;
+    if let Some(path) = tree
+        .parts
+        .iter()
+        .find_map(|(path, mesh)| (mesh.material.as_deref() == Some(name)).then_some(path))
+    {
+        return Err(Error::Input(format!(
+            "part {path} uses material {name}; give it another material or none first"
+        )));
+    }
+    let mut tree = tree.clone();
+    tree.materials.remove(name);
+    Ok(tree)
+}
+
+pub fn without_image(tree: &PartTree, name: &str) -> Result<PartTree, Error> {
+    known(name, "image", tree.images.keys())?;
+    if let Some(material) = tree.materials.iter().find_map(|(material, value)| {
+        value
+            .textures()
+            .any(|texture| texture.image == name)
+            .then_some(material)
+    }) {
+        return Err(Error::Input(format!(
+            "material {material} uses image {name}; replace that material first"
+        )));
+    }
+    let mut tree = tree.clone();
+    tree.images.remove(name);
+    Ok(tree)
+}
+
+fn known<'a>(name: &str, kind: &str, known: impl Iterator<Item = &'a String>) -> Result<(), Error> {
+    let known: Vec<_> = known.map(String::as_str).collect();
+    if known.contains(&name) {
+        return Ok(());
+    }
+    Err(Error::Input(format!("no {kind} {name}; {kind}s: {}", known.join(", "))))
+}
+
+pub fn export(tree: &PartTree, profile: &str, mapping: &str, meta: Option<&str>) -> Result<(Vec<u8>, Manifest), Error> {
+    let profile = match Profile::builtin(profile) {
+        Some(profile) => profile,
+        None => Profile::parse(&std::fs::read_to_string(profile).map_err(|_| {
+            Error::Input(format!(
+                "no profile {profile}; built-in profiles: {}; or give the path of a profile JSON file",
+                Profile::builtin_names().join(", ")
+            ))
+        })?)?,
+    };
+    let invalid = |what: &'static str| move |error: serde_json::Error| Error::Input(format!("{what}: {error}"));
+    Ok(kata_export::export(
+        tree,
+        &profile,
+        &serde_json::from_str::<Mapping>(mapping).map_err(invalid("mapping"))?,
+        &meta
+            .map_or_else(|| Ok(Map::new()), serde_json::from_str)
+            .map_err(invalid("meta"))?,
+    )?)
 }
 
 #[must_use]
@@ -287,6 +461,17 @@ fn bytes<T: Pod>(column: &[T]) -> Cow<'_, [u8]> {
     Cow::Borrowed(bytemuck::cast_slice(column))
 }
 
+fn leaves(key: &str, value: &Value, fields: &mut BTreeMap<String, Cow<'_, [u8]>>) {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .for_each(|(field, item)| leaves(&format!("{key}.{field}"), item, fields)),
+        leaf => {
+            fields.insert(key.to_owned(), Cow::Owned(leaf.to_string().into_bytes()));
+        }
+    }
+}
+
 fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
     let mut fields = BTreeMap::new();
     for (path, mesh) in &tree.parts {
@@ -297,6 +482,9 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         mesh.uvs.as_ref().map(|c| put("uvs".into(), bytes(c)));
         mesh.joints.as_ref().map(|c| put("joints".into(), bytes(c)));
         mesh.weights.as_ref().map(|c| put("weights".into(), bytes(c)));
+        mesh.material
+            .as_ref()
+            .map(|name| put("material".into(), Cow::Borrowed(name.as_bytes())));
         for (name, attribute) in &mesh.attributes {
             put(format!("attributes.{name}"), bytes(&attribute.values));
         }
@@ -322,6 +510,21 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
                 Cow::Owned(bytemuck::cast_slice(&words).to_vec()),
             );
         }
+    }
+    for (name, material) in &tree.materials {
+        fields.insert(format!("materials/{name}"), Cow::Borrowed(&[]));
+        if let Value::Object(map) = material.to_json() {
+            for (field, value) in &map {
+                leaves(&format!("materials/{name}/{field}"), value, &mut fields);
+            }
+        }
+    }
+    for (name, image) in &tree.images {
+        fields.insert(format!("images/{name}/data"), Cow::Borrowed(&image.data));
+        fields.insert(
+            format!("images/{name}/mime_type"),
+            Cow::Borrowed(image.mime_type.as_bytes()),
+        );
     }
     if let Some(skeleton) = &tree.skeleton {
         let names = skeleton

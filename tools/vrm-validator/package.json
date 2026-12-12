@@ -1,0 +1,9 @@
+{
+  "name": "kata-vrm-validator",
+  "private": true,
+  "description": "Test-only runner for the maintained VRM validator",
+  "type": "module",
+  "dependencies": {
+    "vrm-validator": "2.0.0-dev.3.10"
+  }
+}

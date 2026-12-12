@@ -1,3 +1,4 @@
+mod material;
 mod path;
 
 use std::collections::BTreeMap;
@@ -5,6 +6,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
 pub use path::{PathError, SemanticPath};
 
 pub type Column<T> = Arc<[T]>;
@@ -21,6 +23,7 @@ pub struct Mesh {
     pub morphs: Vec<(String, Morph)>,
     pub regions: BTreeMap<String, Column<u32>>,
     pub landmarks: BTreeMap<String, Anchor>,
+    pub material: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +58,8 @@ pub struct Skeleton {
 pub struct PartTree {
     pub parts: BTreeMap<SemanticPath, Mesh>,
     pub skeleton: Option<Skeleton>,
+    pub materials: BTreeMap<String, Material>,
+    pub images: BTreeMap<String, Image>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

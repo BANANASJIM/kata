@@ -1,0 +1,390 @@
+mod profile;
+
+use std::collections::BTreeMap;
+
+use kata_lib::gltf;
+use kata_model::{PartTree, SemanticPath};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+pub use profile::{Bone, MetaType, Profile};
+
+const VRM: &str = "VRMC_vrm";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Input(String),
+    #[error(transparent)]
+    Gltf(#[from] gltf::Error),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mapping {
+    pub bones: BTreeMap<String, String>,
+    #[serde(default)]
+    pub expressions: BTreeMap<String, Vec<MorphBind>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MorphBind {
+    pub part: SemanticPath,
+    pub morph: String,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Converted,
+    Defaulted,
+    Dropped,
+    Suspect,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Entry {
+    pub kind: Kind,
+    pub subject: String,
+    pub note: String,
+}
+
+pub type Manifest = Vec<Entry>;
+
+fn entry(manifest: &mut Manifest, kind: Kind, subject: impl Into<String>, note: impl Into<String>) {
+    manifest.push(Entry {
+        kind,
+        subject: subject.into(),
+        note: note.into(),
+    });
+}
+
+const fn invalid<T>(message: String) -> Result<T, Error> {
+    Err(Error::Input(message))
+}
+
+pub fn export(
+    tree: &PartTree,
+    profile: &Profile,
+    mapping: &Mapping,
+    meta: &Map<String, Value>,
+) -> Result<(Vec<u8>, Manifest), Error> {
+    let mut manifest = Manifest::new();
+    let humanoid = humanoid(tree, profile, mapping)?;
+    let meta = meta_with_defaults(profile, meta, &mut manifest)?;
+    let joints = tree.skeleton.as_ref().map_or(0, |skeleton| skeleton.names.len());
+    entry(
+        &mut manifest,
+        Kind::Converted,
+        "skeleton",
+        format!(
+            "{} of {joints} joints mapped to humanoid bones; the rest stay plain nodes",
+            humanoid.len()
+        ),
+    );
+    for (name, material) in &tree.materials {
+        let defaulted = material.defaulted();
+        if !defaulted.is_empty() {
+            entry(
+                &mut manifest,
+                Kind::Defaulted,
+                format!("material {name}"),
+                format!("absent fields take the format defaults: {}", defaulted.join(", ")),
+            );
+        }
+    }
+    let stripped = strip(tree, &mut manifest);
+    let mut built = gltf::build(&stripped)?;
+    for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
+        node.as_object_mut().map(|node| node.remove("extras"));
+    }
+    entry(
+        &mut manifest,
+        Kind::Dropped,
+        "node extras",
+        "Kata paths, regions and landmarks live in node extras; node names keep the part paths",
+    );
+    let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
+    if binds > 0 {
+        entry(
+            &mut manifest,
+            Kind::Converted,
+            "morphs",
+            format!("{binds} morph binds written as expressions"),
+        );
+    }
+    if !profile.not_written.is_empty() {
+        entry(
+            &mut manifest,
+            Kind::Defaulted,
+            "not written",
+            format!("{} (consumers use their defaults)", profile.not_written.join(", ")),
+        );
+    }
+    let human_bones: Map<String, Value> = humanoid
+        .iter()
+        .map(|(bone, &joint)| (bone.clone(), json!({"node": built.joint_nodes[joint]})))
+        .collect();
+    built.root["extensions"] = json!({VRM: {
+        "specVersion": profile.spec_version,
+        "meta": meta,
+        "humanoid": {"humanBones": human_bones},
+        "expressions": expressions,
+    }});
+    let used = built.root["extensionsUsed"].take();
+    built.root["extensionsUsed"] = used
+        .as_array()
+        .into_iter()
+        .flatten()
+        .cloned()
+        .chain([json!(VRM)])
+        .collect();
+    Ok((built.to_glb()?, manifest))
+}
+
+fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTreeMap<String, usize>, Error> {
+    let skeleton = tree.skeleton.as_ref();
+    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
+        skeleton.names.iter().map(SemanticPath::as_str).collect()
+    });
+    let known: Vec<&str> = profile.humanoid.iter().map(|bone| bone.name.as_str()).collect();
+    let unknown: Vec<&str> = mapping
+        .bones
+        .keys()
+        .map(String::as_str)
+        .filter(|bone| !known.contains(bone))
+        .collect();
+    if !unknown.is_empty() {
+        return invalid(format!(
+            "unknown {} humanoid bones: {}; bones: {}",
+            profile.name,
+            unknown.join(", "),
+            known.join(", ")
+        ));
+    }
+    let missing: Vec<&str> = mapping
+        .bones
+        .values()
+        .map(String::as_str)
+        .filter(|joint| !joints.contains(joint))
+        .collect();
+    if !missing.is_empty() {
+        return invalid(format!(
+            "mapping uses joints the skeleton does not have: {}; joints: {}",
+            missing.join(", "),
+            joints.join(", ")
+        ));
+    }
+    let mut by_joint: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (bone, joint) in &mapping.bones {
+        by_joint.entry(joint).or_default().push(bone);
+    }
+    if let Some((joint, bones)) = by_joint.iter().find(|(_, bones)| bones.len() > 1) {
+        return invalid(format!(
+            "joint {joint} is mapped to {}; each humanoid bone needs its own joint",
+            bones.join(" and ")
+        ));
+    }
+    let absent = |bone: &str| !mapping.bones.contains_key(bone);
+    let required: Vec<&str> = profile
+        .humanoid
+        .iter()
+        .filter(|bone| bone.required && absent(&bone.name))
+        .map(|bone| bone.name.as_str())
+        .collect();
+    if !required.is_empty() {
+        return invalid(format!(
+            "missing required {} humanoid bones: {}; map each to a joint in mapping.bones (joints: {})",
+            profile.name,
+            required.join(", "),
+            joints.join(", ")
+        ));
+    }
+    if let Some((bone, parent)) = profile.humanoid.iter().find_map(|bone| {
+        let parent = bone.parent.as_deref()?;
+        (bone.requires_parent && !absent(&bone.name) && absent(parent)).then_some((&bone.name, parent))
+    }) {
+        return invalid(format!("humanoid bone {bone} needs its parent {parent} mapped too"));
+    }
+    let index: BTreeMap<String, usize> = mapping
+        .bones
+        .iter()
+        .map(|(bone, joint)| {
+            (
+                bone.clone(),
+                joints
+                    .iter()
+                    .position(|name| name == joint)
+                    .expect("mapped joints were checked"),
+            )
+        })
+        .collect();
+    check_hierarchy(tree, profile, &index)?;
+    Ok(index)
+}
+
+fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, usize>) -> Result<(), Error> {
+    let skeleton = tree.skeleton.as_ref();
+    let joints: Vec<&str> = skeleton.map_or_else(Vec::new, |skeleton| {
+        skeleton.names.iter().map(SemanticPath::as_str).collect()
+    });
+    let by_name: BTreeMap<&str, &Bone> = profile.humanoid.iter().map(|bone| (bone.name.as_str(), bone)).collect();
+    let parents = skeleton.map_or(&[][..], |skeleton| &skeleton.parents);
+    let scales = skeleton.map_or(&[][..], |skeleton| &skeleton.scales);
+    for (bone, &joint) in index {
+        if scales[joint].iter().any(|&scale| scale <= 0.0) {
+            return invalid(format!(
+                "joint {} of humanoid bone {bone} has scale {:?}; humanoid bones need positive scale",
+                joints[joint], scales[joint]
+            ));
+        }
+        let mut above = by_name[bone.as_str()].parent.as_deref();
+        while let Some(parent) = above.filter(|parent| !index.contains_key(*parent)) {
+            above = by_name[parent].parent.as_deref();
+        }
+        let Some(ancestor) = above else { continue };
+        let below = std::iter::successors(usize::try_from(parents[joint]).ok(), |&up| {
+            usize::try_from(parents[up]).ok()
+        })
+        .any(|up| up == index[ancestor]);
+        if !below {
+            return invalid(format!(
+                "humanoid bone {bone} (joint {}) must be below {ancestor} (joint {}) in the skeleton",
+                joints[joint], joints[index[ancestor]]
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn meta_with_defaults(
+    profile: &Profile,
+    meta: &Map<String, Value>,
+    manifest: &mut Manifest,
+) -> Result<Map<String, Value>, Error> {
+    let mut meta = meta.clone();
+    for (key, value) in &profile.meta.defaults {
+        if !meta.contains_key(key) {
+            entry(manifest, Kind::Defaulted, format!("meta.{key}"), value.to_string());
+            meta.insert(key.clone(), value.clone());
+        }
+    }
+    let missing: Vec<&str> = profile
+        .meta
+        .required
+        .iter()
+        .map(String::as_str)
+        .filter(|key| !meta.contains_key(*key))
+        .collect();
+    if !missing.is_empty() {
+        return invalid(format!("meta needs {}; pass them in meta", missing.join(", ")));
+    }
+    for (key, value) in &meta {
+        let expected = profile.meta.types.get(key).and_then(|kind| match kind {
+            MetaType::String => (!value.is_string()).then_some("a string"),
+            MetaType::Boolean => (!value.is_boolean()).then_some("true or false"),
+            MetaType::Strings => {
+                let ok = value
+                    .as_array()
+                    .is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string));
+                (!ok).then_some("a non-empty list of strings")
+            }
+        });
+        if let Some(expected) = expected {
+            return invalid(format!("meta.{key} must be {expected}; got {value}"));
+        }
+        if let Some(allowed) = profile.meta.enums.get(key).filter(|allowed| {
+            value
+                .as_str()
+                .is_none_or(|text| !allowed.iter().any(|option| option == text))
+        }) {
+            return invalid(format!("meta.{key} must be one of {}; got {value}", allowed.join(", ")));
+        }
+    }
+    Ok(meta)
+}
+
+fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
+    let mut tree = tree.clone();
+    for (path, mesh) in &mut tree.parts {
+        let regions = std::mem::take(&mut mesh.regions);
+        let landmarks = std::mem::take(&mut mesh.landmarks);
+        let custom: Vec<String> = mesh
+            .attributes
+            .keys()
+            .filter(|name| name.starts_with('_'))
+            .cloned()
+            .collect();
+        mesh.attributes.retain(|name, _| !custom.contains(name));
+        let notes: Vec<String> = [
+            ("attributes", custom),
+            ("regions", regions.into_keys().collect()),
+            ("landmarks", landmarks.into_keys().collect()),
+        ]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(what, names)| format!("{what}: {}", names.join(", ")))
+        .collect();
+        if !notes.is_empty() {
+            entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
+        }
+    }
+    tree
+}
+
+fn expressions(
+    tree: &PartTree,
+    part_nodes: &BTreeMap<SemanticPath, usize>,
+    profile: &Profile,
+    mapping: &Mapping,
+    manifest: &mut Manifest,
+) -> Result<(Value, usize), Error> {
+    let mut preset = Map::new();
+    let mut custom = Map::new();
+    let mut binds = 0;
+    for (name, expression) in &mapping.expressions {
+        let mut targets = Vec::new();
+        for bind in expression {
+            let Some(mesh) = tree.parts.get(&bind.part) else {
+                let known: Vec<&str> = tree.parts.keys().map(SemanticPath::as_str).collect();
+                return invalid(format!(
+                    "expression {name} binds part {}; parts: {}",
+                    bind.part,
+                    known.join(", ")
+                ));
+            };
+            let Some(index) = mesh.morphs.iter().position(|(morph, _)| *morph == bind.morph) else {
+                let known: Vec<&str> = mesh.morphs.iter().map(|(morph, _)| morph.as_str()).collect();
+                return invalid(format!(
+                    "expression {name} binds morph {} of part {}; morphs: {}",
+                    bind.morph,
+                    bind.part,
+                    known.join(", ")
+                ));
+            };
+            let [low, high] = profile.expressions.weight_range;
+            if !(low..=high).contains(&bind.weight) {
+                entry(
+                    manifest,
+                    Kind::Suspect,
+                    format!("expression {name}"),
+                    format!(
+                        "weight {} of morph {} on part {} is outside {low}..{high}",
+                        bind.weight, bind.morph, bind.part
+                    ),
+                );
+            }
+            targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
+        }
+        binds += targets.len();
+        let group = if profile.expressions.preset.contains(name) {
+            &mut preset
+        } else {
+            &mut custom
+        };
+        group.insert(name.clone(), json!({"morphTargetBinds": targets}));
+    }
+    Ok((json!({"preset": preset, "custom": custom}), binds))
+}

@@ -1,10 +1,77 @@
 use std::collections::BTreeMap;
 
 use kata_lib::gltf;
-use kata_model::{Anchor, Attribute, Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use kata_model::{Anchor, Attribute, Image, Material, Mesh, Morph, PartTree, SemanticPath, Skeleton};
+use serde_json::json;
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
+}
+
+fn materials() -> BTreeMap<String, Material> {
+    let texture = |image: &str| json!({"image": image, "texCoord": 1});
+    let full = json!({
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.1, 0.2, 0.3, 0.5],
+            "baseColorTexture": {"image": "albedo", "extensions": {"KHR_texture_transform": {"offset": [0.5, 0.0]}}},
+            "metallicFactor": 0.0,
+            "roughnessFactor": 0.85,
+            "metallicRoughnessTexture": texture("albedo"),
+        },
+        "normalTexture": {"image": "normal", "scale": 0.7},
+        "occlusionTexture": {"image": "albedo", "strength": 0.4},
+        "emissiveTexture": texture("albedo"),
+        "emissiveFactor": [0.0, 0.5, 1.0],
+        "alphaMode": "MASK",
+        "alphaCutoff": 0.25,
+        "doubleSided": true,
+        "mtoon": {
+            "transparentWithZWrite": true,
+            "renderQueueOffsetNumber": -3,
+            "shadeColorFactor": [0.9, 0.8, 0.7],
+            "shadeMultiplyTexture": texture("albedo"),
+            "shadingShiftFactor": -0.1,
+            "shadingShiftTexture": {"image": "normal", "scale": 0.3},
+            "shadingToonyFactor": 0.95,
+            "giEqualizationFactor": 0.5,
+            "matcapFactor": [1.0, 0.9, 0.8],
+            "matcapTexture": texture("normal"),
+            "parametricRimColorFactor": [0.1, 0.1, 0.1],
+            "rimMultiplyTexture": texture("normal"),
+            "rimLightingMixFactor": 0.6,
+            "parametricRimFresnelPowerFactor": 4.0,
+            "parametricRimLiftFactor": 0.05,
+            "outlineWidthMode": "worldCoordinates",
+            "outlineWidthFactor": 0.002,
+            "outlineWidthMultiplyTexture": texture("albedo"),
+            "outlineColorFactor": [0.0, 0.0, 0.1],
+            "outlineLightingMixFactor": 0.8,
+            "uvAnimationMaskTexture": texture("normal"),
+            "uvAnimationScrollXSpeedFactor": 0.1,
+            "uvAnimationScrollYSpeedFactor": -0.1,
+            "uvAnimationRotationSpeedFactor": 0.2,
+        },
+    });
+    let sparse = json!({"pbrMetallicRoughness": {"roughnessFactor": 0.5}});
+    BTreeMap::from([
+        ("skin".to_owned(), serde_json::from_value(full).expect("full material")),
+        (
+            "plain".to_owned(),
+            serde_json::from_value(sparse).expect("sparse material"),
+        ),
+        ("empty".to_owned(), Material::default()),
+    ])
+}
+
+fn images() -> BTreeMap<String, Image> {
+    let image = |mime_type: &str, data: &[u8]| Image {
+        mime_type: mime_type.into(),
+        data: data.into(),
+    };
+    BTreeMap::from([
+        ("albedo".to_owned(), image("image/png", &[137, 80, 78, 71, 1, 2, 3])),
+        ("normal".to_owned(), image("image/jpeg", &[255, 216, 255, 0])),
+    ])
 }
 
 fn skinned_character() -> PartTree {
@@ -47,6 +114,7 @@ fn skinned_character() -> PartTree {
             ),
         ],
         regions: BTreeMap::from([("scalp".into(), [1u32].into())]),
+        material: Some("skin".into()),
         landmarks: BTreeMap::from([(
             "brow".into(),
             Anchor {
@@ -91,6 +159,8 @@ fn skinned_character() -> PartTree {
     PartTree {
         parts: BTreeMap::from([(path("head.face"), mesh.clone()), (path("hair.bangs.L"), mesh)]),
         skeleton: Some(skeleton),
+        materials: materials(),
+        images: images(),
     }
 }
 
@@ -102,6 +172,27 @@ fn skinned_morphed_mesh_round_trips_bit_identically() {
     assert_eq!(format!("{tree:?}"), format!("{back:?}"));
     assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
     assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
+}
+
+#[test]
+fn dangling_material_names_the_part_and_fix() {
+    let mut tree = skinned_character();
+    tree.materials.remove("skin");
+    let error = gltf::write(&tree).expect_err("dangling").to_string();
+    assert!(
+        error.contains("uses material \"skin\"") && error.contains("with_material"),
+        "{error}"
+    );
+}
+
+#[test]
+fn material_values_are_kept_as_written() {
+    let tree = skinned_character();
+    let bytes = gltf::write(&tree).expect("write");
+    let (back, _) = gltf::read(&bytes, None).expect("read");
+    assert_eq!(back.materials, tree.materials);
+    assert_eq!(back.images, tree.images);
+    assert_eq!(back.parts[&path("hair.bangs.L")].material.as_deref(), Some("skin"));
 }
 
 #[test]
@@ -117,4 +208,67 @@ fn invalid_attribute_name_names_part_and_fix() {
     )]);
     let error = gltf::write(&tree).expect_err("invalid name").to_string();
     assert!(error.contains("part head.face") && error.contains("_face"), "{error}");
+}
+
+fn read_json(value: &serde_json::Value) -> Result<(PartTree, kata_model::Report), gltf::Error> {
+    gltf::read(value.to_string().as_bytes(), None)
+}
+
+#[test]
+fn texture_extensions_survive_and_are_declared() {
+    let bytes = gltf::write(&skinned_character()).expect("write");
+    let built = gltf::build(&skinned_character()).expect("build");
+    assert_eq!(
+        built.root["extensionsUsed"],
+        json!(["KHR_texture_transform", "VRMC_materials_mtoon"])
+    );
+    let (_, report) = gltf::read(&bytes, None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+}
+
+#[test]
+fn valid_files_with_unkept_data_load_with_losses_and_renames() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "images": [{"uri": "a.png"}],
+        "textures": [{"source": 0}],
+        "materials": [
+            {"name": "m", "extras": {"a": 1}, "pbrMetallicRoughness": {"baseColorTexture": {"index": 0, "extras": {}}},
+             "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.1", "extras": {}, "shadeMultiplyTexture": {"index": 0}}}},
+            {"name": "m"}
+        ],
+        "extensionsUsed": ["VRMC_materials_mtoon"]
+    });
+    let (tree, report) = read_json(&file).expect("loads");
+    assert_eq!(tree.materials.keys().collect::<Vec<_>>(), ["m", "m.1"]);
+    assert!(tree.images.is_empty());
+    let text = report.losses.join("\n");
+    for expected in [
+        "stored by uri",
+        "extras inside material",
+        "textures of images stored by uri",
+        "specVersion \"1.1\"",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    assert!(
+        report
+            .defaults
+            .iter()
+            .any(|note| note.contains("two materials are named")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn texture_index_out_of_range_names_material_and_count() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "materials": [{"name": "m", "extensions": {"VRMC_materials_mtoon": {"specVersion": "1.0", "matcapTexture": {"index": 5}}}}],
+    });
+    let error = read_json(&file).expect_err("bad index").to_string();
+    assert!(
+        error.contains("material \"m\"") && error.contains("texture 5") && error.contains("0 textures"),
+        "{error}"
+    );
 }
