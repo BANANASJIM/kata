@@ -13,7 +13,6 @@ from kata_base import fetch, makehuman
 from kata_base.anime.build import mapping
 from kata_base.anime.measure import measure
 from kata_base.build import build
-from kata_base.humanoid import prune, worlds
 from kata_base.manifest import Data, hints, load, resolve
 from kata_base.retarget import reshape
 from kata_base.vocabulary import annotate
@@ -48,22 +47,6 @@ def ladder(rows: int = 5) -> kata.Character:
     return kata.Character().with_skeleton(chain(["hips", "spine", "head"], [0.0, 0.4, 0.8])).with_part("body", part)
 
 
-def test_prune_merges_weights_into_the_nearest_kept_ancestor() -> None:
-    character = ladder()
-    pruned = prune(character, {"hips", "head"})
-    skeleton = pruned.skeleton
-    assert skeleton is not None
-    assert skeleton.names == ["hips", "head"]
-    assert list(skeleton.parents) == [-1, 0]
-    assert np.allclose(worlds(skeleton)[:, :3, 3], [[0.0, 0.0, 0.0], [0.0, 0.8, 0.0]])
-    before, after = character.part("body"), pruned.part("body")
-    assert before.joints is not None
-    assert after.joints is not None
-    assert np.array_equal(after.joints[:, 0], np.where(before.joints[:, 0] == 2, 1, 0))
-    with pytest.raises(ValueError, match=r"bones \['jaw'\] are not in the skeleton; bones: hips, spine, head"):
-        prune(character, {"hips", "jaw"})
-
-
 def spec(**sections: object) -> Data:
     return Data(
         {"params": {"height": {"default": 1.0, "min": 0.5, "max": 2.0}, "stretch": {"default": 1.0}}, **sections}
@@ -76,9 +59,7 @@ def test_reshape_scales_bone_lengths_then_fits_the_height() -> None:
     tall = reshape(character, manifest, {"height": 1.0, "stretch": 1.0})
     assert np.isclose(tall.part("body").positions[:, 1].max(), 1.0)
     stretched = reshape(character, manifest, {"height": 2.0, "stretch": 0.5})
-    skeleton = stretched.skeleton
-    assert skeleton is not None
-    heads = worlds(skeleton)[:, :3, 3]
+    heads = kata.world_matrices(stretched)[:, :3, 3]
     assert np.isclose(stretched.part("body").positions[:, 1].max(), 2.0)
     assert heads[1, 1] < heads[2, 1] - heads[1, 1]
     assert kata.diff(character, stretched).changed == [
@@ -169,22 +150,24 @@ def test_makehuman_loaders_keep_the_body_group_and_bake_targets(tmp_path: Path) 
     part = character.part("body")
     skeleton = character.skeleton
     assert skeleton is not None
-    assert skeleton.names == ["root", "arm_1"]
+    assert skeleton.names == ["root", "arm-1"]
     assert len(part.positions) == 4
     assert len(part.indices) == 2
     assert np.isclose(part.positions[:, 1].min(), 0.0)
     assert np.isclose(part.positions[:, 1].max(), 0.1)
-    assert np.isclose(worlds(skeleton)[0, 1, 3], 0.025)
+    assert np.isclose(kata.world_matrices(character)[0, 1, 3], 0.025)
 
 
 def test_fetch_pins_downloads_by_sha256(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     payload = b"cc0 data"
     monkeypatch.setattr(fetch, "CACHE", tmp_path)
-    monkeypatch.setattr(urllib.request, "urlopen", lambda _url: io.BytesIO(payload))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda _url, timeout: io.BytesIO(payload) if timeout else None)
     good = hashlib.sha256(payload).hexdigest()
 
     def manifest(digest: str, base: str = "https://example.org/") -> Data:
-        return Data({"asset": "a", "source": {"base_url": base, "files": {"x/y.bin": {"sha256": digest}}}})
+        return Data(
+            {"asset": "a", "source": {"base_url": base, "timeout": 1, "files": {"x/y.bin": {"sha256": digest}}}}
+        )
 
     with pytest.raises(ValueError, match="sha256"):
         fetch.fetch(manifest("0" * 64))
@@ -334,3 +317,10 @@ def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata
     (tmp_path / "base.vrm").write_bytes(vrm)
     assert validate(tmp_path / "base.vrm")["issues"]["numErrors"] == 0
     assert any(note["subject"] == "morphs" for note in notes)
+
+
+def test_anime_base_builds_the_same_bytes_twice(anime: tuple[Data, kata.Character], tmp_path: Path) -> None:
+    manifest, character = anime
+    character.save(tmp_path / "first.glb")
+    build(manifest, resolve(manifest, {})).save(tmp_path / "second.glb")
+    assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()

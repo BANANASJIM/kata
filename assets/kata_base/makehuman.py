@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 import kata
-from kata_base.geometry import F, Index, split_seams, top4, vertex_normals
+from kata_base.geometry import F, Index, split_seams
 from kata_base.manifest import Data, Params, curve
 
 
@@ -71,7 +71,7 @@ def read_rig(path: Path, positions: F) -> Rig:
     names = sorted(bones, key=lambda name: depth(bones, name))
     heads = np.array([positions[spec["joints"][bones[name]["head"]]].mean(0) for name in names])
     parents = [names.index(bones[name]["parent"]) if bones[name]["parent"] else -1 for name in names]
-    return Rig([name.replace("-", "_") for name in names], parents, heads)
+    return Rig(names, parents, heads)
 
 
 def depth(bones: dict[str, dict[str, str | None]], name: str) -> int:
@@ -84,7 +84,7 @@ def read_weights(path: Path, names: list[str], count: int) -> F:
     dense = np.zeros((count, len(names)))
     for bone, pairs in table.items():
         rows = np.array(pairs, dtype=np.float64).reshape(-1, 2)
-        dense[rows[:, 0].astype(np.int64), names.index(bone.replace("-", "_"))] += rows[:, 1]
+        dense[rows[:, 0].astype(np.int64), names.index(bone)] += rows[:, 1]
     return dense
 
 
@@ -110,11 +110,11 @@ def character(manifest: Data, root: Path, params: Params) -> kata.Character:
     dense = read_weights(root / roles.s("weights"), rig.names, len(positions))[used]
     split, origin, uvs = split_seams(faces, obj.uvs[obj.corners[keep]])
     points = positions[used]
-    joints, weights = top4(dense)
+    joints, weights = kata.pack_weights(dense)
     part = kata.Part(
         points[origin],
         split,
-        normals=vertex_normals(points, faces)[origin],
+        normals=kata.vertex_normals(points, faces)[origin],
         uvs=uvs,
         joints=joints[origin],
         weights=weights[origin],

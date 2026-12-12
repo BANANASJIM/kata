@@ -2,8 +2,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from kata_base.anime.mesh import Builder, F, Index, block_loop, block_mask, pchip, ring_uv, smoothstep
-from kata_base.geometry import unit
+from kata_base.anime.mesh import Builder, block_loop, block_mask, pchip, ring_uv, smoothstep
+from kata_base.geometry import F, Index, unit
 from kata_base.manifest import Data
 
 SIDES = (("L", "left", 1.0), ("R", "right", -1.0))

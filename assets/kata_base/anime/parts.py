@@ -4,8 +4,8 @@ import numpy as np
 
 from kata_base.anime.body import SIDES, X, Y
 from kata_base.anime.head import Head, on_shell
-from kata_base.anime.mesh import F, Index, rotate
-from kata_base.geometry import unit
+from kata_base.anime.mesh import rotate
+from kata_base.geometry import F, Index, unit
 from kata_base.manifest import Data
 
 

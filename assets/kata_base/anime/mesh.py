@@ -1,11 +1,8 @@
 from dataclasses import dataclass, field
 
 import numpy as np
-from numpy.typing import NDArray
 
-type F = NDArray[np.float64]
-type Index = NDArray[np.int64]
-type B = NDArray[np.bool_]
+from kata_base.geometry import B, F, Index
 
 
 def smoothstep(edge0: F | float, edge1: F | float, x: F | float) -> F:

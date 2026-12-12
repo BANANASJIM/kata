@@ -6,10 +6,11 @@ import numpy as np
 import kata
 from kata_base.anime import body, rig
 from kata_base.anime.head import Head, build_head, build_neck
-from kata_base.anime.mesh import B, Builder, F, Index, Surface, finish
+from kata_base.anime.mesh import Builder, Surface, finish
 from kata_base.anime.parts import Piece, pieces
-from kata_base.geometry import split_seams, top4, vertex_normals
+from kata_base.geometry import B, F, Index, split_seams
 from kata_base.manifest import Data
+from kata_base.vocabulary import anchor
 
 
 @dataclass(frozen=True)
@@ -39,14 +40,6 @@ def neutral(cfg: Data) -> dict[str, float]:
 def states(cfg: Data) -> dict[str, dict[str, float]]:
     morphs = cfg["expressions"]["morphs"]
     return {name: neutral(cfg) | morphs[name].floats() for name in morphs}
-
-
-def anchor(faces: Index, vertex: int) -> tuple[int, tuple[float, float, float]]:
-    face = int(np.flatnonzero((faces == vertex).any(1))[0])
-    corner = int(np.flatnonzero(faces[face] == vertex)[0])
-    weights = [0.0, 0.0, 0.0]
-    weights[corner] = 1.0
-    return face, (weights[0], weights[1], weights[2])
 
 
 def correspondences(cfg: Data, sk: Skin) -> dict[str, Index]:
@@ -115,9 +108,11 @@ def landmarks(cfg: Data, sk: Skin, lay: body.Layout, joints: dict[str, F], sets:
         target = joints[rule.s("near")] + rule.v("offset") * lay.head
         out[name] = int(np.linalg.norm(points - target, axis=-1).argmin())
     kinds = np.array(sk.surface.kinds)
-    head = np.flatnonzero(kinds == "head")
-    out["crown"] = int(head[points[head, 1].argmax()])
-    out["nose.tip"] = int(head[points[head, 2].argmax()])
+    extremes = cfg["vocabulary"]["extremes"]
+    for name in extremes:
+        rule = extremes[name]
+        among = np.flatnonzero(kinds == rule.s("kind"))
+        out[name] = int(among[points[among, rule.i("axis")].argmax()])
     return out
 
 
@@ -131,8 +126,10 @@ def morphs(base: F, base_normals: F, shapes: dict[str, tuple[F, F]], source: Ind
 
 
 def piece_part(piece: Piece, shapes: dict[str, Piece], bone: int) -> kata.Part:
-    normals = vertex_normals(piece.positions, piece.faces)
-    variants = {name: (p.positions, vertex_normals(p.positions, p.faces)) for name, p in shapes.items()}
+    normals = kata.vertex_normals(piece.positions, piece.faces).astype(np.float64)
+    variants = {
+        name: (p.positions, kata.vertex_normals(p.positions, p.faces).astype(np.float64)) for name, p in shapes.items()
+    }
     count = len(piece.positions)
     return kata.Part(
         piece.positions,
@@ -163,11 +160,11 @@ def character(cfg: Data) -> kata.Character:
     joints = rig.joint_positions(cfg, lay, base.head)
     names = list(joints)
     surface = base.surface
-    bone, weight = top4(rig.weights(cfg, lay, joints, surface, base.head))
+    bone, weight = kata.pack_weights(rig.weights(cfg, lay, joints, surface, base.head))
     faces, source, uvs = split_seams(surface.faces, surface.corners)
-    normals = vertex_normals(surface.positions, surface.faces)
+    normals = kata.vertex_normals(surface.positions, surface.faces).astype(np.float64)
     shapes = {
-        name: (v.surface.positions, vertex_normals(v.surface.positions, v.surface.faces))
+        name: (v.surface.positions, kata.vertex_normals(v.surface.positions, v.surface.faces).astype(np.float64))
         for name, v in variants.items()
     }
     sets = correspondences(cfg, base)

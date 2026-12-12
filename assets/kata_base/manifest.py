@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
 
-type F = NDArray[np.float64]
+from kata_base.geometry import F
+
 type Params = dict[str, float]
 
 

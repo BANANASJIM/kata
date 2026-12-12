@@ -3,9 +3,9 @@ import numpy as np
 import kata
 from kata_base.anime.body import SIDES, Layout
 from kata_base.anime.head import Head
-from kata_base.anime.mesh import F, Surface, smoothstep
+from kata_base.anime.mesh import Surface, smoothstep
+from kata_base.geometry import F
 from kata_base.manifest import Data
-from kata_base.retarget import normals_like
 
 
 def joint_positions(cfg: Data, lay: Layout, head: Head) -> dict[str, F]:
@@ -85,8 +85,8 @@ def weights(cfg: Data, lay: Layout, joints: dict[str, F], surface: Surface, head
         np.radians(rim.f("theta_from")), np.radians(rim.f("theta_to")), head.shape.angles(head.local(points))[0]
     )
     out[on_head] = 0.0
-    out[on_head, names.index("head")] = share[on_head]
-    out[on_head, names.index("neck")] = 1 - share[on_head]
+    out[on_head, names.index(rim.s("bone"))] = share[on_head]
+    out[on_head, names.index(rim.s("below"))] = 1 - share[on_head]
     return out
 
 
@@ -110,7 +110,7 @@ def rest_pose(character: kata.Character, cfg: Data) -> kata.Character:
     for path in character.parts():
         part = character.part(path)
         result = result.with_part(
-            path, part.replace(positions=placed[path], normals=normals_like(part, placed[path].astype(np.float64)))
+            path, part.replace(positions=placed[path], normals=kata.vertex_normals(placed[path], part.indices))
         )
     parents = np.asarray(skeleton.parents)
     local = heads - np.where(parents[:, None] >= 0, heads[parents], 0.0)

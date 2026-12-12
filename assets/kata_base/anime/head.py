@@ -3,8 +3,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from kata_base.anime.body import SIDES, Layout, X, Y, chart
-from kata_base.anime.mesh import Builder, F, Index, block_loop, block_mask, ring_uv, rotate, smoothstep
-from kata_base.geometry import unit
+from kata_base.anime.mesh import Builder, block_loop, block_mask, ring_uv, rotate, smoothstep
+from kata_base.geometry import F, Index, unit
 from kata_base.manifest import Data
 
 

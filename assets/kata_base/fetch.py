@@ -23,7 +23,7 @@ def fetch(manifest: Data) -> Path:
         if not url.startswith("https://"):
             msg = f"{url}: only https sources are fetched"
             raise ValueError(msg)
-        with urllib.request.urlopen(url) as response:  # noqa: S310 - scheme checked above
+        with urllib.request.urlopen(url, timeout=source.f("timeout")) as response:  # noqa: S310 - scheme checked above
             data = response.read()
         digest = hashlib.sha256(data).hexdigest()
         if digest != expected:

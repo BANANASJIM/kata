@@ -4,9 +4,10 @@
  "version": "0.2.0",
  "source": {
   "kind": "anime",
-  "license": "GPL-3.0-or-later (authored by Kata; no third-party geometry)",
-  "provenance": "Procedural, authored to the proposed anime-game standard; numbers in params carry the standard key they come from (research/2026-12-12-二游建模标准.json standard_proposal.female).",
-  "files": {}
+  "license": "CC0-1.0",
+  "provenance": "Procedural, authored to the proposed anime-game standard; numbers in params carry the standard key they come from (research/2026-12-12-二游建模标准.json standard_proposal.female). The base asset is released as CC0 so characters built from it are free for their makers; the generator code is GPL.",
+  "files": {},
+  "license_url": "https://creativecommons.org/publicdomain/zero/1.0/"
  },
  "params": {
   "stature": {
@@ -1270,7 +1271,9 @@
   },
   "head": {
    "theta_from": 16,
-   "theta_to": 28
+   "theta_to": 28,
+   "bone": "head",
+   "below": "neck"
   }
  },
  "uv": {
@@ -2105,6 +2108,16 @@
    "mouth.upper": "right corner to left corner along the upper lip",
    "mouth.lower": "right corner to left corner along the lower lip",
    "hairline": "front hairline from the right temple to the left temple"
+  },
+  "extremes": {
+   "crown": {
+    "kind": "head",
+    "axis": 1
+   },
+   "nose.tip": {
+    "kind": "head",
+    "axis": 2
+   }
   }
  },
  "export": {
@@ -2113,10 +2126,17 @@
    "authors": [
     "Kata"
    ],
+   "licenseUrl": "https://vrm.dev/licenses/1.0/",
+   "otherLicenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+   "avatarPermission": "everyone",
+   "commercialUsage": "corporation",
+   "creditNotation": "unnecessary",
    "allowRedistribution": true,
    "modification": "allowModificationRedistribution",
-   "commercialUsage": "corporation",
-   "creditNotation": "unnecessary"
+   "allowExcessivelyViolentUsage": true,
+   "allowExcessivelySexualUsage": true,
+   "allowPoliticalOrReligiousUsage": true,
+   "allowAntisocialOrHateUsage": true
   }
  },
  "measure": {
@@ -2131,6 +2151,42 @@
    0.5
   ],
   "hip_at": -0.1,
-  "midline": 0.1
+  "midline": 0.1,
+  "regions": {
+   "face": "face",
+   "arm": "arm.L",
+   "trunk": "torso",
+   "lower": [
+    "torso",
+    "leg.L",
+    "leg.R"
+   ]
+  },
+  "joints": {
+   "hip": "leftUpperLeg",
+   "knee": "leftLowerLeg",
+   "ankle": "leftFoot",
+   "neck": "neck",
+   "eye": "leftEye",
+   "shoulders": [
+    "leftUpperArm",
+    "rightUpperArm"
+   ],
+   "hips": [
+    "leftUpperLeg",
+    "rightUpperLeg"
+   ],
+   "arm": [
+    "leftUpperArm",
+    "leftLowerArm",
+    "leftHand"
+   ]
+  },
+  "marks": {
+   "upper": "eye.L.upper",
+   "lower": "eye.L.lower",
+   "other": "eye.R.upper",
+   "mouth": "mouth.upper"
+  }
  }
 }

@@ -2,7 +2,6 @@ import kata
 from kata_base import makehuman
 from kata_base.anime.build import character as anime_character
 from kata_base.fetch import fetch
-from kata_base.humanoid import prune
 from kata_base.manifest import Data, Params, resolve
 from kata_base.retarget import reshape
 from kata_base.vocabulary import annotate
@@ -21,9 +20,9 @@ def build(manifest: Data, params: Params) -> kata.Character:
         return anime_character(manifest.with_params(params))
     humanoid = manifest["humanoid"]
     keep = set(humanoid["bones"].raw().values()) | set(humanoid.names("keep"))
-    reference = annotate(prune(source(manifest, resolve(manifest, {})), keep), manifest)
+    reference = annotate(kata.prune_joints(source(manifest, resolve(manifest, {})), sorted(keep))[0], manifest)
     path = manifest["vocabulary"].s("part")
     labelled = reference.part(path)
-    character = reshape(prune(source(manifest, params), keep), manifest, params)
+    character = reshape(kata.prune_joints(source(manifest, params), sorted(keep))[0], manifest, params)
     part = character.part(path).replace(regions=labelled.regions, landmarks=labelled.landmarks)
     return character.with_part(path, part)
