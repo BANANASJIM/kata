@@ -481,11 +481,11 @@ const VERBS: &[Verb] = &[
     },
     Verb {
         words: "view render",
-        ops: &["render", "load"],
+        ops: &["render", "pick", "load"],
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting", "shading",
+            "lighting", "shading", "pixels", "rect",
         ],
     },
     Verb {
@@ -1379,8 +1379,13 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
     let render = kata_ops::view(tree, recipe, &overrides, json_flag(flags, "pose")?.as_ref())?;
     let png = render.png(channel).map_err(Error::from)?;
+    let mut summary = json!(render.summary());
+    if flags.contains_key("pixels") || flags.contains_key("rect") {
+        let pixels: Vec<_> = json_flag(flags, "pixels")?.unwrap_or_default();
+        summary["pick"] = kata_ops::pick::pick(&render, &pixels, json_flag(flags, "rect")?)?;
+    }
     write(out, &png)?;
-    Ok(json!(render.summary()))
+    Ok(summary)
 }
 
 #[derive(serde::Deserialize)]

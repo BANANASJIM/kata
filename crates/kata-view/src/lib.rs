@@ -4,6 +4,7 @@ mod gpu;
 mod highlight;
 mod image;
 mod light;
+mod pick;
 mod program;
 mod recipe;
 mod review;
@@ -19,6 +20,7 @@ use serde::Serialize;
 pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
+pub use pick::SurfaceHit;
 pub use program::{
     ABI, ABI_SOURCE, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };
@@ -127,6 +129,7 @@ pub struct Render {
     pub options: Options,
     pub adapter: Adapter,
     pub parts: Vec<SemanticPath>,
+    surfaces: Vec<pick::Surface>,
     regions: Vec<BTreeMap<String, Column<u32>>>,
     pub hidden: Vec<SemanticPath>,
     pub highlights: Vec<Tally>,
@@ -246,6 +249,7 @@ pub fn render_through(
         options: options.clone(),
         adapter: drawn.adapter,
         parts,
+        surfaces: pick::surfaces(&scene),
         regions: scene.shown.iter().map(|part| part.mesh.regions.clone()).collect(),
         hidden: scene.hidden,
         highlights,

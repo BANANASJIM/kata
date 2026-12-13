@@ -11,6 +11,7 @@ pub mod hair;
 pub mod layer;
 mod modeling;
 pub mod param;
+pub mod pick;
 mod primitives;
 pub mod ranges;
 mod receipt;

@@ -159,6 +159,7 @@ pub const OPS: &[OpSpec] = &[
     triage::TRIAGE,
     conform::CONFORM,
     conform::DEFAULT_STANDARD,
+    crate::pick::PICK,
     deform::DEFORM,
     deform::DISPLACE,
     deform::CONTROL_SET,

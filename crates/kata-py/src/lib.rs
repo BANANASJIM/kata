@@ -1098,6 +1098,20 @@ fn render(
     })
 }
 
+#[pyfunction]
+#[pyo3(signature = (render, pixels=None, *, rect=None))]
+fn pick<'py>(
+    py: Python<'py>,
+    render: &Render,
+    pixels: Option<Vec<[u32; 2]>>,
+    rect: Option<[u32; 4]>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let result = py
+        .detach(|| kata_ops::pick::pick(&render.inner, &pixels.unwrap_or_default(), rect))
+        .map_err(error)?;
+    to_python(py, &result)
+}
+
 type VideoCell = (String, Py<Character>, Option<kata_ops::Recipe>);
 
 fn video_cell(index: usize, item: &Bound<'_, PyAny>) -> PyResult<VideoCell> {
@@ -2563,6 +2577,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pose, module)?)?;
     module.add_function(wrap_pyfunction!(bake_rest_pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
+    module.add_function(wrap_pyfunction!(pick, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(default_shading, module)?)?;
