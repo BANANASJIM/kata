@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -9,31 +8,23 @@ import numpy as np
 import pytest
 
 import kata
-from kata_base.anime.build import mapping
 from kata_base.build import build
 from kata_base.manifest import load, resolve
+from tests.conftest import sample
 from tests.test_base import ANIME
-from tests.test_local import gltf_json, vrm_humanoid
+from tests.test_local import gltf_json
 
 BODY: dict[str, Any] = kata.deform_controls()
 DATA = Path(__file__).parent / "data"
-VRM: dict[str, str] = json.loads((DATA / "deform-vrm.json").read_text())
 GATE = json.loads((DATA / "deform-gate.json").read_text())
 JAW_WIDTH = "jaw_width"
 LIP_WIDTH = "width_at_lower_lip"
-type Base = tuple[kata.Character, Mapping[str, Any]]
 
 
-@pytest.fixture(scope="module")
-def base() -> Base:
+@pytest.fixture(scope="module", name="character")
+def anime_character() -> kata.Character:
     manifest = load(ANIME)
-    character = build(manifest, resolve(manifest, {}))
-    return character, mapping(manifest.with_params(resolve(manifest, {})), character)
-
-
-def kata_mapping(mapped: Mapping[str, Any]) -> dict[str, dict[str, str]]:
-    bones = mapped["bones"]
-    return {"bones": {name: bones[key] for name, key in VRM.items() if key in bones}}
+    return build(manifest, resolve(manifest, {}))
 
 
 def gate(
@@ -69,13 +60,13 @@ def vertices(part: kata.Part, region: str) -> np.ndarray:
 def joint(character: kata.Character, name: str) -> np.ndarray:
     skeleton = character.skeleton
     assert skeleton is not None
-    return np.asarray(kata.world_matrices(character)[skeleton.names.index(name), :3, 3])
+    return np.asarray(kata.world_matrices(character)[skeleton.names.index(character.mapping["bones"][name]), :3, 3])
 
 
 def legging(character: kata.Character, side: str) -> dict[str, Any]:
     body = character.part("body")
-    hip, knee, ankle = (joint(character, f"{side}{bone}") for bone in ("UpperLeg", "LowerLeg", "Foot"))
-    leg = body.positions[vertices(body, f"leg.{side[0].upper()}")]
+    hip, knee, ankle = (joint(character, f"{bone}.{side}") for bone in ("thigh", "shin", "foot"))
+    leg = body.positions[vertices(body, f"leg.{side}")]
     leg = leg[leg[:, 0] * np.sign(hip[0]) > 0]
     angles = np.linspace(0, 2 * np.pi, 16, endpoint=False)
     rows = []
@@ -90,13 +81,12 @@ def legging(character: kata.Character, side: str) -> dict[str, Any]:
 
 
 def dressed(character: kata.Character) -> kata.Character:
-    for side in ("left", "right"):
-        character = kata.garment_shell(character, f"legging.{side[0].upper()}", legging(character, side))
+    for side in ("L", "R"):
+        character = kata.garment_shell(character, f"legging.{side}", legging(character, side))
     return character
 
 
-def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(base: Base) -> None:
-    character, mapped = base
+def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(character: kata.Character) -> None:
     face = kata.face_measure(character)["expressions"]
     for value in kata.face_controls()["controls"][JAW_WIDTH]["range"]:
         edited, receipt = kata.face_edit(character, {JAW_WIDTH: value})
@@ -107,7 +97,7 @@ def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(base: Base) -> Non
         for name, measures in face.items():
             for feature in ("mouth", "eye.L", "eye.R"):
                 assert after[name]["features"][feature]["opening"] == measures["features"][feature]["opening"]
-        assert kata.check(edited, mapping=mapped)["problems"] == 0
+        assert kata.check(edited)["problems"] == 0
     field = {
         "terms": [
             {
@@ -125,31 +115,32 @@ def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(base: Base) -> Non
     assert receipt["measures"][LIP_WIDTH][1] > receipt["measures"][LIP_WIDTH][0]
     assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["joints"]) == ([], [], {})
     assert kata.face_measure(edited)["unclosed"] == []
-    assert kata.check(edited, mapping=mapped)["problems"] == 0
+    assert kata.check(edited)["problems"] == 0
 
 
-def test_lowering_the_knee_moves_contour_and_joint_and_the_refit_legging_adds_no_problems(base: Base) -> None:
-    character, mapped = base
+def test_lowering_the_knee_moves_contour_and_joint_and_the_refit_legging_adds_no_problems(
+    character: kata.Character,
+) -> None:
     character = dressed(character)
-    baseline = kata.check(character, mapping=mapped)
+    baseline = kata.check(character)
     assert "squat_120" in baseline["coverage"]["poses"]
     lower = {"knee_height": -0.02}
-    carried, receipt = kata.deform(character, controls=lower, mapping=kata_mapping(mapped))
+    carried, receipt = kata.deform(character, controls=lower)
     assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["hints"]) == ([], [], [])
     assert set(receipt["moved"]) == {"body", "legging.L", "legging.R"}
     body, before = carried.part("body"), character.part("body")
-    knee = joint(character, "leftLowerLeg")
-    thigh = knee - joint(character, "leftUpperLeg")
+    knee = joint(character, "shin.L")
+    thigh = knee - joint(character, "thigh.L")
     down = 0.02 * thigh / np.linalg.norm(thigh)
-    shift = joint(carried, "leftLowerLeg") - knee
+    shift = joint(carried, "shin.L") - knee
     assert np.allclose(shift, down, atol=2e-4)
     near = np.linalg.norm(before.positions - knee, axis=1) < 0.06
     assert np.allclose(body.positions[near] - before.positions[near], shift, atol=2e-4)
     assert np.isclose(receipt["measures"]["thigh.L"][1] - receipt["measures"]["thigh.L"][0], 0.02, atol=5e-4)
     assert receipt["joint_skin_mismatch"] == {}
-    carried_report = kata.check(carried, mapping=mapped, baseline=baseline)
+    carried_report = kata.check(carried, baseline=baseline)
     gate(carried_report, set(receipt["moved"]), kata.default_poses()["poses"], {})
-    refit, body_only = kata.deform(character, {"parts": ["body"]}, controls=lower, mapping=kata_mapping(mapped))
+    refit, body_only = kata.deform(character, {"parts": ["body"]}, controls=lower)
     assert set(body_only["moved"]) == {"body"}
     for path in ("legging.L", "legging.R"):
         refit, followed = kata.follow(refit, path, was=character)
@@ -158,16 +149,15 @@ def test_lowering_the_knee_moves_contour_and_joint_and_the_refit_legging_adds_no
         part = refit.part(path)
         skin = kata.transfer_weights(refit, "body", part.positions)
         refit = refit.with_part(path, part.replace(joints=skin["joints"], weights=skin["weights"]))
-    report = kata.check(refit, mapping=mapped, baseline=baseline)
+    report = kata.check(refit, baseline=baseline)
     assert report["delta"]["increased"] == 0, [c for c in report["delta"]["changes"] if c["after"] > c["before"]]
 
 
-def test_surface_distance_keeps_an_edit_off_the_next_finger(base: Base) -> None:
-    character, _ = base
+def test_surface_distance_keeps_an_edit_off_the_next_finger(character: kata.Character) -> None:
     body = character.part("body")
     term = {
-        "at": {"joint": "leftIndexDistal"},
-        "extent": [{"joint": "leftIndexIntermediate"}, {"joint": "leftIndexDistal"}],
+        "at": {"joint": "finger.L.index.03"},
+        "extent": [{"joint": "finger.L.index.02"}, {"joint": "finger.L.index.03"}],
         "falloff": [0.5, 2.0],
         "move": [0, 0.004, 0],
     }
@@ -185,14 +175,14 @@ def test_surface_distance_keeps_an_edit_off_the_next_finger(base: Base) -> None:
     assert moved[True]["Middle.L"] == 0
 
 
-def test_deform_is_deterministic_and_local(base: Base, tmp_path: Path) -> None:
-    character, mapped = base
+def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: Path) -> None:
     controls = {"shoulder_width": 0.01, "knee_height": 0.01}
-    edited, receipt = kata.deform(character, controls=controls, mapping=kata_mapping(mapped))
-    again, _ = kata.deform(character, controls=controls, mapping=kata_mapping(mapped))
+    edited, receipt = kata.deform(character, controls=controls)
+    again, _ = kata.deform(character, controls=controls)
     edited.save(tmp_path / "a.glb")
     again.save(tmp_path / "b.glb")
     reloaded, _ = kata.load(tmp_path / "a.glb")
+    assert reloaded.mapping == edited.mapping == character.mapping
     assert kata.diff(edited, reloaded).changed == []
     assert kata.diff(edited, reloaded).removed == []
     assert (tmp_path / "a.glb").read_bytes() == (tmp_path / "b.glb").read_bytes()
@@ -213,28 +203,39 @@ def test_deform_is_deterministic_and_local(base: Base, tmp_path: Path) -> None:
         assert np.allclose(rest[path], edited.part(path).positions, atol=1e-6), path
 
 
-def test_body_controls_move_what_they_declare(base: Base) -> None:
-    character, mapped = base
+def test_preview_and_edit_resolve_the_same_mapping_and_allow_a_temporary_override() -> None:
+    character = sample().with_mapping({"bones": {"head": "spine"}})
+    field = {"terms": [{"at": {"joint": "head"}, "extent": 0.25, "falloff": [0.7, 1], "move": [0.01, 0, 0]}]}
+    points = character.part("body").positions
+    for override, shift in [(None, 0.0), ({"bones": {"head": "head"}}, 0.01)]:
+        preview = kata.deform_displace(character, points, field, path="body", mapping=override)
+        edited, receipt = kata.deform(character, field, mapping=override)
+        assert np.array_equal(edited.part("body").positions, preview)
+        assert np.allclose(preview - points, [shift, 0, 0])
+        assert edited.mapping == character.mapping
+        assert ("mapping: the character's own" in receipt["defaults"]) == (override is None)
+
+
+def test_body_controls_move_what_they_declare(character: kata.Character) -> None:
     for name, control in BODY["controls"].items():
         for value in control["range"]:
-            _, receipt = kata.deform(character, controls={name: value}, mapping=kata_mapping(mapped))
+            _, receipt = kata.deform(character, controls={name: value})
             assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["unmeasured"]) == ([], [], {}), name
             assert set(receipt["measures"]) <= set(control["changes"]), name
             assert control["changes"][0] in receipt["measures"], name
-    _, receipt = kata.deform(character, controls={"waist_width": 0.5}, mapping=kata_mapping(mapped))
+    _, receipt = kata.deform(character, controls={"waist_width": 0.5})
     assert receipt["hints"] == ["waist_width=0.5 is outside the typical range -0.1..0.1 ratio"]
     with pytest.raises(ValueError, match="no control neck; controls: hip_width"):
         kata.deform(character, controls={"neck": 0.1})
 
 
-def test_displacement_arrays_report_what_their_transport_cannot_carry(base: Base) -> None:
-    character, _ = base
+def test_displacement_arrays_report_what_their_transport_cannot_carry(character: kata.Character) -> None:
     body = character.part("body")
     grown = kata.face_displace(character, {"eye_size": 0.1}, body.positions) - body.positions
     edited, surface = kata.deform(character, displacements={"body": grown})
     assert np.allclose(edited.part("body").positions, body.positions + grown)
     assert surface["unclosed"] == []
-    assert surface["defaults"] == ["body: bundled", "transport: surface"]
+    assert surface["defaults"] == ["body: bundled", "mapping: the character's own", "transport: surface"]
     assert "head" in surface["transport"]["joints"]
     assert surface["transport"]["morphs"] == {}
     _, vertex = kata.deform(character, displacements={"body": grown}, transport="vertex")
@@ -244,8 +245,7 @@ def test_displacement_arrays_report_what_their_transport_cannot_carry(base: Base
         kata.deform(character, displacements={"body": [[0, 0, 0]]})
 
 
-def test_hair_and_garments_record_attachments_and_follow_the_surface(base: Base) -> None:
-    character, _ = base
+def test_hair_and_garments_record_attachments_and_follow_the_surface(character: kata.Character) -> None:
     crown = kata.closest_points(character, "body", [joint(character, "head") + np.array([0, 0.2, 0])], "scalp")
     root = crown["point"][0]
     group = {
@@ -253,9 +253,7 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(base: Base)
         "guides": {"lock": {"points": [root.tolist(), (root + np.array([0, 0.05, 0.02])).tolist()], "width": 0.02}},
         "surface": {"part": "body", "region": "scalp"},
     }
-    character = kata.garment_shell(
-        kata.hair_cards(character, "hair.lock", group), "legging.L", legging(character, "left")
-    )
+    character = kata.garment_shell(kata.hair_cards(character, "hair.lock", group), "legging.L", legging(character, "L"))
     hair = character.part("hair.lock")
     assert hair.attributes["_ANCHOR"].shape == (len(hair.positions), 4)
     assert len({tuple(row) for row in hair.attributes["_ANCHOR"]}) == 1
@@ -279,13 +277,13 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(base: Base)
         kata.follow(character, "body", was=character)
 
 
-def test_cli_deforms_previews_and_refits(base: Base, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    character, mapped = base
-    (tmp_path / "mapping.json").write_text(json.dumps(kata_mapping(mapped)))
+def test_cli_deforms_previews_and_refits(
+    character: kata.Character, tmp_path: Path, cargo_metadata: dict[str, Any]
+) -> None:
     dressed(character).save(tmp_path / "base.glb")
     (tmp_path / "controls.json").write_text(json.dumps({"knee_height": -0.01}))
     (tmp_path / "field.json").write_text(json.dumps({"parts": ["body"]}))
-    knee = joint(character, "leftLowerLeg").tolist()
+    knee = joint(character, "shin.L").tolist()
     (tmp_path / "points.json").write_text(json.dumps([knee]))
     binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
 
@@ -299,14 +297,11 @@ def test_cli_deforms_previews_and_refits(base: Base, tmp_path: Path, cargo_metad
         "run",
         "base.glb",
         "out.glb",
-        "--mapping=mapping.json",
         "--controls=controls.json",
         "--field=field.json",
     )
     assert set(receipt["moved"]) == {"body"}
-    [moved] = run(
-        "deform", "displace", "base.glb", "--points=points.json", "--mapping=mapping.json", "--controls=controls.json"
-    )
+    [moved] = run("deform", "displace", "base.glb", "--points=points.json", "--controls=controls.json")
     assert np.allclose(np.subtract(moved, knee), [0, -0.01, 0], atol=5e-4)
     assert run("deform", "controls")["controls"].keys() == BODY["controls"].keys()
     followed = run("surface", "follow", "out.glb", "followed.glb", "--path=legging.L", "--was=base.glb")
@@ -323,7 +318,6 @@ def test_cli_deforms_previews_and_refits(base: Base, tmp_path: Path, cargo_metad
                 "run",
                 "base.glb",
                 "-",
-                "--mapping=mapping.json",
                 "--controls=controls.json",
                 "--field=field.json",
             ],
@@ -346,7 +340,7 @@ VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KAT
 def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     character, _ = kata.load(file)
     root = gltf_json(file)
-    bones = {"bones": vrm_humanoid(root)}
+    assert {"thigh.L", "shin.L", "foot.L"} <= character.mapping["bones"].keys()
     skin = {
         path: node["mesh"]
         for node in root["nodes"]
@@ -358,10 +352,12 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     for path in character.parts():
         for name in character.part(path).morphs:
             morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
-    poses = [pose for pose in kata.default_poses()["poses"] if "expressions" not in pose]
-    poses += [{"name": name, "morphs": binds} for name, binds in sorted(morphs.items())]
-    baseline = kata.check(character, poses={"schema": 2, "poses": poses}, mapping=bones)
-    knee, receipt = kata.deform(character, controls={"knee_height": -0.02}, mapping=kata_mapping(bones))
+    poses = kata.default_poses()["poses"]
+    poses += [{"name": f"morph.{name}", "morphs": binds} for name, binds in sorted(morphs.items())]
+    baseline = kata.check(character, poses={"schema": 2, "poses": poses})
+    assert "squat_120" in baseline["coverage"]["poses"]
+    knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
+    assert knee.mapping == character.mapping
     moved = set(receipt["moved"])
     assert receipt["folds"]["factor"] == 1
     assert receipt["measures"]["knee_height.L"][1] == pytest.approx(
@@ -378,7 +374,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
             }
         ]
     }
-    edited, receipt = kata.deform(knee, jaw, mapping=kata_mapping(bones))
+    edited, receipt = kata.deform(knee, jaw)
     assert receipt["unclosed"] == []
     carried = [
         path
@@ -389,13 +385,12 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
         )
     ]
     assert carried
-    report = kata.check(knee, poses={"schema": 2, "poses": poses}, mapping=bones, baseline=baseline)
+    report = kata.check(knee, poses={"schema": 2, "poses": poses}, baseline=baseline)
     creases = gate(report, moved, poses, skin)
     print(file.stem, baseline["problems"], report["problems"], "flexion contacts", creases)  # noqa: T201
 
 
-def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(base: Base) -> None:
-    character, _ = base
+def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(character: kata.Character) -> None:
     edits = {"eye_size": 0.1, "eye_spacing": 0.0035, "eye_height": 0.003, "eye_outer_reach": 0.003}
     edited, receipt = kata.face_edit(character, edits)
     folds = receipt["folds"]
@@ -408,20 +403,18 @@ def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(base: Base
     )
 
 
-def test_waist_respects_arm_skin_and_reports_a_locked_joint(base: Base) -> None:
-    character, mapped = base
-    bones = kata_mapping(mapped)
-    edited, receipt = kata.deform(character, controls={"waist_width": 0.1}, mapping=bones)
-    elbow = joint(character, "leftLowerArm")
+def test_waist_respects_arm_skin_and_reports_a_locked_joint(character: kata.Character) -> None:
+    edited, receipt = kata.deform(character, controls={"waist_width": 0.1})
+    elbow = joint(character, "forearm.L")
     near = np.linalg.norm(character.part("body").positions - elbow, axis=1) < 0.03
     delta = edited.part("body").positions - character.part("body").positions
     assert np.all(delta[near] == 0)
-    assert np.array_equal(joint(edited, "leftLowerArm"), elbow)
+    assert np.array_equal(joint(edited, "forearm.L"), elbow)
     assert receipt["joint_skin_mismatch"] == {}
     assert np.allclose(delta[734], delta[758] * [-1, 1, 1], atol=1e-6)
-    _, locked = kata.deform(character, {"joints": []}, controls={"knee_height": -0.02}, mapping=bones)
+    _, locked = kata.deform(character, {"joints": []}, controls={"knee_height": -0.02})
     assert locked["joints"] == {}
-    assert locked["joint_skin_mismatch"]["leftLowerLeg"] == pytest.approx(0.02, abs=1e-4)
+    assert locked["joint_skin_mismatch"][character.mapping["bones"]["shin.L"]] == pytest.approx(0.02, abs=1e-4)
 
 
 def test_shared_target_geodesic_and_contacts_on_the_other_surface() -> None:

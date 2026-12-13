@@ -370,7 +370,11 @@ pub fn field(rig: &Rig, tree: &PartTree, values: &Edits) -> Result<Field, Error>
     Ok(Field {
         terms,
         parts: Some(rig.parts.clone()),
-        rigid: rig.rigid.clone(),
+        rigid: rig
+            .rigid
+            .iter()
+            .map(|group| group.resolve(&tree.mapping.bones))
+            .collect(),
         joints: Some(Vec::new()),
         tolerance: rig.tolerance.length,
     })

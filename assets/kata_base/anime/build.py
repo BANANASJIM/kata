@@ -198,7 +198,8 @@ def character(cfg: Data) -> kata.Character:
         shapes_for = {name: found[path] for name, found in variant_pieces.items()}
         look = cfg["vocabulary"]["materials"].s(path)
         result = result.with_part(path, piece_part(piece, shapes_for, names.index(piece.bone), look))
-    return rig.rest_pose(result.with_relations(relations(cfg)), cfg)
+    result = rig.rest_pose(result.with_relations(relations(cfg)), cfg)
+    return result.with_mapping(mapping(cfg, result))
 
 
 class Mapping(TypedDict):

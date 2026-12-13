@@ -233,7 +233,7 @@ pub const OPS: &[OpSpec] = &[
     op(
         "mapping",
         "The character's mapping: {bones: {Kata standard joint: joint}, expressions: {Kata expression: [{part, morph, \
-         weight}]}}; pose, check, render and export use it when given no mapping",
+         weight}]}}; pose, check, deform, render and export use it when given no mapping",
         &[],
         &[],
     ),

@@ -22,6 +22,7 @@ fn skeleton(joints: &[Joint]) -> Skeleton {
         translations: joints.iter().map(|(_, _, offset)| *offset).collect(),
         rotations: vec![[0.0, 0.0, 0.0, 1.0]; joints.len()].into(),
         scales: vec![[1.0; 3]; joints.len()].into(),
+        bind_reference: None,
         inverse_binds: world
             .iter()
             .map(|&at| Mat4::from_translation(-at).transpose().to_cols_array_2d())

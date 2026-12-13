@@ -49,6 +49,7 @@ fn tree() -> PartTree {
             translations: vec![[0.0; 3], [0.0, 1.4, 0.0]].into(),
             rotations: vec![[0.0, 0.0, 0.0, 1.0]; 2].into(),
             scales: vec![[1.0; 3]; 2].into(),
+            bind_reference: None,
             inverse_binds: vec![IDENTITY; 2].into(),
         }),
         materials: BTreeMap::from([

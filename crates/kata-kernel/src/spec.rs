@@ -306,15 +306,19 @@ fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result
     Ok(term)
 }
 
+impl Rigid {
+    #[must_use]
+    pub fn resolve(&self, bones: &Bones) -> Self {
+        Self {
+            joint: self.joint.as_ref().map(|name| named(bones, name).to_owned()),
+            ..self.clone()
+        }
+    }
+}
+
 fn rigid_groups(tree: &PartTree, spec: &FieldSpec, bones: &Bones) -> Result<Vec<Rigid>, FieldError> {
     if let Some(groups) = &spec.rigid {
-        return Ok(groups
-            .iter()
-            .map(|group| Rigid {
-                joint: group.joint.as_ref().map(|name| named(bones, name).to_owned()),
-                ..group.clone()
-            })
-            .collect());
+        return Ok(groups.iter().map(|group| group.resolve(bones)).collect());
     }
     let mut by_joint = BTreeMap::new();
     for attachment in &tree.relations.rigid_attachments {

@@ -9,7 +9,6 @@ import pytest
 
 import kata
 from kata_base import fetch, makehuman
-from kata_base.anime.build import mapping
 from kata_base.anime.measure import measure
 from kata_base.build import build
 from kata_base.geometry import heads
@@ -275,12 +274,12 @@ def test_anime_base_measures_inside_the_standard_bands(anime: tuple[Data, kata.C
 def test_expressions_cover_vrm_presets_and_check_finds_exactly_the_known_problems(
     anime: tuple[Data, kata.Character],
 ) -> None:
-    manifest, character = anime
-    mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
+    _, character = anime
+    mapped = character.mapping
     assert set(mapped["expressions"]) >= PRESETS
     blink = {entry["part"] for entry in mapped["expressions"]["eye.blink"]}
     assert {"body", "eye.L.lashes", "eye.L.sclera"} <= blink
-    report = kata.check(character, mapping=mapped)
+    report = kata.check(character)
     problems = sorted(
         [f["pose"], f["kind"], f["a"]["path"], f["b"]["path"], f["count"]]
         for f in report["findings"]
@@ -340,8 +339,8 @@ def test_anime_params_regenerate_with_the_same_topology(anime: tuple[Data, kata.
 
 def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata.Character], tmp_path: Path) -> None:
     manifest, character = anime
-    mapped = mapping(manifest.with_params(resolve(manifest, {})), character)
-    vrm, notes = kata.export(character, "vrm1", dict(mapped), manifest["export"]["meta"].raw())
+    mapped = character.mapping
+    vrm, notes = kata.export(character, "vrm1", meta=manifest["export"]["meta"].raw())
     path = tmp_path / "base.vrm"
     path.write_bytes(vrm)
     issues = validate(path)["issues"]

@@ -29,7 +29,7 @@ kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n
 Kata describes every character in its own vocabulary, `kata.default_standard()` (`assets/standard.json`, versioned): joint names like `pelvis`, `upper_arm.L` and `finger.L.index.01` with secondary namespaces (`face.*`, `spring.hair.*`, `spring.cloth.*`, `twist.*`, `corrective.*`, `extra.*`), part roles with semantic paths (`body.skin`, `head.face`, `eye.L.iris`, `hair.front`, `cloth.skirt`, `accessory.neck`...), regions and landmarks per part type, expression controls (`eye.blink.L`, `mouth.aa`...) and compounds (`happy`...), the A-pose rest (arms 40 degrees down, legs 3 degrees out), and the geometry bands `conform` judges against.
 Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
 
-The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `check`, `render` and `export` use it when given none.
+The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `check`, `deform`, `deform_displace`, `render` and `export` use it when given none.
 Loading a VRM fills it from the file's humanoid and expressions and converts VRM 0.x MToon to MToon 1.0.
 `kata.annotate` fills the rest and normalizes: it maps joints by the source's names, names each part by role (name tokens, checked against which joints its vertices follow), adds regions and landmarks, finds and composes expressions, turns a character that faces -Z, and bakes the A-pose.
 Its report gives every joint, part, landmark and expression a status (authored, inferred, composed or missing) with confidence and evidence; `parts[].from` is the source path.
@@ -179,24 +179,13 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 ## Deform
 
-`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls. Joint references use Kata names. For a rig with different names, supply a mapping from each Kata name to the actual joint. The [VRM adapter used in tests](tests/data/deform-vrm.json) lists the corresponding humanoid slots.
+`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls. Both deformation and preview resolve Kata joint names through the character's mapping, then by literal joint name. VRM import and the generated anime base supply this mapping. For another rig, use `kata.annotate` or `character.with_mapping`. Passing `mapping=` overrides the mapping for one call.
 
 ```python
-# Example for a skeleton whose joints are named after the humanoid slots.
-joints = {
-    "bones": {
-        "thigh.L": "leftUpperLeg",
-        "shin.L": "leftLowerLeg",
-        "foot.L": "leftFoot",
-        "thigh.R": "rightUpperLeg",
-        "shin.R": "rightLowerLeg",
-        "foot.R": "rightFoot",
-    }
-}
 controls = {"knee_height": -0.02}
 points = base.part("body").positions
-preview = kata.deform_displace(base, points, controls=controls, path="body", mapping=joints)
-lowered, receipt = kata.deform(base, controls=controls, mapping=joints)
+preview = kata.deform_displace(base, points, controls=controls, path="body")
+lowered, receipt = kata.deform(base, controls=controls)
 print(receipt["measures"]["thigh.L"], receipt["undeclared_measures"], receipt["unclosed"])
 print(receipt["folds"], receipt["joint_skin_mismatch"])
 ```
@@ -215,7 +204,7 @@ The field carries included parts. For an explicit refit, edit the body alone, th
 
 ```sh
 # field.json contains {"parts":["body"]}. controls.json contains {"knee_height":-0.02}.
-kata deform run base.glb - --field=field.json --controls=controls.json --mapping=joints.json |
+kata deform run base.glb - --field=field.json --controls=controls.json |
   kata surface follow - followed.glb --path=legging.L --was=base.glb
 ```
 

@@ -55,12 +55,6 @@ pub struct Request<'a> {
     pub mapping: Option<&'a Mapping>,
 }
 
-impl Request<'_> {
-    fn bones(&self) -> Bones {
-        self.mapping.map_or_else(Bones::new, |mapping| mapping.bones.clone())
-    }
-}
-
 const FIELD: Param = Param {
     default: Some("None"),
     ..param(
@@ -74,7 +68,7 @@ const FIELD: Param = Param {
          {landmark: [PATH, NAME]} (a numbered prefix averages), {region: [PATH, NAME]} (mean of its vertices), {joint: \
          JOINT} or {point: [x, y, z]}. An along frame uses the direction from the first point to the second, \
          orthogonalized up and their cross product. Explicit axes must be orthonormal and right-handed. \
-         A group blends terms smoothly by weight. Groups add. Mirror reflects a term across the midplane. \
+         Joint names resolve through the mapping, then by literal name. A group blends terms smoothly by weight. Groups add. Mirror reflects a term across the midplane. \
          Geodesic uses triangle chords from the nearest referenced vertex or the anchor region on each listed part. \
          Unreachable components get zero weight",
     )
@@ -94,13 +88,6 @@ const BODY_SET: Param = Param {
         "the control set: {folds, gap, tolerance, controls, measures}, a JSON file in the CLI; None is \
          deform_controls",
     )
-};
-const BONES: Param = Param {
-    default: Some("None"),
-    help: "{bones: {Kata joint: rig joint}}, a JSON file in the CLI. Joint names in fields, controls and measures \
-           resolve through bones first. For example map thigh.L and shin.L to the source rig's left thigh and shin. \
-           None uses literal names",
-    ..MAPPING
 };
 const REGION: Param = Param {
     default: Some("None"),
@@ -141,7 +128,10 @@ pub const DEFORM: OpSpec = OpSpec {
             )
         },
         BODY_SET,
-        BONES,
+        Param {
+            default: Some("None"),
+            ..MAPPING
+        },
     ],
     footprint: Footprint {
         changes: &[
@@ -184,7 +174,10 @@ pub const DISPLACE: OpSpec = super::op(
             ..PATH
         },
         BODY_SET,
-        BONES,
+        Param {
+            default: Some("None"),
+            ..MAPPING
+        },
     ],
     &[],
 );
@@ -293,12 +286,15 @@ fn spec(request: &Request, body: &Body) -> Result<(FieldSpec, Vec<String>), Erro
 
 pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<(PartTree, Value), Error> {
     let (spec, hints) = spec(request, body)?;
-    let bones = request.bones();
-    let field = resolve(tree, &spec, &bones, body.tolerance).map_err(input)?;
+    let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
+    let field = resolve(tree, &spec, bones, body.tolerance).map_err(input)?;
     let mut info = Diagnostics::default();
     let mut defaults = Vec::new();
     if body.bundled {
         defaults.push("body: bundled".to_owned());
+    }
+    if request.mapping.is_none() {
+        defaults.push("mapping: the character's own".to_owned());
     }
     if request.displacements.is_some() && request.transport.is_none() {
         defaults.push("transport: surface".to_owned());
@@ -339,7 +335,7 @@ pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<(PartTr
             stamp(mesh, DEFORM.name, params);
         }
     }
-    let mut receipt = receipt(tree, &edited, body, &bones, &spec.changes)?;
+    let mut receipt = receipt(tree, &edited, body, bones, &spec.changes)?;
     receipt["folds"] = json!(folds);
     receipt["unreachable"] = json!(info.unreachable);
     receipt["joint_skin_mismatch"] = json!(info.joint_skin_mismatch);
@@ -547,7 +543,8 @@ pub fn displace(
     body: &Body,
 ) -> Result<Vec<[f32; 3]>, Error> {
     let (spec, _) = spec(request, body)?;
-    let field = resolve(tree, &spec, &request.bones(), body.tolerance).map_err(input)?;
+    let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
+    let field = resolve(tree, &spec, bones, body.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
     kata_kernel::field::displace_points(tree, &field, path.as_ref(), points, TOOLS, body.folds).map_err(input)
 }

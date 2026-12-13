@@ -31,7 +31,7 @@ const EXPRESSIONS: Param = Param {
     default: Some("None"),
     ..param(
         "expressions",
-        "{name: {morph: weight}}, a JSON file in the CLI; each morph applies to every part that has it; None is the \
+        "{name: {expression or morph: weight}}, a JSON file in the CLI; names resolve through the character mapping, then as morphs on every part that has them; None is the \
          rig's expressions",
     )
 };
@@ -202,8 +202,13 @@ pub fn rig(rig: Option<Rig>) -> Result<Rig, Error> {
 }
 
 pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<Pose, Error> {
+    let mut expressions = BTreeMap::new();
     let mut morphs = Vec::new();
     for (morph, &weight) in weights {
+        if tree.mapping.expressions.contains_key(morph) {
+            expressions.insert(morph.clone(), weight);
+            continue;
+        }
         let before = morphs.len();
         morphs.extend(
             tree.parts
@@ -221,6 +226,7 @@ pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<P
     }
     Ok(Pose {
         name: name.to_owned(),
+        expressions,
         morphs,
         ..Pose::default()
     })
