@@ -133,44 +133,43 @@ impl Bits for &[f32] {
     }
 }
 
+/// Simple cycles of singly incident edges after welding. Follow the winding
+/// at the first vertex when possible, but never rely on consistent winding
+/// to reach the other end of an edge.
 #[must_use]
 pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<Vec<u32>> {
     let first = position_remap(positions);
-    let edges: Vec<[u32; 2]> = faces
-        .iter()
-        .flat_map(|face| {
-            let face = face.map(|vertex| first[vertex as usize]);
-            [[face[0], face[1]], [face[1], face[2]], [face[2], face[0]]]
-        })
-        .filter(|[a, b]| a != b)
-        .collect();
-    let mut faces_at: HashMap<[u32; 2], usize> = HashMap::new();
-    for &[a, b] in &edges {
-        *faces_at.entry([a.min(b), a.max(b)]).or_default() += 1;
-    }
-    let boundary: Vec<[u32; 2]> = edges
-        .into_iter()
-        .filter(|&[a, b]| faces_at[&[a.min(b), a.max(b)]] == 1)
-        .collect();
-    let mut next: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
-    for (edge, &[a, _]) in boundary.iter().enumerate() {
-        next.entry(a).or_default().push(edge);
-    }
-    let mut used = vec![false; boundary.len()];
-    let mut loops = Vec::new();
-    for start in 0..boundary.len() {
-        let mut edge = start;
-        let mut chain = Vec::new();
-        while !used[edge] {
-            used[edge] = true;
-            let [a, b] = boundary[edge];
-            chain.push(a);
-            match next.get(&b).and_then(|edges| edges.iter().find(|&&edge| !used[edge])) {
-                Some(&following) => edge = following,
-                None => break,
-            }
+    let mut edges = HashMap::new();
+    for face in faces {
+        let [a, b, c] = face.map(|v| first[v as usize]);
+        if a == b || b == c || c == a {
+            continue;
         }
-        if !chain.is_empty() {
+        for [u, v] in [[a, b], [b, c], [c, a]] {
+            edges
+                .entry([u.min(v), u.max(v)])
+                .and_modify(|edge| *edge = None)
+                .or_insert(Some([u, v]));
+        }
+    }
+    let mut neighbors: BTreeMap<u32, Vec<(bool, u32)>> = BTreeMap::new();
+    for [a, b] in edges.into_values().flatten() {
+        neighbors.entry(a).or_default().push((false, b));
+        neighbors.entry(b).or_default().push((true, a));
+    }
+    let mut loops = Vec::new();
+    while let Some((start, adjacent)) = neighbors.pop_first() {
+        let &[a, b] = adjacent.as_slice() else { continue };
+        let mut chain = vec![start];
+        let mut next = a.min(b).1;
+        while next != start {
+            let Some(adjacent) = neighbors.remove(&next) else { break };
+            let &[(_, u), (_, v)] = adjacent.as_slice() else { break };
+            let previous = chain[chain.len() - 1];
+            chain.push(next);
+            next = if u == previous { v } else { u };
+        }
+        if next == start && chain.len() >= 3 {
             loops.push(chain);
         }
     }

@@ -438,7 +438,7 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "boundary_loops",
-        "Ordered vertex loops along edges used by one face, following face winding; vertices with equal \
+        "Closed loops of single-face edges, following consistent winding and skipping open or branched components; vertices with equal \
          positions count as one (the first of them), so UV seams are not boundaries",
         &[POSITIONS, FACES],
         &[],
