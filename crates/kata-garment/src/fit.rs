@@ -28,13 +28,13 @@ pub struct Contact {
     #[serde(default)]
     pub side: Side,
     #[serde(default)]
-    clearance: f32,
+    pub(crate) clearance: f32,
     reach: Option<f32>,
 }
 
 pub struct Collider<'a> {
-    rule: &'a Contact,
-    mesh: &'a Mesh,
+    pub(crate) rule: &'a Contact,
+    pub(crate) mesh: &'a Mesh,
     projector: Projector,
 }
 
@@ -69,7 +69,7 @@ impl<'a> Collider<'a> {
         })
     }
 
-    fn shift(&self, p: Vec3) -> Vec3 {
+    pub(crate) fn shift(&self, p: Vec3) -> Vec3 {
         if let Some((gap, Some(axis))) = self.sample(p).and_then(|s| s.directed) {
             axis * (self.rule.clearance - gap).max(0.0)
         } else {
@@ -77,14 +77,24 @@ impl<'a> Collider<'a> {
         }
     }
 
-    fn inspect(&self, target: &kata_lib::intersect::Surface, mesh: &Mesh) -> Gap {
+    pub(crate) fn faces(&self) -> kata_model::Column<[u32; 3]> {
         let selection = self.rule.region.as_ref().map(|r| &self.mesh.regions[r]);
-        let faces = selection.map_or_else(
+        selection.map_or_else(
             || self.mesh.indices.clone(),
             |ids| ids.iter().map(|&i| self.mesh.indices[i as usize]).collect(),
-        );
-        let other = surface(&self.mesh.positions, &faces).expect("projector has triangles");
+        )
+    }
+
+    fn inspect(
+        &self,
+        target: &kata_lib::intersect::Surface,
+        mesh: &Mesh,
+        visit: &mut impl FnMut(Option<&SemanticPath>, &[[u32; 2]]),
+    ) -> Gap {
+        let selection = self.rule.region.as_ref().map(|r| &self.mesh.regions[r]);
+        let other = surface(&self.mesh.positions, &self.faces()).expect("projector has triangles");
         let hits = intersecting_faces(target, &other, 0.0).crossing;
+        visit(Some(&self.rule.part), &hits);
         let mut report = Gap {
             part: self.rule.part.clone(),
             crossings: hits.len(),
@@ -158,22 +168,23 @@ struct Gap {
 }
 
 #[derive(Serialize, Default)]
-struct Strain {
+pub(crate) struct Strain {
     p95: Option<f64>,
     max: Option<f64>,
-    face: Option<usize>,
+    pub(crate) face: Option<usize>,
     degenerate: usize,
 }
 
 // Express each triangle in an orthonormal frame along its first edge.
 // The singular values of posed * inverse(bind) are the principal stretches.
 // The sum/difference formula avoids subtracting nearly equal squared metrics.
-fn strain(rest: &Mesh, mesh: &Mesh) -> Strain {
+pub(crate) fn strain(rest: &[[f32; 3]], mesh: &Mesh, faces: impl Iterator<Item = usize>) -> Strain {
     let mut out = Strain::default();
     let mut values = Vec::new();
-    for (i, &face) in rest.indices.iter().enumerate() {
-        let edges = |m: &Mesh| {
-            let [origin, a, b] = face.map(|j| DVec3::from(m.positions[j as usize].map(f64::from)));
+    for i in faces {
+        let face = mesh.indices[i];
+        let edges = |m: &[[f32; 3]]| {
+            let [origin, a, b] = face.map(|j| DVec3::from(m[j as usize].map(f64::from)));
             (a - origin, b - origin)
         };
         let (base, side) = edges(rest);
@@ -182,7 +193,7 @@ fn strain(rest: &Mesh, mesh: &Mesh) -> Strain {
             out.degenerate += 1;
             continue;
         }
-        let (first, second) = edges(mesh);
+        let (first, second) = edges(&mesh.positions);
         let axis = first / base.length();
         let transverse = (second * base.length() - axis * base.dot(side)) / area;
         let trace = axis.length_squared() + transverse.length_squared();
@@ -228,13 +239,23 @@ impl Review {
 }
 
 pub fn review(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result<Review, String> {
+    review_with(rest, mesh, colliders, |_, _| {})
+}
+
+pub(crate) fn review_with(
+    rest: &Mesh,
+    mesh: &Mesh,
+    colliders: &[Collider],
+    mut visit: impl FnMut(Option<&SemanticPath>, &[[u32; 2]]),
+) -> Result<Review, String> {
     let target = surface(&mesh.positions, &mesh.indices).ok_or("need a part with triangles")?;
     let hits = self_intersecting_faces(&target, 0.0).crossing;
+    visit(None, &hits);
     Ok(Review {
-        strain: strain(rest, mesh),
+        strain: strain(&rest.positions, mesh, 0..rest.indices.len()),
         self_crossings: hits.len(),
         first_self: hits.first().copied(),
-        contacts: colliders.iter().map(|c| c.inspect(&target, mesh)).collect(),
+        contacts: colliders.iter().map(|c| c.inspect(&target, mesh, &mut visit)).collect(),
     })
 }
 
