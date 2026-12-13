@@ -248,7 +248,7 @@
     "head.scalp": {"classes": [], "accepts": ["head", "face", "hair", "body"]},
     "eye": {
       "sided": true,
-      "slots": ["sclera", "iris", "highlight", "lashes", "line", "extra"],
+      "slots": ["sclera", "iris", "pupil", "highlight", "lid", "lid_shadow", "lashes", "line", "extra"],
       "classes": ["eye"],
       "accepts": ["eye", "head", "face"],
       "landmarks": {"centers": "center"}

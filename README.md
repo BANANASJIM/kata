@@ -470,6 +470,50 @@ kata face sheet base.glb sheet.png --edits=variants.json --views='["front","thre
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
+### Layered eyes
+
+Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. Map `head`, `eye.L` and `eye.R` and supply a blink on the face for closure. Use `--annotate` on a normalized base that still needs landmarks and mappings. Keep the input for revisions.
+
+```sh
+pixi run python -m kata.eyes base.glb eyes.glb --radius 1.0 > build.json
+pixi run python examples/eye_review.py base.glb eyes.glb --out review
+```
+
+The builder prints the resolved design, warnings, measurements and triangle counts. Edit the `design` object and pass that object alone as `--design design.json`. Missing fields take the defaults in `eyes.Design()`. Each generated part records the design, groups and material overrides in `source["params"]`. Keep the original head, pivot radius and any custom materials with the recipe.
+
+To trace one eye, use front image pixels with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Mark the full iris box (estimate the occluded edge). Supply boxes as left, top, right, bottom. The pupil center takes precedence when both boxes are present. Depth and unobserved quantities come from `prior`.
+
+```python
+from dataclasses import replace
+import kata
+from kata import eyes
+
+base, _ = kata.load("base.glb")
+draft = eyes.fit_front(
+    [(20, 51), (41, 29), (70, 22), (103, 30), (120, 45)],
+    [(20, 51), (40, 73), (68, 80), (100, 70), (120, 45)],
+    iris=(36, 15, 98, 83), pupil=(59, 38, 75, 60), glints=[(46, 34, 54, 40)],
+)
+design = replace(draft, iris_wrap=0.75, blink_arc=0.04, lower_lift=0.05)
+head = eyes.with_radius(eyes.build(base, design), 1.0)
+print(design.warnings(), eyes.measure(head))
+pose = eyes.gaze(head, yaw=8, pitch=-6, blink=0.5)
+head.save("fitted.glb")
+```
+
+Distances use each eye opening's horizontal width unless marked in meters. Positive depth recedes. `iris_out` points toward the temple and `iris_up` toward the brow. Glint positions and sizes use iris radii, with +X to screen right on **both** eyes. For meshes alone, `eyes.generate(upper, lower, design, side="L")` takes two inner-to-outer XYZ chains in meters (+X toward the character's left) and returns unskinned parts with UVs.
+
+| What to inspect | What to change |
+|---|---|
+| Opening shape and far eye at 45–65° | `contour`, `socket_depth` and `outer_depth` deform the face. Preview the field with `kata.deform(base, field=eyes.socket_field(base, design))` and check the applied step. |
+| White cutting across the iris in a side glance | Check `sclera_depth` and `sclera_bulge` against `iris_depth`, `iris_wrap` (0 faces front, 1 follows the rim plane) and `concavity` (positive raises the rim). |
+| Slender side profile or double outline | Adjust `lid_depth`, `lid_inset`, `lid_shadow`, `liner` and `lower_liner`. Compare the eyelid against the crease and wing during closure. |
+| Gaze travel and excess white | `with_radius` moves the eye pivots while preserving rest geometry. `gaze` turns toward +X and +Y in degrees and mixes blink and wide controls with `follow`. Tune `blink_arc` at half closure and `lower_lift` when looking up. External players need their own drivers for these pose weights. |
+
+By default `build` fits both sides and replaces the standard layers. Use `groups=["optics"]` to replace only iris, pupil and highlights. The other groups are `shape` (face and corrective morphs), `socket` (sclera, lid and shadow) and `ink` (lashes and crease). Rebuild dependent layers after changing the rim. Edits inside replaced layers are lost. Override the swatches with existing material IDs, e.g. `materials={"iris": "violet"}`, or a JSON map via `--materials`. Iris, pupil and each glint use separate centered disk UVs.
+
+The [review example](examples/eye_review.py) fixes cameras from the first head and saves PNGs and a `review.json` for five views, five gaze directions and three blink weights. Each model needs a left and right iris part or region in the same rest frame. `eyes.projection(head, render)` uses the frontmost ID pass, counting pupil and glints with the iris. The white bands are contiguous sclera pixels above and below the median visible iris column, or `None` if unavailable. Check color alongside the counts for hair, translucent shadows and occlusion away from that column. These are observations for the sampled views.
+
 ### Head turntable
 
 `kata.review_head` registers each upright +Z head separately on the eye-to-chin height E from `kata.anatomy`. The default camera makes five complete yaw rings at 0°, ±30° and ±60°, plus a half-second hold at each pole. Yaw turns from +Z toward +X. Positive pitch looks down. Use the same options as `render_video` for labels, channels, recipes and hardware selection.
