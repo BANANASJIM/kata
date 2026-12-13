@@ -67,6 +67,7 @@ __all__ = [
     "rename_joints",
     "render",
     "render_video",
+    "resources",
     "retarget",
     "sources",
     "spec",
