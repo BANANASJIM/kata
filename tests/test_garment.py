@@ -364,3 +364,15 @@ def test_pleats_consume_the_cut_width_and_stitch_only_the_specified_length(kind:
         assert np.min(np.diff(hem[:, 0])) < 0
     edit = kata.garment_edit(c, "dress", {"patch": {"solve": {"steps": 6, "self_gap": 0.0005}}})
     assert not kata.garment_review(edit, "dress", {})["frames"][0]["crossings"]
+
+
+def test_rigid_trim_seats_on_crossing_edges_and_replays() -> None:
+    # Neither triangle has a vertex inside the other projection.
+    driver = kata.Part([[-2, 0, 0], [2, 0, 0], [0, 0.1, 0]], [[0, 1, 2]])
+    trim = kata.Part([[0, -2, 1], [0, 2, 1], [0.1, 0, 1]], [[0, 2, 1]])
+    c = kata.Character().with_part("cloth", driver).with_part("plate", trim)
+    seat = {"axis": [0, 0, 1], "clearance": 0.002}
+    bound = kata.layer_bind(c, "plate", {"driver": "cloth", "seat": seat})
+    for result in [bound, kata.layer_bind(bound, "plate")]:
+        np.testing.assert_allclose(result.part("plate").positions[:, 2], 0.002, atol=1e-6)
+        np.testing.assert_array_equal(result.part("plate").positions[:, :2], trim.positions[:, :2])

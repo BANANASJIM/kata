@@ -25,7 +25,8 @@ pub const BIND: OpSpec = op(
          Omit rows to bind the existing part by nearest triangle (optional region), or give anchors [{face,barycentric}] \
          and offsets per vertex. On a garment driver, seam: {id, at, origin} follows a seam (first side) or interface, \
          at is normalized material arc length (scalar or per vertex). Keep existing offsets or give offsets or an origin \
-         to place there. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
+         to place there. Optional seat: {axis: outward XYZ, clearance in m} slides the complete mesh as a unit to first contact \
+         with the driver or its region on every bind. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
          Optional morphs lists driver targets to inherit, default all. None replays part.source.params.layer")
         .of(Ty::Object("Layer")).unit("offsets and deltas in model-space m, v in UV units").optional()],
     &["<path>/*","mapping/expressions","<dependent layers>/*"],
@@ -55,6 +56,8 @@ struct Seam {
 struct Layer {
     #[serde(skip_serializing_if = "Option::is_none")]
     seam: Option<Seam>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seat: Option<kata_garment::seat::Seat>,
     driver: SemanticPath,
     #[serde(default)]
     rows: Vec<Row>,
@@ -142,6 +145,9 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
         let offsets = expanded(&layer.offsets, mesh.positions.len())?;
         mesh.positions = feet.zip(offsets).map(|(p, d)| (p + Vec3::from(d)).to_array()).collect();
     }
+    if let Some(seat) = &layer.seat {
+        seat.apply(&mut mesh, driver, layer.region.as_deref()).map_err(input)?;
+    }
     Ok((mesh, layer.anchors.clone()))
 }
 
@@ -185,7 +191,12 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     let (mut mesh, anchors) = if layer.rows.is_empty() {
         surface(tree, path, &mut layer)?
     } else {
-        if layer.seam.is_some() || !layer.anchors.is_empty() || !layer.offsets.is_empty() || layer.region.is_some() {
+        if layer.seat.is_some()
+            || layer.seam.is_some()
+            || !layer.anchors.is_empty()
+            || !layer.offsets.is_empty()
+            || layer.region.is_some()
+        {
             return Err(input("give rows or a surface binding, not both"));
         }
         strip_on(driver, &layer.rows)?
