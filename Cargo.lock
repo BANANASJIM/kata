@@ -779,6 +779,7 @@ dependencies = [
  "robust",
  "serde",
  "serde_json",
+ "spade",
  "thiserror",
  "ufbx",
 ]

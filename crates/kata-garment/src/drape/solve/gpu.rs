@@ -94,13 +94,8 @@ impl Solver {
             let start = index(terms.len());
             terms.extend(n.links.iter().map(|&(j, length, k)| [index(j), length, k, 0.]));
             let bends = index(terms.len());
-            for b in &n.bends {
-                let [j, k] = b.ends;
-                let [own, left, right] = b.weights;
-                terms.push([index(j), index(k), left, right]);
-                terms.push(b.target.extend(own).to_array());
-            }
-            terms[i] = [start, bends, index(terms.len()), n.mass + n.guide];
+            terms.extend(n.bends.iter().map(|&(j, w)| [index(j), w, 0., 0.]));
+            terms[i] = [start, bends, index(terms.len()), n.mass + n.guide + n.diagonal];
         }
         let positions = context.upload(&vec![[0_f32; 4]; nodes.len()], Usage::COPY_SRC | Usage::COPY_DST)?;
         let read = context.device.create_buffer(&wgpu::BufferDescriptor {

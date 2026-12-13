@@ -32,12 +32,12 @@ pub const DRAPE: OpSpec = op(
         PATH,
         param(
             "pattern",
-            "{panels: {ID: {rest: [width,height] or XY grid, rows: XYZ placement grid, resolution: [rows,columns], pins: \
+            "{panels: {ID: {rest: [width,height] or XY grid or {outline:[[x,y],...]}, rows: XYZ placement grid, resolution: [rows,columns], pins: \
              [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance}}, \
              seams: {ID: [interface,interface]}, pins: [interface], folds: {ID: {panel,line: \
              [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_review, body, region, blend, \
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
-             shape), down cross across faces out. Directed edges as surface_panels, lists concatenate intervals. Whole \
+             shape), down cross across faces out. For outlines, grid spans the bounding box, resolution adds interior samples. Use perimeter: {panel, range:[a,b]} instead of edges, index N closes to zero. Directed edges as surface_panels, lists concatenate intervals. Whole \
              shorter edges refine. A whole edge matches a chain by material arc. gather divides stitch lengths. allowance is cut margin beyond the stitch line. \
              Panel UV runs [0,1] left to right and top to bottom regardless of texture. Fold width is UV radius, skew \
              (-1,1) broadens the positive side of the directed line, signed depth before and post after solve, taper \

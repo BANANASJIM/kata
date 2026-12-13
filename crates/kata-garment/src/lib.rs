@@ -120,15 +120,6 @@ pub struct Pattern {
 }
 
 pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Result<(Mesh, Layout), String> {
-    build_panels(body, names, pattern, pattern.blend.as_ref())
-}
-
-fn build_panels(
-    body: Option<&Mesh>,
-    names: &[String],
-    pattern: &Pattern,
-    blend: Option<&Blend>,
-) -> Result<(Mesh, Layout), String> {
     if body.is_none() && pattern.region.is_some() {
         return Err("a region needs a body".into());
     }
@@ -144,9 +135,14 @@ fn build_panels(
     mesh.material.clone_from(&pattern.material);
     let twin = kata_lib::mesh::position_remap(&mesh.positions);
     let count = twin.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
-    bind(&mut mesh, body.zip(surface.as_ref()), names, blend, count, |i| {
-        twin[i % count] as usize
-    })?;
+    bind(
+        &mut mesh,
+        body.zip(surface.as_ref()),
+        names,
+        pattern.blend.as_ref(),
+        count,
+        |i| twin[i % count] as usize,
+    )?;
     Ok((mesh, layout))
 }
 

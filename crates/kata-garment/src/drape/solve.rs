@@ -93,13 +93,27 @@ struct Node {
     surface: contact::SurfaceProps,
     guide: f32,
     links: Vec<(usize, f32, f32)>,
-    bends: Vec<Bend>,
+    bends: Vec<(usize, f32)>,
+    diagonal: f32,
+    bias: Vec3,
 }
 
-struct Bend {
-    ends: [usize; 2],
-    weights: [f32; 3],
-    target: Vec3,
+// Accumulate the quadratic bending energy k/2 |sum(w_i x_i) - target|².
+// A grid uses three consecutive points, a triangulation uses a four-point hinge.
+fn curvature<const N: usize>(nodes: &mut [Node], ids: [usize; N], weights: [f32; N], target: Vec3, k: f32) {
+    for (i, w) in ids.into_iter().zip(weights) {
+        let node = &mut nodes[i];
+        node.bias += target * (k * w);
+        for (j, v) in ids.into_iter().zip(weights) {
+            if i == j {
+                node.diagonal = (k * w).mul_add(v, node.diagonal);
+            } else if let Some((_, c)) = node.bends.iter_mut().find(|(key, _)| *key == j) {
+                *c = (k * w).mul_add(v, *c);
+            } else {
+                node.bends.push((j, k * w * v));
+            }
+        }
+    }
 }
 
 fn outer(n: Vec3, k: f32) -> Mat3 {
@@ -110,7 +124,7 @@ fn outer(n: Vec3, k: f32) -> Mat3 {
 impl Node {
     fn step(&self, xyz: &[Vec3], index: usize, load: Vec3, old: Vec3, limit: &Limit, cloth: &Cloth) -> Vec3 {
         let p = xyz[index];
-        let mut diag = self.mass + self.guide;
+        let mut diag = self.mass + self.guide + self.diagonal;
         let mut rhs = load - diag * p;
         let mut hessian = Mat3::ZERO;
         for &(j, rest, k) in &self.links {
@@ -125,11 +139,8 @@ impl Node {
                 hessian += outer(axis, k - iso);
             }
         }
-        for bend in &self.bends {
-            let [own, left, right] = bend.weights;
-            let [j, l] = bend.ends;
-            rhs += bend.target - (own * p + left * xyz[j] + right * xyz[l]);
-            diag += own;
+        for &(j, w) in &self.bends {
+            rhs -= w * xyz[j];
         }
         for plane in &limit.planes {
             let gap = plane.offset - plane.normal.dot(p - old);
@@ -155,11 +166,7 @@ fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = vec![];
     for &i in moving {
         let node = &nodes[i];
-        let neighbors = node
-            .links
-            .iter()
-            .map(|l| l.0)
-            .chain(node.bends.iter().flat_map(|b| b.ends));
+        let neighbors = node.links.iter().map(|l| l.0).chain(node.bends.iter().map(|b| b.0));
         let mut used = vec![false; groups.len()];
         for j in neighbors {
             if let Some(taken) = used.get_mut(assigned[j]) {
@@ -177,6 +184,62 @@ fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
 }
 
 impl Assembly {
+    fn triangle_nodes(
+        &self,
+        nodes: &mut [Node],
+        draft: &Draft,
+        id: &super::Id,
+        gathered: &BTreeMap<(usize, usize), f32>,
+        fields: &[Guide],
+    ) -> Result<(), String> {
+        let cut = &draft.panels[id];
+        let fabric = cut.material(draft)?;
+        let mut opposite = BTreeMap::new();
+        let cloth = &draft.solve;
+        for face in &self.strip.indices[self.faces[id].clone()] {
+            let mut tri = face.map(|i| i as usize);
+            let [root, end, apex] = tri.map(|i| self.rest[i]);
+            let share = (end - root).perp_dot(apex - root).abs() / 6.;
+            for _ in 0..3 {
+                let [i, j, tip] = tri;
+                tri.rotate_left(1);
+                let node = &mut nodes[self.leader[i]];
+                node.mass += share * fabric.density / cloth.dt.powi(2);
+                node.guide = share.mul_add(cut.guide.unwrap_or(cloth.guide), node.guide);
+                let key = (i.min(j), i.max(j));
+                let edge = self.rest[j] - self.rest[i];
+                if let Some(far) = opposite.insert(key, tip) {
+                    // The line through opposite tips meets the common edge
+                    // at the same affine point in the flat pattern.
+                    let span = self.rest[far] - self.rest[tip];
+                    let delta = self.rest[tip] - self.rest[i];
+                    let det = edge.perp_dot(span);
+                    let along = delta.perp_dot(span) / det;
+                    let across = delta.perp_dot(edge) / det;
+                    let ids = [i, j, tip, far].map(|v| self.leader[v]);
+                    let weights = [along - 1., -along, 1. - across, across];
+                    let direction = edge.perp().normalize();
+                    let bend = cut.stiffness(direction, fabric.bend);
+                    let angle = fields[i].angle.midpoint(fields[j].angle).dot(direction * direction);
+                    let [left, right, peak] = [i, j, tip].map(|v| Vec3::from(self.strip.positions[v]));
+                    let normal = (right - left).cross(peak - left).normalize_or_zero();
+                    let height = det.abs() / edge.length();
+                    let target = normal * (-2. * height * across * (1. - across) * (angle * 0.5).sin());
+                    curvature(nodes, ids, weights, target, bend);
+                } else {
+                    let length = edge.length() / gathered.get(&key).copied().unwrap_or(1.);
+                    let axial = cut.stiffness(edge, [fabric.warp, fabric.weft]);
+                    let bias = cut.stiffness(edge, [1., 0.]);
+                    let stiffness = (fabric.shear - axial).mul_add(4. * bias * (1. - bias), axial);
+                    let [u, v] = [i, j].map(|v| self.leader[v]);
+                    nodes[u].links.push((v, length, stiffness));
+                    nodes[v].links.push((u, length, stiffness));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn nodes(&self, draft: &Draft, fields: &[Guide]) -> Result<Vec<Node>, String> {
         let cloth = &draft.solve;
         let mut nodes: Vec<_> = (0..self.rest.len()).map(|_| Node::default()).collect();
@@ -197,10 +260,16 @@ impl Assembly {
             let stretch = |i: usize, j: usize| cut.stiffness(self.rest[i] - self.rest[j], [fabric.warp, fabric.weft]);
             let guide = cut.guide.unwrap_or(cloth.guide);
             let point = |i: usize| Vec3::from(self.strip.positions[i]);
-            for (i, top, bottom) in chart.along() {
+            for (i, _, _) in chart.along() {
                 let prop = &mut nodes[self.leader[i]].surface;
                 prop.radius = prop.radius.max(0.5 * fabric.thickness);
                 prop.friction = prop.friction.max(fabric.friction);
+            }
+            if chart.rows == 1 {
+                self.triangle_nodes(&mut nodes, draft, id, &gathered, fields)?;
+                continue;
+            }
+            for (i, top, bottom) in chart.along() {
                 let field = fields[i];
                 let col = (i - chart.start) % cols;
                 let row = (i - chart.start) / cols;
@@ -250,20 +319,11 @@ impl Assembly {
                         return Err(format!("panel {id}: zero rest edge at row {row}, column {col}"));
                     }
                     let scale = 2. * a * b / (a + b);
-                    let mut w = [scale / a, -2., scale / b];
-                    let mut ids = [i - stride, i, i + stride].map(|j| self.leader[j]);
+                    let w = [scale / a, -2., scale / b];
+                    let ids = [i - stride, i, i + stride].map(|j| self.leader[j]);
                     let target = normal * (-2. * scale * (0.5 * angle).sin());
                     let bend = cut.stiffness(self.rest[i + stride] - self.rest[i - stride], fabric.bend);
-                    for _ in 0..3 {
-                        let k = w[0] * bend;
-                        nodes[ids[0]].bends.push(Bend {
-                            ends: [ids[1], ids[2]],
-                            weights: w.map(|v| v * k),
-                            target: target * k,
-                        });
-                        ids.rotate_left(1);
-                        w.rotate_left(1);
-                    }
+                    curvature(&mut nodes, ids, w, target, bend);
                 }
             }
         }
@@ -306,7 +366,7 @@ impl Assembly {
             let limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
             for &i in &moving {
                 let inertia = x[i] + velocity[i] * s.damping + gravity;
-                load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide;
+                load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide + nodes[i].bias;
             }
             if let Some(device) = &gpu
                 && let Err(e) = device.sweep(x, &load, &limits, s)

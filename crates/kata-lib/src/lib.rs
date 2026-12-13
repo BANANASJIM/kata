@@ -4,6 +4,7 @@ pub mod import;
 pub mod intersect;
 pub mod mesh;
 pub mod mtoon;
+pub mod outline;
 pub mod panels;
 mod pmx;
 pub mod project;

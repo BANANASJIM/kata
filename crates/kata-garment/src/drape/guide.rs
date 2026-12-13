@@ -113,6 +113,9 @@ impl Assembly {
             Local::Panel(id) => panel(id, None)?,
             Local::Seam(id) => {
                 for side in draft.seams.get(id).ok_or_else(|| format!("no seam {id}"))? {
+                    if let Some(edge) = &draft.interfaces[side].perimeter {
+                        panel(&edge.panel, None)?;
+                    }
                     for e in &draft.interfaces[side].edges {
                         panel(&e.panel, None)?;
                     }

@@ -297,30 +297,16 @@ pub fn sheets(
             }
         }
     }
-    let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
-    if thickness != 0.0 {
-        if thickness < 0.0 {
-            return Err("give nonnegative thickness".into());
-        }
-        if regions.contains_key("lining") || regions.contains_key("rim") {
-            return Err("rename panel lining or rim when adding thickness".into());
-        }
-        thicken(&mut strip, &mut normals, &mut regions, &twin, thickness)?;
+    let mut mesh = finish(strip, regions, thickness)?;
+    if thickness > 0. {
         flow.extend_from_within(..);
     }
+    let normals = std::sync::Arc::make_mut(mesh.normals.as_mut().expect("sheet normals"));
     for (name, c) in &layout {
         if let Some(rows) = &panels[name].normals {
             normals[c.start..c.start + rows.len()].copy_from_slice(rows);
         }
     }
-    let mut mesh = Mesh {
-        positions: strip.positions.into(),
-        indices: strip.indices.into(),
-        uvs: Some(strip.uvs.into()),
-        normals: Some(normals.into()),
-        regions,
-        ..Mesh::default()
-    };
     if hair {
         mesh.attributes.insert(
             "_HAIR_FLOW".into(),
@@ -333,7 +319,30 @@ pub fn sheets(
     Ok((mesh, layout))
 }
 
-fn face_range(start: usize, end: usize) -> Result<Column<u32>, String> {
+/// Build a render surface for arbitrary triangulated panels, with the same
+/// normal and lining treatment as rectangular sheets.
+pub fn finish(mut strip: Strip, mut regions: BTreeMap<String, Column<u32>>, thickness: f32) -> Result<Mesh, String> {
+    let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
+    if thickness != 0.0 {
+        if thickness < 0.0 {
+            return Err("give nonnegative thickness".into());
+        }
+        if regions.contains_key("lining") || regions.contains_key("rim") {
+            return Err("rename panel lining or rim when adding thickness".into());
+        }
+        thicken(&mut strip, &mut normals, &mut regions, &twin, thickness)?;
+    }
+    Ok(Mesh {
+        positions: strip.positions.into(),
+        indices: strip.indices.into(),
+        uvs: Some(strip.uvs.into()),
+        normals: Some(normals.into()),
+        regions,
+        ..Mesh::default()
+    })
+}
+
+pub fn face_range(start: usize, end: usize) -> Result<Column<u32>, String> {
     (start..end)
         .map(u32::try_from)
         .collect::<Result<_, _>>()

@@ -318,3 +318,29 @@ def test_compute_sweeps_match_cpu_with_stitches_and_contact() -> None:
     assert device.receipt["backend"].startswith("vulkan:")
     assert device.receipt["fit"]["seams"]["join"]["gap_m"] == 0
     np.testing.assert_allclose(device.part("dress").positions, cpu.part("dress").positions, atol=1e-5)
+
+
+def test_outline_keeps_a_concave_dart_and_its_notches_through_refinement() -> None:
+    outline = [[0, 0], [0.08, 0], [0.1, 0.06], [0.12, 0], [0.2, 0], [0.2, 0.1], [0, 0.1]]
+    cut = {**panel(), "rest": {"outline": outline}, "fabric": "cotton"}
+    pattern = {
+        "panels": {"bib": cut},
+        "interfaces": {
+            "a": {"perimeter": {"panel": "bib", "range": [1, 2]}},
+            "b": {"perimeter": {"panel": "bib", "range": [3, 2]}},
+            "side": {"perimeter": {"panel": "bib", "range": [6, 7]}},
+        },
+        "solve": {"steps": 0},
+    }
+    base = kata.garment_drape(sample(), "dress", pattern)
+    fit = base.receipt["fit"]
+    assert fit["panels"]["bib"]["area_m2"] == pytest.approx(0.02 - 0.04 * 0.06 / 2, rel=1e-5)
+    assert fit["interfaces"]["side"]["material_m"] == pytest.approx(0.1)
+    patch = {"panels": {"bib": {"resolution": [15, 25]}}, "seams": {"dart": ["a", "b"]}, "solve": {"steps": 5}}
+    closed = kata.garment_edit(base, "dress", {"patch": patch})
+    assert len(closed.part("dress").positions) > len(base.part("dress").positions)
+    np.testing.assert_array_equal(closed.part("dress").positions[1], closed.part("dress").positions[3])
+    assert closed.receipt["fit"]["seams"]["dart"]["gap_m"] == 0
+    cut["rest"]["outline"] = [[0, 0], [1, 1], [1, 0], [0, 1]]
+    with pytest.raises(ValueError, match="outline"):
+        kata.garment_drape(sample(), "dress", {"panels": {"bad": cut}})

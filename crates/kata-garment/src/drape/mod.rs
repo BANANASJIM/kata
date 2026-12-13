@@ -12,13 +12,12 @@ pub use solve::Cloth;
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
-use kata_lib::panels::{Boundary, Chart, Layout, Panel, Side, boundary, leaders};
+use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
 use kata_model::{Mesh, SemanticPath as Id};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Pattern,
     blend::Blend,
     fit::{Collider, Contact},
 };
@@ -74,11 +73,27 @@ pub struct Cut {
 enum Rest {
     Rectangle([f32; 2]),
     Grid(Vec<Vec<[f32; 2]>>),
+    Shape(Shape),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shape {
+    outline: Vec<[f32; 2]>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Perimeter {
+    panel: Id,
+    range: [usize; 2],
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Interface {
+    perimeter: Option<Perimeter>,
+    #[serde(default)]
     edges: Vec<Boundary>,
     #[serde(default = "one")]
     gather: f32,
@@ -134,7 +149,7 @@ impl Cut {
             Rest::Rectangle([w, h]) if *w <= 0.0 || *h <= 0.0 => {
                 return Err("give positive material width and height".into());
             }
-            Rest::Rectangle(_) => {}
+            Rest::Rectangle(_) | Rest::Shape(_) => {}
         }
         Ok(dims)
     }
@@ -142,6 +157,34 @@ impl Cut {
     fn append(&self, dst: &mut Strip, rest: &mut Vec<Vec2>, dims: [u16; 2]) -> Result<Chart, String> {
         let [rows, cols] = dims;
         let start = rest.len();
+        if let Rest::Shape(shape) = &self.rest {
+            let mesh = kata_lib::outline::triangulate(&shape.outline, dims)?;
+            let columns = mesh.points.len();
+            let [h, w] = size(&self.rows)?;
+            for uv in mesh.uv {
+                let grid = uv * Vec2::new(f32::from(w - 1), f32::from(h - 1));
+                let [x, y] = grid.as_usizevec2().to_array();
+                let row = |i: usize| {
+                    Vec3::from(self.rows[i][x])
+                        .lerp(self.rows[i][(x + 1).min(usize::from(w - 1))].into(), grid.x.fract())
+                };
+                dst.positions.push(
+                    row(y)
+                        .lerp(row((y + 1).min(usize::from(h - 1))), grid.y.fract())
+                        .to_array(),
+                );
+                dst.uvs.push(uv.to_array());
+            }
+            rest.extend(mesh.points);
+            u32::try_from(rest.len()).map_err(|e| e.to_string())?;
+            let offset = u32::try_from(start).expect("checked count");
+            dst.indices.extend(mesh.faces.iter().map(|f| f.map(|i| i + offset)));
+            return Ok(Chart {
+                start,
+                rows: 1,
+                columns,
+            });
+        }
         for i in 0..rows {
             let v = f32::from(i) / f32::from(rows - 1);
             let mut points = Vec::with_capacity(cols.into());
@@ -150,6 +193,7 @@ impl Cut {
                 points.push(sample(&self.rows, [i, j], dims));
                 rest.push(match &self.rest {
                     Rest::Rectangle([w, h]) => Vec2::new(u * w, v * h),
+                    Rest::Shape(_) => unreachable!(),
                     Rest::Grid(grid) => sample(grid, [i, j], dims).into(),
                 });
             }
@@ -167,14 +211,34 @@ fn axis(edge: &Boundary) -> usize {
     usize::from(matches!(edge.edge, Side::Top | Side::Bottom))
 }
 
+impl Perimeter {
+    fn len(&self, draft: &Draft) -> Result<usize, String> {
+        match draft.panels.get(&self.panel).map(|p| &p.rest) {
+            Some(Rest::Shape(shape)) => Ok(shape.outline.len()),
+            _ => Err(format!("perimeter needs an outline on {}", self.panel)),
+        }
+    }
+}
+
 impl Interface {
-    fn count(&self, sizes: &Named<[u16; 2]>) -> Result<usize, String> {
-        if self.edges.is_empty() || self.gather <= 0.0 || self.allowance < 0.0 {
-            return Err("give edges, positive gather and nonnegative allowance".into());
+    fn count(&self, draft: &Draft, sizes: &Named<[u16; 2]>) -> Result<usize, String> {
+        if self.perimeter.is_some() != self.edges.is_empty() || self.gather <= 0.0 || self.allowance < 0.0 {
+            return Err("give edges or perimeter, positive gather and nonnegative allowance".into());
+        }
+        if let Some(edge) = &self.perimeter {
+            let n = edge.len(draft)?;
+            let [a, b] = edge.range;
+            if a.max(b) > n || a == b {
+                return Err(format!("{}: give two distinct outline indices in 0..={n}", edge.panel));
+            }
+            return Ok(a.abs_diff(b));
         }
         let mut count = 0;
         for e in &self.edges {
             let dims = sizes.get(&e.panel).ok_or_else(|| format!("no panel {}", e.panel))?;
+            if matches!(draft.panels[&e.panel].rest, Rest::Shape(_)) {
+                return Err(format!("{}: use perimeter for an outline", e.panel));
+            }
             let n = usize::from(dims[axis(e)]);
             let [a, b] = e.range.unwrap_or([0, n - 1]);
             if a.max(b) >= n || a == b {
@@ -185,7 +249,19 @@ impl Interface {
         Ok(count)
     }
 
-    fn segments(&self, layout: &Layout) -> Result<Vec<Edge>, String> {
+    fn segments(&self, draft: &Draft, layout: &Layout) -> Result<Vec<Edge>, String> {
+        if let Some(edge) = &self.perimeter {
+            let start = layout[&edge.panel].start;
+            let n = edge.len(draft)?;
+            let [a, b] = edge.range;
+            return Ok((a.min(b)..a.max(b))
+                .map(|k| {
+                    let i = if a < b { k } else { a - (k - b) - 1 };
+                    let pair = [start + i, start + (i + 1) % n];
+                    if a < b { pair } else { [pair[1], pair[0]] }
+                })
+                .collect());
+        }
         let mut segments = Vec::new();
         for edge in &self.edges {
             segments.extend(boundary(layout, edge)?.windows(2).map(|s| [s[0], s[1]]));
@@ -264,6 +340,7 @@ fn distribute(
 pub struct Assembly {
     pub layout: Layout,
     strip: Strip,
+    faces: Named<std::ops::Range<usize>>,
     rest: Vec<Vec2>,
     edges: Named<Vec<Edge>>,
     leader: Vec<usize>,
@@ -280,7 +357,7 @@ impl Draft {
             .map(|(id, p)| Ok((id.clone(), p.dimensions().map_err(|e| format!("{id}: {e}"))?)))
             .collect::<Result<Named<_>, String>>()?;
         for (id, side) in &self.interfaces {
-            side.count(&sizes).map_err(|e| format!("{id}: {e}"))?;
+            side.count(self, &sizes).map_err(|e| format!("{id}: {e}"))?;
         }
         for _ in 0..=2 * sizes.len() {
             let mut changed = false;
@@ -289,7 +366,7 @@ impl Draft {
                     self.interfaces
                         .get(id)
                         .ok_or_else(|| format!("seam {name}: no interface {id}"))?
-                        .count(&sizes)
+                        .count(self, &sizes)
                 };
                 let (a, b) = (count(&ids[0])?, count(&ids[1])?);
                 if a == b {
@@ -320,14 +397,21 @@ impl Draft {
         let mut strip = Strip::default();
         let mut layout = Layout::new();
         let mut rest = Vec::new();
+        let mut faces = Named::new();
         for (id, cut) in &self.panels {
             cut.material(self).map_err(|e| format!("{id}: {e}"))?;
-            layout.insert(id.clone(), cut.append(&mut strip, &mut rest, sizes[id])?);
+            let start = strip.indices.len();
+            layout.insert(
+                id.clone(),
+                cut.append(&mut strip, &mut rest, sizes[id])
+                    .map_err(|e| format!("{id}: {e}"))?,
+            );
+            faces.insert(id.clone(), start..strip.indices.len());
         }
         let edges = self
             .interfaces
             .iter()
-            .map(|(id, side)| Ok((id.clone(), side.segments(&layout)?)))
+            .map(|(id, side)| Ok((id.clone(), side.segments(self, &layout)?)))
             .collect::<Result<Named<_>, String>>()?;
         for [a, b] in self.seams.values() {
             for (one, many) in [(a, b), (b, a)] {
@@ -380,6 +464,7 @@ impl Draft {
         Ok(Assembly {
             layout,
             strip,
+            faces,
             rest,
             edges,
             leader,
@@ -388,43 +473,53 @@ impl Draft {
     }
 
     fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
-        let mut panels = Named::new();
+        if self.panels.is_empty() {
+            return Err("give at least one named panel".into());
+        }
+        let mut strip = Strip::default();
+        strip.positions = xyz.iter().map(Vec3::to_array).collect();
+        let mut regions = BTreeMap::new();
         for (id, c) in &a.layout {
-            let range = c.start..c.start + c.rows * c.columns;
-            let rows = xyz[range.clone()]
-                .chunks(c.columns)
-                .map(|r| r.iter().map(Vec3::to_array).collect())
-                .collect();
             let [u0, v0, u1, v1] = self.panels[id].uv.unwrap_or([0., 0., 1., 1.]);
-            let uvs = Some(
-                a.strip.uvs[range]
+            strip.uvs.extend(
+                a.strip.uvs[c.start..c.start + c.rows * c.columns]
                     .iter()
-                    .map(|&[s, t]| [(u1 - u0).mul_add(s, u0), (v1 - v0).mul_add(t, v0)])
-                    .collect(),
+                    .map(|&[s, t]| [(u1 - u0).mul_add(s, u0), (v1 - v0).mul_add(t, v0)]),
             );
-            panels.insert(
-                id.clone(),
-                Panel {
-                    rows: Some(rows),
-                    columns: None,
-                    uvs,
-                    normals: None,
-                    band: None,
-                },
+            let start = strip.indices.len();
+            for &f in &a.strip.indices[a.faces[id].clone()] {
+                let [p, q, r] = f.map(|i| xyz[i as usize]);
+                if (q - p).cross(r - p).length_squared() > 0. {
+                    strip.indices.push(f);
+                }
+            }
+            if strip.indices.len() == start {
+                return Err(format!("{id}: no nondegenerate faces"));
+            }
+            regions.insert(
+                id.to_string(),
+                kata_lib::panels::face_range(start, strip.indices.len())?,
             );
         }
-        let pattern = Pattern {
-            panels,
-            seams: vec![],
-            thickness: self.thickness,
-            hair: false,
-            body: self.body.clone(),
-            region: self.region.clone(),
-            layer: self.layer,
-            blend: None,
-            material: self.material.clone(),
-        };
-        crate::build_panels(body, names, &pattern, self.blend.as_ref()).map(|(mesh, _)| mesh)
+        if body.is_none() && self.region.is_some() {
+            return Err("a region needs a body".into());
+        }
+        let surface = body
+            .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
+            .transpose()?;
+        let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
+        mesh.layer = self.layer;
+        mesh.material.clone_from(&self.material);
+        let count = xyz.len();
+        crate::bind(
+            &mut mesh,
+            body.zip(surface.as_ref()),
+            names,
+            self.blend.as_ref(),
+            count,
+            |i| a.leader[i % count],
+        )?;
+        Ok(mesh)
     }
 }
 
@@ -447,7 +542,10 @@ impl Assembly {
         draft.solve.validate()?;
         let guides = self.guides(draft)?;
         let active = if let Some(r) = region {
-            if draft.sizes()? != r.old.sizes()? || r.mesh.positions.len() < self.rest.len() {
+            if draft.sizes()? != r.old.sizes()?
+                || r.mesh.positions.len() < self.rest.len()
+                || r.old.assemble()?.strip.indices != self.strip.indices
+            {
                 return Err("layout changed, omit local for a full drape".into());
             }
             self.active(draft, r.old, r.local)?

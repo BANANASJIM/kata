@@ -35,12 +35,9 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
             H += outer(axis,link.z-iso);
         }
     }
-    for (var j = range.y; j < range.z; j+=2u) {
+    for (var j = range.y; j < range.z; j++) {
         let bend = terms[j];
-        let bias = terms[j+1u];
-        let ends = bitcast<vec2u>(bend.xy);
-        rhs += bias.xyz - (bias.w*p + bend.z*x[ends.x].xyz + bend.w*x[ends.y].xyz);
-        diag += bias.w;
+        rhs -= bend.y*x[bitcast<u32>(bend.x)].xyz;
     }
     for (var j = bitcast<u32>(contact.x); j < bitcast<u32>(contact.y); j++) {
         let plane = frame[j];
