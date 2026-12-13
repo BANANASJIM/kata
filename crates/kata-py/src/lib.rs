@@ -1157,6 +1157,20 @@ fn rig_value(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, guide=None))]
+fn range_guide<'py>(
+    py: Python<'py>,
+    character: &Character,
+    guide: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let guide = from_python_opt(guide, "guide")?.unwrap_or_default();
+    let data = py
+        .detach(|| kata_ops::ranges::ranges(&character.0, &guide))
+        .map_err(error)?;
+    to_python(py, &data)
+}
+
+#[pyfunction]
 fn face_rig(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::face::RIG)
 }
@@ -1255,6 +1269,7 @@ struct ReviewArgs {
 impl ReviewArgs {
     fn request<'a>(&'a self, reference: Option<&'a Character>) -> kata_ops::review::Request<'a> {
         kata_ops::review::Request {
+            guide: None,
             reference: reference.map(|character| &character.0),
             views: self.views.as_deref(),
             size: self.size,
@@ -1398,7 +1413,7 @@ fn review_relief<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, reference=None, *, views=None, size=None, backend=None, layers=None, features=None, scale=None, hide=None))]
+#[pyo3(signature = (character, reference=None, *, views=None, size=None, backend=None, layers=None, features=None, scale=None, hide=None, guide=None))]
 #[allow(clippy::too_many_arguments)]
 fn review<'py>(
     py: Python<'py>,
@@ -1411,10 +1426,20 @@ fn review<'py>(
     features: Option<&Bound<'py, PyAny>>,
     scale: Option<f32>,
     hide: Option<Vec<String>>,
+    guide: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let guide = from_python_opt(guide, "guide")?;
     let args = review_args(views, layers, features, hide, size, backend, scale)?;
     let (png, data) = py
-        .detach(|| kata_ops::review::review(&character.0, &args.request(reference)))
+        .detach(|| {
+            kata_ops::review::review(
+                &character.0,
+                &kata_ops::review::Request {
+                    guide: guide.as_ref(),
+                    ..args.request(reference)
+                },
+            )
+        })
         .map_err(error)?;
     Ok((PyBytes::new(py, &png), to_python(py, &data)?))
 }
@@ -2176,6 +2201,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
+    module.add_function(wrap_pyfunction!(range_guide, module)?)?;
     module.add_function(wrap_pyfunction!(face_rig, module)?)?;
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;

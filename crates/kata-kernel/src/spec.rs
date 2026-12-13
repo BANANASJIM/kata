@@ -406,6 +406,11 @@ pub enum Measure {
     Height(Point),
     Tilt([Point; 2]),
     Width(Width),
+    Extent {
+        part: SemanticPath,
+        region: Option<String>,
+        axis: [f32; 3],
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -441,6 +446,18 @@ pub fn measure(tree: &PartTree, bones: &Bones, measure: &Measure) -> Result<f32,
             .dot(Vec3::from(UP))
             .asin()
             .to_degrees()),
+        Measure::Extent {
+            part,
+            region: area,
+            axis,
+        } => {
+            let along = Vec3::from(*axis)
+                .try_normalize()
+                .ok_or_else(|| FieldError(format!("give a nonzero extent axis on {part}")))?;
+            let points = region(tree, part, area.as_deref())?;
+            width(&points, Vec3::ZERO, Vec3::ZERO, along, f32::INFINITY)
+                .ok_or_else(|| FieldError(format!("no vertices on {part}")))
+        }
         Measure::Width(spec) => width(
             &region(tree, &spec.part, spec.region.as_deref())?,
             locate(tree, bones, &spec.at)?,

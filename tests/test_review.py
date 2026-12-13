@@ -141,7 +141,7 @@ def test_a_real_head_shows_a_tenth_of_a_millimetre_nose_push_and_brow_lift_with_
 def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
     split = head(0, 0)
     left = brow(0)
-    points = np.vstack((left.positions, left.positions + [0.02, 0, 0]))
+    points = np.vstack((left.positions, left.positions + np.array([0.02, 0, 0])))
     both = kata.Part(points, np.vstack((left.indices, left.indices + 4)), regions={"brow.L": [0, 1], "brow.R": [2, 3]})
     combined = head(0, None).with_part("brow", both)
     data = kata.review_metrics(combined, split, layers={"brows": ["brow"]}, **OPTIONS)

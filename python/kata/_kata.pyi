@@ -386,6 +386,7 @@ def anatomy_overlay(
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def range_guide(character: Character, guide: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def review_depth(
     character: Character,
     reference: Character,
@@ -436,6 +437,7 @@ def review(
     features: Mapping[str, Sequence[str]] | None = None,
     scale: float | None = None,
     hide: Sequence[str] | None = None,
+    guide: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,

@@ -227,6 +227,12 @@ const VERBS: &[Verb] = &[
         flags: &["view", "size", "backend", "hide"],
     },
     Verb {
+        words: "review ranges",
+        ops: &["range_guide", "load"],
+        positional: &["file"],
+        flags: &["guide"],
+    },
+    Verb {
         words: "review run",
         ops: &["review", "load"],
         positional: &["file", "png"],
@@ -239,6 +245,7 @@ const VERBS: &[Verb] = &[
             "features",
             "scale",
             "hide",
+            "guide",
         ],
     },
     Verb {
@@ -627,6 +634,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::anatomy::bundled()?,
+        "review ranges" => {
+            kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
+        }
         "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" => {
             review(verb.words, &load(positional[0])?, &positional, &flags, &load)?
         }
@@ -869,7 +879,9 @@ fn review(
         json_flag(flags, "features")?,
         json_flag::<Vec<String>>(flags, "hide")?,
     );
+    let guide = json_flag(flags, "guide")?;
     let request = kata_ops::review::Request {
+        guide: guide.as_ref(),
         reference: reference.as_ref(),
         views: views.as_deref(),
         size: json_flag(flags, "size")?,

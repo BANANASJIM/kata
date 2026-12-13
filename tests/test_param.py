@@ -322,4 +322,5 @@ def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path:
     layers = {"head.face": "face", "eye.iris": "iris"}
     assert kata.layer_check(tuned, layers, poses=poses)["status"] == "pass"
     unknown = kata.layer_check(tuned, layers, poses=[{"name": "gaze", "expressions": {"absent": 1}}])
-    assert unknown["skipped"] and unknown["status"] == "unknown"
+    assert unknown["skipped"]
+    assert unknown["status"] == "unknown"

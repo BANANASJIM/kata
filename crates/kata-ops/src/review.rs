@@ -142,6 +142,7 @@ pub const REVIEW_OP: OpSpec = op(
         FEATURES,
         SCALE,
         HIDE,
+        crate::ranges::GUIDE.keyword(),
     ],
     &[],
 )
@@ -153,6 +154,7 @@ pub type Groups = BTreeMap<String, Vec<String>>;
 #[derive(Default)]
 pub struct Request<'a> {
     pub reference: Option<&'a PartTree>,
+    pub guide: Option<&'a crate::ranges::Guide>,
     pub views: Option<&'a [Value]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<Backend>,
@@ -401,5 +403,9 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         data.push(json!({"view": label, "depth": depth_data(&shot, scale), "features": reports(&shot, groups)}));
     }
     let columns = if request.reference.is_some() { 3 } else { 1 };
-    Ok((kata_view::sheet(&tiles, columns, 0)?, json!({"views": data})))
+    let mut report = json!({"views": data});
+    if let Some(guide) = request.guide {
+        report["ranges"] = crate::ranges::ranges(tree, guide)?;
+    }
+    Ok((kata_view::sheet(&tiles, columns, 0)?, report))
 }
