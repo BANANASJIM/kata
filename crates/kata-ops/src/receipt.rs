@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 /// Fields, warnings and measures a summary names before it counts the rest.
 const SHOWN: usize = 6;
 /// Decimal places of measures in a summary.
-const DIGITS: usize = 4;
+pub const DIGITS: usize = 4;
 
 /// What one op did to a character, in the same shape for every op that returns one.
 #[derive(Clone, Debug, Default, Serialize)]

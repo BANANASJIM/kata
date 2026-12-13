@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 from kata._contract import document, ops
 from kata._kata import (
     Character,
@@ -133,4 +135,5 @@ __all__ = [
     "world_matrices",
 ]
 
+Mapping.register(Receipt)
 document(globals(), ops())

@@ -27,7 +27,7 @@ def test_verify_met_lists_the_claims_made(sample_glb: Path) -> None:
         "problems": {"count": 0, "max": 0},
     }
     assert [(r["claim"], r["status"], r["location"]) for r in verdict["results"]] == [
-        ("may_change skeleton/*", "pass", []),
+        ("may_change [skeleton/*]", "pass", []),
         ("must_change skeleton/rotations", "pass", ["skeleton/rotations"]),
         ("problems.max 0", "pass", []),
     ]
@@ -181,3 +181,18 @@ def test_measure_claims_bound_a_value_or_its_change() -> None:
     assert all("/" in site for site in results[0]["location"])
     assert results[2]["location"] == ["skeleton/head"]
     assert "nope" in results[3]["reason"]
+
+
+def test_unchecked_rigid_attachments_and_non_finite_measures_are_unknown(sample_glb: Path) -> None:
+    old, _ = kata.load(sample_glb)
+    rigid = {"part": "nope", "joint": "head", "tolerance": 0.001}
+    new = old.with_relations({"allowed_contacts": [], "rigid_attachments": [rigid]})
+    (result,) = kata.verify(old, new, {"problems": {"max": 0}}, kata.check(new, poses=POSES))["results"]
+    assert (result["status"], result["location"]) == ("unknown", ["rigid attachment of nope to head"])
+    regioned = old.with_part("body", old.part("body").replace(regions={"all": [0, 1]}))
+    flat = {"width": {"region": ["body", "all"], "at": {"point": [0, 1.55, 0]}, "band": 0.1, "across": [0, 0, 0]}}
+    (width,) = kata.verify(regioned, regioned, {"measures": [{"measure": flat, "max": 1}]})["results"]
+    assert width["status"] == "unknown"
+    assert "not a finite length" in width["reason"]
+    with pytest.raises(kata.KataError, match="min 2 is above max 1"):
+        kata.verify(old, old, {"measures": [{"measure": "waist_width", "min": 2, "max": 1}]})

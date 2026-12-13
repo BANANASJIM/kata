@@ -351,7 +351,7 @@ const STDIO: &str = "-";
 
 const EXIT_CODES: &str = "Exit codes:
   0  success
-  1  a file could not be read or written, is not valid glTF, or rendering failed (no usable Vulkan adapter, or PNG encoding)
+  1  a file could not be read or written, is not valid glTF, rendering failed (no usable Vulkan adapter, or PNG encoding), or a bundled asset failed to parse (a bug in kata)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
   3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; check conform judged an item fail or unknown; the report is on stdout
   4  model verify: the expectation was not met; the verdict is on stdout";
@@ -514,21 +514,21 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model verify" => return verify(&load(positional[0])?, &load(positional[1])?, &flags, format),
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
-        "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
+        "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "view video" => video(&load, &positional, &flags)?,
-        "view video-defaults" => kata_ops::from_json("bundled video", kata_ops::video::VIDEO)?,
+        "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
         "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
-        "check standard" => kata_ops::from_json("bundled standard", kata_ops::STANDARD)?,
-        "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
-        "check thresholds" => kata_ops::from_json("default thresholds", kata_ops::THRESHOLDS)?,
-        "face controls" => kata_ops::from_json("bundled face rig", kata_ops::face::RIG)?,
-        "deform controls" => kata_ops::from_json("bundled body controls", kata_ops::deform::BODY)?,
+        "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
+        "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
+        "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
+        "face controls" => kata_ops::bundled("bundled face rig", kata_ops::face::RIG)?,
+        "deform controls" => kata_ops::bundled("bundled body controls", kata_ops::deform::BODY)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
             refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?

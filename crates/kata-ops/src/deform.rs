@@ -297,7 +297,7 @@ pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<Edit, E
         defaults.push("body: bundled".to_owned());
     }
     if request.mapping.is_none() {
-        defaults.push("mapping: the character's own".to_owned());
+        defaults.push(super::OWN_MAPPING.to_owned());
     }
     if request.displacements.is_some() && request.transport.is_none() {
         defaults.push("transport: surface".to_owned());

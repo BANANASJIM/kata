@@ -120,6 +120,7 @@ impl Error {
         let known: Vec<String> = known.into_iter().map(|name| name.as_ref().to_owned()).collect();
         let suggestion = known
             .iter()
+            .filter(|_| !name.is_empty())
             .find(|candidate| candidate.contains(name) || name.contains(candidate.as_str()))
             .map(|close| format!("did you mean {close}?"));
         Self::Problem(Box::new(Problem {
@@ -177,6 +178,9 @@ impl From<kata_export::Error> for Error {
         }
     }
 }
+
+/// How a receipt or report says the call used the character's own mapping.
+pub const OWN_MAPPING: &str = "mapping: the character's own";
 
 const fn param(name: &'static str, help: &'static str) -> Param {
     Param::new(name, help)
@@ -1455,7 +1459,7 @@ pub fn check(
         report.defaults.push("relations: the character's own".into());
     }
     if mapping.is_none() {
-        report.defaults.push("mapping: the character's own".into());
+        report.defaults.push(OWN_MAPPING.into());
     }
     Ok(report)
 }

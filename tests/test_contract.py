@@ -1,5 +1,6 @@
 import ast
 import inspect
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -90,8 +91,12 @@ def test_an_edit_is_the_character_its_value_and_its_receipt(sample_glb: Path) ->
     assert receipt["diff"]["changed"] == receipt.diff.changed
     assert "skeleton (rotations" in receipt.summary()
     assert str(receipt) == receipt.summary()
+    assert receipt == receipt.to_dict() == dict(receipt.items())
+    assert list(receipt) == list(receipt.keys())
+    assert len(receipt) == len(receipt.to_dict())
     with pytest.raises(KeyError, match="receipt has no moved; keys: op, diff"):
         receipt["moved"]
+    assert isinstance(receipt, Mapping)
 
 
 def test_generated_parts_report_the_defaults_they_took(sample_glb: Path) -> None:

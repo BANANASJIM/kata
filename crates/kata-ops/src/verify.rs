@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::deform::Body;
+use super::receipt::DIGITS;
 use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint, op, param};
 
 pub const VERIFY: OpSpec = op(
@@ -184,7 +185,17 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -
         }
     }
     let over = report.problems > claim.max;
-    let skipped = &report.coverage.skipped_poses;
+    let coverage = &report.coverage;
+    let skipped: Vec<&kata_check::Skip> = coverage
+        .skipped_poses
+        .iter()
+        .chain(
+            coverage
+                .skipped_relations
+                .iter()
+                .filter(|skip| skip.what.starts_with(kata_check::RIGID)),
+        )
+        .collect();
     let (status, location, reason) = if over || skipped.is_empty() {
         let sites: BTreeSet<String> = report
             .findings
@@ -195,7 +206,7 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -
         (decided(over), sites.into_iter().collect(), None)
     } else {
         let reason = format!(
-            "check skipped {} poses ({}), so problems there are not counted",
+            "check skipped {} poses or rigid attachments ({}), so problems there are not counted",
             skipped.len(),
             skipped[0].reason
         );
@@ -230,9 +241,6 @@ fn sites(measure: &Measure) -> Vec<String> {
     }
 }
 
-/// Decimal places of measured values in a summary.
-const DIGITS: usize = 4;
-
 fn brief(value: &Value) -> String {
     match value {
         Value::Number(number) => number
@@ -256,6 +264,13 @@ fn measured(claim: &MeasureClaim, body: &Body, old: &PartTree, new: &PartTree) -
         }
         MeasureRef::Value(spec) => (json!(spec).to_string(), spec),
     };
+    if let (Some(min), Some(max)) = (claim.min, claim.max)
+        && min > max
+    {
+        return Err(Error::Input(format!(
+            "expect.measures {label}: min {min} is above max {max}"
+        )));
+    }
     if claim.min.is_none() && claim.max.is_none() && claim.max_change.is_none() {
         return Err(Error::Input(format!(
             "expect.measures {label}: give min, max or max_change"
@@ -275,7 +290,8 @@ fn measured(claim: &MeasureClaim, body: &Body, old: &PartTree, new: &PartTree) -
         ..outcome(name.clone(), Status::Unknown, location.clone())
     };
     let now = match measure(new, &new.mapping.bones, spec) {
-        Ok(now) => now,
+        Ok(now) if now.is_finite() => now,
+        Ok(now) => return Ok(unknown(format!("new measures {now}, not a finite length"))),
         Err(error) => return Ok(unknown(format!("new: {}", error.0))),
     };
     let was = match claim
@@ -283,6 +299,7 @@ fn measured(claim: &MeasureClaim, body: &Body, old: &PartTree, new: &PartTree) -
         .map(|_| measure(old, &old.mapping.bones, spec))
         .transpose()
     {
+        Ok(Some(was)) if !was.is_finite() => return Ok(unknown(format!("old measures {was}, not a finite length"))),
         Ok(was) => was,
         Err(error) => return Ok(unknown(format!("old: {}", error.0))),
     };
@@ -354,7 +371,7 @@ pub fn verify(
             })
             .collect();
         results.push(outcome(
-            format!("may_change {}", allowed.join(", ")),
+            format!("may_change [{}]", allowed.join(", ")),
             decided(!surprises.is_empty()),
             surprises.iter().map(|surprise| surprise.path.clone()).collect(),
         ));

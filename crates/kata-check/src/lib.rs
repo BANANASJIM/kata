@@ -312,7 +312,7 @@ fn usable(
         })
         .chain(unresolved.iter().map(|attachment| {
             skip(
-                &format!("rigid attachment of {} to {}", attachment.part, attachment.joint),
+                &format!("{RIGID} of {} to {}", attachment.part, attachment.joint),
                 "the character lacks this part or joint, or the region is missing or empty",
             )
         }))
@@ -591,6 +591,9 @@ fn delta(findings: &[Finding], coverage: &Coverage, inputs: &Inputs, baseline: &
         changes,
     }
 }
+
+/// How a skipped rigid attachment is named in coverage; its drift goes unchecked.
+pub const RIGID: &str = "rigid attachment";
 
 pub const PROBLEMS: &[Kind] = &[Kind::Intersection, Kind::Detached];
 

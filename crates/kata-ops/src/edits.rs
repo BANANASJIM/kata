@@ -8,9 +8,7 @@ use kata_model::{Mapping, PartTree, Skeleton};
 use serde_json::{Value, json};
 
 use super::receipt::{Edit, Receipt};
-use super::{Error, Moves};
-
-const OWN_MAPPING: &str = "mapping: the character's own";
+use super::{Error, Moves, OWN_MAPPING};
 
 fn mapped(op: &'static str, before: &PartTree, after: PartTree, mapping: Option<&Mapping>) -> Edit {
     let mut receipt = Receipt::new(op, before, &after);
@@ -75,7 +73,7 @@ pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<Edit, Error> {
         "prune_joints",
         tree,
         super::prune_joints(tree, keep)?,
-        "had no kept ancestor to take its weights",
+        "carried no weight and was dropped",
     ))
 }
 
@@ -119,7 +117,7 @@ pub fn export(
         let line = format!("{}: {}", entry.subject, entry.note);
         match entry.kind {
             Kind::Dropped => receipt.losses.push(line),
-            Kind::Converted => receipt.losses.push(format!("converted {line}")),
+            Kind::Converted => receipt.warnings.push(format!("converted {line}")),
             Kind::Defaulted => receipt.defaults.push(line),
             Kind::Suspect => receipt.warnings.push(line),
         }

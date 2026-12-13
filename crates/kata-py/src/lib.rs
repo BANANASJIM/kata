@@ -740,6 +740,30 @@ impl Receipt {
         self.to_dict(py)?.contains(key)
     }
 
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_dict(py)?.try_iter().map(Bound::into_any)
+    }
+
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        self.to_dict(py)?.len()
+    }
+
+    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_dict(py)?.call_method0("items")
+    }
+
+    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_dict(py)?.call_method0("values")
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let other = match other.cast::<Self>() {
+            Ok(receipt) => receipt.get().to_dict(py)?,
+            Err(_) => other.clone(),
+        };
+        self.to_dict(py)?.eq(other)
+    }
+
     fn __str__(&self) -> String {
         self.0.summary()
     }
