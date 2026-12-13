@@ -28,6 +28,16 @@ fn materials() -> BTreeMap<String, Material> {
         "alphaMode": "MASK",
         "alphaCutoff": 0.25,
         "doubleSided": true,
+        "toon": {
+            "class": "skin",
+            "channels": {
+                "shade": {"value": [0.9, 0.8, 0.7], "texture": texture("albedo")},
+                "shadow_bias": {"texture": {"image": "normal", "texCoord": 1}, "component": "g", "scale": -0.25},
+                "studio.fuzz": {"value": 0.5},
+            },
+            "ramp": {"stops": [{"at": -0.235, "color": "shade"}, {"at": 0.145, "color": "base"}], "interpolation": "smooth"},
+            "outline": {"mode": "hull", "width": 0.0015, "unit": "screen_ratio"},
+        },
         "mtoon": {
             "transparentWithZWrite": true,
             "renderQueueOffsetNumber": -3,
@@ -261,8 +271,9 @@ fn texture_extensions_survive_and_are_declared() {
     let built = gltf::build(&skinned_character()).expect("build");
     assert_eq!(
         built.root["extensionsUsed"],
-        json!(["KHR_texture_transform", "VRMC_materials_mtoon"])
+        json!(["KATA_materials_toon", "KHR_texture_transform", "VRMC_materials_mtoon"])
     );
+    assert!(built.root.get("extensionsRequired").is_none());
     let (_, report) = gltf::read(&bytes, None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
 }
@@ -311,5 +322,35 @@ fn texture_index_out_of_range_names_material_and_count() {
     assert!(
         error.contains("material \"m\"") && error.contains("texture 5") && error.contains("0 textures"),
         "{error}"
+    );
+}
+
+#[test]
+fn the_toon_extension_is_read_back_whole_and_a_bad_one_is_named() {
+    let bytes = gltf::write(&skinned_character()).expect("write");
+    let (tree, report) = gltf::read(&bytes, None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+    assert_eq!(tree.materials["skin"].toon, skinned_character().materials["skin"].toon);
+    assert!(tree.materials["skin"].toon.is_some());
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "materials": [{"name": "m", "extensions": {"KATA_materials_toon": {"specVersion": "0.1", "channels": {"shadow_bais": {}}}}}],
+    });
+    let error = read_json(&file).expect_err("no such channel").to_string();
+    assert!(
+        error.contains("material \"m\"") && error.contains("/channels/shadow_bais"),
+        "{error}"
+    );
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "materials": [{"name": "m", "extensions": {"KATA_materials_toon": {"specVersion": "9"}}}],
+    });
+    let (_, report) = read_json(&file).expect("reads");
+    assert!(
+        report
+            .losses
+            .iter()
+            .any(|loss| loss.contains("specVersion \"9\" is written as 0.1")),
+        "{report:?}"
     );
 }

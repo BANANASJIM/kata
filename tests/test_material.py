@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 import kata
 from tests.test_export import PNG
+from tests.test_local import gltf_json
 
 TOON = {
     "class": "skin",
@@ -46,3 +49,18 @@ def test_the_registry_is_in_the_standard() -> None:
     assert registry["channels"]["class_id"]["sampling"] == "nearest"
     assert registry["core"]["pbrMetallicRoughness"]["metallicFactor"] == 0
     assert set(registry["classes"]) >= {"skin", "face", "eye", "hair", "cloth", "leather", "metal", "stocking"}
+
+
+def test_the_toon_material_survives_save_and_load_and_the_file_declares_the_extension(tmp_path: Path) -> None:
+    made = character().with_material("skin", {"toon": TOON})
+    first, second = tmp_path / "first.glb", tmp_path / "second.glb"
+    made.save(first)
+    again, report = kata.load(first)
+    assert (report.defaults, report.losses) == ([], [])
+    assert again.materials == made.materials
+    root = gltf_json(first)
+    assert root["extensionsUsed"] == ["KATA_materials_toon"]
+    assert "extensionsRequired" not in root
+    assert root["materials"][0]["extensions"]["KATA_materials_toon"]["specVersion"] == "0.1"
+    again.save(second)
+    assert first.read_bytes() == second.read_bytes()

@@ -13,7 +13,7 @@ use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Material, Mesh, Morph, PartTree,
-    PathError, Relations, Report, SemanticPath, Skeleton,
+    PathError, Relations, Report, SemanticPath, Skeleton, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,7 @@ struct MeshExtras {
     target_names: Vec<String>,
 }
 
+pub const TOON: &str = "KATA_materials_toon";
 const MTOON: &str = "VRMC_materials_mtoon";
 const MTOON_SPEC_VERSION: &str = "1.0";
 
@@ -498,19 +499,7 @@ fn read_library(
             index,
             report,
         );
-        if let Some(Value::Object(mut mtoon)) = map
-            .remove("extensions")
-            .and_then(|mut extensions| extensions.get_mut(MTOON).map(Value::take))
-        {
-            let version = mtoon.remove("specVersion");
-            if version.as_ref().and_then(Value::as_str) != Some(MTOON_SPEC_VERSION) {
-                report.losses.push(format!(
-                    "material {name:?}: MToon specVersion {} is written as {MTOON_SPEC_VERSION}",
-                    version.map_or_else(|| "(absent)".into(), |version| version.to_string())
-                ));
-            }
-            map.insert("mtoon".into(), mtoon.into());
-        }
+        lift_extensions(map, &name, report);
         let mut lost = BTreeSet::new();
         clean(&mut value, &dropped, &mut lost);
         report.losses.extend(
@@ -533,6 +522,11 @@ fn read_library(
         })?;
         let mut material: Material =
             serde_json::from_value(value).map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
+        if let Some(toon) = &material.toon {
+            registry()
+                .validate(toon)
+                .map_err(|message| Error::Unsupported(format!("material {name:?}: {message}")))?;
+        }
         if let Some(migration) = &migration {
             migrate(migration, index, &mut material, &texture_names, report).then(|| migrated.push(name.clone()));
         }
@@ -552,6 +546,33 @@ fn read_library(
         names,
         kept_extensions,
     })
+}
+
+/// The material extensions Kata keeps as fields: glTF extension, field, spec version.
+fn material_extensions() -> [(&'static str, &'static str, &'static str); 2] {
+    [
+        (TOON, "toon", registry().version.as_str()),
+        (MTOON, "mtoon", MTOON_SPEC_VERSION),
+    ]
+}
+
+fn lift_extensions(map: &mut serde_json::Map<String, Value>, name: &str, report: &mut Report) {
+    let mut extensions = map.remove("extensions");
+    for (extension, field, expected) in material_extensions() {
+        let body = extensions
+            .as_mut()
+            .and_then(|extensions| extensions.get_mut(extension).map(Value::take));
+        if let Some(Value::Object(mut body)) = body {
+            let version = body.remove("specVersion");
+            if version.as_ref().and_then(Value::as_str) != Some(expected) {
+                report.losses.push(format!(
+                    "material {name:?}: {extension} specVersion {} is written as {expected}",
+                    version.map_or_else(|| "(absent)".into(), |version| version.to_string())
+                ));
+            }
+            map.insert(field.into(), body.into());
+        }
+    }
 }
 
 type Images = (BTreeMap<String, Image>, Vec<Option<String>>);
@@ -786,7 +807,7 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
     let extensions: Vec<_> = root
         .extensions_used
         .iter()
-        .filter(|name| ![MTOON, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name))
+        .filter(|name| ![TOON, MTOON, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name))
         .collect();
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));
@@ -844,10 +865,11 @@ fn material_json(name: &str, material: &Material, images: &BTreeMap<&str, usize>
             ))
         })
     })?;
-    if let Some(mtoon) = value.as_object_mut().and_then(|map| map.remove("mtoon")) {
-        let mut mtoon = mtoon;
-        mtoon["specVersion"] = json!(MTOON_SPEC_VERSION);
-        value["extensions"] = json!({ MTOON: mtoon });
+    for (extension, field, version) in material_extensions() {
+        if let Some(mut body) = value.as_object_mut().and_then(|map| map.remove(field)) {
+            body["specVersion"] = json!(version);
+            value["extensions"][extension] = body;
+        }
     }
     value["name"] = json!(name);
     Ok(value)
@@ -880,8 +902,11 @@ fn used_extensions(tree: &PartTree) -> BTreeSet<String> {
     tree.materials
         .values()
         .flat_map(|material| {
-            let mtoon = material.mtoon.as_ref().map(|_| MTOON.to_owned());
-            mtoon.into_iter().chain(extension_names(material))
+            let own = [(material.toon.is_some(), TOON), (material.mtoon.is_some(), MTOON)]
+                .into_iter()
+                .filter(|(used, _)| *used)
+                .map(|(_, name)| name.to_owned());
+            own.chain(extension_names(material))
         })
         .collect()
 }
