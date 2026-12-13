@@ -11,6 +11,37 @@ pub struct Error(String);
 
 pub type Moves = BTreeMap<String, Option<String>>;
 
+/// Resolve every target on the same undeformed surface before moving any joint.
+pub fn refit(tree: &mut PartTree, anchors: &BTreeMap<String, kata_kernel::spec::Point>) -> Result<(), Error> {
+    if anchors.is_empty() {
+        return Ok(());
+    }
+    let skeleton = skeleton(tree)?;
+    let bones = &tree.mapping.bones;
+    let rest = kata_kernel::joint_positions(skeleton);
+    let mut shifts = vec![glam::Vec3::ZERO; rest.len()];
+    let mut seen = BTreeSet::new();
+    for (key, anchor) in anchors {
+        let name = bones.get(key).unwrap_or(key);
+        let index = skeleton
+            .index(name)
+            .ok_or_else(|| Error(format!("no bone or joint {key} to refit")))?;
+        if !seen.insert(index) {
+            return Err(Error(format!("give only one anchor for joint {name}")));
+        }
+        let target =
+            kata_kernel::spec::locate(tree, bones, anchor).map_err(|e| Error(format!("anchor for {key}: {e}")))?;
+        shifts[index] = target - rest[index];
+        if !shifts[index].is_finite() {
+            return Err(Error(format!("non-finite shift for {key}, check the anchor")));
+        }
+    }
+    let moved = kata_kernel::field::move_joints(skeleton, &shifts);
+    moved.validate().map_err(Error)?;
+    tree.skeleton = Some(moved);
+    Ok(())
+}
+
 pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
     let skeleton = skeleton(tree)?;
     known(skeleton, keep.iter())?;

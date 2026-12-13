@@ -43,6 +43,8 @@ pub struct Definition {
     pub radius_m: f64,
     #[serde(default)]
     pub measures: BTreeMap<String, Measure>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub joint_anchors: BTreeMap<String, kata_kernel::spec::Point>,
     #[serde(default)]
     pub eye_layers: BTreeMap<SemanticPath, String>,
 }

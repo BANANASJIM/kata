@@ -68,6 +68,14 @@ fn moved(op: &'static str, tree: &PartTree, (edited, moves): (PartTree, Moves), 
     receipt.with("moves", moves).into_edit(edited)
 }
 
+pub fn rig_refit(tree: &PartTree, anchors: &BTreeMap<String, kata_kernel::spec::Point>) -> Result<Edit, Error> {
+    let mut value = tree.clone();
+    kata_rig::refit(&mut value, anchors).map_err(super::input)?;
+    Ok(Receipt::new("rig_refit", tree, &value)
+        .with("joints", super::deform::joints(tree, &value, 0.0))
+        .into_edit(value))
+}
+
 pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<Edit, Error> {
     Ok(moved(
         "prune_joints",

@@ -441,6 +441,12 @@ const VERBS: &[Verb] = &[
         flags: &["format"],
     },
     Verb {
+        words: "skeleton refit",
+        ops: &["rig_refit", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["anchors", "format"],
+    },
+    Verb {
         words: "skeleton prune",
         ops: &["prune_joints", "load", "save"],
         positional: &["file", "out"],
@@ -753,7 +759,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "view video" => video(&load, &positional, &flags)?,
         "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
-        "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
+        "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format, &load),
@@ -1626,6 +1632,7 @@ fn edit_skeleton(
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let edit = match words {
+        "skeleton refit" => kata_ops::edits::rig_refit(tree, &needed(flags, "anchors", words)?)?,
         "skeleton prune" => kata_ops::edits::prune_joints(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
         "skeleton rename" => kata_ops::edits::rename_joints(tree, &needed(flags, "names", words)?)?,
         "skeleton append" => {

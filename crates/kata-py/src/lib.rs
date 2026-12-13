@@ -2241,6 +2241,15 @@ fn part_path(name: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
+fn rig_refit<'py>(py: Python<'py>, character: &Character, anchors: &Bound<'_, PyAny>) -> PyResult<Bound<'py, Edit>> {
+    let anchors = from_python(anchors, "anchors")?;
+    let edit = py
+        .detach(|| kata_ops::edits::rig_refit(&character.0, &anchors))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
 fn prune_joints<'py>(py: Python<'py>, character: &Character, keep: Vec<String>) -> PyResult<Bound<'py, Edit>> {
     let edit = py
         .detach(move || kata_ops::edits::prune_joints(&character.0, &keep))
@@ -2819,6 +2828,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(part_path, module)?)?;
     module.add_function(wrap_pyfunction!(annotate, module)?)?;
     module.add_function(wrap_pyfunction!(sources, module)?)?;
+    module.add_function(wrap_pyfunction!(rig_refit, module)?)?;
     module.add_function(wrap_pyfunction!(prune_joints, module)?)?;
     module.add_function(wrap_pyfunction!(rename_joints, module)?)?;
     module.add_function(wrap_pyfunction!(retarget, module)?)?;

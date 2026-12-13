@@ -89,6 +89,7 @@ impl Asset {
             )
             .map_err(input)?;
         sculpt::replay(&mut value, stacks)?;
+        kata_rig::refit(&mut value, &self.template.definition.joint_anchors).map_err(input)?;
         Ok(value)
     }
 
@@ -206,6 +207,9 @@ impl Asset {
                 .clone_from(&value.parts[path].landmarks);
         }
         let before = &baseline;
+        if !self.template.definition.joint_anchors.is_empty() {
+            receipt = receipt.with("joints", deform::joints(before, &value, 0.0));
+        }
         let size = |c: &PartTree| {
             let [lo, hi] = bounds(c.parts[path].positions.iter().copied());
             (glam::Vec3::from(hi) - glam::Vec3::from(lo)).to_array()
@@ -295,16 +299,24 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
     };
     let mut value = fitted.value;
     sculpt::replay(&mut value, &stacks)?;
+    let anchors = &asset.template.definition.joint_anchors;
+    kata_rig::refit(&mut value, anchors).map_err(input)?;
     let mut eyes = asset.template.eyes(&value, poses);
     let mut kept = detail;
     if !detail && !eyes.crossings.is_empty() {
-        let original = asset.template.eyes(tree, poses);
+        let driver = &asset.template.driver;
+        let mut fallback = tree.clone();
+        fallback
+            .parts
+            .get_mut(driver)
+            .expect("fit target")
+            .landmarks
+            .clone_from(&value.parts[driver].landmarks);
+        kata_rig::refit(&mut fallback, anchors).map_err(input)?;
+        let original = asset.template.eyes(&fallback, poses);
         if original.crossings.is_empty() {
             report["rejected_eyes"] = eye_report(&eyes);
-            let driver = &asset.template.driver;
-            let marks = value.parts[driver].landmarks.clone();
-            value = tree.clone();
-            value.parts.get_mut(driver).expect("fit target").landmarks = marks;
+            value = fallback;
             eyes = original;
             kept = true;
         }

@@ -350,6 +350,27 @@ pub const OPS: &[OpSpec] = &[
     .returns(Ty::Str)
     .errors(&["invalid_input"]),
     op(
+        "rig_refit",
+        "Resolve pivot positions together on the input rest surface. Keep joint orientations and the world positions of \
+         unlisted joints. The receipt gives actual world shifts in meters by joint name under joints",
+        &[
+            CHARACTER,
+            param("anchors", "bone or joint to Point, with mapping taking precedence. Use {landmark: [part, name]}, \
+                {region: [part, name]}, {joint: name}, {point: [x, y, z]} or {mix: [[Point, weight], ...]} summing to 1. \
+                JSON file in the CLI")
+                .of(Ty::Map(&Ty::Object("Point"))).unit("m"),
+        ],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &["skeleton/translations", "skeleton/inverse_binds", "skeleton/bind_reference"],
+        knock_on: &["inverse binds compensate for pivot shifts so the input skin stays put"],
+        side_effects: &["subsequent poses rotate around the new pivots with the existing weights"],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"])
+    .examples(&["edit = kata.rig_refit(character, {'upper_arm.L': {'region': ['body.skin', 'socket.L']}})"]),
+    op(
         "prune_joints",
         "Return a new character with only these joints. Each removed joint's weights go to its nearest kept \
          ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their joint's \

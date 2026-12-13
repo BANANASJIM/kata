@@ -34,6 +34,7 @@
         "steps": {"type": "integer", "minimum": 1, "description": "Iterations for closest-surface fitting"},
         "radius_m": {"type": "number", "exclusiveMinimum": 0, "description": "Distance giving half weight in closest-surface fitting"},
         "measures": {"type": "object", "description": "Named deform span, height or width measures in m"},
+        "joint_anchors": {"type": "object", "additionalProperties": {"type": "object"}, "description": "Optional bone or joint to rig_refit Point. Evaluated on the resulting rest surface."},
         "eye_layers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Part path to layer name. Skin is the driver"}
       }
     },

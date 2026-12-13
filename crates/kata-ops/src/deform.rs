@@ -535,7 +535,7 @@ pub(crate) fn moved(tree: &PartTree, edited: &PartTree) -> Result<BTreeMap<Strin
     Ok(parts)
 }
 
-fn joints(tree: &PartTree, edited: &PartTree, tolerance: f32) -> Map<String, Value> {
+pub(crate) fn joints(tree: &PartTree, edited: &PartTree, tolerance: f32) -> Map<String, Value> {
     let (Some(old), Some(new)) = (&tree.skeleton, &edited.skeleton) else {
         return Map::new();
     };

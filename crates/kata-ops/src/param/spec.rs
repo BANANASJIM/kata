@@ -57,9 +57,12 @@ const SHAPE: Footprint = Footprint {
         "<basis parts>/morphs",
         "<expression drivers>/morphs",
         "<bound layers>/*",
+        "skeleton/translations",
+        "skeleton/inverse_binds",
+        "skeleton/bind_reference",
     ],
     knock_on: &[
-        "keeps native deltas, replays sculpt layers, expression profiles and bound layers. Joints stay in their rest frame",
+        "keeps native deltas, replays sculpt layers, expression profiles and bound layers. Templates with joint_anchors refit pivots as in rig_refit and report world shifts under joints",
     ],
     side_effects: &[
         "eye check covers declared layer pairs at rest and the supplied poses. Unsampled combinations can still cross",
@@ -69,7 +72,7 @@ const SHAPE: Footprint = Footprint {
 pub const SPEC: OpSpec = op(
     "param_spec",
     "Read a head or body template's driver, affected parts, units, defaults, suggested ranges, fitting policy, \
-     measures and eye layers. With a character, read its saved params and detail state",
+     measures, optional joint_anchors and eye layers. With a character, read its saved params and detail state",
     &[TEMPLATE, CHARACTER.optional()],
     &[],
 )
@@ -80,7 +83,7 @@ pub const SPEC: OpSpec = op(
 pub const GENERATE: OpSpec = op(
     "param_generate",
     "Generate a head or body from template defaults and absolute overrides. Apply P plus optional D in meters. \
-     The receipt includes applied params, measures, range warnings and eye crossings",
+     Optional joint_anchors refit pivots as in rig_refit. Reports world shifts under joints, params, measures, range warnings and eye crossings",
     &[TEMPLATE, PARAMS, DETAIL, POSES],
     &[
         "<template parts>/*",

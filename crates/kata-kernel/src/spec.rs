@@ -244,7 +244,7 @@ fn world(tree: &PartTree, bones: &Bones, name: &str) -> Result<Mat4, FieldError>
     Ok(crate::worlds(skeleton)[joint(skeleton, named(bones, name))?])
 }
 
-pub(crate) fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
+pub fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
     match at {
         Point::Landmark(path, name) => {
             let mesh = part(tree, path)?;
