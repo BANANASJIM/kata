@@ -1178,6 +1178,50 @@ fn render_video<'py>(
     label: Option<bool>,
     columns: Option<u32>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    let sequence = from_python(sequence, "sequence")?;
+    write_video(
+        py, character, sequence, out, recipe, fps, size, backend, mapping, channel, label, columns,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, out, *, orbit=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
+#[allow(clippy::too_many_arguments)]
+fn review_head<'py>(
+    py: Python<'py>,
+    character: &Bound<'py, PyAny>,
+    out: PathBuf,
+    orbit: Option<&Bound<'py, PyAny>>,
+    recipe: Option<&Bound<'py, PyAny>>,
+    fps: Option<u32>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    channel: Option<&str>,
+    label: Option<bool>,
+    columns: Option<u32>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let sequence = kata_ops::video::Sequence::Head(from_python_opt(orbit, "orbit")?.unwrap_or_default());
+    write_video(
+        py, character, sequence, out, recipe, fps, size, backend, mapping, channel, label, columns,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_video<'py>(
+    py: Python<'py>,
+    character: &Bound<'py, PyAny>,
+    sequence: kata_ops::video::Sequence,
+    out: PathBuf,
+    recipe: Option<&Bound<'py, PyAny>>,
+    fps: Option<u32>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    channel: Option<&str>,
+    label: Option<bool>,
+    columns: Option<u32>,
+) -> PyResult<Bound<'py, PyAny>> {
     let held = video_cells(character)?;
     let cells: Vec<_> = held
         .iter()
@@ -1187,7 +1231,6 @@ fn render_video<'py>(
             recipe: recipe.clone(),
         })
         .collect();
-    let sequence: kata_ops::video::Sequence = from_python(sequence, "sequence")?;
     let options = kata_ops::video::Options {
         recipe: recipe.map(recipe_value).transpose()?,
         fps,
@@ -2813,6 +2856,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(pick, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
+    module.add_function(wrap_pyfunction!(review_head, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(default_shading, module)?)?;
     module.add_function(wrap_pyfunction!(export_preview, module)?)?;

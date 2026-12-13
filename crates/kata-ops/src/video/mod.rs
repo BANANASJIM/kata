@@ -1,4 +1,6 @@
 mod encode;
+mod head;
+pub use head::Orbit;
 mod sequence;
 
 use std::collections::BTreeSet;
@@ -111,6 +113,12 @@ fn frame_recipe(base: &Recipe, frame: &Frame) -> Recipe {
     let turn = Quat::from_rotation_y(frame.angle.to_radians());
     recipe.direction = (turn * Vec3::from(recipe.direction)).to_array();
     recipe.up = (turn * Vec3::from(recipe.up)).to_array();
+    // Tight orthographic framing otherwise puts the near plane inside the hair.
+    if frame.padding > 0.
+        && let Target::Point { ref mut at, radius } = recipe.target
+    {
+        *at = (Vec3::from(*at) + frame.padding * radius * Vec3::from(recipe.direction)).to_array();
+    }
     recipe
 }
 
@@ -131,6 +139,7 @@ struct Plan {
     label: bool,
     channel: Channel,
     png: bool,
+    head: bool,
     resolved: Resolved,
 }
 
@@ -147,13 +156,17 @@ fn plan(
     require(fps > 0, "fps must be positive")?;
     let cell_size = pick(options.size, bundled.size, "size per cell", defaults);
     require(cell_size.iter().all(|&side| side > 0), "size must be positive")?;
+    let head = matches!(sequence, Sequence::Head(_));
     let base = if let Some(recipe) = options.recipe.clone() {
         recipe
+    } else if head {
+        defaults.push("recipe: front (head orbit)".into());
+        recipe("front")?
     } else {
         defaults.push(format!("recipe: {:?} (bundled)", bundled.recipe));
         recipe(&bundled.recipe)?
     };
-    let recipes: Vec<Recipe> = cells
+    let mut recipes: Vec<Recipe> = cells
         .iter()
         .map(|cell| cell.recipe.clone().unwrap_or_else(|| base.clone()))
         .collect();
@@ -161,6 +174,9 @@ fn plan(
         recipes.iter().all(|recipe| !recipe.isolate),
         "isolate frames a part per frame and cannot hold the camera still; use a recipe without isolate",
     )?;
+    if let Sequence::Head(orbit) = sequence {
+        orbit.register(cells, &mut recipes)?;
+    }
     let mut resolved = sequence.resolve(
         &Bundled {
             hold: bundled.hold,
@@ -227,6 +243,7 @@ fn plan(
         label: pick(options.label, bundled.label, "label", defaults),
         channel: channel.parse()?,
         png,
+        head,
         resolved,
     })
 }
@@ -267,6 +284,11 @@ fn fixed_framing(
         for recipe in &mut recipes {
             clear_band(recipe, overlay.band(), plan.cell_size[1])?;
         }
+    }
+    if plan.head {
+        // Independent metric targets. A union across characters would reintroduce stature differences.
+        let probe = view(cells[0].tree, recipes[0].clone(), &overrides(options, PROBE), None)?;
+        return Ok((recipes, probe.options.shading.background));
     }
     let leader: Vec<usize> = (0..recipes.len())
         .map(|index| {
@@ -315,7 +337,7 @@ struct Drawn {
 
 fn draw(
     cells: &[Cell],
-    plan: &Plan,
+    plan: &mut Plan,
     options: &Options,
     (recipes, background): &(Vec<Recipe>, [f32; 3]),
     bundled: &Defaults,
@@ -328,12 +350,14 @@ fn draw(
     };
     let cell = plan.cell_size.map(|side| side as usize);
     let overlay = &bundled.overlay;
-    let frames = &plan.resolved.frames;
+    let frames = &mut plan.resolved.frames;
+    let total = frames.len();
     let whole = [0, 0, plan.canvas_size[0] as usize, plan.canvas_size[1] as usize];
     let mut adapter = None;
     let mut losses = BTreeSet::new();
     let mut last = None;
-    for (index, frame) in frames.iter().enumerate() {
+    for (index, frame) in frames.iter_mut().enumerate() {
+        let mut visible = Vec::new();
         let mut canvas = Canvas::new(plan.canvas_size, *background);
         for (position, member) in cells.iter().enumerate() {
             let render = view(
@@ -342,6 +366,17 @@ fn draw(
                 &overrides(options, plan.cell_size),
                 frame.pose.as_ref(),
             )?;
+            if plan.head {
+                visible.push(
+                    render
+                        .parts
+                        .iter()
+                        .zip(&render.pixels)
+                        .filter(|(_, count)| **count > 0)
+                        .map(|(part, count)| (part.to_string(), serde_json::json!(count)))
+                        .collect::<serde_json::Map<_, _>>(),
+                );
+            }
             adapter.get_or_insert_with(|| render.adapter.clone());
             losses.extend(render.losses.iter().cloned());
             let at = [(position % plan.columns) * cell[0], (position / plan.columns) * cell[1]];
@@ -351,8 +386,11 @@ fn draw(
                 canvas.text(&member.label, corner, overlay, [at[0], at[1], cell[0], cell[1]]);
             }
         }
+        if plan.head {
+            frame.values.insert("visible_pixels".into(), serde_json::json!(visible));
+        }
         if plan.label {
-            let text = format!("{}/{} {}", index + 1, frames.len(), frame.label);
+            let text = format!("{}/{} {}", index + 1, total, frame.label);
             let bottom = canvas.size[1].saturating_sub(overlay.band());
             canvas.text(&text, [overlay.margin, bottom], overlay, whole);
         }
@@ -386,9 +424,9 @@ fn draw(
 pub fn render_video(cells: &[Cell], sequence: &Sequence, options: &Options, out: &Path) -> Result<Summary, Error> {
     let bundled: Defaults = super::bundled("bundled video", VIDEO)?;
     let mut defaults = Vec::new();
-    let plan = plan(cells, sequence, options, &bundled, out, &mut defaults)?;
+    let mut plan = plan(cells, sequence, options, &bundled, out, &mut defaults)?;
     let framing = fixed_framing(cells, &plan, options, &bundled.overlay)?;
-    let drawn = draw(cells, &plan, options, &framing, &bundled, out)?;
+    let drawn = draw(cells, &mut plan, options, &framing, &bundled, out)?;
     let count: usize = plan.resolved.frames.iter().map(|frame| frame.hold as usize).sum();
     Ok(Summary {
         out: out.display().to_string(),

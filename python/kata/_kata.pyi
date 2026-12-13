@@ -89,6 +89,7 @@ __all__ = [
     "review",
     "review_depth",
     "review_exposure",
+    "review_head",
     "review_metrics",
     "review_overlay",
     "review_relief",
@@ -661,6 +662,21 @@ def render(
     lighting: str | Mapping[str, Any] | None = None,
     shading: str | Mapping[str, Any] | None = None,
 ) -> Render: ...
+def review_head(
+    character: Character
+    | Sequence[Character | tuple[str, Character] | tuple[str, Character, str | Mapping[str, Any]] | Mapping[str, Any]],
+    out: str | PathLike[str],
+    *,
+    orbit: Mapping[str, Any] | None = None,
+    recipe: str | Mapping[str, Any] | None = None,
+    fps: int | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    channel: str | None = None,
+    label: bool | None = None,
+    columns: int | None = None,
+) -> dict[str, Any]: ...
 def render_video(
     character: Character
     | Sequence[Character | tuple[str, Character] | tuple[str, Character, str | Mapping[str, Any]] | Mapping[str, Any]],

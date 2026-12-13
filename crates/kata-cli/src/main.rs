@@ -537,6 +537,14 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "review head",
+        ops: &["review_head", "load"],
+        positional: &["file", "mp4"],
+        flags: &[
+            "orbit", "variants", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
+        ],
+    },
+    Verb {
         words: "view video",
         ops: &["render_video", "load"],
         positional: &["file", "mp4"],
@@ -756,7 +764,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "view shading" => kata_ops::shading::default_shading()?,
         "view shading-check" => json!(kata_ops::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
-        "view video" => video(&load, &positional, &flags)?,
+        "view video" | "review head" => video(&load, &positional, &flags, verb.words == "review head")?,
         "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
         "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
@@ -1490,10 +1498,11 @@ fn video(
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
     positional: &[&str],
     flags: &BTreeMap<&str, String>,
+    head: bool,
 ) -> Result<Value, Failure> {
     if positional[1] == STDIO {
         return Err(Failure::Usage(
-            "view video writes a file; give a path for MP4, not -".into(),
+            "video output writes a file; give a path for MP4, not -".into(),
         ));
     }
     let variants: Vec<Variant> = json_flag(flags, "variants")?.unwrap_or_default();
@@ -1519,8 +1528,12 @@ fn video(
             recipe: recipe.clone(),
         })
         .collect();
-    let sequence: kata_ops::video::Sequence = json_flag(flags, "sequence")?
-        .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?;
+    let sequence = if head {
+        kata_ops::video::Sequence::Head(json_flag(flags, "orbit")?.unwrap_or_default())
+    } else {
+        json_flag(flags, "sequence")?
+            .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?
+    };
     let options = kata_ops::video::Options {
         recipe: recipe_flag(flags)?,
         fps: json_flag(flags, "fps")?,

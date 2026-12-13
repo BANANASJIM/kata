@@ -349,6 +349,30 @@ kata face sheet base.glb sheet.png --edits=variants.json --views='["front","thre
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
+### Head turntable
+
+`kata.review_head` registers each upright +Z head separately on the eye-to-chin height E from `kata.anatomy`. The default camera makes five complete yaw rings at 0°, ±30° and ±60°, plus a half-second hold at each pole. Yaw turns from +Z toward +X. Positive pitch looks down. Use the same options as `render_video` for labels, channels, recipes and hardware selection.
+
+```python
+cells = [("base", base), ("fit", edited)]
+review = kata.review_head(cells, "orbit.mp4", orbit={"steps": 96}, size=(640, 640))
+print(review["adapter"])
+# Find and replay the most exposed scalp. Compare the identical view at higher resolution.
+worst = max(review["frames"], key=lambda f: f["values"]["visible_pixels"][1].get("head.scalp", 0))
+print(worst["index"] / review["fps"], worst["label"])
+v = worst["values"]
+kata.review_head(cells, "angle.png", orbit={"views": [[v["yaw"], v["pitch"]]]}, size=(1024, 1024))
+```
+
+- A part missing from a cell's visible pixel counts has zero pixels in the ID pass. Counts include any visible neck or ear on the scalp mesh. Check the frame before treating exposure as a defect.
+- Use `orbit={"center": [0, .77, -.27], "radius": 1.2, "padding": 1.3, "pitches": [0, 20, -25]}` for close-ups. Center is relative to the anatomy origin in E. Orthographic padding moves the near plane toward the viewer by that many radii without zooming. For unobstructed views from below, supply a second cell with the torso and clothes in its recipe's `hide` list. The original cell shows the assembly.
+- For unannotated references, posed heads or exact before/after registration, pass a front recipe with `target={"point": {"at": [x, y, z], "radius": r}}` in world meters per cell. All other targets are replaced. A single explicit angle supports PNG. The summary includes resolved targets, directions and up vectors. Use the same cell size and label settings to preserve the margins.
+
+```sh
+kata review head base.glb orbit.mp4 --variants='[{"file":"fit.glb","label":"fit"}]' --orbit='{"steps":96}'
+kata review head fit.glb chin.png --orbit='{"views":[[35,-35]]}'
+```
+
 ### Expressions and bound layers
 
 Start with `kata.expression_check(base)`. It samples the standard controls and compounds and any additional mappings. Inspect `missing`, `stationary` and `incomplete` before choosing what to author. A compound is incomplete when a required ingredient is missing or stationary, or a part that ingredient moves stays still in the compound. This is a coverage check. Use `moved_m`, `face_measure` and renders to judge the performance.

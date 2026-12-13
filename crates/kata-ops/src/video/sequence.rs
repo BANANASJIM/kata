@@ -43,6 +43,7 @@ pub struct Bundled<'a> {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Sequence {
+    Head(super::Orbit),
     Turntable(TurntableIn),
     Poses(PosesIn),
     Sweep(SweepIn),
@@ -114,6 +115,8 @@ pub struct Frame {
     #[serde(skip)]
     pub angle: f32,
     #[serde(skip)]
+    pub padding: f32,
+    #[serde(skip)]
     pub direction: Option<[f32; 3]>,
     #[serde(skip)]
     pub up: Option<[f32; 3]>,
@@ -138,6 +141,7 @@ fn ratio(index: u32, count: u32) -> f32 {
 impl Sequence {
     pub fn resolve(&self, bundled: &Bundled, defaults: &mut Vec<String>) -> Result<Resolved, Error> {
         let (mut frames, orbits, sequence) = match self {
+            Self::Head(orbit) => orbit.frames()?,
             Self::Turntable(input) => turntable(input, bundled.turntable, defaults),
             Self::Poses(input) => poses(input, bundled, defaults)?,
             Self::Sweep(input) => sweep(input, bundled.sweep, defaults)?,
