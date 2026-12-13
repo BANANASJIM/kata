@@ -1,5 +1,5 @@
 //! A bound layer is ordinary geometry. Compile its anchors to skin and morph targets.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_kernel::{
@@ -170,6 +170,14 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             mesh.morphs.push((name.clone(), morph_target(&mesh, values)));
         }
     }
+    // Keep the driver's target order stable for fold comparisons, but avoid exporting
+    // empty binds when an expression only moves a distant part of the surface.
+    let moving: BTreeSet<_> = mesh
+        .morphs
+        .iter()
+        .filter(|(_, target)| target.positions.as_flattened().iter().any(|&v| v != 0.))
+        .map(|(name, _)| name)
+        .collect();
     for (name, binds) in &mut tree.mapping.expressions {
         // Keep a mix's direct response targets. Inherited targets are rebuilt from its driver binds.
         binds.retain(|b| {
@@ -180,7 +188,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         });
         let follows = binds
             .iter()
-            .filter(|b| b.part == layer.driver && inherit(&b.morph))
+            .filter(|b| b.part == layer.driver && moving.contains(&b.morph))
             .map(|b| MorphBind {
                 part: path.clone(),
                 ..b.clone()

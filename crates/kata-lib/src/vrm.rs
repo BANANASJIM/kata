@@ -193,7 +193,10 @@ impl<'a> Edge<'a> {
                     flags.join(", ")
                 ));
             }
-            if !binds.is_empty() {
+            // A declared rest expression has no morph binds by design.
+            let recipes = &standard().expressions.compounds;
+            let rest = value.get(key).is_none() && recipes.get(&kata).is_some_and(BTreeMap::is_empty);
+            if !binds.is_empty() || rest {
                 expressions.entry(kata).or_insert(binds);
             }
         }

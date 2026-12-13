@@ -124,7 +124,7 @@ def test_expression_constraints_survive_param_history_and_report_bad_samples(tmp
 
 def test_region_and_layer_bake_into_vrm_targets(tmp_path: Path) -> None:
 
-    ch = humanoid().with_mapping({"bones": BONES})
+    ch = humanoid().with_mapping({"bones": BONES, "expressions": {"neutral": []}})
     profile = {"iterations": 0, "controls": {"eye.blink": {"regions": {"scalp": {"move": [0, -0.001, 0]}}}}}
     ch = kata.expression_bind(ch, DRIVER, profile).value
     ch = ch.with_part(INK, kata.Part(ch.part(DRIVER).positions[:3], [[0, 1, 2]]))
@@ -173,7 +173,7 @@ def test_corrective_uses_transported_native_delta_and_replay_preserves_mixes() -
 
 def test_nearest_projects_onto_a_segment_and_area_pass_corrects_an_inversion() -> None:
     mesh = kata.Part(
-        [[0, 0, 0], [1, 0, 0], [0.25, 1, 0]],
+        np.array([[0, 0, 0], [1, 0, 0], [0.25, 1, 0]]),
         [[0, 1, 2]],
         landmarks={"edge.0": (0, (1, 0, 0)), "edge.1": (0, (0, 1, 0)), "tip": (0, (0, 0, 1))},
         morphs={"rise": kata.Morph([[0, 0, 0.3]] * 3)},
