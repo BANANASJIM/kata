@@ -18,6 +18,7 @@ pub mod shading;
 mod spec;
 pub mod surface;
 mod triage;
+pub mod turnaround;
 mod validate;
 mod verify;
 pub mod video;

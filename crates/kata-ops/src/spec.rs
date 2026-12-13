@@ -148,6 +148,7 @@ pub const OPS: &[OpSpec] = &[
     review::METRICS_OP,
     review::RELIEF_OP,
     review::REVIEW_OP,
+    crate::turnaround::TURNAROUND_OP,
     shading::DEFAULT_SHADING,
     shading::LOAD_SHADING,
     verify::VERIFY,

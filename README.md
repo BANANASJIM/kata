@@ -321,6 +321,8 @@ print(kata.expression_check(edited)["reversed"].get("shut"))
 
 Pass a guide to `kata.range_guide(base, guide)` or `kata.review(base, guide=guide)` for the same report under `ranges`. The CLI accepts a JSON file with `kata review ranges in.glb --guide=guide.json`. Discover local profiles with `kata.resources("range_guide")`. Without a guide the report uses pooled head anatomy and leaves uncalibrated measures unrated.
 
+`kata.review_turnaround(character, "sheet/", views=None)` (`kata review turnaround in.glb sheet/ out.png`) compares a character with a 2D turnaround: the unlabelled front, side and back PNGs and `registration.json`. It renders each view orthographically at the drawing's size, with the height between the registered sole and top rows, and returns one sheet (drawing, render, overlay in the review_overlay colours) and data: silhouette IoU, signed boundary offsets in mm (positive is the character past the drawing) per band between the registered height lines and as the largest hotspots with the parts under them, mean colour per part, and where the sheet's own views disagree. The background threshold and the cameras are in `assets/turnaround.json`.
+
 ```python
 guide = {
     "profile": "female",

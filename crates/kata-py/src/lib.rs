@@ -1510,6 +1510,39 @@ fn review<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, turnaround, *, views=None, backend=None, top=None, background=None))]
+fn review_turnaround<'py>(
+    py: Python<'py>,
+    character: &Character,
+    turnaround: PathBuf,
+    views: Option<Vec<String>>,
+    backend: Option<&str>,
+    top: Option<&str>,
+    background: Option<u8>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let backend = backend_value(backend)?;
+    let top = top
+        .map(|name| kata_ops::from_name("top", name))
+        .transpose()
+        .map_err(error)?;
+    let (png, data) = py
+        .detach(move || {
+            kata_ops::turnaround::review(
+                &character.0,
+                &kata_ops::turnaround::Request {
+                    turnaround: &turnaround,
+                    views: views.as_deref(),
+                    backend,
+                    top,
+                    background,
+                },
+            )
+        })
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
+#[pyfunction]
 #[pyo3(signature = (character, report, views=None, size=None, backend=None, standard=None))]
 fn anatomy_overlay<'py>(
     py: Python<'py>,
@@ -2446,6 +2479,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(triage, module)?)?;
     module.add_function(wrap_pyfunction!(review_relief, module)?)?;
     module.add_function(wrap_pyfunction!(review, module)?)?;
+    module.add_function(wrap_pyfunction!(review_turnaround, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;

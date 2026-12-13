@@ -82,6 +82,7 @@ __all__ = [
     "review_metrics",
     "review_overlay",
     "review_relief",
+    "review_turnaround",
     "sources",
     "spec",
     "strip",
@@ -475,6 +476,15 @@ def review(
     scale: float | None = None,
     hide: Sequence[str] | None = None,
     guide: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def review_turnaround(
+    character: Character,
+    turnaround: str | PathLike[str],
+    *,
+    views: Sequence[str] | None = None,
+    backend: str | None = None,
+    top: str | None = None,
+    background: int | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def default_shading() -> dict[str, Any]: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...

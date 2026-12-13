@@ -154,6 +154,11 @@ pub const REVIEW_OP: OpSpec = op(
 
 pub type Groups = BTreeMap<String, Vec<String>>;
 
+/// The bundled review settings: the overlay colours and widening other review tools share.
+pub(crate) fn settings() -> Result<ReviewSettings, Error> {
+    Ok(bundled::<Bundle>("bundled review", REVIEW)?.settings)
+}
+
 #[derive(Default)]
 pub struct Request<'a> {
     pub reference: Option<&'a PartTree>,

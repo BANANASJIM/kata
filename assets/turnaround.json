@@ -1,0 +1,28 @@
+{
+  "background_min": 240,
+  "alpha_min": 16,
+  "near": 0.01,
+  "noise_px": 2.0,
+  "interior_px": 3.0,
+  "hotspots": {
+    "per_view": 6,
+    "min_area_px": 60
+  },
+  "colors": {
+    "min_pixels": 200,
+    "worst": 8
+  },
+  "agreement_fraction": 0.015,
+  "marker": 6,
+  "marks": {
+    "sticks_out": [255, 214, 0, 255],
+    "falls_short": [0, 200, 90, 255]
+  },
+  "guide_color": [120, 120, 120, 255],
+  "order": ["front", "side", "back"],
+  "cameras": {
+    "front": { "direction": [0, 0, 1], "up": [0, 1, 0], "anchor": "axis" },
+    "side": { "direction": [1, 0, 0], "up": [0, 1, 0], "anchor": { "mark": "shoulder_est" } },
+    "back": { "direction": [0, 0, -1], "up": [0, 1, 0], "anchor": "axis" }
+  }
+}

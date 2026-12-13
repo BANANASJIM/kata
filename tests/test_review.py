@@ -1,5 +1,7 @@
 import json
 import os
+import struct
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -155,3 +157,98 @@ def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
     _, overlay = kata.review_overlay(changed, combined, view=VIEW, size=(256, 256), backend="cpu")
     assert overlay["features"]["brow.R"]["iou"] == 1
     assert overlay["features"]["brow.L"]["iou"] < 1
+
+
+def write_png(path: Path, ink: np.ndarray) -> None:
+    height, width = ink.shape
+    pixels = np.where(ink[..., None], np.uint8(60), np.uint8(255)).repeat(3, axis=2)
+    raw = b"".join(b"\x00" + pixels[row].tobytes() for row in range(height))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(PNG_MAGIC + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def block(left: int, right: int, top: int = 20, bottom: int = 380, size: tuple[int, int] = (400, 200)) -> np.ndarray:
+    ink = np.zeros(size, dtype=bool)
+    ink[top:bottom, left:right] = True
+    return ink
+
+
+def sheet(folder: Path, front: np.ndarray, side: np.ndarray) -> Path:
+    folder.mkdir()
+    write_png(folder / "front.png", front)
+    write_png(folder / "side.png", side)
+    registration = {
+        "body": {
+            "axis_x": 100,
+            "visible_top_y": 20,
+            "y": {"crown": 20, "waist": 200, "sole": 380},
+            "views": {"front": {"file": "front.png", "waist_y": 200}, "side": {"file": "side.png", "waist_y": 200}},
+        }
+    }
+    (folder / "registration.json").write_text(json.dumps(registration))
+    return folder
+
+
+def slab() -> kata.Character:
+    x, y, z = 0.2, 1.7, 0.1
+    corners = np.array([[sx * x, sy * y, sz * z] for sx in (-1, 1) for sy in (0, 1) for sz in (-1, 1)], np.float32)
+    faces = [
+        [0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
+        [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3],
+    ]  # fmt: skip
+    return kata.Character().with_part("body", kata.Part(corners, np.array(faces, np.uint32)))
+
+
+def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measured(tmp_path: Path) -> None:
+    right = sheet(tmp_path / "right", block(58, 142), block(79, 121))
+    png, data = kata.review_turnaround(slab(), right, backend="cpu")
+    assert png.startswith(PNG_MAGIC)
+    assert data["scale"]["mm_per_px"] == pytest.approx(1700 / 360, abs=0.001)
+    front = data["views"][0]
+    assert front["view"] == "front"
+    assert front["iou"] > 0.95
+    assert front["hotspots"] == []
+    assert data["disagreements"] == []
+    wide = sheet(tmp_path / "wide", block(40, 160), block(79, 121, top=40))
+    _, data = kata.review_turnaround(slab(), wide, views=["front", "side"], backend="cpu")
+    front, _ = data["views"]
+    assert front["iou"] < 0.8
+    worst = front["hotspots"][0]
+    assert worst["kind"] == "falls_short"
+    assert worst["offset_mm"] == pytest.approx(-(120 - 84) / 2 * 1700 / 360, abs=15)
+    assert worst["parts"][0]["part"] == "body"
+    assert front["bands"][0]["falls_short_max_mm"] > 0
+    assert [d["kind"] for d in data["disagreements"]] == ["ink top row"]
+    with pytest.raises(ValueError, match="no view"):
+        kata.review_turnaround(slab(), wide, views=["top"], backend="cpu")
+
+
+def test_the_cli_reviews_a_turnaround(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    folder = sheet(tmp_path / "sheet", block(58, 142), block(79, 121))
+    character, out = tmp_path / "slab.glb", tmp_path / "out.png"
+    slab().save(character)
+    data = cli_json("review", "turnaround", character, folder, out, '--views=["front"]', "--backend=cpu")
+    assert out.read_bytes().startswith(PNG_MAGIC)
+    assert [view["view"] for view in data["views"]] == ["front"]
+
+
+WHALE = Path(os.environ.get("KATA_TURNAROUND_DIR", "")) / "whale"
+
+
+@pytest.mark.local_resource
+def test_a_real_base_is_reviewed_against_the_whale_turnaround() -> None:
+    base = next(r for r in kata.resources(kind="base")["resources"] if r["exists"])
+    character, _ = kata.load(base["path"])
+    png, data = kata.review_turnaround(character, WHALE, backend="cpu")
+    assert png.startswith(PNG_MAGIC)
+    assert [view["view"] for view in data["views"]] == ["front", "side", "back"]
+    assert all(0 < view["iou"] < 1 and view["hotspots"] for view in data["views"])
+    assert data["scale"]["sole_row_from"] == "registration"
+    out = os.environ.get("KATA_REVIEW_OUT")
+    if out:
+        Path(out, "whale.png").write_bytes(png)
+        Path(out, "whale.json").write_text(json.dumps(data, indent=1))

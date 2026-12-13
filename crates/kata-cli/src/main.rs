@@ -309,6 +309,12 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
+        words: "review turnaround",
+        ops: &["review_turnaround", "load"],
+        positional: &["file", "turnaround", "png"],
+        flags: &["views", "backend", "top", "background"],
+    },
+    Verb {
         words: "anatomy overlay",
         ops: &["anatomy_overlay", "load"],
         positional: &["file", "png"],
@@ -727,9 +733,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "review ranges" => {
             kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
         }
-        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" | "hair review" => {
-            review(verb.words, &load(positional[0])?, &positional, &flags, &load)?
-        }
+        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" | "hair review"
+        | "review turnaround" => review(verb.words, &load(positional[0])?, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
@@ -1008,6 +1013,30 @@ fn review(
     flags: &BTreeMap<&str, String>,
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
+    if words == "review turnaround" {
+        let views: Option<Vec<String>> = json_flag(flags, "views")?;
+        let background = flags
+            .get("background")
+            .map(|value| {
+                value
+                    .parse()
+                    .map_err(|_| Failure::Usage(format!("--background={value} is not 0 to 255")))
+            })
+            .transpose()?;
+        return written_png(
+            files[2],
+            kata_ops::turnaround::review(
+                tree,
+                &kata_ops::turnaround::Request {
+                    turnaround: Path::new(files[1]),
+                    views: views.as_deref(),
+                    backend: named(flags, "backend")?,
+                    top: named(flags, "top")?,
+                    background,
+                },
+            )?,
+        );
+    }
     let reference = match words {
         "review depth" | "review overlay" | "review metrics" => Some(load(files[1])?),
         "review run" | "hair review" => flags.get("reference").map(|file| load(file)).transpose()?,
