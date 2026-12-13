@@ -240,6 +240,36 @@ fn a_base_color_texture_is_sampled() {
 }
 
 #[test]
+fn a_nearest_sampler_gives_hard_texel_edges_where_the_default_blends() {
+    let blended = |sampler: Option<kata_model::Sampler>| {
+        let (mut tree, positions) = textured(None);
+        tree.materials
+            .get_mut("m")
+            .and_then(|material| material.pbr_metallic_roughness.as_mut())
+            .and_then(|pbr| pbr.base_color_texture.as_mut())
+            .expect("texture")
+            .sampler = sampler;
+        render(
+            &tree,
+            &positions,
+            &serde_json::from_str::<Recipe>(RECIPE).expect("recipe"),
+            &serde_json::from_str::<Options>(OPTIONS).expect("options"),
+        )
+        .expect("render")
+        .color[3 * 8..4 * 8]
+            .iter()
+            .filter(|pixel| pixel[0] > 0 && pixel[1] > 0)
+            .count()
+    };
+    let nearest = kata_model::Sampler {
+        mag_filter: Some(kata_model::MagFilter::Nearest),
+        ..kata_model::Sampler::default()
+    };
+    assert!(blended(None) > 0);
+    assert_eq!(blended(Some(nearest)), 0);
+}
+
+#[test]
 fn a_masked_texel_leaves_the_pixel_empty() {
     let image = draw_textured(Some(AlphaMode::Mask));
     assert!(image.id[3 * 8][0] >= 0);

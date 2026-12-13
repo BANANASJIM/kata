@@ -5,7 +5,10 @@ use std::sync::{Mutex, PoisonError};
 
 use bytemuck::Pod;
 use glam::Vec3;
-use kata_model::{AlphaMode, Material, PartTree, TextureRef, Toon, registry};
+use kata_model::{
+    AlphaMode, ColorSpace, Encoding, MagFilter, Material, MinFilter, PartTree, Sampling, TextureRef, Toon, Wrap,
+    registry,
+};
 use serde::Serialize;
 use wgpu::util::{BufferInitDescriptor, DeviceExt, TextureDataOrder};
 
@@ -17,7 +20,6 @@ const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub const LIGHTS: usize = 4;
 const ATTACHMENT_BYTES: [u32; 3] = [4, 8, 16];
 
@@ -229,6 +231,12 @@ impl Layouts {
             },
             count: None,
         };
+        let sampler = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries })
         };
@@ -238,12 +246,8 @@ impl Layouts {
                 uniform(0, wgpu::ShaderStages::FRAGMENT),
                 texture(1),
                 texture(2),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
+                sampler(3),
+                sampler(4),
             ]),
         }
     }
@@ -405,16 +409,53 @@ fn material_values(material: Option<&Material>, options: &Options, clay: bool) -
     ]
 }
 
-fn upload(context: &Context, size: [u32; 2], rgba: &[u8]) -> wgpu::TextureView {
+const fn texture_format(space: ColorSpace) -> wgpu::TextureFormat {
+    match space {
+        ColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+        ColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
+    }
+}
+
+fn upload(context: &Context, size: [u32; 2], format: wgpu::TextureFormat, rgba: &[u8]) -> wgpu::TextureView {
     context
         .device
         .create_texture_with_data(
             &context.queue,
-            &texture_descriptor(size, TEXTURE, wgpu::TextureUsages::TEXTURE_BINDING),
+            &texture_descriptor(size, format, wgpu::TextureUsages::TEXTURE_BINDING),
             TextureDataOrder::LayerMajor,
             rgba,
         )
         .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+const fn address(wrap: Option<Wrap>) -> wgpu::AddressMode {
+    match wrap {
+        Some(Wrap::ClampToEdge) => wgpu::AddressMode::ClampToEdge,
+        Some(Wrap::MirroredRepeat) => wgpu::AddressMode::MirrorRepeat,
+        Some(Wrap::Repeat) | None => wgpu::AddressMode::Repeat,
+    }
+}
+
+/// The sampler a texture asks for; a channel that must not be interpolated is nearest whatever it asks.
+fn sampler_descriptor(texture: Option<&TextureRef>, encoding: Encoding) -> wgpu::SamplerDescriptor<'static> {
+    let asked = texture.and_then(|texture| texture.sampler).unwrap_or_default();
+    let filter = |nearest: bool| {
+        if nearest || encoding.sampling == Sampling::Nearest {
+            wgpu::FilterMode::Nearest
+        } else {
+            wgpu::FilterMode::Linear
+        }
+    };
+    wgpu::SamplerDescriptor {
+        address_mode_u: address(asked.wrap_s),
+        address_mode_v: address(asked.wrap_t),
+        mag_filter: filter(asked.mag_filter == Some(MagFilter::Nearest)),
+        min_filter: filter(matches!(
+            asked.min_filter,
+            Some(MinFilter::Nearest | MinFilter::NearestMipmapNearest | MinFilter::NearestMipmapLinear)
+        )),
+        ..Default::default()
+    }
 }
 
 fn material_groups(
@@ -425,42 +466,38 @@ fn material_groups(
     options: &Options,
 ) -> Result<Vec<wgpu::BindGroup>, Error> {
     let device = &context.device;
-    let fallback = upload(context, [1, 1], &[u8::MAX; 4]);
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        address_mode_u: wgpu::AddressMode::Repeat,
-        address_mode_v: wgpu::AddressMode::Repeat,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
+    let registry = registry();
+    let fallback = upload(context, [1, 1], texture_format(ColorSpace::Linear), &[u8::MAX; 4]);
     let materials: Vec<Option<&Material>> = scene
         .shown
         .iter()
         .map(|part| part.mesh.material.as_ref().and_then(|name| tree.materials.get(name)))
         .collect();
-    let mut views: BTreeMap<&str, wgpu::TextureView> = BTreeMap::new();
-    for texture in materials
-        .iter()
-        .flatten()
-        .flat_map(|material| [base_texture(material), shade_texture(material)])
-        .flatten()
-    {
+    let mut views: BTreeMap<(String, ColorSpace), wgpu::TextureView> = BTreeMap::new();
+    for (channel, texture) in materials.iter().flatten().flat_map(|material| {
+        [("base", base_texture(material)), ("shade", shade_texture(material))]
+            .into_iter()
+            .filter_map(|(channel, texture)| Some((channel, texture?)))
+    }) {
         let name = texture.image.as_str();
+        let space = registry.encoding(channel).color_space;
         let image = tree
             .images
             .get(name)
             .ok_or_else(|| Error::Gpu(format!("no image {name}")))?;
-        if !views.contains_key(name) {
+        if let Entry::Vacant(slot) = views.entry((name.to_owned(), space)) {
             let pixels = gpu(image::load_from_memory(&image.data))?.to_rgba8();
-            views.insert(
-                name,
-                upload(context, [pixels.width(), pixels.height()], pixels.as_raw()),
-            );
+            slot.insert(upload(
+                context,
+                [pixels.width(), pixels.height()],
+                texture_format(space),
+                pixels.as_raw(),
+            ));
         }
     }
-    let pick = |texture: Option<&TextureRef>| {
+    let pick = |texture: Option<&TextureRef>, channel: &str| {
         texture
-            .and_then(|texture| views.get(texture.image.as_str()))
+            .and_then(|texture| views.get(&(texture.image.clone(), registry.encoding(channel).color_space)))
             .unwrap_or(&fallback)
     };
     Ok(materials
@@ -468,20 +505,20 @@ fn material_groups(
         .map(|material| {
             let values = uniform(device, &material_values(*material, options, scene.clay));
             let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+            let base = material.and_then(base_texture);
+            let shade = material.and_then(shade_texture);
+            let samplers = [(base, "base"), (shade, "shade")].map(|(texture, channel)| {
+                device.create_sampler(&sampler_descriptor(texture, registry.encoding(channel)))
+            });
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout,
                 entries: &[
                     entry(0, values.as_entire_binding()),
-                    entry(
-                        1,
-                        wgpu::BindingResource::TextureView(pick(material.and_then(base_texture))),
-                    ),
-                    entry(
-                        2,
-                        wgpu::BindingResource::TextureView(pick(material.and_then(shade_texture))),
-                    ),
-                    entry(3, wgpu::BindingResource::Sampler(&sampler)),
+                    entry(1, wgpu::BindingResource::TextureView(pick(base, "base"))),
+                    entry(2, wgpu::BindingResource::TextureView(pick(shade, "shade"))),
+                    entry(3, wgpu::BindingResource::Sampler(&samplers[0])),
+                    entry(4, wgpu::BindingResource::Sampler(&samplers[1])),
                 ],
             })
         })
@@ -577,4 +614,53 @@ fn collect<T: Pod>(
                 .map(bytemuck::pod_read_unaligned)
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use kata_model::{Sampler, registry};
+
+    use super::*;
+
+    #[test]
+    fn a_texture_is_decoded_by_what_it_means() {
+        let registry = registry();
+        let format = |channel: &str| texture_format(registry.encoding(channel).color_space);
+        assert_eq!(format("base"), wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(format("shade"), wgpu::TextureFormat::Rgba8UnormSrgb);
+        for linear in [
+            "normal",
+            "metallic_roughness",
+            "shadow_bias",
+            "face.threshold",
+            "class_id",
+            "studio.mine",
+        ] {
+            assert_eq!(format(linear), wgpu::TextureFormat::Rgba8Unorm, "{linear}");
+        }
+    }
+
+    #[test]
+    fn ids_are_never_interpolated_and_a_texture_may_ask_for_its_wrapping_and_filter() {
+        let registry = registry();
+        let smooth = TextureRef {
+            sampler: Some(Sampler {
+                mag_filter: Some(MagFilter::Linear),
+                wrap_s: Some(Wrap::ClampToEdge),
+                ..Sampler::default()
+            }),
+            ..TextureRef::new("a".into())
+        };
+        let id = sampler_descriptor(Some(&smooth), registry.encoding("class_id"));
+        assert_eq!(
+            (id.mag_filter, id.min_filter),
+            (wgpu::FilterMode::Nearest, wgpu::FilterMode::Nearest)
+        );
+        let base = sampler_descriptor(Some(&smooth), registry.encoding("base"));
+        assert_eq!(
+            (base.mag_filter, base.address_mode_u),
+            (wgpu::FilterMode::Linear, wgpu::AddressMode::ClampToEdge)
+        );
+        assert_eq!(base.address_mode_v, wgpu::AddressMode::Repeat);
+    }
 }

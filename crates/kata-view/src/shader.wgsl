@@ -18,7 +18,8 @@ struct Material {
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var base_texture: texture_2d<f32>;
 @group(1) @binding(2) var shade_texture: texture_2d<f32>;
-@group(1) @binding(3) var texture_sampler: sampler;
+@group(1) @binding(3) var base_sampler: sampler;
+@group(1) @binding(4) var shade_sampler: sampler;
 
 struct Vertex {
     @location(0) position: vec3<f32>,
@@ -54,7 +55,7 @@ fn vertex_main(vertex: Vertex) -> Varying {
 
 @fragment
 fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
-    let sampled = textureSampleLevel(base_texture, texture_sampler, in.uv, 0.0);
+    let sampled = textureSampleLevel(base_texture, base_sampler, in.uv, 0.0);
     let base = vec4<f32>(select(material.base.rgb * sampled.rgb, material.base.rgb, material.params.w > 0.5), material.base.a * sampled.a);
     if base.a < material.params.z {
         discard;
@@ -75,7 +76,7 @@ fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
         let start = material.params.x;
         let end = material.params.y;
         let step = select(clamp((lit - start) / (end - start), 0.0, 1.0), select(0.0, 1.0, lit >= start), end <= start);
-        let shade = material.shade.rgb * textureSampleLevel(shade_texture, texture_sampler, in.uv, 0.0).rgb;
+        let shade = material.shade.rgb * textureSampleLevel(shade_texture, shade_sampler, in.uv, 0.0).rgb;
         rgb = mix(shade, base.rgb, step);
     }
     var out: Output;
