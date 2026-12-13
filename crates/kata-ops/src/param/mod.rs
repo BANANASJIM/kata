@@ -76,11 +76,14 @@ impl Asset {
     }
 
     fn apply(&self, tree: Option<&PartTree>, state: &State, values: &Params) -> Result<PartTree, Error> {
-        tree.map_or_else(
-            || self.template.generate(values, state.detail),
-            |character| self.template.tune(character, &state.params, values, &state.transfer),
-        )
-        .map_err(input)
+        let mut value = tree
+            .map_or_else(
+                || self.template.generate(values, state.detail),
+                |character| self.template.tune(character, &state.params, values, &state.transfer),
+            )
+            .map_err(input)?;
+        crate::layer::refresh(&mut value)?;
+        Ok(value)
     }
 
     fn change(
@@ -271,6 +274,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         json!("vertex")
     };
     let mut value = fitted.value;
+    crate::layer::refresh(&mut value)?;
     let mut eyes = asset.template.eyes(&value, poses);
     let mut kept = detail;
     if !detail && !eyes.crossings.is_empty() {

@@ -118,6 +118,7 @@ pub const OPS: &[OpSpec] = &[
     modeling::TRANSFER,
     modeling::HAIR,
     modeling::GARMENT,
+    crate::layer::BIND,
     face::FACE,
     face::MEASURE,
     face::SHEET,

@@ -307,7 +307,7 @@ def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path:
     iris = tree.part("eye.iris")
     tree.with_part(
         "eye.iris",
-        iris.replace(morphs={**iris.morphs, "gaze": kata.Morph([[0, 0, -0.08], [0, 0, 0], [0, 0, 0]])}),
+        iris.replace(morphs={**iris.morphs, "gaze": kata.Morph(np.array([[0, 0, -0.08], [0, 0, 0], [0, 0, 0]]))}),
     ).save(file)
     poses = [{"name": str(w), "morphs": [{"part": "eye.iris", "morph": "gaze", "weight": w}]} for w in (0.5, 1)]
     head = kata.param_generate(file)

@@ -71,6 +71,12 @@ const VERBS: &[Verb] = &[
         flags: &["path", "points", "region", "format"],
     },
     Verb {
+        words: "layer bind",
+        ops: &["layer_bind", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "layer"],
+    },
+    Verb {
         words: "face rig",
         ops: &["face_rig"],
         positional: &[],
@@ -591,7 +597,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             Value::Array(records)
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
-        "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
+        "layer bind" | "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
             modeling(verb.words, &load(positional[0])?, &positional, &flags)?
         }
         "model convert" => {
@@ -748,6 +754,12 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         .get("path")
         .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
     let flag = match verb {
+        "layer bind" => {
+            return written(
+                files[1],
+                &kata_ops::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
+            );
+        }
         "hair cards" => "group",
         "garment shell" => "shell",
         _ => {

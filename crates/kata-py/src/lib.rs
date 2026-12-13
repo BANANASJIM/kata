@@ -1886,6 +1886,21 @@ fn rename_joints<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, path, layer=None))]
+fn layer_bind<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    layer: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python_opt(layer, "layer")?;
+    let edit = py
+        .detach(|| kata_ops::layer::bind(&character.0, path, raw.as_ref()))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
 fn hair_cards<'py>(
     py: Python<'py>,
     character: &Character,
@@ -2199,6 +2214,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(strip, module)?)?;
     module.add_function(wrap_pyfunction!(closest_points, module)?)?;
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
+    module.add_function(wrap_pyfunction!(layer_bind, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_function(wrap_pyfunction!(range_guide, module)?)?;

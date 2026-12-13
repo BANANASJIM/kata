@@ -49,6 +49,8 @@ __all__ = [
     "garment_shell",
     "hair_cards",
     "intersecting_faces",
+    "layer_bind",
+    "layer_check",
     "limit_weights",
     "load",
     "merge_weights",
@@ -62,6 +64,7 @@ __all__ = [
     "pose",
     "profile",
     "prune_joints",
+    "range_guide",
     "rename_joints",
     "render",
     "render_video",
@@ -313,6 +316,7 @@ def transfer_weights(
 ) -> dict[str, NDArray[Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
+def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
 def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,

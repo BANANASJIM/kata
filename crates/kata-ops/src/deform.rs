@@ -331,6 +331,7 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
             .displacements
             .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
             .transpose()?;
+        crate::layer::refresh(&mut edited)?;
         Ok(edited)
     })?;
     let counts: Option<BTreeMap<&String, usize>> = request
@@ -338,6 +339,9 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
         .map(|arrays| arrays.iter().map(|(path, rows)| (path, rows.len())).collect());
     for (path, mesh) in &mut edited.parts {
         let before = &tree.parts[path];
+        if mesh.source.as_ref().is_some_and(|s| s.op == crate::layer::BIND.name) {
+            continue;
+        }
         if mesh.positions != before.positions || mesh.morphs != before.morphs {
             let on = before.source.as_ref().map(|source| json!(source));
             let params = json!({
