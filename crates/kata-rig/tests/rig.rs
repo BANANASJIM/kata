@@ -34,6 +34,7 @@ fn rig() -> PartTree {
         translations: translations.into(),
         rotations: rotations.into(),
         scales: [[1.0; 3]; 5].into(),
+        bind_reference: None,
         inverse_binds: [[[0.0; 4]; 4]; 5].into(),
     };
     let inverse_binds = world_matrices(&skeleton)

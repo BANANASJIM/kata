@@ -48,6 +48,7 @@ pub fn append_chains(
         translations: translations.into(),
         rotations: rotations.into(),
         scales: scales.into(),
+        bind_reference: None,
         inverse_binds: binds.into(),
     };
     Ok(paths)

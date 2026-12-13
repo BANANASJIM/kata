@@ -187,6 +187,7 @@ fn turned(tree: &PartTree, skeleton: &Skeleton, rotation: Quat) -> PartTree {
                 }
             })
             .collect(),
+        bind_reference: None,
         inverse_binds: skeleton
             .inverse_binds
             .iter()

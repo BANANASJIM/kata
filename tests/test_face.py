@@ -46,7 +46,7 @@ def poses(base: Base) -> dict[str, Any]:
     for path in character.parts():
         for name in character.part(path).morphs:
             morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
-    looks = [{"name": f"look.{i}", "joints": dict.fromkeys(EYES, turn)} for i, turn in enumerate(RIG["looks"])]
+    looks = [{"name": f"look.{i}", "bones": dict.fromkeys(EYES, turn)} for i, turn in enumerate(RIG["looks"])]
     shapes = [{"name": n, "morphs": b} for n, b in sorted(morphs.items())]
     return {"schema": 2, "poses": [{"name": "rest"}, *shapes, *looks]}
 
@@ -67,7 +67,7 @@ def assert_clean(character: kata.Character, poses: dict[str, Any], edits: dict[s
     assert (receipt["hints"], receipt["surprises"], receipt["unclosed"]) == ([], [], [])
     report = kata.check(cropped(character, edited), poses=poses)
     assert report["coverage"]["skipped_poses"] == []
-    assert not set(EYES) & set(report["coverage"]["unturned_joints"])
+    assert not {character.mapping["bones"][eye] for eye in EYES} & set(report["coverage"]["unturned_joints"])
     assert report["problems"] == 0, [f for f in report["findings"] if f["kind"] == "intersection"]
 
 
@@ -103,6 +103,15 @@ def test_eye_fields_keep_the_bridge_of_the_nose_within_the_eyes_motion(base: Bas
 def neutral(character: kata.Character) -> dict[str, Any]:
     report: dict[str, Any] = kata.face_measure(character, {"neutral": {}})["expressions"]["neutral"]
     return report
+
+
+def test_face_measure_resolves_mapped_expressions_before_literal_morphs(base: Base) -> None:
+    _, character = base
+    mapping = character.mapping
+    mapping["expressions"]["eye.blink"] = mapping["expressions"]["mouth.aa"]
+    actual = kata.face_measure(character.with_mapping(mapping))["expressions"]
+    assert actual["eye.blink"] == actual["mouth.aa"]
+    assert actual["eye.blink"] != kata.face_measure(character)["expressions"]["eye.blink"]
 
 
 def test_measures_move_as_the_footprint_says(base: Base) -> None:
@@ -172,7 +181,7 @@ def test_edits_are_local_deterministic_and_carry_the_eye_joints(base: Base, tmp_
     moved = kata.world_matrices(edited) - kata.world_matrices(character)
     skeleton = character.skeleton
     assert skeleton is not None
-    eye = skeleton.names.index(EYES[0])
+    eye = skeleton.names.index(character.mapping["bones"][EYES[0]])
     assert np.isclose(np.linalg.norm(moved[eye, :3, 3]), 0.002, atol=2e-4)
     joint = kata.world_matrices(character)[eye, :3, 3], kata.world_matrices(edited)[eye, :3, 3]
     for path in RIG["rigid"][0]["parts"]:
@@ -201,8 +210,8 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
     cells = sheet["cells"]
     assert len(cells) == 2 * len(RIG["sheet"]["rows"])
     iris = {cell["row"]: cell["iris"]["eye.L"]["visible"] for cell in cells if cell["column"] == 0}
-    assert iris["closed"] == 0
-    assert iris["half"] < iris["neutral"] <= 1
+    assert iris["eye.blink"] == 0
+    assert iris["eye.half"] < iris["neutral"] <= 1
     first = cells[0]["marks"]
     corners = ["eye.L.upper.00", "eye.R.upper.00", "mouth.upper.00"]
     reference = {name: [2 * first[name]["at"][0] + 7, 2 * first[name]["at"][1] - 3] for name in corners}
@@ -238,7 +247,7 @@ def test_cli_edits_measures_and_draws_the_face(base: Base, tmp_path: Path, cargo
     receipt = run("edit", "base.glb", "out.glb", "--edits=edits.json")
     assert receipt["surprises"] == []
     assert run("measure", "out.glb")["unclosed"] == []
-    cells = run("sheet", "out.glb", "sheet.png", '--rows=["closed"]', "--size=[64,64]", "--backend=cpu")
+    cells = run("sheet", "out.glb", "sheet.png", '--rows=["eye.blink"]', "--size=[64,64]", "--backend=cpu")
     assert len(cells["cells"]) == len(RIG["sheet"]["views"])
     assert (tmp_path / "sheet.png").read_bytes().startswith(b"\x89PNG")
     assert run("controls")["controls"].keys() == RIG["controls"].keys()
@@ -250,7 +259,7 @@ def test_cli_pipes_chain_verbs_like_files(base: Base, tmp_path: Path, cargo_meta
     character.save(tmp_path / "base.glb")
     (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
     (tmp_path / "pose.json").write_text(
-        json.dumps({"name": "look", "joints": {EYES[0]: {"axis": [0, 1, 0], "degrees": 5}}})
+        json.dumps({"name": "look", "bones": {EYES[0]: {"axis": [0, 1, 0], "degrees": 5}}})
     )
     binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
     steps = [

@@ -15,6 +15,7 @@ fn arm() -> PartTree {
         translations: [[0.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into(),
         rotations: [root_frame, [0.0, 0.0, 0.0, 1.0]].into(),
         scales: [[1.0; 3]; 2].into(),
+        bind_reference: None,
         inverse_binds: [
             [
                 [1.0, 0.0, 0.0, 0.0],
@@ -259,6 +260,7 @@ fn normals_follow_the_inverse_transpose_of_a_stretched_joint() {
         translations: [[0.0; 3]].into(),
         rotations: [[0.0, 0.0, 0.0, 1.0]].into(),
         scales: [[2.0, 1.0, 1.0]].into(),
+        bind_reference: None,
         inverse_binds: [[
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],

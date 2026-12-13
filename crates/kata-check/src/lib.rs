@@ -316,6 +316,7 @@ fn usable(
     let used = Relations {
         allowed_contacts: contacts.into_iter().cloned().collect(),
         rigid_attachments: attachments.into_iter().cloned().collect(),
+        ..Relations::default()
     };
     (used, skipped)
 }

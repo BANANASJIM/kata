@@ -31,7 +31,7 @@ const EXPRESSIONS: Param = Param {
     default: Some("None"),
     ..param(
         "expressions",
-        "{name: {morph: weight}}, a JSON file in the CLI; each morph applies to every part that has it; None is the \
+        "{name: {expression or morph: weight}}, a JSON file in the CLI; names resolve through the character mapping, then as morphs on every part that has them; None is the \
          rig's expressions",
     )
 };
@@ -66,10 +66,10 @@ pub const CONTROLS: OpSpec = super::op(
 pub const EDIT: OpSpec = OpSpec {
     name: "face_edit",
     summary: "Fine-tune the face: each control moves, scales or turns its features in their own frame (lateral from \
-              first to last point of the first mark, up, forward), fully inside falloff[0] extents of the feature and \
+              first to last point of the first mark, up, their cross product), fully inside falloff[0] extents of the feature and \
               fading smoothly to nothing at falloff[1]. Morph targets go through the same displacement, so points that \
               met in an expression still meet. Also returns a receipt: diff, hints, moved vertices per part, measures \
-              before and after, surprises (measures that changed though no edited control declares them) and unclosed \
+              before and after, folds (sampling and applied factor), surprises (measures that changed though no edited control declares them) and unclosed \
               (closures left open, as face_measure reports them)",
     params: &[CHARACTER, EDITS, FACE_RIG],
     footprint: Footprint {
@@ -80,17 +80,18 @@ pub const EDIT: OpSpec = OpSpec {
             "<rig parts>/source",
             "skeleton/translations",
             "skeleton/inverse_binds",
+            "skeleton/bind_reference",
         ],
         knock_on: &[
             "morph deltas become displaced target minus displaced rest, so blink closes and lips meet as before",
             "the rig's rigid groups (eyeballs) and their joints move by one similarity (turn, uniform scale, \
              shift) fitted to the field over the group, so they keep their shape and turn about their joint; inverse binds follow so the rest pose holds",
-            "normals are recomputed where a vertex or a neighbor moved",
+            "authored normals turn with local surface orientation",
         ],
         side_effects: &[
             "per unit, see each control's help and changes in face_controls; local: nothing beyond falloff[1] \
              extents moves, bit for bit",
-            "steep falloffs with large values can fold the surface; the receipt lists closures left open \
+            "folds reports sampled orientation and any reduction of the edit; the receipt lists closures left open \
              (unclosed); check finds crossings",
         ],
     },
@@ -201,8 +202,13 @@ pub fn rig(rig: Option<Rig>) -> Result<Rig, Error> {
 }
 
 pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<Pose, Error> {
+    let mut expressions = BTreeMap::new();
     let mut morphs = Vec::new();
     for (morph, &weight) in weights {
+        if tree.mapping.expressions.contains_key(morph) {
+            expressions.insert(morph.clone(), weight);
+            continue;
+        }
         let before = morphs.len();
         morphs.extend(
             tree.parts
@@ -220,6 +226,7 @@ pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<P
     }
     Ok(Pose {
         name: name.to_owned(),
+        expressions,
         morphs,
         ..Pose::default()
     })
@@ -259,13 +266,14 @@ fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f3
         measures
             .spans
             .iter()
+            .chain(&measures.widths)
             .map(|(name, &value)| (name.clone(), (vec![value], tolerance.length))),
     );
     out
 }
 
 pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Value), Error> {
-    let mut edited = face(kata_face::edit(tree, rig, edits))?;
+    let (mut edited, folds) = face(kata_face::edit_with_report(tree, rig, edits))?;
     for (path, mesh) in &mut edited.parts {
         let before = &tree.parts[path];
         if mesh.positions != before.positions || mesh.morphs != before.morphs {
@@ -299,27 +307,10 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Valu
             }
         }
     }
-    let moved: BTreeMap<String, Value> = edited
-        .parts
-        .iter()
-        .filter_map(|(path, mesh)| {
-            let steps: Vec<f32> = mesh
-                .positions
-                .iter()
-                .zip(tree.parts[path].positions.iter())
-                .map(|(&a, &b)| Vec3::from(a).distance(b.into()))
-                .filter(|&step| step > 0.0)
-                .collect();
-            (!steps.is_empty()).then(|| {
-                (
-                    path.to_string(),
-                    json!({"vertices": steps.len(), "max": steps.iter().copied().fold(0.0, f32::max)}),
-                )
-            })
-        })
-        .collect();
+    let moved = super::deform::moved(tree, &edited)?;
     let receipt = json!({
         "diff": diff(tree, &edited),
+        "folds": folds,
         "hints": rig.hints(edits),
         "moved": moved,
         "measures": changes,

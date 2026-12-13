@@ -34,6 +34,7 @@ fn rig() -> PartTree {
         translations: [[0.0, 1.0, 0.0], [0.0; 3], [0.0; 3]].into(),
         rotations: [[0.0, 0.0, 0.0, 1.0]; 3].into(),
         scales: [[1.0; 3]; 3].into(),
+        bind_reference: None,
         inverse_binds: [HIP_UP; 3].into(),
     };
     let skirt = Mesh {
@@ -305,6 +306,7 @@ fn unusable_relations_are_listed_as_skipped() {
             joint: "hips".into(),
             tolerance: 0.001,
         }],
+        ..Relations::default()
     };
     let tree = with(
         &rig(),

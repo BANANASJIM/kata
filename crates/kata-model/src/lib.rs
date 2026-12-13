@@ -63,6 +63,8 @@ pub struct Skeleton {
     pub rotations: Column<[f32; 4]>,
     pub scales: Column<[f32; 3]>,
     pub inverse_binds: Column<[[f32; 4]; 4]>,
+    /// Original world times inverse bind, in double precision, per joint.
+    pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,7 +109,19 @@ pub struct Relations {
     pub allowed_contacts: Vec<AllowedContact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rigid_attachments: Vec<RigidAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub part: SemanticPath,
+    pub surface: SemanticPath,
+}
+
+pub const ANCHOR: &str = "_ANCHOR";
+pub const OFFSET: &str = "_OFFSET";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +215,8 @@ pub struct FileExtras {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct KataFile {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
     #[serde(default)]
     pub relations: Relations,
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]

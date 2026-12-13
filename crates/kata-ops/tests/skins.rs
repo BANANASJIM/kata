@@ -32,6 +32,7 @@ fn tree() -> PartTree {
             translations: [[0.0, 1.0, 0.0], [0.0, 0.2, 0.0], [1.0, 0.0, 0.0]].into(),
             rotations: [[0.0, 0.0, 0.0, 1.0]; 3].into(),
             scales: [[1.0; 3]; 3].into(),
+            bind_reference: None,
             inverse_binds: [hips, spine, toe].map(|world| rows(world.inverse())).into(),
         }),
         parts: BTreeMap::from([

@@ -15,6 +15,7 @@ fn rig() -> Rig {
         "gap": 0.0001,
         "tolerance": {"length": 0.00001, "angle": 0.001},
         "iterations": 32,
+        "folds": {"step": 0.00002, "factor": 0.5, "attempts": 12, "min_area_ratio": 0.00001},
         "occlusion": 0.001,
         "markers": {"render": [0, 0, 0, 255], "reference": [0, 0, 0, 255], "size": 1},
         "sheet": {"rows": [], "views": [], "size": [1, 1]}

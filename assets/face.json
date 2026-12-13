@@ -1,7 +1,8 @@
 {
+  "folds": {"step": 0.00002, "factor": 0.5, "attempts": 12, "min_area_ratio": 0.00001},
   "part": "body",
   "parts": ["body", "eye", "brow"],
-  "rigid": [{"joint": "leftEye", "parts": ["eye.L.sclera", "eye.L.iris", "eye.L.highlight"]}, {"joint": "rightEye", "parts": ["eye.R.sclera", "eye.R.iris", "eye.R.highlight"]}],
+  "rigid": [{"joint": "eye.L", "parts": ["eye.L.sclera", "eye.L.iris", "eye.L.highlight"]}, {"joint": "eye.R", "parts": ["eye.R.sclera", "eye.R.iris", "eye.R.highlight"]}],
   "looks": [{"axis": [0, 1, 0], "degrees": 20}, {"axis": [0, 1, 0], "degrees": -20}, {"axis": [1, 0, 0], "degrees": 15}, {"axis": [1, 0, 0], "degrees": -15}],
   "features": {
     "eye.L": {"marks": ["eye.L.upper", "eye.L.lower"], "iris": "eye.L.iris"},
@@ -27,26 +28,27 @@
     "nose_size": {"help": "fraction the nose grows about a point 6 mm behind its tip", "unit": "ratio", "range": [-0.2, 0.3], "features": ["nose"], "scale": [1, 1, 1], "pivot": [0, 0, -0.006], "falloff": [0.8, 2.2], "shape": [1.5, 0.8, 1.5], "parts": ["body"], "changes": ["nose"]},
     "nose_height": {"help": "meters the nose moves up", "unit": "m", "range": [-0.003, 0.003], "features": ["nose"], "move": [0, 1, 0], "falloff": [0.8, 2.2], "shape": [1.5, 0.8, 1.5], "parts": ["body"], "changes": ["nose"]},
     "mouth_width": {"help": "fraction the mouth widens about its center", "unit": "ratio", "range": [-0.2, 0.25], "features": ["mouth"], "scale": [1, 0, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth"]},
-    "mouth_height": {"help": "meters the mouth moves up; the nose tip follows by about a tenth", "unit": "m", "range": [-0.003, 0.003], "features": ["mouth"], "move": [0, 1, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth", "nose"]},
-    "jaw_width": {"help": "fraction the sides of the jaw widen about the midline; the mouth and chin stay", "unit": "ratio", "range": [-0.08, 0.18], "features": ["jaw"], "scale": [1, 0, 0], "shape": [6, 3, 2], "parts": ["body"], "falloff": [1.0, 2.5], "changes": []},
-    "face_length": {"help": "meters the chin moves down; the mouth moves with it and the nose tip by a few hundredths", "unit": "m", "range": [-0.004, 0.008], "features": ["chin"], "move": [0, -1, 0], "shape": [6, 2, 5], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["mouth", "nose"]}
+    "mouth_height": {"help": "meters the mouth moves up; the nose tip follows by about a tenth", "unit": "m", "range": [-0.003, 0.003], "features": ["mouth"], "move": [0, 1, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth", "nose", "jaw_width"]},
+    "jaw_width": {"help": "fraction the sides of the jaw widen about the midline; the mouth and chin stay", "unit": "ratio", "range": [-0.08, 0.18], "features": ["jaw"], "scale": [1, 0, 0], "shape": [6, 3, 2], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["jaw_width"]},
+    "face_length": {"help": "meters the chin moves down; the mouth moves with it and the nose tip by a few hundredths", "unit": "m", "range": [-0.004, 0.008], "features": ["chin"], "move": [0, -1, 0], "shape": [6, 2, 5], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["mouth", "nose", "jaw_width"]}
   },
   "measured": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R", "nose"],
   "spans": {"eye_gap": ["eye.L", "eye.R"]},
+  "widths": {"jaw_width": {"feature": "jaw", "region": "face", "band": 0.002}},
   "expressions": {
     "neutral": {},
-    "half": {"eye.half": 1},
-    "closed": {"eye.blink": 1},
-    "wink.L": {"eye.wink.L": 1},
-    "wink.R": {"eye.wink.R": 1},
-    "smile": {"eye.smile": 1},
-    "aa": {"mouth.aa": 1}
+    "eye.half": {"eye.half": 1},
+    "eye.blink": {"eye.blink": 1},
+    "eye.wink.L": {"eye.wink.L": 1},
+    "eye.wink.R": {"eye.wink.R": 1},
+    "eye.smile": {"eye.smile": 1},
+    "mouth.aa": {"mouth.aa": 1}
   },
   "closures": {
-    "closed": ["eye.L", "eye.R"],
-    "wink.L": ["eye.L"],
-    "wink.R": ["eye.R"],
-    "smile": ["eye.L", "eye.R"]
+    "eye.blink": ["eye.L", "eye.R"],
+    "eye.wink.L": ["eye.L"],
+    "eye.wink.R": ["eye.R"],
+    "eye.smile": ["eye.L", "eye.R"]
   },
   "gap": 0.0001,
   "tolerance": {"length": 1e-05, "angle": 0.001},
@@ -54,5 +56,5 @@
   "occlusion": 0.001,
   "framing": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R"],
   "markers": {"render": [0, 170, 60, 255], "reference": [220, 40, 40, 255], "size": 3},
-  "sheet": {"rows": ["neutral", "half", "closed", "aa"], "views": ["front", "three_quarter"], "size": [320, 320]}
+  "sheet": {"rows": ["neutral", "eye.half", "eye.blink", "mouth.aa"], "views": ["front", "three_quarter"], "size": [320, 320]}
 }

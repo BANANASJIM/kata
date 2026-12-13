@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 glam.workspace = true
+nalgebra = { version = "0.34", default-features = false, features = ["std"] }
 serde.workspace = true
 thiserror.workspace = true
 

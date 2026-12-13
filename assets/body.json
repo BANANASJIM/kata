@@ -1,0 +1,61 @@
+{
+  "folds": {"step": 0.00002, "factor": 0.5, "attempts": 12, "min_area_ratio": 0.00001},
+  "gap": 0.0001,
+  "tolerance": 1e-05,
+  "controls": {
+    "knee_height": {
+      "help": "meters both knees rise along the thigh, contour and joint together; hips and ankles stay, so the thighs shorten and the shins lengthen",
+      "unit": "m",
+      "range": [-0.03, 0.03],
+      "terms": [{"at": {"joint": "shin.L"}, "frame": {"along": {"from": {"joint": "thigh.L"}, "to": {"joint": "shin.L"}, "up": [0, 0, 1]}}, "extent": [{"joint": "thigh.L"}, {"joint": "shin.L"}], "shape": [0.75, 0.65, 0.4], "falloff": [0.6, 1.0], "move": [-1, 0, 0], "mirror": true}],
+      "changes": ["knee_height.L", "knee_height.R", "thigh.L", "thigh.R", "shin.L", "shin.R"]
+    },
+    "thigh_length": {
+      "help": "meters the knees and everything below them move down, so the thighs lengthen and the feet go lower",
+      "unit": "m",
+      "range": [-0.04, 0.04],
+      "terms": [{"at": {"joint": "foot.L"}, "frame": {"along": {"from": {"joint": "thigh.L"}, "to": {"joint": "shin.L"}, "up": [0, 0, 1]}}, "space": "world", "extent": [{"joint": "shin.L"}, {"joint": "foot.L"}], "shape": [1, 0.5, 0.5], "falloff": [1.05, 1.5], "move": [0, -1, 0], "mirror": true}],
+      "changes": ["knee_height.L", "knee_height.R", "thigh.L", "thigh.R"]
+    },
+    "shin_length": {
+      "help": "meters the feet move down, so the shins lengthen; the knees stay",
+      "unit": "m",
+      "range": [-0.04, 0.04],
+      "terms": [{"at": {"joint": "foot.L"}, "frame": {"along": {"from": {"joint": "shin.L"}, "to": {"joint": "foot.L"}, "up": [0, 0, 1]}}, "space": "world", "extent": [{"joint": "foot.L"}, {"joint": "toes.L"}], "falloff": [1.2, 3.0], "move": [0, -1, 0], "mirror": true}],
+      "changes": ["shin.L", "shin.R"]
+    },
+    "shoulder_width": {
+      "help": "meters each arm moves outward with its shoulder; the neck and the middle of the chest stay",
+      "unit": "m",
+      "range": [-0.01, 0.015],
+      "terms": [{"at": {"joint": "hand.L"}, "frame": {"along": {"from": {"joint": "upper_arm.L"}, "to": {"joint": "hand.L"}}}, "space": "world", "extent": [{"joint": "upper_arm.L"}, {"joint": "hand.L"}], "shape": [1, 0.3, 0.3], "falloff": [1.05, 1.3], "move": [1, 0, 0], "mirror": true}],
+      "changes": ["shoulder_width"]
+    },
+    "waist_width": {
+      "help": "fraction the waist widens and deepens about its middle",
+      "unit": "ratio",
+      "range": [-0.1, 0.1],
+      "terms": [{"at": {"region": ["body", "waist"]}, "extent": [{"joint": "pelvis"}, {"joint": "chest"}], "shape": [1.25, 0.5, 1.25], "falloff": [0.5, 1.0], "scale": [1, 0, 1], "geodesic": ["body"]}],
+      "changes": ["waist_width"]
+    },
+    "hip_width": {
+      "help": "fraction the hips widen about their middle; the hip joints go with them, so the thighs tilt",
+      "unit": "ratio",
+      "range": [-0.1, 0.1],
+      "terms": [{"at": {"region": ["body", "hips"]}, "extent": [{"joint": "thigh.L"}, {"joint": "thigh.R"}], "shape": [2, 0.6, 1.4], "falloff": [0.6, 1.0], "scale": [1, 0, 0], "geodesic": ["body"]}],
+      "changes": ["hip_width", "thigh.L", "thigh.R"]
+    }
+  },
+  "measures": {
+    "knee_height.L": {"height": {"joint": "shin.L"}},
+    "knee_height.R": {"height": {"joint": "shin.R"}},
+    "thigh.L": {"span": [{"joint": "thigh.L"}, {"joint": "shin.L"}]},
+    "thigh.R": {"span": [{"joint": "thigh.R"}, {"joint": "shin.R"}]},
+    "shin.L": {"span": [{"joint": "shin.L"}, {"joint": "foot.L"}]},
+    "shin.R": {"span": [{"joint": "shin.R"}, {"joint": "foot.R"}]},
+    "shoulder_width": {"span": [{"joint": "upper_arm.L"}, {"joint": "upper_arm.R"}]},
+    "waist_width": {"width": {"region": ["body", "waist"], "at": {"region": ["body", "waist"]}, "band": 0.01}},
+    "hip_width": {"width": {"region": ["body", "hips"], "at": {"region": ["body", "hips"]}, "band": 0.01}},
+    "width_at_lower_lip": {"width": {"region": ["body", "face"], "at": {"landmark": ["body", "mouth.lower"]}, "band": 0.002}}
+  }
+}

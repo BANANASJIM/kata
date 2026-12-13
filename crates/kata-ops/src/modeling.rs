@@ -1,6 +1,6 @@
 use kata_kernel::weights::{Weights, transfer};
 use kata_lib::project::{Projection, Projector};
-use kata_model::{Defaults, SemanticPath, Source};
+use kata_model::{Attachment, Defaults, SemanticPath, Source};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -46,14 +46,20 @@ pub const HAIR: OpSpec = OpSpec {
                 "group",
                 "JSON object (file in CLI): {head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
         width, thickness, twist, across (perpendicular fallback), sides for thick sections}}, \
-        chains: {NAME: {guides: [driver,...], joints: [root,...]}}}. Profiles are numbers or one value per point. \
-        Each chain follows its first guide in equal arc intervals. Unlisted guides follow head.",
+        chains: {NAME: {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. \
+        Profiles are numbers or one value per point. Each chain follows its first guide in equal arc intervals. \
+        Unlisted guides follow head. With surface, every vertex of a guide is attached to the surface point closest \
+        to the guide's first point, for follow.",
             )
         },
     ],
     footprint: Footprint {
         changes: &["<path>/*", "skeleton/*"],
-        knock_on: &["appends <path>.<chain>.<joint> under head; weights progress from head to the last joint"],
+        knock_on: &[
+            "appends <path>.<chain>.<joint> under head; weights progress from head to the last joint",
+            "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an \
+             attachment relation to the surface part",
+        ],
         side_effects: &["nonzero thickness switches two columns to sides+1; strips may cross each other or the body"],
     },
 };
@@ -82,6 +88,8 @@ pub const GARMENT: OpSpec = OpSpec {
         changes: &["<path>/*"],
         knock_on: &[
             "skin uses the closest triangle in body/region and records mass beyond four joints in _DROPPED_WEIGHT (1 on unweighted rows)",
+            "each vertex is attached to its closest body/region point: _ANCHOR (face, barycentric) and _OFFSET (in the \
+             face's frame), plus an attachment relation to body, for follow",
         ],
         side_effects: &[
             "open regions have unsigned distance; authored side determines offset. Check faces, concavities and poses for crossings. Layer order is metadata.",
@@ -131,25 +139,44 @@ pub fn transfer_weights(
 
 pub fn hair_cards(tree: &PartTree, path: &str, group: &kata_hair::Group) -> Result<PartTree, Error> {
     let path = parse(path)?;
-    let (mesh, skeleton) =
-        kata_hair::cards(&path, group, tree.skeleton.as_ref()).map_err(|e| Error::Input(format!("{path}: {e}")))?;
-    generated(
-        PartTree {
-            skeleton,
-            ..tree.clone()
-        },
-        path,
-        mesh,
-        &HAIR,
-        group,
-    )
+    let surface = group
+        .surface
+        .as_ref()
+        .map(|surface| part(tree, surface.part.as_str()))
+        .transpose()?;
+    let (mesh, skeleton) = kata_hair::cards(&path, group, tree.skeleton.as_ref(), surface)
+        .map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    let tree = PartTree {
+        skeleton,
+        ..tree.clone()
+    };
+    let surface = group.surface.as_ref().map(|surface| &surface.part);
+    generated(attached(tree, &path, surface), path, mesh, &HAIR, group)
+}
+
+pub fn attached(mut tree: PartTree, path: &SemanticPath, surface: Option<&SemanticPath>) -> PartTree {
+    tree.relations.attachments.retain(|attachment| attachment.part != *path);
+    if let Some(surface) = surface {
+        tree.relations.attachments.push(Attachment {
+            part: path.clone(),
+            surface: surface.clone(),
+        });
+    }
+    tree
 }
 
 pub fn garment_shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<PartTree, Error> {
     let body = part(tree, shell.body.as_str())?;
     let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
     let mesh = kata_garment::loft(body, names, shell).map_err(|e| Error::Input(format!("{path}: {e}")))?;
-    generated(tree.clone(), parse(path)?, mesh, &GARMENT, shell)
+    let path = parse(path)?;
+    generated(
+        attached(tree.clone(), &path, Some(&shell.body)),
+        path,
+        mesh,
+        &GARMENT,
+        shell,
+    )
 }
 
 fn generated(

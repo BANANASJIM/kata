@@ -3,7 +3,9 @@ use std::f32::consts::TAU;
 
 use glam::{Quat, Vec3};
 use kata_kernel::skeleton::append_chains;
+use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, pack_row};
+use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
 use kata_model::{Column, Mesh, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,16 @@ pub struct Group {
     pub guides: BTreeMap<SemanticPath, Guide>,
     #[serde(default)]
     pub chains: BTreeMap<SemanticPath, Chain>,
+    #[serde(default)]
+    pub surface: Option<Surface>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Surface {
+    pub part: SemanticPath,
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -197,6 +209,7 @@ pub fn cards(
     path: &SemanticPath,
     group: &Group,
     skeleton: Option<&Skeleton>,
+    surface: Option<&Mesh>,
 ) -> Result<(Mesh, Option<Skeleton>), String> {
     if group.guides.is_empty() {
         return Err("give at least one named guide".into());
@@ -225,14 +238,28 @@ pub fn cards(
         };
         bind(rig, head, path, &group.chains, &curves)?
     };
+    let projector = surface
+        .zip(group.surface.as_ref())
+        .map(|(mesh, spec)| Projector::new(mesh, spec.region.as_deref()).map(|projector| (mesh, projector)))
+        .transpose()
+        .map_err(|e| format!("surface: {e}"))?;
     let mut cards = Cards::default();
     let mut regions = BTreeMap::new();
+    let (mut anchors, mut offsets) = (Vec::new(), Vec::new());
     for (name, guide) in &group.guides {
         let start = cards.strip.indices.len();
+        let first = cards.strip.positions.len();
         let ids = drivers.get(name).map_or(head.as_slice(), AsRef::as_ref);
         cards
             .add(guide, &curves[name], ids)
             .map_err(|e| format!("{name}: {e}"))?;
+        if let Some((mesh, projector)) = &projector {
+            let anchor = projector.closest(guide.points[0]).anchor;
+            for &p in &cards.strip.positions[first..] {
+                anchors.push(anchor);
+                offsets.push(offset(mesh, anchor, p.into())?);
+            }
+        }
         regions.insert(
             name.to_string(),
             (start..cards.strip.indices.len())
@@ -241,13 +268,14 @@ pub fn cards(
                 .map_err(|e| format!("{e}"))?,
         );
     }
-    Ok((
-        Mesh {
-            regions,
-            joints: head.map(|_| cards.joints.into()),
-            weights: head.map(|_| cards.weights.into()),
-            ..cards.strip.finish()
-        },
-        skeleton,
-    ))
+    let mut mesh = Mesh {
+        regions,
+        joints: head.map(|_| cards.joints.into()),
+        weights: head.map(|_| cards.weights.into()),
+        ..cards.strip.finish()
+    };
+    if projector.is_some() {
+        mesh.attributes.extend(attachments(&anchors, &offsets));
+    }
+    Ok((mesh, skeleton))
 }
