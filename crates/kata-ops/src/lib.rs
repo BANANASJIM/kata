@@ -1,7 +1,7 @@
 mod core;
 mod domain;
 
-pub use crate::core::op::{Arg, Args, Array, Domain, Op, Out};
+pub use crate::core::op::{Arg, Args, Array, Domain, Frame, Op, Out};
 pub use crate::core::spec::{lookup, ops, spec};
 use crate::core::{diff, modeling, primitives, receipt, resources, spec, validate, verify};
 pub use crate::core::{edits, ranges, review, turnaround};
@@ -676,7 +676,7 @@ pub fn world_matrices(tree: &PartTree) -> Column<[[f32; 4]; 4]> {
     tree.skeleton.as_ref().map_or_default(kata_kernel::world_matrices)
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Overrides {
     pub part: Option<String>,
     pub at: Option<[f32; 3]>,

@@ -251,6 +251,19 @@ impl Style {
         Ok(limits)
     }
 
+    /// Vertex rows still correspond by lock, wall, rail interval and column, even when a
+    /// collapsed tip or fork changes which triangles survive assembly.
+    #[must_use]
+    pub fn same_grid(&self, other: &Self) -> bool {
+        self.steps == other.steps
+            && self.columns == other.columns
+            && self
+                .locks
+                .iter()
+                .map(|(id, l)| (id, l.left.len(), l.thickness > 0.))
+                .eq(other.locks.iter().map(|(id, l)| (id, l.left.len(), l.thickness > 0.)))
+    }
+
     /// Reuse unchanged sampled charts. Assembly and seam normals use all charts,
     /// since even a local edit can change the face count and smooth neighbours.
     pub fn build(&self, skeleton: Option<&Skeleton>, cache: Option<(&Self, &Mesh)>) -> Result<Built, String> {

@@ -42,6 +42,7 @@ __all__ = [
     "deform_displace",
     "diff",
     "evaluate",
+    "explain",
     "export",
     "export_preview",
     "expression_bind",
@@ -79,6 +80,7 @@ __all__ = [
     "part_path",
     "pick",
     "pose",
+    "preview",
     "profile",
     "prune_joints",
     "range_guide",
@@ -687,6 +689,18 @@ def surface_settle(character: Character, path: str, settings: Mapping[str, Any])
 def pick(
     render: Render, pixels: Sequence[Sequence[int]] | None = None, *, rect: Sequence[int] | None = None
 ) -> dict[str, Any]: ...
+def explain(
+    render: Render,
+    pixels: Sequence[Sequence[int]] | None = None,
+    *,
+    rect: Sequence[int] | None = None,
+    mask: ArrayLike | None = None,
+    behind: int = 3,
+    delta: Sequence[float] | None = None,
+) -> dict[str, Any]: ...
+def preview(
+    render: Render, character: Character, *, rect: Sequence[int] | None = None, mask: ArrayLike | None = None
+) -> tuple[Render, dict[str, Any]]: ...
 def render(
     character: Character,
     recipe: str | Mapping[str, Any],

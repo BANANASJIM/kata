@@ -511,11 +511,11 @@ const VERBS: &[Verb] = &[
     },
     Verb {
         words: "view render",
-        ops: &["render", "pick", "load"],
+        ops: &["render", "pick", "explain", "preview", "load"],
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting", "shading", "pixels", "rect",
+            "lighting", "shading", "pixels", "rect", "behind", "mask", "delta", "compare",
         ],
     },
     Verb {
@@ -574,6 +574,10 @@ const VERBS: &[Verb] = &[
 
 const CLI_PARAMS: &[(&str, &str)] = &[
     ("png", "PNG file to write"),
+    (
+        "compare",
+        "candidate character file for preview. Write the candidate PNG in the first character's camera and include change counts",
+    ),
     ("mp4", "MP4 file to write, or a .png for a one-frame sequence"),
     (
         "variants",
@@ -763,7 +767,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
         "view shading" => kata_ops::shading::default_shading()?,
         "view shading-check" => json!(kata_ops::shading::load_file(Path::new(positional[0]))?),
-        "view render" => view(&load(positional[0])?, positional[1], &flags)?,
+        "view render" => view(load(positional[0])?, positional[1], &flags, load)?,
         "view video" | "review head" => video(&load, &positional, &flags, verb.words == "review head")?,
         "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
@@ -1454,7 +1458,12 @@ fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>)
     written(out, &posed)
 }
 
-fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+fn view(
+    tree: PartTree,
+    out: &str,
+    flags: &BTreeMap<&str, String>,
+    load: impl FnOnce(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
     let overrides = kata_ops::Overrides {
         part: flags.get("part").cloned(),
         at: json_flag(flags, "at")?,
@@ -1474,14 +1483,53 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         .map_err(|error| Failure::Usage(error.to_string()))?;
     let recipe = recipe_flag(flags)?
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
-    let render = kata_ops::view(tree, recipe, &overrides, json_flag(flags, "pose")?.as_ref())?;
-    let png = render.png(channel).map_err(Error::from)?;
+    let pose = json_flag(flags, "pose")?;
+    let frame = kata_ops::Frame {
+        render: kata_ops::view(&tree, recipe, &overrides, pose.as_ref())?,
+        tree,
+        overrides,
+        pose,
+        channels: vec![channel],
+    };
+    let render = &frame.render;
     let mut summary = json!(render.summary());
-    if flags.contains_key("pixels") || flags.contains_key("rect") {
-        let pixels: Vec<_> = json_flag(flags, "pixels")?.unwrap_or_default();
-        summary["pick"] = kata_ops::pick::pick(&render, &pixels, json_flag(flags, "rect")?)?;
+    let pixels: Vec<_> = json_flag(flags, "pixels")?.unwrap_or_default();
+    let rect = json_flag(flags, "rect")?;
+    let mask: Option<Vec<Vec<bool>>> = json_flag(flags, "mask")?;
+    let [w, h] = render.size.map(|n| n as usize);
+    if mask
+        .as_ref()
+        .is_some_and(|rows| rows.len() != h || rows.iter().any(|row| row.len() != w))
+    {
+        return Err(Failure::Usage(format!("give mask shape [{h},{w}]")));
     }
-    write(out, &png)?;
+    let mask = mask.map(|rows| rows.into_iter().flatten().collect::<Vec<_>>());
+    let area = kata_ops::pick::Area {
+        rect,
+        mask: mask.as_deref(),
+    };
+    if ["behind", "mask", "delta"].iter().any(|&key| flags.contains_key(key)) {
+        let query = kata_ops::pick::Query {
+            pixels: &pixels,
+            area,
+            behind: json_flag(flags, "behind")?.unwrap_or(3),
+            delta: json_flag(flags, "delta")?,
+        };
+        summary["explain"] = kata_ops::pick::explain(&frame, &query)?;
+    } else if flags.contains_key("pixels") || flags.contains_key("rect") {
+        summary["pick"] = kata_ops::pick::pick(render, &pixels, rect)?;
+    }
+    let candidate;
+    let output = if let Some(file) = flags.get("compare") {
+        let (after, report) = kata_ops::pick::preview(&frame, &load(file)?, area)?;
+        summary["preview"] = report;
+        summary["candidate"] = json!(after.summary());
+        candidate = after;
+        &candidate
+    } else {
+        render
+    };
+    write(out, &output.png(channel).map_err(Error::from)?)?;
     Ok(summary)
 }
 

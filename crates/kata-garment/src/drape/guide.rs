@@ -28,6 +28,12 @@ pub enum Local {
 }
 
 impl Fold {
+    /// Influence at a material coordinate, with the same skew and taper as the solver.
+    #[must_use]
+    pub fn weight(&self, uv: [f32; 2]) -> f32 {
+        self.profile(uv.into()).0
+    }
+
     pub(super) fn profile(&self, uv: Vec2) -> (f32, Vec2) {
         let mut best = f32::INFINITY;
         let mut tangent = Vec2::ZERO;

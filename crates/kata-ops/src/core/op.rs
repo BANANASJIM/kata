@@ -59,6 +59,15 @@ impl<T: Copy> Array<T> {
     }
 }
 
+/// The immutable inputs needed to resolve sources and to repeat the shot.
+pub struct Frame {
+    pub tree: PartTree,
+    pub render: Render,
+    pub overrides: crate::Overrides,
+    pub pose: Option<crate::Pose>,
+    pub channels: Vec<crate::Channel>,
+}
+
 /// One argument, as a front end converts it from its parameter's type.
 pub enum Arg<'a> {
     None,
@@ -73,12 +82,15 @@ pub enum Arg<'a> {
     F32(Array<f32>),
     U32(Array<u32>),
     U16(Array<u16>),
+    Bools(Array<bool>),
     List(Vec<Self>),
     Map(Vec<(String, Self)>),
     Character(&'a PartTree),
     Part(&'a Mesh),
     Skeleton(&'a Skeleton),
     Render(&'a Render),
+    /// A render with its immutable inputs, for queries and replay.
+    Frame(&'a Frame),
 }
 
 fn nested<T: Serialize>(values: &[T], shape: &[usize]) -> String {
@@ -105,6 +117,7 @@ impl Arg<'_> {
             Self::F32(array) => nested(&array.values, &array.shape),
             Self::U32(array) => nested(&array.values, &array.shape),
             Self::U16(array) => nested(&array.values, &array.shape),
+            Self::Bools(array) => nested(&array.values, &array.shape),
             Self::List(items) => format!(
                 "[{}]",
                 items.iter().map(Self::json).collect::<Option<Vec<_>>>()?.join(",")
@@ -121,7 +134,8 @@ impl Arg<'_> {
             | Self::Character(_)
             | Self::Part(_)
             | Self::Skeleton(_)
-            | Self::Render(_) => {
+            | Self::Render(_)
+            | Self::Frame(_) => {
                 return None;
             }
         })
@@ -180,7 +194,15 @@ impl<'a> Args<'a> {
     pub fn render(&self, name: &str) -> Result<&'a Render, Error> {
         match self.get(name) {
             Arg::Render(render) => Ok(render),
+            Arg::Frame(frame) => Ok(&frame.render),
             _ => Err(Self::mismatch(name, "a render")),
+        }
+    }
+
+    pub fn frame(&self, name: &str) -> Result<&'a Frame, Error> {
+        match self.get(name) {
+            Arg::Frame(frame) => Ok(frame),
+            _ => Err(Self::mismatch(name, "a render with its character and view inputs")),
         }
     }
 
@@ -280,6 +302,7 @@ pub enum Out {
     Tuple(Vec<Self>),
     List(Vec<Self>),
     Map(Vec<(String, Self)>),
+    Render(Box<Frame>),
     Character(Box<PartTree>),
     Part(Box<Mesh>),
     Report(Report),

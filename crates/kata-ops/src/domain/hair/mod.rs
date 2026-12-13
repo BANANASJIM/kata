@@ -51,7 +51,8 @@ pub const LAYOUT: OpSpec = op(
 pub const EDIT: OpSpec = op(
     "hair_edit",
     "Edit hair_layout controls in order, resample changed locks, refresh sheet normals and flow. \
-     Read receipt['rebuilt'] for resampled IDs and part.source for the new layout.",
+     Read receipt['rebuilt'] for resampled IDs and part.source for the new layout. \
+     Manual joints and weights persist on the same grid. Changing row counts or adding or removing walls restores the layout skin and reports a loss.",
     &[
         CHARACTER,
         PATH,
@@ -101,20 +102,47 @@ fn finish(
     path: &str,
     style: &Style,
     built: Built,
-    op: &'static str,
+    previous: Option<&Style>,
     used: &Value,
 ) -> Result<Edit, Error> {
     let key = parse(path)?;
-    let value = generated(attached(tree.clone(), &key, None), key, built.mesh, &LAYOUT, style)?;
+    let mut value = generated(
+        attached(tree.clone(), &key, None),
+        key.clone(),
+        built.mesh,
+        &LAYOUT,
+        style,
+    )?;
+    let mut lost_skin = false;
+    if let Some(prior) = previous
+        && let Some(old) = tree.parts.get(&key)
+        && old.source.as_ref().is_some_and(|s| s.params["skin_override"] == true)
+    {
+        let mesh = value.parts.get_mut(&key).expect("generated hair");
+        if style.same_grid(prior) && old.positions.len() == mesh.positions.len() {
+            mesh.joints.clone_from(&old.joints);
+            mesh.weights.clone_from(&old.weights);
+            std::sync::Arc::make_mut(mesh.source.as_mut().expect("generated source")).params["skin_override"] =
+                json!(true);
+        } else {
+            lost_skin = true;
+        }
+    }
+    let (op, key) = if previous.is_some() {
+        (EDIT.name, "batch")
+    } else {
+        (LAYOUT.name, "style")
+    };
     let mut receipt = Receipt::new(op, tree, &value)
         .with("charts", built.charts)
         .with("inner", built.inner)
         .with("rebuilt", built.rebuilt);
-    flatten(
-        if op == EDIT.name { "batch" } else { "style" },
-        used,
-        &mut receipt.defaults,
-    );
+    if lost_skin {
+        receipt.losses.push(format!(
+            "{path}: different chart samples, reverted custom skin to the layout binding"
+        ));
+    }
+    flatten(key, used, &mut receipt.defaults);
     Ok(receipt.into_edit(value))
 }
 
@@ -123,7 +151,7 @@ pub fn layout(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let used = defaults_used(raw, &json!(style));
     style.resolve().map_err(input)?;
     let built = style.build(tree.skeleton.as_ref(), None).map_err(input)?;
-    finish(tree, path, &style, built, LAYOUT.name, &used)
+    finish(tree, path, &style, built, None, &used)
 }
 
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
@@ -140,7 +168,14 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     style.layer = mesh.layer;
     style.edit(&batch).map_err(input)?;
     let built = style.build(tree.skeleton.as_ref(), Some((&old, mesh))).map_err(input)?;
-    finish(tree, path, &style, built, EDIT.name, &defaults_used(raw, &json!(batch)))
+    finish(
+        tree,
+        path,
+        &style,
+        built,
+        Some(&old),
+        &defaults_used(raw, &json!(batch)),
+    )
 }
 
 fn run_layout(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

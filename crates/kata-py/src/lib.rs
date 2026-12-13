@@ -61,7 +61,9 @@ fn array<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str, t
     let given = numpy.call_method1("asarray", (value,))?;
     let target = numpy.call_method1("dtype", (dtype,))?;
     let kind = |dtype: &Bound<'_, PyAny>| dtype.getattr("kind")?.extract::<String>();
-    let casting = if kind(&target)? == "f" {
+    let casting = if dtype == "bool" {
+        "unsafe" // A mask selects every nonzero entry.
+    } else if kind(&target)? == "f" {
         "same_kind"
     } else {
         if !matches!(kind(&given.getattr("dtype")?)?.as_str(), "i" | "u") {
@@ -990,7 +992,7 @@ fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -
 
 #[pyclass(frozen, module = "kata")]
 struct Render {
-    inner: kata_ops::Render,
+    frame: kata_ops::Frame,
     #[pyo3(get)]
     channels: Py<PyDict>,
 }
@@ -999,28 +1001,30 @@ struct Render {
 impl Render {
     #[getter]
     const fn size(&self) -> [u32; 2] {
-        self.inner.size
+        self.frame.render.size
     }
 
     #[getter]
     fn parts(&self) -> Vec<String> {
-        self.inner.parts.iter().map(ToString::to_string).collect()
+        self.frame.render.parts.iter().map(ToString::to_string).collect()
     }
 
     #[getter]
     fn summary<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.inner.summary())
+        to_python(py, &self.frame.render.summary())
     }
 
     fn project<'py>(&self, py: Python<'py>, points: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let points = array::<f32>(points, "points", "float32", &[3])?;
-        let pixels = self.inner.project(points.as_chunks().0);
+        let pixels = self.frame.render.project(points.as_chunks().0);
         owned(py, pixels.as_flattened(), &[pixels.len(), 3])
     }
 
     fn png<'py>(&self, py: Python<'py>, channel: &str) -> PyResult<Bound<'py, PyBytes>> {
         let channel = channel.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))?;
-        let bytes = py.detach(|| self.inner.png(channel)).map_err(|e| error(e.into()))?;
+        let bytes = py
+            .detach(|| self.frame.render.png(channel))
+            .map_err(|e| error(e.into()))?;
         Ok(PyBytes::new(py, &bytes))
     }
 }
@@ -1059,18 +1063,36 @@ fn render(
         lighting: from_python_opt(lighting, "lighting")?,
         shading: from_python_opt(shading, "shading")?,
     };
-    let inner = py
+    let channels = channels.map_or_else(
+        || Ok(kata_ops::Channel::DEFAULT.to_vec()),
+        |names| {
+            names
+                .iter()
+                .map(|name| name.parse::<kata_ops::Channel>().map_err(|e| error(e.into())))
+                .collect::<PyResult<_>>()
+        },
+    )?;
+    let render = py
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
         .map_err(error)?;
+    render_value(
+        py,
+        kata_ops::Frame {
+            render,
+            tree: character.0.clone(),
+            overrides,
+            pose,
+            channels,
+        },
+    )
+}
+
+fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
+    let inner = &frame.render;
     let [width, height] = inner.size.map(|side| side as usize);
-    let wanted = channels.unwrap_or_else(|| {
-        kata_ops::Channel::DEFAULT
-            .map(|channel| channel.name().to_owned())
-            .to_vec()
-    });
     let arrays = PyDict::new(py);
-    for name in wanted {
-        let array = match name.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))? {
+    for &channel in &frame.channels {
+        let array = match channel {
             kata_ops::Channel::Present => owned(py, inner.present().as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
@@ -1078,10 +1100,10 @@ fn render(
             kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
             kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
         };
-        arrays.set_item(name, array)?;
+        arrays.set_item(channel.name(), array)?;
     }
     Ok(Render {
-        inner,
+        frame,
         channels: arrays.unbind(),
     })
 }
@@ -1280,6 +1302,10 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
     let shape: Vec<usize> = given.getattr("shape")?.extract()?;
     let tail = shape.get(1..).unwrap_or_default();
     Ok(match dtype {
+        "bool" => Arg::Bools(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
         "float32" => Arg::F32(Array {
             values: array(&given, name, dtype, tail)?,
             shape,
@@ -1323,7 +1349,7 @@ fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<ka
             .map_err(PyErr::from),
         Ty::Value("Render") => value
             .cast::<Render>()
-            .map(|render| Arg::Render(&render.get().inner))
+            .map(|render| Arg::Frame(&render.get().frame))
             .map_err(PyErr::from),
         Ty::Str | Ty::Choice(_) => value.extract().map(Arg::Str),
         Ty::Bool => value.extract().map(Arg::Bool),
@@ -1363,6 +1389,7 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
             }
             dict.into_any()
         }
+        Out::Render(frame) => Bound::new(py, render_value(py, *frame)?)?.into_any(),
         Out::Character(tree) => Bound::new(py, Character(*tree))?.into_any(),
         Out::Part(mesh) => Bound::new(py, Part(*mesh))?.into_any(),
         Out::Report(report) => Bound::new(

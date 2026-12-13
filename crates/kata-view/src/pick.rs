@@ -10,26 +10,24 @@ pub struct Surface {
     points: Column<[f32; 3]>,
     indices: Column<[u32; 3]>,
     point_ids: Column<u64>,
-    triangle_face_ids: Column<u64>,
+    face_ids: Column<u64>,
+    triangle_polygons: Option<Column<u32>>,
 }
 
 pub fn surfaces(scene: &crate::Scene) -> Vec<Surface> {
     scene
         .shown
         .iter()
-        .map(|part| {
-            let faces = part.mesh.face_keys();
-            Surface {
-                points: part.points.clone(),
-                indices: part.mesh.indices.clone(),
-                point_ids: part.mesh.point_keys().into(),
-                triangle_face_ids: part
-                    .mesh
-                    .triangle_polygons()
-                    .into_iter()
-                    .map(|face| faces[face as usize])
-                    .collect(),
-            }
+        .map(|part| Surface {
+            points: part.points.clone(),
+            indices: part.mesh.indices.clone(),
+            point_ids: part.mesh.point_keys().into(),
+            face_ids: part.mesh.face_keys().into(),
+            triangle_polygons: part
+                .mesh
+                .polygon_sizes
+                .as_ref()
+                .map(|_| part.mesh.triangle_polygons().into()),
         })
         .collect()
 }
@@ -45,6 +43,23 @@ pub struct SurfaceHit<'a> {
 }
 
 impl Render {
+    /// Polygon index, stable face ID and stable point IDs in triangle corner order.
+    /// Use the same lookup for the ID pass and for deeper ray intersections.
+    #[must_use]
+    pub fn element_ids(&self, part: usize, face: u32) -> Option<(u32, u64, [u64; 3])> {
+        let surface = self.surfaces.get(part)?;
+        let corners = surface.indices.get(face as usize)?;
+        let polygon = surface
+            .triangle_polygons
+            .as_ref()
+            .map_or(face, |polys| polys[face as usize]);
+        Some((
+            polygon,
+            surface.face_ids[polygon as usize],
+            corners.map(|v| surface.point_ids[v as usize]),
+        ))
+    }
+
     /// Local window coordinates. The point and normal are posed, the anchor also works at rest.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -76,15 +91,155 @@ impl Render {
         }
         #[allow(clippy::cast_possible_truncation)]
         let barycentric = weights.map(|w| (w / sum) as f32);
+        let (_, face_id, point_ids) = self.element_ids(part, face)?;
         Some(SurfaceHit {
             path: &self.parts[part],
             anchor: Anchor { face, barycentric },
-            face_id: surface.triangle_face_ids[face as usize],
-            point_ids: corners.map(|v| surface.point_ids[v as usize]),
+            face_id,
+            point_ids,
             point: ((a * weights[0] + b * weights[1] + c * weights[2]) / sum)
                 .as_vec3()
                 .to_array(),
             normal: self.normal[index],
         })
+    }
+}
+
+/// One geometric intersection behind the ID pass. Shading, alpha and outlines are not sampled.
+#[derive(Clone, Copy, Debug)]
+pub struct Crossing {
+    pub part: usize,
+    pub anchor: Anchor,
+    pub point: [f32; 3],
+    pub depth: f32,
+    pub front: bool,
+}
+
+const TILE: usize = 16;
+// Merge shared-edge hits on a single surface within one micrometre.
+const SAME: f32 = 1e-6;
+
+struct Ray {
+    origin: glam::DVec3,
+    direction: glam::DVec3,
+}
+
+impl Ray {
+    #[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
+    fn intersect(&self, surface: &Surface, part: usize, face: u32, camera: &crate::Camera) -> Option<Crossing> {
+        let [a, b, c] = surface.indices[face as usize].map(|v| Vec3::from(surface.points[v as usize]).as_dvec3());
+        let (ab, ac) = (b - a, c - a);
+        let p = self.direction.cross(ac);
+        let det = ab.dot(p);
+        if det.abs() <= f64::EPSILON * ab.length() * ac.length() * self.direction.length() {
+            return None;
+        }
+        let s = self.origin - a;
+        let u = s.dot(p) / det;
+        let q = s.cross(ab);
+        let v = self.direction.dot(q) / det;
+        if !(0.0..=1.0).contains(&u) || v < 0.0 || u + v > 1.0 {
+            return None;
+        }
+        let point = self.origin + self.direction * (ac.dot(q) / det);
+        let depth = (point - Vec3::from(camera.eye).as_dvec3()).dot(Vec3::from(camera.forward).as_dvec3()) as f32;
+        (camera.near..=camera.far).contains(&depth).then_some(Crossing {
+            part,
+            anchor: Anchor {
+                face,
+                barycentric: [1.0 - u - v, u, v].map(|w| w as f32),
+            },
+            point: point.as_vec3().to_array(),
+            depth,
+            front: det > 0.,
+        })
+    }
+}
+
+impl Render {
+    /// Visit selected window offsets once in input order. Keep only candidates for occupied tiles.
+    /// The actual ID pass decides the first surface even at subpixel edges and cutouts.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn behind(&self, offsets: &[usize], limit: usize, mut visit: impl FnMut(usize, &[Crossing])) {
+        let [width, height] = self.size.map(|n| n as usize);
+        let columns = width.div_ceil(TILE);
+        let tile = |i: usize| i / width / TILE * columns + i % width / TILE;
+        let mut tiles = vec![None; columns * height.div_ceil(TILE)];
+        if limit > 0 && offsets.iter().any(|&i| self.id.get(i).is_some_and(|id| id[0] >= 0)) {
+            for &i in offsets {
+                if self.id.get(i).is_some_and(|id| id[0] >= 0) {
+                    tiles[tile(i)] = Some(Vec::new());
+                }
+            }
+            for (part, surface) in self.surfaces.iter().enumerate() {
+                let projected = self.camera.project(&surface.points);
+                for (face, triangle) in surface.indices.iter().enumerate() {
+                    let corners = triangle.map(|v| projected[v as usize]);
+                    if corners.iter().all(|p| p[2] < self.camera.near) {
+                        continue;
+                    }
+                    let span = |axis: usize, size: usize| {
+                        // A perspective triangle crossing the eye plane has an unbounded projection.
+                        if corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
+                            return 0..size.div_ceil(TILE);
+                        }
+                        let low = corners.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+                        let high = corners.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
+                        let end = (high.ceil() as usize).min(size);
+                        low as usize / TILE..end.div_ceil(TILE)
+                    };
+                    let xs = span(0, width);
+                    for y in span(1, height) {
+                        for x in xs.clone() {
+                            if let Some(list) = &mut tiles[y * columns + x] {
+                                list.push((part, face as u32));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let eye = Vec3::from(self.camera.eye).as_dvec3();
+        let forward = Vec3::from(self.camera.forward).as_dvec3();
+        let mut found = Vec::new();
+        for &i in offsets {
+            let Some(&[part, face]) = self.id.get(i) else { continue };
+            if limit == 0 || part < 0 {
+                visit(i, &[]);
+                continue;
+            }
+            let center = [(i % width) as f32 + 0.5, (i / width) as f32 + 0.5];
+            let sample = Vec3::from(self.camera.unproject(center, 1.)).as_dvec3();
+            let ray = match self.camera.lens {
+                crate::Lens::Perspective { .. } => Ray {
+                    origin: eye,
+                    direction: sample - eye,
+                },
+                crate::Lens::Orthographic { .. } => Ray {
+                    origin: sample,
+                    direction: forward,
+                },
+            };
+            found.clear();
+            for &(p, f) in tiles[tile(i)].as_deref().unwrap_or_default() {
+                if (p, f) != (part as usize, face as u32)
+                    && let Some(hit) = ray.intersect(&self.surfaces[p], p, f, &self.camera)
+                    && hit.depth > self.depth[i] + SAME
+                {
+                    found.push(hit);
+                }
+            }
+            found.sort_unstable_by(|a, b| {
+                a.depth
+                    .total_cmp(&b.depth)
+                    .then((a.part, a.anchor.face).cmp(&(b.part, b.anchor.face)))
+            });
+            found.dedup_by(|b, a| a.part == b.part && b.depth - a.depth <= SAME);
+            visit(i, &found[..found.len().min(limit)]);
+        }
     }
 }

@@ -303,11 +303,54 @@ fn run_pick(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     pick::pick(args.render("render")?, &pixels, args.json_opt("rect")?).map(|picked| crate::Out::json(&picked))
 }
 
+fn area<'a>(args: &'a crate::Args, [w, h]: [u32; 2]) -> Result<pick::Area<'a>, Error> {
+    let mask = match args.get("mask") {
+        crate::Arg::None => None,
+        crate::Arg::Bools(array) if array.shape == [h as usize, w as usize] => Some(array.values.as_slice()),
+        _ => return Err(crate::input(format!("give mask shape [{h},{w}]"))),
+    };
+    Ok(pick::Area {
+        rect: args.json_opt("rect")?,
+        mask,
+    })
+}
+
+fn run_explain(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let frame = args.frame("render")?;
+    let pixels: Vec<[u32; 2]> = args.json_opt("pixels")?.unwrap_or_default();
+    let query = pick::Query {
+        pixels: &pixels,
+        area: area(args, frame.render.size)?,
+        behind: args.json_opt("behind")?.unwrap_or(3),
+        delta: args.json_opt("delta")?,
+    };
+    pick::explain(frame, &query).map(|result| crate::Out::json(&result))
+}
+
+fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let frame = args.frame("render")?;
+    let tree = args.character("character")?;
+    let (render, report) = pick::preview(frame, tree, area(args, frame.render.size)?)?;
+    let after = crate::Frame {
+        render,
+        tree: tree.clone(),
+        overrides: frame.overrides.clone(),
+        pose: frame.pose.clone(),
+        channels: frame.channels.clone(),
+    };
+    Ok(crate::Out::Tuple(vec![
+        crate::Out::Render(Box::new(after)),
+        crate::Out::json(&report),
+    ]))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
     summary: "render images and videos from camera recipes, and read renders back",
     ops: &[
         crate::Op::new(pick::PICK, run_pick),
+        crate::Op::new(pick::EXPLAIN, run_explain),
+        crate::Op::new(pick::PREVIEW, run_preview),
         crate::Op::contract(RENDER),
         crate::Op::contract(REVIEW_HEAD),
         crate::Op::contract(RENDER_VIDEO),

@@ -7,6 +7,7 @@ A Rust kernel with a Python API and a Unix CLI over the same ops: `kata.spec()` 
 Every op that changes a character returns an `Edit`: the new character (it passes wherever a `Character` does; `edit.value` is the character alone) with `edit.receipt`, one shape for every op: `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR plus the `KATA_materials_toon` semantic channels, registered in `kata.default_standard()["materials"]`) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
+Start with [From pixels to edits](#from-pixels-to-edits) to trace a render back to controls and compare a candidate in the same view.
 See [Character shading](examples/shading/README.md) for the default hybrid program, eye layers, light sweeps, display effects and export comparisons.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
@@ -275,7 +276,7 @@ last.save("last.glb")
 - For a flat or slanted cut, set `tip_span` to the full vector from the left corner to the right corner. The two rails end at `tip ± tip_span / 2`. Zero gives a point. For example, `{"id": "fan.6", "set": {"tip_span": [0.012, 0.002, 0], "thickness": 0.002}}` cuts a lock on a slight diagonal and adds a thin inner wall. Like `tip`, the span uses scalp radii in a mass and meters in a lock or edit.
 - `thickness` is always in meters. Zero keeps a single sheet. With positive thickness use at least three columns. The inner wall follows the outer arch with a parabolic gap, widest at the center and limited to a quarter of the local width. Both walls meet on the rails and last row, with independent normals and an open root. The outer silhouette and UVs stay fixed. Both sides belong to one region. Read matching row-major grids from `receipt["charts"][id]` and `receipt["inner"][id]`.
 - Set `forks` to e.g. `[["outer", "inner", 2]]` to copy the outer right edge onto the inner left through point 2, then let each continue to its own tip. Editing either shared edge moves both. The optional `fan` expands to ordinary locks and forks in `part.source["params"]["style"]`. Reuse that style in `hair_layout` to change the graph or add locks.
-- Each edit applies `set` then `delta`. An inclusive `range` selects rail controls, defaulting to all except the root. Use `[0, 0]` for roots. Width is the full span, depth the midpoint Z. Freeze protects a lock during subsequent `relayout` proposals on existing IDs. Direct edits still apply. Unchanged locks reuse their sampled positions and UVs. Face indices, smooth normals and shading directions are assembled across the part. Keep the editable value before binding or baking.
+- Each edit applies `set` then `delta`. An inclusive `range` selects rail controls, defaulting to all except the root. Use `[0, 0]` for roots. Width is the full span, depth the midpoint Z. Freeze protects a lock during subsequent `relayout` proposals on existing IDs. Direct edits still apply. Unchanged locks reuse their sampled positions and UVs. Face indices, smooth normals and shading directions are assembled across the part. Replacing just `joints` and/or `weights` on a live layout records `skin_override`. Subsequent `hair_edit` calls preserve the custom skin on the same sampling grid. Changing row counts or adding or removing inner walls restores the layout binding and records a loss in the receipt. Keep the editable value before baking, replacing geometry or applying other generators.
 - U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
 - Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"base": "front", "target": {"point": {"at": [0, 0, 0.09], "radius": 0.06}}}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
 
@@ -744,6 +745,46 @@ print(report["items"]["extra.iris"], report["outside"], report["unknown"], repor
 ```
 
 Use `profile` for body proportions, `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `body.`, `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
+
+## From pixels to edits
+
+Use the same `Render` you looked at. Even a color-only crop retains its surface IDs, posed triangles and character. Coordinates start at the top left of that crop. Pick a rectangle in the image, inspect the groups, then choose the one to edit.
+
+```python
+image = kata.render(ch, "front", size=(800, 800), channels=["color"])
+box = (x, y, width, height)
+q = kata.explain(image, [(x, y)], rect=box, behind=4, delta=(0, -6))
+for i, group in enumerate(q["groups"]):
+    print(i, group["path"], group["regions"], group["pixels"], group["sample"]["handles"])
+for hidden in q["occluded"]:
+    print(hidden["path"], hidden["regions"], hidden["blocked_by"])
+
+group = q["groups"][i_to_edit]
+hit = group["sample"]
+if "hair_edit" in hit:
+    edit = kata.hair_edit(ch, **hit["hair_edit"])
+else:
+    args = group["sculpt"]
+    args["selection"]["extent"] = 0.005  # feather 5 mm beyond the selected triangles
+    edit = kata.sculpt(ch, name="lift", **args)
+after, changes = kata.preview(image, edit, rect=box)
+print(changes["inside"]["transitions"], changes["outside"]["bbox"])
+print(kata.explain(after, [(x, y)])["hits"])
+```
+
+- `hits` follows explicit pixels in order. Each has a `visible` sample (null on background) and up to `behind` deeper intersections, nearest first. The ID pass decides visibility. Deeper hits use two-sided geometry of the parts drawn, including back surfaces. Transparency, outlines, shadows and postprocessing can change what you see in color. Check the PNGs.
+- `groups` counts unique pixels by part and set of regions, largest first. `occluded` counts each deeper group once per ray and names the front blockers. Use `behind=0` to skip ray tests. Points are unioned with the rectangle intersected with an optional nonzero `mask` of shape `(height, width)` of the entire window. Omitting all selectors uses that window. Fractions include background in the denominator.
+- Each sample gives a triangle anchor, posed and bind points in meters, UV, material, landmarks, attachments and the `source` chain from the last operation inward. Both visible and hidden samples give the zero-based `polygon` index and the same stable `face_id` and `point_ids` as `pick`. `handles` depends on recorded provenance. A hair layout gives the lock, outer or inner wall, thickness, tip span, rail, index and continuous coordinates. The group gives the covered `control_span`. A draped garment gives panel UV, folds, pins, seams and a `local` selector for `garment_edit`. Generated sheets give grid coordinates. Built eye layers give the design group and shared controls. A baked mesh may have only a `replaced` record or no source at all.
+- `delta` in pixels (right, down) requests a bind-space grab and, for live hair, a proposed nearest control edit. A point's `hit["sculpt"]` moves **one face** and can create a spike. Use the group's faces, `{"region": name}` for one region, or `{}` for the whole part, including both sides of paired eye layers. For example, use `args = hit["sculpt"] | {"selection": {}}` for a rigid translation of a layer.
+- `hit["deform"]` lists nonzero local responses to available standard controls. Try `kata.deform(ch, controls=probe["controls"])` for a chosen row. The responses estimate the displacement before rigid constraints, fold protection and rig updates. Always preview the actual edit.
+- `preview` keeps the camera, pose, lighting, shading and crop. It counts changed RGBA pixels, depth changes above 1 µm and changes in part or region names, inside and outside the requested area within the window. Each `bbox` encloses any change as `[x,y,width,height]`, or is null. Repeat with another render for another view.
+
+The CLI includes `explain` for the original image when given `--behind`, `--mask` (a JSON boolean matrix) or `--delta`. With just `--pixels` or `--rect` it returns the lighter `pick` result. Add `--compare` to write the candidate PNG through the same camera and include `preview` counts.
+
+```sh
+kata view render in.glb after.png --recipe=front --size='[800,800]' \
+  --pixels='[[392,182]]' --rect='[370,166,44,32]' --behind=4 --delta='[0,-6]' --compare=out.glb
+```
 
 ## Local sculpting
 

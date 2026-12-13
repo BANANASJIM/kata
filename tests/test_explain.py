@@ -1,0 +1,288 @@
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+from kata import eyes
+from tests.conftest import sample
+from tests.synthetic import face
+from tests.test_garment import gathered
+from tests.test_hair import pair
+from tests.test_pick import patch
+from tests.test_polygons import cage
+from tests.test_surfaces import joined
+
+
+@pytest.mark.parametrize("projection", ["orthographic", {"perspective": {"fov": 40}}])
+def test_trace_and_preview_reuse_pose_and_window(projection: str | dict[str, Any]) -> None:
+    ch = patch()
+    top = ch.part("front")
+    ch = ch.with_part("front", top.replace(uvs=np.array([[0, 0], [1, 0], [0.5, 1]]), regions={"a": [0], "b": [0]}))
+    pose = {"name": "slide", "morphs": [{"part": "front", "morph": "slide", "weight": 1}]}
+    r = kata.render(
+        ch,
+        {"base": "front", "projection": projection},
+        pose=pose,
+        size=(192, 144),
+        crop=(55, 32, 96, 90),
+        channels=["color"],
+        backend="cpu",
+    )
+    xy = (42, 38)
+    q = kata.explain(r, [xy, xy], rect=(40, 36, 4, 4), delta=(6, -3))
+    assert q["pixels"] == 16
+    assert q["hits"][0] == q["hits"][1]
+    [g] = q["groups"]
+    assert g["regions"] == ["a", "b"]
+    [hidden] = q["occluded"]
+    assert hidden["pixels"] == 16
+    assert hidden["blocked_by"] == [{"path": "front", "regions": ["a", "b"], "pixels": 16}]
+    hit = q["hits"][0]["visible"]
+    [back] = q["hits"][0]["behind"]
+    picked = kata.pick(r, [xy])["hits"][0]
+    for key in ("anchor", "face_id", "point_ids"):
+        assert hit[key] == picked[key]
+    assert back["face_id"] == ch.part("back").face_ids[0]
+    assert back["point_ids"] == ch.part("back").point_ids.tolist()
+    assert hit["depth_m"] < back["depth_m"]
+    assert back["path"] == "back"
+    assert back["front_facing"]
+    np.testing.assert_allclose(r.project([back["point"]])[0, :2], np.add(xy, 0.5), atol=0.002)
+    np.testing.assert_allclose(np.subtract(hit["point"], hit["bind_point"]), [0.2, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(hit["uv"], np.array(hit["anchor"]["barycentric"]) @ ch.part("front").uvs)
+    same, report = kata.preview(r, ch)
+    assert same.png("color") == r.png("color")
+    assert report["inside"]["bbox"] is None
+    assert list(same.channels) == ["color"]
+    assert g["sculpt"]["selection"]["faces"] == g["faces"]
+    moved = kata.sculpt(ch, name="raise", **hit["sculpt"])
+    after, report = kata.preview(r, moved, rect=(40, 36, 4, 4))
+    assert report["outside"]["color_changed"] > 0
+    assert report["inside"]["pixels"] == 16
+    assert after.summary["camera"]["eye"] == r.summary["camera"]["eye"]
+    new = kata.pose(moved, pose).part("front")
+    p = np.array(hit["anchor"]["barycentric"]) @ new.positions
+    np.testing.assert_allclose(after.project([p])[0, :2], np.add(xy, [6.5, -2.5]), atol=0.002)
+
+
+def test_mask_background_exclusions_and_named_transitions() -> None:
+    ch = patch()
+    image = kata.render(ch, "front", size=(60, 50), backend="cpu")
+    mask = np.zeros((50, 60), dtype=np.uint8)
+    mask[0, 0] = 255
+    mask[24:28, 29:31] = 1
+    q = kata.explain(image, [(0, 0)], mask=mask, rect=(25, 23, 5, 5), behind=0)
+    assert q["pixels"] == 5
+    assert q["background"] == 1
+    assert q["hits"] == [{"pixel": [0, 0], "visible": None, "behind": []}]
+    assert q["occluded"] == []
+    assert q["groups"][0]["fraction"] == 0.8
+    assert kata.explain(image, mask=mask * 0)["groups"] == []
+    other = ch.without_part("front")
+    _, report = kata.preview(image, other, mask=mask)
+    [change] = report["inside"]["transitions"]
+    assert change["from"]["path"] == "front"
+    assert change["to"]["path"] == "back"
+    assert change["pixels"] == 8
+    assert report["inside"]["bbox"] == [29, 24, 2, 4]
+    # Inserting another part changes numeric ID order without changing any visible surface.
+    _, report = kata.preview(
+        image, ch.with_part("a", ch.part("back").replace(positions=ch.part("back").positions - [0, 0, 1]))
+    )
+    assert report["inside"]["ownership_changed"] == 0
+    for op in (lambda: kata.explain(image, mask=mask.T), lambda: kata.preview(image, ch, mask=mask.T)):
+        with pytest.raises(kata.KataError, match="mask shape"):
+            op()
+    with pytest.raises(kata.KataError, match="outside"):
+        kata.explain(image, [(60, 0)])
+    with pytest.raises(kata.KataError, match="rect"):
+        kata.explain(image, rect=(10, 10, 51, 40))
+    hidden = kata.render(ch, {"base": "front", "hide": ["back"]}, size=(60, 50), backend="cpu")
+    assert kata.explain(hidden, [(30, 25)])["occluded"] == []
+
+
+def test_cage_reports_polygon_and_seam_points_through_a_preview() -> None:
+    part = cage().replace(face_ids=np.array([7, 8, 9, 10, 2**64 - 1], dtype=np.uint64))
+    ch = kata.Character().with_part("sheet", part)
+    image = kata.render(ch, "front", size=(120, 120), backend="cpu")
+    after, _ = kata.preview(image, ch)
+    for frame in (image, after):
+        groups = kata.explain(frame, behind=0)["groups"]
+        hit = next(g["sample"] for g in groups if g["regions"] == ["strip"])
+        assert 8 <= hit["anchor"]["face"] < 12
+        assert hit["polygon"] == 4
+        assert hit["face_id"] == 2**64 - 1
+        assert hit["vertices"][0] == 12
+        assert hit["point_ids"][0] == 2
+        assert hit["point_ids"] == part.point_ids[hit["vertices"]].tolist()
+
+
+def test_inner_wall_uses_its_own_lock_chart_and_skin() -> None:
+    style = pair()
+    span = [0.012, 0.002, -0.004]
+    style["locks"]["sweep"].update(tip_span=span, thickness=0.002)
+    hair = kata.hair_layout(sample(), "hair", style)
+    part = hair.part("hair")
+    n = len(part.positions)
+    skin = part.replace(joints=[[2, 0, 0, 0]] * n, weights=[[1, 0, 0, 0]] * n)
+    base = hair.with_part("hair", skin)
+    frame = kata.render(base, "front", part="hair", isolate=True, size=(240, 240), backend="cpu")
+    q = kata.explain(frame, delta=(2, 0))
+    outer = next(g for g in q["groups"] if g["regions"] == ["sweep"])
+    inner = next(g for g in q["occluded"] if g["regions"] == ["sweep"])
+    for group, wall in [(outer, "outer"), (inner, "inner")]:
+        hit = group["sample"]
+        handles = hit["handles"]
+        assert handles["lock"] == "sweep"
+        assert handles["wall"] == wall
+        assert handles["tip_span"] == pytest.approx(span)
+        assert handles["thickness"] == pytest.approx(0.002)
+        assert 0 <= group["control_span"][0] <= handles["index"] <= group["control_span"][1] <= 4
+        edit = kata.hair_edit(base, **hit["hair_edit"])
+        np.testing.assert_array_equal(edit.part("hair").joints, skin.joints)
+        assert not edit.receipt.losses
+    # The two walls have equal vertex counts, but the weights belong to different locks.
+    switch = [{"id": "sweep", "set": {"thickness": 0}}, {"id": "inner", "set": {"thickness": 0.002}}]
+    swapped = kata.hair_edit(base, "hair", {"edits": switch})
+    assert len(swapped.part("hair").positions) == n
+    assert "custom skin" in swapped.receipt.losses[0]
+
+
+def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None:
+    path = "sheet"
+    ch = kata.hair_layout(sample(), path, pair())
+    part = ch.part(path)
+    n = len(part.positions)
+    skin = part.replace(joints=[[2, 0, 0, 0]] * n, weights=[[1, 0, 0, 0]] * n)
+    ch.with_part(path, skin).save(tmp_path / "skin.glb")
+    base, _ = kata.load(tmp_path / "skin.glb")
+    frame = kata.render(base, "front", part=path, isolate=True, size=(240, 240), backend="cpu")
+    info = kata.explain(frame, delta=(3, 0), behind=0)
+    assert len(info["groups"]) == 2
+    for group in info["groups"]:
+        hit = group["sample"]
+        handles = hit["handles"]
+        assert handles["lock"] == group["regions"][0]
+        assert group["control_span"][0] <= handles["index"] <= group["control_span"][1]
+        assert handles["forks"] == [["sweep", "inner", 2]]
+        assert 0 <= handles["across"] <= 1
+        edit = kata.hair_edit(base, **hit["hair_edit"])
+        assert handles["lock"] in edit.receipt["rebuilt"]
+        np.testing.assert_array_equal(edit.part(path).weights, skin.weights)
+        np.testing.assert_array_equal(edit.part(path).joints, skin.joints)
+        assert not edit.receipt.losses
+    inner = pair()["locks"]["inner"]
+    for edge in ("left", "right"):
+        inner[edge].pop()
+    relaid = kata.hair_edit(base, path, {"relayout": {"locks": {"inner": inner}}})
+    assert "custom skin" in relaid.receipt.losses[0]
+    assert relaid.part(path).weights is None
+    # Geometry replacements cannot pretend to have a live layout.
+    baked = base.with_part(path, skin.replace(positions=skin.positions + np.array([0, 0, 0.01])))
+    frame = kata.render(baked, "front", part=path, isolate=True, size=(120, 120), backend="cpu")
+    hit = kata.explain(frame, delta=(3, 0), behind=0)["groups"][0]["sample"]
+    assert hit["replaced"]["op"] == "hair_layout"
+    assert "hair_edit" not in hit
+    assert "sculpt" in hit
+
+
+def test_garment_and_sheet_sources() -> None:
+    draft = gathered()
+    draft["panels"]["skirt"]["uv"] = [0.4, 0.3, 0.9, 0.8]
+    draft["pins"] = ["full"]
+    ch = kata.garment_drape(sample(), "cloth", draft)
+    r = kata.render(ch, "front", part="cloth", isolate=True, size=(100, 100), backend="cpu")
+    hit = kata.explain(r, [(50, 62)])["hits"][0]["visible"]
+    handles = hit["handles"]
+    assert handles["seams"] == ["join"]
+    assert handles["pins"] == ["full"]
+    np.testing.assert_allclose(handles["panel_uv"], (np.array(hit["uv"]) - [0.4, 0.3]) * 2, atol=1e-6)
+    assert handles["local"] == {"panel": "skirt"}
+    sheet = kata.surface_panels(sample(), "vest", joined())
+    r = kata.render(sheet, "front", part="vest", isolate=True, size=(100, 100), backend="cpu")
+    hit = kata.explain(r, [(75, 50)])["hits"][0]["visible"]
+    assert hit["handles"]["panel"] == "b"
+    assert hit["handles"]["seams"] == [0]
+    np.testing.assert_allclose(hit["handles"]["grid_rc"], [1, 0.5], atol=0.05)
+    assert hit["attachments"] == [{"part": "vest", "surface": "body"}]
+
+
+def test_eye_layers_and_local_controls() -> None:
+    ch = eyes.build(face())
+    r = kata.render(ch, "front", part="eye.iris", isolate=True, size=(200, 100), backend="cpu")
+    groups = kata.explain(r, behind=0)["groups"]
+    assert {g["sample"]["handles"]["layer"] for g in groups} == {"eye.L.iris", "eye.R.iris"}
+    hit = groups[0]["sample"]
+    assert hit["handles"]["design"]["iris_width"] == pytest.approx(eyes.Design().iris_width)
+    assert hit["handles"]["group"] == "optics"
+    assert hit["landmarks"]
+    up = next(probe for probe in hit["deform"] if "eye_height" in probe["controls"])
+    assert up["delta_px"][1] < 0
+    edit = kata.deform(ch, controls=up["controls"])
+    _, report = kata.preview(r, edit)
+    assert report["inside"]["ownership_changed"] > 0
+
+
+def test_cli_explain_and_compare(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    ch = patch()
+    ch.save(tmp_path / "before.glb")
+    other = ch.without_part("front")
+    other.save(tmp_path / "after.glb")
+    result = cli_json(
+        "view",
+        "render",
+        "before.glb",
+        "preview.png",
+        "--recipe=front",
+        "--size=[64,64]",
+        "--backend=cpu",
+        "--pixels=[[32,32]]",
+        "--behind=1",
+        "--compare=after.glb",
+        cwd=tmp_path,
+    )
+    r = kata.render(ch, "front", size=(64, 64), backend="cpu")
+    assert result["explain"] == kata.explain(r, [(32, 32)], behind=1)
+    after, report = kata.preview(r, other)
+    assert result["preview"] == report
+    assert after.png("color") == (tmp_path / "preview.png").read_bytes()
+
+
+def test_inverted_panel_and_active_fold_keep_material_coordinates() -> None:
+    pattern = gathered()
+    pattern["folds"] = {
+        "center": {"panel": "skirt", "line": [[0.5, 0.0], [0.5, 1.0]], "width": 0.15, "post": 0.001},
+        "left": {"panel": "skirt", "line": [[0.1, 0.0], [0.1, 1.0]], "width": 0.05, "post": 0.002},
+    }
+    ch = kata.garment_drape(sample(), "cloth", pattern)
+    r = kata.render(ch, "back", part="cloth", isolate=True, size=(100, 100), backend="cpu")
+    ray = kata.explain(r, [(50, 62)])["hits"][0]
+    hit = ray["visible"]
+    assert hit["regions"] == ["skirt", "lining"]
+    assert hit["handles"]["active_folds"].keys() == {"center"}
+    assert hit["handles"]["active_folds"]["center"]["weight"] > 0.9
+    assert ray["behind"][0]["regions"] == ["skirt"]
+    r = kata.render(ch, "left", part="cloth", isolate=True, size=(300, 300), backend="cpu")
+    groups = kata.explain(r, behind=0)["groups"]
+    rim = next(group["sample"] for group in groups if group["regions"] == ["skirt", "rim"])
+    assert rim["handles"]["panel"] == "skirt"
+
+
+def test_preview_screen_delta_inverts_joint_rotation_and_preserves_frozen_inputs() -> None:
+    base = sample()
+    pose = {"name": "turn", "joints": {"head": {"axis": [0, 1, 0], "degrees": 45}}}
+    frame = kata.render(base, "front", part="body", isolate=True, size=(120, 120), pose=pose, backend="cpu")
+    frame.channels["id"][:] = -1
+    hit = kata.explain(frame, [(60, 60)], delta=(4, 0))["hits"][0]["visible"]
+    assert hit["path"] == "body"
+    edit = kata.sculpt(base, name="pull", **(hit["sculpt"] | {"selection": {}}))
+    after, _ = kata.preview(frame, edit)
+    vertex = edit.part("body").positions[0]
+    assert vertex[2] > 0
+    positions = kata.evaluate(kata.pose(edit, pose))["body"]
+    moved = hit["anchor"]["barycentric"] @ positions[hit["vertices"]]
+    np.testing.assert_allclose(after.project([moved])[0, :2], [64.5, 60.5], atol=0.002)
+    assert kata.explain(after, [(64, 60)])["groups"][0]["sample"]["layers"] == ["pull"]

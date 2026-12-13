@@ -289,6 +289,17 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
         && !changed.is_empty()
         && mesh.source == old.source
     {
+        // Hair controls address chart vertices independently of their skin. Record a
+        // skin override so edits can keep those rows and disclose a sampling change.
+        if was.op == crate::hair::LAYOUT.name
+            && was.params.is_object()
+            && changed.iter().all(|key| matches!(**key, "joints" | "weights"))
+        {
+            let mut source = was.as_ref().clone();
+            source.params["skin_override"] = json!(true);
+            mesh.source = Some(source.into());
+            return;
+        }
         let mut params = json!({"changed": changed, "was": was.op});
         if crate::garment::source(old).is_ok() {
             params["on"] = json!(was);

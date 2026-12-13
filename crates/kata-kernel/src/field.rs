@@ -240,6 +240,20 @@ impl Local<'_> {
 }
 
 impl Field {
+    /// Local bind-space response before rigid constraints, fold guards and transport.
+    pub fn sample(&self, path: &SemanticPath, mesh: &Mesh, tools: Tools) -> Result<Vec<Vec3>, FieldError> {
+        let local = self.local(path, mesh, tools, 1., &mut Diagnostics::default())?;
+        if local.terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| local.displace(Some(i), Vec3::from(*p)))
+            .collect())
+    }
+
     fn covers(&self, term: &Term, path: &SemanticPath) -> bool {
         [self.parts.as_ref(), term.parts.as_ref()]
             .into_iter()

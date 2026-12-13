@@ -24,7 +24,7 @@ use serde::Serialize;
 pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
-pub use pick::SurfaceHit;
+pub use pick::{Crossing, SurfaceHit};
 pub use program::{
     ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };

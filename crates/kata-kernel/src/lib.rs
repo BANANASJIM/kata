@@ -182,7 +182,9 @@ fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
         .collect()
 }
 
-fn skinning(tree: &PartTree) -> Vec<Mat4> {
+/// Linear blend matrices from bind coordinates into the evaluated pose.
+#[must_use]
+pub fn skinning(tree: &PartTree) -> Vec<Mat4> {
     tree.skeleton.as_ref().map_or_else(Vec::new, |skeleton| {
         worlds(skeleton)
             .into_iter()
