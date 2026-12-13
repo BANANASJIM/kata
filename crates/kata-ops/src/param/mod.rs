@@ -19,6 +19,23 @@ struct State {
     detail: bool,
     #[serde(default, skip_serializing_if = "Transfer::is_empty")]
     transfer: Transfer,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<Value>,
+}
+
+const SHAPED: [&str; 3] = ["param_generate", "param_fit", "param_tune"];
+
+// Edits stamp the source they replaced under params.on, so the saved shape
+// sits at the first param stamp down that chain. Params are absolute, so a
+// new stamp supersedes the earlier one and keeps only the other edits.
+fn history(tree: &PartTree, path: &str) -> Result<Option<Value>, Error> {
+    Ok(part(tree, path)?.source.as_ref().and_then(|source| {
+        if SHAPED.contains(&source.op.as_str()) {
+            source.params.get("on").cloned()
+        } else {
+            Some(json!(source))
+        }
+    }))
 }
 
 struct Asset {
@@ -37,17 +54,18 @@ impl Asset {
     fn state(&self, tree: &PartTree) -> Result<State, Error> {
         let path = self.template.driver.as_str();
         let mesh = part(tree, path)?;
-        let source = mesh
-            .source
-            .as_ref()
-            .filter(|s| matches!(s.op.as_str(), "param_generate" | "param_fit" | "param_tune"))
-            .ok_or_else(|| {
-                input(format!(
-                    "{path} has no saved shape (source {:?}), run param_fit first",
-                    mesh.source
-                ))
-            })?;
-        let state: State = serde_json::from_value(source.params.clone()).map_err(input)?;
+        let mut source = mesh.source.as_ref().map(|source| json!(source));
+        while let Some(at) = source.take_if(|at| !SHAPED.iter().any(|op| at["op"] == *op)) {
+            source = at["params"].get("on").cloned();
+        }
+        let source = source.ok_or_else(|| {
+            input(format!(
+                "{path} has no saved shape (source {:?}), run param_fit first",
+                mesh.source
+            ))
+        })?;
+        let mut state: State = serde_json::from_value(source["params"].clone()).map_err(input)?;
+        state.on = history(tree, path)?;
         if state.template != self.id || state.params.keys().ne(self.template.definition.controls.keys()) {
             return Err(input(format!(
                 "{path} needs template {}, got {}. Run param_fit to change templates",
@@ -225,6 +243,7 @@ pub fn generate(file: &Path, params: &Params, detail: bool) -> Result<Edit, Erro
         params: asset.template.defaults(),
         detail: detail && asset.template.has_detail(),
         transfer: Transfer::new(),
+        on: None,
     };
     asset.change(None, state, params, &Params::new())
 }
@@ -265,6 +284,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool) -> Result<Edit, Error> {
         params: fitted.params,
         detail: kept,
         transfer: fitted.transfer,
+        on: history(tree, asset.template.driver.as_str())?,
     };
     let mut edit = asset.finish(FIT.name, Some(tree), &state, value, &eyes);
     edit.receipt.measures.insert(

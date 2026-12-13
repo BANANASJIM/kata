@@ -3,6 +3,7 @@ import os
 import runpy
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -274,3 +275,27 @@ def test_fit_and_tune_rigged_v2_base(base: str) -> None:
     assert set(edit.receipt.diff.changed) == {"body.skin/positions", "body.skin/normals", "body.skin/source"}
     part = edit.part("body.skin")
     assert len(kata.intersecting_faces(part.positions, part.indices)["crossing"]) == 0
+
+
+def test_param_and_deform_compose_in_either_order(tmp_path: Path) -> None:
+    file = template(tmp_path)
+    shaped = kata.param_generate(file, {"width": 0.75})
+
+    def lift(at: list[float]) -> dict[str, Any]:
+        return {"terms": [{"at": {"point": at}, "extent": 0.5, "falloff": [0.2, 1], "move": [0, 0, 0.1]}]}
+
+    refined, receipt = kata.deform(shaped, lift([1.5, 0, 0]))
+    assert receipt["moved"]["body.skin"]["max"] == pytest.approx(0.1)
+    tuned = kata.param_tune(refined, file, delta={"width": 0.5})
+    assert kata.param_spec(file, tuned)["params"]["width"] == 1.25
+    assert tuned.receipt.measures["span_m"] == pytest.approx([np.hypot(1.5, 0.1), np.hypot(2, 0.1)])
+    skin = tuned.part("body.skin")
+    widened = refined.part("body.skin").positions.copy()
+    widened[1, 0] += 0.5
+    np.testing.assert_allclose(skin.positions, widened)
+    assert skin.source is not None
+    assert (skin.source["op"], skin.source["params"]["on"]["op"]) == ("param_tune", "deform")
+    again = kata.param_tune(kata.deform(tuned, lift([0, 0, 0])).value, file, delta={"width": -0.5})
+    source = again.part("body.skin").source
+    assert source is not None
+    assert source["params"]["on"]["params"]["on"] == skin.source
