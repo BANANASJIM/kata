@@ -310,8 +310,17 @@ class Drawing:
     pixels: Mapping[str, XY]
 
 
-def compare(drawings: Mapping[str, Drawing], marks: Mapping[str, XYZ], *, tolerance_m: float) -> dict[str, Any]:
-    """Compare corresponding points across scales. All residuals in metres, plus per-image pixels."""
+def compare(
+    drawings: Mapping[str, Drawing],
+    marks: Mapping[str, XYZ],
+    *,
+    tolerance_m: float,
+    rows: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Compare points across scales. Use rows for heights without a reliable lateral coordinate.
+
+    Heights have no projection in the plan. For these marks dx is unknown.
+    """
     if not drawings or not marks or not math.isfinite(tolerance_m) or tolerance_m < 0:
         msg = "Expected drawings, landmarks and a non-negative tolerance in metres"
         raise ValueError(msg)
@@ -323,28 +332,31 @@ def compare(drawings: Mapping[str, Drawing], marks: Mapping[str, XYZ], *, tolera
         for label, drawing in drawings.items():
             frame = drawing.frame
             xy = frame.project(drawing.view, point)
-            if key not in drawing.pixels:
+            if key not in drawing.pixels or (key in rows and drawing.view == "top"):
                 by_view[label] = {"status": "unknown"}
                 continue
             x, y = drawing.pixels[key]
             if not (0 <= x <= frame.size[0] and 0 <= y <= frame.size[1]):
                 msg = f"{label}/{key} outside frame"
                 raise ValueError(msg)
-            delta = (x - xy[0], y - xy[1])
-            error = math.hypot(*delta) / frame.px_per_m
+            dx = x - xy[0] if key not in rows else None
+            dy = y - xy[1]
+            error = math.hypot(dx or 0.0, dy) / frame.px_per_m
             errors.append(error)
             if drawing.view != "top":
                 heights.append(frame.center[1] + (frame.size[1] / 2 - y) / frame.px_per_m)
             by_view[label] = {
-                "delta_px": delta,
+                "delta_px": (dx, dy),
                 "error_m": error,
                 "status": "inside" if error <= tolerance_m else "outside",
             }
+        spread = max(heights) - min(heights) if len(heights) > 1 else None
         result[key] = {
             "views": by_view,
             "observed": len(errors),
             "worst_m": max(errors, default=None),
-            "height_spread_m": max(heights) - min(heights) if len(heights) > 1 else None,
+            "height_spread_m": spread,
+            "height_status": "unknown" if spread is None else "inside" if spread <= tolerance_m else "outside",
         }
     return result
 

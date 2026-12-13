@@ -123,3 +123,18 @@ def test_predict_plan_from_independently_cropped_elevations() -> None:
     assert sheets.compare({"a": a, "b": b}, marks, tolerance_m=0.01)["pin"]["height_spread_m"] == pytest.approx(0.02)
     with pytest.raises(ValueError, match="profile"):
         sheets.reconstruct(b, a)
+
+
+def test_a_height_can_drift_across_views_even_with_each_inside_tolerance() -> None:
+    f = sheets.Frame((640, 800), (0, 0.8, 0), 400)
+    drawings = {
+        "f": sheets.Drawing("front", f, {"crown": (310, 114)}),
+        "s": sheets.Drawing("side", f, {"crown": (368, 126)}),
+        "p": sheets.Drawing("top", f, {"crown": (295, 181)}),
+    }
+    result = sheets.compare(drawings, {"crown": (0, 1.5, 0)}, tolerance_m=0.02, rows=["crown"])["crown"]
+    assert result["views"]["s"]["delta_px"] == (None, 6)
+    assert result["views"]["s"]["status"] == "inside"
+    assert result["views"]["p"]["status"] == "unknown"
+    assert result["height_spread_m"] == pytest.approx(0.03)
+    assert result["height_status"] == "outside"

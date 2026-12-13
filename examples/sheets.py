@@ -26,11 +26,17 @@ def prepare(base: Path, config: dict[str, Any], out: Path) -> None:
     guides = sheets.scaffold(t) | marks
     out.mkdir(parents=True, exist_ok=False)
     write(out / "plan.json", {"config": config, "frame": asdict(frame), "targets": t, "guide_m": guides})
+    checks = kata.conform(ch, profile)
+    borders = []
     for view in sheets.VIEWS:
         r = frame.clay(ch, view)
+        mask = r.channels["id"][..., 0] >= 0
+        if not mask.any() or mask[[0, -1], :].any() or mask[:, [0, -1]].any():
+            borders.append(view)
         (out / f"{view}.png").write_bytes(r.png("color"))
         prompt = sheets.brief(frame, [view], t, config["design"], marks=marks, head_only=config.get("head_only", False))
         (out / f"{view}.txt").write_text(prompt + "\n")
+    write(out / "preflight.json", {"base": checks, "empty_or_touching_border": borders})
     write(out / "observed.json", {key: {} for key in sheets.VIEWS})
 
 
@@ -42,7 +48,8 @@ def audit(out: Path) -> None:
     drawings = {v: sheets.Drawing(v, frame, pixels[v]) for v in sheets.VIEWS}
     measured = {v: sheets.measure(v, d.pixels, config.get("profile", "female")) for v, d in drawings.items()}
     tolerance = config.get("tolerance_heads", 0.06) * t["stature"] / t["heads_tall"]
-    residuals = sheets.compare(drawings, plan["guide_m"], tolerance_m=tolerance)
+    rows = config.get("rows", ["sole", "crown", "eyes", "mouth", "chin"])
+    residuals = sheets.compare(drawings, plan["guide_m"], tolerance_m=tolerance, rows=rows)
     write(out / "audit.json", {"ratios": measured, "anchors": residuals, "tolerance_m": tolerance})
 
 
