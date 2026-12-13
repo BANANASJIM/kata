@@ -202,8 +202,9 @@ def test_manifest_reports_defaults_and_suspect_weights() -> None:
     by_subject = {entry["subject"]: entry for entry in manifest}
     assert by_subject["not written"]["note"].startswith("springBone, lookAt, firstPerson")
     assert by_subject["expression eye.blink"]["kind"] == "suspect"
-    assert "pbrMetallicRoughness.metallicRoughnessTexture" in by_subject["material skin"]["note"]
-    assert "mtoon.shadingToonyFactor" in by_subject["material skin"]["note"]
+    notes = " ".join(entry["note"] for entry in manifest if entry["subject"] == "material skin")
+    assert "pbrMetallicRoughness.metallicRoughnessTexture" in notes
+    assert "mtoon.giEqualizationFactor" in notes
 
 
 TURN_AROUND = {"name": "turn", "bones": {"pelvis": {"axis": [0, 1, 0], "degrees": 180}}}

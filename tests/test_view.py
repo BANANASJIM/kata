@@ -13,7 +13,10 @@ from tests.helpers import PNG_MAGIC, crossed, data
 CHANNELS = {
     "color": (4, np.uint8),
     "linear": (4, np.float32),
-    "depth": (None, np.float32), "normal": (3, np.float32), "id": (2, np.int32)}
+    "depth": (None, np.float32),
+    "normal": (3, np.float32),
+    "id": (2, np.int32),
+}
 
 
 def draw(character: kata.Character, recipe: str | Mapping[str, Any], **kwargs: Any) -> kata.Render:  # noqa: ANN401
