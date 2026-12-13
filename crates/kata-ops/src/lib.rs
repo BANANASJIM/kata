@@ -1,3 +1,4 @@
+pub mod anatomy;
 mod conform;
 pub mod deform;
 pub mod face;
@@ -185,6 +186,9 @@ pub const OPS: &[OpSpec] = &[
     face::MEASURE,
     face::SHEET,
     face::COMPARE,
+    anatomy::DEFINITIONS,
+    anatomy::EXTRACT,
+    anatomy::OVERLAY,
     verify::VERIFY,
     conform::CONFORM,
     conform::DEFAULT_STANDARD,

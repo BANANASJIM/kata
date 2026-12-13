@@ -639,6 +639,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-anatomy"
+version = "0.1.0"
+dependencies = [
+ "glam 0.33.12",
+ "kata-lib",
+ "kata-model",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-annotate"
 version = "0.1.0"
 dependencies = [
@@ -781,6 +793,7 @@ dependencies = [
  "bytemuck",
  "glam 0.33.12",
  "image",
+ "kata-anatomy",
  "kata-annotate",
  "kata-check",
  "kata-conform",

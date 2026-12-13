@@ -13,6 +13,9 @@ __all__ = [
     "Render",
     "Report",
     "Skeleton",
+    "anatomy",
+    "anatomy_overlay",
+    "anatomy_standard",
     "annotate",
     "append_chains",
     "attach",
@@ -402,3 +405,19 @@ def follow(character: Character, path: str, was: Character) -> tuple[Character, 
 def clearance(
     character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
 ) -> tuple[Character, dict[str, Any]]: ...
+def anatomy_standard() -> dict[str, Any]: ...
+def anatomy(
+    character: Character,
+    target: str = "head",
+    parts: Sequence[str] | None = None,
+    hints: Mapping[str, Any] | None = None,
+    standard: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
+def anatomy_overlay(
+    character: Character,
+    report: Mapping[str, Any],
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: tuple[int, int] | Sequence[int] | None = None,
+    backend: str | None = None,
+    standard: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...

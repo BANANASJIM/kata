@@ -1,0 +1,196 @@
+{
+  "source": "Astra's prototype (Kata _local/anatomy/probe.py, 2026-12-12): metrics before any edit, rounded to 6 decimals",
+  "tolerance": {"E_mm": 0.01, "E": 0.0001, "ratio": 0.0001, "t": 1e-09},
+  "bases": {
+    "belle": {
+      "call": {
+        "parts": ["颜"]
+      },
+      "E_mm": 76.571,
+      "metrics": {
+        "head.eye_width": 0.428563,
+        "head.eye_aspect": 0.64136,
+        "head.eye_corner_depth": 0.116971,
+        "head.eye_to_nose": 0.306371,
+        "head.nose_projection": 0.306857,
+        "head.jaw_ratio": 0.644658,
+        "head.jaw_width": 0.914096,
+        "head.cheek_width": 1.417956,
+        "head.orbit_width": 1.577858,
+        "head.cheek_bow": 0.075709,
+        "head.cheek_peak": 0.53,
+        "head.brow_projection": 0.133714,
+        "head.nose_root_projection": 0.076582,
+        "head.muzzle_projection": 0.15918
+      }
+    },
+    "wise": {
+      "call": {
+        "parts": ["颜"]
+      },
+      "E_mm": 93.8755,
+      "metrics": {
+        "head.eye_width": 0.330617,
+        "head.eye_aspect": 0.401108,
+        "head.eye_corner_depth": 0.102847,
+        "head.eye_to_nose": 0.391979,
+        "head.nose_projection": 0.274964,
+        "head.jaw_ratio": 0.665938,
+        "head.jaw_width": 0.785648,
+        "head.cheek_width": 1.179761,
+        "head.orbit_width": 1.349264,
+        "head.cheek_bow": 0.073185,
+        "head.cheek_peak": 0.63,
+        "head.brow_projection": 0.156997,
+        "head.nose_root_projection": 0.075218,
+        "head.muzzle_projection": 0.121942
+      }
+    },
+    "xiangling": {
+      "call": {
+        "parts": ["面1"]
+      },
+      "E_mm": 82.1051,
+      "metrics": {
+        "head.eye_width": 0.452021,
+        "head.eye_aspect": 0.738156,
+        "head.eye_corner_depth": 0.131274,
+        "head.eye_to_nose": 0.308022,
+        "head.nose_projection": 0.259915,
+        "head.jaw_ratio": 0.664962,
+        "head.jaw_width": 0.967132,
+        "head.cheek_width": 1.454417,
+        "head.orbit_width": 1.652055,
+        "head.cheek_bow": 0.081798,
+        "head.cheek_peak": 0.52,
+        "head.brow_projection": 0.127872,
+        "head.nose_root_projection": 0.082813,
+        "head.muzzle_projection": 0.181391
+      }
+    },
+    "jingliu": {
+      "call": {
+        "parts": ["脸"]
+      },
+      "E_mm": 78.4261,
+      "metrics": {
+        "head.eye_width": 0.470087,
+        "head.eye_aspect": 0.514019,
+        "head.eye_corner_depth": 0.130089,
+        "head.eye_to_nose": 0.280393,
+        "head.nose_projection": 0.319304,
+        "head.jaw_ratio": 0.602105,
+        "head.jaw_width": 0.817658,
+        "head.cheek_width": 1.357999,
+        "head.orbit_width": 1.581254,
+        "head.cheek_bow": 0.081235,
+        "head.cheek_peak": 0.54,
+        "head.brow_projection": 0.124178,
+        "head.nose_root_projection": 0.112689,
+        "head.muzzle_projection": 0.140028
+      }
+    },
+    "Vita": {
+      "call": {
+        "parts": ["Face.F00_000_00_Face_00_SKIN"]
+      },
+      "E_mm": 91.3695,
+      "metrics": {
+        "head.eye_width": 0.449757,
+        "head.eye_aspect": 0.708824,
+        "head.eye_corner_depth": 0.171668,
+        "head.eye_to_nose": 0.333625,
+        "head.nose_projection": 0.270654,
+        "head.jaw_ratio": 0.643052,
+        "head.jaw_width": 0.953573,
+        "head.cheek_width": 1.482885,
+        "head.orbit_width": 1.652439,
+        "head.cheek_bow": 0.072881,
+        "head.cheek_peak": 0.57,
+        "head.brow_projection": 0.079433,
+        "head.nose_root_projection": 0.059211,
+        "head.muzzle_projection": 0.166204
+      }
+    },
+    "Sendagaya_Shino": {
+      "call": {
+        "parts": ["Face.F00_000_00_Face_00_SKIN"]
+      },
+      "E_mm": 92.0148,
+      "metrics": {
+        "head.eye_width": 0.400221,
+        "head.eye_aspect": 0.730162,
+        "head.eye_corner_depth": 0.154581,
+        "head.eye_to_nose": 0.377592,
+        "head.nose_projection": 0.26167,
+        "head.jaw_ratio": 0.609747,
+        "head.jaw_width": 0.890992,
+        "head.cheek_width": 1.46125,
+        "head.orbit_width": 1.618451,
+        "head.cheek_bow": 0.08811,
+        "head.cheek_peak": 0.61,
+        "head.brow_projection": 0.07534,
+        "head.nose_root_projection": 0.050106,
+        "head.muzzle_projection": 0.163488
+      }
+    },
+    "Vivi": {
+      "call": {
+        "parts": ["Face.F00_000_00_Face_00_SKIN"]
+      },
+      "E_mm": 79.7817,
+      "metrics": {
+        "head.eye_width": 0.440968,
+        "head.eye_aspect": 0.904592,
+        "head.eye_corner_depth": 0.172356,
+        "head.eye_to_nose": 0.275651,
+        "head.nose_projection": 0.272775,
+        "head.jaw_ratio": 0.708913,
+        "head.jaw_width": 1.094041,
+        "head.cheek_width": 1.543266,
+        "head.orbit_width": 1.676132,
+        "head.cheek_bow": 0.066927,
+        "head.cheek_peak": 0.5,
+        "head.brow_projection": 0.060715,
+        "head.nose_root_projection": 0.038599,
+        "head.muzzle_projection": 0.160782
+      }
+    },
+    "procedural": {
+      "call": {
+        "parts": ["body"],
+        "hints": {
+          "eyes": {"L": "eye.L", "R": "eye.R"},
+          "mouth": "mouth"
+        }
+      },
+      "E_mm": 75.7466,
+      "metrics": {
+        "head.eye_width": 0.583224,
+        "head.eye_aspect": 0.667255,
+        "head.eye_corner_depth": 0.286762,
+        "head.eye_to_nose": 0.366123,
+        "head.nose_projection": 0.154844,
+        "head.jaw_ratio": 0.625505,
+        "head.jaw_width": 0.899429,
+        "head.cheek_width": 1.437925,
+        "head.orbit_width": 1.720526,
+        "head.cheek_bow": 0.041176,
+        "head.cheek_peak": 0.59,
+        "head.brow_projection": 0.011054,
+        "head.nose_root_projection": 0.012797,
+        "head.muzzle_projection": 0.045812
+      },
+      "flagged": {
+        "head.eye_width": "above",
+        "head.eye_corner_depth": "above",
+        "head.eye_to_nose": "above",
+        "head.brow_projection": "below",
+        "head.nose_projection": "below",
+        "head.muzzle_projection": "below",
+        "head.cheek_bow": "below"
+      },
+      "within": ["head.jaw_ratio", "head.cheek_peak"]
+    }
+  }
+}

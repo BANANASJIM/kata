@@ -17,6 +17,7 @@ kata-export.workspace = true
 kata-hair.workspace = true
 kata-garment.workspace = true
 kata-face.workspace = true
+kata-anatomy.workspace = true
 glam.workspace = true
 kata-check.workspace = true
 kata-conform.workspace = true

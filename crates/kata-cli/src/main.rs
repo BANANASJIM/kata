@@ -152,6 +152,24 @@ const VERBS: &[Verb] = &[
         flags: &["path", "surface", "clearance", "region"],
     },
     Verb {
+        words: "anatomy standard",
+        ops: &["anatomy_standard"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "anatomy extract",
+        ops: &["anatomy", "load"],
+        positional: &["file"],
+        flags: &["target", "parts", "hints", "standard"],
+    },
+    Verb {
+        words: "anatomy overlay",
+        ops: &["anatomy_overlay", "load"],
+        positional: &["file", "png"],
+        flags: &["report", "views", "size", "backend", "standard"],
+    },
+    Verb {
         words: "parts list",
         ops: &["parts", "load"],
         positional: &["file"],
@@ -505,6 +523,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
             face(verb.words, &load(positional[0])?, &positional, &flags)?
         }
+        "anatomy standard" => kata_ops::from_json("bundled anatomy standard", kata_ops::anatomy::STANDARD)?,
+        "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         _ => kata_ops::spec(),
     };
     if piped {
@@ -667,6 +687,42 @@ fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format
     } else {
         Err(Failure::Unmet(output))
     }
+}
+
+fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let standard = kata_ops::anatomy::standard(read_json(flags, "standard")?)?;
+    if words == "anatomy extract" {
+        let parts: Option<Vec<String>> = json_flag(flags, "parts")?;
+        let target = flags.get("target").map_or("head", String::as_str);
+        let hints = read_json(flags, "hints")?.unwrap_or_default();
+        return Ok(json!(kata_ops::anatomy::extract(
+            tree, target, parts, &hints, &standard
+        )?));
+    }
+    let report = needed(flags, "report", words)?;
+    let views: Option<Vec<Value>> = json_flag(flags, "views")?;
+    let views = views
+        .map(|views| {
+            views
+                .iter()
+                .map(|view| {
+                    view.as_str()
+                        .map_or_else(|| kata_ops::from_json("--views", &view.to_string()), kata_ops::recipe)
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    let request = kata_ops::anatomy::Overlay {
+        views: views.as_deref(),
+        size: json_flag(flags, "size")?,
+        backend: flags
+            .get("backend")
+            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
+            .transpose()?,
+    };
+    let (png, data) = kata_ops::anatomy::overlay(tree, &report, &request, &standard)?;
+    write(files[1], &png)?;
+    Ok(data)
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

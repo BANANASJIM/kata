@@ -1,0 +1,200 @@
+use std::collections::BTreeMap;
+
+use glam::DVec3;
+use kata_model::{Anchor, PartTree, SemanticPath};
+
+use crate::{Error, Positions};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub tri: usize,
+    pub bary: [f64; 3],
+    pub p: DVec3,
+}
+
+pub struct Surface {
+    pub parts: Vec<SemanticPath>,
+    pub world: Vec<DVec3>,
+    pub at: Vec<DVec3>,
+    pub tris: Vec<[usize; 3]>,
+    pub origin: Vec<(usize, u32)>,
+    pub morphs: BTreeMap<String, Vec<DVec3>>,
+    pub landmarks: BTreeMap<String, Hit>,
+    remap: Vec<u32>,
+    corner: Vec<Option<(usize, usize)>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Frame {
+    pub origin: DVec3,
+    pub scale: f64,
+}
+
+impl Frame {
+    pub fn local(&self, p: DVec3) -> DVec3 {
+        (p - self.origin) / self.scale
+    }
+}
+
+impl Surface {
+    pub fn new(tree: &PartTree, positions: &Positions, parts: &[SemanticPath]) -> Result<Self, Error> {
+        let mut surface = Self {
+            parts: parts.to_vec(),
+            world: Vec::new(),
+            at: Vec::new(),
+            tris: Vec::new(),
+            origin: Vec::new(),
+            morphs: BTreeMap::new(),
+            landmarks: BTreeMap::new(),
+            remap: Vec::new(),
+            corner: Vec::new(),
+        };
+        for (index, path) in parts.iter().enumerate() {
+            let mesh = &tree.parts[path];
+            let column = positions
+                .get(path)
+                .ok_or_else(|| Error(format!("no positions for part {path}")))?;
+            let offset = surface.world.len();
+            let tri_offset = surface.tris.len();
+            surface
+                .world
+                .extend(column.iter().map(|&p| DVec3::from(p.map(f64::from))));
+            for (name, morph) in &mesh.morphs {
+                let deltas = surface.morphs.entry(name.clone()).or_default();
+                deltas.resize(offset, DVec3::ZERO);
+                deltas.extend(morph.positions.iter().map(|&d| DVec3::from(d.map(f64::from))));
+            }
+            surface
+                .tris
+                .extend(mesh.indices.iter().map(|face| face.map(|v| v as usize + offset)));
+            surface
+                .origin
+                .extend((0_u32..).take(mesh.indices.len()).map(|face| (index, face)));
+            for (name, anchor) in &mesh.landmarks {
+                let hit = surface.anchor(tri_offset + anchor.face as usize, *anchor);
+                surface.landmarks.insert(name.clone(), hit);
+            }
+        }
+        let count = surface.world.len();
+        for deltas in surface.morphs.values_mut() {
+            deltas.resize(count, DVec3::ZERO);
+        }
+        surface.remap = kata_lib::mesh::position_remap(&surface.single());
+        surface.corner = vec![None; count];
+        for (tri, face) in surface.tris.iter().enumerate() {
+            for (slot, &vertex) in face.iter().enumerate() {
+                surface.corner[surface.remap[vertex] as usize].get_or_insert((tri, slot));
+            }
+        }
+        surface.at.clone_from(&surface.world);
+        Ok(surface)
+    }
+
+    fn anchor(&self, tri: usize, anchor: Anchor) -> Hit {
+        let bary = anchor.barycentric.map(f64::from);
+        let p = self.tris[tri].iter().zip(bary).map(|(&v, w)| self.world[v] * w).sum();
+        Hit { tri, bary, p }
+    }
+
+    pub fn reframe(&mut self, frame: Frame) {
+        self.at = self.world.iter().map(|&p| frame.local(p)).collect();
+        for hit in self.landmarks.values_mut() {
+            hit.p = frame.local(hit.p);
+        }
+    }
+
+    pub fn vertex(&self, vertex: usize) -> Hit {
+        let (tri, slot) = self.corner[self.remap[vertex] as usize].expect("loop vertices lie on faces");
+        let mut bary = [0.0; 3];
+        bary[slot] = 1.0;
+        Hit {
+            tri,
+            bary,
+            p: self.at[vertex],
+        }
+    }
+
+    pub fn locate(&self, hit: &Hit) -> Hit {
+        let p = self.tris[hit.tri]
+            .iter()
+            .zip(hit.bary)
+            .map(|(&v, w)| self.at[v] * w)
+            .sum();
+        Hit { p, ..*hit }
+    }
+
+    pub fn used(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.world.len()).filter(|&v| self.corner[v].is_some())
+    }
+
+    pub fn anchor_of(&self, hit: &Hit) -> (SemanticPath, u32, DVec3) {
+        let (part, face) = self.origin[hit.tri];
+        let world = self.tris[hit.tri]
+            .iter()
+            .zip(hit.bary)
+            .map(|(&v, w)| self.world[v] * w)
+            .sum();
+        (self.parts[part].clone(), face, world)
+    }
+
+    fn single(&self) -> Vec<[f32; 3]> {
+        #[allow(clippy::cast_possible_truncation)]
+        self.world.iter().map(|p| p.to_array().map(|c| c as f32)).collect()
+    }
+
+    pub fn loops(&self) -> Vec<Vec<usize>> {
+        #[allow(clippy::cast_possible_truncation)]
+        let faces: Vec<[u32; 3]> = self.tris.iter().map(|t| t.map(|v| v as u32)).collect();
+        kata_lib::mesh::boundary_loops(&self.single(), &faces)
+            .into_iter()
+            .map(|chain| chain.into_iter().map(|v| v as usize).collect())
+            .collect()
+    }
+
+    pub fn slice(&self, axis: usize, level: f64) -> Vec<[Hit; 2]> {
+        let mut segments = Vec::new();
+        for (tri, face) in self.tris.iter().enumerate() {
+            let above = face.map(|v| self.at[v][axis] > level);
+            let count = above.iter().filter(|&&a| a).count();
+            if count == 0 || count == 3 {
+                continue;
+            }
+            let odd = (0..3).find(|&i| above[i] == (count == 1)).expect("one corner is alone");
+            let a = self.at[face[odd]];
+            let end = |step: usize| {
+                let other = (odd + step) % 3;
+                let b = self.at[face[other]];
+                let w = (level - a[axis]) / (b[axis] - a[axis]);
+                let mut bary = [0.0; 3];
+                bary[odd] = 1.0 - w;
+                bary[other] = w;
+                Hit {
+                    tri,
+                    bary,
+                    p: a + (b - a) * w,
+                }
+            };
+            segments.push([end(1), end(2)]);
+        }
+        segments
+    }
+}
+
+pub fn cut(segments: &[[Hit; 2]], axis: usize, level: f64) -> Vec<Hit> {
+    segments
+        .iter()
+        .filter(|[a, b]| (a.p[axis] <= level) != (b.p[axis] <= level))
+        .map(|[a, b]| {
+            let w = (level - a.p[axis]) / (b.p[axis] - a.p[axis]);
+            let mut bary = [0.0; 3];
+            for (slot, value) in bary.iter_mut().enumerate() {
+                *value = (b.bary[slot] - a.bary[slot]).mul_add(w, a.bary[slot]);
+            }
+            Hit {
+                tri: a.tri,
+                bary,
+                p: a.p + (b.p - a.p) * w,
+            }
+        })
+        .collect()
+}

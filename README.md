@@ -210,4 +210,13 @@ kata deform run base.glb - --field=field.json --controls=controls.json |
 
 The dressed `anime_female` fixture kept 46 problems before and after a 20 mm knee drop, with no increases through the squat sequence on either the field-carried or refitted path. This is one tested size and outfit. The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.
 
+## Anatomy
+
+`kata.anatomy(character, parts=[...])` reads the head the way an artist draws it, on any topology. The scale is E, from the chin bottom to the line through both eye openings, so hair does not change it. The eye openings come from boundary loops mirrored about x = 0 and confirmed by a morph that closes both. On a closed head, name landmarks on them with `hints={"eyes": {"L": "eye.L", "R": "eye.R"}}`. The report lists landmarks as surface anchors `(part, face, barycentric)` and curves: the openings, the midline profile, the 45 degree cheek lines and the front contours. It also lists horizontal sections and metrics in E with confidence and evidence, plus where each metric sits in the pooled band of 57 game characters. Anything without evidence is `{"unknown": reason}`. Every rule, window and band is data in `kata.anatomy_standard()`. `kata.anatomy_overlay(character, report)` draws the curves and landmarks over front, side and 45 degree renders.
+
+```sh
+kata anatomy extract head.glb --parts='["head.face"]' | jq '.metrics["head.cheek_bow"]'
+kata anatomy overlay head.glb overlay.png --report=report.json
+```
+
 License: GPL-3.0-or-later.
