@@ -492,7 +492,9 @@ base, _ = kata.load("base.glb")
 draft = eyes.fit_front(
     [(20, 51), (41, 29), (70, 22), (103, 30), (120, 45)],
     [(20, 51), (40, 73), (68, 80), (100, 70), (120, 45)],
-    iris=(36, 15, 98, 83), pupil=(59, 38, 75, 60), glints=[(46, 34, 54, 40)],
+    iris=(36, 15, 98, 83),
+    pupil=(59, 38, 75, 60),
+    glints=[(46, 34, 54, 40)],
 )
 design = replace(draft, iris_wrap=0.75, blink_arc=0.04, lower_lift=0.05)
 head = eyes.with_radius(eyes.build(base, design), 1.0)
