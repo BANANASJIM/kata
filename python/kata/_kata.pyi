@@ -84,6 +84,7 @@ __all__ = [
     "retarget",
     "review",
     "review_depth",
+    "review_exposure",
     "review_metrics",
     "review_overlay",
     "review_relief",
@@ -490,6 +491,16 @@ def review(
     scale: float | None = None,
     hide: Sequence[str] | None = None,
     guide: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def review_exposure(
+    character: Character,
+    *,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    rules: Mapping[str, Mapping[str, Any]] | None = None,
+    poses: Sequence[Mapping[str, Any]] | None = None,
+    hide: Sequence[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def review_turnaround(
     character: Character,

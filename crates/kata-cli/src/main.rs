@@ -329,6 +329,12 @@ const VERBS: &[Verb] = &[
         flags: &["view", "size", "backend", "hide"],
     },
     Verb {
+        words: "review exposure",
+        ops: &["review_exposure", "load"],
+        positional: &["file", "png"],
+        flags: &["views", "size", "backend", "rules", "poses", "hide"],
+    },
+    Verb {
         words: "review ranges",
         ops: &["range_guide", "load"],
         positional: &["file"],
@@ -775,6 +781,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "review ranges" => {
             kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
         }
+        "review exposure" => exposure(&load(positional[0])?, &positional, &flags)?,
         "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" | "hair review"
         | "review turnaround" => review(verb.words, &load(positional[0])?, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
@@ -1201,6 +1208,27 @@ fn review(
         }
         _ => written_png(files[1], kata_ops::review::review(tree, &request)?)?,
     })
+}
+
+fn exposure(tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let views: Option<Vec<Value>> = json_flag(flags, "views")?;
+    let rules = json_flag(flags, "rules")?;
+    let poses: Option<Vec<kata_ops::Pose>> = json_flag(flags, "poses")?;
+    let hide: Option<Vec<String>> = json_flag(flags, "hide")?;
+    written_png(
+        files[1],
+        kata_ops::review::expose::review(
+            tree,
+            &kata_ops::review::expose::Request {
+                views: views.as_deref(),
+                size: json_flag(flags, "size")?,
+                backend: named(flags, "backend")?,
+                rules: rules.as_ref(),
+                poses: poses.as_deref(),
+                hide: hide.as_deref(),
+            },
+        )?,
+    )
 }
 
 fn written_png(file: &str, (png, data): (Vec<u8>, Value)) -> Result<Value, Failure> {

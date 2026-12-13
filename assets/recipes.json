@@ -61,6 +61,9 @@
     "pitch_n20": {"direction": [0, -0.34202, 0.939693], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "yaw_p90": {"direction": [1.0, 0, 0.0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "yaw_n90": {"direction": [-1.0, 0, 0.0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_180": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_p135": {"direction": [0.707107, 0, -0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_n135": {"direction": [-0.707107, 0, -0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "head_front": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_yaw_p30": {"direction": [0.5, 0, 0.866025], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_yaw_n30": {"direction": [-0.5, 0, 0.866025], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
@@ -70,6 +73,9 @@
     "head_yaw_n60": {"direction": [-0.866025, 0, 0.5], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_yaw_p90": {"direction": [1.0, 0, 0.0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_yaw_n90": {"direction": [-1.0, 0, 0.0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
+    "head_yaw_p135": {"direction": [0.707107, 0, -0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
+    "head_yaw_n135": {"direction": [-0.707107, 0, -0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
+    "head_yaw_180": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_pitch_p20": {"direction": [0, 0.34202, 0.939693], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1},
     "head_pitch_n20": {"direction": [0, -0.34202, 0.939693], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1}
   }

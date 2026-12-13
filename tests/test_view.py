@@ -233,9 +233,10 @@ def test_review_angles_are_bundled_recipes_that_turn_the_view(sample_glb: Path) 
     character, _ = kata.load(sample_glb)
     recipes = kata.default_recipes()["recipes"]
     angles = [name for name in recipes if name.startswith(("yaw_", "pitch_", "head_"))]
-    turns = [f"{side}{degrees}" for side in "pn" for degrees in (30, 45, 60, 90)]
-    expected = [f"yaw_{turn}" for turn in turns] + ["pitch_p20", "pitch_n20"]
-    expected += ["head_front", "head_pitch_p20", "head_pitch_n20"] + [f"head_yaw_{turn}" for turn in turns]
+    turns = [f"{side}{degrees}" for side in "pn" for degrees in (30, 45, 60, 90, 135)]
+    expected = [f"yaw_{turn}" for turn in turns] + ["yaw_180", "pitch_p20", "pitch_n20"]
+    expected += ["head_front", "head_yaw_180", "head_pitch_p20", "head_pitch_n20"]
+    expected += [f"head_yaw_{turn}" for turn in turns]
     assert sorted(angles) == sorted(expected)
     body = [tuple(recipes[name]["direction"]) for name in ["front", *angles] if not name.startswith("head_")]
     assert len(set(body)) == len(body)

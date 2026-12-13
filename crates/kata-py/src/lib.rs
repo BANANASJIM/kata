@@ -1515,6 +1515,40 @@ fn review_relief<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, *, views=None, size=None, backend=None, rules=None, poses=None, hide=None))]
+#[allow(clippy::too_many_arguments)]
+fn review_exposure<'py>(
+    py: Python<'py>,
+    character: &Character,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    rules: Option<&Bound<'py, PyAny>>,
+    poses: Option<&Bound<'py, PyAny>>,
+    hide: Option<Vec<String>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let args = review_args(views, None, None, hide, size, backend, None)?;
+    let rules: Option<BTreeMap<String, kata_ops::review::expose::Rule>> = from_python_opt(rules, "rules")?;
+    let poses: Option<Vec<kata_ops::Pose>> = from_python_opt(poses, "poses")?;
+    let (png, data) = py
+        .detach(|| {
+            kata_ops::review::expose::review(
+                &character.0,
+                &kata_ops::review::expose::Request {
+                    views: args.views.as_deref(),
+                    size: args.size,
+                    backend: args.backend,
+                    rules: rules.as_ref(),
+                    poses: poses.as_deref(),
+                    hide: args.hide.as_deref(),
+                },
+            )
+        })
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
+#[pyfunction]
 #[pyo3(signature = (character, reference=None, *, views=None, size=None, backend=None, layers=None, features=None, scale=None, hide=None, guide=None))]
 #[allow(clippy::too_many_arguments)]
 fn review<'py>(
@@ -2615,6 +2649,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(triage, module)?)?;
     module.add_function(wrap_pyfunction!(review_relief, module)?)?;
     module.add_function(wrap_pyfunction!(review, module)?)?;
+    module.add_function(wrap_pyfunction!(review_exposure, module)?)?;
     module.add_function(wrap_pyfunction!(review_turnaround, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;

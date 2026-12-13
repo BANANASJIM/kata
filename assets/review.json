@@ -7,7 +7,10 @@
   "views": [
     "head_front",
     "head_yaw_p45",
-    "head_yaw_n45"
+    "head_yaw_n45",
+    "head_yaw_180",
+    "head_yaw_p135",
+    "head_yaw_n135"
   ],
   "settings": {
     "scale_mm": 1.0,

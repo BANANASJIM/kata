@@ -1,0 +1,33 @@
+{
+  "size": [1024, 1024],
+  "shading": "clay",
+  "views": ["front", "yaw_p45", "yaw_p90", "yaw_p135", "back", "yaw_n135", "yaw_n90", "yaw_n45"],
+  "dim": 0.6,
+  "expand": 1,
+  "worst": 5,
+  "faces": 8,
+  "facing_min": 0.05,
+  "speckle": {
+    "tolerance_mm": 1.0,
+    "neighbors": 3,
+    "color": [255, 214, 0]
+  },
+  "rules": {
+    "skin_under_garment": {
+      "covered": ["body"],
+      "cover": ["dress.*", "garment.*"],
+      "enclosed": { "reach": 0.04, "directions": 5, "behind_mm": 5.0 },
+      "color": [255, 60, 60]
+    },
+    "scalp_under_hair": {
+      "covered": ["head.scalp"],
+      "cover": ["hair.*"],
+      "color": [255, 0, 200]
+    },
+    "inside_of_garment": {
+      "covered": ["dress.*", "garment.*"],
+      "back_faces": true,
+      "color": [0, 200, 255]
+    }
+  }
+}
