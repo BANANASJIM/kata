@@ -1,18 +1,17 @@
-import json
 import os
 import time
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
+from tests.helpers import data
 
 pytestmark = pytest.mark.local_resource
 
 X = [1, 0, 0]
-MAPPING = json.loads((Path(__file__).parent / "data" / "perlica-mapping.json").read_text())
+MAPPING = data("perlica-mapping")
 BASE = {"part": "07_Coat_Ribbon", "region": "epaulet_base", "joint": "UpperArm.L", "tolerance": 0.002}
 
 

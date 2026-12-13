@@ -10,12 +10,19 @@ Anchor = tuple[int, tuple[float, float, float]]
 Joints = dict[str, tuple[str | None, list[float]]]
 SIDES = (("L", 1.0), ("R", -1.0))
 RING = 12
+AIMS = {aim["joint"]: aim for aim in kata.default_standard()["rest"]["aims"]}
+ARM = math.radians(AIMS["upper_arm.L"]["down"])
+SPREAD = math.radians(AIMS["thigh.L"]["out"])
 
 
-def skeleton(joints: Joints) -> kata.Skeleton:
+def turned(points: np.ndarray, *, turn: bool) -> np.ndarray:
+    return points * np.array([-1.0, 1.0, -1.0]) if turn else points
+
+
+def skeleton(joints: Joints, *, turn: bool = False) -> kata.Skeleton:
     names = list(joints)
     parents = [names.index(parent) if parent else -1 for parent, _ in joints.values()]
-    world = np.array([position for _, position in joints.values()])
+    world = turned(np.array([position for _, position in joints.values()]), turn=turn)
     local = world - np.where(np.array(parents)[:, None] >= 0, world[parents], 0.0)
     binds = np.tile(np.eye(4), (len(names), 1, 1))
     binds[:, :3, 3] = -world
@@ -29,9 +36,22 @@ def anchor(faces: np.ndarray, vertex: int) -> Anchor:
     return face, weights  # type: ignore[return-value]
 
 
-def rigid(positions: np.ndarray, faces: list[list[int]], joint: int) -> kata.Part:
+def rigid(
+    positions: np.ndarray | list[list[float]],
+    faces: np.ndarray | list[list[int]],
+    joint: int,
+    *,
+    turn: bool = False,
+    landmarks: dict[str, Anchor] | None = None,
+) -> kata.Part:
     count = len(positions)
-    return kata.Part(positions, faces, joints=[[joint, 0, 0, 0]] * count, weights=[[1.0, 0.0, 0.0, 0.0]] * count)
+    return kata.Part(
+        turned(np.array(positions, dtype=np.float64), turn=turn),
+        faces,
+        joints=[[joint, 0, 0, 0]] * count,
+        weights=[[1.0, 0.0, 0.0, 0.0]] * count,
+        landmarks=landmarks,
+    )
 
 
 # A face: a grid whose eyes and mouth are slits (vertex rows split in two), opened into lids and lips.
@@ -159,11 +179,10 @@ def figure_joints() -> Joints:
         "neck": ("chest", [0.0, 1.3, 0.0]),
         "head": ("neck", [0.0, 1.36, 0.0]),
     }
-    arm = math.radians(40)
     for side, sign in SIDES:
         upper = [sign * 0.17, 1.25, 0.0]
-        fore = [upper[0] + sign * 0.22 * math.cos(arm), upper[1] - 0.22 * math.sin(arm), 0.0]
-        hand = [fore[0] + sign * 0.2 * math.cos(arm), fore[1] - 0.2 * math.sin(arm), 0.0]
+        fore = [upper[0] + sign * 0.22 * math.cos(ARM), upper[1] - 0.22 * math.sin(ARM), 0.0]
+        hand = [fore[0] + sign * 0.2 * math.cos(ARM), fore[1] - 0.2 * math.sin(ARM), 0.0]
         joints |= {
             f"clavicle.{side}": ("chest", [sign * 0.04, 1.25, 0.0]),
             f"upper_arm.{side}": (f"clavicle.{side}", upper),
@@ -181,7 +200,7 @@ def figure_joints() -> Joints:
                 along = 0.03 + 0.02 * link
                 joints[name] = (
                     parent,
-                    [hand[0] + sign * along * math.cos(arm), hand[1] - along * math.sin(arm), offset],
+                    [hand[0] + sign * along * math.cos(ARM), hand[1] - along * math.sin(ARM), offset],
                 )
                 parent = name
     return joints

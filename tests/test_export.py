@@ -1,6 +1,5 @@
 import json
 import subprocess
-from base64 import b64decode
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,85 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-
-PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==")
-TOOLS = Path(__file__).parent.parent / "tools"
-
-JOINTS = {
-    "pelvis": ("Hips", None, [0.0, 1.0, 0.0]),
-    "spine": ("Spine", "pelvis", [0.0, 0.2, 0.0]),
-    "upper_chest": ("UpperChest", "spine", [0.0, 0.1, 0.0]),
-    "head": ("Head", "spine", [0.0, 0.5, 0.0]),
-    "upper_arm.L": ("UpperArm.L", "spine", [0.2, 0.4, 0.0]),
-    "forearm.L": ("LowerArm.L", "upper_arm.L", [0.3, 0.0, 0.0]),
-    "hand.L": ("Hand.L", "forearm.L", [0.3, 0.0, 0.0]),
-    "upper_arm.R": ("UpperArm.R", "spine", [-0.2, 0.4, 0.0]),
-    "forearm.R": ("LowerArm.R", "upper_arm.R", [-0.3, 0.0, 0.0]),
-    "hand.R": ("Hand.R", "forearm.R", [-0.3, 0.0, 0.0]),
-    "thigh.L": ("Thigh.L", "pelvis", [0.1, -0.05, 0.0]),
-    "shin.L": ("Shin.L", "thigh.L", [0.0, -0.45, 0.0]),
-    "foot.L": ("Foot.L", "shin.L", [0.0, -0.45, 0.0]),
-    "thigh.R": ("Thigh.R", "pelvis", [-0.1, -0.05, 0.0]),
-    "shin.R": ("Shin.R", "thigh.R", [0.0, -0.45, 0.0]),
-    "foot.R": ("Foot.R", "shin.R", [0.0, -0.45, 0.0]),
-}
-BONES = {bone: joint for bone, (joint, _, _) in JOINTS.items() if bone != "upper_chest"}
-META = {"name": "Synthetic", "authors": ["tests"]}
-
-MATERIAL = {
-    "pbrMetallicRoughness": {"baseColorFactor": [1, 0.9, 0.8, 1], "baseColorTexture": {"image": "albedo"}},
-    "doubleSided": True,
-    "mtoon": {
-        "shadeColorFactor": [0.6, 0.5, 0.5],
-        "shadeMultiplyTexture": {"image": "albedo"},
-        "shadingShiftTexture": {"image": "albedo", "scale": 0.5},
-        "outlineWidthMode": "worldCoordinates",
-        "outlineWidthFactor": 0.002,
-        "outlineColorFactor": [0, 0, 0],
-    },
-}
-
-
-def humanoid(joints: dict[str, tuple[str, str | None, list[float]]] = JOINTS) -> kata.Character:
-    names = [joint for joint, _, _ in joints.values()]
-    parents = [-1 if parent is None else list(joints).index(parent) for _, parent, _ in joints.values()]
-    offsets = np.array([offset for _, _, offset in joints.values()], dtype=np.float32)
-    world = offsets.copy()
-    for index, parent in enumerate(parents):
-        if parent >= 0:
-            world[index] += world[parent]
-    binds = np.tile(np.eye(4, dtype=np.float32), (len(names), 1, 1))
-    binds[:, :3, 3] = -world
-    skeleton = kata.Skeleton(names, parents, offsets, [[0, 0, 0, 1]] * len(names), [[1, 1, 1]] * len(names), binds)
-    face = kata.Part(
-        positions=[[0, 1.6, 0], [0.1, 1.6, 0], [0, 1.7, 0], [0.1, 1.7, 0]],
-        indices=[[0, 1, 2], [2, 1, 3]],
-        uvs=[[0, 0], [1, 0], [0, 1], [1, 1]],
-        joints=[[names.index("Head"), 0, 0, 0]] * 4,
-        weights=[[1, 0, 0, 0]] * 4,
-        morphs={"blink": kata.Morph([[0, -0.01, 0]] * 4)},
-        attributes={"_face_source": [[1.0]] * 4},
-        regions={"scalp": [0]},
-        material="skin",
-    )
-    return (
-        kata.Character()
-        .with_skeleton(skeleton)
-        .with_image("albedo", PNG, "image/png")
-        .with_material("skin", MATERIAL)
-        .with_part("head.face", face)
-    )
-
-
-def run(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
-
-
-def validate(file: Path) -> dict[str, Any]:
-    result = run(["node", str(TOOLS / "vrm-validator" / "validate.mjs"), str(file)])
-    report: dict[str, Any] = json.loads(result.stdout)
-    assert result.returncode == 0, [m for m in report["issues"]["messages"] if m["severity"] == 0]
-    return report
+from tests.helpers import BONES, JOINTS, MATERIAL, META, PNG, humanoid, validate
 
 
 def test_materials_round_trip_bit_identically(tmp_path: Path) -> None:
@@ -212,25 +133,19 @@ def test_profile_is_data(tmp_path: Path) -> None:
         kata.export(humanoid(), str(custom), {"bones": BONES}, META)
 
 
-def test_cli_exports_and_prints_the_manifest(tmp_path: Path, binary: Path) -> None:
+def test_cli_exports_and_prints_the_manifest(
+    tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]]
+) -> None:
     glb, out = tmp_path / "in.glb", tmp_path / "out.vrm"
     humanoid().save(glb)
     (tmp_path / "mapping.json").write_text(json.dumps({"bones": BONES}))
     (tmp_path / "meta.json").write_text(json.dumps(META))
-    command = [
-        str(binary),
-        "model",
-        "export",
-        str(glb),
-        str(out),
-        "--profile=vrm1",
-        f"--mapping={tmp_path / 'mapping.json'}",
-    ]
-    result = run([*command, f"--meta={tmp_path / 'meta.json'}", "--format=jsonl"])
+    command = ["model", "export", glb, out, "--profile=vrm1", f"--mapping={tmp_path / 'mapping.json'}"]
+    result = cli(*command, f"--meta={tmp_path / 'meta.json'}", "--format=jsonl")
     assert result.returncode == 0, result.stderr
     assert {json.loads(line)["subject"] for line in result.stdout.splitlines()} >= {"not written", "skeleton"}
     validate(out)
-    failed = run(command)
+    failed = cli(*command)
     assert failed.returncode == 2
     assert "meta needs name, authors" in json.loads(failed.stderr)["message"]
 

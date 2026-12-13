@@ -1,5 +1,7 @@
 import json
 import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -7,11 +9,8 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import POSES, crossed
 
-POSES = {
-    "schema": 2,
-    "poses": [{"name": "rest"}, {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}}],
-}
 MAPPING = {
     "bones": {"head": "head", "neck": "spine"},
     "expressions": {"eye.blink": [{"part": "body", "morph": "blink", "weight": 1.0}]},
@@ -20,13 +19,6 @@ RELATIONS = {
     "allowed_contacts": [{"a": "hair", "b": "hair"}],
     "rigid_attachments": [{"part": "body", "joint": "hips", "tolerance": 0.001}],
 }
-
-
-def crossed(sample_glb: Path) -> kata.Character:
-    character, _ = kata.load(sample_glb)
-    tail = character.part("hair.tail")
-    upright = [[0.04, 1.45, -0.05], [0.04, 1.45, 0.05], [0.04, 1.65, -0.05], [0.04, 1.65, 0.05]]
-    return character.with_part("hair.tail", tail.replace(positions=upright))
 
 
 def pairs(report: dict[str, Any]) -> list[tuple[str, str, str, str]]:
@@ -92,12 +84,12 @@ def test_wrong_shapes_say_where(sample_glb: Path) -> None:
         kata.check(character, poses=flat)
 
 
-def test_cli_check_prints_the_report_and_exits_3_on_problems(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_check_prints_the_report_and_exits_3_on_problems(
+    sample_glb: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
+) -> None:
     (tmp_path / "poses.json").write_text(json.dumps(POSES))
     crossed(sample_glb).save(tmp_path / "crossed.glb")
-
-    def run(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([binary, *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
+    run = partial(cli, cwd=tmp_path)
 
     assert run("check", "run", str(sample_glb), "--poses=poses.json").returncode == 0
     first = run("check", "run", "crossed.glb", "--poses=poses.json")
@@ -111,10 +103,12 @@ def test_cli_check_prints_the_report_and_exits_3_on_problems(sample_glb: Path, t
     assert lines[0].split(",")[:4] == ["pose", "kind", "a", "a_faces"]
     assert len(lines) == 1 + len(report["findings"])
     assert {len(line.split(",")) for line in lines} == {len(lines[0].split(","))}
-    assert json.loads(run("check", "poses").stdout) == kata.default_poses()
-    assert json.loads(run("check", "thresholds").stdout) == kata.default_thresholds()
-    given = run("check", "run", "crossed.glb", "--poses=poses.json", "--touch=0.5")
-    assert json.loads(given.stdout)["inputs"]["touch"] == 0.5
+    assert cli_json("check", "poses") == kata.default_poses()
+    assert cli_json("check", "thresholds") == kata.default_thresholds()
+    assert (
+        cli_json("check", "run", "crossed.glb", "--poses=poses.json", "--touch=0.5", cwd=tmp_path)["inputs"]["touch"]
+        == 0.5
+    )
     missing = run("check", "run", str(sample_glb), "--baseline=nope.json")
     assert (missing.returncode, json.loads(missing.stderr)["code"]) == (1, "io")
 
@@ -142,18 +136,14 @@ def test_kernel_and_intersection_are_callable_directly(sample_glb: Path) -> None
         kata.pose(character, {"name": "x", "joints": {"tail": {"axis": [1, 0, 0], "degrees": 3}}})
 
 
-def test_cli_model_pose_writes_the_posed_character(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_model_pose_writes_the_posed_character(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
     (tmp_path / "nod.json").write_text(
         json.dumps({"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}})
     )
-    done = subprocess.run(  # noqa: S603
-        [binary, "model", "pose", str(sample_glb), "posed.glb", "--pose=nod.json"],
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=tmp_path,
-    )
-    assert (done.returncode, json.loads(done.stdout)["diff"]["changed"]) == (0, ["skeleton/rotations"])
+    done = cli_json("model", "pose", sample_glb, "posed.glb", "--pose=nod.json", cwd=tmp_path)
+    assert done["diff"]["changed"] == ["skeleton/rotations"]
     posed, _ = kata.load(tmp_path / "posed.glb")
     expected = kata.pose(kata.load(sample_glb)[0], json.loads((tmp_path / "nod.json").read_text()))
     assert kata.diff(expected, posed).changed == []
@@ -203,19 +193,14 @@ def test_bake_rest_pose_keeps_the_look_and_makes_it_the_rest(sample_glb: Path) -
     ]
 
 
-def test_cli_model_pose_and_bake_rest_take_a_mapping(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_model_pose_and_bake_rest_take_a_mapping(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
     pose = next(p for p in kata.default_poses()["poses"] if p["name"] == "head_down")
     (tmp_path / "pose.json").write_text(json.dumps(pose))
     (tmp_path / "mapping.json").write_text(json.dumps(MAPPING))
     character, _ = kata.load(sample_glb)
     for verb, op in [("pose", kata.pose), ("bake-rest", kata.bake_rest_pose)]:
-        done = subprocess.run(  # noqa: S603
-            [binary, "model", verb, str(sample_glb), "out.glb", "--pose=pose.json", "--mapping=mapping.json"],
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=tmp_path,
-        )
-        assert done.returncode == 0, done.stderr
+        cli_json("model", verb, sample_glb, "out.glb", "--pose=pose.json", "--mapping=mapping.json", cwd=tmp_path)
         written, _ = kata.load(tmp_path / "out.glb")
         assert kata.diff(op(character, pose, MAPPING), written).changed == []

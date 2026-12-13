@@ -1,15 +1,13 @@
 import json
 import os
 import shutil
-import struct
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
-from tests.test_export import TOOLS, run, validate
+from tests.helpers import TOOLS, VRM_FILES, data, gltf_json, run, validate
 
 
 @pytest.mark.local_resource
@@ -28,13 +26,12 @@ def test_local_glb_round_trips_bit_identically(tmp_path: Path) -> None:
 
 @pytest.mark.local_resource
 def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path: Path) -> None:
-    data = Path(__file__).parent / "data"
     character, _ = kata.load(os.environ["KATA_LOCAL_GLB"])
     skin = next(name for name in character.materials if name.endswith("skin"))
     toon = {"shadeColorFactor": [0.8, 0.6, 0.6], "outlineWidthMode": "worldCoordinates", "outlineWidthFactor": 0.002}
     character = character.with_material(skin, {**character.materials[skin], "mtoon": toon})
-    mapping = json.loads((data / "perlica-mapping.json").read_text())
-    vrm, receipt = kata.export(character, "vrm1", mapping, json.loads((data / "perlica-meta.json").read_text()))
+    mapping = data("perlica-mapping")
+    vrm, receipt = kata.export(character, "vrm1", mapping, data("perlica-meta"))
     manifest = receipt["manifest"]
     print(json.dumps(manifest, indent=1))  # noqa: T201
     file = tmp_path / "perlica.vrm"
@@ -59,16 +56,6 @@ def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path
     assert (report["armatures"], report["bones"], report["mtoon"]) == (1, 79, 1)
     names = {kata_name: bone for bone, kata_name in kata.sources()["vrm1"]["humanoid"].items()}
     assert report["humanoid"] == {names[bone]: joint for bone, joint in mapping["bones"].items()}
-
-
-def gltf_json(file: Path) -> dict[str, Any]:
-    data = file.read_bytes()
-    (length,) = struct.unpack_from("<I", data, 12)
-    root: dict[str, Any] = json.loads(data[20 : 20 + length])
-    return root
-
-
-VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []
 
 
 @pytest.mark.local_resource

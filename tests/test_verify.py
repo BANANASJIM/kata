@@ -1,13 +1,14 @@
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import kata
+from tests.helpers import POSES, crossed
 from tests.synthetic import figure
-from tests.test_check import POSES, crossed
 
 NOD = {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}}
 
@@ -94,13 +95,14 @@ def test_verify_rejects_malformed_expect(sample_glb: Path, expect: dict[str, Any
         kata.verify(old, old, expect)
 
 
-def test_cli_verify_exits_4_when_not_met(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_verify_exits_4_when_not_met(
+    sample_glb: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]]
+) -> None:
     crossed(sample_glb).save(tmp_path / "new.glb")
 
     def run(expect: dict[str, Any], *more: str) -> subprocess.CompletedProcess[str]:
         (tmp_path / "expect.json").write_text(json.dumps(expect))
-        args = ["model", "verify", str(sample_glb), "new.glb", "--expect=expect.json", *more]
-        return subprocess.run([binary, *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
+        return cli("model", "verify", sample_glb, "new.glb", "--expect=expect.json", *more, cwd=tmp_path)
 
     met = run({"may_change": ["hair.*"]})
     assert (met.returncode, json.loads(met.stdout)["met"]) == (0, True)

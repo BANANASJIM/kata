@@ -1,13 +1,15 @@
 import json
+import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
 from tests.conftest import sample
-from tests.test_api import unchanged
-from tests.test_export import run
+from tests.helpers import unchanged
 
 LOCK = {"points": [[0, 1.6, 0], [0, 1.5, 0], [0, 1.2, 0]], "width": [0.1, 0.08, 0.01]}
 GROUP = {
@@ -153,17 +155,17 @@ def test_bad_profiles_and_unknown_references_point_back_to_inputs() -> None:
         kata.garment_shell(sample(), "dress", {**SHELL, "region": "waist"})
 
 
-def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
-    args = [str(binary), "hair", "cards", str(sample_glb), str(tmp_path / "hair.glb"), "--path=hair.new"]
-    missing = run(args)
+def test_cli_and_python_agree(
+    sample_glb: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
+) -> None:
+    args = ["hair", "cards", sample_glb, tmp_path / "hair.glb", "--path=hair.new"]
+    missing = cli(*args)
     assert missing.returncode == 2
     assert not missing.stdout
     assert json.loads(missing.stderr)["code"] == "usage"
     for flag, value in [("group", GROUP), ("shell", SHELL), ("points", [[0, 1.6, 0.2]])]:
         (tmp_path / f"{flag}.json").write_text(json.dumps(value))
-    hair = run([*args, f"--group={tmp_path}/group.json"])
-    assert hair.returncode == 0
-    receipt = json.loads(hair.stdout)
+    receipt = cli_json(*args, f"--group={tmp_path}/group.json")
     assert receipt == kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP).receipt.to_dict()
     assert "hair.new/source" in receipt["diff"]["created"]
     assert [line for line in receipt["defaults"] if line.startswith("group.guides.outer.")] == [
@@ -173,28 +175,16 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, binary: Path) ->
         "group.guides.outer.sides: 8",
     ]
     assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
-    dress = run(
-        [
-            str(binary),
-            "garment",
-            "shell",
-            args[4],
-            str(tmp_path / "both.glb"),
-            "--path=dress",
-            f"--shell={tmp_path}/shell.json",
-        ]
+    receipt = cli_json(
+        "garment", "shell", args[3], tmp_path / "both.glb", "--path=dress", f"--shell={tmp_path}/shell.json"
     )
-    assert dress.returncode == 0
-    receipt = json.loads(dress.stdout)
     assert "dress/layer" in receipt["diff"]["created"]
     assert receipt["defaults"] == ["shell.region: null", "shell.blend: null"]
     assert (receipt["losses"], receipt["skin"]) == ([], {"unweighted": 0, "dropped": 0.0})
     expected = kata.garment_shell(kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP), "dress", SHELL)
     assert unchanged(kata.diff(expected, kata.load(tmp_path / "both.glb")[0]))
     for words, query in [(["surface", "closest"], kata.closest_points), (["skin", "transfer"], kata.transfer_weights)]:
-        result = run([str(binary), *words, str(sample_glb), "--path=body", f"--points={tmp_path}/points.json"])
-        assert result.returncode == 0
-        (record,) = json.loads(result.stdout)
+        (record,) = cli_json(*words, sample_glb, "--path=body", f"--points={tmp_path}/points.json")
         columns = query(expected, "body", [[0, 1.6, 0.2]])
         assert record.keys() == columns.keys()
         for name, value in record.items():
@@ -246,7 +236,7 @@ def test_welded_topology_keeps_original_corner_bindings() -> None:
     np.testing.assert_allclose(skin["weights"], [[0.5, 0.25, 0.25, 0]] * 2)
 
 
-def test_unweighted_source_is_a_reported_loss(tmp_path: Path, binary: Path) -> None:
+def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     ch = sample()
     ch = ch.with_part("body", ch.part("body").replace(weights=np.zeros((4, 4))))
     part = kata.garment_shell(ch, "panel", SHELL).part("panel")
@@ -255,19 +245,14 @@ def test_unweighted_source_is_a_reported_loss(tmp_path: Path, binary: Path) -> N
     np.testing.assert_array_equal(part.attributes["_DROPPED_WEIGHT"], np.ones((4, 1)))
     ch.save(tmp_path / "input.glb")
     (tmp_path / "shell.json").write_text(json.dumps(SHELL))
-    result = run(
-        [
-            str(binary),
-            "garment",
-            "shell",
-            str(tmp_path / "input.glb"),
-            str(tmp_path / "out.glb"),
-            "--path=panel",
-            f"--shell={tmp_path}/shell.json",
-        ]
+    receipt = cli_json(
+        "garment",
+        "shell",
+        tmp_path / "input.glb",
+        tmp_path / "out.glb",
+        "--path=panel",
+        f"--shell={tmp_path}/shell.json",
     )
-    assert result.returncode == 0
-    receipt = json.loads(result.stdout)
     assert receipt["skin"] == {"unweighted": 4, "dropped": 4.0}
     assert receipt["losses"] == [
         "panel: 4 vertices found no weight on the body",
@@ -332,29 +317,24 @@ def test_building_blocks_and_provenance() -> None:
     assert original.source["op"] == "hair_cards"
 
 
-def test_primitive_commands(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
 
     def inputs(**data: object) -> list[str]:
         for name, value in data.items():
             (tmp_path / name).write_text(json.dumps(value))
         return [f"--{name}={tmp_path / name}" for name in data]
 
-    def command(*args: str) -> str:
-        result = run([str(binary), *args])
-        assert result.returncode == 0, result.stderr
-        return result.stdout
-
-    assert json.loads(command("surface", "profile", *inputs(value=0.5), "--count=2")) == [0.5, 0.5]
+    assert cli_json("surface", "profile", *inputs(value=0.5), "--count=2") == [0.5, 0.5]
     rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
-    strip = json.loads(command("surface", "strip", *inputs(rows=rows, v=[0, 1])))
+    strip = cli_json("surface", "strip", *inputs(rows=rows, v=[0, 1]))
     assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
     assert strip["source"]["op"] == "strip"
     flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
-    assert json.loads(command("skin", "merge", *flags))["weights"] == [[0.75, 0.25, 0, 0]]
-    assert json.loads(command("skin", "blend", *flags, "--limit=1"))[0]["dropped"] == 0.25
+    assert cli_json("skin", "merge", *flags)["weights"] == [[0.75, 0.25, 0, 0]]
+    assert cli_json("skin", "blend", *flags, "--limit=1")[0]["dropped"] == 0.25
     dest = tmp_path / "joints.glb"
     chains = [[["new joint", [0, 1, 0]]]]
-    command("skeleton", "append", str(sample_glb), str(dest), "--parent=head", *inputs(chains=chains))
+    cli_json("skeleton", "append", str(sample_glb), str(dest), "--parent=head", *inputs(chains=chains))
     skeleton = kata.load(dest)[0].skeleton
     assert skeleton is not None
     assert skeleton.names[-1] == "new joint"

@@ -1,5 +1,6 @@
 import json
-import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.test_export import BONES, META, humanoid, validate
+from tests.helpers import BONES, META, humanoid, validate
 
 
 def skeleton(character: kata.Character) -> kata.Skeleton:
@@ -98,12 +99,8 @@ def test_geometry_helpers_take_and_return_arrays() -> None:
         kata.pack_weights([1.0, 0.0])
 
 
-def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
-
-    def run(*args: str) -> Any:  # noqa: ANN401
-        done = subprocess.run([binary, *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
+def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    run = partial(cli_json, cwd=tmp_path)
 
     joints = run("skeleton", "get", str(sample_glb))
     assert [(joint["name"], joint["parent"]) for joint in joints] == [

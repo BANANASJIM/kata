@@ -1,6 +1,5 @@
-import json
 import os
-import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +8,9 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.test_export import META, validate
+from tests.helpers import META, data, validate
 
-EXPECTED = json.loads((Path(__file__).parent / "data" / "annotate-expected.json").read_text())
+EXPECTED = data("annotate-expected")
 
 
 def within(path: str, role: str) -> bool:
@@ -88,20 +87,10 @@ def test_unknown_source_lists_the_source_maps() -> None:
     assert {"generic", "vroid", "mmd", "mixamo", "vrm0", "vrm1"} <= set(kata.sources())
 
 
-def test_cli_annotates_and_prints_the_report(sample_glb: Path, binary: Path) -> None:
+def test_cli_annotates_and_prints_the_report(sample_glb: Path, cli_json: Callable[..., Any]) -> None:
     out = sample_glb.with_name("out.glb")
-    result = subprocess.run(  # noqa: S603
-        [str(binary), "model", "annotate", str(sample_glb), str(out), "--rest=false"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout)["parts"][0]["path"] == "body.skin"
-    mapping = subprocess.run(  # noqa: S603
-        [str(binary), "model", "mapping", str(out)], capture_output=True, text=True, check=True
-    )
-    assert json.loads(mapping.stdout)["bones"]["pelvis"] == "hips"
+    assert cli_json("model", "annotate", sample_glb, out, "--rest=false")["parts"][0]["path"] == "body.skin"
+    assert cli_json("model", "mapping", out)["bones"]["pelvis"] == "hips"
 
 
 ASSETS = sorted(EXPECTED)

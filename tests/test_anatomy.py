@@ -1,7 +1,8 @@
 import copy
 import json
 import os
-import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -9,11 +10,11 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import PNG_MAGIC, data
 
 STANDARD: dict[str, Any] = kata.anatomy_standard()
 HEAD: dict[str, Any] = STANDARD["targets"]["head"]
-DATA = Path(__file__).parent / "data"
-ASTRA: dict[str, Any] = json.loads((DATA / "anatomy-astra.json").read_text())
+ASTRA: dict[str, Any] = data("anatomy-astra")
 TOLERANCE = 1e-5
 
 SCALE, ORIGIN = 0.08, np.array([0.0, 1.4, 0.02])
@@ -267,7 +268,7 @@ def test_overlay_draws_every_view_in_a_row() -> None:
     character = face()
     report = kata.anatomy(character)
     png, data = kata.anatomy_overlay(character, report, size=(96, 80), backend="cpu")
-    assert png.startswith(b"\x89PNG")
+    assert png.startswith(PNG_MAGIC)
     assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (96 * len(STANDARD["overlay"]["views"]), 80)
     assert data["curves"] == sorted(HEAD["curves"])
     assert (data["landmarks"], data["unknown"]) == (len(HEAD["landmarks"]), [])
@@ -280,14 +281,10 @@ def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
         assert metric["value"] == pytest.approx(value, abs=ASTRA["tolerance"][metric["unit"]]), name
 
 
-def test_cli_reads_and_draws_like_python(tmp_path: Path, binary: Path) -> None:
+def test_cli_reads_and_draws_like_python(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     character = face()
     character.save(tmp_path / "face.glb")
-
-    def run(*args: str) -> Any:  # noqa: ANN401
-        done = subprocess.run([binary, "anatomy", *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
+    run = partial(cli_json, "anatomy", cwd=tmp_path)
 
     report = run("extract", "face.glb", '--parts=["head.face"]')
     assert report == kata.anatomy(character, standard=kata.default_standard())
@@ -304,7 +301,7 @@ def test_cli_reads_and_draws_like_python(tmp_path: Path, binary: Path) -> None:
         "--backend=cpu",
     )
     assert drawn["unknown"] == []
-    assert (tmp_path / "overlay.png").read_bytes().startswith(b"\x89PNG")
+    assert (tmp_path / "overlay.png").read_bytes().startswith(PNG_MAGIC)
     assert run("standard") == STANDARD
 
 

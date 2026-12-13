@@ -1,12 +1,11 @@
-import json
 import struct
 from pathlib import Path
 from typing import Any
 
 import kata
-from tests.test_local import gltf_json
+from tests.helpers import data, gltf_json
 
-EDGES = json.loads((Path(__file__).parent / "data" / "conform-edges.json").read_text())
+PARTS = data("conform-edges")["parts"]
 
 
 class Reader:
@@ -120,7 +119,7 @@ def vrm_spring_nodes(root: dict[str, Any]) -> set[str]:
 
 
 def standard_mapping(bones: dict[str, str], springs: set[str], joints: list[str]) -> dict[str, Any]:
-    names = EDGES["joints"]["names"]
+    names = kata.sources()["vrm1"]["humanoid"]
     mapped = {names[key]: joint for key, joint in bones.items() if key in names}
     present = sorted(springs & set(joints))
     return {"bones": mapped | {f"spring.{i:03d}": joint for i, joint in enumerate(present)}}
@@ -131,15 +130,14 @@ def source_springs(source: Path) -> set[str]:
 
 
 def annotate(character: kata.Character) -> kata.Character:
-    rules = EDGES["parts"]
     for number, path in enumerate(character.parts()):
         part = character.part(path)
         role = (part.source or {}).get("params", {}).get("role")
-        target = rules["roles"].get(role)
+        target = PARTS["roles"].get(role)
         if role == "eye":
             lower = path.lower()
-            name = next((key for key in ("eye_white", "extra") if any(f in lower for f in rules[key])), "iris")
-            target = rules["eye"][name]
+            name = next((key for key in ("eye_white", "extra") if any(f in lower for f in PARTS[key])), "iris")
+            target = PARTS["eye"][name]
         if target:
             character = character.without_part(path).with_part(f"{target}.p{number}", part)
     return character

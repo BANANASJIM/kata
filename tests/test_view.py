@@ -1,8 +1,6 @@
-import json
 import os
-import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +8,8 @@ import numpy as np
 import pytest
 
 import kata
-from tests.test_check import crossed
+from tests.helpers import PNG_MAGIC, crossed, data
 
-PNG = b"\x89PNG\r\n\x1a\n"
 CHANNELS = {"color": (4, np.uint8), "depth": (None, np.float32), "normal": (3, np.float32), "id": (2, np.int32)}
 
 
@@ -39,7 +36,7 @@ def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) 
     assert render.summary["adapter"]["kind"] == "Cpu"
     assert render.summary["defaults"]
     assert np.isfinite(render.channels["depth"][hit]).all()
-    assert render.png("color").startswith(PNG)
+    assert render.png("color").startswith(PNG_MAGIC)
 
 
 def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
@@ -168,27 +165,22 @@ def test_project_maps_world_points_to_the_pixels_that_show_them(sample_glb: Path
     assert abs(render.channels["depth"][int(y), int(x)] - depth) < 1e-2
 
 
-def test_cli_writes_a_png_and_reports_pixels_per_part(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_writes_a_png_and_reports_pixels_per_part(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
     out = tmp_path / "id.png"
-    done = subprocess.run(  # noqa: S603
-        [
-            binary,
-            "view",
-            "render",
-            str(sample_glb),
-            str(out),
-            "--recipe=left",
-            "--channel=id",
-            "--size=[32,32]",
-            "--part=hair",
-            "--backend=cpu",
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
+    summary = cli_json(
+        "view",
+        "render",
+        sample_glb,
+        out,
+        "--recipe=left",
+        "--channel=id",
+        "--size=[32,32]",
+        "--part=hair",
+        "--backend=cpu",
     )
-    assert out.read_bytes().startswith(PNG)
-    summary = json.loads(done.stdout)
+    assert out.read_bytes().startswith(PNG_MAGIC)
     assert summary["size"] == [32, 32]
     assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
     assert summary["adapter"]["kind"] == "Cpu"
@@ -199,7 +191,7 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(sample_glb: Path, tmp_path
 @pytest.mark.local_resource
 def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     character, _ = kata.load(os.environ["KATA_PERLICA_GLB"])
-    mapping = json.loads((Path(__file__).parent / "data" / "perlica-mapping.json").read_text())
+    mapping = data("perlica-mapping")
     findings = [f for f in kata.check(character, mapping=mapping)["findings"] if f["kind"] == "intersection"]
     finding = max(findings, key=lambda f: f["count"])
     shots = {

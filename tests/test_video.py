@@ -1,5 +1,6 @@
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -7,8 +8,8 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import PNG_MAGIC
 
-PNG = b"\x89PNG\r\n\x1a\n"
 SIZE = (96, 96)
 
 
@@ -133,7 +134,7 @@ def test_a_still_grid_is_a_comparison_sheet(sample_glb: Path, tmp_path: Path) ->
     base, _ = kata.load(sample_glb)
     summary = video([base, base, base], {"still": {}}, tmp_path / "sheet.png", columns=3)
     data = (tmp_path / "sheet.png").read_bytes()
-    assert data.startswith(PNG)
+    assert data.startswith(PNG_MAGIC)
     assert (summary["size"], summary["rows"], summary["columns"], summary["frame_count"]) == ([288, 96], 1, 3, 1)
 
 
@@ -169,27 +170,22 @@ def test_a_png_out_needs_one_frame_and_a_grid_needs_a_character(sample_glb: Path
         video([], {"still": {}}, tmp_path / "e.png")
 
 
-def test_cli_writes_a_video_from_a_sequence_file_and_variants(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+def test_cli_writes_a_video_from_a_sequence_file_and_variants(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
     sequence = tmp_path / "sequence.json"
     sequence.write_text(json.dumps({"turntable": {"frames": 3}}))
     out = tmp_path / "c.mp4"
-    done = subprocess.run(  # noqa: S603
-        [
-            binary,
-            "view",
-            "video",
-            str(sample_glb),
-            str(out),
-            f"--sequence={sequence}",
-            f"--variants={json.dumps([{'label': 'other', 'file': str(sample_glb)}])}",
-            "--size=[96,96]",
-            "--backend=cpu",
-        ],
-        capture_output=True,
-        check=True,
-        text=True,
+    summary = cli_json(
+        "view",
+        "video",
+        sample_glb,
+        out,
+        f"--sequence={sequence}",
+        f"--variants={json.dumps([{'label': 'other', 'file': str(sample_glb)}])}",
+        "--size=[96,96]",
+        "--backend=cpu",
     )
-    summary = json.loads(done.stdout)
     assert [cell["label"] for cell in summary["cells"]] == ["in", "other"]
     assert probe(out)["nb_read_frames"] == "3"
 
@@ -278,17 +274,13 @@ def test_the_bundled_video_values_are_queryable() -> None:
     assert {"fps", "size", "hold", "encoder", "overlay"} <= bundled.keys()
 
 
-def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(sample_glb: Path, binary: Path) -> None:
-    refused = subprocess.run(  # noqa: S603
-        [binary, "view", "video", str(sample_glb), "-", '--sequence={"still": {}}'],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(
+    sample_glb: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
+) -> None:
+    refused = cli("view", "video", sample_glb, "-", '--sequence={"still": {}}')
     assert refused.returncode == 2
     assert "not -" in refused.stderr
-    bundled = subprocess.run([binary, "view", "video-defaults"], capture_output=True, check=True, text=True)  # noqa: S603
-    assert json.loads(bundled.stdout) == kata.default_video()
+    assert cli_json("view", "video-defaults") == kata.default_video()
 
 
 def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_path: Path) -> None:
@@ -302,4 +294,4 @@ def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_pa
         size=SIZE,
     )
     assert [cell["recipe"]["clay"] for cell in summary["cells"]] == [False, True]
-    assert out.read_bytes().startswith(PNG)
+    assert out.read_bytes().startswith(PNG_MAGIC)

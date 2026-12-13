@@ -1,6 +1,8 @@
 import json
 import os
 import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +10,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import PNG_MAGIC
 from tests.synthetic import face
 
 RIG: dict[str, Any] = kata.face_controls()
@@ -190,7 +193,7 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base: kata.Character) -> None:
     character = base
     png, sheet = kata.face_sheet(character, [{}, {"eye_size": 0.1}], views=["front"], size=[96, 96], backend="cpu")
-    assert png.startswith(b"\x89PNG")
+    assert png.startswith(PNG_MAGIC)
     cells = sheet["cells"]
     assert len(cells) == 2 * len(RIG["sheet"]["rows"])
     iris = {cell["row"]: cell["iris"]["eye.L"]["visible"] for cell in cells if cell["column"] == 0}
@@ -201,7 +204,7 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
     reference = {name: [2 * first[name]["at"][0] + 7, 2 * first[name]["at"][1] - 3] for name in corners}
     composite, report = kata.face_compare(character, reference, view="front", image=png, size=[96, 96], backend="cpu")
     assert composite is not None
-    assert composite.startswith(b"\x89PNG")
+    assert composite.startswith(PNG_MAGIC)
     assert np.isclose(report["scale"], 0.5, atol=1e-4)
     assert report["rms"] < 1e-2
     with pytest.raises(ValueError, match="no landmark chin"):
@@ -214,27 +217,25 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
         kata.face_compare(character, reference, rig={**RIG, "sheet": {**RIG["sheet"], "views": []}})
 
 
-def test_cli_edits_measures_and_draws_the_face(base: kata.Character, tmp_path: Path, binary: Path) -> None:
+def test_cli_edits_measures_and_draws_the_face(
+    base: kata.Character,
+    tmp_path: Path,
+    cli: Callable[..., subprocess.CompletedProcess[str]],
+    cli_json: Callable[..., Any],
+) -> None:
     character = base
     character.save(tmp_path / "base.glb")
     (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
-
-    def call(*args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([binary, "face", *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
-
-    def run(*args: str) -> Any:  # noqa: ANN401
-        done = call(*args)
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
+    run = partial(cli_json, "face", cwd=tmp_path)
 
     receipt = run("edit", "base.glb", "out.glb", "--edits=edits.json")
     assert receipt["surprises"] == []
     assert run("measure", "out.glb")["unclosed"] == []
     cells = run("sheet", "out.glb", "sheet.png", '--rows=["eye.blink"]', "--size=[64,64]", "--backend=cpu")
     assert len(cells["cells"]) == len(RIG["sheet"]["views"])
-    assert (tmp_path / "sheet.png").read_bytes().startswith(b"\x89PNG")
+    assert (tmp_path / "sheet.png").read_bytes().startswith(PNG_MAGIC)
     assert run("controls")["controls"].keys() == RIG["controls"].keys()
-    assert call("edit", "base.glb", "x.glb").returncode == 2
+    assert cli("face", "edit", "base.glb", "x.glb", cwd=tmp_path).returncode == 2
 
 
 def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, binary: Path) -> None:

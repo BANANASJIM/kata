@@ -1,7 +1,8 @@
-import json
 import struct
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -55,27 +56,14 @@ def test_load_takes_the_pmx_unit_and_reports_it(model: Path) -> None:
     assert any("1 MMD unit = 0.1 m" in note for note in report.defaults)
 
 
-def test_every_file_reading_cli_verb_takes_the_unit(model: Path, tmp_path: Path, binary: Path) -> None:
+def test_every_file_reading_cli_verb_takes_the_unit(
+    model: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
+) -> None:
     out = tmp_path / "out.glb"
-    done = subprocess.run(  # noqa: S603
-        [binary, "model", "convert", model, out, "--mmd_unit_meters=0.1"], capture_output=True, text=True, check=False
-    )
-    assert done.returncode == 0, done.stderr
+    cli_json("model", "convert", model, out, "--mmd_unit_meters=0.1")
     assert height(kata.load(out)[0]) == pytest.approx(HEIGHT_UNITS * 0.1)
-    listed = subprocess.run(  # noqa: S603
-        [binary, "part", "get", model, "--path=skin", "--field=positions", "--mmd_unit_meters=0.2"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert listed.returncode == 0, listed.stderr
-    assert np.isclose(json.loads(listed.stdout)[2][1], HEIGHT_UNITS * 0.2)
-    fields = subprocess.run(  # noqa: S603
-        [binary, "part", "get", model, "--path=skin"], capture_output=True, text=True, check=False
-    )
-    assert fields.returncode == 0, fields.stderr
-    assert "material" in json.loads(fields.stdout)
-    refused = subprocess.run(  # noqa: S603
-        [binary, "surface", "profile", "--mmd_unit_meters=0.1"], capture_output=True, text=True, check=False
-    )
+    listed = cli_json("part", "get", model, "--path=skin", "--field=positions", "--mmd_unit_meters=0.2")
+    assert np.isclose(listed[2][1], HEIGHT_UNITS * 0.2)
+    assert "material" in cli_json("part", "get", model, "--path=skin")
+    refused = cli("surface", "profile", "--mmd_unit_meters=0.1")
     assert refused.returncode == 2

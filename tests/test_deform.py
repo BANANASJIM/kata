@@ -1,6 +1,7 @@
 import json
-import os
 import subprocess
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -9,12 +10,11 @@ import pytest
 
 import kata
 from tests.conftest import sample
+from tests.helpers import VRM_FILES, data, gltf_json
 from tests.synthetic import RING, face, figure
-from tests.test_local import gltf_json
 
 BODY: dict[str, Any] = kata.deform_controls()
-DATA = Path(__file__).parent / "data"
-GATE = json.loads((DATA / "deform-gate.json").read_text())
+GATE = data("deform-gate")
 JAW_WIDTH = "jaw_width"
 LIP_WIDTH = "width_at_lower_lip"
 
@@ -275,17 +275,15 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(character: 
         kata.follow(character, "body", was=character)
 
 
-def test_cli_deforms_previews_and_refits(character: kata.Character, tmp_path: Path, binary: Path) -> None:
+def test_cli_deforms_previews_and_refits(
+    character: kata.Character, tmp_path: Path, binary: Path, cli_json: Callable[..., Any]
+) -> None:
     dressed(character).save(tmp_path / "base.glb")
     (tmp_path / "controls.json").write_text(json.dumps({"knee_height": -0.01}))
     (tmp_path / "field.json").write_text(json.dumps({"parts": ["body"]}))
     knee = joint(character, "shin.L").tolist()
     (tmp_path / "points.json").write_text(json.dumps([knee]))
-
-    def run(*args: str) -> Any:  # noqa: ANN401
-        done = subprocess.run([binary, *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
+    run = partial(cli_json, cwd=tmp_path)
 
     receipt = run(
         "deform",
@@ -325,9 +323,6 @@ def test_cli_deforms_previews_and_refits(character: kata.Character, tmp_path: Pa
         assert result.stdout == (tmp_path / expected).read_bytes()
         assert "report" in json.loads(result.stderr.splitlines()[-1])
         source = result.stdout
-
-
-VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []
 
 
 @pytest.mark.local_resource

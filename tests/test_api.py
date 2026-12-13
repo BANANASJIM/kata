@@ -5,10 +5,7 @@ import numpy as np
 import pytest
 
 import kata
-
-
-def unchanged(diff: kata.Diff) -> bool:
-    return not (diff.created or diff.changed or diff.removed)
+from tests.helpers import unchanged
 
 
 def test_agent_built_skinned_part_joins_a_loaded_model(sample_glb: Path, tmp_path: Path) -> None:

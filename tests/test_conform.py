@@ -11,18 +11,16 @@ import pytest
 
 import kata
 from tests.conform_sources import annotate, source_springs, standard_mapping
+from tests.helpers import VRM_FILES, data
+from tests.synthetic import ARM, SIDES, SPREAD, Joints, anchor, rigid, skeleton
 
-DATA = Path(__file__).parent / "data"
 STANDARD = kata.default_standard()["geometry"]
-ARM = math.radians(40)
-SPREAD = math.radians(3)
 HEAD = 0.24
 STATURE = 1.54
-SIDES = (("L", 1.0), ("R", -1.0))
 
 
-def joint_world() -> dict[str, tuple[str | None, list[float]]]:
-    joints: dict[str, tuple[str | None, list[float]]] = {
+def joint_world() -> Joints:
+    joints: Joints = {
         "pelvis": (None, [0.0, 0.85, 0.0]),
         "spine": ("pelvis", [0.0, 0.95, 0.0]),
         "chest": ("spine", [0.0, 1.1, 0.0]),
@@ -55,42 +53,6 @@ def joint_world() -> dict[str, tuple[str | None, list[float]]]:
     return joints
 
 
-def turned(points: np.ndarray, *, turn: bool) -> np.ndarray:
-    return points * np.array([-1.0, 1.0, -1.0]) if turn else points
-
-
-def skeleton(joints: dict[str, tuple[str | None, list[float]]], *, turn: bool) -> kata.Skeleton:
-    names = list(joints)
-    parents = [names.index(parent) if parent else -1 for parent, _ in joints.values()]
-    world = turned(np.array([position for _, position in joints.values()]), turn=turn)
-    local = world - np.where(np.array(parents)[:, None] >= 0, world[parents], 0.0)
-    binds = np.tile(np.eye(4), (len(names), 1, 1))
-    binds[:, :3, 3] = -world
-    count = len(names)
-    return kata.Skeleton(names, parents, local, [[0.0, 0.0, 0.0, 1.0]] * count, [[1.0, 1.0, 1.0]] * count, binds)
-
-
-Anchor = tuple[int, tuple[float, float, float]]
-
-
-def rigid(
-    positions: list[list[float]] | list[np.ndarray],
-    faces: list[list[int]],
-    joint: int,
-    *,
-    turn: bool,
-    landmarks: dict[str, Anchor] | None = None,
-) -> kata.Part:
-    count = len(positions)
-    return kata.Part(
-        turned(np.array(positions, dtype=np.float64), turn=turn),
-        faces,
-        joints=[[joint, 0, 0, 0]] * count,
-        weights=[[1.0, 0.0, 0.0, 0.0]] * count,
-        landmarks=landmarks,
-    )
-
-
 def grid(
     xs: np.ndarray, ys: np.ndarray, depth: Callable[[float, float], float]
 ) -> tuple[list[list[float]], list[list[int]]]:
@@ -101,11 +63,6 @@ def grid(
             a, b = r * len(xs) + c, r * len(xs) + c + 1
             faces += [[a, b, b + len(xs)], [a, b + len(xs), a + len(xs)]]
     return positions, faces
-
-
-def vertex(faces: list[list[int]], v: int) -> tuple[int, tuple[float, float, float]]:
-    face = next(i for i, f in enumerate(faces) if v in f)
-    return face, tuple(1.0 if corner == v else 0.0 for corner in faces[face])  # type: ignore[return-value]
 
 
 def torso(joint: int, *, turn: bool) -> kata.Part:
@@ -139,7 +96,7 @@ def proportions(*, turn: bool = False) -> kata.Character:
     ]
     lips = {"upper": 1.34, "lower": 1.32}
     marks = {
-        f"mouth.{lip}.{n:02d}": vertex(face_faces, v)
+        f"mouth.{lip}.{n:02d}": anchor(np.array(face_faces), v)
         for lip, y in lips.items()
         for n, v in enumerate(i for i, p in enumerate(face_pos) if math.isclose(p[1], y) and abs(p[0]) < 0.025)
     }
@@ -213,8 +170,8 @@ def test_proportions_measure_their_known_values() -> None:
         "forearm": 0.18 / HEAD,
         "hand": 0.15 / HEAD,
         "foot": 0.2 / HEAD,
-        "arm_angle": 40.0,
-        "leg_spread": 3.0,
+        "arm_angle": math.degrees(ARM),
+        "leg_spread": math.degrees(SPREAD),
     }
     assert {key: got[key] for key in expected} == pytest.approx(expected, rel=1e-5)
     assert report["frame"]["evidence"]["notes"] == ["crown: top of the hair owned by head in the column above the face"]
@@ -263,12 +220,13 @@ def opening(eye: int, eye_rings: int, mouth: int, mouth_rings: int, *, socket: b
         regions["eye_socket.L"] = list(range(len(faces), len(faces) + eye))
         faces += [[i, center, (i + 1) % eye] for i in range(eye)]
     half = eye // 2
-    marks = {f"eye.L.upper.{n:02d}": vertex(faces, v) for n, v in enumerate(range(half + 1))}
-    marks |= {f"eye.L.lower.{n:02d}": vertex(faces, v % eye) for n, v in enumerate(range(half, eye + 1))}
+    marks = {f"eye.L.upper.{n:02d}": anchor(np.array(faces), v) for n, v in enumerate(range(half + 1))}
+    marks |= {f"eye.L.lower.{n:02d}": anchor(np.array(faces), v % eye) for n, v in enumerate(range(half, eye + 1))}
     start = len(eye_pos)
-    marks |= {f"mouth.upper.{n:02d}": vertex(faces, start + v) for n, v in enumerate(range(mouth // 2 + 1))}
+    marks |= {f"mouth.upper.{n:02d}": anchor(np.array(faces), start + v) for n, v in enumerate(range(mouth // 2 + 1))}
     marks |= {
-        f"mouth.lower.{n:02d}": vertex(faces, start + v % mouth) for n, v in enumerate(range(mouth // 2, mouth + 1))
+        f"mouth.lower.{n:02d}": anchor(np.array(faces), start + v % mouth)
+        for n, v in enumerate(range(mouth // 2, mouth + 1))
     }
     part = kata.Part(positions, faces, regions=regions, landmarks=marks)
     return kata.Character().with_part("head.face", part)
@@ -387,21 +345,16 @@ def test_profiles_inherit_and_drop_items() -> None:
         kata.conform(proportions(), "child")
 
 
-def test_cli_reports_items_and_exits_3_unless_everything_passes(tmp_path: Path, binary: Path) -> None:
+def test_cli_reports_items_and_exits_3_unless_everything_passes(
+    tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
+) -> None:
     proportions().save(tmp_path / "in.glb")
-    done = subprocess.run(  # noqa: S603
-        [binary, "check", "conform", "in.glb", "--profile=female", "--format=tsv"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    done = cli("check", "conform", "in.glb", "--profile=female", "--format=tsv", cwd=tmp_path)
     assert done.returncode == 3
     header, *rows = done.stdout.splitlines()
     assert header.split("\t")[:8] == ["id", "family", "unit", "value", "band_min", "band_max", "target", "status"]
     assert [row.split("\t")[0] for row in rows] == list(STANDARD["metrics"])
-    standard = subprocess.run([binary, "check", "standard"], capture_output=True, text=True, check=True)  # noqa: S603
-    assert json.loads(standard.stdout)["geometry"]["metrics"] == STANDARD["metrics"]
+    assert cli_json("check", "standard")["geometry"]["metrics"] == STANDARD["metrics"]
 
 
 def test_crown_needs_hair_or_scalp() -> None:
@@ -412,7 +365,7 @@ def test_crown_needs_hair_or_scalp() -> None:
     assert got["heads_tall"]["missing"] == ["hair or scalp surface (face alone may not reach the skull)"]
     face = bald.part("head.face")
     top = int(np.argmax(face.positions[:, 1]))
-    scalp = bald.with_part("head.face", face.replace(regions={"scalp": [vertex(face.indices.tolist(), top)[0]]}))
+    scalp = bald.with_part("head.face", face.replace(regions={"scalp": [anchor(face.indices, top)[0]]}))
     report = kata.conform(scalp, "female")
     assert items(report)["heads_tall"]["status"] != "unknown"
     assert "crown: no hair surface; scalp top over skull_fraction 0.89" in report["frame"]["evidence"]["notes"]
@@ -424,7 +377,7 @@ def test_sparse_landmarks_still_find_the_whole_loop() -> None:
     kept = {name: anchor for name, anchor in face.landmarks.items() if name.endswith((".00", ".06", ".12"))}
     got = items(kata.conform(character.with_part("head.face", face.replace(landmarks=kept)), "female"))
     assert (got["eye_loop"]["value"], got["eye_rings"]["value"]) == (24, 5)
-    stray = dict(kept) | {"eye.L.upper.99": vertex(face.indices.tolist(), 24 * 6 + 3)}
+    stray = dict(kept) | {"eye.L.upper.99": anchor(face.indices, 24 * 6 + 3)}
     got = items(kata.conform(character.with_part("head.face", face.replace(landmarks=stray)), "female"))
     assert got["eye_loop"]["status"] == "unknown"
     assert got["eye_loop"]["missing"][0].startswith("one closed boundary loop of head.face through every landmark")
@@ -459,7 +412,7 @@ def adapted(stem: str) -> tuple[kata.Character, dict[str, Any]]:
 
 @pytest.mark.local_resource
 def test_adapted_bases_agree_with_the_research_measurements() -> None:
-    research = json.loads((DATA / "conform-research.json").read_text())
+    research = data("conform-research")
     tolerance, deviations = research["tolerance"], research["deviations"]
     unexpected = []
     for stem, model in research["models"].items():
@@ -483,7 +436,7 @@ def test_adapted_bases_agree_with_the_research_measurements() -> None:
 
 @pytest.mark.local_resource
 def test_raw_vroid_models_report_without_crashing() -> None:
-    for file in sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")):
+    for file in VRM_FILES:
         character, _ = kata.load(file)
         report = kata.conform(character, "female")
         well_formed(report, "female")
