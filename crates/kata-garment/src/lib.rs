@@ -132,3 +132,51 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
     }
     Ok(mesh)
 }
+
+/// How the lofted mesh sits against the clearance asked of it.
+#[derive(Debug, Serialize)]
+pub struct Audit {
+    pub vertices: usize,
+    /// Vertices with no signed distance, because the body (region) is an open surface.
+    pub unknown: usize,
+    /// Of those, vertices on the back side of the closest body face.
+    pub behind: usize,
+    /// Vertices closer to the body than their clearance, or behind it.
+    pub short: usize,
+    /// The smallest distance past the clearance, in meters; negative where short.
+    pub margin: f32,
+}
+
+/// Measures each vertex of the loft against its clearance; where the body is open, the side of the closest face.
+pub fn audit(body: &Mesh, shell: &Shell, mesh: &Mesh) -> Result<Audit, String> {
+    let surface = Projector::new(body, shell.region.as_deref()).map_err(|e| format!("{}: {e}", shell.body))?;
+    let columns = shell.rows[0].points.len();
+    let stride = columns + usize::from(!shell.open);
+    let clearance = shell
+        .rows
+        .iter()
+        .map(|row| row.clearance.values("clearance", columns))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut audit = Audit {
+        vertices: mesh.positions.len(),
+        unknown: 0,
+        behind: 0,
+        short: 0,
+        margin: f32::INFINITY,
+    };
+    for (i, &point) in mesh.positions.iter().enumerate() {
+        let hit = surface.closest(point);
+        let wanted = clearance[i / stride][i % stride % columns];
+        let depth = hit
+            .signed_distance
+            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance });
+        audit.unknown += usize::from(hit.signed_distance.is_none());
+        audit.behind += usize::from(hit.signed_distance.is_none() && hit.behind);
+        audit.short += usize::from(depth < wanted - SLACK);
+        audit.margin = audit.margin.min(depth - wanted);
+    }
+    Ok(audit)
+}
+
+/// Meters a vertex may sit inside its clearance before it counts as short, for rounding in the fit.
+const SLACK: f32 = 1e-5;

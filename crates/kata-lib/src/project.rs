@@ -11,6 +11,9 @@ pub struct Projection {
     pub anchor: Anchor,
     pub distance: f32,
     pub signed_distance: Option<f32>,
+    /// The point is on the back side of the closest face, by its winding; the side test an open surface has.
+    #[serde(skip)]
+    pub behind: bool,
 }
 
 pub struct Projector {
@@ -65,6 +68,11 @@ impl Projector {
         let p = Vector::from(point);
         let (hit, (id, location)) = self.surface.project_local_point_and_get_location(p, false);
         let distance = p.distance(hit.point);
+        let behind = self
+            .surface
+            .triangle(id)
+            .normal()
+            .is_some_and(|normal| (p - hit.point).dot(normal) < 0.0);
         Projection {
             point: hit.point.into(),
             anchor: Anchor {
@@ -73,6 +81,7 @@ impl Projector {
             },
             distance,
             signed_distance: self.closed.then_some(if hit.is_inside { -distance } else { distance }),
+            behind,
         }
     }
 }
