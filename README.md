@@ -68,10 +68,10 @@ edit.save("variant.glb")
 - **Generate** evaluates `P = rest + Σ column × (value − default)` and adds optional per-vertex detail `D`. Set `detail=False` to inspect P. Ranges are advisory. Generation measures compare template rest with the result.
 - **Fit** expects the same driver path and rest frame in meters. Matching indices give direct observations. Other meshes use iterative closest-point projection and a distance-weighted least-squares solve with a prior around the template defaults. The receipt's `fit` gives the correspondence method, steps, driver RMS and maximum error of P in meters, and the fraction of each sampled column's squared length retained by weighting (`support`). This measures proximity on the observed surface. It cannot certify coverage under clothes.
 - **Detail** on a fit is the residual from P to the target at the saved correspondences. The target keeps its own vertices, triangles, skeleton, weights and morphs. `fit_rms_m` compares P error with final error, zero when retaining the target. Missing driver landmarks follow the fitted surface. Use the returned character for subsequent edits. Copying only the parameters omits the target's detail.
-- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Joints and expression position deltas stay fixed. The driver source saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. Later edits stamp the replaced source under `on`, so tuning finds the saved shape after a `deform`; a sculpt that drops the source needs a fresh fit before further parameter edits.
-- **Check** compares the declared eye layers at rest with each other and skin using the same strict triangle crossings as `intersecting_faces(touch=0)`. Look for `pass`, `fail` with part paths and face pairs, or `unknown` for missing coverage. Generation and tuning shorten a step that introduces crossings. Fitting keeps D if dropping it would introduce crossings. Inspect `receipt.losses`, `receipt["params"]` and `receipt["eyes"]` for the actual result. Pre-existing crossings remain reportable. Use `deform` for detail, `conform` for proportions, and `check` and `render` to review the assembled character in poses.
+- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Joints and native position deltas stay fixed. Authored expression profiles and bound layers rebuild. The driver source saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. Later edits stamp the replaced source under `on`, so tuning finds the saved shape after a `deform`; a sculpt that drops the source needs a fresh fit before further parameter edits.
+- **Check** compares the declared eye layers with each other and skin at rest and after skinning each sample in the optional `poses` list using the same strict triangle crossings as `intersecting_faces(touch=0)`. Look for `pass`, `fail` with part paths and face pairs, or `unknown` for missing coverage. Generation and tuning shorten a step that introduces crossings. Fitting keeps D if dropping it would introduce crossings. Inspect `receipt.losses`, `receipt["params"]` and `receipt["eyes"]` for the actual result. When a step shortens, `receipt["rejected_eyes"]` records the rejected trial. Pre-existing crossings remain reportable. Include intermediate and combined poses explicitly. Unsampled poses can still cross. Use `deform` for detail, `conform` for proportions, and `check` and `render` to review the assembled character in poses.
 
-**Template authoring** uses ordinary `Part` fields. On one driver part set `source={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height and width definitions. See `tests/test_param.py` for a small generated template.
+**Template authoring** uses ordinary `Part` fields. On one driver part set `source={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height, tilt, width and extent definitions. See `tests/test_param.py` for a small generated template.
 
 The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
 
@@ -244,6 +244,50 @@ kata face measure edited.glb | jq .unclosed
 kata face sheet base.glb sheet.png --edits=variants.json --views='["front","three_quarter"]'
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
+
+### Expressions and bound layers
+
+Start with `kata.expression_check(base)`. It samples the standard controls and compounds and any additional mappings. Inspect `missing`, `stationary` and `incomplete` before choosing what to author. A compound is incomplete when a required ingredient is missing or stationary, or a part that ingredient moves stays still in the compound. This is a coverage check. Use `moved_m`, `face_measure` and renders to judge the performance.
+
+```python
+upper = "eye.L.upper"
+lower = "eye.L.lower"
+rows = [{"curve": upper, "offsets": [[0, y, 0.0003]], "v": v} for v, y in enumerate([0.001, 0])]
+lined = kata.layer_bind(base, "eye.L.ink", {"driver": "head.face", "rows": rows})
+control = {
+    "curves": {upper: {"toward": lower, "amount": 1, "nearest": True}, lower: {}},
+    "min_area_ratio": 0.02,
+}
+profile = {"iterations": 24, "controls": {"shut": control}, "mixes": {"soft": {"shut": 0.5}}}
+bound, receipt = kata.expression_bind(lined, "head.face", profile)
+print(receipt["residual_m"])
+edited = kata.deform(bound, controls={"eye_size": 0.04})
+samples = [{"name": name, "expressions": {name: 1}} for name in ("soft", "shut")]
+print(kata.layer_check(edited, {"head.face": "skin", "eye.iris": "iris"}, poses=samples))
+print(kata.expression_check(edited)["reversed"].get("shut"))
+```
+
+- `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. Material, texture, shading and lighting are independent. Keep driver topology stable.
+- `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
+- `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
+- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Param and deform edits refresh the expression drivers and their dependents. A direct sculpt targeting a layer detaches it and records the prior recipe under `params.on`. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
+- Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Use `review_overlay` for silhouettes and `review_depth` for signed depth.
+
+### Preferred measurement ranges
+
+Pass a guide to `kata.range_guide(base, guide)` or `kata.review(base, guide=guide)` for the same report under `ranges`. The CLI accepts a JSON file with `kata review ranges in.glb --guide=guide.json`. Discover local profiles with `kata.resources("range_guide")`. Without a guide the report uses pooled head anatomy and leaves uncalibrated measures unrated.
+
+```python
+guide = {
+    "profile": "female",
+    "measures": {"iris": {"extent": {"part": "eye.iris", "region": "eye.L.iris", "axis": [1, 0, 0]}}},
+    "bands": {"extra.iris": {"unit": "m", "best": [0.009, 0.011], "source": "synthetic example"}},
+}
+report = kata.range_guide(base, guide)
+print(report["items"]["extra.iris"], report["outside"], report["unknown"], report["unrated"])
+```
+
+Use `profile` for body proportions, `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `body.`, `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
 
 ## Deform
 
