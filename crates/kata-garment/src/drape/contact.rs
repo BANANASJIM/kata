@@ -11,6 +11,7 @@ type Triangle = [Vec3; 3];
 
 #[derive(Clone, Copy)]
 struct Closest {
+    distance: f32,
     gap: Vec3,
     weights: [[f32; 3]; 2],
 }
@@ -25,12 +26,22 @@ const fn basis(i: usize) -> [f32; 3] {
 // edge/edge pair. Parallel edges are covered by the vertex queries.
 fn closest(a: Triangle, b: Triangle) -> Closest {
     let mut best = Closest {
+        distance: a[0].distance(b[0]),
         gap: a[0] - b[0],
         weights: [basis(0); 2],
     };
+    // Parallel overlapping faces can have many equally close witnesses.
+    // Keep the first feature when their separation differs by roundoff.
+    let tolerance = a.into_iter().chain(b).map(|p| p.abs().max_element()).fold(0., f32::max) * f32::EPSILON;
+    let mut witness = best.distance;
     let mut test = |gap: Vec3, weights| {
-        if gap.length_squared() < best.gap.length_squared() {
-            best = Closest { gap, weights };
+        let d = gap.length();
+        // The displacement cap must always use the true minimum.
+        best.distance = best.distance.min(d);
+        if d + tolerance < witness || d == 0. {
+            witness = d;
+            best.gap = gap;
+            best.weights = weights;
         }
     };
     for (side, (p, q)) in [(a, b), (b, a)].into_iter().enumerate() {
@@ -147,11 +158,11 @@ pub(super) fn limits(
             return;
         }
         let near = closest(ids.map(|i| x[i]), q);
-        let dist = near.gap.length();
+        let dist = near.distance;
         if dist == 0.0 || dist >= search {
             return;
         }
-        let normal = near.gap / dist;
+        let normal = near.gap.normalize();
         let at = |tri: [usize; 3], side: usize| {
             let mut p = SurfaceProps::default();
             for (i, w) in tri.into_iter().zip(near.weights[side]) {
@@ -210,6 +221,16 @@ pub(super) fn limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roundoff_keeps_the_witness_but_never_increases_the_step_bound() {
+        let flat = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let mut near = flat.map(|v| v + 0.001 * Vec3::Z);
+        near[1].z -= f32::EPSILON * 0.25;
+        let hit = closest(flat, near);
+        assert_eq!(hit.weights, [basis(0); 2]);
+        assert!(hit.distance <= near[1].z);
+    }
 
     #[test]
     fn crossing_edges_can_be_closer_than_any_vertex() {
