@@ -532,7 +532,7 @@ const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, rendering failed (no usable Vulkan adapter, or PNG encoding), or a bundled asset failed to parse (a bug in kata)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; check conform judged an item fail or unknown; the report is on stdout
+  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout
   4  model verify: the expectation was not met; the verdict is on stdout";
 
 enum Failure {
@@ -1592,12 +1592,7 @@ fn conform(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Res
     } else {
         records(&report.items.iter().map(kata_ops::ConformItem::row).collect::<Vec<_>>())
     };
-    let output = render(&data, format)?;
-    if report.counts.fail + report.counts.unknown > 0 {
-        Err(Failure::Found(output))
-    } else {
-        Ok(output)
-    }
+    render(&data, format)
 }
 
 fn render(data: &Value, format: &str) -> Result<String, Failure> {

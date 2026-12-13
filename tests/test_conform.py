@@ -339,12 +339,12 @@ def test_profiles_inherit_and_drop_items() -> None:
         kata.conform(proportions(), "child")
 
 
-def test_cli_reports_items_and_exits_3_unless_everything_passes(
+def test_cli_reports_items_and_exits_0_whatever_they_judge(
     tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
 ) -> None:
     proportions().save(tmp_path / "in.glb")
     done = cli("check", "conform", "in.glb", "--profile=female", "--format=tsv", cwd=tmp_path)
-    assert done.returncode == 3
+    assert done.returncode == 0
     header, *rows = done.stdout.splitlines()
     assert header.split("\t")[:8] == ["id", "family", "unit", "value", "band_min", "band_max", "target", "status"]
     assert [row.split("\t")[0] for row in rows] == list(STANDARD["metrics"])
