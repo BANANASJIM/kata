@@ -368,8 +368,8 @@ def test_pleats_consume_the_cut_width_and_stitch_only_the_specified_length(kind:
 
 def test_rigid_trim_seats_on_crossing_edges_and_replays() -> None:
     # Neither triangle has a vertex inside the other projection.
-    driver = kata.Part([[-2, 0, 0], [2, 0, 0], [0, 0.1, 0]], [[0, 1, 2]])
-    trim = kata.Part([[0, -2, 1], [0, 2, 1], [0.1, 0, 1]], [[0, 2, 1]])
+    driver = kata.Part(np.array([[-2, 0, 0], [2, 0, 0], [0, 0.1, 0]]), [[0, 1, 2]])
+    trim = kata.Part(np.array([[0, -2, 1], [0, 2, 1], [0.1, 0, 1]]), [[0, 2, 1]])
     c = kata.Character().with_part("cloth", driver).with_part("plate", trim)
     seat = {"axis": [0, 0, 1], "clearance": 0.002}
     bound = kata.layer_bind(c, "plate", {"driver": "cloth", "seat": seat})

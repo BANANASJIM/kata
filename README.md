@@ -260,6 +260,35 @@ print(changed.receipt["selected"], kata.garment_review(changed, "apron", {})["fr
 - The result is an editable mesh. Native GLB retains the pattern, including through manual position edits. A full `garment_edit(ch, path, {})` refits from the saved placement against current obstacles and replaces manual geometry. A local solve uses the current exterior as a fixed boundary. Select a panel, both sides of a seam or the old and new footprint of a fold. A fold-only patch adds the difference of two local solves so repeating it preserves sculpted detail. Omit `local` to resample. Use `layer_bind` with `{"driver": "apron", "seam": {"id": "waist", "at": 0.5}}` to keep trim attached at a material arc fraction.
 - Pass `poses` for a motion check. Give `outline` sections with a height, horizontal axis and desired projected extent. Inspect panel strain against flat material, seam length mismatch, crossings and signed outline errors. See [examples](tests/test_garment.py) and `kata garment drape|edit|review --help`.
 
+#### Cut, pleat and attach
+
+Try a 32 cm cotton strip folded into a 20 cm waistband. Examine the unrelaxed section first, then let it hang.
+
+```python
+strip = {
+    "rows": [[[x, y, 0] for x in (-0.1, 0.1)] for y in (0.2, 0.1)],
+    "rest": [0.32, 0.1], "resolution": [21, 81],
+    "fabric": "cotton", "grain": 0,
+    "pleat": {"kind": "knife", "count": 4, "stitch": 0.03, "spacing": 0.0016},
+}
+pattern = {
+    "panels": {"strip": strip},
+    "interfaces": {"waist": {"edges": [{"panel": "strip", "edge": "top"}]}},
+    "pins": ["waist"], "solve": {"steps": 0},
+}
+cut = kata.garment_drape(kata.Character(), "skirt", pattern)
+print(cut.receipt["construction"]["strip"])
+solve = {"steps": 12, "self_gap": 0.0003, "backend": "auto"}
+skirt = kata.garment_edit(cut, "skirt", {"patch": {"solve": solve}})
+print(skirt.receipt["backend"], skirt.receipt["fit"]["panels"]["strip"])
+```
+
+- On a grid, each repeat takes the surplus over its own placement arc. Divide the column intervals evenly between repeats. Allow at least 5 intervals per `knife` return or 10 per mirrored `box`. Use an even count per repeat for `accordion` (at least 2), `gather` and `ruffle` (at least 4). A ruffle retains the root notches and opens toward the hem. `reverse` flips the section. `memory` scales rest curvature from 0 to 1. Ties start at the top and continue for `stitch` meters. `solve.stitch` sets their stiffness. The receipt lists crease paths and ties by vertex.
+- For darts or armholes, give `rest={"outline": xy}` with a simple polygon in meters, sampling curved edges at the desired notches. Closure is implicit. `rows` places the bounding box, and `resolution` controls interior sampling. Join directed spans with interfaces such as `{"perimeter": {"panel": "bib", "range": [3, 2]}}`. Each endpoint is an outline vertex index. The vertex after the last wraps to zero. See the [dart and pleat tests](tests/test_garment.py).
+- Choose a [fabric](assets/fabrics.json) per panel or supply its full record. These are tunable starting values. Warp starts along material +Y. `grain` rotates it in degrees. Stretch and bend vary with grain. Density is in kg/m², friction is dimensionless and contact thickness is in meters. Render material and mesh thickness are independent. Inspect the resolved values and mass in `fit.panels`.
+- `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. The host finds nearby features and updates contact bounds each step. The device runs vertex sweeps in independent color groups. Start with separated folds and check for intersections after editing and posing.
+- For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. Inspect the side and back in `review_exposure` and compare the silhouette with `review_turnaround`.
+
 ### Skin across both legs
 
 Closest-point transfer can switch legs abruptly near the middle of a skirt. For a rig with joints named `Hips`, `Thigh.R` and `Thigh.L`, the following field keeps transferred skin at the waist and gradually shifts the front of the skirt from hips to thighs. The coordinate ranges depend on the character.
