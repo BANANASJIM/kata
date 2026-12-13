@@ -230,7 +230,7 @@ pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: Option<&str>) -
 
 pub type Bones = BTreeMap<String, String>;
 
-const MIX_SUM: f32 = 1e-4;
+pub(crate) const MIX_SUM: f32 = 1e-4;
 
 fn named<'a>(bones: &'a Bones, name: &'a str) -> &'a str {
     bones.get(name).map_or(name, String::as_str)
@@ -285,7 +285,7 @@ pub(crate) fn axes(tree: &PartTree, bones: &Bones, frame: &Frame) -> Result<Axes
     }
 }
 
-fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result<Term, FieldError> {
+pub(crate) fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result<Term, FieldError> {
     let origin = locate(tree, bones, &spec.at)?;
     let axes = axes(tree, bones, &spec.frame)?;
     let space = spec

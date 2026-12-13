@@ -72,6 +72,7 @@ __all__ = [
     "param_spec",
     "param_tune",
     "part_path",
+    "pick",
     "pose",
     "profile",
     "prune_joints",
@@ -87,6 +88,9 @@ __all__ = [
     "review_overlay",
     "review_relief",
     "review_turnaround",
+    "sculpt",
+    "sculpt_layers",
+    "soft_select",
     "sources",
     "spec",
     "strip",
@@ -522,6 +526,19 @@ def default_standard() -> dict[str, Any]: ...
 def pick(
     render: Render, pixels: Sequence[Sequence[int]] | None = None, *, rect: Sequence[int] | None = None
 ) -> dict[str, Any]: ...
+def soft_select(character: Character, path: str, selection: Mapping[str, Any]) -> NDArray[np.float32]: ...
+def sculpt_layers(character: Character, path: str) -> list[dict[str, Any]]: ...
+def sculpt(
+    character: Character,
+    path: str,
+    name: str,
+    brush: Mapping[str, Any] | str | None = None,
+    selection: Mapping[str, Any] | None = None,
+    *,
+    scale: float | None = None,
+    enabled: bool | None = None,
+    remove: bool = False,
+) -> Edit: ...
 def deform(
     character: Character,
     field: Mapping[str, Any] | None = None,

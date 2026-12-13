@@ -68,7 +68,7 @@ edit.save("variant.glb")
 - **Generate** evaluates `P = rest + Σ column × (value − default)` and adds optional per-vertex detail `D`. Set `detail=False` to inspect P. Ranges are advisory. Generation measures compare template rest with the result.
 - **Fit** expects the same driver path and rest frame in meters. Matching indices give direct observations. Other meshes use iterative closest-point projection and a distance-weighted least-squares solve with a prior around the template defaults. The receipt's `fit` gives the correspondence method, steps, driver RMS and maximum error of P in meters, and the fraction of each sampled column's squared length retained by weighting (`support`). This measures proximity on the observed surface. It cannot certify coverage under clothes.
 - **Detail** on a fit is the residual from P to the target at the saved correspondences. The target keeps its own vertices, triangles, skeleton, weights and morphs. `fit_rms_m` compares P error with final error, zero when retaining the target. Missing driver landmarks follow the fitted surface. Use the returned character for subsequent edits. Copying only the parameters omits the target's detail.
-- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Joints and native position deltas stay fixed. Authored expression profiles and bound layers rebuild. The driver source saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. Later edits stamp the replaced source under `on`, so tuning finds the saved shape after a `deform`; a sculpt that drops the source needs a fresh fit before further parameter edits.
+- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Joints and native position deltas stay fixed. Authored expression profiles and bound layers rebuild. The driver source saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. Later edits stamp the replaced source under `on`, so tuning finds the saved shape after a `deform`; named `sculpt` layers replay over the new shape. Replacing the source entirely requires a fresh fit.
 - **Check** compares the declared eye layers with each other and skin at rest and after skinning each sample in the optional `poses` list using the same strict triangle crossings as `intersecting_faces(touch=0)`. Look for `pass`, `fail` with part paths and face pairs, or `unknown` for missing coverage. Generation and tuning shorten a step that introduces crossings. Fitting keeps D if dropping it would introduce crossings. Inspect `receipt.losses`, `receipt["params"]` and `receipt["eyes"]` for the actual result. When a step shortens, `receipt["rejected_eyes"]` records the rejected trial. Pre-existing crossings remain reportable. Include intermediate and combined poses explicitly. Unsampled poses can still cross. Use `deform` for detail, `conform` for proportions, and `check` and `render` to review the assembled character in poses.
 
 **Template authoring** uses ordinary `Part` fields. On one driver part set `source={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height, tilt, width and extent definitions. See `tests/test_param.py` for a small generated template.
@@ -340,7 +340,7 @@ print(kata.expression_check(edited)["reversed"].get("shut"))
 - `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. Material, texture, shading and lighting are independent. Keep driver topology stable.
 - `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
-- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Param and deform edits refresh the expression drivers and their dependents. A direct sculpt targeting a layer detaches it and records the prior recipe under `params.on`. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
+- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Param and deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
 - Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Use `review_overlay` for silhouettes and `review_depth` for signed depth.
 
 ### Preferred measurement ranges
@@ -360,6 +360,32 @@ print(report["items"]["extra.iris"], report["outside"], report["unknown"], repor
 ```
 
 Use `profile` for body proportions, `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `body.`, `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
+
+## Local sculpting
+
+Start with an annotated head. Check `base.part("head.face").landmarks` for `mouth.lower` or its numbered samples, or replace the lip selection with a screen patch. Choose a chin pixel `(x, y)` from the top left of its image, including in a cropped view. With a posed render, `point` and `normal` describe the visible surface in that pose. The triangle and barycentric weights in `anchor` locate the same spot at rest. A background pixel returns `None`.
+
+```python
+image = kata.render(base, "front", size=(1024, 1024))
+hit = kata.pick(image, [(x, y)])["hits"][0]
+assert hit and hit["path"] == "head.face"  # check for occluding parts
+path = hit["path"]
+lip = {"at": {"landmark": [path, "mouth.lower"]}, "extent": 0.015, "shape": [2, 1, 1]}
+held = kata.sculpt(base, path, "lips", "pin", lip)
+spot = {"anchor": hit["anchor"], "extent": 0.03, "falloff": [0.1, 1]}
+weights = kata.soft_select(held, path, spot)  # includes earlier pins
+tucked = kata.sculpt(held, path, "tuck", {"grab": [0, 0.002, -0.001]}, spot)
+edited = kata.sculpt(tucked, path, "blend", {"smooth": {"strength": 0.25, "iterations": 2}}, spot)
+print(kata.sculpt_layers(edited, path), edited.receipt["folds"])
+softer = kata.sculpt(edited, path, "tuck", scale=0.5)
+comparison, report = kata.review_depth(softer, base, view="front")
+softer.save("detail.glb")
+```
+
+- To flatten a bump, pass `{"flatten": {}}` with `{"region": name, "extent": feather_m}`. For a screen patch use `faces = kata.pick(image, rect=(left, top, width, height))["faces"][path]` then `{"faces": faces, "extent": feather_m}`. Each visible triangle contributes all three vertices. A list of pixels can describe an arbitrary shape. Try `{"inflate": distance_m}` to push along surface normals.
+- For a point, use a picked anchor or any `deform` point under `at`. Reach defaults to geodesic distance. Use `geodesic=False` in the selection for straight-line distance, or `mirror=True` to reflect across X=0. Grab vectors use model axes in meters. A pin protects against later brushes on this part.
+- A name addresses one layer in stack order. Use `enabled=False` to mute it, `scale=1` for full strength, or `remove=True` to drop it. Passing a new selection resamples the visible shape. Otherwise weights stay with their original vertex indices through `param_fit`, `param_tune`, `deform` and native GLB reload. Keep the topology and vertex order. Smooth, inflate and flatten use the current geometry at their place in the stack.
+- Inspect `moved`, `folds` and `unclosed` in the receipt. Sculpt reports folds at the requested strength. Use `kata view render --pixels` or `--rect` and `kata sculpt select`, `edit` and `layers` from the CLI.
 
 ## Deform
 

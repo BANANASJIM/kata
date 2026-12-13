@@ -1769,6 +1769,52 @@ fn param_check<'py>(
 }
 
 #[pyfunction]
+fn soft_select<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    selection: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let selection = from_python(selection, "selection")?;
+    let weights = py
+        .detach(|| kata_ops::sculpt::soft_select(&character.0, path, &selection))
+        .map_err(error)?;
+    owned(py, &weights, &[weights.len()])
+}
+
+#[pyfunction]
+fn sculpt_layers<'py>(py: Python<'py>, character: &Character, path: &str) -> PyResult<Bound<'py, PyAny>> {
+    to_python(py, &kata_ops::sculpt::layers(&character.0, path).map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, path, name, brush=None, selection=None, *, scale=None, enabled=None, remove=false))]
+#[allow(clippy::too_many_arguments)]
+fn sculpt<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    name: &str,
+    brush: Option<&Bound<'_, PyAny>>,
+    selection: Option<&Bound<'_, PyAny>>,
+    scale: Option<f32>,
+    enabled: Option<bool>,
+    remove: bool,
+) -> PyResult<Bound<'py, Edit>> {
+    let change = kata_ops::sculpt::Change {
+        brush: from_python_opt(brush, "brush")?,
+        selection: from_python_opt(selection, "selection")?,
+        scale,
+        enabled,
+        remove,
+    };
+    let result = py
+        .detach(|| kata_ops::sculpt::sculpt(&character.0, path, name, change))
+        .map_err(error)?;
+    edited(py, result)
+}
+
+#[pyfunction]
 fn deform_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::deform::SET)
 }
@@ -2512,6 +2558,10 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         kata_error.setattr(unset, module.py().None())?;
     }
     module.add("KataError", kata_error)?;
+    functions(module)
+}
+
+fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(append_chains, module)?)?;
     module.add_function(wrap_pyfunction!(blend_weights, module)?)?;
     module.add_function(wrap_pyfunction!(merge_weights, module)?)?;
@@ -2546,6 +2596,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(param_generate, module)?)?;
     module.add_function(wrap_pyfunction!(param_spec, module)?)?;
     module.add_function(wrap_pyfunction!(param_tune, module)?)?;
+    module.add_function(wrap_pyfunction!(soft_select, module)?)?;
+    module.add_function(wrap_pyfunction!(sculpt_layers, module)?)?;
+    module.add_function(wrap_pyfunction!(sculpt, module)?)?;
     module.add_function(wrap_pyfunction!(deform, module)?)?;
     module.add_function(wrap_pyfunction!(deform_displace, module)?)?;
     module.add_function(wrap_pyfunction!(deform_controls, module)?)?;

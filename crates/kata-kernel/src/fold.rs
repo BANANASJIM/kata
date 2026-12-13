@@ -116,7 +116,7 @@ impl Samples {
         Ok(())
     }
 
-    fn inspect(&mut self, tree: &PartTree, edited: &PartTree, policy: Policy) -> Result<(), FieldError> {
+    pub fn inspect(&mut self, tree: &PartTree, edited: &PartTree, policy: Policy) -> Result<(), FieldError> {
         for (path, new) in &edited.parts {
             let old = &tree.parts[path];
             if old.positions == new.positions && old.morphs == new.morphs {
@@ -160,6 +160,9 @@ impl Samples {
                 }
             }
         }
+        if self.minimum_at.is_none() {
+            self.min_determinant = 1.0;
+        }
         Ok(())
     }
 }
@@ -189,9 +192,6 @@ pub fn guard<E: From<FieldError>>(
         let mut applied = Samples::default();
         let edited = edit(factor, &mut applied)?;
         applied.inspect(tree, &edited, policy)?;
-        if applied.minimum_at.is_none() {
-            applied.min_determinant = 1.0;
-        }
         if applied.min_determinant > 0.0 && applied.inverted == 0 && applied.collapsed == 0 {
             return Ok((
                 edited,

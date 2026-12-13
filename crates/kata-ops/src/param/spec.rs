@@ -50,6 +50,7 @@ const EDIT: &[&str] = &[
 const SHAPE: Footprint = Footprint {
     changes: &[
         "<driver>/source",
+        "<sculpted parts>/source",
         "<driver>/landmarks (fit fills missing anchors)",
         "<basis parts>/positions",
         "<basis parts>/normals",
@@ -57,7 +58,9 @@ const SHAPE: Footprint = Footprint {
         "<expression drivers>/morphs",
         "<bound layers>/*",
     ],
-    knock_on: &["keeps native deltas, rebuilds expression profiles and bound layers. Joints stay in their rest frame"],
+    knock_on: &[
+        "keeps native deltas, replays sculpt layers, expression profiles and bound layers. Joints stay in their rest frame",
+    ],
     side_effects: &[
         "eye check covers declared layer pairs at rest and the supplied poses. Unsampled combinations can still cross",
     ],

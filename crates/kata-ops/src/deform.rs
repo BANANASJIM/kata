@@ -19,7 +19,7 @@ use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
 pub const SET: &str = include_str!("../../../assets/controls.json");
 
-const TOOLS: Tools = Tools {
+pub(crate) const TOOLS: Tools = Tools {
     project: |mesh| {
         let projector = Projector::new(mesh, None)?;
         Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
@@ -154,7 +154,8 @@ pub const DEFORM: OpSpec = OpSpec::new(
         "skeleton/bind_reference",
     ],
     knock_on: &[
-        "expression profiles solve again. Bound layers follow their driver. A direct sculpt detaches the layer",
+        "sculpt brushes replay on the changed rest shape with the saved vertex weights",
+        "expression profiles solve again. Bound layers follow their driver. Explicitly targeting a bound part in deform detaches it",
         "morph deltas store displaced target minus displaced rest. Check intermediate blends separately",
         "joints follow nearby skinned vertices of the field's parts under its geodesic weights; a term's parts limit \
          what it moves, not the skin joints follow. Rigid group joints follow the fitted similarity. Inverse binds \
@@ -318,42 +319,7 @@ fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, fie
     }
 }
 
-pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
-    let (spec, hints) = spec(request, set)?;
-    let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let field = resolve(tree, &spec, bones, set.tolerance).map_err(input)?;
-    let mut info = Diagnostics::default();
-    let mut defaults = Vec::new();
-    if set.bundled {
-        defaults.push("control_set: bundled".to_owned());
-    }
-    if request.mapping.is_none() {
-        defaults.push(super::OWN_MAPPING.to_owned());
-    }
-    if request.displacements.is_some() && request.transport.is_none() {
-        defaults.push("transport: surface".to_owned());
-    }
-    let mut transport = None;
-    let (mut edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
-        info = Diagnostics::default();
-        let mut edited = kata_kernel::field::apply(tree, &field, TOOLS, set.folds, factor, samples, &mut info)?;
-        if factor == 0.0 {
-            transport = None;
-            return Ok(edited);
-        }
-        if let Some(arrays) = request.displacements {
-            for path in arrays.keys() {
-                samples.displacement(parse(path)?);
-            }
-        }
-        transport = request
-            .displacements
-            .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
-            .transpose()?;
-        detach_sculpts(tree, &mut edited, request, &field);
-        crate::expression::refresh(&mut edited)?;
-        Ok(edited)
-    })?;
+fn stamp_deform(tree: &PartTree, edited: &mut PartTree, request: &Request) {
     let counts: Option<BTreeMap<&String, usize>> = request
         .displacements
         .map(|arrays| arrays.iter().map(|(path, rows)| (path, rows.len())).collect());
@@ -374,7 +340,47 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
             stamp(mesh, DEFORM.name, params);
         }
     }
-    let mut receipt = receipt(tree, &edited, set, bones, &spec.changes)?;
+}
+
+pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
+    let (spec, hints) = spec(request, set)?;
+    let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
+    let (base, stacks) = crate::sculpt::peel(tree)?;
+    let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
+    let mut info = Diagnostics::default();
+    let mut defaults = Vec::new();
+    if set.bundled {
+        defaults.push("control_set: bundled".to_owned());
+    }
+    if request.mapping.is_none() {
+        defaults.push(super::OWN_MAPPING.to_owned());
+    }
+    if request.displacements.is_some() && request.transport.is_none() {
+        defaults.push("transport: surface".to_owned());
+    }
+    let mut transport = None;
+    let (edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
+        info = Diagnostics::default();
+        let mut edited = kata_kernel::field::apply(&base, &field, TOOLS, set.folds, factor, samples, &mut info)?;
+        if factor == 0.0 {
+            transport = None;
+            return Ok(tree.clone());
+        }
+        if let Some(arrays) = request.displacements {
+            for path in arrays.keys() {
+                samples.displacement(parse(path)?);
+            }
+        }
+        transport = request
+            .displacements
+            .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
+            .transpose()?;
+        detach_sculpts(&base, &mut edited, request, &field);
+        stamp_deform(&base, &mut edited, request);
+        crate::sculpt::replay(&mut edited, &stacks)?;
+        Ok(edited)
+    })?;
+    let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
     for (path, old) in &tree.parts {
         if old.source.as_ref().is_some_and(|s| s.op == crate::layer::BIND.name)
             && edited.parts[path].source.as_ref().is_some_and(|s| s.op == DEFORM.name)
@@ -419,7 +425,7 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     Ok(receipt.into_edit(edited))
 }
 
-fn displace_parts(
+pub(crate) fn displace_parts(
     edited: &mut PartTree,
     arrays: &Displacements,
     policy: Transport,
@@ -574,19 +580,19 @@ fn unclosed(tree: &PartTree, edited: &PartTree, gap: f32) -> Vec<Value> {
     found
 }
 
-fn receipt(
+pub(crate) fn receipt(
     tree: &PartTree,
     edited: &PartTree,
     set: &ControlSet,
     bones: &Bones,
-    changes: &[String],
+    changes: Option<&[String]>,
 ) -> Result<Receipt, Error> {
     let moved = moved(tree, edited)?;
     let bound = moved
         .values()
         .filter_map(|part| part["max"].as_f64())
         .fold(0.0, f64::max);
-    let declared = |name: &str| changes.iter().any(|change| within(name, change));
+    let declared = |name: &str| changes.is_some_and(|names| names.iter().any(|change| within(name, change)));
     let mut measures = Map::new();
     let mut unmeasured = Map::new();
     for (name, spec) in &set.measures {
@@ -602,7 +608,11 @@ fn receipt(
             _ => {}
         }
     }
-    let undeclared_measures: Vec<String> = measures.keys().filter(|name| !declared(name)).cloned().collect();
+    let undeclared_measures: Vec<String> = measures
+        .keys()
+        .filter(|name| changes.is_some() && !declared(name))
+        .cloned()
+        .collect();
     let unclosed = unclosed(tree, edited, set.gap);
     let mut receipt = Receipt::new(DEFORM.name, tree, edited);
     receipt.warnings.extend(
@@ -642,11 +652,20 @@ pub fn displace(
     path: Option<&str>,
     set: &ControlSet,
 ) -> Result<Vec<[f32; 3]>, Error> {
+    if let Some(path) = path
+        && let Some(mesh) = tree.parts.get(&parse(path)?)
+        && mesh.positions.as_ref() == points
+        && tree.parts.values().any(crate::sculpt::has_layers)
+    {
+        let edit = deform(tree, request, set)?;
+        return Ok(part(&edit.value, path)?.positions.to_vec());
+    }
     let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let field = resolve(tree, &spec, bones, set.tolerance).map_err(input)?;
+    let (base, _) = crate::sculpt::peel(tree)?;
+    let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
-    kata_kernel::field::displace_points(tree, &field, path.as_ref(), points, TOOLS, set.folds).map_err(input)
+    kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS, set.folds).map_err(input)
 }
 
 fn stamped(

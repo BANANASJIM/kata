@@ -179,13 +179,17 @@ fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32) -> bool {
     changed
 }
 
-pub struct Graph(Vec<Vec<usize>>);
+pub struct Graph(pub(crate) Vec<Vec<usize>>);
 
 impl Graph {
     #[must_use]
     pub fn new(mesh: &Mesh) -> Self {
-        let mut edges = vec![Vec::new(); mesh.positions.len()];
-        for face in mesh.indices.iter() {
+        Self::from_faces(mesh.positions.len(), &mesh.indices)
+    }
+
+    pub(crate) fn from_faces(count: usize, faces: &[[u32; 3]]) -> Self {
+        let mut edges = vec![Vec::new(); count];
+        for face in faces {
             for &a in face {
                 for &b in face {
                     if a != b && !edges[a as usize].contains(&(b as usize)) {

@@ -17,6 +17,7 @@ pub mod ranges;
 mod receipt;
 mod resources;
 pub mod review;
+pub mod sculpt;
 pub mod shading;
 mod spec;
 pub mod surface;

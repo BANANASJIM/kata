@@ -218,6 +218,24 @@ const VERBS: &[Verb] = &[
         flags: &["poses"],
     },
     Verb {
+        words: "sculpt select",
+        ops: &["soft_select", "load"],
+        positional: &["file"],
+        flags: &["path", "selection"],
+    },
+    Verb {
+        words: "sculpt layers",
+        ops: &["sculpt_layers", "load"],
+        positional: &["file"],
+        flags: &["path"],
+    },
+    Verb {
+        words: "sculpt edit",
+        ops: &["sculpt", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "name", "brush", "selection", "scale", "enabled", "remove"],
+    },
+    Verb {
         words: "deform run",
         ops: &["deform", "load", "save"],
         positional: &["file", "out"],
@@ -863,6 +881,9 @@ fn records(rows: &impl serde::Serialize) -> Value {
 }
 
 const MODELING: &[&str] = &[
+    "sculpt select",
+    "sculpt layers",
+    "sculpt edit",
     "surface panels",
     "surface section",
     "surface review",
@@ -881,6 +902,36 @@ const MODELING: &[&str] = &[
     "skin transfer",
 ];
 
+fn sculpt(
+    verb: &str,
+    tree: &PartTree,
+    path: &str,
+    files: &[&str],
+    flags: &BTreeMap<&str, String>,
+) -> Result<Value, Failure> {
+    match verb {
+        "sculpt select" => Ok(json!(kata_ops::sculpt::soft_select(
+            tree,
+            path,
+            &needed(flags, "selection", verb)?
+        )?)),
+        "sculpt layers" => Ok(json!(kata_ops::sculpt::layers(tree, path)?)),
+        _ => {
+            let name = flags
+                .get("name")
+                .ok_or_else(|| Failure::Usage("sculpt edit needs --name=LAYER".into()))?;
+            let change = kata_ops::sculpt::Change {
+                brush: name_or_json(flags, "brush")?,
+                selection: json_flag(flags, "selection")?,
+                scale: json_flag(flags, "scale")?,
+                enabled: json_flag(flags, "enabled")?,
+                remove: json_flag(flags, "remove")?.unwrap_or_default(),
+            };
+            written(files[1], &kata_ops::sculpt::sculpt(tree, path, name, change)?)
+        }
+    }
+}
+
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     if verb == "feature recipe" {
         let recipe = needed(flags, "recipe", verb)?;
@@ -891,6 +942,7 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         .get("path")
         .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
     let flag = match verb {
+        "sculpt select" | "sculpt layers" | "sculpt edit" => return sculpt(verb, tree, path, files, flags),
         "surface panels" => {
             return written(
                 files[1],

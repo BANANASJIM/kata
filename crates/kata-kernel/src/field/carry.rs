@@ -14,7 +14,7 @@ pub fn referenced(mesh: &Mesh) -> Vec<bool> {
 
 type Rows = Column<[f32; 3]>;
 
-fn areas(faces: &[[u32; 3]], positions: &[[f32; 3]]) -> Vec<DVec3> {
+pub(super) fn areas(faces: &[[u32; 3]], positions: &[[f32; 3]]) -> Vec<DVec3> {
     let mut result = vec![DVec3::ZERO; positions.len()];
     for face in faces {
         let [a, b, c] = face.map(|v| Vec3::from(positions[v as usize]).as_dvec3());

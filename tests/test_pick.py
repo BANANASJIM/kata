@@ -10,7 +10,7 @@ import kata
 
 def patch() -> kata.Character:
     tri = kata.Part(
-        [[-1, -1, 0], [1, -1, 0], [0, 1, 0.2]], [[0, 1, 2]], morphs={"slide": kata.Morph([[0.2, 0, 0]] * 3)}
+        np.array([[-1, -1, 0], [1, -1, 0], [0, 1, 0.2]]), [[0, 1, 2]], morphs={"slide": kata.Morph([[0.2, 0, 0]] * 3)}
     )
     return kata.Character().with_part("front", tri).with_part("back", tri.replace(positions=tri.positions - [0, 0, 1]))
 

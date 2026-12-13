@@ -8,7 +8,7 @@ use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Edit, Error, Receipt, deform, fingerprint, input, load, modeling::stamp, part};
+use super::{Edit, Error, Receipt, deform, fingerprint, input, load, modeling::stamp, part, sculpt};
 pub use kata_param::Params;
 pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
 
@@ -64,8 +64,8 @@ impl Asset {
                 mesh.source
             ))
         })?;
-        let mut state: State = serde_json::from_value(source["params"].clone()).map_err(input)?;
-        state.on = history(tree, path)?;
+        let state: State = serde_json::from_value(source["params"].clone()).map_err(input)?;
+
         if state.template != self.id || state.params.keys().ne(self.template.definition.controls.keys()) {
             return Err(input(format!(
                 "{path} needs template {}, got {}. Run param_fit to change templates",
@@ -75,14 +75,20 @@ impl Asset {
         Ok(state)
     }
 
-    fn apply(&self, tree: Option<&PartTree>, state: &State, values: &Params) -> Result<PartTree, Error> {
+    fn apply(
+        &self,
+        tree: Option<&PartTree>,
+        state: &State,
+        values: &Params,
+        stacks: &sculpt::Stacks,
+    ) -> Result<PartTree, Error> {
         let mut value = tree
             .map_or_else(
                 || self.template.generate(values, state.detail),
                 |character| self.template.tune(character, &state.params, values, &state.transfer),
             )
             .map_err(input)?;
-        crate::expression::refresh(&mut value)?;
+        sculpt::replay(&mut value, stacks)?;
         Ok(value)
     }
 
@@ -109,7 +115,15 @@ impl Asset {
         for (name, d) in delta {
             *requested.get_mut(name).expect("known control") += d;
         }
-        let mut result = self.apply(tree, &state, &requested)?;
+        let clean = tree.map(sculpt::peel).transpose()?;
+        let empty = sculpt::Stacks::new();
+        let (base, stacks) = clean
+            .as_ref()
+            .map_or((None, &empty), |(base, stacks)| (Some(base.as_ref()), stacks));
+        if let Some(base) = base {
+            state.on = history(base, self.template.driver.as_str())?;
+        }
+        let mut result = self.apply(base, &state, &requested, stacks)?;
         let mut eyes = self.template.eyes(&result, poses);
         let mut applied = requested.clone();
         let mut rejected = None;
@@ -127,7 +141,7 @@ impl Asset {
                     .iter()
                     .map(|(key, &start)| (key.clone(), f64::mul_add(factor, requested[key] - start, start)))
                     .collect();
-                let candidate = self.apply(tree, &state, &values)?;
+                let candidate = self.apply(base, &state, &values, stacks)?;
                 let check = self.template.eyes(&candidate, poses);
                 if check.crossings.is_empty() {
                     applied = values;
@@ -172,7 +186,12 @@ impl Asset {
         eyes: &EyeCheck,
     ) -> Edit {
         let path = &self.template.driver;
-        stamp(value.parts.get_mut(path).expect("shape driver"), op, json!(state));
+        let driver = value.parts.get_mut(path).expect("shape driver");
+        if let Some(source) = driver.source.as_mut().filter(|s| s.op == sculpt::SCULPT.name) {
+            std::sync::Arc::make_mut(source).params["on"] = json!({"op": op, "params":state});
+        } else {
+            stamp(driver, op, json!(state));
+        }
         let empty = PartTree::default();
         let mut receipt = Receipt::new(op, tree.unwrap_or(&empty), &value)
             .with("params", &state.params)
@@ -266,7 +285,8 @@ pub fn tune(tree: &PartTree, file: &Path, params: &Params, delta: &Params, poses
 pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     part(tree, asset.template.driver.as_str())?;
-    let fitted = asset.template.fit(tree, detail).map_err(input)?;
+    let (base, stacks) = sculpt::peel(tree)?;
+    let fitted = asset.template.fit(&base, detail).map_err(input)?;
     let mut report = json!(fitted);
     report["correspondence"] = if fitted.transfer.contains_key(&asset.template.driver) {
         json!("surface")
@@ -274,7 +294,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         json!("vertex")
     };
     let mut value = fitted.value;
-    crate::expression::refresh(&mut value)?;
+    sculpt::replay(&mut value, &stacks)?;
     let mut eyes = asset.template.eyes(&value, poses);
     let mut kept = detail;
     if !detail && !eyes.crossings.is_empty() {
@@ -294,7 +314,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         params: fitted.params,
         detail: kept,
         transfer: fitted.transfer,
-        on: history(tree, asset.template.driver.as_str())?,
+        on: history(&base, asset.template.driver.as_str())?,
     };
     let mut edit = asset.finish(FIT.name, Some(tree), &state, value, &eyes);
     edit.receipt.measures.insert(

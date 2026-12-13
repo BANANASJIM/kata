@@ -1,6 +1,7 @@
 mod carry;
 mod geodesic;
 mod joints;
+pub mod sculpt;
 mod similarity;
 
 use crate::fold::{self, Samples};
@@ -267,7 +268,7 @@ impl Field {
                     .seeds
                     .as_ref()
                     .filter(|(p, _)| p == path)
-                    .map(|(_, name)| name.as_str());
+                    .and_then(|(_, name)| mesh.regions.get(name).map(AsRef::as_ref));
                 let twins = twins.get_or_insert_with(|| (tools.remap)(&mesh.positions));
                 let distances = geodesic::detours(mesh, twins, term.origin, seeds);
                 let count = referenced(mesh).into_iter().filter(|v| *v).count();
