@@ -169,10 +169,7 @@ def test_a_png_out_needs_one_frame_and_a_grid_needs_a_character(sample_glb: Path
         video([], {"still": {}}, tmp_path / "e.png")
 
 
-def test_cli_writes_a_video_from_a_sequence_file_and_variants(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_writes_a_video_from_a_sequence_file_and_variants(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     sequence = tmp_path / "sequence.json"
     sequence.write_text(json.dumps({"turntable": {"frames": 3}}))
     out = tmp_path / "c.mp4"
@@ -281,10 +278,7 @@ def test_the_bundled_video_values_are_queryable() -> None:
     assert {"fps", "size", "hold", "encoder", "overlay"} <= bundled.keys()
 
 
-def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(
-    sample_glb: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(sample_glb: Path, binary: Path) -> None:
     refused = subprocess.run(  # noqa: S603
         [binary, "view", "video", str(sample_glb), "-", '--sequence={"still": {}}'],
         capture_output=True,

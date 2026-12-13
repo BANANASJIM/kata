@@ -6,6 +6,7 @@ use glam::Vec3;
 use kata_kernel::weights::merged;
 use kata_kernel::{Aimed, aim, bake, world_matrices};
 use kata_lib::gltf;
+use kata_lib::vrm::VRM1 as VRM;
 use kata_model::source::{SourceMap, source, sources};
 use kata_model::standard::standard;
 use kata_model::{Mapping, PartTree, SemanticPath};
@@ -13,8 +14,6 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 pub use profile::{Aim, Bone, Facing, MetaType, Profile, Rest};
-
-const VRM: &str = "VRMC_vrm";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

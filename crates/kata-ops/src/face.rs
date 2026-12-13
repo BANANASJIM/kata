@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec3;
 use kata_face::{Measures, Tolerance};
 use kata_kernel::Pose;
-use kata_model::{EDIT_TY, JSON_TY, MorphBind, POINTS_TY, PartTree, SemanticPath, Ty};
+use kata_model::{EDIT_TY, JSON_TY, MorphBind, POINTS_TY, PartTree, SemanticPath, Ty, within};
 use kata_view::{Recipe, Render, Target, Tile};
 use serde_json::{Value, json};
 
@@ -57,7 +57,7 @@ const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps 
 
 pub const CONTROLS: OpSpec = super::op(
     "face_controls",
-    "The bundled face rig for the base head: features (from landmarks and correspondences), controls with unit, \
+    "The bundled face rig: its part, features (from landmarks and correspondences), controls with unit, \
      typical range, falloff and the measures each moves, measured features, expressions and closures",
     &[],
     &[],
@@ -317,10 +317,7 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<Edit, Error> {
         let moved = was.iter().zip(now).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
         if moved > *tolerance {
             receipt.measures.insert(name.clone(), json!([was, now]));
-            if !declared
-                .iter()
-                .any(|d| name == *d || name.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('.')))
-            {
+            if !declared.iter().any(|d| within(name, d)) {
                 surprises.push(name.clone());
             }
         }

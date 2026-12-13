@@ -4,7 +4,7 @@ use kata_model::{CHARACTER_TY, JSON_TY, Ty};
 
 use super::{Error, Mapping, OpSpec, PartTree, op, param};
 
-pub const STANDARD: &str = include_str!("../../../assets/standard.json");
+pub use kata_model::standard::STANDARD;
 
 pub const CONFORM: OpSpec = op(
     "conform",

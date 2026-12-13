@@ -1,5 +1,4 @@
 import json
-import shutil
 import subprocess
 from base64 import b64decode
 from collections.abc import Callable
@@ -213,13 +212,11 @@ def test_profile_is_data(tmp_path: Path) -> None:
         kata.export(humanoid(), str(custom), {"bones": BONES}, META)
 
 
-def test_cli_exports_and_prints_the_manifest(tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+def test_cli_exports_and_prints_the_manifest(tmp_path: Path, binary: Path) -> None:
     glb, out = tmp_path / "in.glb", tmp_path / "out.vrm"
     humanoid().save(glb)
     (tmp_path / "mapping.json").write_text(json.dumps({"bones": BONES}))
     (tmp_path / "meta.json").write_text(json.dumps(META))
-    binary = shutil.which("kata", path=str(Path(cargo_metadata["target_directory"]) / "debug"))
-    assert binary
     command = [
         str(binary),
         "model",

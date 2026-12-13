@@ -9,9 +9,6 @@ import numpy as np
 import pytest
 
 import kata
-from kata_base.build import build
-from kata_base.manifest import load, resolve
-from tests.test_base import ANIME
 
 STANDARD: dict[str, Any] = kata.anatomy_standard()
 HEAD: dict[str, Any] = STANDARD["targets"]["head"]
@@ -276,17 +273,6 @@ def test_overlay_draws_every_view_in_a_row() -> None:
     assert (data["landmarks"], data["unknown"]) == (len(HEAD["landmarks"]), [])
 
 
-def test_procedural_base_flags_its_known_failures() -> None:
-    manifest = load(ANIME)
-    expect = ASTRA["bases"]["procedural"]
-    report = kata.anatomy(build(manifest, resolve(manifest, {})), **expect["call"])
-    check(report, expect)
-    for name, position in expect["flagged"].items():
-        assert report["metrics"][name]["band"]["position"] == position, name
-    for name in expect["within"]:
-        assert report["metrics"][name]["band"]["position"] == "within", name
-
-
 def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
     assert report["scale"]["e"] * 1000 == pytest.approx(expect["E_mm"], abs=ASTRA["tolerance"]["E_mm"])
     for name, value in expect["metrics"].items():
@@ -294,10 +280,9 @@ def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
         assert metric["value"] == pytest.approx(value, abs=ASTRA["tolerance"][metric["unit"]]), name
 
 
-def test_cli_reads_and_draws_like_python(tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+def test_cli_reads_and_draws_like_python(tmp_path: Path, binary: Path) -> None:
     character = face()
     character.save(tmp_path / "face.glb")
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
 
     def run(*args: str) -> Any:  # noqa: ANN401
         done = subprocess.run([binary, "anatomy", *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
@@ -327,7 +312,7 @@ MATURE = Path(os.environ["KATA_MATURE_DIR"]) if "KATA_MATURE_DIR" in os.environ 
 
 
 @pytest.mark.local_resource
-@pytest.mark.parametrize("name", [name for name in ASTRA["bases"] if name != "procedural"])
+@pytest.mark.parametrize("name", list(ASTRA["bases"]))
 def test_adapted_bases_agree_with_the_prototype(name: str) -> None:
     assert MATURE, "set KATA_MATURE_DIR to the folder of the adapted bases"
     character = annotated(MATURE / f"{name}.glb")

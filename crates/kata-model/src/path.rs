@@ -49,10 +49,14 @@ impl SemanticPath {
 
     #[must_use]
     pub fn is_within(&self, prefix: &Self) -> bool {
-        self.0
-            .strip_prefix(&*prefix.0)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        within(&self.0, &prefix.0)
     }
+}
+
+#[must_use]
+pub fn within(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 fn is_segment_char(c: char) -> bool {

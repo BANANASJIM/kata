@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -154,9 +153,8 @@ def test_bad_profiles_and_unknown_references_point_back_to_inputs() -> None:
         kata.garment_shell(sample(), "dress", {**SHELL, "region": "waist"})
 
 
-def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
-    args = [binary, "hair", "cards", str(sample_glb), str(tmp_path / "hair.glb"), "--path=hair.new"]
+def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+    args = [str(binary), "hair", "cards", str(sample_glb), str(tmp_path / "hair.glb"), "--path=hair.new"]
     missing = run(args)
     assert missing.returncode == 2
     assert not missing.stdout
@@ -177,7 +175,7 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
     assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
     dress = run(
         [
-            binary,
+            str(binary),
             "garment",
             "shell",
             args[4],
@@ -194,7 +192,7 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
     expected = kata.garment_shell(kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP), "dress", SHELL)
     assert unchanged(kata.diff(expected, kata.load(tmp_path / "both.glb")[0]))
     for words, query in [(["surface", "closest"], kata.closest_points), (["skin", "transfer"], kata.transfer_weights)]:
-        result = run([binary, *words, str(sample_glb), "--path=body", f"--points={tmp_path}/points.json"])
+        result = run([str(binary), *words, str(sample_glb), "--path=body", f"--points={tmp_path}/points.json"])
         assert result.returncode == 0
         (record,) = json.loads(result.stdout)
         columns = query(expected, "body", [[0, 1.6, 0.2]])
@@ -248,7 +246,7 @@ def test_welded_topology_keeps_original_corner_bindings() -> None:
     np.testing.assert_allclose(skin["weights"], [[0.5, 0.25, 0.25, 0]] * 2)
 
 
-def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+def test_unweighted_source_is_a_reported_loss(tmp_path: Path, binary: Path) -> None:
     ch = sample()
     ch = ch.with_part("body", ch.part("body").replace(weights=np.zeros((4, 4))))
     part = kata.garment_shell(ch, "panel", SHELL).part("panel")
@@ -257,10 +255,9 @@ def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cargo_metadata: di
     np.testing.assert_array_equal(part.attributes["_DROPPED_WEIGHT"], np.ones((4, 1)))
     ch.save(tmp_path / "input.glb")
     (tmp_path / "shell.json").write_text(json.dumps(SHELL))
-    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
     result = run(
         [
-            binary,
+            str(binary),
             "garment",
             "shell",
             str(tmp_path / "input.glb"),
@@ -335,8 +332,7 @@ def test_building_blocks_and_provenance() -> None:
     assert original.source["op"] == "hair_cards"
 
 
-def test_primitive_commands(sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
+def test_primitive_commands(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
 
     def inputs(**data: object) -> list[str]:
         for name, value in data.items():
@@ -344,7 +340,7 @@ def test_primitive_commands(sample_glb: Path, tmp_path: Path, cargo_metadata: di
         return [f"--{name}={tmp_path / name}" for name in data]
 
     def command(*args: str) -> str:
-        result = run([binary, *args])
+        result = run([str(binary), *args])
         assert result.returncode == 0, result.stderr
         return result.stdout
 

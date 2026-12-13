@@ -5,7 +5,6 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -28,9 +27,8 @@ def test_python_example_prints_what_it_says(sample_glb: Path, monkeypatch: pytes
     assert printed.getvalue().splitlines() == expected
 
 
-def test_shell_example_runs(sample_glb: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug"
-    path = f"{binary}{os.pathsep}{os.environ['PATH']}"
+def test_shell_example_runs(sample_glb: Path, binary: Path) -> None:
+    path = f"{binary.parent}{os.pathsep}{os.environ['PATH']}"
     bash = shutil.which("bash", path=path)
     assert bash
     sample_glb.with_name("out.glb").write_bytes(sample_glb.read_bytes())

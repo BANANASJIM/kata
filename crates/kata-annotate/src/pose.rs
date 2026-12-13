@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
-use kata_kernel::{Aimed, aim, bake, carry, world_matrices};
+use kata_kernel::{Aimed, aim, bake, carry, matrix, rows, world_matrices};
 use kata_model::standard::Standard;
 use kata_model::{Attribute, Column, Mesh, Morph, PartTree, Skeleton};
 
@@ -73,14 +73,6 @@ fn rotate(column: &[[f32; 3]], rotation: Quat) -> Column<[f32; 3]> {
         .iter()
         .map(|&value| (rotation * Vec3::from(value)).to_array())
         .collect()
-}
-
-fn matrix(rows: &[[f32; 4]; 4]) -> Mat4 {
-    Mat4::from_cols_array_2d(rows).transpose()
-}
-
-fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
-    matrix.transpose().to_cols_array_2d()
 }
 
 pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standard) -> (PartTree, Facing) {

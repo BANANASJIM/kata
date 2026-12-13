@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use kata_kernel::spec::{Measure, Point, measure};
-use kata_model::{CHARACTER_TY, Ty};
+use kata_model::{CHARACTER_TY, Ty, glob};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -127,19 +127,8 @@ pub struct Verdict {
     pub summary: String,
 }
 
-fn matches(glob: &str, path: &str) -> bool {
-    let Some((head, rest)) = glob.split_once('*') else {
-        return glob == path;
-    };
-    path.strip_prefix(head).is_some_and(|tail| {
-        (0..=tail.len())
-            .filter(|&at| tail.is_char_boundary(at))
-            .any(|at| matches(rest, &tail[at..]))
-    })
-}
-
 fn any_match(globs: &[String], path: &str) -> bool {
-    globs.iter().any(|glob| matches(glob, path))
+    globs.iter().any(|pattern| glob(pattern, path))
 }
 
 const fn decided(fails: bool) -> Status {
@@ -378,16 +367,20 @@ pub fn verify(
         surprises
     });
     let mut missing = Vec::new();
-    for glob in required {
+    for pattern in required {
         let hits: Vec<String> = changed
             .iter()
-            .filter(|(path, _)| matches(glob, path))
+            .filter(|(path, _)| glob(pattern, path))
             .map(|(path, _)| (*path).clone())
             .collect();
         if hits.is_empty() {
-            missing.push(glob.clone());
+            missing.push(pattern.clone());
         }
-        results.push(outcome(format!("must_change {glob}"), decided(hits.is_empty()), hits));
+        results.push(outcome(
+            format!("must_change {pattern}"),
+            decided(hits.is_empty()),
+            hits,
+        ));
     }
     if let Some(claim) = &expect.problems {
         results.push(problems(claim, check, new)?);

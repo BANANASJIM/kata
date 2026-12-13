@@ -168,10 +168,7 @@ def test_project_maps_world_points_to_the_pixels_that_show_them(sample_glb: Path
     assert abs(render.channels["depth"][int(y), int(x)] - depth) < 1e-2
 
 
-def test_cli_writes_a_png_and_reports_pixels_per_part(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_writes_a_png_and_reports_pixels_per_part(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     out = tmp_path / "id.png"
     done = subprocess.run(  # noqa: S603
         [

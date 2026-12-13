@@ -50,3 +50,8 @@ def cargo_metadata() -> dict[str, Any]:
     ).stdout
     metadata: dict[str, Any] = json.loads(output)
     return metadata
+
+
+@pytest.fixture(scope="session")
+def binary(cargo_metadata: dict[str, Any]) -> Path:
+    return Path(cargo_metadata["target_directory"]) / "debug" / "kata"

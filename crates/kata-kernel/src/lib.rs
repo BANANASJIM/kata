@@ -190,10 +190,7 @@ fn skinning(tree: &PartTree) -> Vec<Mat4> {
 
 #[must_use]
 pub fn world_matrices(skeleton: &Skeleton) -> Column<[[f32; 4]; 4]> {
-    worlds(skeleton)
-        .into_iter()
-        .map(|world| world.transpose().to_cols_array_2d())
-        .collect()
+    worlds(skeleton).into_iter().map(rows).collect()
 }
 
 #[must_use]
@@ -205,8 +202,14 @@ pub fn carry(points: &[[f32; 3]], from: &[[f32; 4]; 4], to: &[[f32; 4]; 4]) -> C
         .collect()
 }
 
-fn matrix(rows: &[[f32; 4]; 4]) -> Mat4 {
+#[must_use]
+pub fn matrix(rows: &[[f32; 4]; 4]) -> Mat4 {
     Mat4::from_cols_array_2d(rows).transpose()
+}
+
+#[must_use]
+pub fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
+    matrix.transpose().to_cols_array_2d()
 }
 
 fn worlds(skeleton: &Skeleton) -> Vec<Mat4> {

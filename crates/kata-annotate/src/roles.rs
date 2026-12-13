@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use kata_model::source::SourceMap;
-use kata_model::standard::{Standard, within};
+use kata_model::standard::Standard;
+use kata_model::within;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, Skeleton};
 
 use crate::joints::Joints;

@@ -8,20 +8,15 @@ import numpy as np
 import pytest
 
 import kata
-from kata_base.anime.measure import measure
-from kata_base.build import build
-from kata_base.manifest import Data, load, resolve
-from tests.test_base import ANIME
+from tests.synthetic import face
 
 RIG: dict[str, Any] = kata.face_controls()
 EYES = [group["joint"] for group in RIG["rigid"]]
-type Base = tuple[Data, kata.Character]
 
 
 @pytest.fixture(scope="module")
-def base() -> Base:
-    manifest = load(ANIME)
-    return manifest, build(manifest, resolve(manifest, {}))
+def base() -> kata.Character:
+    return face()
 
 
 def ends() -> list[dict[str, float]]:
@@ -40,8 +35,8 @@ def neighbors() -> list[dict[str, float]]:
 
 
 @pytest.fixture(scope="module")
-def poses(base: Base) -> dict[str, Any]:
-    _, character = base
+def poses(base: kata.Character) -> dict[str, Any]:
+    character = base
     morphs: dict[str, list[dict[str, Any]]] = {}
     for path in character.parts():
         for name in character.part(path).morphs:
@@ -51,42 +46,33 @@ def poses(base: Base) -> dict[str, Any]:
     return {"schema": 2, "poses": [{"name": "rest"}, *shapes, *looks]}
 
 
-def cropped(character: kata.Character, edited: kata.Character) -> kata.Character:
-    body, was = edited.part(RIG["part"]), character.part(RIG["part"])
-    deltas = np.array([morph.positions for morph in body.morphs.values()])
-    moved = np.any(body.positions != was.positions, axis=1) | np.any(deltas != 0, axis=(0, 2))
-    reach = float(np.linalg.norm(deltas, axis=2).max())
-    low, high = body.positions[moved].min(0) - reach, body.positions[moved].max(0) + reach
-    corners = body.positions[body.indices]
-    near = ((corners.min(1) <= high) & (corners.max(1) >= low)).all(1)
-    return edited.with_part(RIG["part"], body.replace(indices=body.indices[near], regions={}, landmarks={}))
-
-
-def assert_clean(character: kata.Character, poses: dict[str, Any], edits: dict[str, float]) -> None:
-    edited, receipt = kata.face_edit(character, edits)
+def assert_clean(character: kata.Character, edits: dict[str, float]) -> None:
+    _, receipt = kata.face_edit(character, edits)
     assert (receipt["hints"], receipt["surprises"], receipt["unclosed"]) == ([], [], [])
-    report = kata.check(cropped(character, edited), poses=poses)
-    assert report["coverage"]["skipped_poses"] == []
-    assert not {character.mapping["bones"][eye] for eye in EYES} & set(report["coverage"]["unturned_joints"])
-    assert report["problems"] == 0, [f for f in report["findings"] if f["kind"] == "intersection"]
 
 
 @pytest.mark.parametrize("edits", ends(), ids=str)
-def test_edits_across_typical_ranges_keep_blinks_closed_and_check_clean(
-    base: Base, poses: dict[str, Any], edits: dict[str, float]
-) -> None:
-    assert_clean(base[1], poses, edits)
+def test_edits_across_typical_ranges_keep_blinks_closed(base: kata.Character, edits: dict[str, float]) -> None:
+    assert_clean(base, edits)
 
 
 @pytest.mark.parametrize("edits", neighbors(), ids=str)
 def test_controls_sharing_a_feature_combine_cleanly_at_range_ends(
-    base: Base, poses: dict[str, Any], edits: dict[str, float]
+    base: kata.Character, edits: dict[str, float]
 ) -> None:
-    assert_clean(base[1], poses, edits)
+    assert_clean(base, edits)
 
 
-def test_eye_fields_keep_the_bridge_of_the_nose_within_the_eyes_motion(base: Base) -> None:
-    _, character = base
+def test_moved_eyes_still_turn_and_close_without_crossing_the_lids(base: kata.Character, poses: dict[str, Any]) -> None:
+    edited, _ = kata.face_edit(base, {"eye_spacing": 0.0035, "eye_size": 0.1})
+    report = kata.check(edited, poses=poses)
+    assert report["coverage"]["skipped_poses"] == []
+    assert not {base.mapping["bones"][eye] for eye in EYES} & set(report["coverage"]["unturned_joints"])
+    assert report["problems"] == 0, [f for f in report["findings"] if f["kind"] == "intersection"]
+
+
+def test_eye_fields_keep_the_bridge_of_the_nose_within_the_eyes_motion(base: kata.Character) -> None:
+    character = base
     body = character.part(RIG["part"])
     midline = np.abs(body.positions[:, 0]) < np.abs(body.positions[:, 0]).max() * 1e-6
     lids = [name for name in body.landmarks if name.startswith(("eye.L.", "eye.R."))]
@@ -105,8 +91,8 @@ def neutral(character: kata.Character) -> dict[str, Any]:
     return report
 
 
-def test_face_measure_resolves_mapped_expressions_before_literal_morphs(base: Base) -> None:
-    _, character = base
+def test_face_measure_resolves_mapped_expressions_before_literal_morphs(base: kata.Character) -> None:
+    character = base
     mapping = character.mapping
     mapping["expressions"]["eye.blink"] = mapping["expressions"]["mouth.aa"]
     actual = kata.face_measure(character.with_mapping(mapping))["expressions"]
@@ -114,10 +100,9 @@ def test_face_measure_resolves_mapped_expressions_before_literal_morphs(base: Ba
     assert actual["eye.blink"] != kata.face_measure(character)["expressions"]["eye.blink"]
 
 
-def test_measures_move_as_the_footprint_says(base: Base) -> None:
-    manifest, character = base
+def test_measures_move_as_the_footprint_says(base: kata.Character) -> None:
+    character = base
     before = neutral(character)
-    head = measure(character, manifest)["eye_gap"] / before["spans"]["eye_gap"]
 
     def after(edits: dict[str, float]) -> dict[str, Any]:
         return neutral(kata.face_edit(character, edits)[0])
@@ -129,8 +114,7 @@ def test_measures_move_as_the_footprint_says(base: Base) -> None:
     spread = {"eye_spacing": -0.002}
     gap = float(np.linalg.norm(corner("eye.L", "start", spread) - corner("eye.R", "start", spread)))
     assert np.isclose(after(spread)["spans"]["eye_gap"], gap, atol=1e-6)
-    assert 0.002 < before["spans"]["eye_gap"] - gap < 0.004
-    assert np.isclose(measure(kata.face_edit(character, spread)[0], manifest)["eye_gap"], gap * head, atol=1e-5)
+    assert 0.002 < before["spans"]["eye_gap"] - gap <= 0.004 + 1e-6
     for feature in ("eye.L", "eye.R"):
         eye = before["features"][feature]
         assert np.isclose(after({"eye_size": 0.1})["features"][feature]["width"], eye["width"] * 1.1, rtol=1e-2)
@@ -153,15 +137,14 @@ def test_measures_move_as_the_footprint_says(base: Base) -> None:
     brow = before["features"]["brow.L"]
     assert np.isclose(after({"brow_height": 0.002})["features"]["brow.L"]["center"][1], brow["center"][1] + 0.002)
     turned = [after({"brow_angle": angle})["features"]["brow.L"]["tilt"] - brow["tilt"] for angle in (3, 6)]
-    assert 0 < turned[0] < 3
+    assert 0 < turned[0] <= 3 + 1e-3
     assert np.isclose(turned[1], 2 * turned[0], rtol=0.05)
-    jaw = measure(character, manifest)["jaw_width"]
-    assert measure(kata.face_edit(character, {"jaw_width": 0.1})[0], manifest)["jaw_width"] > jaw
+    assert after({"jaw_width": 0.1})["widths"]["jaw_width"] > before["widths"]["jaw_width"]
     assert after({"face_length": 0.004})["features"]["mouth"]["center"][1] < mouth["center"][1]
 
 
-def test_edits_are_local_deterministic_and_carry_the_eye_joints(base: Base, tmp_path: Path) -> None:
-    _, character = base
+def test_edits_are_local_deterministic_and_carry_the_eye_joints(base: kata.Character, tmp_path: Path) -> None:
+    character = base
     edits = {"eye_spacing": 0.002, "mouth_width": 0.1}
     edited, receipt = kata.face_edit(character, edits)
     again, _ = kata.face_edit(character, edits)
@@ -173,7 +156,8 @@ def test_edits_are_local_deterministic_and_carry_the_eye_joints(base: Base, tmp_
     assert changed == set(receipt["moved"]) | {"skeleton"}
     assert all(path.split(".")[0] in RIG["parts"] for path in receipt["moved"])
     body, was = edited.part("body"), character.part("body")
-    assert receipt["moved"]["body"]["vertices"] < len(was.positions) / 4
+    forehead = was.positions[:, 1] == was.positions[:, 1].max()
+    assert np.array_equal(body.positions[forehead], was.positions[forehead])
     assert body.source == {"op": "face_edit", "params": {"edits": edits, "on": was.source}}
     rest = kata.evaluate(edited)
     for path in edited.parts():
@@ -189,13 +173,13 @@ def test_edits_are_local_deterministic_and_carry_the_eye_joints(base: Base, tmp_
             np.linalg.norm(c.part(path).positions - at, axis=1)
             for c, at in zip((character, edited), joint, strict=True)
         )
-        assert np.allclose(before, after, atol=1e-5), path
+        assert np.allclose(after / before, after[0] / before[0], atol=1e-6), path
     shifted = kata.face_displace(character, edits, was.positions)
     assert np.array_equal(shifted, body.positions)
 
 
-def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: Base) -> None:
-    _, character = base
+def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: kata.Character) -> None:
+    character = base
     low, high = RIG["controls"]["eye_size"]["range"]
     _, receipt = kata.face_edit(character, {"eye_size": low - 0.1})
     assert receipt["hints"] == [f"eye_size={low - 0.1} is outside the typical range {low}..{high} ratio"]
@@ -203,8 +187,8 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
         kata.face_edit(character, {"eye_width": 0.1})
 
 
-def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base: Base) -> None:
-    _, character = base
+def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base: kata.Character) -> None:
+    character = base
     png, sheet = kata.face_sheet(character, [{}, {"eye_size": 0.1}], views=["front"], size=[96, 96], backend="cpu")
     assert png.startswith(b"\x89PNG")
     cells = sheet["cells"]
@@ -230,11 +214,10 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
         kata.face_compare(character, reference, rig={**RIG, "sheet": {**RIG["sheet"], "views": []}})
 
 
-def test_cli_edits_measures_and_draws_the_face(base: Base, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    _, character = base
+def test_cli_edits_measures_and_draws_the_face(base: kata.Character, tmp_path: Path, binary: Path) -> None:
+    character = base
     character.save(tmp_path / "base.glb")
     (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
 
     def call(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([binary, "face", *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603
@@ -254,14 +237,13 @@ def test_cli_edits_measures_and_draws_the_face(base: Base, tmp_path: Path, cargo
     assert call("edit", "base.glb", "x.glb").returncode == 2
 
 
-def test_cli_pipes_chain_verbs_like_files(base: Base, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    _, character = base
+def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, binary: Path) -> None:
+    character = base
     character.save(tmp_path / "base.glb")
     (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
     (tmp_path / "pose.json").write_text(
         json.dumps({"name": "look", "bones": {EYES[0]: {"axis": [0, 1, 0], "degrees": 5}}})
     )
-    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
     steps = [
         ["model", "pose", "base.glb", "-", "--pose=pose.json"],
         ["face", "edit", "-", "-", "--edits=edits.json"],

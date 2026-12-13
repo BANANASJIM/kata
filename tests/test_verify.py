@@ -6,9 +6,7 @@ from typing import Any
 import pytest
 
 import kata
-from kata_base.build import build
-from kata_base.manifest import load, resolve
-from tests.test_base import ANIME
+from tests.synthetic import figure
 from tests.test_check import POSES, crossed
 
 NOD = {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}}
@@ -96,8 +94,7 @@ def test_verify_rejects_malformed_expect(sample_glb: Path, expect: dict[str, Any
         kata.verify(old, old, expect)
 
 
-def test_cli_verify_exits_4_when_not_met(sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_verify_exits_4_when_not_met(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     crossed(sample_glb).save(tmp_path / "new.glb")
 
     def run(expect: dict[str, Any], *more: str) -> subprocess.CompletedProcess[str]:
@@ -119,10 +116,7 @@ def test_cli_verify_exits_4_when_not_met(sample_glb: Path, tmp_path: Path, cargo
     assert (unknown.returncode, json.loads(unknown.stdout)["results"][0]["status"]) == (4, "unknown")
 
 
-def test_cli_refuses_two_stdins_and_formatted_pipes(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_refuses_two_stdins_and_formatted_pipes(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     (tmp_path / "expect.json").write_text("{}")
 
     def run(*args: str) -> subprocess.CompletedProcess[bytes]:
@@ -162,8 +156,7 @@ def test_verify_refuses_a_report_of_another_character(sample_glb: Path) -> None:
 
 
 def test_measure_claims_bound_a_value_or_its_change() -> None:
-    manifest = load(ANIME)
-    old = build(manifest, resolve(manifest, {}))
+    old = figure()
     new = kata.deform(old, controls={"waist_width": 0.5}).value
     was = kata.verify(old, old, {"measures": [{"measure": "waist_width", "min": 0}]})["results"][0]["actual"]
     expect = {

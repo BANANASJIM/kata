@@ -98,8 +98,7 @@ def test_geometry_helpers_take_and_return_arrays() -> None:
         kata.pack_weights([1.0, 0.0])
 
 
-def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
 
     def run(*args: str) -> Any:  # noqa: ANN401
         done = subprocess.run([binary, *args], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603

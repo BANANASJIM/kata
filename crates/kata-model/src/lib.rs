@@ -13,7 +13,7 @@ pub use contract::{
     CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
 };
 pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
-pub use path::{PathError, SemanticPath, glob};
+pub use path::{PathError, SemanticPath, glob, within};
 
 pub type Column<T> = Arc<[T]>;
 

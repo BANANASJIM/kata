@@ -2,7 +2,6 @@ import json
 import struct
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -56,10 +55,7 @@ def test_load_takes_the_pmx_unit_and_reports_it(model: Path) -> None:
     assert any("1 MMD unit = 0.1 m" in note for note in report.defaults)
 
 
-def test_every_file_reading_cli_verb_takes_the_unit(
-    model: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_every_file_reading_cli_verb_takes_the_unit(model: Path, tmp_path: Path, binary: Path) -> None:
     out = tmp_path / "out.glb"
     done = subprocess.run(  # noqa: S603
         [binary, "model", "convert", model, out, "--mmd_unit_meters=0.1"], capture_output=True, text=True, check=False

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Mat4;
 use kata_kernel::weights::merged;
-use kata_kernel::world_matrices;
+use kata_kernel::{matrix, world_matrices};
 use kata_model::{Mesh, PartTree, Relations, Skeleton};
 
 #[derive(Debug, thiserror::Error)]
@@ -24,10 +24,7 @@ pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Erro
     let into: Vec<Option<usize>> = (0..skeleton.names.len())
         .map(|joint| lineage(&skeleton.parents, joint).find_map(|joint| slot[joint]))
         .collect();
-    let worlds: Vec<Mat4> = world_matrices(skeleton)
-        .iter()
-        .map(|rows| Mat4::from_cols_array_2d(rows).transpose())
-        .collect();
+    let worlds: Vec<Mat4> = world_matrices(skeleton).iter().map(matrix).collect();
     let mut pruned = Skeleton::default();
     let (mut parents, mut translations, mut rotations, mut scales) = (vec![], vec![], vec![], vec![]);
     for &joint in &kept {

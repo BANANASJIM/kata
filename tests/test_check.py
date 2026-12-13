@@ -92,10 +92,7 @@ def test_wrong_shapes_say_where(sample_glb: Path) -> None:
         kata.check(character, poses=flat)
 
 
-def test_cli_check_prints_the_report_and_exits_3_on_problems(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_check_prints_the_report_and_exits_3_on_problems(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     (tmp_path / "poses.json").write_text(json.dumps(POSES))
     crossed(sample_glb).save(tmp_path / "crossed.glb")
 
@@ -145,10 +142,7 @@ def test_kernel_and_intersection_are_callable_directly(sample_glb: Path) -> None
         kata.pose(character, {"name": "x", "joints": {"tail": {"axis": [1, 0, 0], "degrees": 3}}})
 
 
-def test_cli_model_pose_writes_the_posed_character(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_model_pose_writes_the_posed_character(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     (tmp_path / "nod.json").write_text(
         json.dumps({"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}})
     )
@@ -209,10 +203,7 @@ def test_bake_rest_pose_keeps_the_look_and_makes_it_the_rest(sample_glb: Path) -
     ]
 
 
-def test_cli_model_pose_and_bake_rest_take_a_mapping(
-    sample_glb: Path, tmp_path: Path, cargo_metadata: dict[str, Any]
-) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_model_pose_and_bake_rest_take_a_mapping(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     pose = next(p for p in kata.default_poses()["poses"] if p["name"] == "head_down")
     (tmp_path / "pose.json").write_text(json.dumps(pose))
     (tmp_path / "mapping.json").write_text(json.dumps(MAPPING))

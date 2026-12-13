@@ -10,8 +10,6 @@ import numpy as np
 import pytest
 
 import kata
-from kata_base.build import build
-from kata_base.manifest import load, resolve
 from tests.conform_sources import annotate, source_springs, standard_mapping
 
 DATA = Path(__file__).parent / "data"
@@ -389,8 +387,7 @@ def test_profiles_inherit_and_drop_items() -> None:
         kata.conform(proportions(), "child")
 
 
-def test_cli_reports_items_and_exits_3_unless_everything_passes(tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_reports_items_and_exits_3_unless_everything_passes(tmp_path: Path, binary: Path) -> None:
     proportions().save(tmp_path / "in.glb")
     done = subprocess.run(  # noqa: S603
         [binary, "check", "conform", "in.glb", "--profile=female", "--format=tsv"],
@@ -431,17 +428,6 @@ def test_sparse_landmarks_still_find_the_whole_loop() -> None:
     got = items(kata.conform(character.with_part("head.face", face.replace(landmarks=stray)), "female"))
     assert got["eye_loop"]["status"] == "unknown"
     assert got["eye_loop"]["missing"][0].startswith("one closed boundary loop of head.face through every landmark")
-
-
-BASE_GAPS = {"eye_white_width", "eye_white_height", "eye_white_gap", "jaw_width", "leg_spread"}
-
-
-def test_procedural_base_conforms_except_its_known_gaps() -> None:
-    manifest = load(Path(__file__).parents[1] / "assets" / "kata_base" / "bases" / "anime_female.json")
-    character = build(manifest, resolve(manifest, {}))
-    report = kata.conform(character, "female", mapping={"bones": manifest["humanoid"]["bones"].raw()})
-    statuses = {item["id"]: item["status"] for item in report["items"]}
-    assert {key for key, status in statuses.items() if status != "pass"} == BASE_GAPS
 
 
 def table(name: str, report: dict[str, Any]) -> None:

@@ -151,7 +151,7 @@ kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.jso
 
 ## Face
 
-The base head carries its face vocabulary as data: landmarks, and correspondences such as `eye.L.upper.00`…`12` from the inner to the outer corner. `kata.face_controls()` (`kata face controls`) is the bundled face rig built on those names: features, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.
+`kata.face_controls()` (`kata face controls`) is the bundled face rig: the part it edits, features built on landmark chains such as `eye.L.upper.00`…`12` from the inner to the outer corner, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.
 
 ```python
 import kata
@@ -162,7 +162,7 @@ edited, receipt = kata.face_edit(base, {"eye_spacing": 0.002, "eye_tilt": 4, "mo
 print(receipt["surprises"], receipt["hints"])  # [] []: only declared measures moved, all values typical
 after = kata.face_measure(edited)
 print(after["unclosed"])  # []: blink, winks and the smile still close
-print(round(after["expressions"]["neutral"]["spans"]["eye_gap"] - before, 4))  # 0.004 on the anime base
+print(round(after["expressions"]["neutral"]["spans"]["eye_gap"] - before, 4))  # about 0.004: each eye moved 2 mm
 png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"])
 ```
 
@@ -180,7 +180,7 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 ## Deform
 
-`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls. Both deformation and preview resolve Kata joint names through the character's mapping, then by literal joint name. VRM import and the generated anime base supply this mapping. For another rig, use `kata.annotate` or `character.with_mapping`. Passing `mapping=` overrides the mapping for one call.
+`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls. Both deformation and preview resolve Kata joint names through the character's mapping, then by literal joint name. VRM import supplies this mapping. For another rig, use `kata.annotate` or `character.with_mapping`. Passing `mapping=` overrides the mapping for one call.
 
 ```python
 controls = {"knee_height": -0.02}
@@ -209,7 +209,7 @@ kata deform run base.glb - --field=field.json --controls=controls.json |
   kata surface follow - followed.glb --path=legging.L --was=base.glb
 ```
 
-The dressed `anime_female` fixture kept 46 problems before and after a 20 mm knee drop, with no increases through the squat sequence on either the field-carried or refitted path. This is one tested size and outfit. The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.
+The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.
 
 ## Anatomy
 

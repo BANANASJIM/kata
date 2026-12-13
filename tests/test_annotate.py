@@ -88,8 +88,7 @@ def test_unknown_source_lists_the_source_maps() -> None:
     assert {"generic", "vroid", "mmd", "mixamo", "vrm0", "vrm1"} <= set(kata.sources())
 
 
-def test_cli_annotates_and_prints_the_report(sample_glb: Path, cargo_metadata: dict[str, Any]) -> None:
-    binary = Path(cargo_metadata["target_directory"]) / "debug" / "kata"
+def test_cli_annotates_and_prints_the_report(sample_glb: Path, binary: Path) -> None:
     out = sample_glb.with_name("out.glb")
     result = subprocess.run(  # noqa: S603
         [str(binary), "model", "annotate", str(sample_glb), str(out), "--rest=false"],

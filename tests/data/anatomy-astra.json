@@ -134,42 +134,6 @@
         "head.nose_root_projection": 0.038599,
         "head.muzzle_projection": 0.160782
       }
-    },
-    "procedural": {
-      "call": {
-        "parts": ["body"],
-        "hints": {
-          "eyes": {"L": "eye.L", "R": "eye.R"},
-          "mouth": "mouth"
-        }
-      },
-      "E_mm": 75.7466,
-      "metrics": {
-        "head.eye_width": 0.583224,
-        "head.eye_aspect": 0.667255,
-        "head.eye_corner_depth": 0.286762,
-        "head.eye_to_nose": 0.366123,
-        "head.nose_projection": 0.154844,
-        "head.jaw_ratio": 0.625505,
-        "head.jaw_width": 0.899429,
-        "head.cheek_width": 1.437925,
-        "head.orbit_width": 1.720526,
-        "head.cheek_bow": 0.041176,
-        "head.cheek_peak": 0.59,
-        "head.brow_projection": 0.011054,
-        "head.nose_root_projection": 0.012797,
-        "head.muzzle_projection": 0.045812
-      },
-      "flagged": {
-        "head.eye_width": "above",
-        "head.eye_corner_depth": "above",
-        "head.eye_to_nose": "above",
-        "head.brow_projection": "below",
-        "head.nose_projection": "below",
-        "head.muzzle_projection": "below",
-        "head.cheek_bow": "below"
-      },
-      "within": ["head.jaw_ratio", "head.cheek_peak"]
     }
   }
 }

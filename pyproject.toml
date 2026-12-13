@@ -18,7 +18,7 @@ module-name = "kata._kata"
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["python", "tests", "assets"]
+src = ["python", "tests"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -30,11 +30,10 @@ ignore = ["D", "CPY", "ERA", "TD", "FIX", "COM812", "ISC001"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["python", "tests", "assets"]
-mypy_path = "python:assets"
+files = ["python", "tests"]
+mypy_path = "python"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["assets"]
 addopts = "-m 'not local_resource'"
 markers = ["local_resource: needs a local file named by an environment variable; excluded from the default run"]

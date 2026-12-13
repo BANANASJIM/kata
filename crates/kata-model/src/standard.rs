@@ -3,6 +3,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::within;
+
 pub const STANDARD: &str = include_str!("../../../assets/standard.json");
 
 static BUNDLED: LazyLock<Standard> =
@@ -209,10 +211,4 @@ impl Standard {
         name.split('.')
             .find_map(|segment| self.skeleton.sides.get(segment).copied())
     }
-}
-
-#[must_use]
-pub fn within(name: &str, prefix: &str) -> bool {
-    name.strip_prefix(prefix)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
