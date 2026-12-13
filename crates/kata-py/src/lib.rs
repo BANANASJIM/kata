@@ -715,6 +715,23 @@ fn check<'py>(
     to_python(py, &report)
 }
 
+#[pyfunction]
+#[pyo3(signature = (old, new, expect, check=None))]
+fn verify<'py>(
+    py: Python<'py>,
+    old: &Character,
+    new: &Character,
+    expect: &Bound<'py, PyAny>,
+    check: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let expect: kata_ops::Expect = from_python(expect, "expect")?;
+    let check: Option<kata_ops::CheckReport> = check.map(|value| from_python(value, "check")).transpose()?;
+    let verdict = py
+        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref()))
+        .map_err(error)?;
+    to_python(py, &verdict)
+}
+
 fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -> PyResult<Bound<'py, PyAny>> {
     Ok(PyArray::from_slice(py, flat).reshape(shape)?.into_any())
 }
@@ -1335,6 +1352,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;
+    module.add_function(wrap_pyfunction!(verify, module)?)?;
     module.add_function(wrap_pyfunction!(export, module)?)?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(check, module)?)?;

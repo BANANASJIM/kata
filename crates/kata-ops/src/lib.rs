@@ -1,11 +1,13 @@
 pub mod face;
 mod modeling;
 mod primitives;
+mod verify;
 
 pub use modeling::{
     closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,
 };
 pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip};
+pub use verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -151,6 +153,7 @@ pub const OPS: &[OpSpec] = &[
     face::MEASURE,
     face::SHEET,
     face::COMPARE,
+    verify::VERIFY,
     op(
         "load",
         "Read a GLB or glTF file; also returns a report of defaults used and of what the file had that Kata does not keep",
@@ -647,8 +650,12 @@ pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
     Ok(gltf::read(&bytes, file.parent())?)
 }
 
+pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
+    Ok(gltf::write(tree)?)
+}
+
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
-    std::fs::write(file, gltf::write(tree)?).map_err(|source| Error::Io {
+    std::fs::write(file, glb(tree)?).map_err(|source| Error::Io {
         file: file.display().to_string(),
         source,
     })

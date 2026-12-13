@@ -48,6 +48,7 @@ __all__ = [
     "spec",
     "strip",
     "transfer_weights",
+    "verify",
     "vertex_normals",
     "weld",
     "world_matrices",
@@ -215,6 +216,12 @@ class Diff:
 
 def load(file: str | PathLike[str]) -> tuple[Character, Report]: ...
 def diff(old: Character, new: Character) -> Diff: ...
+def verify(
+    old: Character,
+    new: Character,
+    expect: Mapping[str, Any],
+    check: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
 def export(
     character: Character,
     profile: str,
