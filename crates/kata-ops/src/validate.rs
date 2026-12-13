@@ -2,7 +2,7 @@ use kata_model::{Mesh, PartTree, SemanticPath, Skeleton};
 
 use crate::Error;
 
-pub(crate) fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
+pub fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     let Some(name) = mesh
         .material
         .as_ref()
@@ -17,7 +17,7 @@ pub(crate) fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) 
     )))
 }
 
-pub(crate) fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<(), Error> {
+pub fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<(), Error> {
     faces
         .iter()
         .flatten()
@@ -30,7 +30,7 @@ pub(crate) fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]
         })
 }
 
-pub(crate) fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
+pub fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Ok(());
     };

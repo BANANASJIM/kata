@@ -5,11 +5,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, primitives, verify};
 
-pub(crate) const fn param(name: &'static str, help: &'static str) -> Param {
+pub const fn param(name: &'static str, help: &'static str) -> Param {
     Param::new(name, help)
 }
 
-pub(crate) const fn op(
+pub const fn op(
     name: &'static str,
     summary: &'static str,
     params: &'static [Param],
@@ -30,8 +30,8 @@ macro_rules! formats {
     };
 }
 
-pub(crate) const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading").of(Ty::File);
-pub(crate) const SOURCE: Param = param(
+const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading").of(Ty::File);
+const SOURCE: Param = param(
     "file",
     concat!(
         "a ",
@@ -40,7 +40,7 @@ pub(crate) const SOURCE: Param = param(
     ),
 )
 .of(Ty::File);
-pub(crate) const MMD_UNIT: Param = param(
+const MMD_UNIT: Param = param(
     "mmd_unit_meters",
     "meters per MMD unit when the file is PMX; None uses the importer's default, and the report says so",
 )
@@ -48,9 +48,9 @@ pub(crate) const MMD_UNIT: Param = param(
 .unit("m per MMD unit")
 .keyword()
 .optional();
-pub(crate) const NAME: Param = param("name", "name of the material or image").of(Ty::Str);
+const NAME: Param = param("name", "name of the material or image").of(Ty::Str);
 
-pub(crate) const MAPPING: Param = param(
+pub const MAPPING: Param = param(
     "mapping",
     concat!(
         mapping_shape!(),
@@ -58,9 +58,9 @@ pub(crate) const MAPPING: Param = param(
     ),
 )
 .of(Ty::Object("Mapping"));
-pub(crate) const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
-pub(crate) const MAPPING_VALUE: Param = param("mapping", mapping_shape!()).of(Ty::Object("Mapping"));
-pub(crate) const RELATIONS: Param = param(
+pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
+const MAPPING_VALUE: Param = param("mapping", mapping_shape!()).of(Ty::Object("Mapping"));
+const RELATIONS: Param = param(
     "relations",
     "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: \
      JOINT, tolerance: meters}]}; an allowed contact covers every part at or under a and b, a part with itself \
@@ -68,7 +68,7 @@ pub(crate) const RELATIONS: Param = param(
      expected too",
 )
 .of(Ty::Object("Relations"));
-pub(crate) const POSE: Param = param(
+const POSE: Param = param(
     "pose",
     "{name, bones: {Kata joint: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
      weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
@@ -77,7 +77,7 @@ pub(crate) const POSE: Param = param(
      frame and carried by the turns of ancestor joints",
 )
 .of(Ty::Object("Pose"));
-pub(crate) const TOUCH: Param = param(
+const TOUCH: Param = param(
     "touch",
     "meters; a crossing pair is touching, not crossing, when neither face reaches more than touch through the \
      other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is the bundled \
@@ -86,10 +86,10 @@ pub(crate) const TOUCH: Param = param(
 .of(Ty::Float)
 .unit("m")
 .optional();
-pub(crate) const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L").of(Ty::Str);
-pub(crate) const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
-pub(crate) const FACES: Param = param("faces", "triangles, (F, 3)").of(FACES_TY).unit("vertex index");
-pub(crate) const LIMIT: Param = param("limit", "influences kept per vertex, 1 to 4")
+pub const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L").of(Ty::Str);
+const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
+const FACES: Param = param("faces", "triangles, (F, 3)").of(FACES_TY).unit("vertex index");
+pub const LIMIT: Param = param("limit", "influences kept per vertex, 1 to 4")
     .of(Ty::Int)
     .unit("influences")
     .or("4");

@@ -636,11 +636,8 @@ pub fn recipe_value(mut value: serde_json::Value) -> Result<Recipe, Error> {
 }
 
 /// A recipe given as the name of a bundled one or as a value (which may name a `base`).
-pub fn recipe_arg(value: Value) -> Result<Recipe, Error> {
-    match value.as_str() {
-        Some(name) => recipe(name),
-        None => recipe_value(value),
-    }
+pub fn recipe_arg(value: &Value) -> Result<Recipe, Error> {
+    value.as_str().map_or_else(|| recipe_value(value.clone()), recipe)
 }
 
 pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {

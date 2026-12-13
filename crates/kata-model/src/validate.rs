@@ -20,6 +20,7 @@ pub enum Field<'a> {
 }
 
 impl Field<'_> {
+    #[must_use]
     pub fn json(&self) -> Value {
         match self {
             Field::Points(rows) => json!(rows),
@@ -51,6 +52,7 @@ impl Field<'_> {
 
 impl Mesh {
     /// Every present field under its name, like `morphs.blink.positions`, in a fixed order.
+    #[must_use]
     pub fn fields(&self) -> Vec<(String, Field<'_>)> {
         let mut fields = vec![
             ("positions".to_owned(), Field::Points(&self.positions)),
@@ -220,7 +222,7 @@ mod tests {
             ..Mesh::default()
         };
         assert_eq!(
-            mesh.validate().unwrap_err(),
+            mesh.validate().expect_err("uvs is too long"),
             "uvs has 3 rows; positions has 2, so it needs 2"
         );
     }

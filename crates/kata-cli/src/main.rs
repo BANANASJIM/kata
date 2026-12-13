@@ -710,12 +710,7 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     let report = needed(flags, "report", words)?;
     let views: Option<Vec<Value>> = json_flag(flags, "views")?;
     let views = views
-        .map(|views| {
-            views
-                .iter()
-                .map(|view| kata_ops::recipe_arg(view.clone()))
-                .collect::<Result<Vec<_>, _>>()
-        })
+        .map(|views| views.iter().map(kata_ops::recipe_arg).collect::<Result<Vec<_>, _>>())
         .transpose()?;
     let request = kata_ops::anatomy::Overlay {
         views: views.as_deref(),
@@ -962,7 +957,7 @@ fn video(
                 .map(|variant| (variant.label.clone(), variant.file.as_str(), variant.recipe.as_ref())),
         )
         .map(|(label, file, recipe)| {
-            let recipe = recipe.map(|recipe| kata_ops::recipe_arg(recipe.clone())).transpose()?;
+            let recipe = recipe.map(kata_ops::recipe_arg).transpose()?;
             Ok((label, load(file)?, recipe))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -1069,7 +1064,7 @@ fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe
         return Ok(None);
     };
     let recipe = if inline(text) || Path::new(text).is_file() {
-        kata_ops::recipe_arg(json_flag(flags, "recipe")?.expect("the flag is set"))?
+        kata_ops::recipe_arg(&json_flag(flags, "recipe")?.expect("the flag is set"))?
     } else {
         kata_ops::recipe(text)?
     };

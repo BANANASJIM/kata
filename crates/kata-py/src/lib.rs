@@ -1140,7 +1140,7 @@ fn render_video<'py>(
 }
 
 fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
-    kata_ops::recipe_arg(from_python(value, "recipe")?).map_err(error)
+    kata_ops::recipe_arg(&from_python(value, "recipe")?).map_err(error)
 }
 
 fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
