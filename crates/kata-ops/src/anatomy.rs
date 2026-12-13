@@ -135,7 +135,11 @@ pub fn extract(
         })
         .transpose()?;
     let parts = kata_anatomy::parts(tree, standard, target, parts.as_deref()).map_err(input)?;
-    let positions = kata_face::rest(tree);
+    let positions = tree
+        .parts
+        .iter()
+        .map(|(path, mesh)| (path.clone(), mesh.positions.clone()))
+        .collect();
     kata_anatomy::extract(tree, &positions, standard, target, &parts, hints).map_err(input)
 }
 

@@ -42,10 +42,8 @@ __all__ = [
     "evaluate",
     "export",
     "face_compare",
-    "face_controls",
-    "face_displace",
-    "face_edit",
     "face_measure",
+    "face_rig",
     "face_sheet",
     "follow",
     "garment_shell",
@@ -315,15 +313,7 @@ def transfer_weights(
 ) -> dict[str, NDArray[Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
-def face_controls() -> dict[str, Any]: ...
-def face_edit(character: Character, edits: Mapping[str, float], rig: Mapping[str, Any] | None = None) -> Edit: ...
-def face_displace(
-    character: Character,
-    edits: Mapping[str, float],
-    points: ArrayLike,
-    path: str | None = None,
-    rig: Mapping[str, Any] | None = None,
-) -> NDArray[np.float32]: ...
+def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,
     expressions: Mapping[str, Mapping[str, float]] | None = None,
@@ -338,6 +328,7 @@ def face_sheet(
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
+    control_set: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def face_compare(
     character: Character,
@@ -435,7 +426,7 @@ def verify(
     new: Character,
     expect: Mapping[str, Any],
     check: Mapping[str, Any] | None = None,
-    body: Mapping[str, Any] | None = None,
+    control_set: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
 def conform(character: Character, profile: str, *, mapping: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def default_standard() -> dict[str, Any]: ...
@@ -445,7 +436,7 @@ def deform(
     controls: Mapping[str, float] | None = None,
     displacements: Mapping[str, ArrayLike] | None = None,
     transport: str | None = None,
-    body: Mapping[str, Any] | None = None,
+    control_set: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
 ) -> Edit: ...
 def deform_displace(
@@ -454,7 +445,7 @@ def deform_displace(
     field: Mapping[str, Any] | None = None,
     controls: Mapping[str, float] | None = None,
     path: str | None = None,
-    body: Mapping[str, Any] | None = None,
+    control_set: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
 ) -> NDArray[np.float32]: ...
 def deform_controls() -> dict[str, Any]: ...

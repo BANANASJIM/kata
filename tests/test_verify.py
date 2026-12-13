@@ -86,7 +86,7 @@ def test_verify_compares_the_check_report_with_the_claimed_max(sample_glb: Path)
         ({"problems": {}}, "expect: missing field `max`"),
         ({"problems": {"max": -1}}, "expect: invalid value: integer `-1`"),
         ({"measures": [{"measure": "waist_width"}]}, "expect.measures waist_width: give min, max or max_change"),
-        ({"measures": [{"measure": "waist", "max": 1}]}, "no measure waist in the body set; measures: hip_width"),
+        ({"measures": [{"measure": "waist", "max": 1}]}, "no measure waist in the control set; measures: brow.L.level"),
     ],
 )
 def test_verify_rejects_malformed_expect(sample_glb: Path, expect: dict[str, Any], message: str) -> None:
@@ -185,7 +185,7 @@ def test_unchecked_rigid_attachments_and_non_finite_measures_are_unknown(sample_
     (result,) = kata.verify(old, new, {"problems": {"max": 0}}, kata.check(new, poses=POSES))["results"]
     assert (result["status"], result["location"]) == ("unknown", ["rigid attachment of nope to head"])
     regioned = old.with_part("body", old.part("body").replace(regions={"all": [0, 1]}))
-    flat = {"width": {"region": ["body", "all"], "at": {"point": [0, 1.55, 0]}, "band": 0.1, "across": [0, 0, 0]}}
+    flat = {"width": {"part": "body", "region": "all", "at": {"point": [0, 1.55, 0]}, "band": 0.1, "across": [0, 0, 0]}}
     (width,) = kata.verify(regioned, regioned, {"measures": [{"measure": flat, "max": 1}]})["results"]
     assert width["status"] == "unknown"
     assert "not a finite length" in width["reason"]

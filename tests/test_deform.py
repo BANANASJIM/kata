@@ -13,10 +13,12 @@ from tests.conftest import sample
 from tests.helpers import VRM_FILES, data, gltf_json
 from tests.synthetic import RING, face, figure
 
-BODY: dict[str, Any] = kata.deform_controls()
+SET: dict[str, Any] = kata.deform_controls()
+BODY = {name: c for name, c in SET["controls"].items() if "head.face" not in json.dumps(c["terms"])}
 GATE = data("deform-gate")
 JAW_WIDTH = "jaw_width"
-LIP_WIDTH = "width_at_lower_lip"
+SKIN = "body.skin"
+FACE = "head.face"
 
 
 @pytest.fixture(scope="module", name="character")
@@ -66,7 +68,7 @@ def joint(character: kata.Character, name: str) -> np.ndarray:
 
 
 def legging(character: kata.Character, side: str) -> dict[str, Any]:
-    body = character.part("body")
+    body = character.part(SKIN)
     hip, knee, ankle = (joint(character, f"{bone}.{side}") for bone in ("thigh", "shin", "foot"))
     leg = body.positions[vertices(body, f"leg.{side}")]
     leg = leg[leg[:, 0] * np.sign(hip[0]) > 0]
@@ -79,7 +81,7 @@ def legging(character: kata.Character, side: str) -> dict[str, Any]:
         radius = np.linalg.norm((ring - center)[:, [0, 2]], axis=1).max() + 0.004
         circle = np.stack([np.cos(angles), np.zeros_like(angles), -np.sin(angles)], 1)
         rows.append({"points": (center + radius * circle).tolist(), "clearance": 0.003})
-    return {"body": "body", "layer": 1, "rows": rows}
+    return {"body": SKIN, "layer": 1, "rows": rows}
 
 
 def dressed(character: kata.Character) -> kata.Character:
@@ -88,13 +90,13 @@ def dressed(character: kata.Character) -> kata.Character:
     return character
 
 
-def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(head: kata.Character) -> None:
+def test_jaw_reshape_keeps_closures_and_a_custom_field_reports_the_jaw_width(head: kata.Character) -> None:
     character = head
     face = kata.face_measure(character)["expressions"]
-    for value in kata.face_controls()["controls"][JAW_WIDTH]["range"]:
-        edited, receipt = kata.face_edit(character, {JAW_WIDTH: value})
-        assert (receipt["surprises"], receipt["unclosed"]) == ([], [])
-        [was], [now] = receipt["measures"][JAW_WIDTH]
+    for value in SET["controls"][JAW_WIDTH]["range"]:
+        edited, receipt = kata.deform(character, controls={JAW_WIDTH: value})
+        assert (receipt["undeclared_measures"], receipt["unclosed"]) == ([], [])
+        was, now = receipt["measures"][JAW_WIDTH]
         assert 0 < (now / was - 1) / value <= 1
         after = kata.face_measure(edited)["expressions"]
         for name, measures in face.items():
@@ -104,18 +106,18 @@ def test_jaw_reshape_keeps_closures_and_reports_the_jaw_width(head: kata.Charact
     field = {
         "terms": [
             {
-                "at": {"landmark": ["body", "mouth.lower"]},
+                "at": {"landmark": [FACE, "mouth.lower"]},
                 "extent": 0.06,
                 "shape": [2, 1, 1.5],
                 "falloff": [0.4, 1.0],
                 "scale": [0.12, 0, 0],
-                "parts": ["body"],
+                "parts": [FACE],
             }
         ],
-        "changes": [LIP_WIDTH],
+        "changes": [JAW_WIDTH, "mouth"],
     }
     edited, receipt = kata.deform(character, field)
-    assert receipt["measures"][LIP_WIDTH][1] > receipt["measures"][LIP_WIDTH][0]
+    assert receipt["measures"][JAW_WIDTH][1] > receipt["measures"][JAW_WIDTH][0]
     assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["joints"]) == ([], [], {})
     assert kata.face_measure(edited)["unclosed"] == []
     assert kata.check(edited)["problems"] == 0
@@ -126,8 +128,8 @@ def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_follows(chara
     lower = {"knee_height": -0.02}
     carried, receipt = kata.deform(character, controls=lower)
     assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["hints"]) == ([], [], [])
-    assert set(receipt["moved"]) == {"body", "legging.L", "legging.R"}
-    body, before = carried.part("body"), character.part("body")
+    assert set(receipt["moved"]) == {SKIN, "legging.L", "legging.R"}
+    body, before = carried.part(SKIN), character.part(SKIN)
     knee = joint(character, "shin.L")
     thigh = knee - joint(character, "thigh.L")
     down = 0.02 * thigh / np.linalg.norm(thigh)
@@ -137,21 +139,21 @@ def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_follows(chara
     assert np.allclose(body.positions[near] - before.positions[near], shift, atol=2e-4)
     assert np.isclose(receipt["measures"]["thigh.L"][1] - receipt["measures"]["thigh.L"][0], 0.02, atol=5e-4)
     assert receipt["joint_skin_mismatch"] == {}
-    refit, body_only = kata.deform(character, {"parts": ["body"]}, controls=lower)
-    assert set(body_only["moved"]) == {"body"}
+    refit, body_only = kata.deform(character, {"parts": [SKIN]}, controls=lower)
+    assert set(body_only["moved"]) == {SKIN}
     for path in ("legging.L", "legging.R"):
         refit, followed = kata.follow(refit, path, was=character)
         assert followed["moved"][path]["max"] == pytest.approx(0.02, abs=5e-4)
-        refit, _ = kata.clearance(refit, path, "body", 0.003)
+        refit, _ = kata.clearance(refit, path, SKIN, 0.003)
         part = refit.part(path)
-        skin = kata.transfer_weights(refit, "body", part.positions)
+        skin = kata.transfer_weights(refit, SKIN, part.positions)
         refit = refit.with_part(path, part.replace(joints=skin["joints"], weights=skin["weights"]))
-        gap = kata.closest_points(refit, "body", refit.part(path).positions)["distance"]
+        gap = kata.closest_points(refit, SKIN, refit.part(path).positions)["distance"]
         assert gap.min() >= 0.003 - 1e-6
 
 
 def test_surface_distance_keeps_an_edit_off_the_next_finger(character: kata.Character) -> None:
-    body = character.part("body")
+    body = character.part(SKIN)
     term = {
         "at": {"joint": "finger.L.index.03"},
         "extent": [{"joint": "finger.L.index.02"}, {"joint": "finger.L.index.03"}],
@@ -159,14 +161,14 @@ def test_surface_distance_keeps_an_edit_off_the_next_finger(character: kata.Char
         "move": [0, 0.004, 0],
     }
     moved = {}
-    for geodesic in ([], ["body"]):
+    for geodesic in ([], [SKIN]):
         edited, _ = kata.deform(character, {"terms": [{**term, "geodesic": geodesic}]})
-        step = np.linalg.norm(edited.part("body").positions - body.positions, axis=1)
+        step = np.linalg.norm(edited.part(SKIN).positions - body.positions, axis=1)
         moved[bool(geodesic)] = {finger: step[vertices(body, finger)].max() for finger in ("Index.L", "Middle.L")}
         predicted = kata.deform_displace(
-            character, body.positions, {"terms": [{**term, "geodesic": geodesic}]}, path="body"
+            character, body.positions, {"terms": [{**term, "geodesic": geodesic}]}, path=SKIN
         )
-        assert np.array_equal(predicted, edited.part("body").positions)
+        assert np.array_equal(predicted, edited.part(SKIN).positions)
     assert moved[False]["Index.L"] == moved[True]["Index.L"] == pytest.approx(0.004, abs=1e-6)
     assert moved[False]["Middle.L"] > 0.002
     assert moved[True]["Middle.L"] == 0
@@ -186,7 +188,7 @@ def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: 
     assert kata.diff(character, kata.deform(character, controls={"knee_height": 0.0})[0]).changed == []
     changed = {field.split("/")[0] for field in kata.diff(character, edited).changed}
     assert changed == set(receipt["moved"]) | {"skeleton"}
-    body, was = edited.part("body"), character.part("body")
+    body, was = edited.part(SKIN), character.part(SKIN)
     assert body.source == {
         "op": "deform",
         "params": {"field": None, "controls": controls, "displacements": None, "transport": None, "on": was.source},
@@ -214,7 +216,7 @@ def test_preview_and_edit_resolve_the_same_mapping_and_allow_a_temporary_overrid
 
 
 def test_body_controls_move_what_they_declare(character: kata.Character) -> None:
-    for name, control in BODY["controls"].items():
+    for name, control in BODY.items():
         for value in control["range"]:
             _, receipt = kata.deform(character, controls={name: value})
             assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["unmeasured"]) == ([], [], {}), name
@@ -222,46 +224,46 @@ def test_body_controls_move_what_they_declare(character: kata.Character) -> None
             assert control["changes"][0] in receipt["measures"], name
     _, receipt = kata.deform(character, controls={"waist_width": 0.5})
     assert receipt["hints"] == ["waist_width=0.5 is outside the typical range -0.1..0.1 ratio"]
-    with pytest.raises(ValueError, match="no control neck; controls: hip_width"):
+    with pytest.raises(ValueError, match="no control neck; controls: brow_angle"):
         kata.deform(character, controls={"neck": 0.1})
 
 
 def test_displacement_arrays_report_what_their_transport_cannot_carry(head: kata.Character) -> None:
     character = head
-    body = character.part("body")
-    grown = kata.face_displace(character, {"eye_size": 0.1}, body.positions) - body.positions
-    edited, surface = kata.deform(character, displacements={"body": grown})
-    assert np.allclose(edited.part("body").positions, body.positions + grown)
+    skin = character.part(FACE)
+    grown = kata.deform_displace(character, skin.positions, controls={"eye_size": 0.1}, path=FACE) - skin.positions
+    edited, surface = kata.deform(character, displacements={FACE: grown})
+    assert np.allclose(edited.part(FACE).positions, skin.positions + grown)
     assert surface["unclosed"] == []
-    assert surface["defaults"] == ["body: bundled", "mapping: the character's own", "transport: surface"]
+    assert surface["defaults"] == ["control_set: bundled", "mapping: the character's own", "transport: surface"]
     assert "head" in surface["transport"]["joints"]
     assert surface["transport"]["morphs"] == {}
-    _, vertex = kata.deform(character, displacements={"body": grown}, transport="vertex")
+    _, vertex = kata.deform(character, displacements={FACE: 2 * grown}, transport="vertex")
     assert {entry["morph"] for entry in vertex["unclosed"]} >= {"eye.blink"}
-    assert "eye.blink" in vertex["transport"]["morphs"]["body"]
-    with pytest.raises(ValueError, match="displacements for body has 1 rows; the part has"):
-        kata.deform(character, displacements={"body": [[0, 0, 0]]})
+    assert "eye.blink" in vertex["transport"]["morphs"][FACE]
+    with pytest.raises(ValueError, match=f"displacements for {FACE} has 1 rows; the part has"):
+        kata.deform(character, displacements={FACE: [[0, 0, 0]]})
 
 
 def test_hair_and_garments_record_attachments_and_follow_the_surface(character: kata.Character) -> None:
-    crown = kata.closest_points(character, "body", [joint(character, "head") + np.array([0, 0.2, 0])], "scalp")
+    crown = kata.closest_points(character, SKIN, [joint(character, "head") + np.array([0, 0.2, 0])], "scalp")
     root = crown["point"][0]
     group = {
         "head": "head",
         "guides": {"lock": {"points": [root.tolist(), (root + np.array([0, 0.05, 0.02])).tolist()], "width": 0.02}},
-        "surface": {"part": "body", "region": "scalp"},
+        "surface": {"part": SKIN, "region": "scalp"},
     }
     character = kata.garment_shell(kata.hair_cards(character, "hair.lock", group), "legging.L", legging(character, "L"))
     hair = character.part("hair.lock")
     assert hair.attributes["_ANCHOR"].shape == (len(hair.positions), 4)
     assert len({tuple(row) for row in hair.attributes["_ANCHOR"]}) == 1
     assert character.relations["attachments"] == [
-        {"part": "hair.lock", "surface": "body"},
-        {"part": "legging.L", "surface": "body"},
+        {"part": "hair.lock", "surface": SKIN},
+        {"part": "legging.L", "surface": SKIN},
     ]
     raise_crown = {
         "terms": [{"at": {"point": root.tolist()}, "extent": 0.08, "falloff": [0.5, 1.5], "move": [0, 0.005, 0]}],
-        "parts": ["body"],
+        "parts": [SKIN],
     }
     edited, receipt = kata.deform(character, raise_crown)
     assert "hair.lock" not in receipt["moved"]
@@ -269,10 +271,10 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(character: 
     step = followed.part("hair.lock").positions - hair.positions
     assert np.allclose(step, [0, 0.005, 0], atol=2e-4)
     assert report["diff"]["changed"] == ["hair.lock/positions", "hair.lock/source"]
-    attached, _ = kata.attach(character, "hair.lock", "body")
+    attached, _ = kata.attach(character, "hair.lock", SKIN)
     assert len({tuple(row) for row in attached.part("hair.lock").attributes["_ANCHOR"]}) > 1
-    with pytest.raises(ValueError, match="body is attached to no surface; attach it first"):
-        kata.follow(character, "body", was=character)
+    with pytest.raises(ValueError, match=f"{SKIN} is attached to no surface; attach it first"):
+        kata.follow(character, SKIN, was=character)
 
 
 def test_cli_deforms_previews_and_refits(
@@ -280,7 +282,7 @@ def test_cli_deforms_previews_and_refits(
 ) -> None:
     dressed(character).save(tmp_path / "base.glb")
     (tmp_path / "controls.json").write_text(json.dumps({"knee_height": -0.01}))
-    (tmp_path / "field.json").write_text(json.dumps({"parts": ["body"]}))
+    (tmp_path / "field.json").write_text(json.dumps({"parts": [SKIN]}))
     knee = joint(character, "shin.L").tolist()
     (tmp_path / "points.json").write_text(json.dumps([knee]))
     run = partial(cli_json, cwd=tmp_path)
@@ -293,14 +295,20 @@ def test_cli_deforms_previews_and_refits(
         "--controls=controls.json",
         "--field=field.json",
     )
-    assert set(receipt["moved"]) == {"body"}
+    assert set(receipt["moved"]) == {SKIN}
     [moved] = run("deform", "displace", "base.glb", "--points=points.json", "--controls=controls.json")
     assert np.allclose(np.subtract(moved, knee), [0, -0.01, 0], atol=5e-4)
-    assert run("deform", "controls")["controls"].keys() == BODY["controls"].keys()
+    assert run("deform", "controls")["controls"].keys() == SET["controls"].keys()
     followed = run("surface", "follow", "out.glb", "followed.glb", "--path=legging.L", "--was=base.glb")
     assert "legging.L/positions" in followed["diff"]["changed"]
     cleared = run(
-        "surface", "clearance", "followed.glb", "cleared.glb", "--path=legging.L", "--surface=body", "--clearance=0.003"
+        "surface",
+        "clearance",
+        "followed.glb",
+        "cleared.glb",
+        "--path=legging.L",
+        f"--surface={SKIN}",
+        "--clearance=0.003",
     )
     assert "diff" in cleared
     source = b""
@@ -317,7 +325,10 @@ def test_cli_deforms_previews_and_refits(
             "out.glb",
         ),
         (["surface", "follow", "-", "-", "--path=legging.L", "--was=base.glb"], "followed.glb"),
-        (["surface", "clearance", "-", "-", "--path=legging.L", "--surface=body", "--clearance=0.003"], "cleared.glb"),
+        (
+            ["surface", "clearance", "-", "-", "--path=legging.L", f"--surface={SKIN}", "--clearance=0.003"],
+            "cleared.glb",
+        ),
     ]:
         result = subprocess.run([binary, *args], input=source, capture_output=True, cwd=tmp_path, check=True)  # noqa: S603
         assert result.stdout == (tmp_path / expected).read_bytes()
@@ -383,22 +394,23 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
 def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(head: kata.Character) -> None:
     character = head
     edits = {"eye_size": 0.1, "eye_spacing": 0.0035, "eye_height": 0.003, "eye_outer_reach": 0.003}
-    edited, receipt = kata.face_edit(character, edits)
+    edited, receipt = kata.deform(character, controls=edits)
     folds = receipt["folds"]
     assert folds["requested"]["min_determinant"] < 0 < folds["applied"]["min_determinant"]
     assert folds["requested"]["inverted"] > 0
     assert 0 < folds["factor"] < 1
     assert folds["applied"]["inverted"] == folds["applied"]["collapsed"] == 0
     assert np.array_equal(
-        kata.face_displace(character, edits, character.part("body").positions), edited.part("body").positions
+        kata.deform_displace(character, character.part(FACE).positions, controls=edits, path=FACE),
+        edited.part(FACE).positions,
     )
 
 
 def test_waist_respects_arm_skin_and_reports_a_locked_joint(character: kata.Character) -> None:
     edited, receipt = kata.deform(character, controls={"waist_width": 0.1})
     elbow = joint(character, "forearm.L")
-    near = np.linalg.norm(character.part("body").positions - elbow, axis=1) < 0.03
-    delta = edited.part("body").positions - character.part("body").positions
+    near = np.linalg.norm(character.part(SKIN).positions - elbow, axis=1) < 0.03
+    delta = edited.part(SKIN).positions - character.part(SKIN).positions
     assert np.all(delta[near] == 0)
     assert np.array_equal(joint(edited, "forearm.L"), elbow)
     assert receipt["joint_skin_mismatch"] == {}

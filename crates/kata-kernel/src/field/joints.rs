@@ -75,7 +75,11 @@ pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[
         let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
             continue;
         };
-        if !field.terms.iter().any(|term| field.covers(term, path)) {
+        if field
+            .parts
+            .as_ref()
+            .is_some_and(|parts| !parts.iter().any(|prefix| path.is_within(prefix)))
+        {
             continue;
         }
         let positions = &edited.parts[path].positions;

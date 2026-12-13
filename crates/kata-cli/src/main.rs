@@ -71,22 +71,10 @@ const VERBS: &[Verb] = &[
         flags: &["path", "points", "region", "format"],
     },
     Verb {
-        words: "face controls",
-        ops: &["face_controls"],
+        words: "face rig",
+        ops: &["face_rig"],
         positional: &[],
         flags: &[],
-    },
-    Verb {
-        words: "face edit",
-        ops: &["face_edit", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["edits", "rig"],
-    },
-    Verb {
-        words: "face displace",
-        ops: &["face_displace", "load"],
-        positional: &["file"],
-        flags: &["edits", "points", "path", "rig", "format"],
     },
     Verb {
         words: "face measure",
@@ -98,7 +86,7 @@ const VERBS: &[Verb] = &[
         words: "face sheet",
         ops: &["face_sheet", "load"],
         positional: &["file", "png"],
-        flags: &["edits", "rows", "views", "size", "backend", "rig"],
+        flags: &["edits", "rows", "views", "size", "backend", "rig", "control_set"],
     },
     Verb {
         words: "face compare",
@@ -149,13 +137,28 @@ const VERBS: &[Verb] = &[
         words: "deform run",
         ops: &["deform", "load", "save"],
         positional: &["file", "out"],
-        flags: &["field", "controls", "displacements", "transport", "body", "mapping"],
+        flags: &[
+            "field",
+            "controls",
+            "displacements",
+            "transport",
+            "control_set",
+            "mapping",
+        ],
     },
     Verb {
         words: "deform displace",
         ops: &["deform_displace", "load"],
         positional: &["file"],
-        flags: &["points", "field", "controls", "path", "body", "mapping", "format"],
+        flags: &[
+            "points",
+            "field",
+            "controls",
+            "path",
+            "control_set",
+            "mapping",
+            "format",
+        ],
     },
     Verb {
         words: "deform controls",
@@ -302,7 +305,7 @@ const VERBS: &[Verb] = &[
         words: "model verify",
         ops: &["verify", "load"],
         positional: &["old", "new"],
-        flags: &["expect", "check", "body", "format"],
+        flags: &["expect", "check", "control_set", "format"],
     },
     Verb {
         words: "skeleton get",
@@ -602,18 +605,16 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
-        "face controls" => kata_ops::bundled("bundled face rig", kata_ops::face::RIG)?,
+        "face rig" => kata_ops::bundled("bundled face rig", kata_ops::face::RIG)?,
         "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
             param(verb.words, &positional, &flags, &load)?
         }
-        "deform controls" => kata_ops::bundled("bundled body controls", kata_ops::deform::BODY)?,
+        "deform controls" => kata_ops::bundled("bundled control set", kata_ops::deform::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
             refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
-        "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
-            face(verb.words, &load(positional[0])?, &positional, &flags)?
-        }
+        "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::anatomy::bundled()?,
         "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" => {
             review(verb.words, &load(positional[0])?, &positional, &flags, &load)?
@@ -770,8 +771,8 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
-    let body = kata_ops::deform::body(json_flag(flags, "body")?)?;
-    let verdict = kata_ops::verify(old, new, &expect, json_flag(flags, "check")?.as_ref(), &body)?;
+    let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
+    let verdict = kata_ops::verify(old, new, &expect, json_flag(flags, "check")?.as_ref(), &set)?;
     let output = render(&records(&verdict), format)?;
     if verdict.met {
         Ok(output)
@@ -914,7 +915,6 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let rig = kata_ops::face::rig(json_flag(flags, "rig")?)?;
-    let edits = || needed::<kata_ops::face::Edits>(flags, "edits", words);
     let size = json_flag(flags, "size")?;
     let backend = named(flags, "backend")?;
     let recipe = |text: &str| {
@@ -925,12 +925,6 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
         }
     };
     match words {
-        "face edit" => written(files[1], &kata_ops::face::edit(tree, &edits()?, &rig)?),
-        "face displace" => {
-            let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
-            let path = flags.get("path").map(String::as_str);
-            Ok(json!(kata_ops::face::displace(tree, &edits()?, &points, path, &rig)?))
-        }
         "face measure" => Ok(kata_ops::face::measure(
             tree,
             json_flag(flags, "expressions")?.as_ref(),
@@ -946,9 +940,11 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .transpose()?;
-            let edits: Vec<kata_ops::face::Edits> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+            let edits: Vec<BTreeMap<String, f64>> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+            let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
             let request = kata_ops::face::Sheet {
                 edits: &edits,
+                set: &set,
                 rows: json_flag(flags, "rows")?,
                 views: views.as_deref(),
                 size,
@@ -993,7 +989,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
 }
 
 fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let body = kata_ops::deform::body(json_flag(flags, "body")?)?;
+    let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
     let field: Option<kata_ops::deform::FieldSpec> = json_flag(flags, "field")?;
     let controls: Option<BTreeMap<String, f64>> = json_flag(flags, "controls")?;
     let mapping: Option<kata_model::Mapping> = json_flag(flags, "mapping")?;
@@ -1006,7 +1002,7 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
     if words == "deform displace" {
         let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
         let path = flags.get("path").map(String::as_str);
-        return Ok(json!(kata_ops::deform::displace(tree, &points, &request, path, &body)?));
+        return Ok(json!(kata_ops::deform::displace(tree, &points, &request, path, &set)?));
     }
     let displacements: Option<kata_ops::deform::Displacements> = json_flag(flags, "displacements")?;
     let request = kata_ops::deform::Request {
@@ -1014,7 +1010,7 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
         transport: named(flags, "transport")?,
         ..request
     };
-    written(files[1], &kata_ops::deform::deform(tree, &request, &body)?)
+    written(files[1], &kata_ops::deform::deform(tree, &request, &set)?)
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {

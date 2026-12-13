@@ -6,7 +6,7 @@ use kata_model::{CHARACTER_TY, Ty, glob};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::deform::Body;
+use super::deform::{ControlSet, SET_PARAM};
 use super::receipt::DIGITS;
 use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint};
 use crate::spec::{op, param};
@@ -23,7 +23,7 @@ pub const VERIFY: OpSpec = op(
      bounds the problem count of check, read from the given report of new and not run here: unknown without a \
      report, or when the report skipped poses and the count is within max; a report of another character is refused; \
      measures bound a measure of new (min, max) or its change from old (max_change), a measure being a name from the \
-     body set or a measure value as deform_controls defines them; unknown where it cannot be measured. Changed means \
+     control set or a measure value as deform_controls defines them; unknown where it cannot be measured. Changed means \
      created, changed or removed",
     &[
         param("old", "a character").of(CHARACTER_TY),
@@ -38,19 +38,14 @@ pub const VERIFY: OpSpec = op(
         param("check", "a check report of new; needed for a problems claim to pass")
             .of(Ty::Object("CheckReport"))
             .optional(),
-        param(
-            "body",
-            "the body set whose measures names resolve in; a JSON file in the CLI; None is deform_controls",
-        )
-        .of(Ty::Object("BodySet"))
-        .optional(),
+        SET_PARAM,
     ],
     &[],
 )
 .returns(Ty::Object("Verdict"))
 .errors(&["invalid_input", "unknown_measure", "report_mismatch", "bundled_data"])
 .examples(&[
-    "verdict = kata.verify(before, after, {\"must_change\": [\"body/positions\"], \"measures\": [{\"measure\": \
+    "verdict = kata.verify(before, after, {\"must_change\": [\"body.skin/positions\"], \"measures\": [{\"measure\": \
      \"waist_width\", \"max_change\": 0.02}]}, kata.check(after))\nprint(verdict[\"summary\"])",
 ]);
 
@@ -214,19 +209,25 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -
 }
 
 fn sites(measure: &Measure) -> Vec<String> {
-    let point = |point: &Point| match point {
-        Point::Landmark(path, name) => Some(format!("{path}/landmarks.{name}")),
-        Point::Region(path, name) => Some(format!("{path}/regions.{name}")),
-        Point::Joint(name) => Some(format!("skeleton/{name}")),
-        Point::Point(_) => None,
-    };
+    fn located(point: &Point) -> Vec<String> {
+        match point {
+            Point::Landmark(path, name) => vec![format!("{path}/landmarks.{name}")],
+            Point::Region(path, name) => vec![format!("{path}/regions.{name}")],
+            Point::Joint(name) => vec![format!("skeleton/{name}")],
+            Point::Point(_) => Vec::new(),
+            Point::Mix(terms) => terms.iter().flat_map(|(at, _)| located(at)).collect(),
+        }
+    }
     match measure {
-        Measure::Span(points) => points.iter().filter_map(point).collect(),
-        Measure::Height(at) => point(at).into_iter().collect(),
+        Measure::Span(points) | Measure::Tilt(points) => points.iter().flat_map(located).collect(),
+        Measure::Height(at) => located(at),
         Measure::Width(width) => {
-            let region = format!("{}/regions.{}", width.region.0, width.region.1);
-            let at = point(&width.at).filter(|at| *at != region);
-            std::iter::once(region).chain(at).collect()
+            let surface = width.region.as_ref().map_or_else(
+                || format!("{}/positions", width.part),
+                |region| format!("{}/regions.{region}", width.part),
+            );
+            let at: Vec<String> = located(&width.at).into_iter().filter(|at| *at != surface).collect();
+            std::iter::once(surface).chain(at).collect()
         }
     }
 }
@@ -242,12 +243,12 @@ fn brief(value: &Value) -> String {
     }
 }
 
-fn measured(claim: &MeasureClaim, body: &Body, old: &PartTree, new: &PartTree) -> Result<Outcome, Error> {
+fn measured(claim: &MeasureClaim, set: &ControlSet, old: &PartTree, new: &PartTree) -> Result<Outcome, Error> {
     let (label, spec) = match &claim.measure {
         MeasureRef::Name(name) => {
-            let spec = body.measures.get(name).ok_or_else(|| {
-                let known: Vec<&str> = body.measures.keys().map(String::as_str).collect();
-                let message = format!("no measure {name} in the body set; measures: {}", known.join(", "));
+            let spec = set.measures.get(name).ok_or_else(|| {
+                let known: Vec<&str> = set.measures.keys().map(String::as_str).collect();
+                let message = format!("no measure {name} in the control set; measures: {}", known.join(", "));
                 Error::unknown("unknown_measure", name, known, message)
             })?;
             (name.clone(), spec)
@@ -338,7 +339,7 @@ pub fn verify(
     new: &PartTree,
     expect: &Expect,
     check: Option<&CheckReport>,
-    body: &Body,
+    set: &ControlSet,
 ) -> Result<Verdict, Error> {
     let difference = diff(old, new);
     let changed: Vec<(&String, &'static str)> = [
@@ -391,7 +392,7 @@ pub fn verify(
         max: claim.max,
     });
     for claim in expect.measures.iter().flatten() {
-        results.push(measured(claim, body, old, new)?);
+        results.push(measured(claim, set, old, new)?);
     }
     let claims = [
         ("may_change", expect.may_change.is_some()),

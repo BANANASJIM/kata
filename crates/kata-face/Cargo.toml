@@ -1,6 +1,6 @@
 [package]
 name = "kata-face"
-description = "Kata L2: face fine-tuning on a base head driven by landmark and correspondence data, with expressions carried through each edit"
+description = "Kata L2: face readback from landmark and region data: feature frames, openings, spans and the closures expressions must reach"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,7 +12,6 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 kata-kernel.workspace = true
-kata-lib.workspace = true
 glam.workspace = true
 serde.workspace = true
 thiserror.workspace = true

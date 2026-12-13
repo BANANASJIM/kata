@@ -942,20 +942,20 @@ fn check<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old, new, expect, check=None, body=None))]
+#[pyo3(signature = (old, new, expect, check=None, control_set=None))]
 fn verify<'py>(
     py: Python<'py>,
     old: &Character,
     new: &Character,
     expect: &Bound<'py, PyAny>,
     check: Option<&Bound<'py, PyAny>>,
-    body: Option<&Bound<'py, PyAny>>,
+    control_set: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expect: kata_ops::Expect = from_python(expect, "expect")?;
     let check: Option<kata_ops::CheckReport> = from_python_opt(check, "check")?;
-    let body = body_set(body)?;
+    let set = set_value(control_set)?;
     let verdict = py
-        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &body))
+        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set))
         .map_err(error)?;
     to_python(py, &verdict)
 }
@@ -1152,48 +1152,13 @@ fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
         .map_err(error)
 }
 
-fn face_rig(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
+fn rig_value(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
     kata_ops::face::rig(from_python_opt(rig, "rig")?).map_err(error)
 }
 
 #[pyfunction]
-fn face_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+fn face_rig(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::face::RIG)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, edits, rig=None))]
-fn face_edit<'py>(
-    py: Python<'py>,
-    character: &Character,
-    edits: &Bound<'py, PyAny>,
-    rig: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let edits: kata_ops::face::Edits = from_python(edits, "edits")?;
-    let rig = face_rig(rig)?;
-    let edit = py
-        .detach(|| kata_ops::face::edit(&character.0, &edits, &rig))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, edits, points, path=None, rig=None))]
-fn face_displace<'py>(
-    py: Python<'py>,
-    character: &Character,
-    edits: &Bound<'py, PyAny>,
-    points: &Bound<'py, PyAny>,
-    path: Option<&str>,
-    rig: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let edits: kata_ops::face::Edits = from_python(edits, "edits")?;
-    let points = array::<f32>(points, "points", "float32", &[3])?;
-    let rig = face_rig(rig)?;
-    let moved = py
-        .detach(|| kata_ops::face::displace(&character.0, &edits, points.as_chunks().0, path, &rig))
-        .map_err(error)?;
-    owned(py, moved.as_flattened(), &[moved.len(), 3])
 }
 
 #[pyfunction]
@@ -1206,7 +1171,7 @@ fn face_measure<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let expressions: Option<BTreeMap<String, kata_ops::face::Expression>> =
         from_python_opt(expressions, "expressions")?;
-    let rig = face_rig(rig)?;
+    let rig = rig_value(rig)?;
     let report = py
         .detach(|| kata_ops::face::measure(&character.0, expressions.as_ref(), &rig))
         .map_err(error)?;
@@ -1214,7 +1179,7 @@ fn face_measure<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, edits=None, *, rows=None, views=None, size=None, backend=None, rig=None))]
+#[pyo3(signature = (character, edits=None, *, rows=None, views=None, size=None, backend=None, rig=None, control_set=None))]
 #[allow(clippy::too_many_arguments)]
 fn face_sheet<'py>(
     py: Python<'py>,
@@ -1225,19 +1190,22 @@ fn face_sheet<'py>(
     size: Option<[u32; 2]>,
     backend: Option<&str>,
     rig: Option<&Bound<'py, PyAny>>,
+    control_set: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let edits: Vec<kata_ops::face::Edits> = from_python_opt(edits, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+    let edits: Vec<BTreeMap<String, f64>> = from_python_opt(edits, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+    let set = set_value(control_set)?;
     let views = views
         .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
         .transpose()?;
     let request = kata_ops::face::Sheet {
         edits: &edits,
+        set: &set,
         rows,
         views: views.as_deref(),
         size,
         backend: backend_value(backend)?,
     };
-    let rig = face_rig(rig)?;
+    let rig = rig_value(rig)?;
     let (png, cells) = py
         .detach(|| kata_ops::face::sheet(&character.0, &request, &rig))
         .map_err(error)?;
@@ -1501,21 +1469,21 @@ fn face_compare<'py>(
         size,
         backend: backend_value(backend)?,
     };
-    let rig = face_rig(rig)?;
+    let rig = rig_value(rig)?;
     let (png, report) = py
         .detach(|| kata_ops::face::compare(&character.0, &request, &rig))
         .map_err(error)?;
     Ok((png.map(|png| PyBytes::new(py, &png)), to_python(py, &report)?))
 }
 
-fn body_set(body: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::deform::Body> {
-    kata_ops::deform::body(from_python_opt(body, "body")?).map_err(error)
+fn set_value(set: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::deform::ControlSet> {
+    kata_ops::deform::control_set(from_python_opt(set, "control_set")?).map_err(error)
 }
 
 struct DeformArgs {
     field: Option<kata_ops::deform::FieldSpec>,
     controls: Option<BTreeMap<String, f64>>,
-    body: kata_ops::deform::Body,
+    set: kata_ops::deform::ControlSet,
     mapping: Option<kata_model::Mapping>,
 }
 
@@ -1523,13 +1491,13 @@ impl DeformArgs {
     fn new(
         field: Option<&Bound<'_, PyAny>>,
         controls: Option<&Bound<'_, PyAny>>,
-        body: Option<&Bound<'_, PyAny>>,
+        set: Option<&Bound<'_, PyAny>>,
         mapping: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Self {
             field: from_python_opt(field, "field")?,
             controls: from_python_opt(controls, "controls")?,
-            body: body_set(body)?,
+            set: set_value(set)?,
             mapping: from_python_opt(mapping, "mapping")?,
         })
     }
@@ -1609,11 +1577,11 @@ fn param_check<'py>(py: Python<'py>, character: &Character, template: PathBuf) -
 
 #[pyfunction]
 fn deform_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::deform::BODY)
+    loads(py, kata_ops::deform::SET)
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, field=None, controls=None, displacements=None, transport=None, body=None, mapping=None))]
+#[pyo3(signature = (character, field=None, controls=None, displacements=None, transport=None, control_set=None, mapping=None))]
 #[allow(clippy::too_many_arguments)]
 fn deform<'py>(
     py: Python<'py>,
@@ -1622,10 +1590,10 @@ fn deform<'py>(
     controls: Option<&Bound<'py, PyAny>>,
     displacements: Option<&Bound<'py, PyAny>>,
     transport: Option<&Bound<'py, PyAny>>,
-    body: Option<&Bound<'py, PyAny>>,
+    control_set: Option<&Bound<'py, PyAny>>,
     mapping: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, Edit>> {
-    let args = DeformArgs::new(field, controls, body, mapping)?;
+    let args = DeformArgs::new(field, controls, control_set, mapping)?;
     let displacements: Option<kata_ops::deform::Displacements> = displacements
         .map(|value| {
             entries(value)?
@@ -1647,13 +1615,13 @@ fn deform<'py>(
         ..args.request()
     };
     let edit = py
-        .detach(|| kata_ops::deform::deform(&character.0, &request, &args.body))
+        .detach(|| kata_ops::deform::deform(&character.0, &request, &args.set))
         .map_err(error)?;
     edited(py, edit)
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, points, field=None, controls=None, path=None, body=None, mapping=None))]
+#[pyo3(signature = (character, points, field=None, controls=None, path=None, control_set=None, mapping=None))]
 #[allow(clippy::too_many_arguments)]
 fn deform_displace<'py>(
     py: Python<'py>,
@@ -1662,14 +1630,14 @@ fn deform_displace<'py>(
     field: Option<&Bound<'py, PyAny>>,
     controls: Option<&Bound<'py, PyAny>>,
     path: Option<&str>,
-    body: Option<&Bound<'py, PyAny>>,
+    control_set: Option<&Bound<'py, PyAny>>,
     mapping: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let args = DeformArgs::new(field, controls, body, mapping)?;
+    let args = DeformArgs::new(field, controls, control_set, mapping)?;
     let points = array::<f32>(points, "points", "float32", &[3])?;
     let request = args.request();
     let moved = py
-        .detach(|| kata_ops::deform::displace(&character.0, points.as_chunks().0, &request, path, &args.body))
+        .detach(|| kata_ops::deform::displace(&character.0, points.as_chunks().0, &request, path, &args.set))
         .map_err(error)?;
     owned(py, moved.as_flattened(), &[moved.len(), 3])
 }
@@ -2175,9 +2143,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
-    module.add_function(wrap_pyfunction!(face_controls, module)?)?;
-    module.add_function(wrap_pyfunction!(face_edit, module)?)?;
-    module.add_function(wrap_pyfunction!(face_displace, module)?)?;
+    module.add_function(wrap_pyfunction!(face_rig, module)?)?;
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
     module.add_function(wrap_pyfunction!(face_compare, module)?)?;

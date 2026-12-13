@@ -1,32 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use glam::Vec3;
-use kata_face::{Measures, Tolerance};
+use kata_face::Measures;
 use kata_kernel::Pose;
-use kata_model::{EDIT_TY, JSON_TY, MorphBind, POINTS_TY, PartTree, SemanticPath, Ty, within};
+use kata_model::{JSON_TY, MorphBind, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Render, Target, Tile};
 use serde_json::{Value, json};
 
-use super::modeling::stamp;
-use super::receipt::{Edit, Receipt};
-use super::{Error, Footprint, OpSpec, Overrides, Param, input, parse, view};
+use super::deform::{ControlSet, Request, SET_PARAM, deform};
+use super::{Error, OpSpec, Overrides, Param, input, view};
 use crate::spec::{CHARACTER, param};
 
-pub use kata_face::{Edits, Expression, Rig};
+pub use kata_face::{Expression, Rig};
 
 pub const RIG: &str = include_str!("../../../assets/face.json");
 
-const EDITS: Param = param(
-    "edits",
-    "{control: value}, a JSON file in the CLI; controls, units, typical ranges and the measures each one moves are \
-     in face_controls; values outside the typical range are hinted, not refused; 0 leaves a control out",
-)
-.of(Ty::Map(&Ty::Float))
-.unit("per control, as face_controls lists");
 const FACE_RIG: Param = param(
     "rig",
-    "the face rig: features built from landmarks, correspondences and parts of the character, the controls that move \
-     them, and the measures and readback settings; a JSON file in the CLI; None is face_controls",
+    "the face rig: features built from landmarks and regions of the character, the expressions to read and which \
+     must close, and the readback settings; a JSON file in the CLI; None is face_rig",
 )
 .of(Ty::Object("FaceRig"))
 .optional();
@@ -56,82 +48,24 @@ const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps 
     .of(Ty::Choice(&["auto", "cpu"]))
     .optional();
 
-pub const CONTROLS: OpSpec = crate::spec::op(
-    "face_controls",
-    "The bundled face rig: its part, features (from landmarks and correspondences), controls with unit, \
-     typical range, falloff and the measures each moves, measured features, expressions and closures",
+pub const FACE: OpSpec = crate::spec::op(
+    "face_rig",
+    "The bundled face rig face_measure, face_sheet and face_compare read: its part, features (from landmark chains \
+     and regions, framed by their first mark or another feature), measured features, spans, expressions, the \
+     closures each must reach, framing and sheet settings. Face shape edits are deform controls (deform_controls)",
     &[],
     &[],
 )
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
 
-pub const EDIT: OpSpec = OpSpec::new(
-    "face_edit",
-    "Fine-tune the face: each control moves, scales or turns its features in their own frame (lateral from first to \
-     last point of the first mark, up, their cross product), fully inside falloff[0] extents of the feature and \
-     fading smoothly to nothing at falloff[1]. Morph targets go through the same displacement, so points that met in \
-     an expression still meet. Also returns a receipt: diff, hints, moved vertices per part, measures before and \
-     after, folds (sampling and applied factor), surprises (measures that changed though no edited control declares \
-     them) and unclosed (closures left open, as face_measure reports them)",
-    &[CHARACTER, EDITS, FACE_RIG],
-)
-.footprint(Footprint {
-    changes: &[
-        "<rig parts>/positions",
-        "<rig parts>/normals",
-        "<rig parts>/morphs",
-        "<rig parts>/source",
-        "skeleton/translations",
-        "skeleton/inverse_binds",
-        "skeleton/bind_reference",
-    ],
-    knock_on: &[
-        "morph deltas become displaced target minus displaced rest, so blink closes and lips meet as before",
-        "the rig's rigid groups (eyeballs) and their joints move by one similarity (turn, uniform scale, shift) \
-         fitted to the field over the group, so they keep their shape and turn about their joint; inverse binds \
-         follow so the rest pose holds",
-        "authored normals turn with local surface orientation",
-    ],
-    side_effects: &[
-        "per unit, see each control's help and changes in face_controls; local: nothing beyond falloff[1] extents \
-         moves, bit for bit",
-        "folds reports sampled orientation and any reduction of the edit; the receipt lists closures left open \
-         (unclosed); check finds crossings",
-    ],
-})
-.returns(EDIT_TY)
-.errors(&["invalid_input", "unknown_part", "bundled_data"])
-.examples(&["edit = kata.face_edit(character, {\"jaw_width\": -0.04})\nprint(edit.receipt.summary())"]);
-
-pub const DISPLACE: OpSpec = crate::spec::op(
-    "face_displace",
-    "Where these points would go under face_edit with these edits, for a part path; calibrate before editing",
-    &[
-        CHARACTER,
-        EDITS,
-        param("points", "points (N, 3), a JSON file in the CLI")
-            .of(POINTS_TY)
-            .unit("m"),
-        param(
-            "path",
-            "the part whose field applies (controls can be limited to parts); None is the rig's part",
-        )
-        .of(Ty::Str)
-        .optional(),
-        FACE_RIG,
-    ],
-    &[],
-)
-.returns(POINTS_TY)
-.errors(&["invalid_input", "unknown_part", "bundled_data"]);
-
 pub const MEASURE: OpSpec = crate::spec::op(
     "face_measure",
     "Per expression, each measured feature's center, start and end (the first mark's end points, like the inner and \
      outer eye corners), width, height, tilt in degrees (end above start), and opening (farthest point of the first \
      mark's interior from the second mark's line: the blink gap when closed), plus spans such as the inner eye gap; \
-     meters, world space after skinning. unclosed lists closures whose opening is above the rig's gap",
+     meters, world space after skinning. unclosed lists closures whose opening is above the rig's closure, a \
+     fraction of the feature's neutral opening (ratio); missing lists expressions the character cannot pose",
     &[CHARACTER, EXPRESSIONS, FACE_RIG],
     &[],
 )
@@ -140,18 +74,19 @@ pub const MEASURE: OpSpec = crate::spec::op(
 
 pub const SHEET: OpSpec = crate::spec::op(
     "face_sheet",
-    "Render a PNG grid: one row per expression, one column per (edit, view), all with the same fixed camera. Also \
+    "Render a PNG grid: one row per expression, one column per (edit, view), all with the same fixed camera; each \
+     edit applies deform with those controls. Also \
      returns per cell its origin in the sheet, every rig mark in cell pixels with depth and whether it is visible, \
      iris pixels and the visible fraction of each iris, and the face measures of that cell",
     &[
         CHARACTER,
         param(
             "edits",
-            "list of {control: value}, one column group each; a JSON file in the CLI; None is one column without \
-             edits",
+            "list of deform control values {control: value}, one column group each; a JSON file in the CLI; None is \
+             one column without edits",
         )
         .of(Ty::List(&Ty::Map(&Ty::Float)))
-        .unit("per control, as face_controls lists")
+        .unit("per control, as deform_controls lists")
         .optional(),
         param(
             "rows",
@@ -164,6 +99,7 @@ pub const SHEET: OpSpec = crate::spec::op(
         SIZE.keyword(),
         BACKEND.keyword(),
         FACE_RIG.keyword(),
+        SET_PARAM.keyword(),
     ],
     &[],
 )
@@ -262,127 +198,29 @@ fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> 
     kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)).map_err(input)
 }
 
-fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f32>, f32)> {
-    let mut out = BTreeMap::new();
-    for (name, m) in &measures.features {
-        let mut put =
-            |field: &str, value: Vec<f32>, within: f32| out.insert(format!("{name}.{field}"), (value, within));
-        put("center", m.center.to_vec(), tolerance.length);
-        put("start", m.start.to_vec(), tolerance.length);
-        put("end", m.end.to_vec(), tolerance.length);
-        put("width", vec![m.width], tolerance.length);
-        put("height", vec![m.height], tolerance.length);
-        put("tilt", vec![m.tilt], tolerance.angle);
-        if let Some(opening) = m.opening {
-            put("opening", vec![opening], tolerance.length);
-        }
-    }
-    out.extend(
-        measures
-            .spans
-            .iter()
-            .chain(&measures.widths)
-            .map(|(name, &value)| (name.clone(), (vec![value], tolerance.length))),
-    );
-    out
-}
-
-pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<Edit, Error> {
-    let (mut edited, folds) = kata_face::edit_with_report(tree, rig, edits).map_err(input)?;
-    for (path, mesh) in &mut edited.parts {
-        let before = &tree.parts[path];
-        if mesh.positions != before.positions || mesh.morphs != before.morphs {
-            let on = before.source.as_ref().map(|source| json!(source));
-            stamp(mesh, EDIT.name, json!({"edits": edits, "on": on}));
-        }
-    }
-    let neutral = Pose::default();
-    let (old, new) = (
-        values(&measured(tree, rig, &neutral)?, rig.tolerance),
-        values(&measured(&edited, rig, &neutral)?, rig.tolerance),
-    );
-    let declared: BTreeSet<&String> = edits
-        .iter()
-        .filter(|(_, value)| **value != 0.0)
-        .filter_map(|(name, _)| rig.controls.get(name))
-        .flat_map(|control| &control.changes)
-        .collect();
-    let mut receipt = Receipt::new(EDIT.name, tree, &edited);
-    let mut surprises = Vec::new();
-    for (name, (was, tolerance)) in &old {
-        let now = &new[name].0;
-        let moved = was.iter().zip(now).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
-        if moved > *tolerance {
-            receipt.measures.insert(name.clone(), json!([was, now]));
-            if !declared.iter().any(|d| within(name, d)) {
-                surprises.push(name.clone());
-            }
-        }
-    }
-    let hints = rig.hints(edits);
-    let unclosed = unclosed(&edited, rig)?;
-    receipt.warnings.extend(hints.iter().cloned());
-    receipt.warnings.extend(
-        surprises
-            .iter()
-            .map(|name| format!("measure {name} moved though no edited control declares it")),
-    );
-    receipt
-        .warnings
-        .extend(unclosed.as_array().into_iter().flatten().map(|open| {
-            format!(
-                "closure {} of {} left open: {}",
-                open["feature"].as_str().unwrap_or_default(),
-                open["expression"].as_str().unwrap_or_default(),
-                open["opening"]
-            )
-        }));
-    receipt.warnings.extend(super::receipt::folded(&folds));
-    let moved = super::deform::moved(tree, &edited)?;
-    let receipt = receipt
-        .with("folds", folds)
-        .with("hints", hints)
-        .with("moved", moved)
-        .with("surprises", surprises)
-        .with("unclosed", unclosed);
-    Ok(receipt.into_edit(edited))
-}
-
-pub fn displace(
-    tree: &PartTree,
-    edits: &Edits,
-    points: &[[f32; 3]],
-    path: Option<&str>,
-    rig: &Rig,
-) -> Result<Vec<[f32; 3]>, Error> {
-    let path = path.map_or_else(|| Ok(rig.part.clone()), parse)?;
-    kata_face::displace_points(tree, rig, edits, &path, points).map_err(input)
-}
-
-fn unclosed(tree: &PartTree, rig: &Rig) -> Result<Value, Error> {
-    let closures = rig
-        .closures
-        .keys()
-        .map(|name| Ok((name.clone(), named(rig, name)?.clone())))
-        .collect::<Result<BTreeMap<_, _>, Error>>()?;
-    Ok(measure(tree, Some(&closures), rig)?["unclosed"].take())
-}
-
 pub fn measure(tree: &PartTree, expressions: Option<&BTreeMap<String, Expression>>, rig: &Rig) -> Result<Value, Error> {
     let expressions = expressions.unwrap_or(&rig.expressions);
     let mut out = serde_json::Map::new();
     let mut unclosed = Vec::new();
+    let mut missing = Vec::new();
+    let neutral = measured(tree, rig, &Pose::default())?;
     for (name, weights) in expressions {
-        let measures = measured(tree, rig, &expression(tree, name, weights)?)?;
+        let Ok(pose) = expression(tree, name, weights) else {
+            missing.push(name);
+            continue;
+        };
+        let measures = measured(tree, rig, &pose)?;
         for feature in rig.closures.get(name).into_iter().flatten() {
             let opening = measures.features.get(feature).and_then(|m| m.opening);
-            if opening.is_none_or(|opening| opening > rig.gap) {
-                unclosed.push(json!({"expression": name, "feature": feature, "opening": opening}));
+            let open = neutral.features.get(feature).and_then(|m| m.opening);
+            let ratio = opening.zip(open).map(|(closed, open)| closed / open);
+            if ratio.is_none_or(|ratio| ratio > rig.closure) {
+                unclosed.push(json!({"expression": name, "feature": feature, "opening": opening, "ratio": ratio}));
             }
         }
         out.insert(name.clone(), json!(measures));
     }
-    Ok(json!({"expressions": out, "unclosed": unclosed, "gap": rig.gap}))
+    Ok(json!({"expressions": out, "unclosed": unclosed, "missing": missing, "closure": rig.closure}))
 }
 
 fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Error> {
@@ -484,7 +322,8 @@ fn overrides(size: Option<[u32; 2]>, backend: Option<kata_view::Backend>, rig: &
 }
 
 pub struct Sheet<'a> {
-    pub edits: &'a [Edits],
+    pub edits: &'a [BTreeMap<String, f64>],
+    pub set: &'a ControlSet,
     pub rows: Option<Vec<String>>,
     pub views: Option<&'a [Recipe]>,
     pub size: Option<[u32; 2]>,
@@ -508,8 +347,14 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
     let edited = request
         .edits
         .iter()
-        .map(|edits| kata_face::edit(tree, rig, edits).map_err(input))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|edits| {
+            let controls = Request {
+                controls: Some(edits),
+                ..Request::default()
+            };
+            Ok(deform(tree, &controls, request.set)?.value)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
     let rows = request.rows.as_deref().unwrap_or(&rig.sheet.rows);
     let columns = request.edits.len() * views.len();
     if columns == 0 || rows.is_empty() {

@@ -167,10 +167,10 @@ kata skeleton append in.glb rigged.glb --parent=head --chains=chains.json
 An OUT that is a GLB may be `-`: the bytes go to stdout and the JSON the verb would have printed goes to stderr as one `{"report": …}` line, so verbs chain with pipes. Writing GLB to a terminal is an input error.
 
 ```sh
-kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.json | kata check run -
+kata model pose in.glb - --pose=look.json | kata deform run - - --controls=edits.json | kata check run -
 ```
 
-`kata.verify(old, new, expect, check=None, body=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT] [--body=FILE]`) checks what a script did against what the agent wrote down, one result per claim: `pass`, `fail` or `unknown`, with the location that decided it. `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters); `problems.max` bounds the problem count of a check report of `new` you pass in, and is unknown without one or when that report skipped poses; a report of another character is refused (`report_mismatch`); `measures` bounds a measure of the body set (or an inline measure) by `min`, `max` or `max_change` from `old`, unknown where it cannot be measured. `met` is true only when every claim passes; `summary` lists the rest. The CLI exits 4 when not met.
+`kata.verify(old, new, expect, check=None, control_set=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT] [--control_set=FILE]`) checks what a script did against what the agent wrote down, one result per claim: `pass`, `fail` or `unknown`, with the location that decided it. `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters); `problems.max` bounds the problem count of a check report of `new` you pass in, and is unknown without one or when that report skipped poses; a report of another character is refused (`report_mismatch`); `measures` bounds a measure of the control set (or an inline measure) by `min`, `max` or `max_change` from `old`, unknown where it cannot be measured. `met` is true only when every claim passes; `summary` lists the rest. The CLI exits 4 when not met.
 
 ## Geometry standard
 
@@ -183,28 +183,25 @@ kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.jso
 
 ## Face
 
-`kata.face_controls()` (`kata face controls`) is the bundled face rig: the part it edits, features built on landmark chains such as `eye.L.upper.00`…`12` from the inner to the outer corner, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.
+Face shape edits are `deform` controls on the standard landmarks that `kata.annotate` finds on `head.face`: eye corners `eye.L.inner`/`outer` and lid chains `eye.L.upper.*`/`lower.*`, mouth corners `mouth.R`/`L` and lip chains, `nose.tip`, and the `brow.L`/`brow.R` regions of `brow`. `kata.deform_controls()` holds them beside the body controls (eyes, brows, nose, mouth, jaw width, face length); each is plain data, a list of field terms anchored on those names, so an agent can read one, copy it, change it or write its own field instead. Values scale each term; the receipt measures the control set's eye, brow, nose, mouth and jaw measures before and after.
 
 ```python
 import kata
 
-base, _ = kata.load("base.glb")
-before = kata.face_measure(base)["expressions"]["neutral"]["spans"]["eye_gap"]
-edited, receipt = kata.face_edit(base, {"eye_spacing": 0.002, "eye_tilt": 4, "mouth_width": 0.1})
-print(receipt["surprises"], receipt["hints"])  # [] []: only declared measures moved, all values typical
-after = kata.face_measure(edited)
-print(after["unclosed"])  # []: blink, winks and the smile still close
-print(round(after["expressions"]["neutral"]["spans"]["eye_gap"] - before, 4))  # about 0.004: each eye moved 2 mm
+base = kata.annotate(kata.load("avatar.vrm")[0]).value
+edited, receipt = kata.deform(base, controls={"eye_spacing": 0.002, "eye_tilt": 4, "mouth_width": 0.1})
+print(receipt["measures"]["eye_gap"], receipt["undeclared_measures"], receipt["unclosed"])
+print(kata.face_measure(edited)["unclosed"])  # []: blinks still close
 png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"])
 ```
 
-- An edit moves, scales or turns each feature in its own frame: lateral from the first to the last point of its first mark (inner to outer corner for eyes, a line that runs back around the head), up, and their cross product. Everything within `falloff[0]` feature extents follows exactly; the motion fades smoothly to nothing at `falloff[1]`, and nothing beyond moves, bit for bit. Where one control's features overlap, such as both eyes at the bridge of the nose, their motions are averaged by weight and fade smoothly even where the weights tie. `kata.face_displace(base, edits, points)` tells where points would go before you edit.
-- Morph endpoints go through the same displacement as the rest shape. Coincident lid and lip vertices stay together up to rounding. Eyeballs (the rig's `rigid` groups) do not bend: each moves by one similarity fitted to the field, and its eye joint moves with it, so gaze turns stay clean. The receipt's `unclosed` lists closures an edit left open.
-- `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), spans such as `eye_gap`, and widths such as `jaw_width` (a region's extent across a feature's band), in meters. `unclosed` lists closures whose opening is above the rig's `gap`.
-- `face_sheet` draws one row per expression and one column per edit and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
+- Eye controls carry their side's terms in the eye's own frame (inner to outer corner, up, their cross product) and let only the eye joints follow; the other face controls move no joints. Terms whose reach overlaps, such as both eyes at the bridge of the nose, blend by weight.
+- `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure`, `face_sheet` and `face_compare` use: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
+- `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
+- `face_sheet` draws one row per expression and one column per set of deform controls and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
 
 ```sh
-kata face edit base.glb edited.glb --edits=edits.json
+kata deform run base.glb edited.glb --controls=edits.json
 kata face measure edited.glb | jq .unclosed
 kata face sheet base.glb sheet.png --edits=variants.json --views='["front","three_quarter"]'
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
@@ -212,31 +209,31 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 ## Deform
 
-`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls. Both deformation and preview resolve Kata joint names through the character's mapping, then by literal joint name. VRM import supplies this mapping. For another rig, use `kata.annotate` or `character.with_mapping`. Passing `mapping=` overrides the mapping for one call.
+`kata.deform` edits the assembled character in its rest pose. Use `kata.deform_controls()` to inspect the knee, thigh, shin, shoulder, waist and hip controls and the face controls. Both deformation and preview resolve Kata joint names through the character's mapping, then by literal joint name. VRM import supplies this mapping. For another rig, use `kata.annotate` or `character.with_mapping`. Passing `mapping=` overrides the mapping for one call.
 
 ```python
 controls = {"knee_height": -0.02}
-points = base.part("body").positions
-preview = kata.deform_displace(base, points, controls=controls, path="body")
+points = base.part("body.skin").positions
+preview = kata.deform_displace(base, points, controls=controls, path="body.skin")
 lowered, receipt = kata.deform(base, controls=controls)
 print(receipt["measures"]["thigh.L"], receipt["undeclared_measures"], receipt["unclosed"])
 print(receipt["folds"], receipt["joint_skin_mismatch"])
 ```
 
-- A field term moves, scales or turns points about a pivot. Anchor it at a point, joint, landmark or region. Its reach on each axis is `extent * shape` in meters. Supply a right-handed orthonormal frame and `0 <= falloff[0] < falloff[1]`. Terms in a group blend by weight with a smooth envelope. Groups add. `mirror` reflects the term across the midplane.
-- `geodesic: ["body"]` weights the ellipsoidal radius by the ratio of surface to straight distance. Paths run across triangle edges and midpoint chords, starting at the nearest referenced vertex or all vertices of the anchor region. This approximation can still favor mesh directions. Exact position duplicates share a seam, including coincident sheets. Unreachable islands receive zero influence. `unreachable` reports the fraction of referenced rows per part and geodesic term.
-- Morph endpoints sample the field at the target position, with geodesic weights interpolated on the closest rest triangle. Authored normals rotate with the local surface. Check intermediate or combined expressions separately. A nonlinear field can move the middle of a blend differently from the interpolated endpoints. `unclosed` reports opened vertex-to-triangle contacts. The body set measures `width_at_lower_lip`. The face rig measures `jaw_width` at its own jaw landmark band.
-- Each joint follows nearby skin, weighted by joint influence and distance from its pivot. `joint_skin_mismatch` reports discrepancies above `tolerance` in meters, including locked joints. Inverse binds use the original world-times-bind matrices stored in native GLB extras. Rigid attachments sharing a joint fit one proper similarity to distinct referenced positions. Supply `rigid` to override those groups or `rigid: []` to disable them.
-- `displacements={"body": array}` adds per-vertex offsets after the field. `transport="surface"` interpolates the displacement at the closest rest point for each morph target. `"vertex"` keeps the original vertex's displacement. The receipt identifies joints, attachments and morphs affected by this choice.
+- A field term moves, scales or turns points about a pivot. Anchor it at a point, joint, landmark, region or a weighted mix of them (`{"mix": [[POINT, 2], [POINT, -1]]}` extrapolates). Its reach on each axis is `extent * shape` in meters. Supply a right-handed orthonormal frame and `0 <= falloff[0] < falloff[1]`. Terms in a group blend by weight with a smooth envelope. Groups add. `mirror` reflects the term across the midplane.
+- `geodesic: ["body.skin"]` weights the ellipsoidal radius by the ratio of surface to straight distance. Paths run across triangle edges and midpoint chords, starting at all vertices of the `seeds` region or the anchor region, else at the nearest referenced vertex. This approximation can still favor mesh directions. Exact position duplicates share a seam, including coincident sheets. Unreachable islands receive zero influence. `unreachable` reports the fraction of referenced rows per part and geodesic term.
+- Morph endpoints sample the field at the target position, with geodesic weights interpolated on the closest rest triangle. Authored normals rotate with the local surface. Check intermediate or combined expressions separately. A nonlinear field can move the middle of a blend differently from the interpolated endpoints. `unclosed` reports vertex-to-triangle contacts opened by more than the control set's `gap`. A measure declared in `changes` covers itself and the measures under it (`eye.L` covers `eye.L.width`).
+- Each joint follows nearby skin of the field's parts, weighted by joint influence and distance from its pivot; a field's or the controls' `joints` limit which may move. `joint_skin_mismatch` reports discrepancies above `tolerance` in meters, including locked joints. Inverse binds use the original world-times-bind matrices stored in native GLB extras. Rigid attachments sharing a joint fit one proper similarity to distinct referenced positions. Supply `rigid` to override those groups or `rigid: []` to disable them.
+- `displacements={"body.skin": array}` adds per-vertex offsets after the field. `transport="surface"` interpolates the displacement at the closest rest point for each morph target. `"vertex"` keeps the original vertex's displacement. The receipt identifies joints, attachments and morphs affected by this choice.
 
-Both `deform` and `face_edit` sample the Jacobian at triangle centroids and check triangle orientation and collapse in rest and each morph target. For displacement arrays the sampled determinant uses the signed area ratio with a constant normal extension. The `folds` policy in each control set specifies the difference step, backtracking factor, retry count and minimum area ratio. A nonpositive determinant, inversion or collapse retries the edit from the original character at reduced magnitude. `folds.requested` records a rejected first trial. `folds.applied` gives the final minimum, its location, and triangle counts. A factor of zero means no trial passed. Sampling can miss folds between centroids. Use `check` for crossings.
+`deform` samples the Jacobian at triangle centroids and check triangle orientation and collapse in rest and each morph target. For displacement arrays the sampled determinant uses the signed area ratio with a constant normal extension. The `folds` policy in each control set specifies the difference step, backtracking factor, retry count and minimum area ratio. A morph target triangle the target itself already collapses is left out. A nonpositive determinant, inversion or collapse retries the edit from the original character at reduced magnitude. `folds.requested` records a rejected first trial. `folds.applied` gives the final minimum, its location, and triangle counts. A factor of zero means no trial passed. Sampling can miss folds between centroids. Use `check` for crossings.
 
 ### Attached garments and hair
 
 The field carries included parts. For an explicit refit, edit the body alone, then call `kata.follow(lowered, "legging.L", was=base)`. It adds the change in anchor placement, preserving later edits and keeping unchanged faces bitwise local. Offsets rotate with the attachment face and retain their length under stretch. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check` with the original baseline.
 
 ```sh
-# field.json contains {"parts":["body"]}. controls.json contains {"knee_height":-0.02}.
+# field.json contains {"parts":["body.skin"]}. controls.json contains {"knee_height":-0.02}.
 kata deform run base.glb - --field=field.json --controls=controls.json |
   kata surface follow - followed.glb --path=legging.L --was=base.glb
 ```

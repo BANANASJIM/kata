@@ -137,7 +137,11 @@ impl Samples {
                     }
                     let a = area(before);
                     let b = area(after);
-                    if a.length_squared() == 0.0 {
+                    // A morph target that already collapses a triangle, like a
+                    // closed lid, has no orientation left to keep.
+                    if a.length_squared() == 0.0
+                        || a.length() <= area(triangle(old, face, None)).length() * f64::from(ratio)
+                    {
                         continue;
                     }
                     // Extend a per-vertex displacement linearly across the

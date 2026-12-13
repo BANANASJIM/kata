@@ -14,6 +14,7 @@ pub enum Point {
     Region(SemanticPath, String),
     Joint(String),
     Point([f32; 3]),
+    Mix(Vec<(Self, f32)>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -80,6 +81,8 @@ pub struct TermSpec {
     #[serde(default)]
     pub geodesic: Vec<SemanticPath>,
     #[serde(default)]
+    pub seeds: Option<(SemanticPath, String)>,
+    #[serde(default)]
     pub mirror: bool,
     #[serde(default)]
     pub group: Option<String>,
@@ -123,6 +126,8 @@ pub struct Control {
     pub range: [f64; 2],
     pub terms: Vec<TermSpec>,
     #[serde(default)]
+    pub joints: Option<Vec<String>>,
+    #[serde(default)]
     pub changes: Vec<String>,
 }
 
@@ -136,7 +141,10 @@ pub fn controls(
     known: &BTreeMap<String, Control>,
     values: &BTreeMap<String, f64>,
 ) -> Result<(FieldSpec, Vec<String>), FieldError> {
-    let mut spec = FieldSpec::default();
+    let mut spec = FieldSpec {
+        joints: Some(Vec::new()),
+        ..FieldSpec::default()
+    };
     let mut hints = Vec::new();
     for (name, &value) in values {
         let control = known.get(name).ok_or_else(|| {
@@ -154,6 +162,10 @@ pub fn controls(
             ..term.times(value)
         }));
         spec.changes.extend(control.changes.iter().cloned());
+        spec.joints = spec.joints.zip(control.joints.as_ref()).map(|(mut all, more)| {
+            all.extend(more.iter().cloned());
+            all
+        });
     }
     Ok((spec, hints))
 }
@@ -201,13 +213,15 @@ fn part<'a>(tree: &'a PartTree, path: &SemanticPath) -> Result<&'a Mesh, FieldEr
     })
 }
 
-pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result<Vec<Vec3>, FieldError> {
+pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: Option<&str>) -> Result<Vec<Vec3>, FieldError> {
     let mesh = part(tree, path)?;
-    let faces = mesh.regions.get(name).ok_or_else(|| {
-        let known: Vec<_> = mesh.regions.keys().map(String::as_str).collect();
-        FieldError(format!("no region {name} on {path}; regions: {}", known.join(", ")))
-    })?;
-    let vertices = mesh.face_vertices(faces);
+    let vertices = match name {
+        Some(name) => mesh.face_vertices(mesh.regions.get(name).ok_or_else(|| {
+            let known: Vec<_> = mesh.regions.keys().map(String::as_str).collect();
+            FieldError(format!("no region {name} on {path}; regions: {}", known.join(", ")))
+        })?),
+        None => mesh.indices.as_flattened().iter().copied().collect(),
+    };
     Ok(vertices
         .into_iter()
         .map(|vertex| Vec3::from(mesh.positions[vertex as usize]))
@@ -215,6 +229,8 @@ pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result
 }
 
 pub type Bones = BTreeMap<String, String>;
+
+const MIX_SUM: f32 = 1e-4;
 
 fn named<'a>(bones: &'a Bones, name: &'a str) -> &'a str {
     bones.get(name).map_or(name, String::as_str)
@@ -234,9 +250,17 @@ pub(crate) fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3,
             let mesh = part(tree, path)?;
             Ok(mean(mark_points(mesh, &mesh.positions, name)?.into_iter()))
         }
-        Point::Region(path, name) => Ok(mean(region(tree, path, name)?.into_iter())),
+        Point::Region(path, name) => Ok(mean(region(tree, path, Some(name))?.into_iter())),
         Point::Joint(name) => Ok(world(tree, bones, name)?.w_axis.truncate()),
         Point::Point(point) => Ok(Vec3::from(*point)),
+        Point::Mix(terms) => {
+            if (terms.iter().map(|(_, weight)| weight).sum::<f32>() - 1.0).abs() > MIX_SUM {
+                return Err(FieldError("a mix needs weights that sum to 1".into()));
+            }
+            terms.iter().try_fold(Vec3::ZERO, |sum, (point, weight)| {
+                Ok(locate(tree, bones, point)?.mul_add(Vec3::splat(*weight), sum))
+            })
+        }
     }
 }
 
@@ -298,10 +322,10 @@ fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result
         turn,
         parts: spec.parts.clone(),
         geodesic: spec.geodesic.clone(),
-        seeds: match &spec.at {
+        seeds: spec.seeds.clone().or_else(|| match &spec.at {
             Point::Region(path, name) => Some((path.clone(), name.clone())),
             _ => None,
-        },
+        }),
     };
     term.validate()?;
     Ok(term)
@@ -380,13 +404,16 @@ pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, tolerance: f32)
 pub enum Measure {
     Span([Point; 2]),
     Height(Point),
+    Tilt([Point; 2]),
     Width(Width),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Width {
-    pub region: (SemanticPath, String),
+    pub part: SemanticPath,
+    #[serde(default)]
+    pub region: Option<String>,
     pub at: Point,
     pub band: f32,
     #[serde(default = "left")]
@@ -409,8 +436,13 @@ pub fn measure(tree: &PartTree, bones: &Bones, measure: &Measure) -> Result<f32,
     match measure {
         Measure::Span([a, b]) => Ok(locate(tree, bones, a)?.distance(locate(tree, bones, b)?)),
         Measure::Height(at) => Ok(locate(tree, bones, at)?.dot(Vec3::from(UP))),
+        Measure::Tilt([a, b]) => Ok((locate(tree, bones, b)? - locate(tree, bones, a)?)
+            .normalize_or_zero()
+            .dot(Vec3::from(UP))
+            .asin()
+            .to_degrees()),
         Measure::Width(spec) => width(
-            &region(tree, &spec.region.0, &spec.region.1)?,
+            &region(tree, &spec.part, spec.region.as_deref())?,
             locate(tree, bones, &spec.at)?,
             Vec3::from(UP),
             Vec3::from(spec.across).normalize(),
@@ -418,8 +450,9 @@ pub fn measure(tree: &PartTree, bones: &Bones, measure: &Measure) -> Result<f32,
         )
         .ok_or_else(|| {
             FieldError(format!(
-                "no vertex of region {} lies within the band; widen band",
-                spec.region.1
+                "no vertex of {} {} lies within the band; widen band",
+                spec.part,
+                spec.region.as_deref().unwrap_or_default()
             ))
         }),
     }

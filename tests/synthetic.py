@@ -75,15 +75,43 @@ def grid_faces(rows: int, columns: int) -> np.ndarray:
     return np.array([tri for a in corners for tri in ([a, a + 1, a + columns + 1], [a, a + columns + 1, a + columns])])
 
 
-def sheet(points: np.ndarray, columns: int, joint: int) -> kata.Part:
-    return rigid(points, grid_faces(len(points) // columns, columns).tolist(), joint)
+def merged(pieces: dict[str, tuple[np.ndarray, np.ndarray, int]]) -> kata.Part:
+    """One part from named pieces of (points, faces, joint); each piece becomes a region."""
+    starts = np.cumsum([0] + [len(points) for points, _, _ in pieces.values()])
+    firsts = np.cumsum([0] + [len(faces) for _, faces, _ in pieces.values()])
+    faces = np.concatenate([faces + start for (_, faces, _), start in zip(pieces.values(), starts, strict=False)])
+    joints = [[joint, 0, 0, 0] for points, _, joint in pieces.values() for _ in points]
+    regions = {name: np.arange(a, b) for name, a, b in zip(pieces, firsts, firsts[1:], strict=False)}
+    positions = np.concatenate([points for points, _, _ in pieces.values()])
+    return kata.Part(positions, faces, joints=joints, weights=[[1.0, 0.0, 0.0, 0.0]] * len(joints), regions=regions)
 
 
-def cap(center: list[float], radius: float, wide: float, tall: float, joint: int) -> kata.Part:
+def cap(center: list[float], radius: float, wide: float, tall: float) -> tuple[np.ndarray, np.ndarray]:
     """A patch of a sphere about an eye joint, so turning the eye keeps it on the same sphere."""
     grid = np.array([[u, v] for v in np.linspace(-tall, tall, 3) for u in np.linspace(-wide, wide, 5)])
     front = np.sqrt(radius**2 - (grid**2).sum(1))
-    return sheet(np.column_stack([grid, front]) + center, 5, joint)
+    return np.column_stack([grid, front]) + center, grid_faces(3, 5)
+
+
+def eyes_and_brows(joints: Joints) -> tuple[dict[str, kata.Part], list[dict[str, object]]]:
+    """Eye layers turning with their eye joints as rigid attachments, and brows on the head; adds the eye joints."""
+    layers = {"sclera": (0.026, 0.02, 0.006), "iris": (0.0265, 0.005, 0.005), "highlight": (0.027, 0.002, 0.002)}
+    eyes: dict[str, dict[str, tuple[np.ndarray, np.ndarray, int]]] = {layer: {} for layer in layers}
+    brows: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
+    for side, sign in SIDES:
+        x = sign * XS[(EYE_COLUMNS[0] + EYE_COLUMNS[1]) // 2]
+        y, z = YS[EYE_ROW], float(depth(np.array([x]))[0])
+        joints[f"eye.{side}"] = ("head", [x, y, z - 0.03])
+        for layer, (radius, wide, tall) in layers.items():
+            eyes[layer][f"eye.{side}.{layer}"] = (*cap(joints[f"eye.{side}"][1], radius, wide, tall), len(joints) - 1)
+        brow = np.array([[x + u, YS[EYE_ROW + 4] + v, z + 0.0015] for v in (0.0, 0.003) for u in (-0.016, 0.0, 0.016)])
+        brows[f"brow.{side}"] = (brow, grid_faces(2, 3), 0)
+    rigid: list[dict[str, object]] = [
+        {"part": f"eye.{layer}", "region": f"eye.{side}.{layer}", "joint": f"eye.{side}", "tolerance": 1e-5}
+        for layer in layers
+        for side, _ in SIDES
+    ]
+    return {f"eye.{layer}": merged(pieces) for layer, pieces in eyes.items()} | {"brow": merged(brows)}, rigid
 
 
 def face() -> kata.Character:
@@ -118,9 +146,13 @@ def face() -> kata.Character:
     positions[nose] = positions[nose] + [0.0, 0.0, 0.006]
     points = np.array(positions)
     landmarks = {"nose.tip": anchor(faces, nose)}
+    corners = {"eye.L": ("inner", "outer"), "eye.R": ("inner", "outer"), "mouth": ("R", "L")}
     for name, (upper, lower) in chains.items():
         for edge, chain in (("upper", upper), ("lower", lower)):
             landmarks |= {f"{name}.{edge}.{i:02d}": anchor(faces, v) for i, v in enumerate(chain)}
+        landmarks |= {
+            f"{name}.{corner}": anchor(faces, upper[end]) for corner, end in zip(corners[name], (0, -1), strict=True)
+        }
 
     def shut(sides: list[str], *, rise: float = 0.0) -> kata.Morph:
         delta = np.zeros_like(points)
@@ -135,42 +167,32 @@ def face() -> kata.Character:
     mouth[chains["mouth"][1]] = [0.0, -0.004, 0.0]
     morphs = {
         "eye.blink": shut(["eye.L", "eye.R"]),
-        "eye.wink.L": shut(["eye.L"]),
-        "eye.wink.R": shut(["eye.R"]),
+        "eye.blink.L": shut(["eye.L"]),
+        "eye.blink.R": shut(["eye.R"]),
         "eye.smile": shut(["eye.L", "eye.R"], rise=0.7),
         "eye.half": kata.Morph(shut(["eye.L", "eye.R"]).positions * 0.5),
         "mouth.aa": kata.Morph(mouth),
     }
     joints: Joints = {"head": (None, [0.0, 1.36, -0.03])}
-    parts: dict[str, kata.Part] = {}
-    for side, sign in SIDES:
-        x = sign * XS[(EYE_COLUMNS[0] + EYE_COLUMNS[1]) // 2]
-        y, z = YS[EYE_ROW], float(depth(np.array([x]))[0])
-        joints[f"eye.{side}"] = ("head", [x, y, z - 0.03])
-        eye = len(joints) - 1
-        layers = {"sclera": (0.026, 0.02, 0.006), "iris": (0.0265, 0.005, 0.005), "highlight": (0.027, 0.002, 0.002)}
-        for layer, (radius, wide, tall) in layers.items():
-            parts[f"eye.{side}.{layer}"] = cap(joints[f"eye.{side}"][1], radius, wide, tall, eye)
-        brow = np.array([[x + u, YS[EYE_ROW + 4] + v, z + 0.0015] for v in (0.0, 0.003) for u in (-0.016, 0.0, 0.016)])
-        parts[f"brow.{side}"] = sheet(brow, 3, 0)
+    parts, rigid = eyes_and_brows(joints)
     count = len(points)
-    body = kata.Part(
+    skin = kata.Part(
         points,
         faces,
         joints=[[0, 0, 0, 0]] * count,
         weights=[[1.0, 0.0, 0.0, 0.0]] * count,
         morphs=morphs,
-        regions={"face": np.arange(len(faces))},
         landmarks=landmarks,
     )
-    character = kata.Character().with_skeleton(skeleton(joints)).with_part("body", body)
+    character = kata.Character().with_skeleton(skeleton(joints)).with_part("head.face", skin)
     for path, part in parts.items():
         character = character.with_part(path, part)
-    expressions = {name: [{"part": "body", "morph": name, "weight": 1.0}] for name in morphs}
+    expressions = {name: [{"part": "head.face", "morph": name, "weight": 1.0}] for name in morphs}
+    character = character.with_relations({**character.relations, "rigid_attachments": rigid})
     return character.with_mapping({"bones": {name: name for name in joints}, "expressions": expressions})
 
 
-# A figure: one skinned "body" of tubes along the limbs, torso and head, with the regions the bundled controls use.
+# A figure: one skinned body.skin of tubes along the limbs, torso and head, with the regions the bundled controls use.
 def figure_joints() -> Joints:
     joints: Joints = {
         "pelvis": (None, [0.0, 0.85, 0.0]),
@@ -250,12 +272,12 @@ def figure() -> kata.Character:
     at = {name: position for name, (_, position) in joints.items()}
     tubes = Tubes(list(joints))
     torso: list[tuple[float, float, str, str | None]] = [
-        (0.8, 0.13, "pelvis", "hips"),
-        (0.85, 0.14, "pelvis", "hips"),
-        (0.9, 0.14, "pelvis", "belly"),
+        (0.8, 0.13, "pelvis", "torso"),
+        (0.85, 0.14, "pelvis", "torso"),
+        (0.9, 0.14, "pelvis", "torso"),
     ]
-    torso += [(0.95, 0.11, "spine", "waist"), (1.0, 0.1, "spine", "waist"), (1.05, 0.11, "spine", "chest")]
-    torso += [(1.15, 0.13, "chest", "chest"), (1.25, 0.12, "chest", "chest"), (1.32, 0.05, "neck", None)]
+    torso += [(0.95, 0.11, "spine", "torso"), (1.0, 0.1, "spine", "torso"), (1.05, 0.11, "spine", "torso")]
+    torso += [(1.15, 0.13, "chest", "torso"), (1.25, 0.12, "chest", "torso"), (1.32, 0.05, "neck", None)]
     tubes.tube([(np.array([0.0, y, 0.0]), r, joint, region) for y, r, joint, region in torso], flat=0.7)
     heights = np.linspace(1.33, 1.6, 10)
     radii = 0.1 * np.sin(np.pi * np.clip((heights - 1.32) / 0.29, 0.05, 0.95))
@@ -263,7 +285,7 @@ def figure() -> kata.Character:
         (np.array([0.0, y, 0.0]), r, "head", "face" if y < 1.47 else "scalp")
         for y, r in zip(heights, radii, strict=True)
     ]
-    mouth = tubes.tube(head) + 2 * RING + RING // 4
+    tubes.tube(head)
     for side, _ in SIDES:
         leg = [f"thigh.{side}", f"shin.{side}", f"foot.{side}", f"toes.{side}"]
         tubes.tube(limb(at, leg, [0.06, 0.045, 0.035, 0.03], [f"leg.{side}", f"leg.{side}", f"foot.{side}"]))
@@ -282,6 +304,5 @@ def figure() -> kata.Character:
         weights=[[1.0, 0.0, 0.0, 0.0]] * len(tubes.positions),
         regions=tubes.regions,
     )
-    body = body.replace(landmarks={"mouth.lower": anchor(body.indices, mouth)})
-    character = kata.Character().with_skeleton(skeleton(joints)).with_part("body", body)
+    character = kata.Character().with_skeleton(skeleton(joints)).with_part("body.skin", body)
     return character.with_mapping({"bones": {name: name for name in joints}, "expressions": {}})

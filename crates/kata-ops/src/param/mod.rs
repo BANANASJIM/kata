@@ -91,7 +91,7 @@ impl Asset {
         let mut eyes = self.template.eyes(&result);
         let mut applied = requested.clone();
         if !eyes.crossings.is_empty() {
-            let policy = deform::body(None)?.folds;
+            let policy = deform::control_set(None)?.folds;
             let mut factor = 1.0;
             for attempt in 0..=policy.attempts {
                 factor *= if attempt == policy.attempts {

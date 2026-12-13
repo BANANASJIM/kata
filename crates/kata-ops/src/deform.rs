@@ -1,15 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_face::TOOLS;
-use kata_kernel::field::{Diagnostics, FieldError, displace_mesh};
+use kata_kernel::field::{Diagnostics, FieldError, Tools, displace_mesh};
 pub use kata_kernel::spec::FieldSpec;
 use kata_kernel::spec::{Bones, Control, Measure, controls, measure, resolve};
 use kata_kernel::surface;
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_lib::strip::Profile;
-use kata_model::{CHARACTER_TY, EDIT_TY, JSON_TY, Mapping, Mesh, POINTS_TY, PartTree, SemanticPath, Ty};
+use kata_model::{CHARACTER_TY, EDIT_TY, JSON_TY, Mapping, Mesh, POINTS_TY, PartTree, SemanticPath, Ty, within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -18,7 +17,15 @@ use super::receipt::{Edit, Receipt};
 use super::{Error, Footprint, OpSpec, Param, diff, input, parse, part};
 use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
-pub const BODY: &str = include_str!("../../../assets/body.json");
+pub const SET: &str = include_str!("../../../assets/controls.json");
+
+const TOOLS: Tools = Tools {
+    project: |mesh| {
+        let projector = Projector::new(mesh, None)?;
+        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
+    },
+    remap: position_remap,
+};
 
 impl From<FieldError> for Error {
     fn from(error: FieldError) -> Self {
@@ -28,7 +35,7 @@ impl From<FieldError> for Error {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Body {
+pub struct ControlSet {
     #[serde(skip)]
     bundled: bool,
     pub folds: kata_kernel::fold::Policy,
@@ -65,12 +72,14 @@ const FIELD: Param = param(
      space: a frame for the motion (None: frame), extent: meters | [POINT, POINT], shape: [x, y, z] (multiplies \
      extent per frame axis), falloff: [full, none] in reaches, pivot: [x, y, z] in space from at, move: [x, y, z] \
      meters in space, scale: [x, y, z] fractions about pivot, turn: {axis in space, degrees} about pivot, parts: \
-     [PATH], geodesic: [PATH], mirror: bool, group: NAME}. POINT is {landmark: [PATH, NAME]} (a numbered prefix \
-     averages), {region: [PATH, NAME]} (mean of its vertices), {joint: JOINT} or {point: [x, y, z]}. An along frame \
+     [PATH], geodesic: [PATH], seeds: [PATH, REGION] (where geodesic distance starts; None: at's region), mirror: \
+     bool, group: NAME}. POINT is {landmark: [PATH, NAME]} (a name, or the prefix of names one segment longer, \
+     averaged), {region: [PATH, NAME]} (mean of its vertices), {joint: JOINT}, {point: [x, y, z]} or {mix: [[POINT, \
+     weight], ...]} (weights summing to 1; negative ones extrapolate). An along frame \
      uses the direction from the first point to the second, orthogonalized up and their cross product. Explicit axes \
      must be orthonormal and right-handed. Joint names resolve through the mapping, then by literal name. A group \
      blends terms smoothly by weight. Groups add. Mirror reflects a term across the midplane. Geodesic uses triangle \
-     chords from the nearest referenced vertex or the anchor region on each listed part. Unreachable components get \
+     chords from the seed region, else the nearest referenced vertex, on each listed part. Unreachable components get \
      zero weight",
 )
 .of(Ty::Object("FieldSpec"))
@@ -78,22 +87,23 @@ const FIELD: Param = param(
 .optional();
 const CONTROLS: Param = param(
     "controls",
-    "{control: value} from the body set (deform_controls), a JSON file in the CLI; each adds its terms times the \
-     value to the field and declares its changes; values outside the typical range are hinted",
+    "{control: value} from the control set (deform_controls), a JSON file in the CLI; each adds its terms times the \
+     value to the field, lets its joints move (all when one of them names none; a field's joints decide when \
+     given) and declares its changes; values outside the typical range are hinted",
 )
 .of(Ty::Map(&Ty::Float))
 .unit("per control, as deform_controls lists")
 .optional();
-const BODY_SET: Param = param(
-    "body",
+pub const SET_PARAM: Param = param(
+    "control_set",
     "the control set: {folds, gap, tolerance, controls, measures}, a JSON file in the CLI; None is deform_controls",
 )
-.of(Ty::Object("BodySet"))
+.of(Ty::Object("ControlSet"))
 .optional();
 const REGION: Param = param("region", "a face region of surface; None uses every face")
     .of(Ty::Str)
     .optional();
-const SURFACE: Param = param("surface", "the part to attach to, like body").of(Ty::Str);
+const SURFACE: Param = param("surface", "the part to attach to, like body.skin").of(Ty::Str);
 
 pub const DEFORM: OpSpec = OpSpec::new(
     "deform",
@@ -104,9 +114,10 @@ pub const DEFORM: OpSpec = OpSpec::new(
      Returns the character and a receipt: diff, hints, defaults, moved vertices per part, bound (largest move), \
      joints (world moves), joint_skin_mismatch (distance in meters above tolerance), unreachable (fraction of \
      referenced rows per geodesic term), folds (sampled minimum determinant, inverted and collapsed triangle counts, \
-     applied factor and backtracks), measures (before, after) of the body set, unmeasured, undeclared_measures \
-     (measures moved though not declared in changes), unclosed (points that met a surface within gap in a morph \
-     target and moved more than gap away from it) and, with displacements, transport (what the policy did not carry)",
+     applied factor and backtracks), measures (before, after) of the control set, unmeasured (declared changes it \
+     could not measure), undeclared_measures (measures that moved though no change names them or a prefix of them, \
+     like eye.L for eye.L.width), unclosed (points that met a surface within gap in a morph target and moved more \
+     than gap away from it) and, with displacements, transport (what the policy did not carry)",
     &[
         CHARACTER,
         FIELD,
@@ -126,7 +137,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
         )
         .of(Ty::Choice(&["surface", "vertex"]))
         .optional(),
-        BODY_SET,
+        SET_PARAM,
         MAPPING.optional(),
     ],
 )
@@ -142,8 +153,9 @@ pub const DEFORM: OpSpec = OpSpec::new(
     ],
     knock_on: &[
         "morph deltas store displaced target minus displaced rest. Check intermediate blends separately",
-        "joints follow nearby skinned vertices under the same masks and geodesic weights. Rigid group joints follow \
-         the fitted similarity. Inverse binds retain the original rest transform",
+        "joints follow nearby skinned vertices of the field's parts under its geodesic weights; a term's parts limit \
+         what it moves, not the skin joints follow. Rigid group joints follow the fitted similarity. Inverse binds \
+         retain the original rest transform",
         "hair and garments in parts follow by the same field; for large edits leave them out, then follow, clearance \
          and transfer_weights",
         "displacements move only their parts: joints, rigid groups and attached parts are not carried and are listed \
@@ -171,7 +183,7 @@ pub const DISPLACE: OpSpec = crate::spec::op(
         FIELD,
         CONTROLS,
         PATH.optional(),
-        BODY_SET,
+        SET_PARAM,
         MAPPING.optional(),
     ],
     &[],
@@ -181,9 +193,11 @@ pub const DISPLACE: OpSpec = crate::spec::op(
 
 pub const CONTROL_SET: OpSpec = crate::spec::op(
     "deform_controls",
-    "The bundled body control set: controls (help, unit, typical range, terms per unit, the measures each changes), \
-     measures (span between two points, height of a point, width of a region in a band at a point), gap for \
-     unclosed, tolerance for measures and joint motion, folds for sampling and backtracking",
+    "The bundled control set, body and face: controls (help, unit, typical range, terms per unit, the joints each may \
+     move with its skin (None: any), the measures each changes), measures (span between two points, height of a point, tilt in degrees of the line from one point to \
+     another, width of a part or region in a band at a point), gap for unclosed, tolerance for measures and joint \
+     motion, folds for sampling and backtracking. Face controls anchor on the standard landmarks annotate finds \
+     (eye corners and lid chains, mouth corners and lip chains, nose tip) and on brow regions",
     &[],
     &[],
 )
@@ -261,37 +275,38 @@ pub const CLEARANCE: OpSpec = crate::spec::op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"]);
 
-pub fn body(body: Option<Body>) -> Result<Body, Error> {
-    if let Some(body) = body {
-        return Ok(body);
+pub fn control_set(set: Option<ControlSet>) -> Result<ControlSet, Error> {
+    if let Some(set) = set {
+        return Ok(set);
     }
-    let mut bundled: Body = super::bundled("bundled body controls", BODY)?;
+    let mut bundled: ControlSet = super::bundled("bundled control set", SET)?;
     bundled.bundled = true;
     Ok(bundled)
 }
 
-fn spec(request: &Request, body: &Body) -> Result<(FieldSpec, Vec<String>), Error> {
-    if !body.gap.is_finite() || body.gap < 0.0 || !body.tolerance.is_finite() || body.tolerance < 0.0 {
+fn spec(request: &Request, set: &ControlSet) -> Result<(FieldSpec, Vec<String>), Error> {
+    if !set.gap.is_finite() || set.gap < 0.0 || !set.tolerance.is_finite() || set.tolerance < 0.0 {
         return Err(input("gap and tolerance must be finite and non-negative"));
     }
     let mut spec = request.field.cloned().unwrap_or_default();
     let Some(values) = request.controls else {
         return Ok((spec, Vec::new()));
     };
-    let (more, hints) = controls(&body.controls, values).map_err(input)?;
+    let (more, hints) = controls(&set.controls, values).map_err(input)?;
     spec.terms.extend(more.terms);
     spec.changes.extend(more.changes);
+    spec.joints = spec.joints.or(more.joints);
     Ok((spec, hints))
 }
 
-pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<Edit, Error> {
-    let (spec, hints) = spec(request, body)?;
+pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
+    let (spec, hints) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let field = resolve(tree, &spec, bones, body.tolerance).map_err(input)?;
+    let field = resolve(tree, &spec, bones, set.tolerance).map_err(input)?;
     let mut info = Diagnostics::default();
     let mut defaults = Vec::new();
-    if body.bundled {
-        defaults.push("body: bundled".to_owned());
+    if set.bundled {
+        defaults.push("control_set: bundled".to_owned());
     }
     if request.mapping.is_none() {
         defaults.push(super::OWN_MAPPING.to_owned());
@@ -300,9 +315,9 @@ pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<Edit, E
         defaults.push("transport: surface".to_owned());
     }
     let mut transport = None;
-    let (mut edited, folds) = kata_kernel::fold::guard(tree, body.folds, |factor, samples| -> Result<_, Error> {
+    let (mut edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
         info = Diagnostics::default();
-        let mut edited = kata_kernel::field::apply(tree, &field, TOOLS, body.folds, factor, samples, &mut info)?;
+        let mut edited = kata_kernel::field::apply(tree, &field, TOOLS, set.folds, factor, samples, &mut info)?;
         if factor == 0.0 {
             transport = None;
             return Ok(edited);
@@ -335,7 +350,7 @@ pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<Edit, E
             stamp(mesh, DEFORM.name, params);
         }
     }
-    let mut receipt = receipt(tree, &edited, body, bones, &spec.changes)?;
+    let mut receipt = receipt(tree, &edited, set, bones, &spec.changes)?;
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());
     receipt.warnings.extend(super::receipt::folded(&folds));
@@ -529,7 +544,7 @@ fn unclosed(tree: &PartTree, edited: &PartTree, gap: f32) -> Vec<Value> {
 fn receipt(
     tree: &PartTree,
     edited: &PartTree,
-    body: &Body,
+    set: &ControlSet,
     bones: &Bones,
     changes: &[String],
 ) -> Result<Receipt, Error> {
@@ -538,26 +553,24 @@ fn receipt(
         .values()
         .filter_map(|part| part["max"].as_f64())
         .fold(0.0, f64::max);
+    let declared = |name: &str| changes.iter().any(|change| within(name, change));
     let mut measures = Map::new();
     let mut unmeasured = Map::new();
-    for (name, spec) in &body.measures {
+    for (name, spec) in &set.measures {
         match (measure(tree, bones, spec), measure(edited, bones, spec)) {
             (Ok(was), Ok(now)) => {
-                if (now - was).abs() > body.tolerance {
+                if (now - was).abs() > set.tolerance {
                     measures.insert(name.clone(), json!([was, now]));
                 }
             }
-            (Err(error), _) | (_, Err(error)) => {
+            (Err(error), _) | (_, Err(error)) if declared(name) => {
                 unmeasured.insert(name.clone(), json!(error.0));
             }
+            _ => {}
         }
     }
-    let undeclared_measures: Vec<String> = measures
-        .keys()
-        .filter(|name| !changes.contains(name))
-        .cloned()
-        .collect();
-    let unclosed = unclosed(tree, edited, body.gap);
+    let undeclared_measures: Vec<String> = measures.keys().filter(|name| !declared(name)).cloned().collect();
+    let unclosed = unclosed(tree, edited, set.gap);
     let mut receipt = Receipt::new(DEFORM.name, tree, edited);
     receipt.warnings.extend(
         undeclared_measures
@@ -583,7 +596,7 @@ fn receipt(
     Ok(receipt
         .with("moved", moved)
         .with("bound", bound)
-        .with("joints", joints(tree, edited, body.tolerance))
+        .with("joints", joints(tree, edited, set.tolerance))
         .with("unmeasured", unmeasured)
         .with("undeclared_measures", undeclared_measures)
         .with("unclosed", unclosed))
@@ -594,13 +607,13 @@ pub fn displace(
     points: &[[f32; 3]],
     request: &Request,
     path: Option<&str>,
-    body: &Body,
+    set: &ControlSet,
 ) -> Result<Vec<[f32; 3]>, Error> {
-    let (spec, _) = spec(request, body)?;
+    let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let field = resolve(tree, &spec, bones, body.tolerance).map_err(input)?;
+    let field = resolve(tree, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
-    kata_kernel::field::displace_points(tree, &field, path.as_ref(), points, TOOLS, body.folds).map_err(input)
+    kata_kernel::field::displace_points(tree, &field, path.as_ref(), points, TOOLS, set.folds).map_err(input)
 }
 
 fn stamped(
