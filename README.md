@@ -86,19 +86,26 @@ print(edit.receipt["joints"])  # world shifts in meters
 
 Use `kata skeleton refit in.glb out.glb --anchors=anchors.json` for a single edit. Set `definition["joint_anchors"] = anchors` to refit automatically on generate, fit and tune, after detail and sculpt replay and before checking poses. The target needs the named joints. Fit supplies missing driver landmarks from the template.
 
-**Shoulders** · Run `pixi run python examples/shoulder.py input.glb out` once on a mapped, skinned A-pose body or a rigged body template facing +Z. Use continuous `body.skin` around the shoulders and chest, with `clavicle`, `upper_arm` and `forearm` chains. Attach clothes after shaping. The [example](examples/shoulder.py) scales its profile by half the original upper-arm joint span, preserves open boundaries and blends chest, clavicle and arm weights. It keeps the input template's controls. A plain body starts with just the seven `girdle.*` controls for lift, spread, trapezius, clavicle, deltoid, axilla and scapula.
+**Shoulders** · Run `pixi run python examples/shoulder.py input.glb out` once on a mapped, skinned A-pose body or a rigged body template facing +Z. Use continuous `body.skin` around the shoulders and chest, with neck, ankle (`foot.L`), chest, clavicle and upper arm chains. Attach clothes after shaping. The [example](examples/shoulder.py) fits the cap to the neck level and cut, estimates arm radii from three shaft sections, preserves open boundaries and spreads clavicle pull across the chest and back. It keeps existing template controls and adds `girdle.lift`, `spread`, `arm_radius`, `trapezius`, `clavicle`, `deltoid`, `axilla` and `scapula` under the same prefix.
+
+For new shoulders, `kata.default_standard()["skeleton"]["clavicle_pivot"]` sets the fraction from midline to socket, the fraction down from neck to socket height, and the front skin weight in a front/back section. This keeps changes to projected shoulder width small as the arms rise or reach forward. Use `Profile(pivot=(lateral, drop, front))` to override these fractions when compiling. The recipe becomes surface anchors that follow subsequent edits. Importing an existing rig preserves its authored pivots.
 
 ```python
-from examples.shoulder import share_swing
+import kata
+from examples.shoulder import aim_arms, share_swing
 
 body = kata.load("out/base.glb")[0]
-variant = kata.param_tune(body, "out/template.glb", delta={"girdle.lift": 0.01})
+variant = kata.param_tune(body, "out/template.glb", delta={"girdle.arm_radius": 0.01})
 print(variant.receipt.measures)
+reach = aim_arms(variant.value, {"L": [0, 0, 1], "R": [0, 0, 1]})
+preview = kata.pose(variant.value, reach)
 raised = next(p for p in kata.default_poses()["poses"] if p["name"] == "arms_raised")
-preview = kata.pose(variant.value, share_swing(variant.value, raised))
+overhead = kata.pose(variant.value, share_swing(variant.value, raised))
 ```
 
-`girdle.acromion_span_m` uses surface peaks above the sockets as anatomical proxies. `girdle.socket_span_m` measures the pivots between front and back skin intersections. Check those landmarks before adapting the profile to another body family. The optional `share_swing` takes a standard `bones` pose and shares elevation above horizontal and forward swing with the clavicle. The arm keeps its world orientation while the socket and hand move. Save the resulting pose for playback. The GLB has no automatic driver.
+Inspect `girdle.top_y_m.L` relative to `girdle.neck_y_m` and `girdle.socket_y_m.L`. The surface peak above each socket approximates the acromion. Compare `girdle.acromion_span_m` with `girdle.socket_span_m` before adapting the profile to another body family.
+
+Use `aim_arms` for directions with unspecified roll, such as a pose inferred from a sheet. It uses the shortest swing and includes clavicle motion. For authored `bones` poses, `share_swing` preserves upper arm world rotation including roll while moving the socket and hand. Apply it once. Save the returned pose for playback. The GLB has no automatic driver. Review high twist and crossed arms separately for folds and collisions.
 
 The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
 

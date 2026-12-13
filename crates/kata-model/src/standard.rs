@@ -34,11 +34,24 @@ pub struct Standard {
 #[serde(deny_unknown_fields)]
 pub struct Skeleton {
     pub joints: Vec<Joint>,
+    pub clavicle_pivot: ClaviclePivot,
     pub deform: Vec<String>,
     pub sides: BTreeMap<String, f32>,
     pub namespaces: Vec<Namespace>,
     pub unmapped: String,
     pub facing: Facing,
+}
+
+/// Placement for a newly authored shoulder. Imported rest transforms remain authoritative.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaviclePivot {
+    /// From the midline to the upper arm socket on the same side.
+    pub lateral_fraction: f32,
+    /// From neck height down to socket height.
+    pub drop_fraction: f32,
+    /// Contribution of the front skin to the point between the two chest surfaces.
+    pub front_weight: f32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

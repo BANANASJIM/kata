@@ -48,12 +48,14 @@
         "eye.half_width": "canthus spread", "mouth.half_width": "lip corner spread"
       },
       "body": {
+        "girdle.lift": "shoulder level", "girdle.arm_radius": "upper arm section radius",
         "clavicle": "collarbone relief", "ASIS": "anterior superior iliac spine relief", "patella": "kneecap relief",
         "deltoid": "shoulder mass", "biceps": "anterior upper arm mass", "gastrocnemius": "calf mass"
       }
     }
   },
   "skeleton": {
+    "clavicle_pivot": {"lateral_fraction": 0.19, "drop_fraction": 0.71, "front_weight": 0.56},
     "joints": [
       {"name": "pelvis", "parent": null, "class": "body"},
       {"name": "spine", "parent": "pelvis", "class": "body"},
