@@ -376,3 +376,14 @@ def test_rigid_trim_seats_on_crossing_edges_and_replays() -> None:
     for result in [bound, kata.layer_bind(bound, "plate")]:
         np.testing.assert_allclose(result.part("plate").positions[:, 2], 0.002, atol=1e-6)
         np.testing.assert_array_equal(result.part("plate").positions[:, :2], trim.positions[:, :2])
+
+
+def test_ruffle_preserves_unevenly_spaced_stitch_points() -> None:
+    x = [0, 0.008, 0.024, 0.06, 0.09, 0.11, 0.132, 0.18, 0.2]
+    rows = [[[u, y, 0] for u in x] for y in [0.2, 0.1]]
+    cut = {"rows": rows, "rest": [0.26, 0.1], "pleat": {"kind": "ruffle", "count": 2}}
+    c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 0}})
+    root, hem = np.split(c.part("dress").positions, 2)
+    np.testing.assert_allclose(root, rows[0])
+    assert hem[4, 0] == pytest.approx(x[4])
+    assert np.linalg.norm(np.diff(hem, axis=0), axis=1).sum() == pytest.approx(0.26)

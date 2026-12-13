@@ -209,21 +209,23 @@ impl Pleat {
             if [&flat, &placed].iter().any(|v| v.windows(2).any(|p| p[0] >= p[1])) {
                 return Err(format!("zero width interval in pleat row {row}"));
             }
-            let pitch = placed[cols - 1] / f32::from(self.count);
-            let available = flat[cols - 1] / f32::from(self.count);
-            if available < pitch * (1. - 0.00001) {
-                return Err(format!("row {row}: cut more material than the placement width"));
-            }
-            let release = if matches!(self.kind, Style::Ruffle) {
-                strip.uvs[start][1]
-            } else {
-                1.
-            };
-            let length = (available - pitch).mul_add(release, pitch);
-            let section = self.section(pitch, length, spacing, steps)?;
-            let distances = arc(&section.points, Vec2::length);
             for repeat in 0..self.count {
-                let base = start + usize::from(repeat) * usize::from(steps);
+                let first = usize::from(repeat) * usize::from(steps);
+                let last = first + usize::from(steps);
+                let pitch = placed[last] - placed[first];
+                let available = flat[last] - flat[first];
+                if available < pitch * (1. - 0.00001) {
+                    return Err(format!("row {row}: cut more material than the placement width"));
+                }
+                let release = if matches!(self.kind, Style::Ruffle) {
+                    strip.uvs[start][1]
+                } else {
+                    1.
+                };
+                let length = (available - pitch).mul_add(release, pitch);
+                let section = self.section(pitch, length, spacing, steps)?;
+                let distances = arc(&section.points, Vec2::length);
+                let base = start + first;
                 let ridge = usize::from(repeat) * section.ridges.len();
                 for (k, &index) in section.ridges.iter().enumerate() {
                     if row == 0 {
@@ -239,12 +241,18 @@ impl Pleat {
                 for (k, &p) in section.points.iter().enumerate() {
                     let fraction = |t: f32| (f32::from(repeat) + t) / f32::from(self.count);
                     let u = fraction(distances[k] / distances[usize::from(steps)]);
-                    let (left, alpha) = segment(&flat, u);
+                    let (left, alpha) = segment(
+                        &flat,
+                        (distances[k] / distances[usize::from(steps)]).mul_add(available, flat[first]) / flat[cols - 1],
+                    );
                     rest[base + k] = cloth[left].lerp(cloth[left + 1], alpha);
                     strip.uvs[base + k][0] = u;
-                    let (j, mix) = segment(&placed, fraction(p.x / pitch));
+                    let (j, mix) = segment(&placed, (placed[first] + p.x) / placed[cols - 1]);
+                    if matches!(self.kind, Style::Ruffle) && row == 0 {
+                        continue;
+                    }
                     let i = offset + j;
-                    let across = guide[j + 1] - guide[j];
+                    let across = guide[(j + 2).min(cols - 1)] - guide[j.saturating_sub(1)];
                     let vertical = initial[if row + 1 < c.rows { i + cols } else { i }]
                         - initial[if row > 0 { i - cols } else { i }];
                     let normal = vertical.cross(across).normalize_or_zero();
