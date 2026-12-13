@@ -550,6 +550,36 @@ By default `build` fits both sides and replaces the standard layers. Use `groups
 
 The [review example](examples/eye_review.py) fixes cameras from the first head and saves PNGs and a `review.json` for five views, five gaze directions and three blink weights. Each model needs a left and right iris part or region in the same rest frame. `eyes.projection(head, render)` uses the frontmost ID pass, counting pupil and glints with the iris. The white bands are contiguous sclera pixels above and below the median visible iris column, or `None` if unavailable. Check color alongside the counts for hair, translucent shadows and occlusion away from that column. These are observations for the sampled views.
 
+### Neutral mouth
+
+`from kata import mouth` gives a Python builder for a closed rest mouth. Start with an upright +Z face with a mouth loop. `mouth.opening(part)` uses the mouth landmarks to find a skin boundary, ignoring triangles in the `mouth_interior` region. The adjacent skin identifies the upper lip even when the two edges touch. For a different mesh pass `path="..."` to the builder and `ring=[...]` in cyclic order, without repeating the first vertex. Either winding works. Each arc needs at least one interior vertex. The builder does not cut a hole in an unsplit surface.
+
+```python
+from dataclasses import replace
+import kata
+from kata import mouth
+
+base, _ = kata.load("annotated.glb")
+draft = mouth.fit_front(
+    [(30, 43), (59, 41), (90, 40), (120, 41), (150, 43)],
+    source=(90, 39, 135),
+    stroke_px=4,
+)
+design = replace(draft, wrap=0.19, upper_roll=0.04, lower_roll=0.03, normal_blend=0.5)
+head = mouth.build(base, design)
+print(design.warnings(), mouth.measure(head.part("head.face")), mouth.seal(head))
+head.save("closed.glb")
+```
+
+- Trace the middle of the stroke from screen left to right in orthographic pixels. Optional `source` gives the old midpoint X, midpoint Y and width in that frame. Without it the placement and width come from the prior. `width` multiplies the original span. `right`, `up` and `forward` shift by fractions of that original span.
+- In finished mouth widths, `line` samples height at 0–1 across the mouth, `corners` lifts both ends, `stroke` sets the band height before taper and `inset` sets the depth of contact. `center_thin` removes a fraction of the central stroke. Positive `rounding` concentrates samples at the tips. `wrap` sets how far the corners recede. Omit it to keep the original depth curve.
+- Check the side view. The two rolls add volume above and below the crease. For a finer correction call `mouth.fit_side([(10, 25, 25), (24, 30, 27), (45, 38, 38)], crease_y=28, width_px=120, prior=design)`. Each triple gives Y, rendered X and desired X on a left-facing profile. Mark unchanged points at the ends. Use the finished front width at this scale. This replaces the profile correction. Rebuild from the original base.
+- `mouth.shape` returns just the edited face. It keeps indices, UVs and morph deltas. The default keeps authored normals. `normal_blend` mixes in geometric normals and `outline_fade` suppresses the local hull outline, both from 0 to 1. Existing painted lines stay on the skin texture.
+- `mouth.lining` turns the two unequal edges inward to a shared seam. `build` replaces `mouth.lining` and binds its inherited morphs. Pass an existing `material` ID for the stroke. By default `mouth.recess` shifts existing teeth, tongue and cavity together toward −Z only if they enter the reserved space of `inset + clearance` widths. Set `clearance=None` to leave them untouched. It samples separate interior parts at vertices. Inspect embedded cavities and extreme changes separately.
+- `measure` reports actual span, midpoint, corner heights, wrap and band thickness. `seal` counts unmatched edges before and after rest skinning using exact coordinates. A sealed mouth can still fold over at the corners. Compare `mouth.crossings(base)` and `mouth.crossings(head)` for triangle pairs within the face, within the lining and between them at rest. Inspect the [review example](examples/mouth_review.py) for color and ID coverage at seven fixed views. These checks cover the neutral pose. Recheck existing expressions separately after a rest edit.
+
+Run `python -m kata.mouth annotated.glb closed.glb` with optional `--design design.json` and `--material ink`. The JSON is a `Design` object. The lining's `source["params"]["design"]` records it for replay on the same input. Run `python examples/mouth_review.py annotated.glb closed.glb --out out/mouth` to compare models in a shared coordinate frame.
+
 ### Head turntable
 
 `kata.review_head` registers each upright +Z head separately on the eye-to-chin height E from `kata.anatomy`. The default camera makes five complete yaw rings at 0°, ±30° and ±60°, plus a half-second hold at each pole. Yaw turns from +Z toward +X. Positive pitch looks down. Use the same options as `render_video` for labels, channels, recipes and hardware selection.

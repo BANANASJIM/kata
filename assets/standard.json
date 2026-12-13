@@ -254,7 +254,7 @@
       "landmarks": {"centers": "center"}
     },
     "brow": {"sided": true, "classes": ["brow"], "accepts": ["brow", "head", "face"]},
-    "mouth": {"slots": ["teeth", "tongue", "interior"], "classes": ["mouth"], "accepts": ["mouth", "head", "face"]},
+    "mouth": {"slots": ["teeth", "tongue", "interior", "lining"], "classes": ["mouth"], "accepts": ["mouth", "head", "face"]},
     "ear": {"sided": true, "classes": [], "accepts": ["head", "face", "hair"]},
     "hair": {
       "slots": ["cap", "front", "side", "back", "tail", "ahoge"],
