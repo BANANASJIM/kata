@@ -13,7 +13,10 @@ pub mod ranges;
 mod receipt;
 mod resources;
 pub mod review;
+pub mod shading;
 mod spec;
+pub mod surface;
+mod triage;
 mod validate;
 mod verify;
 pub mod video;
@@ -29,6 +32,7 @@ pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip
 pub use receipt::{Edit, Receipt};
 pub use resources::{INDEX_ENV, resources};
 pub use spec::{OPS, spec};
+pub use triage::{Request as TriageRequest, triage};
 use validate::{check_faces, check_material, check_skin};
 pub use verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 
@@ -37,7 +41,7 @@ use std::io::Read;
 use std::path::Path;
 
 pub use kata_annotate::Annotation;
-pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
+pub use kata_check::{Finding as CheckFinding, Issue as CheckIssue, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
 use kata_kernel::weights;
@@ -51,7 +55,7 @@ use kata_model::{
     SemanticPath, Skeleton, registry,
 };
 pub use kata_rig::Moves;
-pub use kata_view::{Backend, Channel, Recipe, Render};
+pub use kata_view::{Backend, Channel, Program, Recipe, Render, ShadingChoice};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -180,7 +184,12 @@ impl From<import::Error> for Error {
 impl From<kata_view::Error> for Error {
     fn from(error: kata_view::Error) -> Self {
         match error {
-            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) => Self::Render(error.to_string()),
+            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) | kata_view::Error::Pipeline(_) => {
+                Self::Render(error.to_string())
+            }
+            kata_view::Error::Shading { ref name, ref known } => {
+                Self::unknown("unknown_name", name, known.split(", "), error.to_string())
+            }
             _ => Self::Input(error.to_string()),
         }
     }
@@ -206,6 +215,22 @@ pub const THRESHOLDS: &str = include_str!("../../../assets/check.json");
 #[serde(deny_unknown_fields)]
 struct Thresholds {
     touch: f32,
+    self_contact: Vec<String>,
+    rank: Vec<kata_check::Measure>,
+    top: usize,
+    views: Vec<String>,
+}
+
+fn thresholds() -> Result<Thresholds, Error> {
+    bundled("bundled thresholds", THRESHOLDS)
+}
+
+fn limits(touch: Option<f32>, bundle: &Thresholds) -> kata_check::Limits {
+    kata_check::Limits {
+        touch: touch.unwrap_or(bundle.touch),
+        self_contact: bundle.self_contact.clone(),
+        rank: bundle.rank.clone(),
+    }
 }
 
 fn parse(path: &str) -> Result<SemanticPath, Error> {
@@ -556,15 +581,17 @@ pub fn check(
     relations: Option<&Relations>,
     touch: Option<f32>,
     baseline: Option<&CheckReport>,
+    show: Show,
 ) -> Result<CheckReport, Error> {
     let bundled: PoseSet = bundled("bundled poses", DEFAULT_POSES)?;
-    let used = touch.map_or_else(bundled_touch, Ok)?;
+    let bundle = thresholds()?;
+    let limits = limits(touch, &bundle);
     let mut report = kata_check::check(
         tree,
         poses.unwrap_or(&bundled),
         Some(mapping.unwrap_or(&tree.mapping)),
         relations.unwrap_or(&tree.relations),
-        used,
+        &limits,
         baseline,
     )
     .map_err(input)?;
@@ -572,7 +599,7 @@ pub fn check(
     if touch.is_none() {
         report
             .defaults
-            .push(format!("touch: {used} m, bundled (default_thresholds)"));
+            .push(format!("touch: {} m, bundled (default_thresholds)", limits.touch));
     }
     if poses.is_none() {
         report.defaults.push("poses: the bundled set (default_poses)".into());
@@ -583,7 +610,33 @@ pub fn check(
     if mapping.is_none() {
         report.defaults.push(OWN_MAPPING.into());
     }
-    Ok(report)
+    if show.top.is_none() {
+        report
+            .defaults
+            .push(format!("top: {} issues, bundled (default_thresholds)", bundle.top));
+    }
+    if !show.detail {
+        report.findings.clear();
+    }
+    Ok(shorten(report, show.top.unwrap_or(bundle.top)))
+}
+
+/// How much of a check report to keep.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Show {
+    /// How many issues to list, all for 0; None is the bundled number.
+    pub top: Option<usize>,
+    /// Keep every finding, with its faces.
+    pub detail: bool,
+}
+
+/// The first `top` issues, all of them for 0, with the rest counted in `omitted`.
+fn shorten(mut report: CheckReport, top: usize) -> CheckReport {
+    if top > 0 && report.issues.len() > top {
+        report.omitted = report.issues.len() - top;
+        report.issues.truncate(top);
+    }
+    report
 }
 
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
@@ -614,6 +667,8 @@ pub struct Overrides {
     pub crop: Option<[u32; 4]>,
     pub backend: Option<Backend>,
     pub mapping: Option<Mapping>,
+    pub lighting: Option<kata_view::LightingChoice>,
+    pub shading: Option<kata_view::ShadingChoice>,
 }
 
 #[derive(serde::Deserialize)]
@@ -667,7 +722,10 @@ pub fn view_through(
     camera: Option<&kata_view::Camera>,
 ) -> Result<Render, Error> {
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
-    let mut defaults = vec!["shading: the bundled light, ambient, base and background".to_owned()];
+    let mut defaults = vec!["shading: the bundled base and background".to_owned()];
+    if recipe.lighting.is_none() && overrides.lighting.is_none() {
+        defaults.push(format!("lighting: {} (bundled)", options.shading.lighting));
+    }
     if overrides.size.is_none() {
         defaults.push(format!("size: {:?} (bundled)", options.size));
     }
@@ -678,6 +736,18 @@ pub fn view_through(
     options.crop = overrides.crop.or(options.crop);
     options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
+    recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
+    let program = match &overrides.shading {
+        Some(kata_view::ShadingChoice::Named(name)) => {
+            recipe.shading = Some(name.clone());
+            None
+        }
+        Some(kata_view::ShadingChoice::Given(value)) => Some(kata_view::Program::load(&value.manifest, &value.source)?),
+        None => None,
+    };
+    if recipe.shading.is_none() && program.is_none() {
+        defaults.push(format!("shading: {} (bundled)", options.shading.program));
+    }
     recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
         (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
         (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
@@ -723,9 +793,34 @@ pub fn view_through(
             (path, kata_view::Geometry { positions, normals })
         })
         .collect();
-    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, camera)?;
+    let mapping = overrides.mapping.as_ref().unwrap_or(&tree.mapping);
+    let setup = kata_view::Setup {
+        camera,
+        frames: frames(tree, &options.frames, mapping),
+        program: program.as_ref(),
+    };
+    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
+    defaults.append(&mut render.defaults);
     render.defaults = defaults;
     Ok(render)
+}
+
+/// The posed world axes of each frame's joint: its rest model axes carried by the joint's skinning.
+fn frames(tree: &PartTree, joints: &BTreeMap<kata_view::Frame, String>, mapping: &Mapping) -> kata_view::Frames {
+    let Some(skeleton) = &tree.skeleton else {
+        return kata_view::Frames::new();
+    };
+    let worlds = kata_kernel::world_matrices(skeleton);
+    joints
+        .iter()
+        .filter_map(|(frame, bone)| {
+            let joint = mapping.bones.get(bone).map_or(bone.as_str(), String::as_str);
+            let index = skeleton.names.iter().position(|name| name == joint)?;
+            let skinning = kata_kernel::matrix(&worlds[index]) * kata_kernel::matrix(&skeleton.inverse_binds[index]);
+            let axis = |axis: glam::Vec3| skinning.transform_vector3(axis).normalize().to_array();
+            Some((*frame, [axis(glam::Vec3::X), axis(glam::Vec3::Y), axis(glam::Vec3::Z)]))
+        })
+        .collect()
 }
 
 fn bone_bounds(
@@ -777,12 +872,8 @@ fn bone_bounds(
 
 pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
 
-fn bundled_touch() -> Result<f32, Error> {
-    Ok(bundled::<Thresholds>("bundled thresholds", THRESHOLDS)?.touch)
-}
-
 pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Option<f32>) -> Result<Hits, Error> {
-    let touch = touch.map_or_else(bundled_touch, Ok)?;
+    let touch = touch.map_or_else(|| thresholds().map(|bundle| bundle.touch), Ok)?;
     check_faces("a_faces", a.0, a.1)?;
     let Some(a) = intersect::surface(a.0, a.1) else {
         return Ok(Hits::default());

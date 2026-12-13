@@ -12,15 +12,22 @@ const RECIPE: &str = r#"{
 const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
-        "lights": [{"direction": [0, 0, 1], "intensity": 1.0}], "ambient": 0.2, "base": [0.5, 0.5, 0.5],
-        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5], "blend_pick": 0.5
+        "program": "toon", "lighting": "key", "base": [0.5, 0.5, 0.5], "background": [0.5, 0.5, 0.5],
+        "blend_pick": 0.5
     },
+    "lighting": {"key": {
+        "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1.0}],
+        "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0
+    }},
+    "frames": {},
     "highlight": {
         "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
         "legend": {"scale": 1, "margin": 0, "padding": 0, "color": [0, 0, 0], "backdrop": [255, 255, 255]}
     }
 }"#;
-const DIM: u8 = 85;
+/// The bundled clay colour, 0.62, fully lit and lit at 0.2 over ambient 0.2, in sRGB.
+const CLAY: u8 = 206;
+const DIM: u8 = 130;
 const CENTER: usize = 3 * 8 + 3;
 
 fn quad(material: Option<Material>) -> (PartTree, BTreeMap<SemanticPath, Geometry>) {
@@ -108,15 +115,20 @@ fn clay_is_the_clay_colour_lit_by_the_lights() {
     close(
         draw(
             None,
-            &RECIPE.replace(r#""margin""#, r#""clay": true, "margin""#),
+            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
             OPTIONS,
         )
         .color[CENTER],
-        [137, 137, 137, 255],
+        [CLAY, CLAY, CLAY, 255],
     );
     let dim = OPTIONS.replace(r#""intensity": 1.0"#, r#""intensity": 0.2"#);
     close(
-        draw(None, &RECIPE.replace(r#""margin""#, r#""clay": true, "margin""#), &dim).color[CENTER],
+        draw(
+            None,
+            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
+            &dim,
+        )
+        .color[CENTER],
         [DIM, DIM, DIM, 255],
     );
 }

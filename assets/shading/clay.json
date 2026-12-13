@@ -1,0 +1,9 @@
+{
+  "abi": "kata.shading/1",
+  "name": "clay",
+  "source": "clay.wgsl",
+  "params": {
+    "color": {"type": "vec3", "default": [0.62, 0.62, 0.62]}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

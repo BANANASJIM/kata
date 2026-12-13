@@ -84,7 +84,7 @@ def test_a_pose_moves_the_pixels(sample_glb: Path) -> None:
 
 def test_a_part_or_a_finding_frames_the_view_and_a_crop_is_a_window(sample_glb: Path) -> None:
     character = crossed(sample_glb)
-    finding = next(f for f in kata.check(character)["findings"] if f["kind"] == "intersection")
+    finding = next(f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection")
     framed = draw(
         character,
         "detail",
@@ -125,7 +125,7 @@ def test_bad_inputs_say_what_to_do(sample_glb: Path) -> None:
             "front",
             at=(0, 0, 0),
         )
-    with pytest.raises(ValueError, match="no recipe nope; bundled: back, detail"):
+    with pytest.raises(ValueError, match="no recipe nope; bundled: back, closeup, detail"):
         draw(
             character,
             "nope",
@@ -191,9 +191,11 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
         "--size=[32,32]",
         "--part=hair",
         "--backend=cpu",
+        "--lighting=character",
     )
     assert out.read_bytes().startswith(PNG_MAGIC)
     assert summary["size"] == [32, 32]
+    assert (summary["lighting"]["name"], summary["lighting"]["lights"][0]["frame"]) == ("character", "head")
     assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
     assert summary["adapter"]["kind"] == "Cpu"
     header = out.read_bytes()
@@ -204,7 +206,9 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
 def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     character, _ = kata.load(os.environ["KATA_PERLICA_GLB"])
     mapping = data("perlica-mapping")
-    findings = [f for f in kata.check(character, mapping=mapping)["findings"] if f["kind"] == "intersection"]
+    findings = [
+        f for f in kata.check(character, mapping=mapping, detail=True)["findings"] if f["kind"] == "intersection"
+    ]
     finding = max(findings, key=lambda f: f["count"])
     shots = {
         "front": {"recipe": "front"},
@@ -260,14 +264,14 @@ def test_a_recipe_can_name_its_base_and_change_fields(sample_glb: Path) -> None:
 def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: Path) -> None:
     character = crossed(sample_glb)
     toon = draw(character, "front", channels=["color"])
-    clay = draw(character, {"base": "front", "clay": True}, channels=["color"])
-    assert clay.summary["recipe"]["clay"] is True
+    clay = draw(character, {"base": "front", "shading": "clay"}, channels=["color"])
+    assert (clay.summary["recipe"]["shading"], clay.summary["program"]["name"]) == ("clay", "clay")
     assert toon.channels["color"][..., :3].tobytes() != clay.channels["color"][..., :3].tobytes()
     assert clay.channels["color"][0, 0, :3].tolist() == [102, 102, 102]
     hidden = draw(character, {"base": "front", "hide": ["hair.*"]})
     assert hidden.parts == ["body"]
     assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]
-    findings = [f for f in kata.check(character)["findings"] if f["kind"] == "intersection"]
+    findings = [f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection"]
     marked = draw(character, {"base": "front", "highlight": findings})
     assert marked.summary["highlights"][0]["kind"] == "intersection"
     assert marked.summary["highlights"][0]["pixels"] > 0

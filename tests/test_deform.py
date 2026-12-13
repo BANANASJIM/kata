@@ -49,7 +49,7 @@ def gate(
         before, after = change["before"], change["after"]
         if not moved.intersection((a, b)) or after <= before:
             continue
-        if change["pose"] in bent and a in skin and skin[a] == skin.get(b):
+        if set(change["poses"]) <= bent and a in skin and skin[a] == skin.get(b):
             creases.append(change)
         elif after > before + max(GATE["k"], GATE["epsilon"] * before):
             failures.append(change)
@@ -355,7 +355,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
             morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
     poses = kata.default_poses()["poses"]
     poses += [{"name": f"morph.{name}", "morphs": binds} for name, binds in sorted(morphs.items())]
-    baseline = kata.check(character, poses={"schema": 2, "poses": poses})
+    baseline = kata.check(character, poses={"schema": 2, "poses": poses}, top=0)
     assert "squat_120" in baseline["coverage"]["poses"]
     knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
     assert knee.mapping == character.mapping
@@ -497,13 +497,13 @@ def test_follow_preserves_later_edits_and_clearance_uses_open_face_orientation()
 
 def test_crease_exemption_is_limited_to_skin_of_one_mesh_and_deep_flexion() -> None:
     poses = kata.default_poses()["poses"]
-    change = {"pose": "squat_120", "a": "body", "b": "patch", "before": 0, "after": GATE["k"] + 1, "kind": "touch"}
+    change = {"poses": ["squat_120"], "a": "body", "b": "patch", "before": 0, "after": GATE["k"] + 1, "kind": "touch"}
     report = {"delta": {"changes": [change]}}
     same = {"body": 1, "patch": 1}
     assert gate(report, {"patch"}, poses, same) == [change]
     with pytest.raises(AssertionError):
         gate(report, {"body"}, poses, {"body": 1, "patch": 2})
-    change["pose"] = "squat_30"
+    change["poses"] = ["squat_30"]
     with pytest.raises(AssertionError):
         gate(report, {"body"}, poses, same)
     change.update(before=200, after=221)

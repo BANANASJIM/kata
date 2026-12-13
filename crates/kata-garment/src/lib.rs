@@ -1,13 +1,16 @@
 pub mod blend;
+pub mod fit;
 
 use blend::{Blend, Sample};
 use glam::Vec3;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
+use kata_lib::panels::{Boundary, Layout, Panel, sheets};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
 use kata_model::{Attribute, DROPPED_WEIGHT, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,30 +89,98 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
     }
     let mut mesh = strip.finish();
     mesh.layer = Some(shell.layer);
-    let anchors: Vec<_> = mesh.positions.iter().map(|&p| surface.closest(p).anchor).collect();
-    let offsets: Vec<_> = anchors
-        .iter()
-        .zip(mesh.positions.iter())
-        .map(|(&anchor, &p)| offset(body, anchor, p.into()))
-        .collect::<Result<_, _>>()?;
-    mesh.attributes.extend(attachments(&anchors, &offsets));
-    if body.weights.is_some() || shell.blend.is_some() {
-        let stride = columns + usize::from(!shell.open);
+    let stride = columns + usize::from(!shell.open);
+    bind(
+        &mut mesh,
+        Some((body, &surface)),
+        names,
+        shell.blend.as_ref(),
+        rows * columns,
+        |i| i / stride * columns + (i % stride) % columns,
+    )?;
+    Ok(mesh)
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pattern {
+    pub panels: BTreeMap<SemanticPath, Panel>,
+    #[serde(default)]
+    pub seams: Vec<[Boundary; 2]>,
+    #[serde(default)]
+    pub thickness: f32,
+    #[serde(default)]
+    pub hair: bool,
+    pub body: Option<SemanticPath>,
+    pub region: Option<String>,
+    pub layer: Option<i32>,
+    pub blend: Option<Blend>,
+    pub material: Option<String>,
+}
+
+pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Result<(Mesh, Layout), String> {
+    if body.is_none() && pattern.region.is_some() {
+        return Err("a region needs a body".into());
+    }
+    let surface = body.map(|m| Projector::new(m, pattern.region.as_deref())).transpose()?;
+    let (mut mesh, layout) = sheets(
+        &pattern.panels,
+        &pattern.seams,
+        surface.as_ref(),
+        pattern.thickness,
+        pattern.hair,
+    )?;
+    mesh.layer = pattern.layer;
+    mesh.material.clone_from(&pattern.material);
+    let twin = kata_lib::mesh::position_remap(&mesh.positions);
+    let count = twin.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
+    bind(
+        &mut mesh,
+        body.zip(surface.as_ref()),
+        names,
+        pattern.blend.as_ref(),
+        count,
+        |i| twin[i % count] as usize,
+    )?;
+    Ok((mesh, layout))
+}
+
+fn bind(
+    mesh: &mut Mesh,
+    target: Option<(&Mesh, &Projector)>,
+    names: &[String],
+    blend: Option<&Blend>,
+    count: usize,
+    index: impl Fn(usize) -> usize,
+) -> Result<(), String> {
+    let mut anchors = Vec::new();
+    if let Some((body, surface)) = target {
+        anchors = mesh.positions.iter().map(|&p| surface.closest(p).anchor).collect();
+        let offsets: Vec<_> = anchors
+            .iter()
+            .zip(mesh.positions.iter())
+            .map(|(&anchor, &p)| offset(body, anchor, p.into()))
+            .collect::<Result<_, _>>()?;
+        mesh.attributes.extend(attachments(&anchors, &offsets));
+    }
+    if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() {
         let mut joints = Vec::new();
         let mut weights = Vec::new();
         let mut dropped = Vec::new();
-        for (i, (&point, &anchor)) in mesh.positions.iter().zip(&anchors).enumerate() {
-            let mut influences = if body.weights.is_some() {
-                interpolate(body, anchor).map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?
+        for (i, &point) in mesh.positions.iter().enumerate() {
+            let mut influences = if let Some((body, _)) = target
+                && body.weights.is_some()
+            {
+                interpolate(body, anchors[i]).map_err(|e| format!("vertex {i}: {e}"))?
             } else {
                 Vec::new()
             };
-            if let Some(blend) = &shell.blend {
+            if let Some(blend) = blend {
                 let sample = Sample {
                     names,
                     position: point,
-                    index: i / stride * columns + (i % stride) % columns,
-                    count: rows * columns,
+                    index: index(i),
+                    count,
                 };
                 blend
                     .apply(&sample, &mut influences)
@@ -130,5 +201,53 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
             },
         );
     }
-    Ok(mesh)
+    Ok(())
 }
+
+/// How the lofted mesh sits against the clearance asked of it.
+#[derive(Debug, Serialize)]
+pub struct Audit {
+    pub vertices: usize,
+    /// Vertices with no signed distance, because the body (region) is an open surface.
+    pub unknown: usize,
+    /// Of those, vertices on the back side of the closest body face.
+    pub behind: usize,
+    /// Vertices closer to the body than their clearance, or behind it.
+    pub short: usize,
+    /// The smallest distance past the clearance, in meters; negative where short.
+    pub margin: f32,
+}
+
+/// Measures each vertex of the loft against its clearance; where the body is open, the side of the closest face.
+pub fn audit(body: &Mesh, shell: &Shell, mesh: &Mesh) -> Result<Audit, String> {
+    let surface = Projector::new(body, shell.region.as_deref()).map_err(|e| format!("{}: {e}", shell.body))?;
+    let columns = shell.rows[0].points.len();
+    let stride = columns + usize::from(!shell.open);
+    let clearance = shell
+        .rows
+        .iter()
+        .map(|row| row.clearance.values("clearance", columns))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut audit = Audit {
+        vertices: mesh.positions.len(),
+        unknown: 0,
+        behind: 0,
+        short: 0,
+        margin: f32::INFINITY,
+    };
+    for (i, &point) in mesh.positions.iter().enumerate() {
+        let hit = surface.closest(point);
+        let wanted = clearance[i / stride][i % stride % columns];
+        let depth = hit
+            .signed_distance
+            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance });
+        audit.unknown += usize::from(hit.signed_distance.is_none());
+        audit.behind += usize::from(hit.signed_distance.is_none() && hit.behind);
+        audit.short += usize::from(depth < wanted - SLACK);
+        audit.margin = audit.margin.min(depth - wanted);
+    }
+    Ok(audit)
+}
+
+/// Meters a vertex may sit inside its clearance before it counts as short, for rounding in the fit.
+const SLACK: f32 = 1e-5;

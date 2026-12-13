@@ -912,7 +912,8 @@ fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bo
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None))]
+#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None, *, top=None, detail=false))]
+#[allow(clippy::too_many_arguments)]
 fn check<'py>(
     py: Python<'py>,
     character: &Character,
@@ -921,6 +922,8 @@ fn check<'py>(
     relations: Option<&Bound<'py, PyAny>>,
     touch: Option<f32>,
     baseline: Option<&Bound<'py, PyAny>>,
+    top: Option<usize>,
+    detail: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
     let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
@@ -935,6 +938,7 @@ fn check<'py>(
                 relations.as_ref(),
                 touch,
                 baseline.as_ref(),
+                kata_ops::Show { top, detail },
             )
         })
         .map_err(error)?;
@@ -942,7 +946,36 @@ fn check<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old, new, expect, check=None, control_set=None))]
+#[pyo3(signature = (character, report, *, poses=None, mapping=None, views=None, top=None, backend=None))]
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+fn triage<'py>(
+    py: Python<'py>,
+    character: &Character,
+    report: &Bound<'py, PyAny>,
+    poses: Option<&Bound<'py, PyAny>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    views: Option<Vec<String>>,
+    top: Option<usize>,
+    backend: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report: kata_ops::CheckReport = from_python(report, "report")?;
+    let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
+    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
+    let request = kata_ops::TriageRequest {
+        poses: poses.as_ref(),
+        mapping: mapping.as_ref(),
+        views: views.as_deref(),
+        top,
+        backend: backend_value(backend)?,
+    };
+    let triaged = py
+        .detach(|| kata_ops::triage(&character.0, &report, &request))
+        .map_err(error)?;
+    to_python(py, &triaged)
+}
+
+#[pyfunction]
+#[pyo3(signature = (old, new, expect, check=None, control_set=None, *, detail=false))]
 fn verify<'py>(
     py: Python<'py>,
     old: &Character,
@@ -950,12 +983,13 @@ fn verify<'py>(
     expect: &Bound<'py, PyAny>,
     check: Option<&Bound<'py, PyAny>>,
     control_set: Option<&Bound<'py, PyAny>>,
+    detail: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expect: kata_ops::Expect = from_python(expect, "expect")?;
     let check: Option<kata_ops::CheckReport> = from_python_opt(check, "check")?;
     let set = set_value(control_set)?;
     let verdict = py
-        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set))
+        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set, detail))
         .map_err(error)?;
     to_python(py, &verdict)
 }
@@ -1002,7 +1036,7 @@ impl Render {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None))]
+#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
@@ -1018,6 +1052,8 @@ fn render(
     backend: Option<&str>,
     mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
+    lighting: Option<&Bound<'_, PyAny>>,
+    shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
     let recipe = recipe_value(recipe)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
@@ -1030,6 +1066,8 @@ fn render(
         crop,
         backend: backend_value(backend)?,
         mapping: from_python_opt(mapping, "mapping")?,
+        lighting: from_python_opt(lighting, "lighting")?,
+        shading: from_python_opt(shading, "shading")?,
     };
     let inner = py
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
@@ -1773,6 +1811,29 @@ fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature = (manifest, source=None))]
+fn load_shading<'py>(
+    py: Python<'py>,
+    manifest: &Bound<'py, PyAny>,
+    source: Option<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let program = if let Ok(path) = manifest.extract::<PathBuf>() {
+        py.detach(|| kata_ops::shading::load_file(&path))
+    } else {
+        let manifest: serde_json::Value = from_python(manifest, "manifest")?;
+        let source = source.ok_or_else(|| PyTypeError::new_err("a manifest value needs source, the WGSL text"))?;
+        py.detach(|| kata_ops::Program::load(&manifest, &source).map_err(Error::from))
+    }
+    .map_err(error)?;
+    to_python(py, &program)
+}
+
+#[pyfunction]
 fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::RECIPES)
 }
@@ -1910,6 +1971,62 @@ fn rename_joints<'py>(
         .detach(move || kata_ops::edits::rename_joints(&character.0, &names))
         .map_err(error)?;
     edited(py, edit)
+}
+
+#[pyfunction]
+fn surface_panels<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    pattern: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python(pattern, "pattern")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_panels(&character.0, path, &raw))
+        .map_err(error)?;
+    edited(py, output)
+}
+
+#[pyfunction]
+fn surface_section<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    plane: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw = from_python(plane, "plane")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_section(&character.0, path, &raw))
+        .map_err(error)?;
+    to_python(py, &output)
+}
+
+#[pyfunction]
+fn surface_review<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    review: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw = from_python(review, "review")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_review(&character.0, path, &raw))
+        .map_err(error)?;
+    to_python(py, &output)
+}
+
+#[pyfunction]
+fn surface_settle<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    settings: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python(settings, "settings")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_settle(&character.0, path, &raw))
+        .map_err(error)?;
+    edited(py, output)
 }
 
 #[pyfunction]
@@ -2241,6 +2358,10 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(strip, module)?)?;
     module.add_function(wrap_pyfunction!(closest_points, module)?)?;
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_panels, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_section, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_review, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_settle, module)?)?;
     module.add_function(wrap_pyfunction!(layer_bind, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
@@ -2270,6 +2391,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(review_depth, module)?)?;
     module.add_function(wrap_pyfunction!(review_overlay, module)?)?;
     module.add_function(wrap_pyfunction!(review_metrics, module)?)?;
+    module.add_function(wrap_pyfunction!(triage, module)?)?;
     module.add_function(wrap_pyfunction!(review_relief, module)?)?;
     module.add_function(wrap_pyfunction!(review, module)?)?;
     module.add_class::<Render>()?;
@@ -2288,6 +2410,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
+    module.add_function(wrap_pyfunction!(default_shading, module)?)?;
+    module.add_function(wrap_pyfunction!(load_shading, module)?)?;
     module.add_function(wrap_pyfunction!(default_video, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;

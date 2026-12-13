@@ -98,6 +98,10 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
     assert part.joints[:, 0].tolist() == [2, 1, 0, 1]
     assert part.attributes["_DROPPED_WEIGHT"].sum() == 0
     assert part.replace(source=None).source is None
+    (unknown,) = first.receipt.warnings
+    assert "clearance unverified for 4 of 4 vertices" in unknown
+    assert "0 of them lie behind" in unknown
+
     assert unchanged(kata.diff(first, first.with_part("dress", part)))
     edited = first.with_part("dress", part.replace(layer=-2))
     assert kata.diff(first, edited).changed == ["dress/layer"]
@@ -108,6 +112,19 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
         kata.hair_cards(character, "hair.new", GROUP).save(tmp_path / f"{name}.glb")
     assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()
     assert unchanged(kata.diff(kata.hair_cards(first, "hair.new", GROUP), kata.load(tmp_path / "first.glb")[0]))
+
+
+def test_shell_behind_an_open_body_is_reported_short() -> None:
+    ch = sample()
+    body = ch.part("body").replace(regions={"panel": [0, 1]})
+    rows = [
+        {"points": [[0, 1.6, -0.02], [0.1, 1.6, -0.02]], "clearance": 0.01},
+        {"points": [[0, 1.5, -0.02], [0.1, 1.5, -0.02]], "clearance": [0.02, 0.03]},
+    ]
+    edit = kata.garment_shell(ch.with_part("body", body), "dress", {**SHELL, "region": "panel", "rows": rows})
+    unknown, short = edit.receipt.warnings
+    assert "4 of them lie behind" in unknown
+    assert "4 of 4 vertices are closer to body than their clearance or behind it" in short
 
 
 def test_region_is_local_and_retains_source_face_number() -> None:
@@ -173,6 +190,7 @@ def test_cli_and_python_agree(
         "group.guides.outer.twist: 0.0",
         "group.guides.outer.across: [1.0,0.0,0.0]",
         "group.guides.outer.sides: 8",
+        "group.guides.outer.section: null",
     ]
     assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
     receipt = cli_json(

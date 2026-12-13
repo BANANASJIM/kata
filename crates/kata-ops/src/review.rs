@@ -18,6 +18,8 @@ pub const REVIEW: &str = include_str!("../../../assets/review.json");
 #[serde(deny_unknown_fields)]
 struct Bundle {
     size: [u32; 2],
+    /// The program relief clay draws with.
+    shading: String,
     views: Vec<String>,
     settings: ReviewSettings,
 }
@@ -360,7 +362,7 @@ fn relief_picture(
     bundle: &Bundle,
 ) -> Result<Picture, Error> {
     let mut recipe = recipe.clone();
-    recipe.clay = true;
+    recipe.shading = Some(bundle.shading.clone());
     recipe
         .hide
         .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));

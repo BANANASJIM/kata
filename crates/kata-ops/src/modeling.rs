@@ -47,14 +47,15 @@ pub const TRANSFER: OpSpec = op(
 
 pub const HAIR: OpSpec = OpSpec::new(
     "hair_cards",
-    "Return a character with one UV strip mesh, a region per guide and optional named chains. V follows arc length.",
+    "Return a character with one UV strip mesh, a region per guide and optional named chains. V \
+             follows arc length. _HAIR_FLOW points down V.",
     &[
         CHARACTER,
         PATH,
         param(
             "group",
-            "JSON object (file in CLI): {head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
-             width, thickness, twist, across (perpendicular fallback), sides for thick sections}}, chains: {NAME: \
+            "JSON object (file in CLI): {material: optional material name, head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
+             width, thickness, twist, across (perpendicular fallback), sides for thick sections, section: optional OPEN array of [across, depth] in half-width and half-thickness units overriding sides}}, chains: {NAME: \
              {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. Profiles are \
              numbers or one value per point. Each chain follows its first guide in equal arc intervals. Unlisted \
              guides follow head. With surface, every vertex of a guide is attached to the surface point closest to \
@@ -72,7 +73,7 @@ pub const HAIR: OpSpec = OpSpec::new(
         "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an attachment \
          relation to the surface part",
     ],
-    side_effects: &["nonzero thickness switches two columns to sides+1; strips may cross each other or the body"],
+    side_effects: &["nonzero thickness without section switches two columns to sides+1; strips may cross each other or the body"],
 })
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -110,8 +111,9 @@ pub const GARMENT: OpSpec = OpSpec::new(
          face's frame), plus an attachment relation to body, for follow",
     ],
     side_effects: &[
-        "open regions have unsigned distance; authored side determines offset. Check faces, concavities and poses \
-         for crossings. Layer order is metadata.",
+        "open regions have unsigned distance; authored side determines offset. The receipt warns when clearance cannot \
+         be verified (open body, with how many vertices lie behind its face normals) or is violated. Check faces, \
+         concavities and poses for crossings. Layer order is metadata.",
     ],
 })
 .returns(EDIT_TY)
@@ -161,7 +163,7 @@ pub fn transfer_weights(
         .collect()
 }
 
-fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
+pub fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
     T::deserialize(raw).map_err(|e| Error::Input(format!("{flag}: {e}")))
 }
 
@@ -173,8 +175,32 @@ pub fn hair_cards(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Erro
 
 /// A lofted shell, with a receipt of the defaults it took and the skin it lost.
 pub fn garment_shell(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
-    let edited = shell(tree, path, &typed("shell", raw)?)?;
-    Ok(generation_receipt(GARMENT.name, tree, &edited, path, "shell", raw)?.into_edit(edited))
+    let shell_value: kata_garment::Shell = typed("shell", raw)?;
+    let edited = shell(tree, path, &shell_value)?;
+    let mut receipt = generation_receipt(GARMENT.name, tree, &edited, path, "shell", raw)?;
+    let audit = kata_garment::audit(
+        part(tree, shell_value.body.as_str())?,
+        &shell_value,
+        part(&edited, path)?,
+    )
+    .map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    let body = &shell_value.body;
+    if audit.unknown > 0 {
+        receipt.warnings.push(format!(
+            "{path}: clearance unverified for {} of {} vertices: {body} is an open surface, so it has no signed \
+             distance; {} of them lie behind its face normals",
+            audit.unknown, audit.vertices, audit.behind
+        ));
+    }
+    if audit.short > 0 {
+        receipt.warnings.push(format!(
+            "{path}: {} of {} vertices are closer to {body} than their clearance or behind it, by up to {:.2} mm",
+            audit.short,
+            audit.vertices,
+            -audit.margin * 1000.0
+        ));
+    }
+    Ok(receipt.with("clearance", audit).into_edit(edited))
 }
 
 fn cards(tree: &PartTree, path: &str, group: &kata_hair::Group) -> Result<PartTree, Error> {
@@ -219,7 +245,7 @@ fn shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<Par
     )
 }
 
-fn generated(
+pub fn generated(
     tree: PartTree,
     path: SemanticPath,
     mut mesh: Mesh,
@@ -303,7 +329,7 @@ pub fn generation_receipt(
     Ok(receipt)
 }
 
-fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
+pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
@@ -314,7 +340,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn defaults_used(input: &Value, resolved: &Value) -> Value {
+pub fn defaults_used(input: &Value, resolved: &Value) -> Value {
     let mut defaults = serde_json::Map::new();
     if let Value::Object(object) = resolved {
         for (key, value) in object {
@@ -333,7 +359,7 @@ fn defaults_used(input: &Value, resolved: &Value) -> Value {
     Value::Object(defaults)
 }
 
-fn defaults<T: Serialize + DeserializeOwned>(input: &Value) -> Value {
+pub fn defaults<T: Serialize + DeserializeOwned>(input: &Value) -> Value {
     let resolved: T = serde_json::from_value(input.clone()).expect("required parameters");
     defaults_used(input, &json!(resolved))
 }

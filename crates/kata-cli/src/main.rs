@@ -47,6 +47,30 @@ const VERBS: &[Verb] = &[
         flags: &["parent", "chains"],
     },
     Verb {
+        words: "surface panels",
+        ops: &["surface_panels", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "pattern"],
+    },
+    Verb {
+        words: "surface section",
+        ops: &["surface_section", "load"],
+        positional: &["file"],
+        flags: &["path", "plane"],
+    },
+    Verb {
+        words: "surface review",
+        ops: &["surface_review", "load"],
+        positional: &["file"],
+        flags: &["path", "review"],
+    },
+    Verb {
+        words: "surface settle",
+        ops: &["surface_settle", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "settings"],
+    },
+    Verb {
         words: "hair cards",
         ops: &["hair_cards", "load", "save"],
         positional: &["file", "out"],
@@ -336,7 +360,7 @@ const VERBS: &[Verb] = &[
         words: "model verify",
         ops: &["verify", "load"],
         positional: &["old", "new"],
-        flags: &["expect", "check", "control_set", "format"],
+        flags: &["expect", "check", "control_set", "detail", "format"],
     },
     Verb {
         words: "skeleton get",
@@ -366,7 +390,22 @@ const VERBS: &[Verb] = &[
         words: "check run",
         ops: &["check", "load"],
         positional: &["file"],
-        flags: &["poses", "mapping", "relations", "touch", "baseline", "format"],
+        flags: &[
+            "poses",
+            "mapping",
+            "relations",
+            "touch",
+            "baseline",
+            "top",
+            "detail",
+            "format",
+        ],
+    },
+    Verb {
+        words: "check triage",
+        ops: &["triage", "load"],
+        positional: &["file", "report"],
+        flags: &["poses", "mapping", "views", "top", "backend", "format"],
     },
     Verb {
         words: "check conform",
@@ -398,7 +437,20 @@ const VERBS: &[Verb] = &[
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
+            "lighting", "shading",
         ],
+    },
+    Verb {
+        words: "view shading",
+        ops: &["default_shading"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "view shading-check",
+        ops: &["load_shading"],
+        positional: &["manifest"],
+        flags: &[],
     },
     Verb {
         words: "view video-defaults",
@@ -610,9 +662,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
         "expression check" => kata_ops::expression::check(&load(positional[0])?, json_flag(&flags, "expressions")?),
-        "expression bind" | "layer bind" | "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
-            modeling(verb.words, &load(positional[0])?, &positional, &flags)?
-        }
+        words if MODELING.contains(&words) => modeling(words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
             emit(positional[1], &kata_ops::glb(&tree)?)?;
@@ -625,6 +675,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
+        "view shading" => kata_ops::shading::default_shading()?,
+        "view shading-check" => json!(kata_ops::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "view video" => video(&load, &positional, &flags)?,
         "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
@@ -633,6 +685,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
+        "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
         "check layers" => kata_ops::param::layer_check(
             &load(positional[0])?,
@@ -762,11 +815,50 @@ fn records(rows: &impl serde::Serialize) -> Value {
     serde_json::from_str(&json).expect("records parse")
 }
 
+const MODELING: &[&str] = &[
+    "surface panels",
+    "surface section",
+    "surface review",
+    "surface settle",
+    "layer bind",
+    "expression bind",
+    "hair cards",
+    "garment shell",
+    "surface closest",
+    "skin transfer",
+];
+
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let path = flags
         .get("path")
         .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
     let flag = match verb {
+        "surface panels" => {
+            return written(
+                files[1],
+                &kata_ops::surface::surface_panels(tree, path, &needed(flags, "pattern", verb)?)?,
+            );
+        }
+        "surface section" => {
+            return Ok(kata_ops::surface::surface_section(
+                tree,
+                path,
+                &needed(flags, "plane", verb)?,
+            )?);
+        }
+        "surface review" => {
+            return Ok(kata_ops::surface::surface_review(
+                tree,
+                path,
+                &needed(flags, "review", verb)?,
+            )?);
+        }
+        "surface settle" => {
+            return written(
+                files[1],
+                &kata_ops::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
+            );
+        }
         "expression bind" => {
             return written(
                 files[1],
@@ -824,7 +916,14 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
     let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
-    let verdict = kata_ops::verify(old, new, &expect, json_flag(flags, "check")?.as_ref(), &set)?;
+    let verdict = kata_ops::verify(
+        old,
+        new,
+        &expect,
+        json_flag(flags, "check")?.as_ref(),
+        &set,
+        json_flag(flags, "detail")?.unwrap_or_default(),
+    )?;
     let output = render(&records(&verdict), format)?;
     if verdict.met {
         Ok(output)
@@ -1157,6 +1256,8 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         crop: json_flag(flags, "crop")?,
         backend: named(flags, "backend")?,
         mapping: json_flag(flags, "mapping")?,
+        lighting: name_or_json(flags, "lighting")?,
+        shading: shading_flag(flags)?,
     };
     let channel = flags
         .get("channel")
@@ -1245,17 +1346,50 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         json_flag(flags, "relations")?.as_ref(),
         json_flag(flags, "touch")?,
         json_flag(flags, "baseline")?.as_ref(),
+        kata_ops::Show {
+            top: json_flag(flags, "top")?,
+            detail: json_flag(flags, "detail")?.unwrap_or_default(),
+        },
     )?;
-    let data = if format == "json" {
-        records(&report)
-    } else {
-        records(
+    reported(&report, format)
+}
+
+fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+    let report = std::fs::read_to_string(report).map_err(|source| Error::Io {
+        file: report.to_owned(),
+        source,
+    })?;
+    let (poses, mapping, views) = (
+        json_flag(flags, "poses")?,
+        json_flag(flags, "mapping")?,
+        json_flag::<Vec<String>>(flags, "views")?,
+    );
+    let request = kata_ops::TriageRequest {
+        poses: poses.as_ref(),
+        mapping: mapping.as_ref(),
+        views: views.as_deref(),
+        top: json_flag(flags, "top")?,
+        backend: named(flags, "backend")?,
+    };
+    reported(
+        &kata_ops::triage(tree, &kata_ops::from_json("report", &report)?, &request)?,
+        format,
+    )
+}
+
+fn reported(report: &kata_ops::CheckReport, format: &str) -> Result<String, Failure> {
+    let data = match format {
+        "json" => records(report),
+        _ if report.findings.is_empty() => {
+            records(&report.issues.iter().map(kata_ops::CheckIssue::row).collect::<Vec<_>>())
+        }
+        _ => records(
             &report
                 .findings
                 .iter()
                 .map(kata_ops::CheckFinding::row)
                 .collect::<Vec<_>>(),
-        )
+        ),
     };
     let output = render(&data, format)?;
     let worse = report
@@ -1313,6 +1447,32 @@ fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe
         kata_ops::recipe(text)?
     };
     Ok(Some(recipe))
+}
+
+/// A built-in program by name, or a manifest file whose source sits beside it.
+fn shading_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::ShadingChoice>, Failure> {
+    let Some(text) = flags.get("shading") else {
+        return Ok(None);
+    };
+    if !Path::new(text).is_file() {
+        return Ok(Some(kata_ops::ShadingChoice::Named(text.clone())));
+    }
+    let program = kata_ops::shading::load_file(Path::new(text))?;
+    Ok(Some(kata_ops::from_json(
+        "--shading",
+        &json!({"manifest": program.manifest, "source": program.source}).to_string(),
+    )?))
+}
+
+/// A name, or a value inline or in a file.
+fn name_or_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    match flags.get(flag) {
+        Some(text) if !inline(text) && !Path::new(text).is_file() => Ok(Some(kata_ops::from_json(
+            &format!("--{flag}"),
+            &json!(text).to_string(),
+        )?)),
+        _ => json_flag(flags, flag),
+    }
 }
 
 /// Inline when it looks like JSON (an object, array, string or scalar), else a file.
@@ -1550,7 +1710,8 @@ mod tests {
                     || verb.positional.contains(&param.name)
                     || (param.name == "character" && reads)
                     || (param.name == "channels" && flags.contains(&"channel"))
-                    || (param.name == "out" && verb.positional.contains(&"mp4"));
+                    || (param.name == "out" && verb.positional.contains(&"mp4"))
+                    || (param.name == "source" && verb.positional.contains(&"manifest"));
                 if !reached {
                     gaps.push(format!("{}.{} has no flag in kata {}", op.name, param.name, verb.words));
                 }

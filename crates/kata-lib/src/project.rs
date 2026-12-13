@@ -11,6 +11,9 @@ pub struct Projection {
     pub anchor: Anchor,
     pub distance: f32,
     pub signed_distance: Option<f32>,
+    /// The point is on the back side of the closest face, by its winding; the side test an open surface has.
+    #[serde(skip)]
+    pub behind: bool,
 }
 
 pub struct Projector {
@@ -62,17 +65,39 @@ impl Projector {
 
     #[must_use]
     pub fn closest(&self, point: [f32; 3]) -> Projection {
+        self.project(point).0
+    }
+
+    fn project(&self, point: [f32; 3]) -> (Projection, u32) {
         let p = Vector::from(point);
         let (hit, (id, location)) = self.surface.project_local_point_and_get_location(p, false);
         let distance = p.distance(hit.point);
-        Projection {
-            point: hit.point.into(),
-            anchor: Anchor {
-                face: self.faces.as_ref().map_or(id, |faces| faces[id as usize]),
-                barycentric: location.barycentric_coordinates().expect("non-solid query"),
+        let behind = self
+            .surface
+            .triangle(id)
+            .normal()
+            .is_some_and(|normal| (p - hit.point).dot(normal) < 0.0);
+        (
+            Projection {
+                point: hit.point.into(),
+                anchor: Anchor {
+                    face: self.faces.as_ref().map_or(id, |faces| faces[id as usize]),
+                    barycentric: location.barycentric_coordinates().expect("non-solid query"),
+                },
+                distance,
+                signed_distance: self.closed.then_some(if hit.is_inside { -distance } else { distance }),
+                behind,
             },
-            distance,
-            signed_distance: self.closed.then_some(if hit.is_inside { -distance } else { distance }),
-        }
+            id,
+        )
+    }
+
+    /// Winding normal of the selected geometric face, independent of shading normals.
+    #[must_use]
+    pub fn oriented(&self, point: [f32; 3]) -> (Projection, Option<glam::Vec3>) {
+        let (hit, id) = self.project(point);
+        let tri = self.surface.triangle(id);
+        let [a, b, c] = [tri.a, tri.b, tri.c].map(|p| glam::Vec3::from_array(p.to_array()));
+        (hit, (b - a).cross(c - a).try_normalize())
     }
 }

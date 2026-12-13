@@ -75,7 +75,7 @@ edit.save("variant.glb")
 
 The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
 
-## Hair and garment strips
+## Hair sheets and garment panels
 
 The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.
 
@@ -92,6 +92,7 @@ group = {
             "points": [[0.08, 1.65, -0.06], [0.15, 1.54, -0.12], [0.13, 1.32, -0.17]],
             "width": [0.015, 0.045, 0.002],
             "thickness": 0.009,
+            "section": [[-1, 0], [-0.3, 1], [0.6, 0.5], [1, -0.2]],
             "twist": [0, 10, 30],
         },
         "flyaway": {"points": [[0.08, 1.65, -0.06], [0.18, 1.42, -0.13]], "width": 0.004},
@@ -115,11 +116,47 @@ print(dressed.part("hair.locks").regions["fringe"])
 print(dressed.part("dress.skirt").source["op"])
 ```
 
-- Width, thickness, twist and clearance accept a number or one value per point. Lengths are meters and angles are degrees. Each card starts across +X projected onto the guide's normal plane. Set `across` to choose another direction. Nonzero thickness sweeps an ellipse with `sides` segments. See the group defaults in `kata.spec()` or `kata hair cards --help`.
+- Width, thickness, twist and clearance accept a number or one value per point. Lengths are meters and angles are degrees. Each card starts across +X projected onto the guide's normal plane. Set `across` to choose another direction. A guide with `section` sweeps an open profile in half-width and half-thickness units. Without a profile, nonzero thickness sweeps an ellipse with `sides` segments. Cards carry the root-to-tip UV direction in `_HAIR_FLOW`. See the group defaults in `kata.spec()` or `kata hair cards --help`.
 - The first guide in each chain places the joints at equal arc intervals. The example creates `hair.locks.tail.root` and `hair.locks.tail.bend`. Both listed guides share the chain, and `fringe` follows the head. Give a chain one guide for independent control. Omit head and chains for unskinned cards.
 - Loft rows have matching columns. U runs across a row and V runs down the rows. Ends stay open. The seam repeats at U=1 unless you pass `open=True`. Set `region` to restrict fitting and skin transfer to named faces of the body. Larger layer numbers denote outer layers.
 - Clearance moves close vertices away from the nearest surface and preserves loose spans. Closed, outward-wound bodies supply a sign. On open regions, place the rows on the desired side. At contact the row direction crossed with the column direction gives the offset direction. Check the result for face crossings and deformation in poses.
 - The generated part's `source` holds the operation and resolved parameters, including defaults. Reuse `part.source["params"]["shell"]` to change a loft. New arrays and edits to generated data get `{"op": "agent", "params": {}}`. You can also supply your own source.
+
+### Sew pieces, then check the pose
+
+Each panel is a 3D grid in meters. The cross product of the down-row and across-column directions points out. This example assumes a left thigh joint named `Thigh.L` and splits the skirt above into two charts. One seam ends early to leave a slit. Use the same construction with `hair=True` for locks that meet at the roots and split at their tips.
+
+```python
+rings = [row["points"] for row in shell["rows"]]
+pattern = {
+    "body": "body",
+    "panels": {
+        "a": {"rows": [ring[:25] for ring in rings]},
+        "b": {"rows": [ring[24:] + ring[:1] for ring in rings]},
+    },
+    "seams": [
+        [{"panel": "a", "edge": "right"}, {"panel": "b", "edge": "left"}],
+        [{"panel": "b", "edge": "right", "range": [0, 1]}, {"panel": "a", "edge": "left", "range": [0, 1]}],
+    ],
+}
+pattern["panels"]["b"]["rows"][-1][-1] = [-0.01, *rings[-1][0][1:]]
+skirt = kata.surface_panels(haired, "dress.skirt", pattern)
+contacts = [{"part": "body", "side": "normal", "clearance": 0.003, "reach": 0.02}]
+step = {"name": "step", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -45}}}
+review = kata.surface_review(skirt, "dress.skirt", {"poses": [step], "contacts": contacts})
+print(skirt.receipt["charts"], review["frames"])
+solve = {"iterations": 8, "contacts": contacts, "bend": 0.2, "centroids": True}
+edit = kata.surface_settle(skirt, "dress.skirt", {"pose": step, "morph": "fit", "solve": solve})
+print(edit.receipt["before"], edit.receipt["after"])
+preview = kata.pose(edit, edit.receipt["pose"])
+```
+
+- For a fitted profile, `kata.surface_section(ch, "body", {"origin": [0, 1, 0], "normal": [0, 1, 0], "rays": [[0, 0, 1]]})` returns cut segments with face IDs and sorted distances per ray. Check for misses and multiple hits. For trim, replace a panel's `rows` with `"band": {"points": centers, "width": 0.01, "offset": 0.002}`. The band projects onto `body` or its named `region`.
+- Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, adjust `blend` as below and call `follow` after shape changes.
+- Test poses from the character's rig. Inspect strict crossings separately from sampled vertex and centroid gaps. Default `closed` reports unknown on open surfaces. Use `normal` or `reverse` when local winding is trustworthy. Optional `reach` excludes distant gap samples. Strain measures absolute change in principal stretches relative to bind.
+- Solve from inner to outer with each contact part frozen. Use `mobility` to pin vertices and `initial` to supply a starting shape in the measured frame. Inspect self-crossings and strain after each solve. Omitting both `pose` and `morph` edits bind positions and updates anchor offsets. A posed solve adds a position morph and returns the pose that drives it. Pass that pose into the next layer's solve and save it alongside the native GLB. Inspect the export receipt for losses.
+
+Use `kata surface section|panels|review|settle --help` for the CLI. See [the synthetic tests](tests/test_surfaces.py) for panel, contact and corrective examples.
 
 ### Skin across both legs
 

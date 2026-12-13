@@ -25,21 +25,38 @@ def pairs(report: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     return [(f["pose"], f["kind"], f["a"]["path"], f["b"]["path"]) for f in report["findings"]]
 
 
-def test_relations_are_data_that_save_keeps(sample_glb: Path, tmp_path: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    edited = character.with_relations(RELATIONS)
-    assert kata.diff(character, edited).created == [
-        "relations/allowed_contacts",
-        "relations/rigid_attachments",
+def test_issues_group_findings_and_findings_are_opt_in(sample_glb: Path) -> None:
+    character = crossed(sample_glb).with_relations(RELATIONS)
+    report = kata.check(character, poses=POSES)
+    assert "findings" not in report
+    assert report["totals"]["findings"] == {"intersection": 2, "contact": 2, "detached": 1}
+    assert [(i["kind"], i["a"]["path"], i["b"]["path"]) for i in report["issues"]][:2] == [
+        ("detached", "body", "hips"),
+        ("intersection", "body", "hair.tail"),
     ]
-    edited.save(tmp_path / "out.glb")
-    reloaded, report = kata.load(tmp_path / "out.glb")
-    assert (reloaded.relations, report.losses) == (RELATIONS, [])
+    first = report["issues"][1]
+    assert (sorted(first["poses"]), first["rest"], first["worst"]) == (["nod", "rest"], first["poses"]["rest"], "rest")
+    assert all("faces" not in issue["a"] for issue in report["issues"])
+    brief = kata.check(character, poses=POSES, top=1)
+    assert (len(brief["issues"]), brief["omitted"]) == (1, len(report["issues"]) - 1)
+    with pytest.raises(ValueError, match="top 0"):
+        kata.check(character, poses=POSES, baseline=brief)
+    assert kata.check(character, poses=POSES, detail=True)["findings"]
+
+
+def test_triage_ranks_issues_by_pixels_shown(sample_glb: Path) -> None:
+    character = crossed(sample_glb)
+    report = kata.check(character, poses=POSES, detail=True)
+    ranked = kata.triage(character, report, poses=POSES, views=["front"], top=1, backend="cpu")
+    assert (len(ranked["issues"]), ranked["omitted"], "findings" in ranked) == (1, len(report["issues"]) - 1, False)
+    assert all(isinstance(issue["visible"], int) for issue in ranked["issues"])
+    with pytest.raises(ValueError, match="detail"):
+        kata.triage(character, kata.check(character, poses=POSES), poses=POSES, backend="cpu")
 
 
 def test_check_locates_pairs_detachments_and_deltas(sample_glb: Path) -> None:
     character = crossed(sample_glb).with_relations(RELATIONS)
-    report = kata.check(character, poses=POSES)
+    report = kata.check(character, poses=POSES, detail=True)
     assert report["coverage"]["poses"] == ["rest", "nod"]
     assert pairs(report) == [
         ("rest", "intersection", "body", "hair.tail"),
@@ -51,7 +68,7 @@ def test_check_locates_pairs_detachments_and_deltas(sample_glb: Path) -> None:
     assert report["problems"] == 3
     assert report["findings"][-1]["a"]["joints"] == ["head"]
     later = kata.check(character.without_part("hair.tail"), poses=POSES, baseline=report)
-    assert (later["delta"]["decreased"], later["delta"]["increased"]) == (2, 0)
+    assert (later["delta"]["decreased"], later["delta"]["increased"]) == (1, 0)
     assert kata.check(character, poses=POSES, relations={})["problems"] == 4
 
 
@@ -60,7 +77,7 @@ def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sa
     names = [pose["name"] for pose in kata.default_poses()["poses"]]
     bare = kata.check(character)
     assert bare["coverage"]["poses"] == ["rest"]
-    assert [d.split(":")[0] for d in bare["defaults"]] == ["touch", "poses", "relations", "mapping"]
+    assert [d.split(":")[0] for d in bare["defaults"]] == ["touch", "poses", "relations", "mapping", "top"]
     mapped = kata.check(character, mapping=MAPPING, relations={})
     assert mapped["coverage"]["poses"] == [
         "rest",
@@ -72,7 +89,7 @@ def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sa
     ]
     skipped = [skip["what"] for skip in mapped["coverage"]["skipped_poses"]]
     assert sorted(mapped["coverage"]["poses"] + skipped) == sorted(names)
-    assert [d.split(":")[0] for d in mapped["defaults"]] == ["touch", "poses"]
+    assert [d.split(":")[0] for d in mapped["defaults"]] == ["touch", "poses", "top"]
 
 
 def test_wrong_shapes_say_where(sample_glb: Path) -> None:
@@ -100,8 +117,8 @@ def test_cli_check_prints_the_report_and_exits_3_on_problems(
     table = run("check", "run", "crossed.glb", "--poses=poses.json", "--baseline=base.json", "--format=csv")
     assert table.returncode == 0, "nothing rose against the baseline"
     lines = table.stdout.splitlines()
-    assert lines[0].split(",")[:4] == ["pose", "kind", "a", "a_faces"]
-    assert len(lines) == 1 + len(report["findings"])
+    assert lines[0].split(",")[:4] == ["kind", "a", "a_regions", "a_joints"]
+    assert len(lines) == 1 + len(report["issues"])
     assert {len(line.split(",")) for line in lines} == {len(lines[0].split(","))}
     assert cli_json("check", "poses") == kata.default_poses()
     assert cli_json("check", "thresholds") == kata.default_thresholds()

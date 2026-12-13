@@ -32,6 +32,7 @@ __all__ = [
     "conform",
     "default_poses",
     "default_recipes",
+    "default_shading",
     "default_standard",
     "default_thresholds",
     "default_video",
@@ -55,6 +56,7 @@ __all__ = [
     "layer_check",
     "limit_weights",
     "load",
+    "load_shading",
     "merge_weights",
     "pack_weights",
     "param_check",
@@ -80,7 +82,12 @@ __all__ = [
     "sources",
     "spec",
     "strip",
+    "surface_panels",
+    "surface_review",
+    "surface_section",
+    "surface_settle",
     "transfer_weights",
+    "triage",
     "verify",
     "vertex_normals",
     "weld",
@@ -318,6 +325,10 @@ def transfer_weights(
 ) -> dict[str, NDArray[Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
+def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
+def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
+def surface_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
+def surface_settle(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
 def expression_bind(character: Character, path: str, profile: Mapping[str, Any] | None = None) -> Edit: ...
 def expression_check(
@@ -449,12 +460,26 @@ def review(
     hide: Sequence[str] | None = None,
     guide: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def default_shading() -> dict[str, Any]: ...
+def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def verify(
     old: Character,
     new: Character,
     expect: Mapping[str, Any],
     check: Mapping[str, Any] | None = None,
     control_set: Mapping[str, Any] | None = None,
+    *,
+    detail: bool = False,
+) -> dict[str, Any]: ...
+def triage(
+    character: Character,
+    report: Mapping[str, Any],
+    *,
+    poses: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    views: Sequence[str] | None = None,
+    top: int | None = None,
+    backend: str | None = None,
 ) -> dict[str, Any]: ...
 def conform(character: Character, profile: str, *, mapping: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def default_standard() -> dict[str, Any]: ...
@@ -506,6 +531,9 @@ def check(
     relations: Mapping[str, Any] | None = None,
     touch: float | None = None,
     baseline: Mapping[str, Any] | None = None,
+    *,
+    top: int | None = None,
+    detail: bool = False,
 ) -> dict[str, Any]: ...
 def render(
     character: Character,
@@ -521,6 +549,8 @@ def render(
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
     channels: Sequence[str] | None = None,
+    lighting: str | Mapping[str, Any] | None = None,
+    shading: str | Mapping[str, Any] | None = None,
 ) -> Render: ...
 def render_video(
     character: Character

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use kata_kernel::spec::{Measure, Point, measure};
@@ -24,7 +23,8 @@ pub const VERIFY: OpSpec = op(
      report, or when the report skipped poses and the count is within max; a report of another character is refused; \
      measures bound a measure of new (min, max) or its change from old (max_change), a measure being a name from the \
      control set or a measure value as deform_controls defines them; unknown where it cannot be measured. Changed means \
-     created, changed or removed",
+     created, changed or removed. Locations and the summary list the first few places (the bundled top, \
+     default_thresholds) and count the rest unless detail",
     &[
         param("old", "a character").of(CHARACTER_TY),
         param("new", "a character").of(CHARACTER_TY),
@@ -39,6 +39,10 @@ pub const VERIFY: OpSpec = op(
             .of(Ty::Object("CheckReport"))
             .optional(),
         SET_PARAM,
+        param("detail", "list every place and the whole summary, which can be long")
+            .of(Ty::Bool)
+            .or("False")
+            .keyword(),
     ],
     &[],
 )
@@ -141,7 +145,18 @@ const fn outcome(claim: String, status: Status, location: Vec<String>) -> Outcom
     }
 }
 
-fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -> Result<Outcome, Error> {
+/// The first `limit` places, all for 0, then how many more there are of `total`.
+fn counted(mut places: Vec<String>, limit: usize, total: usize) -> Vec<String> {
+    if limit > 0 && places.len() > limit {
+        places.truncate(limit);
+    }
+    if total > places.len() {
+        places.push(format!("+{} more", total - places.len()));
+    }
+    places
+}
+
+fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree, limit: usize) -> Result<Outcome, Error> {
     let name = format!("problems.max {}", claim.max);
     let Some(report) = check else {
         return Ok(Outcome {
@@ -182,13 +197,21 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -
         )
         .collect();
     let (status, location, reason) = if over || skipped.is_empty() {
-        let sites: BTreeSet<String> = report
-            .findings
+        let sites = report
+            .issues
             .iter()
-            .filter(|finding| over && kata_check::PROBLEMS.contains(&finding.kind))
-            .map(|finding| format!("{}: {} x {}", finding.pose, finding.a.path, finding.b.path))
-            .collect();
-        (decided(over), sites.into_iter().collect(), None)
+            .filter(|issue| over && kata_check::PROBLEMS.contains(&issue.kind))
+            .map(|issue| {
+                format!(
+                    "{} x {} ({:?}, {} in {})",
+                    issue.a.path, issue.b.path, issue.kind, issue.count, issue.worst
+                )
+            });
+        (
+            decided(over),
+            counted(sites.collect(), limit, report.totals.problem_issues()),
+            None,
+        )
     } else {
         let reason = format!(
             "check skipped {} poses or rigid attachments ({}), so problems there are not counted",
@@ -197,7 +220,11 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -
         );
         (
             Status::Unknown,
-            skipped.iter().map(|skip| skip.what.clone()).collect(),
+            counted(
+                skipped.iter().map(|skip| skip.what.clone()).collect(),
+                limit,
+                skipped.len(),
+            ),
             Some(reason),
         )
     };
@@ -345,7 +372,9 @@ pub fn verify(
     expect: &Expect,
     check: Option<&CheckReport>,
     set: &ControlSet,
+    detail: bool,
 ) -> Result<Verdict, Error> {
+    let limit = if detail { 0 } else { crate::thresholds()?.top };
     let difference = diff(old, new);
     let changed: Vec<(&String, &'static str)> = [
         (&difference.created, "created"),
@@ -369,7 +398,11 @@ pub fn verify(
         results.push(outcome(
             format!("may_change [{}]", allowed.join(", ")),
             decided(!surprises.is_empty()),
-            surprises.iter().map(|surprise| surprise.path.clone()).collect(),
+            counted(
+                surprises.iter().map(|surprise| surprise.path.clone()).collect(),
+                limit,
+                surprises.len(),
+            ),
         ));
         surprises
     });
@@ -386,11 +419,11 @@ pub fn verify(
         results.push(outcome(
             format!("must_change {pattern}"),
             decided(hits.is_empty()),
-            hits,
+            counted(hits.clone(), limit, hits.len()),
         ));
     }
     if let Some(claim) = &expect.problems {
-        results.push(problems(claim, check, new)?);
+        results.push(problems(claim, check, new, limit)?);
     }
     let problems = expect.problems.as_ref().zip(check).map(|(claim, report)| ProblemCount {
         count: report.problems,
