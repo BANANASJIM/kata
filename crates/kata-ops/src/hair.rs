@@ -1,0 +1,133 @@
+//! Named sheets retain a replayable layout even after a batch of edits.
+use kata_hair::sheet::{Batch, Built, Fan, Lock, Style};
+use kata_model::{EDIT_TY, OpSpec, Ty};
+use serde_json::{Value, json};
+
+use crate::modeling::{attached, defaults, defaults_used, flatten, generated, typed};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
+
+pub const LAYOUT: OpSpec = op(
+    "hair_layout",
+    "Loft editable two-rail locks into one hair sheet with one region and UV island per ID. \
+     Optionally start with a fan. Source stores the expanded controls.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "style",
+            "{scalp: {center, radii}, head: optional joint for local coordinates and rigid binding, \
+             material, layer, steps per interval, columns, locks: {ID: {left, right, tip, ridge, bulge, tilt, \
+             uv: [u0,v0,u1,v1], frozen}}, forks: [[a,b,k],...], fan}. Each rail is an equal-length list \
+             of XYZ controls. Control 0 is a scalp root in radii from center. Others and the common \
+             tip are head-local (bind world if no head). Down cross across faces out. bulge is rise / \
+             width. Optional ridge adds an XYZ midpoint offset in m per rail control. _HAIR_FLOW is \
+             UV direction along arc length. _HAIR_HIGHLIGHT is a bind tangent \
+             across the flow, tilt toward the tip. Fork joins a.right to b.left through control k \
+             inclusive, a wins unless b is frozen. Optional fan {count, arc: azimuth [from,to] from +Z \
+             toward +X, crown: scalp point, sweep: degrees, split: height at fork, hem: tip height, \
+             flare: extra radius, uv, bulge}. Heights in scalp radii. Give scalar or count values (count+1 for \
+             split). IDs fan.0 onward, explicit locks override. Receipt charts locate row-major vertices.",
+        )
+        .of(Ty::Object("HairStyle"))
+        .defaults(style_defaults)
+        .unit("m, degrees, scalp radii"),
+    ],
+    &["<path>/*", "relations/attachments"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input"])
+.examples(&[
+    "hair = kata.hair_layout(character, 'hair.bob', {'scalp': scalp, 'fan': {'count': 12, 'split': 0.2, 'hem': -0.6}})",
+]);
+
+pub const EDIT: OpSpec = op(
+    "hair_edit",
+    "Edit hair_layout controls in order, resample changed locks, refresh sheet normals and flow. \
+     Read receipt['rebuilt'] for resampled IDs and part.source for the new layout.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "batch",
+            "{edits: [{id, range: [first,last], set, delta, freeze: bool}], relayout: {fan, locks} as in \
+             hair_layout}. set then delta each take {tip: XYZ, left: XYZ, right: XYZ, ridge: XYZ, width: full span, \
+             depth: midpoint Z, bulge: rise / width, tilt: degrees}. Range selects rail controls inclusive, \
+             default all except root. Use [0,0] for scalp root XYZ. Width and depth follow edge edits. \
+             Tip, bulge, tilt, freeze apply to the lock. Shared edges update both locks. Freeze protects \
+             against relayout, explicit edits still work. Relayout runs last on existing IDs and \
+             keeps their fork graph. Use hair_layout for new IDs.",
+        )
+        .of(Ty::Object("HairBatch"))
+        .defaults(batch_defaults)
+        .unit("m, degrees, scalp radii"),
+    ],
+    &["<path>/*"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&["edit = kata.hair_edit(hair, 'hair.bob', {'edits': [{'id': 'fan.0', 'delta': {'tip': [0, 0.008, 0]}}]})"]);
+
+fn fan_defaults() -> Value {
+    defaults::<Fan>(&json!({"count":0,"split":0,"hem":0}))
+}
+
+fn style_defaults() -> Value {
+    let mut style = defaults::<Style>(&json!({"scalp":{"center":[0,0,0],"radii":[1,1,1]}}));
+    style["locks"]["*"] = defaults::<Lock>(&json!({"left":[],"right":[],"tip":[0,0,0]}));
+    style["fan"] = fan_defaults();
+    style
+}
+
+fn batch_defaults() -> Value {
+    let mut batch = defaults::<Batch>(&json!({}));
+    batch["relayout"]["fan"] = fan_defaults();
+    batch["relayout"]["locks"] = style_defaults()["locks"].take();
+    batch
+}
+
+fn finish(
+    tree: &PartTree,
+    path: &str,
+    style: &Style,
+    built: Built,
+    op: &'static str,
+    used: &Value,
+) -> Result<Edit, Error> {
+    let key = parse(path)?;
+    let value = generated(attached(tree.clone(), &key, None), key, built.mesh, &LAYOUT, style)?;
+    let mut receipt = Receipt::new(op, tree, &value)
+        .with("charts", built.charts)
+        .with("rebuilt", built.rebuilt);
+    flatten(
+        if op == EDIT.name { "batch" } else { "style" },
+        used,
+        &mut receipt.defaults,
+    );
+    Ok(receipt.into_edit(value))
+}
+
+pub fn layout(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let mut style: Style = typed("style", raw)?;
+    let used = defaults_used(raw, &json!(style));
+    style.resolve().map_err(input)?;
+    let built = style.build(tree.skeleton.as_ref(), None).map_err(input)?;
+    finish(tree, path, &style, built, LAYOUT.name, &used)
+}
+
+pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let batch: Batch = typed("batch", raw)?;
+    let mesh = part(tree, path)?;
+    let source = mesh
+        .source
+        .as_ref()
+        .filter(|src| src.op == LAYOUT.name)
+        .ok_or_else(|| input(format!("{path}: edit the hair_layout value before baking or binding")))?;
+    let old: Style = typed("source.style", &source.params["style"])?;
+    let mut style = old.clone();
+    style.material.clone_from(&mesh.material);
+    style.layer = mesh.layer;
+    style.edit(&batch).map_err(input)?;
+    let built = style.build(tree.skeleton.as_ref(), Some((&old, mesh))).map_err(input)?;
+    finish(tree, path, &style, built, EDIT.name, &defaults_used(raw, &json!(batch)))
+}

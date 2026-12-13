@@ -1,5 +1,6 @@
 //! Geometry review: the tools of `kata_view::review` over characters, plus the default combined review.
 
+pub mod hair;
 use std::collections::BTreeMap;
 
 use kata_model::{PartTree, SemanticPath};

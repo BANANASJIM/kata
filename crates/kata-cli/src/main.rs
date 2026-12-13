@@ -71,6 +71,18 @@ const VERBS: &[Verb] = &[
         flags: &["path", "settings"],
     },
     Verb {
+        words: "hair layout",
+        ops: &["hair_layout", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "style"],
+    },
+    Verb {
+        words: "hair edit",
+        ops: &["hair_edit", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "batch"],
+    },
+    Verb {
         words: "hair cards",
         ops: &["hair_cards", "load", "save"],
         positional: &["file", "out"],
@@ -243,6 +255,12 @@ const VERBS: &[Verb] = &[
         ops: &["anatomy", "load"],
         positional: &["file"],
         flags: &["target", "parts", "hints", "standard"],
+    },
+    Verb {
+        words: "hair review",
+        ops: &["hair_review", "load"],
+        positional: &["file", "png"],
+        flags: &["path", "reference", "views", "mode", "size", "backend", "features"],
     },
     Verb {
         words: "review depth",
@@ -709,7 +727,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "review ranges" => {
             kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
         }
-        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" => {
+        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" | "hair review" => {
             review(verb.words, &load(positional[0])?, &positional, &flags, &load)?
         }
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
@@ -822,6 +840,8 @@ const MODELING: &[&str] = &[
     "surface settle",
     "layer bind",
     "expression bind",
+    "hair layout",
+    "hair edit",
     "hair cards",
     "garment shell",
     "surface closest",
@@ -871,6 +891,8 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
                 &kata_ops::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
             );
         }
+        "hair layout" => "style",
+        "hair edit" => "batch",
         "hair cards" => "group",
         "garment shell" => "shell",
         _ => {
@@ -884,10 +906,11 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         }
     };
     let raw: Value = needed(flags, flag, verb)?;
-    let edit = if flag == "group" {
-        kata_ops::hair_cards(tree, path, &raw)?
-    } else {
-        kata_ops::garment_shell(tree, path, &raw)?
+    let edit = match flag {
+        "style" => kata_ops::hair::layout(tree, path, &raw)?,
+        "batch" => kata_ops::hair::edit(tree, path, &raw)?,
+        "group" => kata_ops::hair_cards(tree, path, &raw)?,
+        _ => kata_ops::garment_shell(tree, path, &raw)?,
     };
     written(files[1], &edit)
 }
@@ -987,7 +1010,7 @@ fn review(
 ) -> Result<Value, Failure> {
     let reference = match words {
         "review depth" | "review overlay" | "review metrics" => Some(load(files[1])?),
-        "review run" => flags.get("reference").map(|file| load(file)).transpose()?,
+        "review run" | "hair review" => flags.get("reference").map(|file| load(file)).transpose()?,
         _ => None,
     };
     let view: Option<Value> = flags
@@ -1029,6 +1052,17 @@ fn review(
         hide: hide.as_deref(),
     };
     Ok(match words {
+        "hair review" => written_png(
+            files[1],
+            kata_ops::review::hair::review(
+                tree,
+                flags
+                    .get("path")
+                    .ok_or_else(|| Failure::Usage("hair review needs --path=PART".into()))?,
+                flags.get("mode").map_or("color", String::as_str),
+                &request,
+            )?,
+        )?,
         "review depth" => written_png(files[2], kata_ops::review::depth(tree, &request)?)?,
         "review overlay" => written_png(files[2], kata_ops::review::overlay(tree, &request)?)?,
         "review metrics" => kata_ops::review::metrics(tree, &request)?,

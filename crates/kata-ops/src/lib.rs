@@ -5,6 +5,7 @@ mod diff;
 pub mod edits;
 pub mod expression;
 pub mod face;
+pub mod hair;
 pub mod layer;
 mod modeling;
 pub mod param;

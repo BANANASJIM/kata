@@ -51,6 +51,9 @@ __all__ = [
     "follow",
     "garment_shell",
     "hair_cards",
+    "hair_edit",
+    "hair_layout",
+    "hair_review",
     "intersecting_faces",
     "layer_bind",
     "layer_check",
@@ -324,6 +327,19 @@ def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
+def hair_layout(character: Character, path: str, style: Mapping[str, Any]) -> Edit: ...
+def hair_edit(character: Character, path: str, batch: Mapping[str, Any]) -> Edit: ...
+def hair_review(
+    character: Character,
+    path: str,
+    reference: Character | None = None,
+    *,
+    mode: str = "color",
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    features: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
 def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...

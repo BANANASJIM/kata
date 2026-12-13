@@ -2045,6 +2045,55 @@ fn layer_bind<'py>(
 }
 
 #[pyfunction]
+fn hair_layout<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    style: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let style: serde_json::Value = from_python(style, "style")?;
+    let edit = py
+        .detach(|| kata_ops::hair::layout(&character.0, path, &style))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, path, reference=None, *, mode="color", views=None, size=None, backend=None, features=None))]
+#[allow(clippy::too_many_arguments)]
+fn hair_review<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    reference: Option<&Character>,
+    mode: &str,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    features: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let args = review_args(views, None, features, None, size, backend, None)?;
+    let (png, data) = py
+        .detach(|| kata_ops::review::hair::review(&character.0, path, mode, &args.request(reference)))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
+#[pyfunction]
+fn hair_edit<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    batch: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let batch: serde_json::Value = from_python(batch, "batch")?;
+    let edit = py
+        .detach(|| kata_ops::hair::edit(&character.0, path, &batch))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
 fn hair_cards<'py>(
     py: Python<'py>,
     character: &Character,
@@ -2363,6 +2412,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(surface_review, module)?)?;
     module.add_function(wrap_pyfunction!(surface_settle, module)?)?;
     module.add_function(wrap_pyfunction!(layer_bind, module)?)?;
+    module.add_function(wrap_pyfunction!(hair_layout, module)?)?;
+    module.add_function(wrap_pyfunction!(hair_edit, module)?)?;
+    module.add_function(wrap_pyfunction!(hair_review, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_function(wrap_pyfunction!(range_guide, module)?)?;

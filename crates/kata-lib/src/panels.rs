@@ -51,6 +51,22 @@ pub struct Chart {
     columns: usize,
 }
 
+impl Chart {
+    /// Vertex and rootward/tipward neighbours, with one-sided differences at each end.
+    pub fn along(&self) -> impl Iterator<Item = (usize, usize, usize)> {
+        let end = self.start + self.rows * self.columns;
+        (self.start..end).map(move |i| {
+            let a = if i < self.start + self.columns {
+                i
+            } else {
+                i - self.columns
+            };
+            let b = if i + self.columns >= end { i } else { i + self.columns };
+            (i, a, b)
+        })
+    }
+}
+
 pub type Layout = BTreeMap<SemanticPath, Chart>;
 
 fn boundary(layout: &Layout, edge: &Boundary) -> Result<Vec<usize>, String> {
@@ -262,9 +278,7 @@ pub fn sheets(
         }
         regions.insert(name.to_string(), face_range(start, strip.indices.len())?);
         if hair {
-            for i in 0..c.rows * c.columns {
-                let a = c.start + if i < c.columns { i } else { i - c.columns };
-                let b = c.start + if i / c.columns == c.rows - 1 { i } else { i + c.columns };
+            for (_, a, b) in c.along() {
                 flow.extend(
                     (Vec2::from(strip.uvs[b]) - Vec2::from(strip.uvs[a]))
                         .normalize_or_zero()
