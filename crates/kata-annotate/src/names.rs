@@ -114,10 +114,7 @@ impl Matcher {
     pub fn new(map: &SourceMap, standard: &Standard) -> Result<Self, Error> {
         let expand = |key: &str, aliases: &[String]| -> Result<Vec<(String, Vec<Regex>)>, Error> {
             if !key.contains("{S}") {
-                let tokens = key
-                    .split('.')
-                    .find(|segment| standard.skeleton.sides.contains_key(*segment))
-                    .and_then(|segment| map.sides.get(segment));
+                let tokens = standard.side_segment(key).and_then(|segment| map.sides.get(segment));
                 let regexes = aliases
                     .iter()
                     .map(|alias| {

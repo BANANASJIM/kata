@@ -254,7 +254,7 @@ pub fn generation_receipt(
         .as_ref()
         .ok_or_else(|| Error::Input(format!("{path} has no source")))?;
     flatten(flag, &defaults_used(raw, &source.params[flag]), &mut receipt.defaults);
-    if let Some(loss) = mesh.attributes.get(kata_garment::DROPPED_WEIGHT) {
+    if let Some(loss) = mesh.attributes.get(kata_model::DROPPED_WEIGHT) {
         let unweighted = mesh
             .weights
             .iter()
@@ -270,7 +270,7 @@ pub fn generation_receipt(
         if dropped > 0.0 {
             receipt.losses.push(format!(
                 "{path}: weight {dropped} beyond four joints dropped (per vertex in {})",
-                kata_garment::DROPPED_WEIGHT
+                kata_model::DROPPED_WEIGHT
             ));
         }
         receipt = receipt.with("skin", json!({"unweighted": unweighted, "dropped": dropped}));

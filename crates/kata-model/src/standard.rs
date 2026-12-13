@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use crate::within;
@@ -26,6 +27,7 @@ pub struct Standard {
     pub parts: BTreeMap<String, PartType>,
     pub expressions: Expressions,
     pub inference: Inference,
+    pub geometry: Geometry,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -173,6 +175,162 @@ pub struct NoseRule {
     pub apart: f32,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Geometry {
+    pub status: String,
+    pub paths: Vec<String>,
+    pub parts: Vec<PartRule>,
+    pub method: Method,
+    pub metrics: IndexMap<String, Metric>,
+    pub profiles: BTreeMap<String, Profile>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartRule {
+    pub kind: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub regions: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Method {
+    pub frame: FrameRule,
+    pub chin: Chin,
+    pub crown: Crown,
+    pub secondary: Vec<String>,
+    pub ground: Vec<String>,
+    pub segments: BTreeMap<String, Vec<String>>,
+    pub widths: Widths,
+    pub jaw: Jaw,
+    pub loops: Loops,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameRule {
+    pub front: Vec<[String; 2]>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Chin {
+    pub kind: String,
+    pub midline: f64,
+    pub front_percentile: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crown {
+    pub joint: String,
+    pub hair: String,
+    pub scalp: String,
+    pub face: String,
+    pub column_width: f64,
+    pub column_depth: f64,
+    pub front_percentile: f64,
+    pub skull_fraction: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Widths {
+    pub band: f64,
+    pub percentile: f64,
+    pub min_points: usize,
+    pub min_vertices: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jaw {
+    pub level: f64,
+    pub band: f64,
+    pub min_points: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Loops {
+    pub ring_depth: usize,
+    pub ring_tolerance: usize,
+    pub interior_regions: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metric {
+    pub family: String,
+    pub unit: Unit,
+    pub definition: String,
+    #[serde(default)]
+    pub joints: Vec<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub segment: Option<String>,
+    #[serde(default)]
+    pub rows: Option<Rows>,
+    #[serde(default)]
+    pub landmarks: Vec<String>,
+}
+
+/// Search rows between `from` and `to` as fractions of the thigh-to-shoulder reach above the thigh joints; `above`
+/// and `below` keep only the rows beyond those fractions.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rows {
+    pub count: usize,
+    pub from: f64,
+    pub to: f64,
+    #[serde(default)]
+    pub above: Option<f64>,
+    #[serde(default)]
+    pub below: Option<f64>,
+    #[serde(default)]
+    pub narrowest: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Unit {
+    #[serde(rename = "m")]
+    Meters,
+    #[serde(rename = "H")]
+    Head,
+    #[serde(rename = "S")]
+    Stature,
+    #[serde(rename = "ratio")]
+    Ratio,
+    #[serde(rename = "count")]
+    Count,
+    #[serde(rename = "deg")]
+    Degrees,
+    #[serde(rename = "fraction")]
+    Fraction,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    #[serde(default)]
+    pub inherits: Option<String>,
+    pub source: String,
+    pub items: BTreeMap<String, Option<Band>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Band {
+    pub target: f64,
+    pub band: [Option<f64>; 2],
+    pub source: String,
+}
+
 impl Standard {
     #[must_use]
     pub fn joint(&self, name: &str) -> Option<&Joint> {
@@ -207,8 +365,13 @@ impl Standard {
     }
 
     #[must_use]
-    pub fn side(&self, name: &str) -> Option<f32> {
+    pub fn side_segment<'a>(&self, name: &'a str) -> Option<&'a str> {
         name.split('.')
-            .find_map(|segment| self.skeleton.sides.get(segment).copied())
+            .find(|segment| self.skeleton.sides.contains_key(*segment))
+    }
+
+    #[must_use]
+    pub fn side(&self, name: &str) -> Option<f32> {
+        self.skeleton.sides.get(self.side_segment(name)?).copied()
     }
 }

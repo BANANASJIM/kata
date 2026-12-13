@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_kernel::weights::merged;
-use kata_kernel::{Aimed, rest_to, world_matrices};
+use kata_kernel::{Aimed, facing_sign, joint_positions, rest_to};
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::source::{SourceMap, source, sources};
@@ -73,32 +73,7 @@ pub fn export(
             humanoid.len()
         ),
     );
-    let backward = match (
-        &tree.skeleton,
-        humanoid.get(&profile.facing.left),
-        humanoid.get(&profile.facing.right),
-    ) {
-        (Some(skeleton), Some(&left), Some(&right)) => {
-            let worlds = world_matrices(skeleton);
-            worlds[left][0][3] < worlds[right][0][3]
-        }
-        _ => false,
-    };
-    if backward {
-        entry(
-            &mut manifest,
-            Kind::Suspect,
-            "skeleton",
-            format!(
-                "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
-                 and export does not turn it (annotate does), so viewers show it from behind; rest-pose directions \
-                 are mirrored to match",
-                kata(profile, &profile.facing.left),
-                kata(profile, &profile.facing.right),
-                profile.name
-            ),
-        );
-    }
+    let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
     let tree = &rest(tree, profile, &humanoid, backward, &mut manifest);
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
@@ -160,6 +135,43 @@ pub fn export(
     Ok((built.to_glb()?, manifest))
 }
 
+fn faces_backward(
+    tree: &PartTree,
+    profile: &Profile,
+    humanoid: &BTreeMap<String, usize>,
+    manifest: &mut Manifest,
+) -> Result<bool, Error> {
+    let edge = edge(profile)?;
+    let joint = |name: &str| {
+        let (bone, _) = edge.humanoid.iter().find(|(_, kata)| *kata == name)?;
+        humanoid.get(bone).copied()
+    };
+    let pair = standard()
+        .skeleton
+        .facing
+        .pairs
+        .iter()
+        .find_map(|[left, right]| Some(([left, right], [joint(left)?, joint(right)?])));
+    let (Some(skeleton), Some(([left, right], joints))) = (&tree.skeleton, pair) else {
+        return Ok(false);
+    };
+    let backward = facing_sign(&joint_positions(skeleton), joints) < 0.0;
+    if backward {
+        entry(
+            manifest,
+            Kind::Suspect,
+            "skeleton",
+            format!(
+                "the character faces -Z: {left} lies at -X of {right}, as in VRM 0.x files; {} expects it to face +Z \
+                 and export does not turn it (annotate does), so viewers show it from behind; rest-pose directions \
+                 are mirrored to match",
+                profile.name
+            ),
+        );
+    }
+    Ok(backward)
+}
+
 fn rest(
     tree: &PartTree,
     profile: &Profile,
@@ -170,7 +182,6 @@ fn rest(
     if tree.skeleton.is_none() {
         return tree.clone();
     }
-    let facing = |[x, y, z]: [f32; 3]| if backward { [-x, y, -z] } else { [x, y, z] };
     let rest = &profile.rest;
     let (aims, unmapped): (Vec<&Aim>, Vec<&Aim>) = rest
         .aims
@@ -179,7 +190,12 @@ fn rest(
         .partition(|aim| humanoid.contains_key(&aim.toward));
     let targets: Vec<_> = aims
         .iter()
-        .map(|aim| ([humanoid[&aim.bone], humanoid[&aim.toward]], facing(aim.direction)))
+        .map(|aim| {
+            (
+                [humanoid[&aim.bone], humanoid[&aim.toward]],
+                mirrored(aim.direction, backward),
+            )
+        })
         .collect();
     let rested = rest_to(tree, &targets, rest.tolerance);
     let results = &rested.results;
@@ -228,12 +244,24 @@ fn rest(
         };
         entry(manifest, kind, "rest pose", notes.join("; "));
     }
-    let worlds = world_matrices(rested.tree.skeleton.as_ref().expect("aimed skeleton"));
-    let at = |bone: &String| {
-        let world = worlds[humanoid[bone]];
-        Vec3::new(world[0][3], world[1][3], world[2][3])
-    };
-    for plane in &rest.planes {
+    plane_notes(&rested.tree, profile, humanoid, backward, manifest);
+    rested.tree
+}
+
+const fn mirrored([x, y, z]: [f32; 3], backward: bool) -> [f32; 3] {
+    if backward { [-x, y, -z] } else { [x, y, z] }
+}
+
+fn plane_notes(
+    tree: &PartTree,
+    profile: &Profile,
+    humanoid: &BTreeMap<String, usize>,
+    backward: bool,
+    manifest: &mut Manifest,
+) {
+    let positions = joint_positions(tree.skeleton.as_ref().expect("a skeleton"));
+    let at = |bone: &String| positions[humanoid[bone]];
+    for plane in &profile.rest.planes {
         if !plane.bones.iter().all(|bone| humanoid.contains_key(bone)) {
             continue;
         }
@@ -241,8 +269,10 @@ fn rest(
         let Some(normal) = (first - origin).cross(second - origin).try_normalize() else {
             continue;
         };
-        let degrees = normal.angle_between(Vec3::from(facing(plane.normal))).to_degrees();
-        if degrees > rest.plane_tolerance {
+        let degrees = normal
+            .angle_between(Vec3::from(mirrored(plane.normal, backward)))
+            .to_degrees();
+        if degrees > profile.rest.plane_tolerance {
             entry(
                 manifest,
                 Kind::Suspect,
@@ -256,12 +286,11 @@ fn rest(
                         .collect::<Vec<_>>()
                         .join(", "),
                     profile.name,
-                    rest.name
+                    profile.rest.name
                 ),
             );
         }
     }
-    rested.tree
 }
 
 fn edge(profile: &Profile) -> Result<&'static SourceMap, Error> {
@@ -334,8 +363,26 @@ fn humanoid(
             joints.join(", ")
         ));
     }
+    check_mapped(profile, &mapped, &joints)?;
+    let index: BTreeMap<String, usize> = mapped
+        .iter()
+        .map(|(bone, joint)| {
+            (
+                (*bone).to_owned(),
+                joints
+                    .iter()
+                    .position(|name| name == joint)
+                    .expect("mapped joints were checked"),
+            )
+        })
+        .collect();
+    check_hierarchy(tree, profile, &index)?;
+    Ok(index)
+}
+
+fn check_mapped(profile: &Profile, mapped: &BTreeMap<&str, &str>, joints: &[&str]) -> Result<(), Error> {
     let mut by_joint: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (bone, joint) in &mapped {
+    for (bone, joint) in mapped {
         by_joint.entry(joint).or_default().push(kata(profile, bone));
     }
     if let Some((joint, bones)) = by_joint.iter().find(|(_, bones)| bones.len() > 1) {
@@ -369,20 +416,7 @@ fn humanoid(
             named(profile, parent)
         ));
     }
-    let index: BTreeMap<String, usize> = mapped
-        .iter()
-        .map(|(bone, joint)| {
-            (
-                (*bone).to_owned(),
-                joints
-                    .iter()
-                    .position(|name| name == joint)
-                    .expect("mapped joints were checked"),
-            )
-        })
-        .collect();
-    check_hierarchy(tree, profile, &index)?;
-    Ok(index)
+    Ok(())
 }
 
 fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, usize>) -> Result<(), Error> {
@@ -390,7 +424,6 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
     let joints: Vec<&str> =
         skeleton.map_or_else(Vec::new, |skeleton| skeleton.names.iter().map(String::as_str).collect());
     let by_name: BTreeMap<&str, &Bone> = profile.humanoid.iter().map(|bone| (bone.name.as_str(), bone)).collect();
-    let parents = skeleton.map_or(&[][..], |skeleton| &skeleton.parents);
     let scales = skeleton.map_or(&[][..], |skeleton| &skeleton.scales);
     for (bone, &joint) in index {
         let scale = scales[joint];
@@ -412,10 +445,7 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
             above = by_name[parent].parent.as_deref();
         }
         let Some(ancestor) = above else { continue };
-        let below = std::iter::successors(usize::try_from(parents[joint]).ok(), |&up| {
-            usize::try_from(parents[up]).ok()
-        })
-        .any(|up| up == index[ancestor]);
+        let below = skeleton.is_some_and(|skeleton| skeleton.ancestors(joint).any(|up| up == index[ancestor]));
         if !below {
             return invalid(format!(
                 "humanoid bone {} (joint {}) must be below {} (joint {}) in the skeleton",

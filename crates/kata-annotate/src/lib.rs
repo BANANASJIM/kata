@@ -9,7 +9,7 @@ mod roles;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use kata_kernel::world_matrices;
+use kata_kernel::joint_positions;
 use kata_model::source::{SourceMap, sources};
 use kata_model::standard::standard;
 use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath, Source};
@@ -301,11 +301,11 @@ fn part_items(
 
 fn midline(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &kata_model::standard::Standard) -> f32 {
     let Some(skeleton) = &tree.skeleton else { return 0.0 };
-    let worlds = world_matrices(skeleton);
+    let positions = joint_positions(skeleton);
     let root = standard.skeleton.joints.iter().find(|joint| joint.parent.is_none());
     root.and_then(|root| bones.get(&root.name))
-        .and_then(|joint| skeleton.names.iter().position(|known| known == joint))
-        .map_or(0.0, |joint| worlds[joint][0][3])
+        .and_then(|joint| skeleton.index(joint))
+        .map_or(0.0, |joint| positions[joint].x)
 }
 
 fn paths(

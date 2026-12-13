@@ -15,16 +15,6 @@ pub struct Joints {
     pub standard: Vec<Option<String>>,
 }
 
-fn ancestors(skeleton: &Skeleton, joint: usize) -> impl Iterator<Item = usize> + '_ {
-    std::iter::successors(usize::try_from(skeleton.parents[joint]).ok(), |&up| {
-        usize::try_from(skeleton.parents[up]).ok()
-    })
-}
-
-fn index(skeleton: &Skeleton, name: &str) -> Option<usize> {
-    skeleton.names.iter().position(|joint| joint == name)
-}
-
 fn mapped_above<'a>(standard: &'a Standard, bones: &BTreeMap<String, usize>, name: &str) -> Option<(&'a str, usize)> {
     let mut parent = standard.joint(name)?.parent.as_deref();
     while let Some(up) = parent {
@@ -52,7 +42,7 @@ pub fn infer(
         let above = mapped_above(standard, &at, &joint.name);
         let fits = |candidate: usize| {
             !at.values().any(|&taken| taken == candidate)
-                && above.is_none_or(|(_, parent)| ancestors(skeleton, candidate).any(|up| up == parent))
+                && above.is_none_or(|(_, parent)| skeleton.ancestors(candidate).any(|up| up == parent))
         };
         let hit = matcher.aliases(&joint.name).iter().find_map(|alias| {
             (0..2).find_map(|pass| {
@@ -75,7 +65,7 @@ pub fn map(skeleton: &Skeleton, authored: &Mapping, matcher: &Matcher, map: &Sou
     let mut bones: BTreeMap<String, String> = authored
         .bones
         .iter()
-        .filter(|(_, joint)| index(skeleton, joint).is_some())
+        .filter(|(_, joint)| skeleton.index(joint).is_some())
         .map(|(name, joint)| (name.clone(), joint.clone()))
         .collect();
     let seed = seed(skeleton, &bones);
@@ -135,8 +125,8 @@ fn place_secondary(
     let under = |joint: usize, name: &str| {
         bones
             .get(name)
-            .and_then(|target| index(skeleton, target))
-            .is_some_and(|target| ancestors(skeleton, joint).any(|up| up == target))
+            .and_then(|target| skeleton.index(target))
+            .is_some_and(|target| skeleton.ancestors(joint).any(|up| up == target))
     };
     let placed: Vec<(String, String)> = skeleton
         .names
@@ -172,14 +162,14 @@ fn classes(skeleton: &Skeleton, names: &[Option<String>], standard: &Standard) -
         )
     };
     (0..skeleton.names.len())
-        .map(|joint| own(joint).or_else(|| ancestors(skeleton, joint).find_map(own)))
+        .map(|joint| own(joint).or_else(|| skeleton.ancestors(joint).find_map(own)))
         .collect()
 }
 
 pub fn seed(skeleton: &Skeleton, bones: &BTreeMap<String, String>) -> BTreeMap<String, usize> {
     bones
         .iter()
-        .filter_map(|(name, joint)| Some((name.clone(), index(skeleton, joint)?)))
+        .filter_map(|(name, joint)| Some((name.clone(), skeleton.index(joint)?)))
         .collect()
 }
 

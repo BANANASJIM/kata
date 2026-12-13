@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
-use kata_kernel::world_matrices;
+use kata_kernel::joint_positions;
 use kata_lib::mesh::boundary_loops;
 use kata_model::standard::{FaceRules, Standard};
 use kata_model::{Anchor, Mesh, PartTree, SemanticPath};
@@ -37,15 +37,11 @@ pub struct Landmarks<'a> {
 impl<'a> Landmarks<'a> {
     pub fn new(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &'a Standard) -> Self {
         let joints = tree.skeleton.as_ref().map_or_else(BTreeMap::new, |skeleton| {
-            let worlds = world_matrices(skeleton);
+            let positions = joint_positions(skeleton);
             bones
                 .iter()
                 .filter(|(name, _)| standard.joint(name).is_some())
-                .filter_map(|(name, joint)| {
-                    let at = skeleton.names.iter().position(|known| known == joint)?;
-                    let world = worlds[at];
-                    Some((name.clone(), Vec3::new(world[0][3], world[1][3], world[2][3])))
-                })
+                .filter_map(|(name, joint)| Some((name.clone(), positions[skeleton.index(joint)?])))
                 .collect()
         });
         Self {
@@ -122,10 +118,7 @@ impl<'a> Landmarks<'a> {
                     } else {
                         regions
                             .get(scope)
-                            .into_iter()
-                            .flatten()
-                            .flat_map(|&face| mesh.indices[face as usize])
-                            .collect()
+                            .map_or_default(|faces| mesh.face_vertices(faces).into_iter().collect())
                     };
                     vertices.into_iter().map(move |vertex| (path, *mesh, vertex))
                 })
@@ -152,17 +145,11 @@ impl<'a> Landmarks<'a> {
         let sides: Vec<(String, Vec<u32>)> = regions
             .iter()
             .filter_map(|(region, faces)| {
-                let side = region
-                    .split('.')
-                    .find(|segment| self.standard.skeleton.sides.contains_key(*segment))?;
+                let side = self.standard.side_segment(region)?;
                 Some((format!("{name}.{side}"), faces.clone()))
             })
             .collect();
-        let own = path
-            .as_str()
-            .split('.')
-            .find(|segment| self.standard.skeleton.sides.contains_key(*segment))
-            .map(str::to_owned);
+        let own = self.standard.side_segment(path.as_str()).map(str::to_owned);
         let groups = if sides.is_empty() {
             let faces = (0..mesh.indices.len())
                 .map(|f| u32::try_from(f).expect("fits"))
@@ -203,9 +190,7 @@ impl<'a> Landmarks<'a> {
             return Some((left, right));
         }
         let center = |joint: &str| {
-            let side = joint
-                .split('.')
-                .find(|segment| self.standard.skeleton.sides.contains_key(*segment))?;
+            let side = self.standard.side_segment(joint)?;
             let points = self.centroids.get(side)?;
             #[allow(clippy::cast_precision_loss)]
             let mean = points.iter().sum::<Vec3>() / points.len() as f32;

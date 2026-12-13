@@ -442,11 +442,8 @@ fn detached(
     posed: &Evaluated,
     pose: &str,
 ) -> Option<Finding> {
-    let joints = &tree.skeleton.as_ref().expect("attachments resolve to joints").names;
-    let joint = joints
-        .iter()
-        .position(|name| *name == attachment.joint)
-        .expect("resolved joint");
+    let skeleton = tree.skeleton.as_ref().expect("attachments resolve to joints");
+    let joint = skeleton.index(&attachment.joint).expect("resolved joint");
     let expected = carry(
         &shaped.positions[&attachment.part],
         &shaped.joints[joint],
@@ -456,12 +453,7 @@ fn detached(
     let mesh = &tree.parts[&attachment.part];
     let scope: BTreeSet<u32> = attachment.region.as_ref().map_or_else(
         || (0..u32::try_from(actual.len()).expect("vertex counts fit u32")).collect(),
-        |region| {
-            mesh.regions[region]
-                .iter()
-                .flat_map(|&face| mesh.indices[face as usize])
-                .collect()
-        },
+        |region| mesh.face_vertices(&mesh.regions[region]),
     );
     let drift: Vec<(u32, f32)> = scope
         .into_iter()

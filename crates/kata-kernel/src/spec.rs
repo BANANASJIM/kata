@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use glam::{Mat3, Mat4, Vec3};
 use kata_model::{Anchor, LEFT, Mesh, PartTree, SemanticPath, UP};
@@ -207,7 +207,7 @@ pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result
         let known: Vec<_> = mesh.regions.keys().map(String::as_str).collect();
         FieldError(format!("no region {name} on {path}; regions: {}", known.join(", ")))
     })?;
-    let vertices: BTreeSet<u32> = faces.iter().flat_map(|&face| mesh.indices[face as usize]).collect();
+    let vertices = mesh.face_vertices(faces);
     Ok(vertices
         .into_iter()
         .map(|vertex| Vec3::from(mesh.positions[vertex as usize]))

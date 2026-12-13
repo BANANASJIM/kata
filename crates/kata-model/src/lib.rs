@@ -5,7 +5,7 @@ pub mod source;
 pub mod standard;
 mod validate;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,7 @@ pub struct Attachment {
 
 pub const ANCHOR: &str = "_ANCHOR";
 pub const OFFSET: &str = "_OFFSET";
+pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -246,4 +247,24 @@ pub struct KataFile {
     pub mapping: Mapping,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<u32>,
+}
+
+impl Skeleton {
+    #[must_use]
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|joint| joint == name)
+    }
+
+    pub fn ancestors(&self, joint: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(usize::try_from(self.parents[joint]).ok(), |&up| {
+            usize::try_from(self.parents[up]).ok()
+        })
+    }
+}
+
+impl Mesh {
+    #[must_use]
+    pub fn face_vertices(&self, faces: &[u32]) -> BTreeSet<u32> {
+        faces.iter().flat_map(|&face| self.indices[face as usize]).collect()
+    }
 }

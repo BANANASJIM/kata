@@ -313,10 +313,7 @@ fn regions(
         .collect();
     let humanoid = |joint: usize| -> Option<&str> {
         std::iter::once(joint)
-            .chain(std::iter::successors(
-                usize::try_from(skeleton.parents[joint]).ok(),
-                |&up| usize::try_from(skeleton.parents[up]).ok(),
-            ))
+            .chain(skeleton.ancestors(joint))
             .find_map(|joint| {
                 let name = joints.standard[joint].as_deref()?;
                 standard.joint(name).and_then(|_| group_of.get(name).copied())

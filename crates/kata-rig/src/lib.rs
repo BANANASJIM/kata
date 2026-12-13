@@ -110,7 +110,7 @@ pub fn retarget(
             target.names.join(", ")
         )));
     }
-    let position = |name: &String| target.names.iter().position(|known| known == name);
+    let position = |name: &String| target.index(name);
     let into: Vec<Option<usize>> = (0..skeleton.names.len())
         .map(|joint| {
             lineage(&skeleton.parents, joint).find_map(|joint| joints.get(&skeleton.names[joint]).and_then(position))

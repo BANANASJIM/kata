@@ -61,7 +61,7 @@ fn the_rest_pose_carries_unskinned_parts_attached_to_a_turned_joint() {
         ..Mesh::default()
     };
     let mut tree = PartTree {
-        parts: [("accessory.hand".parse().expect("path"), ring)].into_iter().collect(),
+        parts: std::iter::once(("accessory.hand".parse().expect("path"), ring)).collect(),
         skeleton: Some(skeleton),
         ..PartTree::default()
     };
@@ -72,7 +72,10 @@ fn the_rest_pose_carries_unskinned_parts_attached_to_a_turned_joint() {
         tolerance: 0.001,
     });
     let mapping = Mapping {
-        bones: JOINTS.iter().map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned())).collect(),
+        bones: JOINTS
+            .iter()
+            .map(|(name, _, _)| ((*name).to_owned(), (*name).to_owned()))
+            .collect(),
         ..Mapping::default()
     };
     let meta = json!({"name": "Synthetic", "authors": ["tests"]});

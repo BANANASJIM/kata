@@ -3,8 +3,9 @@ mod subject;
 
 use std::collections::BTreeMap;
 
+use kata_model::standard::{Band, Geometry, Standard, Unit};
 use kata_model::{Mapping, PartTree};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 pub const REPORT_SCHEMA: u32 = 1;
 
@@ -14,160 +15,6 @@ pub enum Error {
     Profile(String, String),
     #[error("the standard is inconsistent: {0}")]
     Standard(String),
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Standard {
-    pub version: u32,
-    pub geometry: Geometry,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Geometry {
-    pub status: String,
-    pub paths: Vec<String>,
-    pub parts: Vec<PartRule>,
-    pub method: Method,
-    pub metrics: BTreeMap<String, Metric>,
-    pub profiles: BTreeMap<String, Profile>,
-    #[serde(skip)]
-    pub order: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PartRule {
-    pub kind: String,
-    #[serde(default)]
-    pub paths: Vec<String>,
-    #[serde(default)]
-    pub regions: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Method {
-    pub frame: FrameRule,
-    pub chin: Chin,
-    pub crown: Crown,
-    pub secondary: Vec<String>,
-    pub ground: Vec<String>,
-    pub segments: BTreeMap<String, Vec<String>>,
-    pub widths: Widths,
-    pub jaw: Jaw,
-    pub loops: Loops,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FrameRule {
-    pub left: [String; 2],
-    pub front: Vec<[String; 2]>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Chin {
-    pub kind: String,
-    pub midline: f64,
-    pub front_percentile: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Crown {
-    pub joint: String,
-    pub hair: String,
-    pub scalp: String,
-    pub face: String,
-    pub column_width: f64,
-    pub column_depth: f64,
-    pub front_percentile: f64,
-    pub skull_fraction: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Widths {
-    pub rows: usize,
-    pub from: f64,
-    pub to: f64,
-    pub band: f64,
-    pub percentile: f64,
-    pub min_points: usize,
-    pub min_vertices: usize,
-    pub chest_above: f64,
-    pub waist_between: [f64; 2],
-    pub hip_rows: usize,
-    pub hip_reach: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Jaw {
-    pub level: f64,
-    pub band: f64,
-    pub min_points: usize,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Loops {
-    pub ring_depth: usize,
-    pub ring_tolerance: usize,
-    pub interior_regions: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Metric {
-    pub family: String,
-    pub unit: Unit,
-    pub definition: String,
-    #[serde(default)]
-    pub joints: Vec<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub segment: Option<String>,
-    #[serde(default)]
-    pub landmarks: Vec<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Unit {
-    #[serde(rename = "m")]
-    Meters,
-    #[serde(rename = "H")]
-    Head,
-    #[serde(rename = "S")]
-    Stature,
-    #[serde(rename = "ratio")]
-    Ratio,
-    #[serde(rename = "count")]
-    Count,
-    #[serde(rename = "deg")]
-    Degrees,
-    #[serde(rename = "fraction")]
-    Fraction,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Profile {
-    #[serde(default)]
-    pub inherits: Option<String>,
-    pub source: String,
-    pub items: BTreeMap<String, Option<Band>>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Band {
-    pub target: f64,
-    pub band: [Option<f64>; 2],
-    pub source: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -285,42 +132,23 @@ impl Item {
     }
 }
 
-impl Standard {
-    pub fn parse(text: &str) -> Result<Self, serde_json::Error> {
-        let mut standard: Self = serde_json::from_str(text)?;
-        let raw: serde_json::Value = serde_json::from_str(text)?;
-        standard.geometry.order = raw["geometry"]["metrics"]
-            .as_object()
-            .map_or_default(|metrics| metrics.keys().cloned().collect());
-        Ok(standard)
-    }
-
-    pub fn items(&self, profile: &str) -> Result<BTreeMap<String, Band>, Error> {
-        let profiles = &self.geometry.profiles;
-        let Some(chosen) = profiles.get(profile) else {
-            let names: Vec<_> = profiles.keys().map(String::as_str).collect();
-            return Err(Error::Profile(profile.into(), names.join(", ")));
+pub fn items(geometry: &Geometry, profile: &str) -> Result<BTreeMap<String, Band>, Error> {
+    let profiles = &geometry.profiles;
+    let Some(chosen) = profiles.get(profile) else {
+        let names: Vec<_> = profiles.keys().map(String::as_str).collect();
+        return Err(Error::Profile(profile.into(), names.join(", ")));
+    };
+    let mut items = chosen
+        .inherits
+        .as_ref()
+        .map_or_else(|| Ok(BTreeMap::new()), |parent| items(geometry, parent))?;
+    for (id, band) in &chosen.items {
+        match band {
+            Some(band) => items.insert(id.clone(), band.clone()),
+            None => items.remove(id),
         };
-        let mut items = match &chosen.inherits {
-            Some(parent) if parent == profile => {
-                return Err(Error::Standard(format!("profile {profile} inherits itself")));
-            }
-            Some(parent) => self.items(parent)?,
-            None => BTreeMap::new(),
-        };
-        for (id, band) in &chosen.items {
-            if !self.geometry.metrics.contains_key(id) {
-                return Err(Error::Standard(format!(
-                    "profile {profile} bands {id}, which metrics does not define"
-                )));
-            }
-            match band {
-                Some(band) => items.insert(id.clone(), band.clone()),
-                None => items.remove(id),
-            };
-        }
-        Ok(items)
     }
+    Ok(items)
 }
 
 pub fn conform(
@@ -329,14 +157,14 @@ pub fn conform(
     profile: &str,
     mapping: Option<&Mapping>,
 ) -> Result<Report, Error> {
-    let bands = standard.items(profile)?;
     let geometry = &standard.geometry;
-    let subject = subject::Subject::new(tree, geometry, mapping);
+    let bands = items(geometry, profile)?;
+    let subject = subject::Subject::new(tree, standard, mapping);
     let frame = measure::frame(&subject);
     let mut counts = Counts::default();
     let mut items = Vec::new();
-    for id in geometry.order.iter().filter(|id| bands.contains_key(*id)) {
-        let (metric, band) = (&geometry.metrics[id], &bands[id]);
+    for (id, metric) in &geometry.metrics {
+        let Some(band) = bands.get(id) else { continue };
         let measured = measure::metric(&subject, &frame, id, metric)
             .ok_or_else(|| Error::Standard(format!("metric {id} has no measurement in this Kata")))?;
         let item = measure::judge(id, metric, band, measured, &frame, &subject)?;

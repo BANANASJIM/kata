@@ -194,6 +194,21 @@ pub fn world_matrices(skeleton: &Skeleton) -> Column<[[f32; 4]; 4]> {
 }
 
 #[must_use]
+pub fn joint_positions(skeleton: &Skeleton) -> Vec<Vec3> {
+    worlds(skeleton).iter().map(|world| world.w_axis.truncate()).collect()
+}
+
+/// -1 when the character's left joint lies at -X of its right one (it faces -Z), else 1.
+#[must_use]
+pub fn facing_sign(positions: &[Vec3], [left, right]: [usize; 2]) -> f32 {
+    if positions[left].x < positions[right].x {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+#[must_use]
 pub fn carry(points: &[[f32; 3]], from: &[[f32; 4]; 4], to: &[[f32; 4]; 4]) -> Column<[f32; 3]> {
     let motion = matrix(to) * matrix(from).inverse();
     points
@@ -336,7 +351,7 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
             .rigid_attachments
             .iter()
             .find(|attachment| attachment.part == *path)
-            .and_then(|attachment| skeleton.names.iter().position(|known| *known == attachment.joint))
+            .and_then(|attachment| skeleton.index(&attachment.joint))
             .filter(|&joint| before[joint] != after[joint]);
         let Some(joint) = joint else {
             rested.left.push(path.clone());

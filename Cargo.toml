@@ -28,6 +28,7 @@ kata-rig = { path = "crates/kata-rig" }
 kata-annotate = { path = "crates/kata-annotate" }
 bytemuck = "1.25.2"
 glam = "0.33.12"
+indexmap = { version = "2.14.2", features = ["serde"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 font8x8 = { version = "0.3.1", default-features = false }
 gltf = { version = "1.4.1", features = ["extras", "names"] }

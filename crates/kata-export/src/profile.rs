@@ -18,7 +18,6 @@ pub struct Profile {
     pub expressions: Expressions,
     pub meta: MetaRules,
     pub rest: Rest,
-    pub facing: Facing,
     pub not_written: Vec<String>,
 }
 
@@ -46,13 +45,6 @@ pub struct Aim {
     pub bone: String,
     pub toward: String,
     pub direction: [f32; 3],
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Facing {
-    pub left: String,
-    pub right: String,
 }
 
 #[derive(Debug, Deserialize)]

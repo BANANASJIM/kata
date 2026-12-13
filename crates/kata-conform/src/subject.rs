@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use kata_model::standard::{Geometry, Standard};
 use kata_model::{Anchor, Mapping, Mesh, PartTree, SemanticPath, glob};
 
-use crate::{Evidence, Geometry};
+use crate::Evidence;
 
 pub type Point = [f64; 3];
 pub type Got<T> = Result<T, Vec<String>>;
@@ -66,7 +67,6 @@ fn wanted(geometry: &Geometry) -> BTreeSet<&String> {
         .flat_map(|metric| &metric.joints)
         .chain(method.segments.values().flatten())
         .chain(&method.ground)
-        .chain(&method.frame.left)
         .chain(method.frame.front.iter().flatten())
         .chain(std::iter::once(&method.crown.joint))
         .filter(|name| !name.contains('*'))
@@ -121,7 +121,8 @@ fn secondary(names: &[&str], patterns: &[String], mapping: Option<&Mapping>) -> 
 }
 
 impl<'a> Subject<'a> {
-    pub fn new(tree: &'a PartTree, geometry: &'a Geometry, mapping: Option<&Mapping>) -> Self {
+    pub fn new(tree: &'a PartTree, standard: &'a Standard, mapping: Option<&Mapping>) -> Self {
+        let geometry = &standard.geometry;
         let method = &geometry.method;
         let names: Vec<&str> = tree
             .skeleton
@@ -129,17 +130,19 @@ impl<'a> Subject<'a> {
             .map_or_default(|skeleton| skeleton.names.iter().map(String::as_str).collect());
         let (joints, unresolved) = resolve(&names, geometry, mapping);
         let springs = secondary(&names, &method.secondary, mapping);
-        let raw: Vec<Point> = tree.skeleton.as_ref().map_or_default(|skeleton| {
-            kata_kernel::world_matrices(skeleton)
-                .iter()
-                .map(|m| [m[0][3], m[1][3], m[2][3]].map(f64::from))
-                .collect()
-        });
+        let positions = tree.skeleton.as_ref().map_or_default(kata_kernel::joint_positions);
+        let raw: Vec<Point> = positions.iter().map(|point| point.to_array().map(f64::from)).collect();
         let at = |name: &str| joints.get(name).map(|(index, _)| raw[*index]);
         let frame = &method.frame;
         let mut flip = [1.0; 3];
-        if let (Some(left), Some(right)) = (at(&frame.left[0]), at(&frame.left[1])) {
-            flip[0] = sign(left[0] - right[0]);
+        if let Some(pair) = standard
+            .skeleton
+            .facing
+            .pairs
+            .iter()
+            .find_map(|[left, right]| Some([joints.get(left)?.0, joints.get(right)?.0]))
+        {
+            flip[0] = f64::from(kata_kernel::facing_sign(&positions, pair));
         }
         if let Some([back, ahead]) = frame
             .front

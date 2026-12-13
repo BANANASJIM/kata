@@ -483,7 +483,7 @@ pub fn measure(rig: &Rig, tree: &PartTree, positions: &Positions) -> Result<Meas
                     spec.region, rig.part
                 ))
             })?;
-            let vertices: BTreeSet<u32> = faces.iter().flat_map(|&face| mesh.indices[face as usize]).collect();
+            let vertices = mesh.face_vertices(faces);
             let points: Vec<Vec3> = vertices
                 .into_iter()
                 .map(|vertex| Vec3::from(positions[&rig.part][vertex as usize]))

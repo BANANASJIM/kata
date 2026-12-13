@@ -143,7 +143,7 @@ def test_export_sums_a_joint_named_in_two_slots(tmp_path: Path) -> None:
 
 def test_export_says_when_the_character_faces_minus_z() -> None:
     character = humanoid()
-    facing = "the character faces -Z: thigh.L lies at -X of thigh.R"
+    facing = "the character faces -Z: upper_arm.L lies at -X of upper_arm.R"
     _, receipt = kata.export(character, "vrm1", {"bones": BONES}, META)
     manifest = receipt["manifest"]
     assert not [entry for entry in manifest if entry["note"].startswith(facing)]

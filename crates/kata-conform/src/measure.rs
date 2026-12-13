@@ -3,7 +3,9 @@ use std::collections::BTreeSet;
 use kata_lib::mesh::{boundary_loops, position_remap};
 
 use crate::subject::{Got, Point, Subject, merge};
-use crate::{Band, Error, Evidence, Frame, Item, Metric, Status, Unit};
+use kata_model::standard::{Band, Metric, Unit};
+
+use crate::{Error, Evidence, Frame, Item, Status};
 
 #[derive(Clone, Copy)]
 pub enum Dim {
@@ -260,7 +262,7 @@ struct Opening {
     evidence: Evidence,
 }
 
-fn needed<'a>(what: &str, value: Option<&'a String>) -> Got<&'a String> {
+fn needed<'a, T>(what: &str, value: Option<&'a T>) -> Got<&'a T> {
     value.ok_or_else(|| vec![format!("the standard's metric gives no {what}")])
 }
 
@@ -388,26 +390,13 @@ fn widths(subject: &Subject, id: &str, metric: &Metric) -> Got<Measured> {
             owners.join(", ")
         )]);
     }
-    let hips = id == "hip_width";
-    let rows = if hips {
-        linspace(
-            rule.hip_reach.mul_add(-reach, leg),
-            rule.hip_reach.mul_add(reach, leg),
-            rule.hip_rows,
-        )
-    } else {
-        linspace(rule.from.mul_add(reach, leg), rule.to.mul_add(reach, leg), rule.rows)
-    };
+    let search = needed("rows", metric.rows.as_ref())?;
+    let at = |fraction: f64| fraction.mul_add(reach, leg);
+    let (above, below) = (search.above.map(at), search.below.map(at));
     let band = rule.band * reach;
-    let measured: Vec<(f64, f64, f64)> = rows
+    let measured: Vec<(f64, f64, f64)> = linspace(at(search.from), at(search.to), search.count)
         .iter()
-        .filter(|&&y| match id {
-            "chest_width" => y > rule.chest_above.mul_add(reach, leg),
-            "waist_width" => {
-                y > rule.waist_between[0].mul_add(reach, leg) && y < rule.waist_between[1].mul_add(reach, leg)
-            }
-            _ => true,
-        })
+        .filter(|&&y| above.is_none_or(|above| y > above) && below.is_none_or(|below| y < below))
         .filter_map(|&y| {
             let row: Vec<&Point> = points.iter().filter(|p| (p[1] - y).abs() < band).collect();
             let side = |sign: f64| -> Vec<f64> {
@@ -427,7 +416,7 @@ fn widths(subject: &Subject, id: &str, metric: &Metric) -> Got<Measured> {
             })
         })
         .collect();
-    let pick = if id == "waist_width" {
+    let pick = if search.narrowest {
         measured.iter().min_by(|a, b| a.0.total_cmp(&b.0))
     } else {
         measured.iter().max_by(|a, b| a.0.total_cmp(&b.0))

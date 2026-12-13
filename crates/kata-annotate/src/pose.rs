@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
-use kata_kernel::{Aimed, matrix, rest_to, rows, world_matrices};
+use kata_kernel::{Aimed, facing_sign, joint_positions, matrix, rest_to, rows};
 use kata_model::standard::Standard;
 use kata_model::{Attribute, Column, Mesh, Morph, PartTree, Skeleton};
 
@@ -76,18 +76,15 @@ pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Stan
     let Some(skeleton) = &tree.skeleton else {
         return (tree.clone(), Facing::default());
     };
-    let worlds = world_matrices(skeleton);
-    let x = |name: &str| {
-        let joint = skeleton.names.iter().position(|joint| Some(joint) == bones.get(name))?;
-        Some(worlds[joint][0][3])
-    };
+    let positions = joint_positions(skeleton);
+    let at = |name: &str| skeleton.index(bones.get(name)?);
     let decided = standard
         .skeleton
         .facing
         .pairs
         .iter()
-        .find_map(|[left, right]| Some((left, right, x(left)?, x(right)?)));
-    let Some((left, right, at_left, at_right)) = decided else {
+        .find_map(|[left, right]| Some((left, right, [at(left)?, at(right)?])));
+    let Some((left, right, joints)) = decided else {
         return (
             tree.clone(),
             Facing {
@@ -97,9 +94,10 @@ pub fn facing(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Stan
             },
         );
     };
-    let backward = at_left < at_right;
+    let backward = facing_sign(&positions, joints) < 0.0;
     let evidence = format!(
-        "{left} at x {at_left:.3}, {right} at x {at_right:.3}; the standard faces +Z with the character's left at +X"
+        "{left} at x {:.3}, {right} at x {:.3}; the standard faces +Z with the character's left at +X",
+        positions[joints[0]].x, positions[joints[1]].x
     );
     if !backward {
         return (
@@ -201,11 +199,7 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
         report.missing = rule.aims.iter().map(|aim| aim.joint.clone()).collect();
         return (tree.clone(), report);
     };
-    let at = |name: &str| {
-        bones
-            .get(name)
-            .and_then(|joint| skeleton.names.iter().position(|known| known == joint))
-    };
+    let at = |name: &str| skeleton.index(bones.get(name)?);
     let mut targets = Vec::new();
     let mut aimed_names = Vec::new();
     for aim in &rule.aims {

@@ -160,9 +160,7 @@ pub fn mean(points: impl ExactSizeIterator<Item = Vec3>) -> Vec3 {
 
 pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
     skeleton
-        .names
-        .iter()
-        .position(|known| known == name)
+        .index(name)
         .ok_or_else(|| FieldError(format!("no joint {name}; joints: {}", skeleton.names.join(", "))))
 }
 

@@ -6,10 +6,8 @@ use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
-use kata_model::{Attribute, Mesh, SemanticPath};
+use kata_model::{Attribute, DROPPED_WEIGHT, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
-
-pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

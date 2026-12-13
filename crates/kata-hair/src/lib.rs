@@ -45,7 +45,7 @@ pub struct Guide {
 }
 
 const fn default_across() -> [f32; 3] {
-    Vec3::X.to_array()
+    kata_model::LEFT
 }
 
 const fn default_sides() -> u16 {
@@ -219,7 +219,7 @@ pub fn cards(
         .as_ref()
         .map(|name| {
             let i = skeleton
-                .and_then(|s| s.names.iter().position(|n| n == name))
+                .and_then(|s| s.index(name))
                 .ok_or_else(|| format!("no head joint {name}; name a joint in the skeleton"))?;
             u16::try_from(i).map_err(|e| e.to_string())
         })

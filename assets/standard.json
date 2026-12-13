@@ -381,7 +381,6 @@
     ],
     "method": {
       "frame": {
-        "left": ["upper_arm.L", "upper_arm.R"],
         "front": [["foot.L", "toes.L"], ["foot.R", "toes.R"], ["head", "eye.L"]]
       },
       "chin": {"kind": "face", "midline": 0.12, "front_percentile": 50},
@@ -404,17 +403,10 @@
         "hips": ["pelvis", "spine", "chest", "upper_chest", "thigh.L", "thigh.R"]
       },
       "widths": {
-        "rows": 60,
-        "from": 0.05,
-        "to": 0.98,
         "band": 0.03,
         "percentile": 98,
         "min_points": 5,
-        "min_vertices": 50,
-        "chest_above": 0.55,
-        "waist_between": [0.15, 0.75],
-        "hip_rows": 40,
-        "hip_reach": 0.25
+        "min_vertices": 50
       },
       "jaw": {"level": 0.15, "band": 0.04, "min_points": 5},
       "loops": {
@@ -489,7 +481,8 @@
         "definition": "widest skin row in the upper part of the torso span (thigh joints to upper-arm joints)",
         "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
         "kind": "skin",
-        "segment": "torso"
+        "segment": "torso",
+        "rows": {"count": 60, "from": 0.05, "to": 0.98, "above": 0.55}
       },
       "waist_width": {
         "family": "proportion",
@@ -497,7 +490,8 @@
         "definition": "narrowest skin row in the middle of the torso span",
         "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
         "kind": "skin",
-        "segment": "torso"
+        "segment": "torso",
+        "rows": {"count": 60, "from": 0.05, "to": 0.98, "above": 0.15, "below": 0.75, "narrowest": true}
       },
       "hip_width": {
         "family": "proportion",
@@ -505,7 +499,8 @@
         "definition": "widest skin row around the thigh joints",
         "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
         "kind": "skin",
-        "segment": "hips"
+        "segment": "hips",
+        "rows": {"count": 40, "from": -0.25, "to": 0.25}
       },
       "leg_length": {
         "family": "proportion",

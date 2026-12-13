@@ -104,6 +104,5 @@
       {"name": "right palm (toward -Y)", "bones": ["rightHand", "rightIndexProximal", "rightLittleProximal"], "normal": [0, -1, 0]}
     ]
   },
-  "facing": {"left": "leftUpperLeg", "right": "rightUpperLeg"},
   "notWritten": ["springBone", "lookAt", "firstPerson"]
 }
