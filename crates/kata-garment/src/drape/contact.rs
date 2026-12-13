@@ -12,6 +12,7 @@ type Triangle = [Vec3; 3];
 #[derive(Clone, Copy)]
 struct Closest {
     distance: f32,
+    margin: f32,
     gap: Vec3,
     weights: [[f32; 3]; 2],
 }
@@ -24,15 +25,20 @@ const fn basis(i: usize) -> [f32; 3] {
 
 // For disjoint faces the minimum is a vertex/triangle or an interior
 // edge/edge pair. Parallel edges are covered by the vertex queries.
-fn closest(a: Triangle, b: Triangle) -> Closest {
+fn closest(a: Triangle, b: Triangle, shared: Option<[[usize; 3]; 2]>) -> Closest {
+    let tolerance = a.into_iter().chain(b).map(|p| p.abs().max_element()).fold(0., f32::max) * f32::EPSILON;
     let mut best = Closest {
-        distance: a[0].distance(b[0]),
+        margin: tolerance,
+        distance: if shared.is_some() {
+            f32::INFINITY
+        } else {
+            a[0].distance(b[0])
+        },
         gap: a[0] - b[0],
         weights: [basis(0); 2],
     };
     // Parallel overlapping faces can have many equally close witnesses.
     // Keep the first feature when their separation differs by roundoff.
-    let tolerance = a.into_iter().chain(b).map(|p| p.abs().max_element()).fold(0., f32::max) * f32::EPSILON;
     let mut witness = best.distance;
     let mut test = |gap: Vec3, weights| {
         let d = gap.length();
@@ -46,6 +52,9 @@ fn closest(a: Triangle, b: Triangle) -> Closest {
     };
     for (side, (p, q)) in [(a, b), (b, a)].into_iter().enumerate() {
         for (i, x) in p.into_iter().enumerate() {
+            if shared.is_some_and(|ids| ids[1 - side].contains(&ids[side][i])) {
+                continue;
+            }
             let w = triangle_weights(q, x);
             let foot = q[0] * w[0] + q[1] * w[1] + q[2] * w[2];
             if side == 0 {
@@ -58,6 +67,12 @@ fn closest(a: Triangle, b: Triangle) -> Closest {
     for i in 0..3 {
         let u = a[(i + 1) % 3] - a[i];
         for j in 0..3 {
+            if let Some([p, q]) = shared {
+                let other = [q[j], q[(j + 1) % 3]];
+                if other.contains(&p[i]) || other.contains(&p[(i + 1) % 3]) {
+                    continue;
+                }
+            }
             let v = b[(j + 1) % 3] - b[j];
             let cross = u.cross(v);
             let det = cross.length_squared();
@@ -164,12 +179,27 @@ pub(super) fn limits(
         if !ids.iter().any(|&i| free[i]) && !other.is_some_and(|tri| tri.iter().any(|&i| free[i])) {
             return;
         }
-        let near = closest(ids.map(|i| x[i]), q);
-        let dist = near.distance;
-        if dist == 0.0 || dist >= search {
+        // Faces incident to one crease vertex can still pass through
+        // each other. Exclude incident features only. Bound the motion
+        // without applying thickness forces within a vertex fan.
+        let shared = other
+            .filter(|tri| ids.iter().any(|v| tri.contains(v)))
+            .map(|tri| [ids, tri]);
+        let near = closest(ids.map(|i| x[i]), q, shared);
+        // Reserve one ulp for adding the displacement in world space.
+        // A zero gap cannot safely release either feature to move again.
+        let bound = SHARE.mul_add(near.distance, -near.margin).max(0.);
+        if let Some(tris) = shared {
+            for i in tris.into_iter().flatten() {
+                limits[i].radius = limits[i].radius.min(bound);
+            }
             return;
         }
-        let normal = near.gap.normalize();
+        let dist = near.distance;
+        if dist >= search {
+            return;
+        }
+        let normal = near.gap.normalize_or_zero();
         let at = |tri: [usize; 3], side: usize| {
             let mut p = SurfaceProps::default();
             for (i, w) in tri.into_iter().zip(near.weights[side]) {
@@ -190,8 +220,8 @@ pub(super) fn limits(
         for (side, vertices) in [Some(ids), other].into_iter().enumerate() {
             if let Some(vertices) = vertices {
                 for (i, w) in vertices.into_iter().zip(near.weights[side]) {
-                    limits[i].radius = limits[i].radius.min(SHARE * dist);
-                    if w > 0. && gap > dist {
+                    limits[i].radius = limits[i].radius.min(bound);
+                    if bound > 0. && w > 0. && gap > dist {
                         let peer = if side == 0 { other } else { Some(ids) };
                         limits[i].planes.push(Plane {
                             normal: if side == 0 { normal * w } else { -normal * w },
@@ -207,9 +237,7 @@ pub(super) fn limits(
     if let Some(gap) = cloth.self_gap {
         for (i, j) in bvh.nearby(None, search) {
             let (p, q) = (face(i), face(j));
-            if !p.iter().any(|v| q.contains(v)) {
-                pair(p, Some(q), q.map(|v| x[v]), gap);
-            }
+            pair(p, Some(q), q.map(|v| x[v]), gap);
         }
     }
     for (c, o) in colliders.iter().zip(fixed) {
@@ -234,9 +262,19 @@ mod tests {
         let flat = [Vec3::ZERO, Vec3::X, Vec3::Y];
         let mut near = flat.map(|v| v + 0.001 * Vec3::Z);
         near[1].z = f32::EPSILON.mul_add(-0.25, near[1].z);
-        let hit = closest(flat, near);
+        let hit = closest(flat, near, None);
         assert_eq!(hit.weights, [basis(0); 2]);
         assert!(hit.distance <= near[1].z);
+    }
+
+    #[test]
+    fn a_common_corner_does_not_mask_the_opposite_edge() {
+        let fan = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let offset = 0.001;
+        let lift = Vec3::Z * offset;
+        let other = [Vec3::ZERO, Vec3::X + Vec3::Y + lift, Vec3::Y - Vec3::X + lift];
+        let pair = closest(fan, other, Some([[0, 1, 2], [0, 3, 4]]));
+        assert!(offset.mul_add(-0.5, pair.distance).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -244,7 +282,7 @@ mod tests {
         let across = [Vec3::NEG_X, Vec3::X, Vec3::NEG_Z];
         let gap = 0.001;
         let above = [Vec3::NEG_Y, Vec3::Y, Vec3::Z].map(|p| p + gap * Vec3::Z);
-        let pair = closest(across, above);
+        let pair = closest(across, above, None);
         assert!((pair.gap.length() - gap).abs() < f32::EPSILON);
         for weights in pair.weights {
             assert!((Vec3::from(weights) - Vec3::new(0.5, 0.5, 0.)).length() < f32::EPSILON);
