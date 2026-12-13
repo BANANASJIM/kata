@@ -202,6 +202,30 @@ preview = kata.pose(edit, edit.receipt["pose"])
 
 Use `kata surface section|panels|review|settle --help` for the CLI. See [the synthetic tests](tests/test_surfaces.py) for panel, contact and corrective examples.
 
+### Drape and edit a garment
+
+Give each panel a flat material size or an XY grid in meters and a separate XYZ placement. Use a strip of fabric to try it on any character `ch`.
+
+```python
+front = {
+    "rest": [0.34, 0.4],
+    "rows": [[[x, y, 0.18] for x in (-0.14, 0.14)] for y in (0.95, 0.55)],
+    "resolution": [61, 51],
+}
+waist = {"edges": [{"panel": "bib", "edge": "top"}], "gather": 0.34 / 0.28}
+fold = {"panel": "bib", "line": [[0, 0.1], [0.5, 0.4], [1, 0.1]], "width": 0.08, "depth": 0.008}
+pattern = {"panels": {"bib": front}, "interfaces": {"waist": waist}, "pins": ["waist"], "folds": {"third": fold}}
+apron = kata.garment_drape(ch, "apron", pattern)
+edit = {"patch": {"folds": {"third": {"post": 0.004}}}, "local": {"fold": "third"}}
+changed = kata.garment_edit(apron, "apron", edit)
+print(changed.receipt["selected"], kata.garment_review(changed, "apron", {})["frames"][0]["panels"])
+```
+
+- An interface joins directed panel edges or edge ranges end to end. Give `seams={"join": ["waist", "beltBottom"]}` to sew two interfaces. A shorter whole edge can refine to match the other side. Give matching interval counts for partial seams. Gather divides the stitch length while preserving material area. Allowance records the cut margin outside the simulated stitch line.
+- Folds use panel UV from top left to bottom right, independent of texture UV. Use `angle` in degrees for a signed bend bias, `depth` before relaxation and `post` after. Both displacements follow the surface normal. Use `solve.steps=0` to inspect placement. Start with separated layers, use `contacts` as in `surface_review` and set `solve.self_gap` for self contact. Recheck after smoothing, post edits and thickness.
+- The result is an editable mesh. Native GLB retains the pattern, including through manual position edits. A full `garment_edit(ch, path, {})` refits from the saved placement against current obstacles and replaces manual geometry. A local solve uses the current exterior as a fixed boundary. Select a panel, both sides of a seam or the old and new footprint of a fold. A fold-only patch adds the difference of two local solves so repeating it preserves sculpted detail. Omit `local` to resample. Use `layer_bind` with `{"driver": "apron", "seam": {"id": "waist", "at": 0.5}}` to keep trim attached at a material arc fraction.
+- Pass `poses` for a motion check. Give `outline` sections with a height, horizontal axis and desired projected extent. Inspect panel strain against flat material, seam length mismatch, crossings and signed outline errors. See [examples](tests/test_garment.py) and `kata garment drape|edit|review --help`.
+
 ### Skin across both legs
 
 Closest-point transfer can switch legs abruptly near the middle of a skirt. For a rig with joints named `Hips`, `Thigh.R` and `Thigh.L`, the following field keeps transferred skin at the waist and gradually shifts the front of the skirt from hips to thighs. The coordinate ranges depend on the character.

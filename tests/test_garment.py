@@ -1,0 +1,284 @@
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+from tests.conftest import sample
+from tests.helpers import unchanged
+
+
+def panel(z: float = 0.0) -> dict[str, Any]:
+    return {
+        "rest": [0.2, 0.1],
+        "rows": [[[x, y, z] for x in [-0.1, 0.1]] for y in [0.2, 0.1]],
+        "resolution": [11, 21],
+    }
+
+
+def edge(name: str, side: str) -> dict[str, Any]:
+    return {"edges": [{"panel": name, "edge": side}]}
+
+
+def gathered() -> dict[str, Any]:
+    band = {"rest": [0.2, 0.05], "rows": [[[x, y, 0] for x in (-0.1, 0.1)] for y in (0.25, 0.2)]}
+    return {
+        "panels": {"band": band, "skirt": {**panel(), "rest": [0.3, 0.1]}},
+        "interfaces": {
+            "waist": edge("band", "bottom"),
+            "full": {**edge("skirt", "top"), "gather": 1.5, "allowance": 0.012},
+        },
+        "seams": {"join": ["full", "waist"]},
+        "thickness": 0.001,
+        "solve": {"steps": 0},
+    }
+
+
+def test_gathered_seam_reports_material_and_projected_lengths() -> None:
+    pattern = gathered()
+    edit = kata.garment_drape(sample(), "dress", pattern)
+    fit = edit.receipt["fit"]
+    full = fit["interfaces"]["full"]
+    assert full["material_m"] == pytest.approx(0.3)
+    assert full["projected_m"] == pytest.approx(0.2)
+    assert full["allowance_m"] == pytest.approx(0.012)
+    assert fit["seams"]["join"]["ease_m"] == pytest.approx(0.1)
+    assert abs(fit["seams"]["join"]["mismatch_m"]) < 1e-6
+    assert fit["seams"]["join"]["gap_m"] == 0
+    assert fit["panels"]["skirt"]["strain"]["p95"] == pytest.approx(1 / 3, abs=1e-6)
+    assert fit["panels"]["skirt"]["area_m2"] == pytest.approx(0.03, rel=1e-5)
+    assert edit.receipt["charts"]["band"]["columns"] == 21
+    part = edit.part("dress")
+    np.testing.assert_array_equal(part.positions[21:42], part.positions[42:63])
+    assert part.uvs is not None
+    assert part.uvs[21, 1] == 1
+    assert part.uvs[42, 1] == 0
+    assert len(part.regions["rim"]) == 2 * (40 + 22)
+    pattern["interfaces"]["full"]["allowance"] = 0.03
+    more = kata.garment_drape(sample(), "dress", pattern)
+    np.testing.assert_array_equal(part.positions, more.part("dress").positions)
+
+
+def test_reversed_ranges_join_three_panels_at_one_point() -> None:
+    front = {**panel(), "resolution": [2, 5]}
+    left = {**panel(0.02), "resolution": [2, 3]}
+    right = {**panel(0.04), "resolution": [2, 3]}
+    full = {"edges": [{"panel": k, "edge": "top", "range": [2, 0]} for k in ["left", "right"]]}
+    pattern = {
+        "panels": {"front": front, "left": left, "right": right},
+        "interfaces": {"bottom": edge("front", "bottom"), "both": full},
+        "seams": {"hem": ["bottom", "both"]},
+        "solve": {"steps": 0},
+    }
+    out = kata.garment_drape(sample(), "dress", pattern)
+    points = out.part("dress").positions
+    np.testing.assert_array_equal(points[[7, 10]], points[[18, 18]])
+    assert points[7, 2] == pytest.approx(0.02)
+
+
+def test_gather_contracts_stitch_without_shortening_free_edge_rest() -> None:
+    pattern = {
+        "panels": {"front": panel()},
+        "interfaces": {"hem": {**edge("front", "bottom"), "gather": 1.8}},
+        "solve": {"gravity": [0, 0, 0]},
+    }
+    c = kata.garment_drape(sample(), "dress", pattern)
+    assert c.receipt["fit"]["interfaces"]["hem"]["actual_m"] < 0.19
+    assert c.receipt["fit"]["panels"]["front"]["area_m2"] == pytest.approx(0.02, rel=1e-5)
+
+
+FOLD = {"panel": "front", "line": [[0.5, 0], [0.5, 1]], "width": 0.11}
+
+
+def test_vbd_directed_pleat_and_material_strain_relief() -> None:
+    pattern = {
+        "panels": {"front": panel()},
+        "folds": {"third": {**FOLD, "angle": 45}},
+        "solve": {"gravity": [0, 0, 0], "bend": 2, "guide": 0},
+    }
+    first = kata.garment_drape(sample(), "dress", pattern)
+    reverse = kata.garment_edit(first, "dress", {"patch": {"folds": {"third": {"angle": -45}}}})
+    front = first.part("dress").positions
+    assert front[115, 2] > front[114, 2] + 0.001
+    np.testing.assert_allclose(front[:, 2], -reverse.part("dress").positions[:, 2], atol=1e-6)
+    plain = kata.garment_edit(
+        first, "dress", {"patch": {"folds": {"third": None}, "panels": {"front": {"rest": [0.18, 0.1]}}}}
+    )
+    stats = plain.receipt["fit"]["panels"]["front"]
+    assert stats["strain"]["p95"] < stats["placement"]["p95"] / 2
+    assert unchanged(kata.diff(first, kata.garment_drape(sample(), "dress", pattern)))
+
+
+def test_local_solve_keeps_unselected_points_and_replays_post_after_bake(tmp_path: Path) -> None:
+    pattern = {
+        "panels": {"front": {**panel(), "uv": [1, 1, 2, 2]}, "other": panel(0.1)},
+        "interfaces": {"waist": edge("front", "top")},
+        "pins": ["waist"],
+        "folds": {"third": {**FOLD, "depth": 0.005, "post": 0.002}},
+    }
+    first = kata.garment_drape(sample(), "dress", pattern)
+    patch = {"patch": {"folds": {"third": {"post": -0.003}}}, "local": {"fold": "third"}}
+    changed = kata.garment_edit(first, "dress", patch)
+    a, b = (c.part("dress").positions for c in [first, changed])
+    outside = (np.arange(len(a)) >= 231) | (np.abs(np.arange(len(a)) % 21 - 10) > 2)
+    np.testing.assert_array_equal(a[outside], b[outside])
+    np.testing.assert_array_equal(b[:21, 2], 0)
+    assert np.max(np.abs(a[:, 2] - b[:, 2])) > 0.003
+    again = kata.garment_edit(changed, "dress", patch)
+    np.testing.assert_array_equal(again.part("dress").positions, b)
+    mesh = changed.part("dress")
+    baked = changed.with_part("dress", mesh.replace(positions=b + np.array([0, 0, 0.01])))
+    path = tmp_path / "baked.glb"
+    baked.save(path)
+    loaded = kata.load(path)[0]
+    dense = kata.garment_edit(loaded, "dress", {"patch": {"panels": {"front": {"resolution": [21, 41]}}}})
+    src = dense.part("dress").source
+    assert src is not None
+    assert src["params"]["pattern"]["folds"]["third"]["post"] == pytest.approx(-0.003)
+    assert dense.receipt["fit"]["folds"]["third"]["samples"] > first.receipt["fit"]["folds"]["third"]["samples"]
+    with pytest.raises(ValueError, match="layout changed"):
+        kata.garment_edit(
+            loaded, "dress", {"local": {"panel": "front"}, "patch": {"panels": {"front": {"resolution": [11, 22]}}}}
+        )
+
+
+def test_named_seam_binds_trim_and_rebinds_after_resampling() -> None:
+    pattern = {**gathered(), "body": "body"}
+    c = kata.garment_drape(sample(), "dress", pattern)
+    binding = {"driver": "dress", "seam": {"id": "join", "at": 0.25, "origin": [0, 1.5, 0]}}
+    c = kata.layer_bind(c, "hair.tail", binding)
+    trim = c.part("hair.tail")
+    assert trim.joints is not None
+    np.testing.assert_allclose(trim.positions[0], [-0.05, 0.2, 0], atol=1e-6)
+    patch = {"panels": {"skirt": {"resolution": [8, 25], "rows": panel(0.02)["rows"]}}}
+    changed = kata.garment_edit(c, "dress", {"patch": patch})
+    np.testing.assert_allclose(changed.part("hair.tail").positions[0], [-0.05, 0.2, 0.01], atol=1e-6)
+    assert unchanged(kata.diff(changed, kata.layer_bind(changed, "hair.tail")))
+
+
+def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
+    bottom = {**panel(-0.01), "resolution": [2, 2]}
+    top = {**panel(), "resolution": [3, 4]}
+    pattern = {
+        "panels": {"top": top, "bottom": bottom},
+        "pins": ["a", "b"],
+        "interfaces": {"a": edge("bottom", "top"), "b": edge("bottom", "bottom")},
+        "solve": {"gravity": [0, 0, -20], "dt": 0.05, "steps": 20, "guide": 0, "self_gap": 0.003, "search": 0.01},
+    }
+    c = kata.garment_drape(sample(), "dress", pattern)
+    assert c.part("dress").positions[4:, 2].min() > -0.01
+    free = kata.garment_edit(c, "dress", {"patch": {"solve": {"self_gap": None}}})
+    assert free.part("dress").positions[4:, 2].max() < -0.01
+
+
+def test_cli_review_names_crossing_and_section_extrema(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
+    tilted = {
+        "rest": [0.1, 0.16],
+        "rows": [[[x, y, z] for x in [0.01, 0.09]] for y, z in [(1.62, 0.03), (1.48, -0.04)]],
+    }
+    pattern = {"body": "body", "panels": {"front": tilted}, "solve": {"steps": 0}}
+    review = {
+        "contacts": [{"part": "body", "side": "normal"}],
+        "poses": [{"name": "neutral"}],
+        "outline": [{"height": 3.15, "axis": [1, 0, 0], "extent": [0, 0.1]}],
+    }
+    patch = {"patch": {"layer": 4}}
+    for name, data in [("pattern", pattern), ("edit", patch), ("review", review)]:
+        (tmp_path / name).write_text(json.dumps(data))
+    first = tmp_path / "dress.glb"
+    second = tmp_path / "changed.glb"
+    cli_json("garment", "drape", sample_glb, first, "--path=dress", f"--pattern={tmp_path}/pattern")
+    cli_json("garment", "edit", first, second, "--path=dress", f"--edit={tmp_path}/edit")
+    saved = kata.load(second)[0]
+    assert saved.part("dress").layer == 4
+    report = kata.garment_review(saved, "dress", review)
+    assert cli_json("garment", "review", second, "--path=dress", f"--review={tmp_path}/review") == report
+    frame = report["frames"][0]
+    assert frame["pose"] == "neutral"
+    assert frame["crossings"][0]["first"]["panel"] == "front"
+    assert frame["crossings"][0]["other"] == "body"
+    assert frame["outline"][0][0]["error_m"] == pytest.approx(0.01)
+    assert frame["outline"][0][1]["error_m"] == pytest.approx(-0.01)
+    refit = kata.garment_edit(
+        saved, "dress", {"patch": {"contacts": review["contacts"], "solve": {"steps": 4, "gravity": [0, 0, 0]}}}
+    )
+    assert refit.part("dress").positions[:, 2].min() > -1e-6
+
+
+def test_interface_divides_a_continuous_strip_by_material_arc() -> None:
+    strip = {**panel(), "rest": [0.36, 0.1], "resolution": [2, 2]}
+    strip["rows"] = [[[x, y, 0.0] for x in [-0.1, 0.1]] for y in [0.1, 0.0]]
+    short = {**panel(), "rest": [0.08, 0.1], "resolution": [2, 4]}
+    long = {**panel(), "rest": [0.12, 0.1], "resolution": [2, 3]}
+    chain = {"edges": [{"panel": k, "edge": "bottom"} for k in ["short", "long"]]}
+    pattern = {
+        "panels": {"strip": strip, "short": short, "long": long},
+        "interfaces": {"top": {**edge("strip", "top"), "gather": 1.8}, "base": chain},
+        "seams": {"trim": ["top", "base"]},
+        "pins": ["top"],
+        "solve": {"steps": 0},
+    }
+    out = kata.garment_drape(sample(), "dress", pattern)
+    start = out.receipt["charts"]["strip"]["start"]
+    uv = out.part("dress").uvs
+    assert uv is not None
+    assert uv[start + 3, 0] == pytest.approx(0.4)
+    assert out.part("dress").positions[start + 3, 0] == pytest.approx(-0.02)
+    assert abs(out.receipt["fit"]["seams"]["trim"]["mismatch_m"]) < 1e-6
+
+
+@pytest.mark.parametrize("local", [{"seam": "join"}, {"panel": "skirt"}])
+def test_local_seam_or_panel_leaves_other_garments_untouched(local: dict[str, str]) -> None:
+    pattern = gathered()
+    pattern["panels"]["sleeve"] = panel(0.5)
+    first = kata.garment_drape(sample(), "dress", pattern)
+    patch = {"solve": {"steps": 10}, "interfaces": {"full": {"gather": 1.75}}}
+    edited = kata.garment_edit(first, "dress", {"patch": patch, "local": local})
+    start = edited.receipt["charts"]["sleeve"]["start"]
+    np.testing.assert_array_equal(
+        first.part("dress").positions[start : start + 231], edited.part("dress").positions[start : start + 231]
+    )
+    np.testing.assert_array_equal(edited.part("dress").positions[21:42], edited.part("dress").positions[42:63])
+    assert edited.receipt["fit"]["interfaces"]["full"]["gather"] == pytest.approx(1.75)
+
+
+def test_attachment_keeps_the_underlying_pattern_and_existing_offsets() -> None:
+    c = kata.garment_drape(sample(), "dress", gathered())
+    trim = {"panels": {"lace": panel(0.01)}, "solve": {"steps": 0}}
+    c = kata.garment_drape(c, "trim", trim)
+    at = np.tile(np.linspace(0, 1, 21), 11).tolist()
+    bound = kata.layer_bind(c, "trim", {"driver": "dress", "seam": {"id": "join", "at": at}})
+    np.testing.assert_array_equal(c.part("trim").positions, bound.part("trim").positions)
+    patch = {"panels": {"skirt": {"rows": panel(0.02)["rows"]}}}
+    changed = kata.garment_edit(bound, "dress", {"patch": patch})
+    np.testing.assert_allclose(changed.part("trim").positions[:, 2], 0.02, atol=1e-6)
+    assert "lace" in kata.garment_review(changed, "trim", {})["frames"][0]["panels"]
+
+
+def test_local_edit_retains_manual_skin_and_reports_invalid_guides() -> None:
+    first = kata.garment_drape(sample(), "bib", {"panels": {"front": panel()}, "folds": {"third": FOLD}})
+    mesh = first.part("bib")
+    joints = np.zeros((len(mesh.positions), 4), dtype=np.uint16)
+    weights = np.zeros(joints.shape, dtype=np.float32)
+    weights[:, 0] = 1
+    c = first.with_part("bib", mesh.replace(joints=joints, weights=weights))
+    edit = kata.garment_edit(c, "bib", {"patch": {"folds": {"third": {"depth": 0.004}}}, "local": {"fold": "third"}})
+    np.testing.assert_array_equal(edit.part("bib").weights, weights)
+    with pytest.raises(ValueError, match="fold third"):
+        kata.garment_edit(c, "bib", {"patch": {"folds": {"third": {"width": -1}}}})
+
+
+def test_coincident_trim_keeps_joint_order_at_exact_stitches() -> None:
+    first = kata.garment_drape(sample(), "dress", gathered())
+    mesh = first.part("dress")
+    joints = np.tile([1, 2, 0, 0], (len(mesh.positions), 1))
+    weights = np.tile([0.2, 0.8, 0.0, 0.0], (len(mesh.positions), 1))
+    c = first.with_part("dress", mesh.replace(joints=joints, weights=weights))
+    seam = {"id": "join", "at": [0.0, 0.15, 0.9, 1.0]}
+    bound = kata.layer_bind(c, "hair.tail", {"driver": "dress", "seam": seam})
+    np.testing.assert_array_equal(bound.part("hair.tail").joints, joints[:4])

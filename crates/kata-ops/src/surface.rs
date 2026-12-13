@@ -190,7 +190,7 @@ fn solve_defaults() -> Value {
     defaults::<Settings>(&json!({"solve":{"iterations":0,"contacts":[]}}))
 }
 
-fn colliders<'a>(tree: &'a PartTree, path: &str, rules: &'a [Contact]) -> Result<Vec<Collider<'a>>, Error> {
+pub(crate) fn colliders<'a>(tree: &'a PartTree, path: &str, rules: &'a [Contact]) -> Result<Vec<Collider<'a>>, Error> {
     rules
         .iter()
         .map(|rule| {
@@ -204,7 +204,7 @@ fn colliders<'a>(tree: &'a PartTree, path: &str, rules: &'a [Contact]) -> Result
         .collect()
 }
 
-fn frame(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
+pub(crate) fn frame(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
     let Some(pose) = pose else { return Ok(tree.clone()) };
     let mut posed = crate::pose(tree, pose, None)?;
     for (key, positions) in crate::evaluate(&posed) {

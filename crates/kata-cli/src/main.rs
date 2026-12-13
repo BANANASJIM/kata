@@ -107,6 +107,24 @@ const VERBS: &[Verb] = &[
         flags: &["path", "points", "region", "format"],
     },
     Verb {
+        words: "garment drape",
+        ops: &["garment_drape", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "pattern"],
+    },
+    Verb {
+        words: "garment edit",
+        ops: &["garment_edit", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "edit"],
+    },
+    Verb {
+        words: "garment review",
+        ops: &["garment_review", "load"],
+        positional: &["file"],
+        flags: &["path", "review"],
+    },
+    Verb {
         words: "layer bind",
         ops: &["layer_bind", "load", "save"],
         positional: &["file", "out"],
@@ -843,6 +861,9 @@ const MODELING: &[&str] = &[
     "surface section",
     "surface review",
     "surface settle",
+    "garment drape",
+    "garment edit",
+    "garment review",
     "layer bind",
     "expression bind",
     "hair layout",
@@ -883,6 +904,21 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
                 files[1],
                 &kata_ops::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
             );
+        }
+        "garment drape" => {
+            return written(
+                files[1],
+                &kata_ops::garment::drape(tree, path, &needed(flags, "pattern", verb)?)?,
+            );
+        }
+        "garment edit" => {
+            return written(
+                files[1],
+                &kata_ops::garment::edit(tree, path, &needed(flags, "edit", verb)?)?,
+            );
+        }
+        "garment review" => {
+            return Ok(kata_ops::garment::review(tree, path, &needed(flags, "review", verb)?)?);
         }
         "expression bind" => {
             return written(

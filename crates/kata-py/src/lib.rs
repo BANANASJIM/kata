@@ -2241,6 +2241,48 @@ fn garment_shell<'py>(
     edited(py, edit)
 }
 
+#[pyfunction]
+fn garment_drape<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    pattern: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python(pattern, "pattern")?;
+    let output = py
+        .detach(|| kata_ops::garment::drape(&character.0, path, &raw))
+        .map_err(error)?;
+    edited(py, output)
+}
+
+#[pyfunction]
+fn garment_edit<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    edit: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python(edit, "edit")?;
+    let output = py
+        .detach(|| kata_ops::garment::edit(&character.0, path, &raw))
+        .map_err(error)?;
+    edited(py, output)
+}
+
+#[pyfunction]
+fn garment_review<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    review: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw = from_python(review, "review")?;
+    let output = py
+        .detach(|| kata_ops::garment::review(&character.0, path, &raw))
+        .map_err(error)?;
+    to_python(py, &output)
+}
+
 fn matrix<T: Element + Copy, const N: usize>(
     py: Python<'_>,
     rows: impl Iterator<Item = [T; N]>,
@@ -2443,6 +2485,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(surface_panels, module)?)?;
     module.add_function(wrap_pyfunction!(surface_section, module)?)?;
     module.add_function(wrap_pyfunction!(surface_review, module)?)?;
+    module.add_function(wrap_pyfunction!(garment_drape, module)?)?;
+    module.add_function(wrap_pyfunction!(garment_edit, module)?)?;
+    module.add_function(wrap_pyfunction!(garment_review, module)?)?;
     module.add_function(wrap_pyfunction!(surface_settle, module)?)?;
     module.add_function(wrap_pyfunction!(layer_bind, module)?)?;
     module.add_function(wrap_pyfunction!(hair_layout, module)?)?;

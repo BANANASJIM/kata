@@ -23,7 +23,9 @@ pub const BIND: OpSpec = op(
         "JSON object (file in CLI): {driver: PATH, rows: [{curve: landmark chain prefix, offsets: [[x,y,z],...], v}], \
          responses: {expression: [[dx,dy,dz],...]}}. At least two rows, one offset per mark or one for all. \
          Omit rows to bind the existing part by nearest triangle (optional region), or give anchors [{face,barycentric}] \
-         and offsets per vertex. Responses add a local morph per expression, one delta per vertex or one for all. \
+         and offsets per vertex. On a garment driver, seam: {id, at, origin} follows a seam (first side) or interface, \
+         at is normalized material arc length (scalar or per vertex). Keep existing offsets or give offsets or an origin \
+         to place there. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
          Optional morphs lists driver targets to inherit, default all. None replays part.source.params.layer")
         .of(Ty::Object("Layer")).unit("offsets and deltas in model-space m, v in UV units").optional()],
     &["<path>/*","mapping/expressions","<dependent layers>/*"],
@@ -42,7 +44,17 @@ struct Row {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Seam {
+    id: SemanticPath,
+    at: kata_lib::strip::Profile,
+    origin: Option<[f32; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Layer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seam: Option<Seam>,
     driver: SemanticPath,
     #[serde(default)]
     rows: Vec<Row>,
@@ -91,7 +103,25 @@ fn strip_on(driver: &Mesh, rows: &[Row]) -> Result<(Mesh, Vec<Anchor>), Error> {
 fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(Mesh, Vec<Anchor>), Error> {
     let mut mesh = part(tree, path.as_str())?.clone();
     let driver = &tree.parts[&layer.driver];
-    if layer.anchors.is_empty() {
+    if let Some(seam) = &layer.seam {
+        let draft: kata_garment::drape::Draft =
+            crate::modeling::typed("driver.pattern", crate::garment::source(driver)?)?;
+        let at = seam.at.values("at", mesh.positions.len()).map_err(input)?;
+        layer.anchors = draft
+            .assemble()
+            .and_then(|a| a.anchors(&draft, driver, &seam.id, &at))
+            .map_err(input)?;
+        if layer.offsets.is_empty()
+            && let Some(origin) = seam.origin
+        {
+            let origin = Vec3::from(origin);
+            layer.offsets = mesh
+                .positions
+                .iter()
+                .map(|&p| (Vec3::from(p) - origin).to_array())
+                .collect();
+        }
+    } else if layer.anchors.is_empty() {
         layer.anchors = closest_points(tree, layer.driver.as_str(), &mesh.positions, layer.region.as_deref())?
             .into_iter()
             .map(|p| p.anchor)
@@ -115,30 +145,26 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
     Ok((mesh, layer.anchors.clone()))
 }
 
-fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<(), Error> {
-    let driver = part(tree, layer.driver.as_str())?;
-    let (mut mesh, anchors) = if layer.rows.is_empty() {
-        surface(tree, path, &mut layer)?
-    } else {
-        if !layer.anchors.is_empty() || !layer.offsets.is_empty() || layer.region.is_some() {
-            return Err(input("give rows or a surface binding, not both"));
-        }
-        strip_on(driver, &layer.rows)?
-    };
-    if let Some(old) = tree.parts.get(path) {
-        mesh.material.clone_from(&old.material);
-        mesh.layer = old.layer;
-    }
-    if layer.rows.is_empty() {
-        mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
-    }
+fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> Result<(), Error> {
     mesh.joints = None;
     mesh.weights = None;
     mesh.attributes.remove(DROPPED_WEIGHT);
-    if driver.joints.is_some() {
+    if let (Some(joints), Some(weights)) = (&driver.joints, &driver.weights) {
         let skin = anchors
             .iter()
-            .map(|&a| weights::transfer(driver, a))
+            .map(|&a| {
+                // A coincident stitch needs the same accumulation order in
+                // every pose. Re-ranking its influences can open a tiny gap.
+                if seam && let Some(k) = a.barycentric.iter().position(|&w| w >= 1.) {
+                    let i = driver.indices[a.face as usize][k] as usize;
+                    return Ok(weights::Weights {
+                        joints: joints[i],
+                        weights: weights[i],
+                        dropped: 0.,
+                    });
+                }
+                weights::transfer(driver, a)
+            })
             .collect::<Result<Vec<_>, _>>()
             .map_err(input)?;
         mesh.joints = Some(skin.iter().map(|w| w.joints).collect());
@@ -151,6 +177,27 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             },
         );
     }
+    Ok(())
+}
+
+fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<(), Error> {
+    let driver = part(tree, layer.driver.as_str())?;
+    let (mut mesh, anchors) = if layer.rows.is_empty() {
+        surface(tree, path, &mut layer)?
+    } else {
+        if layer.seam.is_some() || !layer.anchors.is_empty() || !layer.offsets.is_empty() || layer.region.is_some() {
+            return Err(input("give rows or a surface binding, not both"));
+        }
+        strip_on(driver, &layer.rows)?
+    };
+    if let Some(old) = tree.parts.get(path) {
+        mesh.material.clone_from(&old.material);
+        mesh.layer = old.layer;
+    }
+    if layer.rows.is_empty() {
+        mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
+    }
+    bind_skin(&mut mesh, driver, &anchors, layer.seam.is_some())?;
     let inherit = |name: &String| layer.morphs.as_ref().is_none_or(|names| names.contains(name));
     if let Some(name) = layer
         .morphs
@@ -216,9 +263,19 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             });
     }
     mesh.validate().map_err(input)?;
-    stamp(&mut mesh, BIND.name, json!({"path":path,"layer":layer}));
+    stamp_layer(&mut mesh, path, &layer);
     tree.parts.insert(path.clone(), mesh);
     Ok(())
+}
+
+fn stamp_layer(mesh: &mut Mesh, path: &SemanticPath, layer: &Layer) {
+    let mut params = json!({"path":path,"layer":layer});
+    if layer.rows.is_empty()
+        && let Ok(pattern) = crate::garment::source(mesh)
+    {
+        params["on"] = json!({"op":crate::garment::DRAPE.name,"params":{"path":path,"pattern":pattern}});
+    }
+    stamp(mesh, BIND.name, params);
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {
@@ -228,6 +285,15 @@ fn saved(mesh: &Mesh) -> Option<&Value> {
 
 // Drivers precede their children even when lexical order puts lashes before skin.
 pub fn refresh(tree: &mut PartTree) -> Result<(), Error> {
+    refresh_layers(tree, None)
+}
+
+pub(crate) fn refresh_from(tree: &mut PartTree, driver: &SemanticPath) -> Result<(), Error> {
+    refresh_layers(tree, Some(driver))
+}
+
+fn refresh_layers(tree: &mut PartTree, root: Option<&SemanticPath>) -> Result<(), Error> {
+    let mut changed = std::collections::BTreeSet::from_iter(root.cloned());
     let mut pending = tree
         .parts
         .iter()
@@ -240,7 +306,11 @@ pub fn refresh(tree: &mut PartTree) -> Result<(), Error> {
             .find(|(_, l)| !pending.contains_key(&l.driver))
             .map(|(p, _)| p.clone())
             .ok_or_else(|| input(format!("cycle in layer drivers: {:?}", pending.keys())))?;
-        bake(tree, &path, pending.remove(&path).expect("pending layer"))?;
+        let layer = pending.remove(&path).expect("pending layer");
+        if root.is_none() || changed.contains(&layer.driver) {
+            bake(tree, &path, layer)?;
+            changed.insert(path);
+        }
     }
     Ok(())
 }
@@ -256,7 +326,7 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     if !value.parts.contains_key(&key) && layer.rows.is_empty() {
         return Err(input(format!("give rows to generate {path}")));
     }
-    stamp(&mut placeholder, BIND.name, json!({"layer":layer}));
+    stamp_layer(&mut placeholder, &key, &layer);
     value.parts.insert(key.clone(), placeholder);
     refresh(&mut value)?;
     let mut receipt = generation_receipt(BIND.name, tree, &value, path, "layer", raw)?;

@@ -286,7 +286,11 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
         && !changed.is_empty()
         && mesh.source == old.source
     {
-        stamp(mesh, "agent", json!({"changed": changed, "was": was.op}));
+        let mut params = json!({"changed": changed, "was": was.op});
+        if crate::garment::source(old).is_ok() {
+            params["on"] = json!(was);
+        }
+        stamp(mesh, "agent", params);
     }
 }
 
