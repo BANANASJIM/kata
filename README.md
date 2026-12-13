@@ -336,6 +336,24 @@ print(kata.face_measure(edited)["unclosed"])  # []: blinks still close
 png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"])
 ```
 
+[Face fitting](examples/face_fit.py) is an editable recipe for upright annotated heads with open eye and mouth rims and a complete `head.face` shell. Work on the base before dressing it. From the repo root, try
+
+```python
+from examples.face_fit import fit, profile, controls
+
+before = profile(base)
+edited, fit_report = fit(
+    base, {"eye_width": before["eye_width"] + 2, "far_over_near_45": 0.55},
+    ["eye_spacing", "eye_size", "eye_wrap"],
+)
+print(fit_report["goals"], fit_report["after"], kata.face_measure(edited)["unclosed"])
+replay = kata.deform(base, controls=fit_report["controls"], control_set=controls(base))
+```
+
+Lengths are percentages of D, the lateral distance between eye opening bounding-box centers. Section numbers are percentages of chin-to-eye height E. Widths use the surface within 0.75 D behind the nose. Depths are relative to the front edge at eye level. Far/near ratios project both openings at the named yaw in degrees without occlusion. Check actual visibility with `review_head`.
+
+The fit uses bounded steps from neutral. `protect` adds soft targets for unchanged sections of the base. Explicit goals take priority. Inspect achieved values even when the solver returns successfully. Override a control's range with `limits` in its native units. The head-scaled fields include `chin_width`, `chin_depth`, `nose_depth`, `lip_depth`, `eye_wrap` and `eye_open`.
+
 - Eye controls carry their side's terms in the eye's own frame (inner to outer corner, up, their cross product) and let only the eye joints follow; the other face controls move no joints. Terms whose reach overlaps, such as both eyes at the bridge of the nose, blend by weight.
 - `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure`, `face_sheet` and `face_compare` use: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
 - `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
