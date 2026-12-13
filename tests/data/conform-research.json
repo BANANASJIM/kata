@@ -51,9 +51,7 @@
         "foot": 0.9157,
         "eye_loop": 26,
         "mouth_loop": 44,
-        "mouth_line": 0.116,
-        "face_triangles": 2152,
-        "triangles": 33921
+        "mouth_line": 0.116
       }
     },
     "xiangling": {
@@ -81,9 +79,7 @@
         "foot": 0.6792,
         "eye_loop": 22,
         "mouth_loop": 24,
-        "mouth_line": 0.1081,
-        "face_triangles": 1648,
-        "triangles": 22892
+        "mouth_line": 0.1081
       }
     },
     "belle": {
@@ -108,9 +104,7 @@
         "foot": 1.082,
         "eye_loop": 25,
         "mouth_loop": 30,
-        "mouth_line": 0.1096,
-        "face_triangles": 1730,
-        "triangles": 30936
+        "mouth_line": 0.1096
       }
     },
     "wise": {
@@ -135,9 +129,7 @@
         "foot": 1.1986,
         "eye_loop": 24,
         "mouth_loop": 30,
-        "mouth_line": 0.1266,
-        "face_triangles": 1900,
-        "triangles": 28901
+        "mouth_line": 0.1266
       }
     },
     "Vita": {
@@ -165,9 +157,7 @@
         "foot": 0.7453,
         "eye_loop": 38,
         "mouth_loop": 32,
-        "mouth_line": 0.1238,
-        "face_triangles": 1342,
-        "triangles": 26130
+        "mouth_line": 0.1238
       }
     },
     "Sendagaya_Shino": {
@@ -195,9 +185,7 @@
         "foot": 0.8326,
         "eye_loop": 38,
         "mouth_loop": 32,
-        "mouth_line": 0.1247,
-        "face_triangles": 1342,
-        "triangles": 31211
+        "mouth_line": 0.1247
       }
     },
     "Vivi": {
@@ -225,9 +213,7 @@
         "foot": 0.6937,
         "eye_loop": 24,
         "mouth_loop": 32,
-        "mouth_line": 0.1239,
-        "face_triangles": 1342,
-        "triangles": 25834
+        "mouth_line": 0.1239
       }
     }
   }

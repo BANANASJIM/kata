@@ -624,8 +624,6 @@
         "kind": "face",
         "landmarks": ["mouth.upper", "mouth.lower"]
       },
-      "face_triangles": {"family": "topology", "unit": "count", "definition": "triangles of the face surface", "kind": "face"},
-      "triangles": {"family": "topology", "unit": "count", "definition": "triangles of every part"},
       "part.eye_white": {"family": "parts", "unit": "count", "definition": "separate eye-white surfaces", "kind": "eye_white"},
       "part.iris": {
         "family": "parts",
@@ -781,8 +779,6 @@
           "eye_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
           "mouth_loop": {"target": 26, "band": [24, 30], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
           "mouth_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "face_triangles": {"target": 1730, "band": [1645, 2152], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
-          "triangles": {"target": 30093, "band": [18655, 55075], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
           "part.eye_white": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
           "part.iris": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
           "part.brow": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},

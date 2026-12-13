@@ -573,25 +573,6 @@ pub fn metric(subject: &Subject, frame: &FrameData, id: &str, metric: &Metric) -
             let count = if id.ends_with("loop") { found.size } else { found.rings };
             of(Dim::Count, real(count), found.evidence, centroid(&found.points))
         }),
-        "face_triangles" => needed("kind", metric.kind.as_ref()).and_then(|kind| {
-            let surfaces = subject.surfaces(kind);
-            if surfaces.is_empty() {
-                return Err(vec![subject.absent(kind)]);
-            }
-            evidence.parts.extend(surfaces.iter().map(|s| s.label.clone()));
-            Ok(of(
-                Dim::Count,
-                real(surfaces.iter().map(|s| s.faces.len()).sum()),
-                evidence,
-                None,
-            ))
-        }),
-        "triangles" => Ok(of(
-            Dim::Count,
-            real(subject.tree.parts.values().map(|mesh| mesh.indices.len()).sum()),
-            evidence,
-            None,
-        )),
         "arm_angle" => subject.joints(joints, &mut evidence).map(|[a, b]| {
             of(
                 Dim::Degrees,

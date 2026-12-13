@@ -233,21 +233,15 @@ def opening(eye: int, eye_rings: int, mouth: int, mouth_rings: int, *, socket: b
 
 
 @pytest.mark.parametrize("socket", [False, True])
-def test_topology_counts_loops_rings_and_triangles(*, socket: bool) -> None:
+def test_topology_counts_loops_and_rings(*, socket: bool) -> None:
     character = opening(24, 5, 28, 3, socket=socket)
     got = items(kata.conform(character, "female"))
-    values = {
-        key: got[key]["value"]
-        for key in ("eye_loop", "eye_rings", "mouth_loop", "mouth_rings", "face_triangles", "triangles")
-    }
-    faces = 2 * 24 * 5 + 2 * 28 * 3 + (24 if socket else 0)
+    values = {key: got[key]["value"] for key in ("eye_loop", "eye_rings", "mouth_loop", "mouth_rings")}
     assert values == {
         "eye_loop": 24,
         "eye_rings": 5,
         "mouth_loop": 28,
         "mouth_rings": 3,
-        "face_triangles": faces,
-        "triangles": faces,
     }
     assert [got[key]["status"] for key in ("eye_loop", "eye_rings", "mouth_loop", "mouth_rings")] == [
         "pass",
@@ -325,7 +319,7 @@ def test_unknown_names_what_is_missing_and_never_passes() -> None:
     wrong = items(kata.conform(renamed, "female", mapping={"bones": {"eye.L": "nope"}}))
     assert wrong["eye_line"]["missing"] == ["joint eye.L: the mapping names nope, which the skeleton lacks"]
     empty = kata.conform(kata.Character(), "female")
-    counted = {"triangles", "skeleton.humanoid", "skeleton.fingers"} | {f"part.{kind}" for kind in KINDS}
+    counted = {"skeleton.humanoid", "skeleton.fingers"} | {f"part.{kind}" for kind in KINDS}
     assert {item["status"] for item in empty["items"] if item["id"] not in counted} == {"unknown"}
     assert {items(empty)[key]["value"] for key in counted} == {0}
     assert empty["frame"]["missing"]

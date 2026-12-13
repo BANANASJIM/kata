@@ -11,7 +11,7 @@ pub const CONFORM: OpSpec = op(
     "conform",
     "Measure the character's geometry against the standard's geometry profile and judge each item: proportions (head \
      heights, eye and mouth lines, eye whites, joint and skin widths, leg, arm and foot lengths), topology (eye and \
-     mouth opening loops and their concentric rings, face and total triangles), separate face parts, rest pose \
+     mouth opening loops and their concentric rings), separate face parts, rest pose \
      angles and skeleton coverage. Per item: id, family, unit, value, band [min, max] (null is open), target, status \
      pass | fail | unknown, evidence (standard joints with the joints they resolved to, parts, landmarks, notes), \
      location (a model-space point) and, when unknown, what is missing. Unknown never passes. Standard joints \
