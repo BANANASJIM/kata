@@ -8,6 +8,7 @@ mod modeling;
 pub mod param;
 mod primitives;
 mod receipt;
+mod resources;
 mod spec;
 mod validate;
 mod verify;
@@ -21,6 +22,7 @@ pub use modeling::{
 };
 pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip};
 pub use receipt::{Edit, Receipt};
+pub use resources::{INDEX_ENV, resources};
 pub use spec::{OPS, spec};
 use validate::{check_faces, check_material, check_skin};
 pub use verify::{Expect, ProblemCount, Surprise, Verdict, verify};

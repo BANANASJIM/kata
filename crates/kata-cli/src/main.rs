@@ -348,6 +348,12 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "resources",
+        ops: &["resources"],
+        positional: &[],
+        flags: &["kind", "index"],
+    },
+    Verb {
         words: "spec",
         ops: &["spec"],
         positional: &[],
@@ -571,6 +577,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "anatomy standard" => kata_ops::anatomy::bundled()?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
         other => return Err(Failure::Usage(format!("{other} has no handler; this is a bug in kata"))),
     };

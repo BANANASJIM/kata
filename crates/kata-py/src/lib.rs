@@ -1954,6 +1954,15 @@ fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (kind=None, *, index=None))]
+fn resources<'py>(py: Python<'py>, kind: Option<&str>, index: Option<PathBuf>) -> PyResult<Bound<'py, PyAny>> {
+    to_python(
+        py,
+        &kata_ops::resources(kind, index.as_deref()).map_err(|e| kata_error(&e))?,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (name=None))]
 fn spec<'py>(py: Python<'py>, name: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
     to_python(py, &kata_ops::spec(name).map_err(error)?)
@@ -1999,6 +2008,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(deform, module)?)?;
     module.add_function(wrap_pyfunction!(deform_displace, module)?)?;
     module.add_function(wrap_pyfunction!(deform_controls, module)?)?;
+    module.add_function(wrap_pyfunction!(resources, module)?)?;
     module.add_function(wrap_pyfunction!(attach, module)?)?;
     module.add_function(wrap_pyfunction!(follow, module)?)?;
     module.add_function(wrap_pyfunction!(clearance, module)?)?;

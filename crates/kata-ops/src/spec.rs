@@ -3,7 +3,7 @@ use kata_model::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, verify};
+use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, resources, verify};
 
 pub const fn param(name: &'static str, help: &'static str) -> Param {
     Param::new(name, help)
@@ -106,6 +106,7 @@ pub const OPS: &[OpSpec] = &[
     .returns(JSON_TY)
     .errors(&["unknown_name"])
     .examples(&["print(kata.spec()[\"ops\"])\nprint(kata.spec(\"deform\")[\"signature\"])"]),
+    resources::RESOURCES,
     primitives::APPEND,
     primitives::STRIP,
     primitives::PROFILE,
