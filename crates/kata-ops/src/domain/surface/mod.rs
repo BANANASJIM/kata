@@ -336,12 +336,30 @@ fn run_settle(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     surface_settle(args.character("character")?, args.str("path")?, &settings).map(crate::Out::edit)
 }
 
+fn run_strip(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let rows: Vec<Vec<[f32; 3]>> = args.json("rows")?;
+    let v = args.f32("v")?;
+    if v.shape.len() != 1 {
+        return Err(Error::Input(format!("v needs shape (N); got {:?}", v.shape)));
+    }
+    crate::strip(&rows, &v.values).map(|part| crate::Out::Part(Box::new(part)))
+}
+
+fn run_profile(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let count: usize = args.json("count")?;
+    let values = crate::profile(&args.json("value")?, count)?;
+    Ok(crate::Out::F32(crate::Array {
+        values,
+        shape: vec![count],
+    }))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
     summary: "build, slice, settle and measure surface sheets",
     ops: &[
-        crate::Op::contract(crate::core::primitives::STRIP),
-        crate::Op::contract(crate::core::primitives::PROFILE),
+        crate::Op::new(crate::core::primitives::STRIP, run_strip),
+        crate::Op::new(crate::core::primitives::PROFILE, run_profile),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(REVIEW, run_review),

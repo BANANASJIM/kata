@@ -363,15 +363,77 @@ pub fn layer_check(tree: &PartTree, layers: &Layers, poses: &[Pose]) -> Value {
     eye_report(&kata_param::check_layers(tree, layers, None, poses))
 }
 
+fn samples(args: &crate::Args<'_>) -> Result<Vec<Pose>, Error> {
+    Ok(args.json_opt("poses")?.unwrap_or_default())
+}
+
+fn run_spec(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    spec(args.file("template")?, args.character_opt("character")?)
+        .map(|spec| crate::Out::json(&spec))
+        .map_err(|error| crate::core::run::as_problem(&error))
+}
+
+fn run_generate(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let poses = samples(args)?;
+    let params = args.json_opt("params")?.unwrap_or_default();
+    generate(args.file("template")?, &params, args.json("detail")?, &poses)
+        .map(crate::Out::edit)
+        .map_err(|error| crate::core::run::as_problem(&error))
+}
+
+fn run_fit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let poses = samples(args)?;
+    fit(
+        args.character("character")?,
+        args.file("template")?,
+        args.json("detail")?,
+        &poses,
+    )
+    .map(crate::Out::edit)
+    .map_err(|error| crate::core::run::as_problem(&error))
+}
+
+fn run_tune(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let poses = samples(args)?;
+    let params = args.json_opt("params")?.unwrap_or_default();
+    let delta = args.json_opt("delta")?.unwrap_or_default();
+    tune(
+        args.character("character")?,
+        args.file("template")?,
+        &params,
+        &delta,
+        &poses,
+    )
+    .map(crate::Out::edit)
+    .map_err(|error| crate::core::run::as_problem(&error))
+}
+
+fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let poses = samples(args)?;
+    check(args.character("character")?, args.file("template")?, &poses)
+        .map(|check| crate::Out::json(&check))
+        .map_err(|error| crate::core::run::as_problem(&error))
+}
+
+fn run_layer_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let layers = args.json("layers")?;
+    let poses = samples(args)?;
+    Ok(crate::Out::json(&layer_check(
+        args.character("character")?,
+        &layers,
+        &poses,
+    )))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "param",
     summary: "parametric heads and bodies: generate, fit, tune and check",
     ops: &[
-        crate::Op::contract(SPEC),
-        crate::Op::contract(GENERATE),
-        crate::Op::contract(FIT),
-        crate::Op::contract(TUNE),
-        crate::Op::contract(CHECK),
-        crate::Op::contract(LAYERS),
+        crate::Op::new(SPEC, run_spec),
+        crate::Op::new(GENERATE, run_generate),
+        crate::Op::new(FIT, run_fit),
+        crate::Op::new(TUNE, run_tune),
+        crate::Op::new(CHECK, run_check),
+        crate::Op::new(LAYERS, run_layer_check),
     ],
 };

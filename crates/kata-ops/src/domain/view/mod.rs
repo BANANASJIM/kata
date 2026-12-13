@@ -3,6 +3,7 @@ pub mod video;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
+use crate::Error;
 use crate::spec::{CHARACTER, MAPPING, op, param};
 
 const VIDEO_CHARACTER: Param = CHARACTER
@@ -297,15 +298,20 @@ pub const DEFAULT_RECIPES: OpSpec = op(
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
 
+fn run_pick(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let pixels: Vec<[u32; 2]> = args.json_opt("pixels")?.unwrap_or_default();
+    pick::pick(args.render("render")?, &pixels, args.json_opt("rect")?).map(|picked| crate::Out::json(&picked))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
     summary: "render images and videos from camera recipes, and read renders back",
     ops: &[
-        crate::Op::contract(pick::PICK),
+        crate::Op::new(pick::PICK, run_pick),
         crate::Op::contract(RENDER),
         crate::Op::contract(REVIEW_HEAD),
         crate::Op::contract(RENDER_VIDEO),
-        crate::Op::contract(DEFAULT_VIDEO),
-        crate::Op::contract(DEFAULT_RECIPES),
+        crate::Op::new(DEFAULT_VIDEO, |_| Ok(crate::Out::Json(video::VIDEO.to_owned()))),
+        crate::Op::new(DEFAULT_RECIPES, |_| Ok(crate::Out::Json(crate::RECIPES.to_owned()))),
     ],
 };

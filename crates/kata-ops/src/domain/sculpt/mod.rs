@@ -279,12 +279,42 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         .into_edit(value))
 }
 
+fn run_select(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    soft_select(
+        args.character("character")?,
+        args.str("path")?,
+        &args.json("selection")?,
+    )
+    .map(crate::Out::vector)
+}
+
+fn run_layers(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    layers(args.character("character")?, args.str("path")?).map(|layers| crate::Out::json(&layers))
+}
+
+fn run_sculpt(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let change = Change {
+        brush: args.json_opt("brush")?,
+        selection: args.json_opt("selection")?,
+        scale: args.json_opt("scale")?,
+        enabled: args.json_opt("enabled")?,
+        remove: args.json("remove")?,
+    };
+    sculpt(
+        args.character("character")?,
+        args.str("path")?,
+        args.str("name")?,
+        change,
+    )
+    .map(crate::Out::edit)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "sculpt",
     summary: "named detail layers over soft selections",
     ops: &[
-        crate::Op::contract(SELECT),
-        crate::Op::contract(LAYERS),
-        crate::Op::contract(SCULPT),
+        crate::Op::new(SELECT, run_select),
+        crate::Op::new(LAYERS, run_layers),
+        crate::Op::new(SCULPT, run_sculpt),
     ],
 };

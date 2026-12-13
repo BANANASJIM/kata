@@ -1,5 +1,6 @@
 use kata_model::{EDIT_TY, Footprint, OpSpec, Ty};
 
+use crate::Error;
 use crate::spec::{CHARACTER, op, param};
 
 pub const RIG_REFIT: OpSpec = op(
@@ -124,14 +125,42 @@ pub const RETARGET: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input"]);
 
+fn run_append(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let chains: Vec<Vec<(String, [f32; 3])>> = args.json("chains")?;
+    crate::edits::append_chains(args.character("character")?, args.str("parent")?, &chains).map(crate::Out::edit)
+}
+
+fn run_refit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    crate::edits::rig_refit(args.character("character")?, &args.json("anchors")?).map(crate::Out::edit)
+}
+
+fn run_prune(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let keep: Vec<String> = args.json("keep")?;
+    crate::edits::prune_joints(args.character("character")?, &keep).map(crate::Out::edit)
+}
+
+fn run_rename(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    crate::edits::rename_joints(args.character("character")?, &args.json("names")?).map(crate::Out::edit)
+}
+
+fn run_retarget(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let joints: Option<std::collections::BTreeMap<String, String>> = args.json_opt("joints")?;
+    crate::edits::retarget(
+        args.character("character")?,
+        args.skeleton("skeleton")?,
+        joints.as_ref(),
+    )
+    .map(crate::Out::edit)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
     summary: "skeleton edits: append, refit, prune, rename and retarget",
     ops: &[
-        crate::Op::contract(crate::core::primitives::APPEND),
-        crate::Op::contract(RIG_REFIT),
-        crate::Op::contract(PRUNE_JOINTS),
-        crate::Op::contract(RENAME_JOINTS),
-        crate::Op::contract(RETARGET),
+        crate::Op::new(crate::core::primitives::APPEND, run_append),
+        crate::Op::new(RIG_REFIT, run_refit),
+        crate::Op::new(PRUNE_JOINTS, run_prune),
+        crate::Op::new(RENAME_JOINTS, run_rename),
+        crate::Op::new(RETARGET, run_retarget),
     ],
 };

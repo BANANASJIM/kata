@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use kata_model::{OpSpec, PartTree};
+use kata_model::{Diff, Mesh, OpSpec, PartTree, Report, Skeleton};
+use kata_view::Render;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Edit, Error, from_json};
+use crate::{Edit, Error, Receipt, from_json};
 
 /// A named group of ops that share a subject.
 pub struct Domain {
@@ -42,6 +43,22 @@ impl Op {
     }
 }
 
+/// A numeric array as a front end hands it over: row-major values and their shape.
+pub struct Array<T> {
+    pub values: Vec<T>,
+    pub shape: Vec<usize>,
+}
+
+impl<T: Copy> Array<T> {
+    /// Rows of a fixed width, as `(N, width)`.
+    pub fn rows<const N: usize>(&self, name: &str) -> Result<&[[T; N]], Error> {
+        match self.shape.as_slice() {
+            [_, width] if *width == N => Ok(self.values.as_chunks().0),
+            shape => Err(Error::Input(format!("{name} needs shape (N, {N}); got {shape:?}"))),
+        }
+    }
+}
+
 /// One argument, as a front end converts it from its parameter's type.
 pub enum Arg<'a> {
     None,
@@ -52,7 +69,63 @@ pub enum Arg<'a> {
     /// JSON text.
     Json(String),
     File(PathBuf),
+    Bytes(Vec<u8>),
+    F32(Array<f32>),
+    U32(Array<u32>),
+    U16(Array<u16>),
+    List(Vec<Self>),
+    Map(Vec<(String, Self)>),
     Character(&'a PartTree),
+    Part(&'a Mesh),
+    Skeleton(&'a Skeleton),
+    Render(&'a Render),
+}
+
+fn nested<T: Serialize>(values: &[T], shape: &[usize]) -> String {
+    match shape {
+        [] | [_] => serde_json::to_string(values).expect("numbers serialize"),
+        [_, rest @ ..] => {
+            let size = rest.iter().product::<usize>().max(1);
+            let rows: Vec<String> = values.chunks(size).map(|row| nested(row, rest)).collect();
+            format!("[{}]", rows.join(","))
+        }
+    }
+}
+
+impl Arg<'_> {
+    /// The argument as JSON text, for an op that takes it as a value.
+    fn json(&self) -> Option<String> {
+        Some(match self {
+            Self::None => "null".to_owned(),
+            Self::Json(text) => text.clone(),
+            Self::Bool(value) => value.to_string(),
+            Self::Int(value) => value.to_string(),
+            Self::Float(value) => serde_json::Value::from(*value).to_string(),
+            Self::Str(text) => serde_json::Value::from(text.as_str()).to_string(),
+            Self::F32(array) => nested(&array.values, &array.shape),
+            Self::U32(array) => nested(&array.values, &array.shape),
+            Self::U16(array) => nested(&array.values, &array.shape),
+            Self::List(items) => format!(
+                "[{}]",
+                items.iter().map(Self::json).collect::<Option<Vec<_>>>()?.join(",")
+            ),
+            Self::Map(entries) => {
+                let entries = entries
+                    .iter()
+                    .map(|(key, value)| Some(format!("{}:{}", serde_json::Value::from(key.as_str()), value.json()?)))
+                    .collect::<Option<Vec<_>>>()?;
+                format!("{{{}}}", entries.join(","))
+            }
+            Self::File(_)
+            | Self::Bytes(_)
+            | Self::Character(_)
+            | Self::Part(_)
+            | Self::Skeleton(_)
+            | Self::Render(_) => {
+                return None;
+            }
+        })
+    }
 }
 
 /// The arguments of one call, by parameter name.
@@ -65,7 +138,8 @@ impl<'a> Args<'a> {
     }
 
     /// The argument, with one the op does not take reading as None.
-    fn get(&self, name: &str) -> &Arg<'a> {
+    #[must_use]
+    pub fn get(&self, name: &str) -> &Arg<'a> {
         self.0
             .iter()
             .find(|(given, _)| *given == name)
@@ -89,6 +163,27 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub fn part(&self, name: &str) -> Result<&'a Mesh, Error> {
+        match self.get(name) {
+            Arg::Part(mesh) => Ok(mesh),
+            _ => Err(Self::mismatch(name, "a part")),
+        }
+    }
+
+    pub fn skeleton(&self, name: &str) -> Result<&'a Skeleton, Error> {
+        match self.get(name) {
+            Arg::Skeleton(skeleton) => Ok(skeleton),
+            _ => Err(Self::mismatch(name, "a skeleton")),
+        }
+    }
+
+    pub fn render(&self, name: &str) -> Result<&'a Render, Error> {
+        match self.get(name) {
+            Arg::Render(render) => Ok(render),
+            _ => Err(Self::mismatch(name, "a render")),
+        }
+    }
+
     pub fn str(&self, name: &str) -> Result<&str, Error> {
         self.str_opt(name)?.ok_or_else(|| Self::mismatch(name, "a string"))
     }
@@ -108,32 +203,88 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub fn file_opt(&self, name: &str) -> Result<Option<&Path>, Error> {
+        match self.get(name) {
+            Arg::File(path) => Ok(Some(path.as_path())),
+            Arg::None => Ok(None),
+            _ => Err(Self::mismatch(name, "a file")),
+        }
+    }
+
+    pub fn bytes_opt(&self, name: &str) -> Result<Option<&[u8]>, Error> {
+        match self.get(name) {
+            Arg::Bytes(bytes) => Ok(Some(bytes)),
+            Arg::None => Ok(None),
+            _ => Err(Self::mismatch(name, "bytes")),
+        }
+    }
+
+    pub fn f32(&self, name: &str) -> Result<&Array<f32>, Error> {
+        match self.get(name) {
+            Arg::F32(array) => Ok(array),
+            _ => Err(Self::mismatch(name, "a float32 array")),
+        }
+    }
+
+    pub fn u32(&self, name: &str) -> Result<&Array<u32>, Error> {
+        match self.get(name) {
+            Arg::U32(array) => Ok(array),
+            _ => Err(Self::mismatch(name, "a uint32 array")),
+        }
+    }
+
+    pub fn u16(&self, name: &str) -> Result<&Array<u16>, Error> {
+        match self.get(name) {
+            Arg::U16(array) => Ok(array),
+            _ => Err(Self::mismatch(name, "a uint16 array")),
+        }
+    }
+
+    /// The argument as JSON text, for an op that reads it itself.
+    pub fn text_opt(&self, name: &str) -> Result<Option<String>, Error> {
+        match self.get(name) {
+            Arg::None => Ok(None),
+            arg => arg.json().map(Some).ok_or_else(|| Self::mismatch(name, "a value")),
+        }
+    }
+
     /// A JSON-shaped argument, parsed into what the op takes.
     pub fn json<T: DeserializeOwned>(&self, name: &str) -> Result<T, Error> {
         self.json_opt(name)?.ok_or_else(|| Self::mismatch(name, "a value"))
     }
 
     pub fn json_opt<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
-        let text = match self.get(name) {
-            Arg::None => return Ok(None),
-            Arg::Json(text) => text.clone(),
-            Arg::Bool(value) => value.to_string(),
-            Arg::Int(value) => value.to_string(),
-            Arg::Float(value) => serde_json::Value::from(*value).to_string(),
-            Arg::Str(text) => serde_json::Value::from(text.as_str()).to_string(),
-            Arg::File(_) | Arg::Character(_) => return Err(Self::mismatch(name, "a value")),
-        };
-        from_json(name, &text).map(Some)
+        match self.get(name) {
+            Arg::None => Ok(None),
+            arg => {
+                let text = arg.json().ok_or_else(|| Self::mismatch(name, "a value"))?;
+                from_json(name, &text).map(Some)
+            }
+        }
     }
 }
 
 /// What an op returns, for a front end to present.
 pub enum Out {
+    None,
     Edit(Box<Edit>),
     /// JSON text.
     Json(String),
     /// A PNG and its JSON report.
     Picture(Vec<u8>, String),
+    Bytes(Vec<u8>),
+    Str(String),
+    F32(Array<f32>),
+    U32(Array<u32>),
+    U16(Array<u16>),
+    Tuple(Vec<Self>),
+    List(Vec<Self>),
+    Map(Vec<(String, Self)>),
+    Character(Box<PartTree>),
+    Part(Box<Mesh>),
+    Report(Report),
+    Receipt(Box<Receipt>),
+    Diff(Diff),
 }
 
 impl Out {
@@ -148,5 +299,20 @@ impl Out {
 
     pub fn picture((png, report): (Vec<u8>, impl Serialize)) -> Self {
         Self::Picture(png, serde_json::to_string(&report).expect("values serialize"))
+    }
+
+    /// Rows of a fixed width as an `(N, width)` array.
+    #[must_use]
+    pub fn rows<const N: usize>(rows: &[[f32; N]]) -> Self {
+        Self::F32(Array {
+            values: rows.as_flattened().to_vec(),
+            shape: vec![rows.len(), N],
+        })
+    }
+
+    #[must_use]
+    pub fn vector(values: Vec<f32>) -> Self {
+        let shape = vec![values.len()];
+        Self::F32(Array { values, shape })
     }
 }

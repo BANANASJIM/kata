@@ -1,7 +1,6 @@
 """Functions, docstrings and type stubs derived from the op contract, `kata.spec(name)`."""
 
 import functools
-import inspect
 from collections.abc import Callable, Iterable, MutableMapping
 from typing import Any
 
@@ -86,32 +85,35 @@ def documented(function: Callable[..., Any], doc: str) -> Callable[..., Any]:
     return call
 
 
-def signature(op: Schema) -> inspect.Signature:
-    parameters = []
-    for name, schema in op["input_schema"]["properties"].items():
-        kind = inspect.Parameter.KEYWORD_ONLY if schema.get("keyword_only") else inspect.Parameter.POSITIONAL_OR_KEYWORD
-        parameters.append(inspect.Parameter(name, kind, default=schema.get("default", inspect.Parameter.empty)))
-    return inspect.Signature(parameters)
-
-
 def generate(namespace: MutableMapping[str, Any], specs: Iterable[Schema]) -> None:
     """Add a function to _kata and namespace for each op the native module serves only by name."""
     for op in specs:
         if op.get("method") or hasattr(_kata, op["name"]):
             continue
-        function = generated(op["name"], signature(op))
+        function = generated(op)
         setattr(_kata, op["name"], function)
         _kata.__all__.append(op["name"])
         namespace[op["name"]] = function
 
 
-def generated(name: str, shape: inspect.Signature) -> Callable[..., Any]:
-    def call(*args: object, **kwargs: object) -> Any:  # noqa: ANN401
-        bound = shape.bind(*args, **kwargs)
-        bound.apply_defaults()
-        return _kata._call(name, bound.arguments)  # noqa: SLF001
-
-    call.__name__ = call.__qualname__ = name
-    call.__module__ = _kata.__name__
-    call.__signature__ = shape  # type: ignore[attr-defined]
-    return call
+def generated(op: Schema) -> Callable[..., Any]:
+    """A plain function with the op's signature, so calls bind and fail like any Python function."""
+    defaults: dict[str, Any] = {"_call": _kata._call}  # noqa: SLF001
+    parameters: list[str] = []
+    starred = False
+    names = list(op["input_schema"]["properties"])
+    for index, (name, schema) in enumerate(op["input_schema"]["properties"].items()):
+        if schema.get("keyword_only") and not starred:
+            parameters.append("*")
+            starred = True
+        if "default" in schema:
+            defaults[f"_{index}"] = schema["default"]
+            parameters.append(f"{name}=_{index}")
+        else:
+            parameters.append(name)
+    arguments = ", ".join(f"{name!r}: {name}" for name in names)
+    source = f"def {op['name']}({', '.join(parameters)}):\n    return _call({op['name']!r}, {{{arguments}}})\n"
+    exec(source, defaults)  # noqa: S102
+    function: Callable[..., Any] = defaults[op["name"]]
+    function.__module__ = _kata.__name__
+    return function

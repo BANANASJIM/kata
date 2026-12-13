@@ -3,6 +3,7 @@ pub mod triage;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Ty};
 
+use crate::Error;
 use crate::spec::{MAPPING, TOUCH, op, param};
 
 pub const CHECK: OpSpec = op(
@@ -84,15 +85,70 @@ pub const DEFAULT_POSES: OpSpec = op(
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
 
+fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let report: crate::CheckReport = args.json("report")?;
+    let poses: Option<crate::PoseSet> = args.json_opt("poses")?;
+    let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
+    let views: Option<Vec<String>> = args.json_opt("views")?;
+    let request = crate::TriageRequest {
+        poses: poses.as_ref(),
+        mapping: mapping.as_ref(),
+        views: views.as_deref(),
+        top: args.json_opt("top")?,
+        backend: crate::core::run::backend(args)?,
+    };
+    crate::triage(args.character("character")?, &report, &request).map(|triaged| crate::Out::json(&triaged))
+}
+
+fn run_conform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
+    crate::conform(args.character("character")?, args.str("profile")?, mapping.as_ref())
+        .map(|report| crate::Out::json(&report))
+}
+
+fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let poses: Option<crate::PoseSet> = args.json_opt("poses")?;
+    let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
+    let relations: Option<kata_model::Relations> = args.json_opt("relations")?;
+    let report: Option<crate::CheckReport> = match args.get("baseline") {
+        crate::Arg::Character(_) => None,
+        _ => args.json_opt("baseline")?,
+    };
+    let baseline = args
+        .character_opt("baseline")
+        .ok()
+        .flatten()
+        .map(crate::Baseline::Character)
+        .or_else(|| report.as_ref().map(crate::Baseline::Report));
+    let show = crate::Show {
+        top: args.json_opt("top")?,
+        detail: args.json("detail")?,
+    };
+    crate::check(
+        args.character("character")?,
+        poses.as_ref(),
+        mapping.as_ref(),
+        relations.as_ref(),
+        args.json_opt("touch")?,
+        baseline,
+        show,
+    )
+    .map(|report| crate::Out::json(&report))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "check",
     summary: "pose a character through pose sets and report what crosses, drifts or departs from the standard",
     ops: &[
-        crate::Op::contract(triage::TRIAGE),
-        crate::Op::contract(conform::CONFORM),
-        crate::Op::contract(conform::DEFAULT_STANDARD),
-        crate::Op::contract(CHECK),
-        crate::Op::contract(DEFAULT_THRESHOLDS),
-        crate::Op::contract(DEFAULT_POSES),
+        crate::Op::new(triage::TRIAGE, run_triage),
+        crate::Op::new(conform::CONFORM, run_conform),
+        crate::Op::new(conform::DEFAULT_STANDARD, |_| {
+            Ok(crate::Out::Json(crate::STANDARD.to_owned()))
+        }),
+        crate::Op::new(CHECK, run_check),
+        crate::Op::new(DEFAULT_THRESHOLDS, |_| {
+            Ok(crate::Out::Json(crate::THRESHOLDS.to_owned()))
+        }),
+        crate::Op::new(DEFAULT_POSES, |_| Ok(crate::Out::Json(crate::DEFAULT_POSES.to_owned()))),
     ],
 };

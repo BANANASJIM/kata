@@ -187,7 +187,10 @@ pub struct Arguments {
 impl Arguments {
     pub fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
-            views: args.json_opt("views")?,
+            views: match args.json_opt::<Value>("view")? {
+                Some(view) => Some(vec![view]),
+                None => args.json_opt("views")?,
+            },
             layers: args.json_opt("layers")?,
             features: args.json_opt("features")?,
             hide: args.json_opt("hide")?,

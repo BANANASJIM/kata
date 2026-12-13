@@ -521,14 +521,59 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
     Ok((png, report))
 }
 
+fn run_recipe(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let guide = args.json_opt("guide")?.unwrap_or_default();
+    features::apply(args.character("character")?, &args.json("recipe")?, &guide).map(crate::Out::edit)
+}
+
+fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let expressions: Option<BTreeMap<String, Expression>> = args.json_opt("expressions")?;
+    let rig = rig(args.json_opt("rig")?)?;
+    measure(args.character("character")?, expressions.as_ref(), &rig).map(|report| crate::Out::json(&report))
+}
+
+fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let edits: Vec<BTreeMap<String, f64>> = args.json_opt("edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+    let set = crate::deform::control_set(args.json_opt("control_set")?)?;
+    let views = crate::core::run::recipes(args, "views")?;
+    let request = Sheet {
+        edits: &edits,
+        set: &set,
+        rows: args.json_opt("rows")?,
+        views: views.as_deref(),
+        size: args.json_opt("size")?,
+        backend: crate::core::run::backend(args)?,
+    };
+    let rig = rig(args.json_opt("rig")?)?;
+    sheet(args.character("character")?, &request, &rig).map(crate::Out::picture)
+}
+
+fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let reference: BTreeMap<String, [f32; 2]> = args.json("reference")?;
+    let request = Comparison {
+        reference: &reference,
+        view: crate::core::run::recipe_opt(args, "view")?,
+        expression: args.str_opt("expression")?,
+        image: args.bytes_opt("image")?,
+        size: args.json_opt("size")?,
+        backend: crate::core::run::backend(args)?,
+    };
+    let rig = rig(args.json_opt("rig")?)?;
+    let (png, report) = compare(args.character("character")?, &request, &rig)?;
+    Ok(crate::Out::Tuple(vec![
+        png.map_or(crate::Out::None, crate::Out::Bytes),
+        crate::Out::json(&report),
+    ]))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "face",
     summary: "the face rig: edit, measure and compare facial features",
     ops: &[
-        crate::Op::contract(features::RECIPE),
-        crate::Op::contract(FACE),
-        crate::Op::contract(MEASURE),
-        crate::Op::contract(SHEET),
-        crate::Op::contract(COMPARE),
+        crate::Op::new(features::RECIPE, run_recipe),
+        crate::Op::new(FACE, |_| Ok(crate::Out::Json(RIG.to_owned()))),
+        crate::Op::new(MEASURE, run_measure),
+        crate::Op::new(SHEET, run_sheet),
+        crate::Op::new(COMPARE, run_compare),
     ],
 };

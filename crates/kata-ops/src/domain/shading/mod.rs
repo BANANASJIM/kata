@@ -559,16 +559,103 @@ pub fn shading_sheet(
     ))
 }
 
+fn run_default_shading(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    Ok(crate::Out::json(&default_shading()?))
+}
+
+fn run_load_shading(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let program = if let Some(path) = args.file_opt("manifest").ok().flatten() {
+        load_file(path)?
+    } else {
+        let manifest: Value = args.json("manifest")?;
+        let source = args
+            .str_opt("source")?
+            .ok_or_else(|| Error::Input("a manifest value needs source, the WGSL text".to_owned()))?;
+        Program::load(&manifest, source).map_err(Error::from)?
+    };
+    Ok(crate::Out::json(&program))
+}
+
+fn run_face_threshold(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    face_threshold(
+        args.character("character")?,
+        args.str("path")?,
+        args.json_opt("settings")?,
+    )
+    .map(crate::Out::edit)
+}
+
+fn run_outline_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    outline_normals(
+        args.character("character")?,
+        args.str("path")?,
+        args.json_opt("widths")?,
+    )
+    .map(crate::Out::edit)
+}
+
+fn run_light_sweep(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let recipe = crate::core::run::recipe(args, "recipe")?;
+    let request = crate::core::run::overrides(args)?;
+    light_sweep(
+        args.character("character")?,
+        args.str("path")?,
+        &recipe,
+        request,
+        args.json_opt("settings")?,
+    )
+    .map(crate::Out::picture)
+}
+
+fn run_export_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let recipe = crate::core::run::recipe(args, "recipe")?;
+    let request = crate::core::run::overrides(args)?;
+    let meta = args.text_opt("meta")?;
+    export_preview(
+        args.character("character")?,
+        args.str("profile")?,
+        recipe,
+        request,
+        meta.as_deref(),
+    )
+    .map(crate::Out::picture)
+}
+
+fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let recipes: Vec<Value> = args.json("views")?;
+    let request = crate::core::run::overrides(args)?;
+    let mut rows = match args.get("variants") {
+        crate::Arg::Map(entries) => entries
+            .iter()
+            .map(|(name, variant)| match variant {
+                crate::Arg::Character(tree) => Ok((name.as_str(), *tree)),
+                _ => Err(Error::Input(format!("variants[{name}] needs a character"))),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        _ => Vec::new(),
+    };
+    rows.sort_by_key(|(name, _)| *name);
+    shading_sheet(
+        args.character("character")?,
+        args.character("reference")?,
+        &recipes,
+        &rows,
+        &request,
+        args.str_opt("channel")?.unwrap_or("color"),
+    )
+    .map(crate::Out::picture)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "shading",
     summary: "toon shading programs and the maps, normals and sheets they use",
     ops: &[
-        crate::Op::contract(DEFAULT_SHADING),
-        crate::Op::contract(LOAD_SHADING),
-        crate::Op::contract(FACE_THRESHOLD),
-        crate::Op::contract(OUTLINE_NORMALS),
-        crate::Op::contract(LIGHT_SWEEP),
-        crate::Op::contract(EXPORT_PREVIEW),
-        crate::Op::contract(SHADING_SHEET),
+        crate::Op::new(DEFAULT_SHADING, run_default_shading),
+        crate::Op::new(LOAD_SHADING, run_load_shading),
+        crate::Op::new(FACE_THRESHOLD, run_face_threshold),
+        crate::Op::new(OUTLINE_NORMALS, run_outline_normals),
+        crate::Op::new(LIGHT_SWEEP, run_light_sweep),
+        crate::Op::new(EXPORT_PREVIEW, run_export_preview),
+        crate::Op::new(SHADING_SHEET, run_shading_sheet),
     ],
 };

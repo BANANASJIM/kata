@@ -778,15 +778,109 @@ pub fn clearance(
     stamped(tree, &key, cleared, CLEARANCE.name, params)
 }
 
+/// The field, controls, control set and mapping deform and `deform_displace` share.
+struct Shared {
+    field: Option<FieldSpec>,
+    controls: Option<BTreeMap<String, f64>>,
+    set: ControlSet,
+    mapping: Option<Mapping>,
+}
+
+impl Shared {
+    fn read(args: &crate::Args<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            field: args.json_opt("field")?,
+            controls: args.json_opt("controls")?,
+            set: control_set(args.json_opt("control_set")?)?,
+            mapping: args.json_opt("mapping")?,
+        })
+    }
+
+    fn request(&self) -> Request<'_> {
+        Request {
+            field: self.field.as_ref(),
+            controls: self.controls.as_ref(),
+            mapping: self.mapping.as_ref(),
+            ..Request::default()
+        }
+    }
+}
+
+fn displacements(args: &crate::Args<'_>) -> Result<Option<Displacements>, Error> {
+    match args.get("displacements") {
+        crate::Arg::Map(entries) => entries
+            .iter()
+            .map(|(path, rows)| match rows {
+                crate::Arg::F32(rows) => Ok((
+                    path.clone(),
+                    rows.rows::<3>(&format!("displacements[{path}]"))?.to_vec(),
+                )),
+                _ => Err(Error::Input(format!("displacements[{path}] needs a float32 array"))),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some),
+        _ => args.json_opt("displacements"),
+    }
+}
+
+fn run_deform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let shared = Shared::read(args)?;
+    let displacements = displacements(args)?;
+    let request = Request {
+        displacements: displacements.as_ref(),
+        transport: args.json_opt("transport")?,
+        ..shared.request()
+    };
+    deform(args.character("character")?, &request, &shared.set).map(crate::Out::edit)
+}
+
+fn run_displace(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let shared = Shared::read(args)?;
+    let points = args.f32("points")?.rows::<3>("points")?;
+    let moved = displace(
+        args.character("character")?,
+        points,
+        &shared.request(),
+        args.str_opt("path")?,
+        &shared.set,
+    )?;
+    Ok(crate::Out::rows(&moved))
+}
+
+fn run_attach(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    attach(
+        args.character("character")?,
+        args.str("path")?,
+        args.str("surface")?,
+        args.str_opt("region")?,
+    )
+    .map(crate::Out::edit)
+}
+
+fn run_follow(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    follow(args.character("character")?, args.str("path")?, args.character("was")?).map(crate::Out::edit)
+}
+
+fn run_clearance(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    clearance(
+        args.character("character")?,
+        args.str("path")?,
+        args.str("surface")?,
+        &args.json("clearance")?,
+        args.str_opt("region")?,
+    )
+    .map(crate::Out::edit)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "deform",
     summary: "reshape the rest shape with fields and controls, and keep parts on surfaces",
     ops: &[
-        crate::Op::contract(DEFORM),
-        crate::Op::contract(DISPLACE),
-        crate::Op::contract(CONTROL_SET),
-        crate::Op::contract(ATTACH),
-        crate::Op::contract(FOLLOW),
-        crate::Op::contract(CLEARANCE),
+        crate::Op::new(DEFORM, run_deform),
+        crate::Op::new(DISPLACE, run_displace),
+        crate::Op::new(CONTROL_SET, |_| Ok(crate::Out::Json(SET.to_owned()))),
+        crate::Op::new(ATTACH, run_attach),
+        crate::Op::new(FOLLOW, run_follow),
+        crate::Op::new(CLEARANCE, run_clearance),
     ],
 };

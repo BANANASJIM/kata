@@ -282,13 +282,33 @@ pub fn cloth_motion(
     kata_garment::drape::cloth_motion(cloth.0, cloth.1, body.0, body.1, vertices, settings).map_err(input)
 }
 
+fn run_shell(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let shell: Value = args.json("shell")?;
+    crate::garment_shell(args.character("character")?, args.str("path")?, &shell).map(crate::Out::edit)
+}
+
+fn run_drape(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let pattern: Value = args.json("pattern")?;
+    drape(args.character("character")?, args.str("path")?, &pattern).map(crate::Out::edit)
+}
+
+fn run_edit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let patch: Value = args.json("edit")?;
+    edit(args.character("character")?, args.str("path")?, &patch).map(crate::Out::edit)
+}
+
+fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let request: Value = args.json("review")?;
+    review(args.character("character")?, args.str("path")?, &request).map(|report| crate::Out::json(&report))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
     summary: "garments sewn from named panels",
     ops: &[
-        crate::Op::contract(crate::core::modeling::GARMENT),
-        crate::Op::contract(DRAPE),
-        crate::Op::contract(EDIT),
-        crate::Op::contract(REVIEW),
+        crate::Op::new(crate::core::modeling::GARMENT, run_shell),
+        crate::Op::new(DRAPE, run_drape),
+        crate::Op::new(EDIT, run_edit),
+        crate::Op::new(REVIEW, run_review),
     ],
 };

@@ -875,44 +875,6 @@ impl From<kata_model::Diff> for Diff {
     }
 }
 
-#[pyfunction]
-#[pyo3(signature = (file, *, mmd_unit_meters=None))]
-fn load(py: Python<'_>, file: PathBuf, mmd_unit_meters: Option<f32>) -> PyResult<(Character, Report)> {
-    let options = kata_ops::ImportOptions {
-        mmd_unit_meters: mmd_unit_meters.unwrap_or(kata_ops::MMD_UNIT_METERS),
-    };
-    let (tree, report) = py.detach(move || kata_ops::load_with(&file, options)).map_err(error)?;
-    Ok((
-        Character(tree),
-        Report {
-            defaults: report.defaults,
-            losses: report.losses,
-        },
-    ))
-}
-
-#[pyfunction]
-fn diff(old: &Character, new: &Character) -> Diff {
-    Diff::from(kata_ops::diff(&old.0, &new.0))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, profile, mapping=None, meta=None))]
-fn export<'py>(
-    py: Python<'py>,
-    character: &Character,
-    profile: &str,
-    mapping: Option<&Bound<'py, PyAny>>,
-    meta: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Receipt)> {
-    let mapping = mapping.map(dumps).transpose()?;
-    let meta = meta.map(dumps).transpose()?;
-    let (bytes, receipt) = py
-        .detach(|| kata_ops::edits::export(&character.0, profile, mapping.as_deref(), meta.as_deref()))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &bytes), Receipt(receipt)))
-}
-
 fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
@@ -946,96 +908,6 @@ fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &
 
 fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bound<'py, PyAny>> {
     loads(py, &serde_json::to_string(value).expect("values serialize"))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None, *, top=None, detail=false))]
-#[allow(clippy::too_many_arguments)]
-fn check<'py>(
-    py: Python<'py>,
-    character: &Character,
-    poses: Option<&Bound<'py, PyAny>>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    relations: Option<&Bound<'py, PyAny>>,
-    touch: Option<f32>,
-    baseline: Option<&Bound<'py, PyAny>>,
-    top: Option<usize>,
-    detail: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
-    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
-    let relations: Option<kata_model::Relations> = from_python_opt(relations, "relations")?;
-    let earlier = baseline.and_then(|value| value.cast::<Character>().ok());
-    let report: Option<kata_ops::CheckReport> = match earlier {
-        Some(_) => None,
-        None => from_python_opt(baseline, "baseline")?,
-    };
-    let baseline = earlier
-        .map(|character| kata_ops::Baseline::Character(&character.get().0))
-        .or_else(|| report.as_ref().map(kata_ops::Baseline::Report));
-    let report = py
-        .detach(|| {
-            kata_ops::check(
-                &character.0,
-                poses.as_ref(),
-                mapping.as_ref(),
-                relations.as_ref(),
-                touch,
-                baseline,
-                kata_ops::Show { top, detail },
-            )
-        })
-        .map_err(error)?;
-    to_python(py, &report)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, report, *, poses=None, mapping=None, views=None, top=None, backend=None))]
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
-fn triage<'py>(
-    py: Python<'py>,
-    character: &Character,
-    report: &Bound<'py, PyAny>,
-    poses: Option<&Bound<'py, PyAny>>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    views: Option<Vec<String>>,
-    top: Option<usize>,
-    backend: Option<&str>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let report: kata_ops::CheckReport = from_python(report, "report")?;
-    let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
-    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
-    let request = kata_ops::TriageRequest {
-        poses: poses.as_ref(),
-        mapping: mapping.as_ref(),
-        views: views.as_deref(),
-        top,
-        backend: backend_value(backend)?,
-    };
-    let triaged = py
-        .detach(|| kata_ops::triage(&character.0, &report, &request))
-        .map_err(error)?;
-    to_python(py, &triaged)
-}
-
-#[pyfunction]
-#[pyo3(signature = (old, new, expect, check=None, control_set=None, *, detail=false))]
-fn verify<'py>(
-    py: Python<'py>,
-    old: &Character,
-    new: &Character,
-    expect: &Bound<'py, PyAny>,
-    check: Option<&Bound<'py, PyAny>>,
-    control_set: Option<&Bound<'py, PyAny>>,
-    detail: bool,
-) -> PyResult<Bound<'py, PyAny>> {
-    let expect: kata_ops::Expect = from_python(expect, "expect")?;
-    let check: Option<kata_ops::CheckReport> = from_python_opt(check, "check")?;
-    let set = set_value(control_set)?;
-    let verdict = py
-        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set, detail))
-        .map_err(error)?;
-    to_python(py, &verdict)
 }
 
 fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -> PyResult<Bound<'py, PyAny>> {
@@ -1138,20 +1010,6 @@ fn render(
         inner,
         channels: arrays.unbind(),
     })
-}
-
-#[pyfunction]
-#[pyo3(signature = (render, pixels=None, *, rect=None))]
-fn pick<'py>(
-    py: Python<'py>,
-    render: &Render,
-    pixels: Option<Vec<[u32; 2]>>,
-    rect: Option<[u32; 4]>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let result = py
-        .detach(|| kata_ops::pick::pick(&render.inner, &pixels.unwrap_or_default(), rect))
-        .map_err(error)?;
-    to_python(py, &result)
 }
 
 type VideoCell = (String, Py<Character>, Option<kata_ops::Recipe>);
@@ -1296,1398 +1154,72 @@ fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
         .map_err(error)
 }
 
-fn rig_value(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
-    kata_ops::face::rig(from_python_opt(rig, "rig")?).map_err(error)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, guide=None))]
-fn range_guide<'py>(
-    py: Python<'py>,
-    character: &Character,
-    guide: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let guide = from_python_opt(guide, "guide")?.unwrap_or_default();
-    let data = py
-        .detach(|| kata_ops::ranges::ranges(&character.0, &guide))
-        .map_err(error)?;
-    to_python(py, &data)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, recipe, *, guide=None))]
-fn feature_recipe<'py>(
-    py: Python<'py>,
-    character: &Character,
-    recipe: &Bound<'_, PyAny>,
-    guide: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let recipe = from_python(recipe, "recipe")?;
-    let guide = from_python_opt(guide, "guide")?.unwrap_or_default();
-    let edit = py
-        .detach(|| kata_ops::features::apply(&character.0, &recipe, &guide))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn face_rig(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::face::RIG)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, expressions=None, rig=None))]
-fn face_measure<'py>(
-    py: Python<'py>,
-    character: &Character,
-    expressions: Option<&Bound<'py, PyAny>>,
-    rig: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let expressions: Option<BTreeMap<String, kata_ops::face::Expression>> =
-        from_python_opt(expressions, "expressions")?;
-    let rig = rig_value(rig)?;
-    let report = py
-        .detach(|| kata_ops::face::measure(&character.0, expressions.as_ref(), &rig))
-        .map_err(error)?;
-    to_python(py, &report)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, edits=None, *, rows=None, views=None, size=None, backend=None, rig=None, control_set=None))]
-#[allow(clippy::too_many_arguments)]
-fn face_sheet<'py>(
-    py: Python<'py>,
-    character: &Character,
-    edits: Option<&Bound<'py, PyAny>>,
-    rows: Option<Vec<String>>,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    rig: Option<&Bound<'py, PyAny>>,
-    control_set: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let edits: Vec<BTreeMap<String, f64>> = from_python_opt(edits, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-    let set = set_value(control_set)?;
-    let views = views
-        .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
-        .transpose()?;
-    let request = kata_ops::face::Sheet {
-        edits: &edits,
-        set: &set,
-        rows,
-        views: views.as_deref(),
-        size,
-        backend: backend_value(backend)?,
-    };
-    let rig = rig_value(rig)?;
-    let (png, cells) = py
-        .detach(|| kata_ops::face::sheet(&character.0, &request, &rig))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &cells)?))
-}
-
-fn anatomy_standard_value(standard: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::anatomy::Standard> {
-    kata_ops::anatomy::standard(from_python_opt(standard, "standard")?).map_err(error)
-}
-
-#[pyfunction]
-fn anatomy_standard(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &kata_ops::anatomy::bundled().map_err(error)?)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, target="head", parts=None, hints=None, standard=None))]
-fn anatomy<'py>(
-    py: Python<'py>,
-    character: &Character,
-    target: &str,
-    parts: Option<Vec<String>>,
-    hints: Option<&Bound<'py, PyAny>>,
-    standard: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let hints: kata_ops::anatomy::Hints = from_python_opt(hints, "hints")?.unwrap_or_default();
-    let standard = anatomy_standard_value(standard)?;
-    let report = py
-        .detach(|| kata_ops::anatomy::extract(&character.0, target, parts, &hints, &standard))
-        .map_err(error)?;
-    to_python(py, &report)
-}
-
-type Groups = BTreeMap<String, Vec<String>>;
-
-/// The owned arguments of a review op, which a `kata_ops::review::Request` borrows.
-struct ReviewArgs {
-    views: Option<Vec<serde_json::Value>>,
-    layers: Option<Groups>,
-    features: Option<Groups>,
-    hide: Option<Vec<String>>,
-    size: Option<[u32; 2]>,
-    backend: Option<kata_ops::Backend>,
-    scale: Option<f32>,
-}
-
-impl ReviewArgs {
-    fn request<'a>(&'a self, reference: Option<&'a Character>) -> kata_ops::review::Request<'a> {
-        kata_ops::review::Request {
-            guide: None,
-            reference: reference.map(|character| &character.0),
-            views: self.views.as_deref(),
-            size: self.size,
-            backend: self.backend,
-            features: self.features.as_ref(),
-            layers: self.layers.as_ref(),
-            scale: self.scale,
-            hide: self.hide.as_deref(),
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn review_args(
-    views: Option<Vec<Bound<'_, PyAny>>>,
-    layers: Option<&Bound<'_, PyAny>>,
-    features: Option<&Bound<'_, PyAny>>,
-    hide: Option<Vec<String>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    scale: Option<f32>,
-) -> PyResult<ReviewArgs> {
-    Ok(ReviewArgs {
-        views: views
-            .map(|views| {
-                views
-                    .iter()
-                    .map(|view| from_python(view, "view"))
-                    .collect::<PyResult<_>>()
-            })
-            .transpose()?,
-        layers: from_python_opt(layers, "layers")?,
-        features: from_python_opt(features, "features")?,
-        hide,
-        size,
-        backend: backend_value(backend)?,
-        scale,
-    })
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, reference, *, view=None, size=None, backend=None, layers=None, scale=None))]
-#[allow(clippy::too_many_arguments)]
-fn review_depth<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: &Character,
-    view: Option<&Bound<'py, PyAny>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    layers: Option<&Bound<'py, PyAny>>,
-    scale: Option<f32>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let args = review_args(
-        view.map(|view| vec![view.clone()]),
-        layers,
-        None,
-        None,
-        size,
-        backend,
-        scale,
-    )?;
-    let (png, data) = py
-        .detach(|| kata_ops::review::depth(&character.0, &args.request(Some(reference))))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, reference, *, view=None, size=None, backend=None, layers=None, features=None))]
-#[allow(clippy::too_many_arguments)]
-fn review_overlay<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: &Character,
-    view: Option<&Bound<'py, PyAny>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    layers: Option<&Bound<'py, PyAny>>,
-    features: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let args = review_args(
-        view.map(|view| vec![view.clone()]),
-        layers,
-        features,
-        None,
-        size,
-        backend,
-        None,
-    )?;
-    let (png, data) = py
-        .detach(|| kata_ops::review::overlay(&character.0, &args.request(Some(reference))))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, reference, *, views=None, size=None, backend=None, layers=None, features=None, scale=None))]
-#[allow(clippy::too_many_arguments)]
-fn review_metrics<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: &Character,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    layers: Option<&Bound<'py, PyAny>>,
-    features: Option<&Bound<'py, PyAny>>,
-    scale: Option<f32>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let args = review_args(views, layers, features, None, size, backend, scale)?;
-    let data = py
-        .detach(|| kata_ops::review::metrics(&character.0, &args.request(Some(reference))))
-        .map_err(error)?;
-    to_python(py, &data)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, *, view=None, size=None, backend=None, hide=None))]
-fn review_relief<'py>(
-    py: Python<'py>,
-    character: &Character,
-    view: Option<&Bound<'py, PyAny>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    hide: Option<Vec<String>>,
-) -> PyResult<Bound<'py, PyBytes>> {
-    let args = review_args(
-        view.map(|view| vec![view.clone()]),
-        None,
-        None,
-        hide,
-        size,
-        backend,
-        None,
-    )?;
-    let png = py
-        .detach(|| kata_ops::review::relief(&character.0, &args.request(None)))
-        .map_err(error)?;
-    Ok(PyBytes::new(py, &png))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, *, views=None, size=None, backend=None, rules=None, poses=None, hide=None))]
-#[allow(clippy::too_many_arguments)]
-fn review_exposure<'py>(
-    py: Python<'py>,
-    character: &Character,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    rules: Option<&Bound<'py, PyAny>>,
-    poses: Option<&Bound<'py, PyAny>>,
-    hide: Option<Vec<String>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let args = review_args(views, None, None, hide, size, backend, None)?;
-    let rules: Option<BTreeMap<String, kata_ops::review::expose::Rule>> = from_python_opt(rules, "rules")?;
-    let poses: Option<Vec<kata_ops::Pose>> = from_python_opt(poses, "poses")?;
-    let (png, data) = py
-        .detach(|| {
-            kata_ops::review::expose::review(
-                &character.0,
-                &kata_ops::review::expose::Request {
-                    views: args.views.as_deref(),
-                    size: args.size,
-                    backend: args.backend,
-                    rules: rules.as_ref(),
-                    poses: poses.as_deref(),
-                    hide: args.hide.as_deref(),
-                },
-            )
-        })
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, reference=None, *, views=None, size=None, backend=None, layers=None, features=None, scale=None, hide=None, guide=None))]
-#[allow(clippy::too_many_arguments)]
-fn review<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: Option<&Character>,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    layers: Option<&Bound<'py, PyAny>>,
-    features: Option<&Bound<'py, PyAny>>,
-    scale: Option<f32>,
-    hide: Option<Vec<String>>,
-    guide: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let guide = from_python_opt(guide, "guide")?;
-    let args = review_args(views, layers, features, hide, size, backend, scale)?;
-    let (png, data) = py
-        .detach(|| {
-            kata_ops::review::review(
-                &character.0,
-                &kata_ops::review::Request {
-                    guide: guide.as_ref(),
-                    ..args.request(reference)
-                },
-            )
-        })
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-#[pyo3(signature = (character, turnaround, *, views=None, backend=None, top=None, background=None, part_map=None, part=None))]
-fn review_turnaround<'py>(
-    py: Python<'py>,
-    character: &Character,
-    turnaround: PathBuf,
-    views: Option<Vec<String>>,
-    backend: Option<&str>,
-    top: Option<&str>,
-    background: Option<u8>,
-    part_map: Option<&Bound<'py, PyAny>>,
-    part: Option<String>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let backend = backend_value(backend)?;
-    let part_map: Option<Groups> = from_python_opt(part_map, "part_map")?;
-    let top = top
-        .map(|name| kata_ops::from_name("top", name))
-        .transpose()
-        .map_err(error)?;
-    let (png, data) = py
-        .detach(move || {
-            kata_ops::turnaround::review(
-                &character.0,
-                &kata_ops::turnaround::Request {
-                    turnaround: &turnaround,
-                    views: views.as_deref(),
-                    backend,
-                    top,
-                    background,
-                    part_map: part_map.as_ref(),
-                    part: part.as_deref(),
-                },
-            )
-        })
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, report, views=None, size=None, backend=None, standard=None))]
-fn anatomy_overlay<'py>(
-    py: Python<'py>,
-    character: &Character,
-    report: &Bound<'py, PyAny>,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    standard: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let report = from_python(report, "report")?;
-    let views = views
-        .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
-        .transpose()?;
-    let request = kata_ops::anatomy::Overlay {
-        views: views.as_deref(),
-        size,
-        backend: backend_value(backend)?,
-    };
-    let standard = anatomy_standard_value(standard)?;
-    let (png, data) = py
-        .detach(|| kata_ops::anatomy::overlay(&character.0, &report, &request, &standard))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, reference, *, view=None, expression=None, image=None, size=None, backend=None, rig=None))]
-#[allow(clippy::too_many_arguments)]
-fn face_compare<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: &Bound<'py, PyAny>,
-    view: Option<&Bound<'py, PyAny>>,
-    expression: Option<&str>,
-    image: Option<&[u8]>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    rig: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Option<Bound<'py, PyBytes>>, Bound<'py, PyAny>)> {
-    let reference: BTreeMap<String, [f32; 2]> = from_python(reference, "reference")?;
-    let request = kata_ops::face::Comparison {
-        reference: &reference,
-        view: view.map(recipe_value).transpose()?,
-        expression,
-        image,
-        size,
-        backend: backend_value(backend)?,
-    };
-    let rig = rig_value(rig)?;
-    let (png, report) = py
-        .detach(|| kata_ops::face::compare(&character.0, &request, &rig))
-        .map_err(error)?;
-    Ok((png.map(|png| PyBytes::new(py, &png)), to_python(py, &report)?))
-}
-
-fn set_value(set: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::deform::ControlSet> {
-    kata_ops::deform::control_set(from_python_opt(set, "control_set")?).map_err(error)
-}
-
-struct DeformArgs {
-    field: Option<kata_ops::deform::FieldSpec>,
-    controls: Option<BTreeMap<String, f64>>,
-    set: kata_ops::deform::ControlSet,
-    mapping: Option<kata_model::Mapping>,
-}
-
-impl DeformArgs {
-    fn new(
-        field: Option<&Bound<'_, PyAny>>,
-        controls: Option<&Bound<'_, PyAny>>,
-        set: Option<&Bound<'_, PyAny>>,
-        mapping: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Self> {
-        Ok(Self {
-            field: from_python_opt(field, "field")?,
-            controls: from_python_opt(controls, "controls")?,
-            set: set_value(set)?,
-            mapping: from_python_opt(mapping, "mapping")?,
-        })
-    }
-
-    fn request(&self) -> kata_ops::deform::Request<'_> {
-        kata_ops::deform::Request {
-            field: self.field.as_ref(),
-            controls: self.controls.as_ref(),
-            mapping: self.mapping.as_ref(),
-            ..kata_ops::deform::Request::default()
-        }
-    }
-}
-
-#[pyfunction]
-#[pyo3(signature = (template, character=None))]
-fn param_spec<'py>(py: Python<'py>, template: PathBuf, character: Option<&Character>) -> PyResult<Bound<'py, PyAny>> {
-    let spec = py
-        .detach(move || kata_ops::param::spec(&template, character.map(|c| &c.0)))
-        .map_err(|e| kata_error(&e))?;
-    to_python(py, &spec)
-}
-
-fn pose_samples(poses: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<kata_ops::Pose>> {
-    Ok(from_python_opt(poses, "poses")?.unwrap_or_default())
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, layers, *, poses=None))]
-fn layer_check<'py>(
-    py: Python<'py>,
-    character: &Character,
-    layers: &Bound<'py, PyAny>,
-    poses: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let layers = from_python(layers, "layers")?;
-    let poses = pose_samples(poses)?;
-    to_python(
-        py,
-        &py.detach(|| kata_ops::param::layer_check(&character.0, &layers, &poses)),
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature = (template, params=None, *, detail=true, poses=None))]
-fn param_generate<'py>(
-    py: Python<'py>,
-    template: PathBuf,
-    params: Option<&Bound<'py, PyAny>>,
-    detail: bool,
-    poses: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let poses = pose_samples(poses)?;
-    let params = from_python_opt(params, "params")?.unwrap_or_default();
-    let edit = py
-        .detach(move || kata_ops::param::generate(&template, &params, detail, &poses))
-        .map_err(|e| kata_error(&e))?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, template, *, detail=true, poses=None))]
-fn param_fit<'py>(
-    py: Python<'py>,
-    character: &Character,
-    template: PathBuf,
-    detail: bool,
-    poses: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let poses = pose_samples(poses)?;
-    let edit = py
-        .detach(move || kata_ops::param::fit(&character.0, &template, detail, &poses))
-        .map_err(|e| kata_error(&e))?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, template, params=None, *, delta=None, poses=None))]
-fn param_tune<'py>(
-    py: Python<'py>,
-    character: &Character,
-    template: PathBuf,
-    params: Option<&Bound<'py, PyAny>>,
-    delta: Option<&Bound<'py, PyAny>>,
-    poses: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let poses = pose_samples(poses)?;
-    let params = from_python_opt(params, "params")?.unwrap_or_default();
-    let delta = from_python_opt(delta, "delta")?.unwrap_or_default();
-    let edit = py
-        .detach(move || kata_ops::param::tune(&character.0, &template, &params, &delta, &poses))
-        .map_err(|e| kata_error(&e))?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, template, *, poses=None))]
-fn param_check<'py>(
-    py: Python<'py>,
-    character: &Character,
-    template: PathBuf,
-    poses: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let poses = pose_samples(poses)?;
-    let check = py
-        .detach(move || kata_ops::param::check(&character.0, &template, &poses))
-        .map_err(|e| kata_error(&e))?;
-    to_python(py, &check)
-}
-
-#[pyfunction]
-fn soft_select<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    selection: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let selection = from_python(selection, "selection")?;
-    let weights = py
-        .detach(|| kata_ops::sculpt::soft_select(&character.0, path, &selection))
-        .map_err(error)?;
-    owned(py, &weights, &[weights.len()])
-}
-
-#[pyfunction]
-fn sculpt_layers<'py>(py: Python<'py>, character: &Character, path: &str) -> PyResult<Bound<'py, PyAny>> {
-    to_python(py, &kata_ops::sculpt::layers(&character.0, path).map_err(error)?)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, path, name, brush=None, selection=None, *, scale=None, enabled=None, remove=false))]
-#[allow(clippy::too_many_arguments)]
-fn sculpt<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    name: &str,
-    brush: Option<&Bound<'_, PyAny>>,
-    selection: Option<&Bound<'_, PyAny>>,
-    scale: Option<f32>,
-    enabled: Option<bool>,
-    remove: bool,
-) -> PyResult<Bound<'py, Edit>> {
-    let change = kata_ops::sculpt::Change {
-        brush: from_python_opt(brush, "brush")?,
-        selection: from_python_opt(selection, "selection")?,
-        scale,
-        enabled,
-        remove,
-    };
-    let result = py
-        .detach(|| kata_ops::sculpt::sculpt(&character.0, path, name, change))
-        .map_err(error)?;
-    edited(py, result)
-}
-
-#[pyfunction]
-fn deform_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::deform::SET)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, field=None, controls=None, displacements=None, transport=None, control_set=None, mapping=None))]
-#[allow(clippy::too_many_arguments)]
-fn deform<'py>(
-    py: Python<'py>,
-    character: &Character,
-    field: Option<&Bound<'py, PyAny>>,
-    controls: Option<&Bound<'py, PyAny>>,
-    displacements: Option<&Bound<'py, PyAny>>,
-    transport: Option<&Bound<'py, PyAny>>,
-    control_set: Option<&Bound<'py, PyAny>>,
-    mapping: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let args = DeformArgs::new(field, controls, control_set, mapping)?;
-    let displacements: Option<kata_ops::deform::Displacements> = displacements
-        .map(|value| {
-            entries(value)?
-                .into_iter()
-                .map(|(path, rows)| {
-                    let name = format!("displacements[{path}]");
-                    Ok((
-                        path,
-                        array::<f32>(&rows, &name, "float32", &[3])?.as_chunks().0.to_vec(),
-                    ))
-                })
-                .collect::<PyResult<_>>()
-        })
-        .transpose()?;
-    let transport = from_python_opt(transport, "transport")?;
-    let request = kata_ops::deform::Request {
-        displacements: displacements.as_ref(),
-        transport,
-        ..args.request()
-    };
-    let edit = py
-        .detach(|| kata_ops::deform::deform(&character.0, &request, &args.set))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, points, field=None, controls=None, path=None, control_set=None, mapping=None))]
-#[allow(clippy::too_many_arguments)]
-fn deform_displace<'py>(
-    py: Python<'py>,
-    character: &Character,
-    points: &Bound<'py, PyAny>,
-    field: Option<&Bound<'py, PyAny>>,
-    controls: Option<&Bound<'py, PyAny>>,
-    path: Option<&str>,
-    control_set: Option<&Bound<'py, PyAny>>,
-    mapping: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let args = DeformArgs::new(field, controls, control_set, mapping)?;
-    let points = array::<f32>(points, "points", "float32", &[3])?;
-    let request = args.request();
-    let moved = py
-        .detach(|| kata_ops::deform::displace(&character.0, points.as_chunks().0, &request, path, &args.set))
-        .map_err(error)?;
-    owned(py, moved.as_flattened(), &[moved.len(), 3])
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, path, surface, region=None))]
-fn attach<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    surface: &str,
-    region: Option<&str>,
-) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(|| kata_ops::deform::attach(&character.0, path, surface, region))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn follow<'py>(py: Python<'py>, character: &Character, path: &str, was: &Character) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(|| kata_ops::deform::follow(&character.0, path, &was.0))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, path, surface, clearance, region=None))]
-fn clearance<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    surface: &str,
-    clearance: &Bound<'py, PyAny>,
-    region: Option<&str>,
-) -> PyResult<Bound<'py, Edit>> {
-    let clearance = from_python(clearance, "clearance")?;
-    let edit = py
-        .detach(|| kata_ops::deform::clearance(&character.0, path, surface, &clearance, region))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::video::VIDEO)
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,path,*,settings=None))]
-fn face_threshold<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    settings: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let options = from_python_opt(settings, "settings")?;
-    edited(
-        py,
-        py.detach(|| kata_ops::shading::face_threshold(&character.0, path, options))
-            .map_err(error)?,
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,path,*,widths=None))]
-fn outline_normals<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    widths: Option<std::collections::BTreeMap<String, f32>>,
-) -> PyResult<Bound<'py, Edit>> {
-    edited(
-        py,
-        py.detach(|| kata_ops::shading::outline_normals(&character.0, path, widths))
-            .map_err(error)?,
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,path,recipe,*,size=None,backend=None,mapping=None,settings=None))]
-#[allow(clippy::too_many_arguments)]
-fn light_sweep<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    recipe: &Bound<'py, PyAny>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    settings: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let recipe = recipe_value(recipe)?;
-    let request = kata_ops::Overrides {
-        size,
-        backend: backend_value(backend)?,
-        mapping: from_python_opt(mapping, "mapping")?,
-        ..Default::default()
-    };
-    let options = from_python_opt(settings, "settings")?;
-    let (png, report) = py
-        .detach(|| kata_ops::shading::light_sweep(&character.0, path, &recipe, request, options))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,profile,recipe,*,size=None,backend=None,mapping=None,meta=None))]
-#[allow(clippy::too_many_arguments)]
-fn export_preview<'py>(
-    py: Python<'py>,
-    character: &Character,
-    profile: &str,
-    recipe: &Bound<'py, PyAny>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    meta: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let recipe = recipe_value(recipe)?;
-    let request = kata_ops::Overrides {
-        size,
-        backend: backend_value(backend)?,
-        mapping: from_python_opt(mapping, "mapping")?,
-        ..Default::default()
-    };
-    let meta = meta.map(dumps).transpose()?;
-    let (png, report) = py
-        .detach(|| kata_ops::shading::export_preview(&character.0, profile, recipe, request, meta.as_deref()))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,reference,views,*,variants=None,size=None,backend=None,mapping=None,channel=None))]
-#[allow(clippy::too_many_arguments)]
-fn shading_sheet<'py>(
-    py: Python<'py>,
-    character: &Character,
-    reference: &Character,
-    views: &Bound<'py, PyAny>,
-    variants: Option<BTreeMap<String, Py<Character>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    channel: Option<&str>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let recipes = from_python::<Vec<serde_json::Value>>(views, "views")?;
-    let request = kata_ops::Overrides {
-        size,
-        backend: backend_value(backend)?,
-        mapping: from_python_opt(mapping, "mapping")?,
-        ..Default::default()
-    };
-    let variants = variants.unwrap_or_default();
-    let rows = variants
-        .iter()
-        .map(|(name, c)| (name.as_str(), &c.get().0))
-        .collect::<Vec<_>>();
-    let (png, report) = py
-        .detach(|| {
-            kata_ops::shading::shading_sheet(
-                &character.0,
-                &reference.0,
-                &recipes,
-                &rows,
-                &request,
-                channel.unwrap_or("color"),
-            )
-        })
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
-}
-
-#[pyfunction]
-fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
-}
-
-#[pyfunction]
-#[pyo3(signature = (manifest, source=None))]
-fn load_shading<'py>(
-    py: Python<'py>,
-    manifest: &Bound<'py, PyAny>,
-    source: Option<String>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let program = if let Ok(path) = manifest.extract::<PathBuf>() {
-        py.detach(|| kata_ops::shading::load_file(&path))
-    } else {
-        let manifest: serde_json::Value = from_python(manifest, "manifest")?;
-        let source = source.ok_or_else(|| PyTypeError::new_err("a manifest value needs source, the WGSL text"))?;
-        py.detach(|| kata_ops::Program::load(&manifest, &source).map_err(Error::from))
-    }
-    .map_err(error)?;
-    to_python(py, &program)
-}
-
-#[pyfunction]
-fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::RECIPES)
-}
-
-type PoseOp = fn(&kata_model::PartTree, &kata_ops::Pose, Option<&kata_model::Mapping>) -> Result<kata_ops::Edit, Error>;
-
-fn posed<'py>(
-    py: Python<'py>,
-    op: PoseOp,
-    character: &Character,
-    pose: &Bound<'_, PyAny>,
-    mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let pose: kata_ops::Pose = from_python(pose, "pose")?;
-    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
-    let edit = py.detach(|| op(&character.0, &pose, mapping.as_ref())).map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, pose, mapping=None))]
-fn pose<'py>(
-    py: Python<'py>,
-    character: &Character,
-    pose: &Bound<'_, PyAny>,
-    mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    posed(py, kata_ops::edits::pose, character, pose, mapping)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, pose, mapping=None))]
-fn bake_rest_pose<'py>(
-    py: Python<'py>,
-    character: &Character,
-    pose: &Bound<'_, PyAny>,
-    mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    posed(py, kata_ops::edits::bake_rest_pose, character, pose, mapping)
-}
-
-#[pyfunction]
-fn evaluate<'py>(py: Python<'py>, character: &Character) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
-    let positions = py.detach(|| kata_ops::evaluate(&character.0));
-    positions
-        .iter()
-        .map(|(path, rows)| Ok((path.to_string(), owned(py, rows.as_flattened(), &[rows.len(), 3])?)))
-        .collect()
-}
-
-#[pyfunction]
-fn world_matrices<'py>(py: Python<'py>, character: &Character) -> PyResult<Bound<'py, PyAny>> {
-    let matrices = kata_ops::world_matrices(&character.0);
-    owned(py, matrices.as_flattened().as_flattened(), &[matrices.len(), 4, 4])
-}
-
-type Triangles = (Column<[f32; 3]>, Column<[u32; 3]>);
-
-fn triangles(positions: &Bound<'_, PyAny>, faces: &Bound<'_, PyAny>, mesh: &str) -> PyResult<Triangles> {
-    Ok((
-        column(positions, &format!("{mesh}_positions"), "float32")?,
-        column(faces, &format!("{mesh}_faces"), "uint32")?,
-    ))
-}
-
-#[pyfunction]
-#[pyo3(signature = (a_positions, a_faces, b_positions=None, b_faces=None, *, touch=None))]
-fn intersecting_faces<'py>(
-    py: Python<'py>,
-    a_positions: &Bound<'py, PyAny>,
-    a_faces: &Bound<'py, PyAny>,
-    b_positions: Option<&Bound<'py, PyAny>>,
-    b_faces: Option<&Bound<'py, PyAny>>,
-    touch: Option<f32>,
-) -> PyResult<BTreeMap<&'static str, Bound<'py, PyAny>>> {
-    let a = triangles(a_positions, a_faces, "a")?;
-    let b = match (b_positions, b_faces) {
-        (Some(positions), Some(faces)) => Some(triangles(positions, faces, "b")?),
-        (None, None) => None,
-        _ => {
-            return Err(PyValueError::new_err(
-                "give b_positions and b_faces together, or neither",
-            ));
-        }
-    };
-    let hits = py
-        .detach(|| kata_ops::intersecting_faces((&a.0, &a.1), b.as_ref().map(|(p, f)| (&p[..], &f[..])), touch))
-        .map_err(error)?;
-    let pairs = |pairs: &[[u32; 2]]| owned(py, pairs.as_flattened(), &[pairs.len(), 2]);
-    Ok(BTreeMap::from([
-        ("crossing", pairs(&hits.crossing)?),
-        ("touching", pairs(&hits.touching)?),
-    ]))
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, source=None, rest=true))]
-fn annotate<'py>(
-    py: Python<'py>,
-    character: &Character,
-    source: Option<&str>,
-    rest: bool,
-) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(|| kata_ops::edits::annotate(&character.0, source, rest))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn sources(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &kata_ops::sources())
-}
-
-#[pyfunction]
-fn part_path(name: &str) -> PyResult<String> {
-    kata_ops::part_path(name).map(String::from).map_err(error)
-}
-
-#[pyfunction]
-fn rig_refit<'py>(py: Python<'py>, character: &Character, anchors: &Bound<'_, PyAny>) -> PyResult<Bound<'py, Edit>> {
-    let anchors = from_python(anchors, "anchors")?;
-    let edit = py
-        .detach(|| kata_ops::edits::rig_refit(&character.0, &anchors))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn prune_joints<'py>(py: Python<'py>, character: &Character, keep: Vec<String>) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(move || kata_ops::edits::prune_joints(&character.0, &keep))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn rename_joints<'py>(
-    py: Python<'py>,
-    character: &Character,
-    names: BTreeMap<String, String>,
-) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(move || kata_ops::edits::rename_joints(&character.0, &names))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, skeleton, joints=None))]
-fn retarget<'py>(
-    py: Python<'py>,
-    character: &Character,
-    skeleton: &Skeleton,
-    joints: Option<BTreeMap<String, String>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let edit = py
-        .detach(move || kata_ops::edits::retarget(&character.0, &skeleton.0, joints.as_ref()))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn cloth_motion<'py>(
-    py: Python<'py>,
-    positions: &Bound<'py, PyAny>,
-    faces: &Bound<'py, PyAny>,
-    body_positions: &Bound<'py, PyAny>,
-    body_faces: &Bound<'py, PyAny>,
-    settings: &Bound<'py, PyAny>,
-) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let (x, f) = triangles(positions, faces, "cloth")?;
-    let track = py.import("numpy")?.call_method1("asarray", (body_positions,))?;
-    let shape = track.getattr("shape")?.extract::<Vec<usize>>()?;
-    let &[_, vertices, 3] = shape.as_slice() else {
-        return Err(PyValueError::new_err("body_positions needs shape (T, B, 3)"));
-    };
-    let points = array::<f32>(&track, "body_positions", "float32", &[vertices, 3])?;
-    let body = column(body_faces, "body_faces", "uint32")?;
-    let options = from_python(settings, "settings")?;
-    let (cache, report) = py
-        .detach(|| kata_ops::garment::cloth_motion((&x, &f), (points.as_chunks().0, &body), vertices, &options))
-        .map_err(error)?;
-    Ok((
-        owned(py, cache.as_flattened(), &[cache.len() / x.len(), x.len(), 3])?,
-        to_python(py, &report)?,
-    ))
-}
-
-#[pyfunction]
-fn vertex_normals<'py>(
-    py: Python<'py>,
-    positions: &Bound<'py, PyAny>,
-    faces: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let positions = column(positions, "positions", "float32")?;
-    let faces = column(faces, "faces", "uint32")?;
-    let normals = py
-        .detach(|| kata_ops::vertex_normals(&positions, &faces))
-        .map_err(error)?;
-    owned(py, normals.as_flattened(), &[normals.len(), 3])
-}
-
-#[pyfunction]
-fn weld<'py>(py: Python<'py>, part: &Part) -> PyResult<(Part, Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let (mesh, remap, report) = py.detach(|| kata_ops::weld(&part.0));
-    Ok((Part(mesh), owned(py, &remap, &[remap.len()])?, to_python(py, &report)?))
-}
-
-#[pyfunction]
-fn boundary_loops<'py>(
-    py: Python<'py>,
-    positions: &Bound<'py, PyAny>,
-    faces: &Bound<'py, PyAny>,
-) -> PyResult<Vec<Bound<'py, PyAny>>> {
-    let positions = column(positions, "positions", "float32")?;
-    let faces = column(faces, "faces", "uint32")?;
-    let loops = py
-        .detach(|| kata_ops::boundary_loops(&positions, &faces))
-        .map_err(error)?;
-    loops
-        .iter()
-        .map(|vertices| owned(py, vertices, &[vertices.len()]))
-        .collect()
-}
-
-fn skin<'py>(py: Python<'py>, (joints, weights): &kata_ops::Skin) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    Ok((
-        owned(py, joints.as_flattened(), &[joints.len(), 4])?,
-        owned(py, weights.as_flattened(), &[weights.len(), 4])?,
-    ))
-}
-
-#[pyfunction]
-#[pyo3(signature = (joints, weights, limit=4))]
-fn limit_weights<'py>(
-    py: Python<'py>,
-    joints: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    limit: usize,
-) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let joints = column(joints, "joints", "uint16")?;
-    let weights = column(weights, "weights", "float32")?;
-    skin(py, &kata_ops::limit_weights(&joints, &weights, limit).map_err(error)?)
-}
-
-#[pyfunction]
-#[pyo3(signature = (dense, limit=4))]
-fn pack_weights<'py>(
-    py: Python<'py>,
-    dense: &Bound<'py, PyAny>,
-    limit: usize,
-) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let numpy = py.import("numpy")?;
-    let dense = numpy.call_method1("asarray", (dense,))?;
-    let width = columns(&dense)?
-        .filter(|&width| width > 0)
-        .ok_or_else(|| PyValueError::new_err("dense needs shape (N, J) with J >= 1, one column per joint"))?;
-    let values = array::<f32>(&dense, "dense", "float32", &[width])?;
-    skin(py, &kata_ops::pack_weights(&values, width, limit).map_err(error)?)
-}
-
-#[pyfunction]
-fn garment_shell<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    shell: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let shell: serde_json::Value = from_python(shell, "shell")?;
-    let edit = py
-        .detach(|| kata_ops::garment_shell(&character.0, path, &shell))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn garment_drape<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    pattern: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python(pattern, "pattern")?;
-    let output = py
-        .detach(|| kata_ops::garment::drape(&character.0, path, &raw))
-        .map_err(error)?;
-    edited(py, output)
-}
-
-#[pyfunction]
-fn garment_edit<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    edit: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python(edit, "edit")?;
-    let output = py
-        .detach(|| kata_ops::garment::edit(&character.0, path, &raw))
-        .map_err(error)?;
-    edited(py, output)
-}
-
-#[pyfunction]
-fn garment_review<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    review: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let raw = from_python(review, "review")?;
-    let output = py
-        .detach(|| kata_ops::garment::review(&character.0, path, &raw))
-        .map_err(error)?;
-    to_python(py, &output)
-}
-
-fn matrix<T: Element + Copy, const N: usize>(
-    py: Python<'_>,
-    rows: impl Iterator<Item = [T; N]>,
-) -> PyResult<Bound<'_, PyAny>> {
-    let values: Vec<_> = rows.collect();
-    owned(py, values.as_flattened(), &[values.len(), N])
-}
-
-fn vector<T: Element + Copy>(py: Python<'_>, values: impl Iterator<Item = T>) -> PyResult<Bound<'_, PyAny>> {
-    let values: Vec<_> = values.collect();
-    owned(py, &values, &[values.len()])
-}
-
-fn weight_columns<'py>(py: Python<'py>, rows: &[kata_ops::Weights]) -> PyResult<Bound<'py, PyDict>> {
-    let result = PyDict::new(py);
-    result.set_item("joints", matrix(py, rows.iter().map(|row| row.joints))?)?;
-    result.set_item("weights", matrix(py, rows.iter().map(|row| row.weights))?)?;
-    result.set_item("dropped", vector(py, rows.iter().map(|row| row.dropped))?)?;
-    Ok(result)
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,path,points,region=None))]
-fn closest_points<'py>(
-    py: Python<'py>,
-    character: &Bound<'py, PyAny>,
-    path: &Bound<'py, PyAny>,
-    points: &Bound<'py, PyAny>,
-    region: Option<&str>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let points = column(points, "points", "float32")?;
-    let hits = if let Ok(ch) = character.cast::<Character>() {
-        let tree = &ch.get().0;
-        let path = path.extract::<String>()?;
-        py.detach(|| kata_ops::closest_points(tree, &path, &points, region))
-    } else {
-        let surface = Mesh {
-            positions: column(character, "positions", "float32")?,
-            indices: column(path, "faces", "uint32")?,
-            ..Mesh::default()
-        };
-        py.detach(|| kata_ops::project_points(&surface, "surface", &points, region))
-    }
-    .map_err(error)?;
-    let result = PyDict::new(py);
-    result.set_item("point", matrix(py, hits.iter().map(|row| row.point))?)?;
-    result.set_item("face", vector(py, hits.iter().map(|row| row.anchor.face))?)?;
-    result.set_item(
-        "barycentric",
-        matrix(py, hits.iter().map(|row| row.anchor.barycentric))?,
-    )?;
-    result.set_item("distance", vector(py, hits.iter().map(|row| row.distance))?)?;
-    result.set_item(
-        "signed_distance",
-        vector(py, hits.iter().map(|row| row.signed_distance.unwrap_or(f32::NAN)))?,
-    )?;
-    Ok(result)
-}
-
-#[pyfunction]
-#[pyo3(signature=(character,path,points,region=None))]
-fn transfer_weights<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    points: &Bound<'py, PyAny>,
-    region: Option<&str>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let points = column(points, "points", "float32")?;
-    let results = py
-        .detach(|| kata_ops::transfer_weights(&character.0, path, &points, region))
-        .map_err(error)?;
-    weight_columns(py, &results)
-}
-
-#[pyfunction]
-fn profile<'py>(py: Python<'py>, value: &Bound<'py, PyAny>, count: usize) -> PyResult<Bound<'py, PyAny>> {
-    let values = kata_ops::profile(&from_python(value, "value")?, count).map_err(error)?;
-    owned(py, &values, &[count])
-}
-
-#[pyfunction]
-fn strip(rows: &Bound<'_, PyAny>, v: &Bound<'_, PyAny>) -> PyResult<Part> {
-    let v = array(v, "v", "float32", &[])?;
-    let points: Vec<_> = from_python(rows, "rows")?;
-    kata_ops::strip(&points, &v).map(Part).map_err(error)
-}
-
-#[pyfunction]
-fn append_chains<'py>(
-    py: Python<'py>,
-    character: &Character,
-    parent: &str,
-    chains: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let chains: Vec<_> = from_python(chains, "chains")?;
-    edited(
-        py,
-        kata_ops::edits::append_chains(&character.0, parent, &chains).map_err(error)?,
-    )
-}
-
-#[pyfunction]
-fn merge_weights<'py>(
-    py: Python<'py>,
-    joints: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
-    let joints = column(joints, "joints", "uint16")?;
-    let weights = column(weights, "weights", "float32")?;
-    skin(py, &kata_ops::merge_weights(&joints, &weights).map_err(error)?)
-}
-
-#[pyfunction]
-#[pyo3(signature=(joints, weights, limit=4))]
-fn blend_weights<'py>(
-    py: Python<'py>,
-    joints: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    limit: usize,
-) -> PyResult<Bound<'py, PyDict>> {
-    let joints: Vec<Vec<u16>> = joints.extract()?;
-    let weights: Vec<Vec<f32>> = weights.extract()?;
-    let result = py
-        .detach(|| kata_ops::blend_weights(&joints, &weights, limit))
-        .map_err(error)?;
-    weight_columns(py, &result)
-}
-
-#[pyfunction]
-fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::DEFAULT_POSES)
-}
-
-#[pyfunction]
-fn default_standard(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::STANDARD)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, profile, *, mapping=None))]
-fn conform<'py>(
-    py: Python<'py>,
-    character: &Character,
-    profile: &str,
-    mapping: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
-    let report = py
-        .detach(|| kata_ops::conform(&character.0, profile, mapping.as_ref()))
-        .map_err(error)?;
-    to_python(py, &report)
-}
-
-#[pyfunction]
-fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::THRESHOLDS)
-}
-
-#[pyfunction]
-#[pyo3(signature = (kind=None, *, index=None))]
-fn resources<'py>(py: Python<'py>, kind: Option<&str>, index: Option<PathBuf>) -> PyResult<Bound<'py, PyAny>> {
-    let kind = kind.map(str::to_owned);
-    let listed = py
-        .detach(move || kata_ops::resources(kind.as_deref(), index.as_deref()))
-        .map_err(|e| kata_error(&e))?;
-    to_python(py, &listed)
-}
-
 #[pyfunction]
 #[pyo3(signature = (name=None))]
 fn spec<'py>(py: Python<'py>, name: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
     to_python(py, &kata_ops::spec(name).map_err(error)?)
 }
 
-/// pyo3's wording for an argument it could not take, so a generated function reads like a native one.
-fn argument_error(py: Python<'_>, name: &str, cause: PyErr) -> PyErr {
-    if cause.get_type(py).is(py.get_type::<PyTypeError>()) {
-        PyTypeError::new_err(format!("argument '{name}': {}", cause.value(py)))
-    } else {
-        cause
-    }
-}
-
 fn fits(ty: &Ty, value: &Bound<'_, PyAny>) -> bool {
+    let sequence = || value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>();
     match ty {
         Ty::Value("Character") => value.is_instance_of::<Character>(),
+        Ty::Value("Part") => value.is_instance_of::<Part>(),
+        Ty::Value("Skeleton") => value.is_instance_of::<Skeleton>(),
+        Ty::Value("Render") => value.is_instance_of::<Render>(),
         Ty::Str | Ty::Choice(_) => value.is_instance_of::<PyString>(),
+        Ty::File => {
+            value.is_instance_of::<PyString>()
+                || value
+                    .py()
+                    .import("os")
+                    .and_then(|os| value.is_instance(&os.getattr("PathLike")?))
+                    .unwrap_or(false)
+        }
+        Ty::Bytes => value.is_instance_of::<PyBytes>(),
         Ty::Bool => value.is_instance_of::<PyBool>(),
         Ty::Int => value.is_instance_of::<PyInt>() && !value.is_instance_of::<PyBool>(),
         Ty::Float => value.is_instance_of::<PyFloat>() || value.is_instance_of::<PyInt>(),
         Ty::Object(_) | Ty::Map(_) => value.is_instance_of::<PyDict>(),
-        Ty::List(_) | Ty::Tuple(_) => value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>(),
+        Ty::List(_) | Ty::Tuple(_) => sequence(),
+        Ty::Array(..) => sequence() || value.hasattr("__array__").unwrap_or(false),
         Ty::Union(options) => options.iter().any(|option| fits(option, value)),
         _ => false,
     }
+}
+
+/// The item type of a map whose values JSON cannot carry: value classes, or arrays kept as arrays.
+fn native_map(ty: &Ty) -> Option<&'static Ty> {
+    match ty {
+        Ty::Map(item @ (Ty::Value(_) | Ty::Array(..))) => Some(item),
+        Ty::Union(options) => options.iter().find_map(native_map),
+        _ => None,
+    }
+}
+
+/// A numeric array in its declared dtype and its own shape; one numpy cannot read whole, like ragged rows, as JSON.
+fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Arg<'a>> {
+    use kata_ops::{Arg, Array};
+    let Ok(given) = value.py().import("numpy")?.call_method1("asarray", (value,)) else {
+        return Ok(Arg::Json(dumps(value)?));
+    };
+    let shape: Vec<usize> = given.getattr("shape")?.extract()?;
+    let tail = shape.get(1..).unwrap_or_default();
+    Ok(match dtype {
+        "float32" => Arg::F32(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
+        "uint32" => Arg::U32(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
+        "uint16" => Arg::U16(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
+        _ => Arg::Json(dumps(value)?),
+    })
 }
 
 /// One argument converted by its parameter's type.
@@ -2696,34 +1228,80 @@ fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<ka
     if value.is_none() {
         return Ok(Arg::None);
     }
-    let converted = match ty {
+    match ty {
         Ty::Union(options) => {
             let some = || options.iter().find(|option| **option != Ty::Nothing);
             let option = options.iter().find(|option| fits(option, value)).or_else(some);
-            return option.map_or_else(|| Ok(Arg::Json(dumps(value)?)), |option| argument(name, option, value));
+            option.map_or_else(|| Ok(Arg::Json(dumps(value)?)), |option| argument(name, option, value))
         }
+        Ty::Array(dtype, _) => numeric(name, dtype, value),
         Ty::Value("Character") => value
             .cast::<Character>()
             .map(|character| Arg::Character(&character.get().0))
+            .map_err(PyErr::from),
+        Ty::Value("Part") => value
+            .cast::<Part>()
+            .map(|part| Arg::Part(&part.get().0))
+            .map_err(PyErr::from),
+        Ty::Value("Skeleton") => value
+            .cast::<Skeleton>()
+            .map(|skeleton| Arg::Skeleton(&skeleton.get().0))
+            .map_err(PyErr::from),
+        Ty::Value("Render") => value
+            .cast::<Render>()
+            .map(|render| Arg::Render(&render.get().inner))
             .map_err(PyErr::from),
         Ty::Str | Ty::Choice(_) => value.extract().map(Arg::Str),
         Ty::Bool => value.extract().map(Arg::Bool),
         Ty::Int => value.extract().map(Arg::Int),
         Ty::Float => value.extract().map(Arg::Float),
         Ty::File => value.extract().map(Arg::File),
-        _ => return Ok(Arg::Json(dumps(value)?)),
-    };
-    converted.map_err(|cause| argument_error(value.py(), name, cause))
+        Ty::Bytes => value.extract().map(Arg::Bytes),
+        _ => Ok(Arg::Json(dumps(value)?)),
+    }
 }
 
 fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
-    match out {
-        kata_ops::Out::Edit(edit) => Ok(edited(py, *edit)?.into_any()),
-        kata_ops::Out::Json(text) => loads(py, &text),
-        kata_ops::Out::Picture(png, report) => Ok((PyBytes::new(py, &png), loads(py, &report)?)
+    use kata_ops::Out;
+    let all = |outs: Vec<Out>| {
+        outs.into_iter()
+            .map(|out| present(py, out))
+            .collect::<PyResult<Vec<_>>>()
+    };
+    Ok(match out {
+        Out::None => py.None().into_bound(py),
+        Out::Edit(edit) => edited(py, *edit)?.into_any(),
+        Out::Json(text) => loads(py, &text)?,
+        Out::Picture(png, report) => (PyBytes::new(py, &png), loads(py, &report)?)
             .into_pyobject(py)?
-            .into_any()),
-    }
+            .into_any(),
+        Out::Bytes(bytes) => PyBytes::new(py, &bytes).into_any(),
+        Out::Str(text) => PyString::new(py, &text).into_any(),
+        Out::F32(array) => owned(py, &array.values, &array.shape)?,
+        Out::U32(array) => owned(py, &array.values, &array.shape)?,
+        Out::U16(array) => owned(py, &array.values, &array.shape)?,
+        Out::Tuple(outs) => PyTuple::new(py, all(outs)?)?.into_any(),
+        Out::List(outs) => PyList::new(py, all(outs)?)?.into_any(),
+        Out::Map(entries) => {
+            let dict = PyDict::new(py);
+            for (key, out) in entries {
+                dict.set_item(key, present(py, out)?)?;
+            }
+            dict.into_any()
+        }
+        Out::Character(tree) => Bound::new(py, Character(*tree))?.into_any(),
+        Out::Part(mesh) => Bound::new(py, Part(*mesh))?.into_any(),
+        Out::Report(report) => Bound::new(
+            py,
+            Report {
+                defaults: report.defaults,
+                losses: report.losses,
+            },
+        )?
+        .into_any(),
+        Out::Receipt(receipt) => Bound::new(py, Receipt(*receipt))?.into_any(),
+        Out::Diff(diff) => Bound::new(py, Diff::from(diff))?.into_any(),
+    })
 }
 
 /// Call an op by name with its arguments by parameter name; kata's generated functions call this.
@@ -2737,11 +1315,23 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
         .iter()
         .map(|param| Ok((param, args.get_item(param.name)?)))
         .collect::<PyResult<Vec<_>>>()?;
+    let held = values
+        .iter()
+        .map(|(param, value)| match (native_map(&param.ty), value) {
+            (Some(_), Some(value)) if value.is_instance_of::<PyDict>() => entries(value),
+            _ => Ok(Vec::new()),
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let mut converted = kata_ops::Args::default();
-    for (param, value) in &values {
-        let arg = match value {
-            Some(value) => argument(param.name, &param.ty, value)?,
-            None => kata_ops::Arg::None,
+    for ((param, value), held) in values.iter().zip(&held) {
+        let arg = match (native_map(&param.ty), value) {
+            (_, None) => kata_ops::Arg::None,
+            (Some(item), Some(value)) if value.is_instance_of::<PyDict>() => kata_ops::Arg::Map(
+                held.iter()
+                    .map(|(key, value)| Ok((key.clone(), argument(&format!("{}[{key}]", param.name), item, value)?)))
+                    .collect::<PyResult<_>>()?,
+            ),
+            (_, Some(value)) => argument(param.name, &param.ty, value)?,
         };
         converted.push(param.name, arg);
     }
@@ -2771,91 +1361,10 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(append_chains, module)?)?;
-    module.add_function(wrap_pyfunction!(blend_weights, module)?)?;
-    module.add_function(wrap_pyfunction!(merge_weights, module)?)?;
-    module.add_function(wrap_pyfunction!(profile, module)?)?;
-    module.add_function(wrap_pyfunction!(strip, module)?)?;
-    module.add_function(wrap_pyfunction!(closest_points, module)?)?;
-    module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
-    module.add_function(wrap_pyfunction!(garment_drape, module)?)?;
-    module.add_function(wrap_pyfunction!(garment_edit, module)?)?;
-    module.add_function(wrap_pyfunction!(garment_review, module)?)?;
-    module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
-    module.add_function(wrap_pyfunction!(range_guide, module)?)?;
-    module.add_function(wrap_pyfunction!(feature_recipe, module)?)?;
-    module.add_function(wrap_pyfunction!(face_rig, module)?)?;
-    module.add_function(wrap_pyfunction!(face_measure, module)?)?;
-    module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
-    module.add_function(wrap_pyfunction!(face_compare, module)?)?;
-    module.add_function(wrap_pyfunction!(layer_check, module)?)?;
-    module.add_function(wrap_pyfunction!(param_check, module)?)?;
-    module.add_function(wrap_pyfunction!(param_fit, module)?)?;
-    module.add_function(wrap_pyfunction!(param_generate, module)?)?;
-    module.add_function(wrap_pyfunction!(param_spec, module)?)?;
-    module.add_function(wrap_pyfunction!(param_tune, module)?)?;
-    module.add_function(wrap_pyfunction!(soft_select, module)?)?;
-    module.add_function(wrap_pyfunction!(sculpt_layers, module)?)?;
-    module.add_function(wrap_pyfunction!(sculpt, module)?)?;
-    module.add_function(wrap_pyfunction!(deform, module)?)?;
-    module.add_function(wrap_pyfunction!(deform_displace, module)?)?;
-    module.add_function(wrap_pyfunction!(deform_controls, module)?)?;
-    module.add_function(wrap_pyfunction!(resources, module)?)?;
-    module.add_function(wrap_pyfunction!(attach, module)?)?;
-    module.add_function(wrap_pyfunction!(follow, module)?)?;
-    module.add_function(wrap_pyfunction!(clearance, module)?)?;
-    module.add_function(wrap_pyfunction!(anatomy, module)?)?;
-    module.add_function(wrap_pyfunction!(anatomy_standard, module)?)?;
-    module.add_function(wrap_pyfunction!(anatomy_overlay, module)?)?;
-    module.add_function(wrap_pyfunction!(review_depth, module)?)?;
-    module.add_function(wrap_pyfunction!(review_overlay, module)?)?;
-    module.add_function(wrap_pyfunction!(review_metrics, module)?)?;
-    module.add_function(wrap_pyfunction!(triage, module)?)?;
-    module.add_function(wrap_pyfunction!(review_relief, module)?)?;
-    module.add_function(wrap_pyfunction!(review, module)?)?;
-    module.add_function(wrap_pyfunction!(review_exposure, module)?)?;
-    module.add_function(wrap_pyfunction!(review_turnaround, module)?)?;
     module.add_class::<Render>()?;
-    module.add_function(wrap_pyfunction!(load, module)?)?;
-    module.add_function(wrap_pyfunction!(diff, module)?)?;
-    module.add_function(wrap_pyfunction!(verify, module)?)?;
-    module.add_function(wrap_pyfunction!(export, module)?)?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
-    module.add_function(wrap_pyfunction!(check, module)?)?;
-    module.add_function(wrap_pyfunction!(default_poses, module)?)?;
-    module.add_function(wrap_pyfunction!(default_thresholds, module)?)?;
-    module.add_function(wrap_pyfunction!(default_standard, module)?)?;
-    module.add_function(wrap_pyfunction!(conform, module)?)?;
-    module.add_function(wrap_pyfunction!(pose, module)?)?;
-    module.add_function(wrap_pyfunction!(bake_rest_pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
-    module.add_function(wrap_pyfunction!(pick, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(review_head, module)?)?;
-    module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
-    module.add_function(wrap_pyfunction!(default_shading, module)?)?;
-    module.add_function(wrap_pyfunction!(export_preview, module)?)?;
-    module.add_function(wrap_pyfunction!(shading_sheet, module)?)?;
-    module.add_function(wrap_pyfunction!(face_threshold, module)?)?;
-    module.add_function(wrap_pyfunction!(outline_normals, module)?)?;
-    module.add_function(wrap_pyfunction!(light_sweep, module)?)?;
-    module.add_function(wrap_pyfunction!(load_shading, module)?)?;
-    module.add_function(wrap_pyfunction!(default_video, module)?)?;
-    module.add_function(wrap_pyfunction!(evaluate, module)?)?;
-    module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
-    module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;
-    module.add_function(wrap_pyfunction!(part_path, module)?)?;
-    module.add_function(wrap_pyfunction!(annotate, module)?)?;
-    module.add_function(wrap_pyfunction!(sources, module)?)?;
-    module.add_function(wrap_pyfunction!(rig_refit, module)?)?;
-    module.add_function(wrap_pyfunction!(prune_joints, module)?)?;
-    module.add_function(wrap_pyfunction!(rename_joints, module)?)?;
-    module.add_function(wrap_pyfunction!(retarget, module)?)?;
-    module.add_function(wrap_pyfunction!(cloth_motion, module)?)?;
-    module.add_function(wrap_pyfunction!(vertex_normals, module)?)?;
-    module.add_function(wrap_pyfunction!(weld, module)?)?;
-    module.add_function(wrap_pyfunction!(boundary_loops, module)?)?;
-    module.add_function(wrap_pyfunction!(limit_weights, module)?)?;
-    module.add_function(wrap_pyfunction!(pack_weights, module)?)?;
     Ok(())
 }

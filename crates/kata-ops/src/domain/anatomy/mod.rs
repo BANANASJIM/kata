@@ -325,12 +325,42 @@ pub fn overlay(
     ))
 }
 
+fn run_standard(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    Ok(crate::Out::json(&bundled()?))
+}
+
+fn run_extract(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let hints: Hints = args.json_opt("hints")?.unwrap_or_default();
+    let standard = standard(args.json_opt("standard")?)?;
+    let parts = args.json_opt("parts")?;
+    extract(
+        args.character("character")?,
+        args.str("target")?,
+        parts,
+        &hints,
+        &standard,
+    )
+    .map(|report| crate::Out::json(&report))
+}
+
+fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let report = args.json("report")?;
+    let views = crate::core::run::recipes(args, "views")?;
+    let request = Overlay {
+        views: views.as_deref(),
+        size: args.json_opt("size")?,
+        backend: crate::core::run::backend(args)?,
+    };
+    let standard = standard(args.json_opt("standard")?)?;
+    overlay(args.character("character")?, &report, &request, &standard).map(crate::Out::picture)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "anatomy",
     summary: "read a character's anatomy and draw it over renders",
     ops: &[
-        crate::Op::contract(DEFINITIONS),
-        crate::Op::contract(EXTRACT),
-        crate::Op::contract(OVERLAY),
+        crate::Op::new(DEFINITIONS, run_standard),
+        crate::Op::new(EXTRACT, run_extract),
+        crate::Op::new(OVERLAY, run_overlay),
     ],
 };
