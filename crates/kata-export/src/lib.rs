@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_kernel::weights::merged;
-use kata_kernel::{Aimed, aim, bake, world_matrices};
+use kata_kernel::{Aimed, rest_to, world_matrices};
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
 use kata_model::source::{SourceMap, source, sources};
@@ -167,9 +167,9 @@ fn rest(
     backward: bool,
     manifest: &mut Manifest,
 ) -> PartTree {
-    let Some(skeleton) = &tree.skeleton else {
+    if tree.skeleton.is_none() {
         return tree.clone();
-    };
+    }
     let facing = |[x, y, z]: [f32; 3]| if backward { [-x, y, -z] } else { [x, y, z] };
     let rest = &profile.rest;
     let (aims, unmapped): (Vec<&Aim>, Vec<&Aim>) = rest
@@ -181,10 +181,11 @@ fn rest(
         .iter()
         .map(|aim| ([humanoid[&aim.bone], humanoid[&aim.toward]], facing(aim.direction)))
         .collect();
-    let (aimed, results) = aim(skeleton, &targets, rest.tolerance);
+    let rested = rest_to(tree, &targets, rest.tolerance);
+    let results = &rested.results;
     let turned: Vec<String> = aims
         .iter()
-        .zip(&results)
+        .zip(results)
         .filter_map(|(aim, result)| match result {
             Aimed::Turned(degrees) => Some(format!("{} {degrees:.1}", kata(profile, &aim.bone))),
             _ => None,
@@ -192,7 +193,7 @@ fn rest(
         .collect();
     let degenerate: Vec<&str> = aims
         .iter()
-        .zip(&results)
+        .zip(results)
         .filter(|(_, result)| **result == Aimed::Degenerate)
         .map(|(aim, _)| kata(profile, &aim.bone))
         .collect();
@@ -227,7 +228,7 @@ fn rest(
         };
         entry(manifest, kind, "rest pose", notes.join("; "));
     }
-    let worlds = world_matrices(&aimed);
+    let worlds = world_matrices(rested.tree.skeleton.as_ref().expect("aimed skeleton"));
     let at = |bone: &String| {
         let world = worlds[humanoid[bone]];
         Vec3::new(world[0][3], world[1][3], world[2][3])
@@ -260,13 +261,7 @@ fn rest(
             );
         }
     }
-    if turned.is_empty() {
-        return tree.clone();
-    }
-    bake(&PartTree {
-        skeleton: Some(aimed),
-        ..tree.clone()
-    })
+    rested.tree
 }
 
 fn edge(profile: &Profile) -> Result<&'static SourceMap, Error> {

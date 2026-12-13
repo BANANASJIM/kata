@@ -294,6 +294,75 @@ pub fn aim(skeleton: &Skeleton, aims: &[([usize; 2], [f32; 3])], tolerance: f32)
     (skeleton, aimed)
 }
 
+#[derive(Clone, Debug)]
+pub struct Rested {
+    pub tree: PartTree,
+    pub results: Vec<Aimed>,
+    pub carried: Vec<SemanticPath>,
+    pub left: Vec<SemanticPath>,
+}
+
+/// Aims the skeleton and bakes the result into the meshes. Unskinned parts rigidly attached to a moved joint move
+/// with it; the other unskinned parts are listed in `left`.
+#[must_use]
+pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f32) -> Rested {
+    let Some(skeleton) = &tree.skeleton else {
+        return Rested {
+            tree: tree.clone(),
+            results: Vec::new(),
+            carried: Vec::new(),
+            left: Vec::new(),
+        };
+    };
+    let (aimed, results) = aim(skeleton, targets, tolerance);
+    let mut rested = Rested {
+        tree: tree.clone(),
+        results,
+        carried: Vec::new(),
+        left: Vec::new(),
+    };
+    if !rested.results.iter().any(|result| matches!(result, Aimed::Turned(_))) {
+        return rested;
+    }
+    let before = worlds(skeleton);
+    let after = worlds(&aimed);
+    rested.tree = bake(&PartTree {
+        skeleton: Some(aimed),
+        ..tree.clone()
+    });
+    for (path, mesh) in tree.parts.iter().filter(|(_, mesh)| mesh.joints.is_none()) {
+        let joint = tree
+            .relations
+            .rigid_attachments
+            .iter()
+            .find(|attachment| attachment.part == *path)
+            .and_then(|attachment| skeleton.names.iter().position(|known| *known == attachment.joint))
+            .filter(|&joint| before[joint] != after[joint]);
+        let Some(joint) = joint else {
+            rested.left.push(path.clone());
+            continue;
+        };
+        let motion = after[joint] * before[joint].inverse();
+        let moved = Mesh {
+            positions: mesh
+                .positions
+                .iter()
+                .map(|&point| motion.transform_point3(point.into()).to_array())
+                .collect(),
+            normals: mesh.normals.as_ref().map(|normals| {
+                normals
+                    .iter()
+                    .map(|&normal| motion.transform_vector3(normal.into()).normalize_or_zero().to_array())
+                    .collect()
+            }),
+            ..mesh.clone()
+        };
+        rested.tree.parts.insert(path.clone(), moved);
+        rested.carried.push(path.clone());
+    }
+    rested
+}
+
 #[must_use]
 pub fn bake(tree: &PartTree) -> PartTree {
     let skinning = skinning(tree);

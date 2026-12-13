@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
-use kata_kernel::{Aimed, aim, bake, carry, matrix, rows, world_matrices};
+use kata_kernel::{Aimed, matrix, rest_to, rows, world_matrices};
 use kata_model::standard::Standard;
 use kata_model::{Attribute, Column, Mesh, Morph, PartTree, Skeleton};
 
@@ -231,8 +231,8 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
         targets.push(([joint, toward], direction));
         aimed_names.push(aim.joint.clone());
     }
-    let (aimed, results) = aim(skeleton, &targets, rule.tolerance);
-    for (name, result) in aimed_names.iter().zip(&results) {
+    let rested = rest_to(tree, &targets, rule.tolerance);
+    for (name, result) in aimed_names.iter().zip(&rested.results) {
         match result {
             Aimed::Turned(degrees) => {
                 report.turned.insert(name.clone(), *degrees);
@@ -242,42 +242,7 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
         }
     }
     report.done = !targets.is_empty();
-    if report.turned.is_empty() {
-        return (tree.clone(), report);
-    }
-    let before = world_matrices(skeleton);
-    let after = world_matrices(&aimed);
-    let mut baked = bake(&PartTree {
-        skeleton: Some(aimed),
-        ..tree.clone()
-    });
-    for (path, mesh) in &tree.parts {
-        if mesh.joints.is_some() {
-            continue;
-        }
-        let joint = tree
-            .relations
-            .rigid_attachments
-            .iter()
-            .find(|attachment| attachment.part == *path)
-            .and_then(|attachment| skeleton.names.iter().position(|known| *known == attachment.joint));
-        let Some(joint) = joint.filter(|&joint| before[joint] != after[joint]) else {
-            report.left.push(path.to_string());
-            continue;
-        };
-        let motion = matrix(&after[joint]) * matrix(&before[joint]).inverse();
-        let moved = Mesh {
-            positions: carry(&mesh.positions, &before[joint], &after[joint]),
-            normals: mesh.normals.as_ref().map(|normals| {
-                normals
-                    .iter()
-                    .map(|&normal| motion.transform_vector3(normal.into()).normalize_or_zero().to_array())
-                    .collect()
-            }),
-            ..mesh.clone()
-        };
-        baked.parts.insert(path.clone(), moved);
-        report.carried.push(path.to_string());
-    }
-    (baked, report)
+    report.carried = rested.carried.iter().map(ToString::to_string).collect();
+    report.left = rested.left.iter().map(ToString::to_string).collect();
+    (rested.tree, report)
 }
