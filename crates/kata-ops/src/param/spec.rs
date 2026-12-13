@@ -1,0 +1,117 @@
+use crate::spec::{CHARACTER, op, param};
+use kata_model::{EDIT_TY, Footprint, OpSpec, Param, Ty};
+
+const TEMPLATE: Param = param(
+    "template",
+    "local Kata GLB with a param_template driver, as in default_standard()['parametric']",
+)
+.of(Ty::File);
+const PARAMS: Param = param(
+    "params",
+    "absolute control values by name, inline JSON or a file in the CLI. Omitted keys keep their current values",
+)
+.of(Ty::Map(&Ty::Float))
+.unit("per control in param_spec")
+.optional();
+const DETAIL: Param = param("detail", "include the residual D when present")
+    .of(Ty::Bool)
+    .keyword()
+    .or("True");
+const READ: &[&str] = &["invalid_input", "io", "gltf"];
+const EDIT: &[&str] = &[
+    "invalid_input",
+    "unknown_name",
+    "unknown_part",
+    "io",
+    "gltf",
+    "bundled_data",
+];
+const SHAPE: Footprint = Footprint {
+    changes: &[
+        "<driver>/source",
+        "<driver>/landmarks (fit fills missing anchors)",
+        "<basis parts>/positions",
+        "<basis parts>/normals",
+        "<basis parts>/morphs",
+    ],
+    knock_on: &[
+        "preserves topology, rig, skin weights and expression position deltas. Joints stay in their rest frame",
+    ],
+    side_effects: &[
+        "eye check covers declared layer pairs at rest. Check expressions, clothing and other contacts separately",
+    ],
+};
+
+pub const SPEC: OpSpec = op(
+    "param_spec",
+    "Read a head or body template's driver, affected parts, units, defaults, suggested ranges, fitting policy, \
+     measures and eye layers. With a character, read its saved params and detail state",
+    &[TEMPLATE, CHARACTER.optional()],
+    &[],
+)
+.returns(Ty::Object("ParamSpec"))
+.errors(&["invalid_input", "unknown_part", "io", "gltf"])
+.examples(&["print(kata.param_spec('head.glb')['controls']['jaw.width'])"]);
+
+pub const GENERATE: OpSpec = op(
+    "param_generate",
+    "Generate a head or body from template defaults and absolute overrides. Apply P plus optional D in meters. \
+     The receipt includes applied params, measures, range warnings and eye crossings",
+    &[TEMPLATE, PARAMS, DETAIL],
+    &[
+        "<template parts>/*",
+        "materials/*",
+        "images/*",
+        "skeleton/*",
+        "mapping/*",
+        "relations/*",
+        "standard",
+    ],
+)
+.returns(EDIT_TY)
+.errors(EDIT)
+.examples(&["head = kata.param_generate('head.glb', {'jaw.width': 0.01})"]);
+
+pub const FIT: OpSpec = op(
+    "param_fit",
+    "Fit P to the same named skin part of an aligned target. Uses vertex correspondence on matching indices, \
+     robust closest-surface registration otherwise. Fill missing driver landmarks. Keep D by default or if removal \
+     introduces eye crossings. Reports P error in meters, support per control, reconstruction error and eye checks",
+    &[CHARACTER, TEMPLATE, DETAIL],
+    &[],
+)
+.footprint(SHAPE)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "io", "gltf"])
+.examples(&["fit = kata.param_fit(character, 'body.glb')\nprint(fit.receipt['fit'])"]);
+
+pub const TUNE: OpSpec = op(
+    "param_tune",
+    "Edit a generated or fitted head or body. Set absolute params then add delta, retaining D. Ranges are hints. \
+     If an edit introduces eye crossings, shorten the step and report the applied params",
+    &[
+        CHARACTER,
+        TEMPLATE,
+        PARAMS,
+        param("delta", "increments by control name, inline JSON or a file in the CLI")
+            .of(Ty::Map(&Ty::Float))
+            .unit("per control in param_spec")
+            .optional()
+            .keyword(),
+    ],
+    &[],
+)
+.footprint(SHAPE)
+.returns(EDIT_TY)
+.errors(EDIT)
+.examples(&["edit = kata.param_tune(character, 'body.glb', delta={'clavicle': 0.1})"]);
+
+pub const CHECK: OpSpec = op(
+    "param_check",
+    "Check each declared eye layer against the driver and every different layer at rest, with zero touch depth. \
+     Returns status (pass, fail, unknown), pairs tested, missing parts and crossing face pairs",
+    &[CHARACTER, TEMPLATE],
+    &[],
+)
+.returns(Ty::Object("EyeCheck"))
+.errors(READ);

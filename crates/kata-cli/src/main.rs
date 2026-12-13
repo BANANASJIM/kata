@@ -116,6 +116,36 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
+        words: "param spec",
+        ops: &["param_spec", "load"],
+        positional: &["template"],
+        flags: &["character"],
+    },
+    Verb {
+        words: "param generate",
+        ops: &["param_generate", "save"],
+        positional: &["template", "out"],
+        flags: &["params", "detail"],
+    },
+    Verb {
+        words: "param fit",
+        ops: &["param_fit", "load", "save"],
+        positional: &["template", "file", "out"],
+        flags: &["detail"],
+    },
+    Verb {
+        words: "param tune",
+        ops: &["param_tune", "load", "save"],
+        positional: &["template", "file", "out"],
+        flags: &["params", "delta"],
+    },
+    Verb {
+        words: "param check",
+        ops: &["param_check", "load"],
+        positional: &["template", "file"],
+        flags: &[],
+    },
+    Verb {
         words: "deform run",
         ops: &["deform", "load", "save"],
         positional: &["file", "out"],
@@ -528,6 +558,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
         "face controls" => kata_ops::bundled("bundled face rig", kata_ops::face::RIG)?,
+        "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
+            param(verb.words, &positional, &flags, &load)?
+        }
         "deform controls" => kata_ops::bundled("bundled body controls", kata_ops::deform::BODY)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
@@ -696,6 +729,48 @@ fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format
     } else {
         Err(Failure::Unmet(output))
     }
+}
+
+fn param(
+    verb: &str,
+    positional: &[&str],
+    flags: &BTreeMap<&str, String>,
+    load: &impl Fn(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
+    let template = Path::new(positional[0]);
+    Ok(match verb {
+        "param spec" => kata_ops::param::spec(
+            template,
+            flags.get("character").map(|file| load(file)).transpose()?.as_ref(),
+        )?,
+        "param check" => kata_ops::param::check(&load(positional[1])?, template)?,
+        "param generate" => written(
+            positional[1],
+            &kata_ops::param::generate(
+                template,
+                &json_flag(flags, "params")?.unwrap_or_default(),
+                json_flag(flags, "detail")?.unwrap_or(true),
+            )?,
+        )?,
+        "param fit" => written(
+            positional[2],
+            &kata_ops::param::fit(
+                &load(positional[1])?,
+                template,
+                json_flag(flags, "detail")?.unwrap_or(true),
+            )?,
+        )?,
+        "param tune" => written(
+            positional[2],
+            &kata_ops::param::tune(
+                &load(positional[1])?,
+                template,
+                &json_flag(flags, "params")?.unwrap_or_default(),
+                &json_flag(flags, "delta")?.unwrap_or_default(),
+            )?,
+        )?,
+        _ => unreachable!("param verb"),
+    })
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

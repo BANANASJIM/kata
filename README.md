@@ -43,6 +43,36 @@ face = normalized.part("head.face").landmarks["eye.L.inner"]
 
 `kata model annotate in.vrm out.glb` prints the report; `kata check standard` and `kata model sources` print the data.
 
+## Parametric heads and bodies
+
+Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.
+
+```python
+from pathlib import Path
+import kata
+
+head, body = Path("head.glb"), Path("body.glb")
+jaw = kata.param_spec(head)["controls"]["jaw.width"]
+shape = kata.param_generate(head, {"jaw.width": jaw["range"][0]})
+print(shape.receipt.measures, kata.param_check(shape, head))
+
+target, _ = kata.load("aligned.glb")
+fit = kata.param_fit(target, body)
+edit = kata.param_tune(fit, body, delta={"biceps": 0.1})
+print(kata.param_spec(body, edit)["params"], edit.receipt.summary())
+edit.save("variant.glb")
+```
+
+- **Generate** evaluates `P = rest + Σ column × (value − default)` and adds optional per-vertex detail `D`. Set `detail=False` to inspect P. Ranges are advisory. Generation measures compare template rest with the result.
+- **Fit** expects the same driver path and rest frame in meters. Matching indices give direct observations. Other meshes use iterative closest-point projection and a distance-weighted least-squares solve with a prior around the template defaults. The receipt's `fit` gives the correspondence method, steps, driver RMS and maximum error of P in meters, and the fraction of each sampled column's squared length retained by weighting (`support`). This measures proximity on the observed surface. It cannot certify coverage under clothes.
+- **Detail** on a fit is the residual from P to the target at the saved correspondences. The target keeps its own vertices, triangles, skeleton, weights and morphs. `fit_rms_m` compares P error with final error, zero when retaining the target. Missing driver landmarks follow the fitted surface. Use the returned character for subsequent edits. Copying only the parameters omits the target's detail.
+- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Joints and expression position deltas stay fixed. The driver source saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. A later sculpt that replaces this source needs a fresh fit before further parameter edits.
+- **Check** compares the declared eye layers at rest with each other and skin using the same strict triangle crossings as `intersecting_faces(touch=0)`. Look for `pass`, `fail` with part paths and face pairs, or `unknown` for missing coverage. Generation and tuning shorten a step that introduces crossings. Fitting keeps D if dropping it would introduce crossings. Inspect `receipt.losses`, `receipt["params"]` and `receipt["eyes"]` for the actual result. Pre-existing crossings remain reportable. Use `deform` for detail, `conform` for proportions, and `check` and `render` to review the assembled character in poses.
+
+**Template authoring** uses ordinary `Part` fields. On one driver part set `source={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height and width definitions. See `tests/test_param.py` for a small generated template.
+
+The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
+
 ## Hair and garment strips
 
 The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.

@@ -39,7 +39,7 @@ pub const CONFORM: OpSpec = op(
 pub const DEFAULT_STANDARD: OpSpec = op(
     "default_standard",
     "The bundled Kata standard with joints, part rules, expression controls, inference rules, geometry profiles \
-     for conform and the anatomy definitions, measurement rules and reference bands for anatomy",
+     for conform, anatomical measures and the parametric template schema",
     &[],
     &[],
 )

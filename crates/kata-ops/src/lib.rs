@@ -5,6 +5,7 @@ mod diff;
 pub mod edits;
 pub mod face;
 mod modeling;
+pub mod param;
 mod primitives;
 mod receipt;
 mod spec;

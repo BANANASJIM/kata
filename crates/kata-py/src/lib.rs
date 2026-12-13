@@ -30,11 +30,13 @@ fn raised(py: Python<'_>, problem: &kata_ops::Problem) -> PyResult<PyErr> {
     Ok(raised)
 }
 
+fn kata_error(error: &Error) -> PyErr {
+    Python::attach(|py| raised(py, &error.problem()).unwrap_or_else(|failed| failed))
+}
+
 fn error(error: Error) -> PyErr {
     match error {
-        Error::Input(_) | Error::Problem(_) => {
-            Python::attach(|py| raised(py, &error.problem()).unwrap_or_else(|failed| failed))
-        }
+        Error::Input(_) | Error::Problem(_) => kata_error(&error),
         error @ Error::Gltf(_) => PyValueError::new_err(error.to_string()),
         error @ Error::Io { .. } => PyOSError::new_err(error.to_string()),
         Error::Render(message) | Error::Bundled(message) => PyRuntimeError::new_err(message),
@@ -1362,6 +1364,69 @@ impl DeformArgs {
 }
 
 #[pyfunction]
+#[pyo3(signature = (template, character=None))]
+fn param_spec<'py>(py: Python<'py>, template: PathBuf, character: Option<&Character>) -> PyResult<Bound<'py, PyAny>> {
+    let spec = py
+        .detach(move || kata_ops::param::spec(&template, character.map(|c| &c.0)))
+        .map_err(|e| kata_error(&e))?;
+    to_python(py, &spec)
+}
+
+#[pyfunction]
+#[pyo3(signature = (template, params=None, *, detail=true))]
+fn param_generate<'py>(
+    py: Python<'py>,
+    template: PathBuf,
+    params: Option<&Bound<'py, PyAny>>,
+    detail: bool,
+) -> PyResult<Bound<'py, Edit>> {
+    let params = from_python_opt(params, "params")?.unwrap_or_default();
+    let edit = py
+        .detach(move || kata_ops::param::generate(&template, &params, detail))
+        .map_err(|e| kata_error(&e))?;
+    edited(py, edit)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, template, *, detail=true))]
+fn param_fit<'py>(
+    py: Python<'py>,
+    character: &Character,
+    template: PathBuf,
+    detail: bool,
+) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
+        .detach(move || kata_ops::param::fit(&character.0, &template, detail))
+        .map_err(|e| kata_error(&e))?;
+    edited(py, edit)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, template, params=None, *, delta=None))]
+fn param_tune<'py>(
+    py: Python<'py>,
+    character: &Character,
+    template: PathBuf,
+    params: Option<&Bound<'py, PyAny>>,
+    delta: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, Edit>> {
+    let params = from_python_opt(params, "params")?.unwrap_or_default();
+    let delta = from_python_opt(delta, "delta")?.unwrap_or_default();
+    let edit = py
+        .detach(move || kata_ops::param::tune(&character.0, &template, &params, &delta))
+        .map_err(|e| kata_error(&e))?;
+    edited(py, edit)
+}
+
+#[pyfunction]
+fn param_check<'py>(py: Python<'py>, character: &Character, template: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+    let check = py
+        .detach(move || kata_ops::param::check(&character.0, &template))
+        .map_err(|e| kata_error(&e))?;
+    to_python(py, &check)
+}
+
+#[pyfunction]
 fn deform_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::deform::BODY)
 }
@@ -1925,6 +1990,11 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
     module.add_function(wrap_pyfunction!(face_compare, module)?)?;
+    module.add_function(wrap_pyfunction!(param_check, module)?)?;
+    module.add_function(wrap_pyfunction!(param_fit, module)?)?;
+    module.add_function(wrap_pyfunction!(param_generate, module)?)?;
+    module.add_function(wrap_pyfunction!(param_spec, module)?)?;
+    module.add_function(wrap_pyfunction!(param_tune, module)?)?;
     module.add_function(wrap_pyfunction!(deform, module)?)?;
     module.add_function(wrap_pyfunction!(deform_displace, module)?)?;
     module.add_function(wrap_pyfunction!(deform_controls, module)?)?;
