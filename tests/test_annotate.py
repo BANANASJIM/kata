@@ -46,7 +46,7 @@ def test_semantics_survive_an_edit_and_a_save(tmp_path: Path) -> None:
     annotated, _ = kata.annotate(sample())
     skin = annotated.part("body.skin")
     edited = annotated.with_part("body.skin", skin.replace(positions=skin.positions + 0.01))
-    assert edited.part("body.skin").source == {"op": "agent", "params": {}}
+    assert edited.part("body.skin").source == {"op": "agent", "params": {"changed": ["positions"], "was": "annotate"}}
     assert edited.mapping == annotated.mapping
     assert edited.part("body.skin").regions.keys() == skin.regions.keys()
     assert edited.part("body.skin").landmarks == skin.landmarks

@@ -239,6 +239,31 @@ pub fn mark_edited(mesh: &mut Mesh) {
     stamp(mesh, "agent", json!({}));
 }
 
+/// A source owns the data its op produced; appearance (material, layer) and the source itself stay editable.
+///
+/// Replacing owned data under an unchanged generator source turns it into `agent`, recording what changed.
+pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
+    let owned = [
+        ("positions", old.positions == mesh.positions),
+        ("indices", old.indices == mesh.indices),
+        ("normals", old.normals == mesh.normals),
+        ("uvs", old.uvs == mesh.uvs),
+        ("joints", old.joints == mesh.joints),
+        ("weights", old.weights == mesh.weights),
+        ("attributes", old.attributes == mesh.attributes),
+        ("morphs", old.morphs == mesh.morphs),
+        ("regions", old.regions == mesh.regions),
+        ("landmarks", old.landmarks == mesh.landmarks),
+    ];
+    let changed: Vec<_> = owned.iter().filter(|(_, same)| !same).map(|(name, _)| name).collect();
+    if let Some(was) = old.source.as_ref().filter(|source| source.op != "agent")
+        && !changed.is_empty()
+        && mesh.source == old.source
+    {
+        stamp(mesh, "agent", json!({"changed": changed, "was": was.op}));
+    }
+}
+
 pub fn generation_receipt(
     op: &'static str,
     tree: &PartTree,

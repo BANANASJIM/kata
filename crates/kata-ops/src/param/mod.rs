@@ -36,11 +36,17 @@ impl Asset {
 
     fn state(&self, tree: &PartTree) -> Result<State, Error> {
         let path = self.template.driver.as_str();
-        let source = part(tree, path)?
+        let mesh = part(tree, path)?;
+        let source = mesh
             .source
             .as_ref()
             .filter(|s| matches!(s.op.as_str(), "param_generate" | "param_fit" | "param_tune"))
-            .ok_or_else(|| input(format!("{path} has no saved shape, run param_fit first")))?;
+            .ok_or_else(|| {
+                input(format!(
+                    "{path} has no saved shape (source {:?}), run param_fit first",
+                    mesh.source
+                ))
+            })?;
         let state: State = serde_json::from_value(source.params.clone()).map_err(input)?;
         if state.template != self.id || state.params.keys().ne(self.template.definition.controls.keys()) {
             return Err(input(format!(

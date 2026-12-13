@@ -93,6 +93,18 @@ def test_fit_recovers_parameters_and_transports_independent_sculpt(tmp_path: Pat
     tuned = kata.param_tune(fit, file, delta={"depth": 0.25})
     np.testing.assert_array_equal(tuned.part("body.skin").positions, part.positions + np.array([0, 0, 0.25]))
     np.testing.assert_array_equal(tuned.part("hair").positions, part.positions)
+    skin = fit.part("body.skin")
+    shaded = fit.with_material("m", {"doubleSided": True})
+    shaded = shaded.with_part("body.skin", skin.replace(material="m"))
+    assert shaded.part("body.skin").source == skin.source
+    assert kata.param_tune(shaded, file, delta={"depth": 0.25}).part("body.skin").material == "m"
+    sculpted = fit.with_part("body.skin", skin.replace(positions=skin.positions + 1))
+    assert sculpted.part("body.skin").source == {
+        "op": "agent",
+        "params": {"changed": ["positions"], "was": "param_fit"},
+    }
+    with pytest.raises(kata.KataError, match="changed"):
+        kata.param_tune(sculpted, file, delta={"depth": 0.25})
 
 
 def test_remeshed_target_keeps_its_barycentric_coordinates(tmp_path: Path) -> None:

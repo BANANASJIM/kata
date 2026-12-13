@@ -19,7 +19,8 @@ pub use conform::{STANDARD, conform};
 pub use diff::{diff, fingerprint};
 pub use kata_conform::{Item as ConformItem, Report as ConformReport};
 pub use modeling::{
-    closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,
+    closest_points, garment_shell, generation_receipt, hair_cards, invalidate, mark_edited, project_points,
+    transfer_weights,
 };
 pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip};
 pub use receipt::{Edit, Receipt};
@@ -264,14 +265,14 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
 
 pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
     let path = parse(path)?;
-    let old = tree.parts.get(&path);
-    if old != Some(&mesh)
-        && mesh.source.as_ref().is_none_or(|source| {
-            source.params.get("path").is_some_and(|p| p != path.as_str())
-                || old.is_some_and(|prior| prior.source == mesh.source)
-        })
+    if mesh
+        .source
+        .as_ref()
+        .is_none_or(|source| source.params.get("path").is_some_and(|p| p != path.as_str()))
     {
         mark_edited(&mut mesh);
+    } else if let Some(old) = tree.parts.get(&path) {
+        invalidate(old, &mut mesh);
     }
     insert_part(tree.clone(), path, mesh)
 }

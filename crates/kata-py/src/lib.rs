@@ -267,11 +267,11 @@ impl Part {
     #[pyo3(signature = (**changes))]
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut mesh = self.0.clone();
-        if changes.is_some_and(|fields| !fields.is_empty()) {
-            kata_ops::mark_edited(&mut mesh);
-        }
         for (field, value) in changes.into_iter().flatten() {
             set(&mut mesh, &field.extract::<String>()?, &value)?;
+        }
+        if changes.map_or(Ok(true), |fields| fields.contains("source").map(|given| !given))? {
+            kata_ops::invalidate(&self.0, &mut mesh);
         }
         mesh.validate().map_err(kata_ops::input).map_err(error)?;
         Ok(Self(mesh))

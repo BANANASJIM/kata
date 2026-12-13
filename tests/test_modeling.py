@@ -100,8 +100,8 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
     assert part.replace(source=None).source is None
     assert unchanged(kata.diff(first, first.with_part("dress", part)))
     edited = first.with_part("dress", part.replace(layer=-2))
-    assert kata.diff(first, edited).changed == ["dress/layer", "dress/source"]
-    assert edited.part("dress").source == {"op": "agent", "params": {}}
+    assert kata.diff(first, edited).changed == ["dress/layer"]
+    assert edited.part("dress").source == part.source
     custom = {"op": "tailor", "params": {"fold": 2}}
     assert first.with_part("dress", part.replace(source=custom)).part("dress").source == custom
     for name, character in [("first", first), ("second", second)]:
@@ -312,7 +312,10 @@ def test_building_blocks_and_provenance() -> None:
     defaults = kata.spec("hair_cards")["input_schema"]["properties"]["group"]["defaults"]["guides"]["*"]
     assert defaults.items() <= guide.items()
     agent = {"op": "agent", "params": {}}
-    assert original.replace(positions=original.positions + 1).source == agent
+    assert original.replace(positions=original.positions + 1).source == {
+        "op": "agent",
+        "params": {"changed": ["positions"], "was": "hair_cards"},
+    }
     assert new.with_part("copy", original).part("copy").source == agent
     assert original.source["op"] == "hair_cards"
 
@@ -338,3 +341,18 @@ def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable
     skeleton = kata.load(dest)[0].skeleton
     assert skeleton is not None
     assert skeleton.names[-1] == "new joint"
+
+
+def swap(character: kata.Character, path: str, **changes: Any) -> kata.Character:  # noqa: ANN401
+    return character.with_part(path, character.part(path).replace(**changes))
+
+
+def test_sources_survive_appearance_edits_and_geometry_edits_record_why() -> None:
+    character = sample().with_material("m", {"doubleSided": True})
+    character = kata.garment_shell(kata.hair_cards(character, "hair.new", GROUP), "dress", SHELL)
+    for path, op in [("hair.new", "hair_cards"), ("dress", "garment_shell")]:
+        part = character.part(path)
+        for edit in ({"material": "m"}, {"material": "m", "source": part.source}, {"layer": 3}):
+            assert (swap(character, path, **edit).part(path).source or {}).get("op") == op
+        moved = swap(character, path, positions=part.positions + 1).part(path).source
+        assert moved == {"op": "agent", "params": {"changed": ["positions"], "was": op}}
