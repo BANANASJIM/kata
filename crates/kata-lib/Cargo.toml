@@ -13,6 +13,7 @@ categories.workspace = true
 kata-model.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
+image = { workspace = true, features = ["bmp", "tga"] }
 gltf.workspace = true
 meshopt.workspace = true
 parry3d.workspace = true
@@ -20,6 +21,7 @@ robust.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ufbx = "0.11"
 
 [lints]
 workspace = true

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kata_model::{Mesh, PartTree};
-use kata_ops::{Error, OPS};
+use kata_ops::{Error, ImportOptions, OPS};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -287,6 +287,30 @@ fn main() -> ExitCode {
     }
 }
 
+const FILE_ARGS: [&str; 3] = ["file", "old", "new"];
+
+fn import_flags(verb: &Verb) -> Vec<&'static str> {
+    let reads = verb.positional.iter().any(|name| FILE_ARGS.contains(name));
+    OPS.iter()
+        .filter(|op| reads && op.name == "load")
+        .flat_map(|op| op.params.iter().skip(1).map(|param| param.name))
+        .collect()
+}
+
+fn flags_of(verb: &Verb) -> Vec<&'static str> {
+    verb.flags.iter().copied().chain(import_flags(verb)).collect()
+}
+
+fn import_options(flags: &BTreeMap<&str, String>) -> Result<ImportOptions, Failure> {
+    let mut options = ImportOptions::default();
+    if let Some(value) = flags.get("mmd_unit_meters") {
+        options.mmd_unit_meters = value
+            .parse()
+            .map_err(|_| Failure::Usage(format!("--mmd_unit_meters={value} is not a number")))?;
+    }
+    Ok(options)
+}
+
 type Split<'a> = (Vec<&'a str>, BTreeMap<&'a str, String>);
 
 fn split<'a>(verb: &Verb, args: &'a [String]) -> Result<Split<'a>, Failure> {
@@ -294,14 +318,14 @@ fn split<'a>(verb: &Verb, args: &'a [String]) -> Result<Split<'a>, Failure> {
     let mut flags = BTreeMap::new();
     for arg in &args[verb.words.split(' ').count()..] {
         match arg.strip_prefix("--").map(|flag| flag.split_once('=')) {
-            Some(Some((name, value))) if verb.flags.contains(&name) => {
+            Some(Some((name, value))) if flags_of(verb).contains(&name) => {
                 flags.insert(name, value.to_owned());
             }
             Some(_) => {
                 return Err(Failure::Usage(format!(
                     "unknown flag {arg}; {} takes --name=value for: {}",
                     verb.words,
-                    verb.flags.join(", ")
+                    flags_of(verb).join(", ")
                 )));
             }
             None => positional.push(arg.as_str()),
@@ -332,8 +356,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
             verb.words
         )));
     }
+    let options = import_options(&flags)?;
     let load = |file: &str| -> Result<PartTree, Failure> {
-        let (tree, report) = kata_ops::load(Path::new(file))?;
+        let (tree, report) = kata_ops::load_with(Path::new(file), options)?;
         for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
             for note in notes {
                 eprintln!("{}", json!({ kind: note }));
@@ -379,7 +404,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             modeling(verb.words, &load(positional[0])?, &positional, &flags)?
         }
         "model convert" => {
-            let (tree, report) = kata_ops::load(Path::new(positional[0]))?;
+            let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
             emit(positional[1], &kata_ops::glb(&tree)?)?;
             json!(report)
         }
@@ -894,7 +919,7 @@ fn render(data: &Value, format: &str) -> Result<String, Failure> {
 fn param_help(verb: &Verb, name: &str) -> String {
     let from_ops = OPS
         .iter()
-        .filter(|op| verb.ops.contains(&op.name))
+        .filter(|op| verb.ops.contains(&op.name) || op.name == "load")
         .flat_map(|op| op.params)
         .find(|param| param.name == name)
         .map(|param| {
@@ -913,7 +938,7 @@ fn param_help(verb: &Verb, name: &str) -> String {
 
 fn usage(verb: &Verb) -> String {
     let positional = verb.positional.iter().map(|name| name.to_uppercase());
-    let flags = verb.flags.iter().map(|name| format!("[--{name}=…]"));
+    let flags = flags_of(verb).into_iter().map(|name| format!("[--{name}=…]"));
     positional.chain(flags).collect::<Vec<_>>().join(" ")
 }
 
@@ -922,10 +947,11 @@ fn verb_help(verb: &Verb) -> String {
         "Print the coordinate convention and every op's parameters, as JSON",
         |op| op.summary,
     );
+    let flags = flags_of(verb);
     let params = verb
         .positional
         .iter()
-        .chain(verb.flags)
+        .chain(&flags)
         .map(|name| format!("  {name}: {}\n", param_help(verb, name)));
     format!(
         "kata {} {}\n{summary}\n{}",

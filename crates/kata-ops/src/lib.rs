@@ -20,9 +20,10 @@ use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
 use kata_kernel::weights;
 pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
+pub use kata_lib::import::{MMD_UNIT_METERS, Options as ImportOptions};
 pub use kata_lib::intersect::Hits;
 pub use kata_lib::mesh::Welded;
-use kata_lib::{gltf, intersect, mesh};
+use kata_lib::{gltf, import, intersect, mesh};
 use kata_model::{
     Column, Diff, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
     Report, SemanticPath, Skeleton,
@@ -42,6 +43,15 @@ pub enum Error {
     Io { file: String, source: std::io::Error },
     #[error("{0}")]
     Render(String),
+}
+
+impl From<import::Error> for Error {
+    fn from(error: import::Error) -> Self {
+        match error {
+            import::Error::Gltf(error) => Self::Gltf(error),
+            error => Self::Input(error.to_string()),
+        }
+    }
 }
 
 impl From<kata_view::Error> for Error {
@@ -91,6 +101,17 @@ const fn op(
 }
 
 const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading");
+const SOURCE: Param = param(
+    "file",
+    "a glTF, GLB, VRM, FBX or PMX 2.0/2.1 file, told apart by its content; - is stdin",
+);
+const MMD_UNIT: Param = Param {
+    default: Some("None"),
+    ..param(
+        "mmd_unit_meters",
+        "meters per MMD unit when the file is PMX; None uses 0.08, and the report says so",
+    )
+};
 const NAME: Param = param("name", "name of the material or image");
 pub const DEFAULT_POSES: &str = include_str!("../../../assets/poses.json");
 pub const RECIPES: &str = include_str!("../../../assets/recipes.json");
@@ -156,8 +177,9 @@ pub const OPS: &[OpSpec] = &[
     verify::VERIFY,
     op(
         "load",
-        "Read a GLB or glTF file; also returns a report of defaults used and of what the file had that Kata does not keep",
-        &[FILE],
+        "Read a glTF, GLB, VRM, FBX or PMX file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a \
+         report of defaults used and of what the file had that Kata does not keep",
+        &[SOURCE, MMD_UNIT],
         &[],
     ),
     op(
@@ -637,6 +659,10 @@ fn parse(path: &str) -> Result<SemanticPath, Error> {
 }
 
 pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
+    load_with(file, ImportOptions::default())
+}
+
+pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Report), Error> {
     let io = |source| Error::Io {
         file: file.display().to_string(),
         source,
@@ -647,7 +673,9 @@ pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
     } else {
         bytes = std::fs::read(file).map_err(io)?;
     }
-    Ok(gltf::read(&bytes, file.parent())?)
+    let loaded = import::read(&bytes, file.parent(), options)?;
+    loaded.0.skeleton.as_ref().map(check_skeleton).transpose()?;
+    Ok(loaded)
 }
 
 pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
@@ -1206,6 +1234,21 @@ pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
     }) {
         return invalid(format!(
             "joint {joint} has parent {parent}; valid parents are -1 (root) or another joint 0..{joints}"
+        ));
+    }
+    let cyclic = (0..joints).find(|&start| {
+        let mut at = start;
+        for _ in 0..joints {
+            match usize::try_from(skeleton.parents[at]) {
+                Ok(parent) => at = parent,
+                Err(_) => return false,
+            }
+        }
+        true
+    });
+    if let Some(joint) = cyclic {
+        return invalid(format!(
+            "joint {joint} is its own ancestor; parents must form a forest, ending at -1"
         ));
     }
     let mut seen = BTreeSet::new();

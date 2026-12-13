@@ -621,8 +621,12 @@ impl Diff {
 }
 
 #[pyfunction]
-fn load(py: Python<'_>, file: PathBuf) -> PyResult<(Character, Report)> {
-    let (tree, report) = py.detach(move || kata_ops::load(&file)).map_err(error)?;
+#[pyo3(signature = (file, *, mmd_unit_meters=None))]
+fn load(py: Python<'_>, file: PathBuf, mmd_unit_meters: Option<f32>) -> PyResult<(Character, Report)> {
+    let options = kata_ops::ImportOptions {
+        mmd_unit_meters: mmd_unit_meters.unwrap_or(kata_ops::MMD_UNIT_METERS),
+    };
+    let (tree, report) = py.detach(move || kata_ops::load_with(&file, options)).map_err(error)?;
     Ok((
         Character(tree),
         Report {
