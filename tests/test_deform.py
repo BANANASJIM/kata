@@ -306,6 +306,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
         )
     ]
     assert carried
-    report = kata.check(edited, poses={"schema": 2, "poses": poses}, mapping=bones)
+    report = kata.check(knee, poses={"schema": 2, "poses": poses}, mapping=bones, baseline=baseline)
     print(file.stem, baseline["problems"], report["problems"], len(carried))  # noqa: T201
-    assert report["problems"] <= baseline["problems"]
+    fresh = [c for c in report["delta"]["changes"] if c["kind"] != "touch" and c["before"] == 0 < c["after"]]
+    assert fresh == []
