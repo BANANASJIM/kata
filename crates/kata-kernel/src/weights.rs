@@ -11,6 +11,13 @@ pub type Skin = (Column<[u16; 4]>, Column<[f32; 4]>);
 #[error("{0}")]
 pub struct WeightError(String);
 
+/// The joint holding the most weight (the first on a tie) and that weight.
+#[must_use]
+pub fn dominant(joints: [u16; 4], weights: [f32; 4]) -> (usize, f32) {
+    let best = (0..INFLUENCES).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
+    (usize::from(joints[best]), weights[best])
+}
+
 #[must_use]
 pub fn merged(joints: [u16; 4], weights: [f32; 4]) -> ([u16; 4], [f32; 4]) {
     let (mut slots, mut values, mut used) = ([0; 4], [0.0; 4], 0);

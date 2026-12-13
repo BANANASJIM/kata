@@ -13,7 +13,8 @@ use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-pub use profile::{Aim, Bone, Facing, MetaType, Profile, Rest};
+pub use profile::Profile;
+use profile::{Aim, Bone, MetaType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

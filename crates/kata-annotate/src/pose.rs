@@ -8,10 +8,7 @@ use kata_model::{Attribute, Column, Mesh, Morph, PartTree, Skeleton};
 use crate::report::{Facing, Rest};
 
 pub fn compact(mesh: &Mesh) -> Option<Mesh> {
-    let mut used = vec![false; mesh.positions.len()];
-    for &vertex in mesh.indices.iter().flatten() {
-        used[vertex as usize] = true;
-    }
+    let used = kata_kernel::field::referenced(mesh);
     if used.iter().all(|&kept| kept) {
         return None;
     }

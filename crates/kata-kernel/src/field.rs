@@ -4,8 +4,8 @@ mod joints;
 mod similarity;
 
 use crate::fold::{self, Samples};
-pub use carry::carry;
-use carry::referenced;
+pub use carry::displace_mesh;
+pub use carry::referenced;
 use glam::{Mat3, Vec3};
 pub use joints::move_joints;
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
@@ -50,7 +50,7 @@ impl Axes {
 }
 
 #[must_use]
-pub fn mirror(v: Vec3) -> Vec3 {
+pub(crate) fn mirror(v: Vec3) -> Vec3 {
     let left = Vec3::from(LEFT);
     v - left * (2.0 * v.dot(left))
 }
@@ -158,7 +158,7 @@ pub fn mean(points: impl ExactSizeIterator<Item = Vec3>) -> Vec3 {
     points.sum::<Vec3>() / count
 }
 
-pub fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
+pub(crate) fn joint(skeleton: &Skeleton, name: &str) -> Result<usize, FieldError> {
     skeleton
         .names
         .iter()
@@ -339,7 +339,7 @@ pub fn apply(
         let motion = field.motion(tree, group, tools, factor, info)?;
         for path in &group.parts {
             samples.rigid(path, motion.matrix())?;
-            if let Some(mesh) = carry(&tree.parts[path], &|_, p| motion.shift(p)) {
+            if let Some(mesh) = displace_mesh(&tree.parts[path], &|_, p| motion.shift(p)) {
                 edited.parts.insert(path.clone(), mesh);
             }
         }
@@ -373,7 +373,7 @@ pub fn apply(
             let corner = patch.and_then(|patch| face.iter().all(|v| patch.contains_key(v)).then_some(face[0] as usize));
             shift(corner, p)
         })?;
-        if let Some(mesh) = carry(mesh, &|v, p| shift(Some(v), p)) {
+        if let Some(mesh) = displace_mesh(mesh, &|v, p| shift(Some(v), p)) {
             edited.parts.insert(path.clone(), mesh);
         }
     }

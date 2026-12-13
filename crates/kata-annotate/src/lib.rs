@@ -13,7 +13,6 @@ use kata_kernel::world_matrices;
 use kata_model::source::{SourceMap, sources};
 use kata_model::standard::standard;
 use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath, Source};
-pub use names::{normalize, tokens};
 pub use report::{Annotation, Facing, Item, Part, Rest, Status};
 use serde_json::json;
 
@@ -29,16 +28,15 @@ fn candidates() -> Vec<&'static SourceMap> {
     sources().iter().filter(|map| !map.joints.is_empty()).collect()
 }
 
-#[must_use]
-pub fn source_names() -> Vec<&'static str> {
+fn source_names() -> Vec<&'static str> {
     candidates().into_iter().map(|map| map.name.as_str()).collect()
 }
 
-fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, report::Source), Error> {
+fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, names::Matcher, report::Source), Error> {
     let standard = standard();
     let maps = candidates();
     let mut scores = BTreeMap::new();
-    let mut best: Option<(&SourceMap, usize)> = None;
+    let mut best: Option<(&SourceMap, names::Matcher, usize)> = None;
     for map in &maps {
         if hint.is_some_and(|hint| hint != map.name) {
             continue;
@@ -49,11 +47,11 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, re
             .as_ref()
             .map_or(0, |skeleton| joints::score(skeleton, &matcher, standard));
         scores.insert(map.name.clone(), score);
-        if best.is_none_or(|(_, top)| score > top) {
-            best = Some((map, score));
+        if best.as_ref().is_none_or(|&(_, _, top)| score > top) {
+            best = Some((map, matcher, score));
         }
     }
-    let Some((map, _)) = best else {
+    let Some((map, matcher, _)) = best else {
         return Err(Error::Input(format!(
             "no source map {}; source maps: {}",
             hint.unwrap_or_default(),
@@ -62,6 +60,7 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, re
     };
     Ok((
         map,
+        matcher,
         report::Source {
             name: map.name.clone(),
             given: hint.is_some(),
@@ -72,8 +71,7 @@ fn choose(tree: &PartTree, hint: Option<&str>) -> Result<(&'static SourceMap, re
 
 pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(PartTree, Annotation), Error> {
     let standard = standard();
-    let (map, chosen) = choose(tree, hint)?;
-    let matcher = names::Matcher::new(map, standard)?;
+    let (map, matcher, chosen) = choose(tree, hint)?;
     let (work, normalized) = compacted(tree);
     let mut losses = unknown_joints(tree);
     let joints = work

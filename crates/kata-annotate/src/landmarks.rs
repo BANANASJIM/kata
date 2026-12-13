@@ -382,8 +382,7 @@ impl Frame {
         let points: Vec<Vec3> = chain.iter().map(|&v| point(mesh, v)).collect();
         #[allow(clippy::cast_precision_loss)]
         let middle = points.iter().sum::<Vec3>() / points.len().max(1) as f32;
-        let low = points.iter().fold(Vec3::INFINITY, |low, p| low.min(*p));
-        let high = points.iter().fold(Vec3::NEG_INFINITY, |high, p| high.max(*p));
+        let [low, high] = kata_model::bounds(points.iter().map(Vec3::to_array)).map(Vec3::from);
         Shape {
             dx: middle.x - self.center.x,
             dy: middle.y - self.center.y,

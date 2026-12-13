@@ -43,7 +43,8 @@ const fn left() -> [f32; 3] {
     LEFT
 }
 
-const fn round() -> [f32; 3] {
+#[must_use]
+pub const fn round() -> [f32; 3] {
     [1.0; 3]
 }
 
@@ -125,6 +126,12 @@ pub struct Control {
     pub changes: Vec<String>,
 }
 
+#[must_use]
+pub fn out_of_range(name: &str, value: f64, [low, high]: [f64; 2], unit: &str) -> Option<String> {
+    (!(low..=high).contains(&value))
+        .then(|| format!("{name}={value} is outside the typical range {low}..{high} {unit}"))
+}
+
 pub fn controls(
     known: &BTreeMap<String, Control>,
     values: &BTreeMap<String, f64>,
@@ -136,13 +143,7 @@ pub fn controls(
             let names: Vec<_> = known.keys().map(String::as_str).collect();
             FieldError(format!("no control {name}; controls: {}", names.join(", ")))
         })?;
-        let [low, high] = control.range;
-        if !(low..=high).contains(&value) {
-            hints.push(format!(
-                "{name}={value} is outside the typical range {low}..{high} {}",
-                control.unit
-            ));
-        }
+        hints.extend(out_of_range(name, value, control.range, &control.unit));
         if value == 0.0 {
             continue;
         }
@@ -200,7 +201,7 @@ fn part<'a>(tree: &'a PartTree, path: &SemanticPath) -> Result<&'a Mesh, FieldEr
     })
 }
 
-pub fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result<Vec<Vec3>, FieldError> {
+pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result<Vec<Vec3>, FieldError> {
     let mesh = part(tree, path)?;
     let faces = mesh.regions.get(name).ok_or_else(|| {
         let known: Vec<_> = mesh.regions.keys().map(String::as_str).collect();
@@ -227,7 +228,7 @@ fn world(tree: &PartTree, bones: &Bones, name: &str) -> Result<Mat4, FieldError>
     Ok(crate::worlds(skeleton)[joint(skeleton, named(bones, name))?])
 }
 
-pub fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
+pub(crate) fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
     match at {
         Point::Landmark(path, name) => {
             let mesh = part(tree, path)?;
@@ -239,7 +240,7 @@ pub fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldE
     }
 }
 
-pub fn axes(tree: &PartTree, bones: &Bones, frame: &Frame) -> Result<Axes, FieldError> {
+pub(crate) fn axes(tree: &PartTree, bones: &Bones, frame: &Frame) -> Result<Axes, FieldError> {
     match frame {
         Frame::World => Ok(Axes::WORLD),
         Frame::Joint(name) => {

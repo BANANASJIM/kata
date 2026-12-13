@@ -25,7 +25,7 @@ fn skeleton(joints: &[Joint]) -> Skeleton {
         bind_reference: None,
         inverse_binds: world
             .iter()
-            .map(|&at| Mat4::from_translation(-at).transpose().to_cols_array_2d())
+            .map(|&at| kata_kernel::rows(Mat4::from_translation(-at)))
             .collect(),
     }
 }

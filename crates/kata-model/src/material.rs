@@ -15,6 +15,19 @@ pub struct TextureRef {
     pub extensions: Option<Value>,
 }
 
+impl TextureRef {
+    #[must_use]
+    pub const fn new(image: String) -> Self {
+        Self {
+            image,
+            tex_coord: None,
+            scale: None,
+            strength: None,
+            extensions: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AlphaMode {

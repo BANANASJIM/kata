@@ -18,7 +18,7 @@ pub fn append_chains(
     let bind = binds
         .get(usize::from(parent))
         .ok_or_else(|| format!("no parent joint {parent}"))?;
-    let bind = Mat4::from_cols_array_2d(bind).transpose();
+    let bind = crate::matrix(bind);
     let mut paths = Vec::new();
     for chain in chains {
         let mut last = Vec3::ZERO;
@@ -35,7 +35,7 @@ pub fn append_chains(
             translations.push((point - last).to_array());
             rotations.push(Quat::IDENTITY.to_array());
             scales.push(Vec3::ONE.to_array());
-            binds.push((Mat4::from_translation(-point) * bind).transpose().to_cols_array_2d());
+            binds.push(crate::rows(Mat4::from_translation(-point) * bind));
             ids.push(id);
             previous = id;
             last = point;

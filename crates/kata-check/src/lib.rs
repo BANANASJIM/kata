@@ -430,7 +430,7 @@ fn located(
         b: site(tree, b_path, &b_faces),
         region: None,
         count: hits.len(),
-        size: diagonal(bounds(&corners)),
+        size: diagonal(kata_model::bounds(corners.iter().copied())),
         at: mean(&corners),
     }
 }
@@ -614,17 +614,6 @@ fn corners<'a>(
     faces
         .iter()
         .flat_map(|&face| mesh.indices[face as usize].map(|vertex| positions[vertex as usize]))
-}
-
-fn bounds(points: &[[f32; 3]]) -> [[f32; 3]; 2] {
-    points
-        .iter()
-        .fold([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], |[low, high], point| {
-            [
-                std::array::from_fn(|axis| low[axis].min(point[axis])),
-                std::array::from_fn(|axis| high[axis].max(point[axis])),
-            ]
-        })
 }
 
 fn diagonal([low, high]: [[f32; 3]; 2]) -> f32 {

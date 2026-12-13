@@ -2,6 +2,20 @@ use crate::{Channel, Error, Render};
 
 const HIT: [u8; 2] = u16::MAX.to_be_bytes();
 
+pub fn encode_png(
+    [width, height]: [u32; 2],
+    kind: png::ColorType,
+    depth: png::BitDepth,
+    bytes: &[u8],
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(kind);
+    encoder.set_depth(depth);
+    encoder.write_header()?.write_image_data(bytes)?;
+    Ok(out)
+}
+
 impl Render {
     pub fn png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
         let (kind, depth, bytes) = match channel {
@@ -18,12 +32,7 @@ impl Render {
                 self.depth_bytes(),
             ),
         };
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, self.size[0], self.size[1]);
-        encoder.set_color(kind);
-        encoder.set_depth(depth);
-        encoder.write_header()?.write_image_data(&bytes)?;
-        Ok(out)
+        encode_png(self.size, kind, depth, &bytes)
     }
 
     #[must_use]

@@ -1,15 +1,12 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Vec3};
+use kata_kernel::{matrix, rows};
 use kata_lib::gltf;
 use kata_model::{Mesh, PartTree, Report, SemanticPath, Skeleton};
 use serde_json::json;
 
 const TOLERANCE: f32 = 1e-6;
-
-fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
-    matrix.transpose().to_cols_array_2d()
-}
 
 fn quad(joints: [u16; 4], weights: [f32; 4]) -> Mesh {
     Mesh {
@@ -51,10 +48,7 @@ fn append(built: &mut gltf::Built, matrices: &[[[f32; 4]; 4]]) -> usize {
         .as_array_mut()
         .expect("views")
         .push(json!({"buffer": 0, "byteOffset": built.bin.len(), "byteLength": matrices.len() * 64}));
-    let columns: Vec<f32> = matrices
-        .iter()
-        .flat_map(|matrix| Mat4::from_cols_array_2d(matrix).transpose().to_cols_array())
-        .collect();
+    let columns: Vec<f32> = matrices.iter().flat_map(|m| matrix(m).to_cols_array()).collect();
     built.bin.extend(columns.iter().flat_map(|value| value.to_le_bytes()));
     root["buffers"][0]["byteLength"] = json!(built.bin.len());
     let accessors = root["accessors"].as_array_mut().expect("accessors");
@@ -66,7 +60,7 @@ fn two_skins() -> (PartTree, Report) {
     let tree = tree();
     let binds = tree.skeleton.as_ref().expect("skeleton").inverse_binds.clone();
     let mut built = gltf::build(&tree).expect("build");
-    let moved = rows(Mat4::from_cols_array_2d(&binds[0]).transpose() * Mat4::from_translation(Vec3::Y));
+    let moved = rows(matrix(&binds[0]) * Mat4::from_translation(Vec3::Y));
     let first = append(&mut built, &[moved, binds[1]]);
     let second = append(&mut built, &[binds[2], binds[0]]);
     let root = &mut built.root;
@@ -125,7 +119,7 @@ fn skins_merge_into_one_skeleton_keeping_each_meshes_binds() {
     ));
     assert!(has(
         &report.defaults,
-        "part path body.skin is taken; named this glTF primitive body.skin.1"
+        "part path body.skin is taken; named this part body.skin.1"
     ));
     assert!(has(
         &report.losses,

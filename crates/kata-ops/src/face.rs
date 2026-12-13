@@ -401,12 +401,8 @@ fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Erro
         })
         .collect::<Result<Vec<_>, _>>()?
         .concat();
-    let min = points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
-    let max = points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
-    recipe.target = Target::Bounds {
-        min: min.to_array(),
-        max: max.to_array(),
-    };
+    let [min, max] = kata_model::bounds(points.iter().map(Vec3::to_array));
+    recipe.target = Target::Bounds { min, max };
     Ok(recipe)
 }
 
@@ -424,7 +420,7 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
     let names = rig.marks(mesh);
     let world: Vec<[f32; 3]> = names
         .iter()
-        .map(|name| kata_face::point(mesh, &positions[&rig.part], mesh.landmarks[name]).to_array())
+        .map(|name| kata_kernel::spec::point(mesh, &positions[&rig.part], mesh.landmarks[name]).to_array())
         .collect();
     let [width, height] = render.size;
     let marks: BTreeMap<String, ([f32; 3], bool)> = names
@@ -611,7 +607,7 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
     let names: Vec<&String> = request.reference.keys().collect();
     let world: Vec<[f32; 3]> = names
         .iter()
-        .map(|name| kata_face::point(mesh, &positions[&rig.part], mesh.landmarks[*name]).to_array())
+        .map(|name| kata_kernel::spec::point(mesh, &positions[&rig.part], mesh.landmarks[*name]).to_array())
         .collect();
     let rendered = render.project(&world);
     let ours: Vec<glam::Vec2> = rendered.iter().map(|p| glam::Vec2::new(p[0], p[1])).collect();

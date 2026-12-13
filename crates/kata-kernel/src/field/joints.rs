@@ -44,7 +44,7 @@ pub fn move_joints(skeleton: &Skeleton, shifts: &[Vec3]) -> Skeleton {
         old.iter()
             .zip(skeleton.inverse_binds.iter())
             .map(|(&world, bind)| {
-                let bind = Mat4::from_cols_array_2d(bind).transpose().as_dmat4();
+                let bind = crate::matrix(bind).as_dmat4();
                 (world * bind).to_cols_array_2d()
             })
             .collect()
@@ -56,10 +56,7 @@ pub fn move_joints(skeleton: &Skeleton, shifts: &[Vec3]) -> Skeleton {
             if now == old[j] {
                 skeleton.inverse_binds[j]
             } else {
-                (now.inverse() * DMat4::from_cols_array_2d(&reference[j]))
-                    .as_mat4()
-                    .transpose()
-                    .to_cols_array_2d()
+                crate::rows((now.inverse() * DMat4::from_cols_array_2d(&reference[j])).as_mat4())
             }
         })
         .collect();
@@ -137,15 +134,12 @@ mod tests {
             scales: [[1.1, 0.9, 1.], [1.; 3]].into(),
             ..Skeleton::default()
         };
-        s.inverse_binds = worlds(&s)
-            .iter()
-            .map(|w| w.inverse().as_mat4().transpose().to_cols_array_2d())
-            .collect();
+        s.inverse_binds = worlds(&s).iter().map(|w| crate::rows(w.inverse().as_mat4())).collect();
         for i in 0..200 {
             let d = if i % 2 == 0 { 0.01 } else { -0.01 };
             s = move_joints(&s, &[Vec3::Y * d, Vec3::X * d]);
             for (w, b) in worlds(&s).iter().zip(s.inverse_binds.iter()) {
-                let product = *w * Mat4::from_cols_array_2d(b).transpose().as_dmat4();
+                let product = *w * crate::matrix(b).as_dmat4();
                 assert!(product.abs_diff_eq(DMat4::IDENTITY, 3e-7));
             }
         }

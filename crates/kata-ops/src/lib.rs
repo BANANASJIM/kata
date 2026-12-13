@@ -1554,7 +1554,7 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
     let tree = posed.as_ref().unwrap_or(tree);
     let positions = kata_kernel::evaluate(tree);
     if let kata_view::Target::Bone(bone) | kata_view::Target::BoneSphere(bone) = &recipe.target {
-        let (min, max) = bone_bounds(
+        let [min, max] = bone_bounds(
             tree,
             &positions,
             bone,
@@ -1588,7 +1588,7 @@ fn bone_bounds(
     positions: &BTreeMap<SemanticPath, Column<[f32; 3]>>,
     bone: &str,
     mapping: Option<&Mapping>,
-) -> Result<([f32; 3], [f32; 3]), Error> {
+) -> Result<[[f32; 3]; 2], Error> {
     let skeleton = tree
         .skeleton
         .as_ref()
@@ -1623,15 +1623,11 @@ fn bone_bounds(
                 (weight > 0.5).then_some(*point)
             })
     });
-    let bounds = points.fold(None, |bounds: Option<([f32; 3], [f32; 3])>, point| {
-        Some(bounds.map_or((point, point), |(min, max)| {
-            (
-                std::array::from_fn(|axis| min[axis].min(point[axis])),
-                std::array::from_fn(|axis| max[axis].max(point[axis])),
-            )
-        }))
-    });
-    bounds.ok_or_else(|| Error::Input(format!("no vertex is mainly skinned to {joint}")))
+    let points: Vec<[f32; 3]> = points.collect();
+    if points.is_empty() {
+        return Err(Error::Input(format!("no vertex is mainly skinned to {joint}")));
+    }
+    Ok(kata_model::bounds(points))
 }
 
 pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);

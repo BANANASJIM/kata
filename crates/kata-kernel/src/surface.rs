@@ -149,22 +149,19 @@ pub fn gap(mesh: &Mesh, morph: usize, contact: &Contact) -> f32 {
     distance(target(contact.vertex), mesh.indices[contact.face as usize].map(target))
 }
 
+pub(crate) fn shifted<'a>(rest: &'a [[f32; 3]], delta: &'a [[f32; 3]]) -> impl Iterator<Item = Vec3> + 'a {
+    rest.iter().zip(delta).map(|(&p, &d)| Vec3::from(p) + Vec3::from(d))
+}
+
 fn targets(mesh: &Mesh, morph: usize) -> Vec<Vec3> {
-    mesh.positions
-        .iter()
-        .zip(mesh.morphs[morph].1.positions.iter())
-        .map(|(&p, &d)| Vec3::from(p) + Vec3::from(d))
-        .collect()
+    shifted(&mesh.positions, &mesh.morphs[morph].1.positions).collect()
 }
 
 #[must_use]
 pub fn contacts(mesh: &Mesh, morph: usize, within: f32, twins: &[u32]) -> Vec<Contact> {
     let rest: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
     let targets = targets(mesh, morph);
-    let mut used = vec![false; mesh.positions.len()];
-    for &v in mesh.indices.as_flattened() {
-        used[v as usize] = true;
-    }
+    let used = crate::field::referenced(mesh);
     let active: Vec<u32> = (0_u32..)
         .zip(mesh.morphs[morph].1.positions.iter())
         .filter(|(v, delta)| used[*v as usize] && Vec3::from(**delta) != Vec3::ZERO)
@@ -173,11 +170,7 @@ pub fn contacts(mesh: &Mesh, morph: usize, within: f32, twins: &[u32]) -> Vec<Co
     if active.is_empty() {
         return Vec::new();
     }
-    let (low, high) = active
-        .iter()
-        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), &v| {
-            (low.min(targets[v as usize]), high.max(targets[v as usize]))
-        });
+    let [low, high] = kata_model::bounds(active.iter().map(|&v| targets[v as usize].to_array())).map(Vec3::from);
     let bounds = |face: [u32; 3]| {
         let [a, b, c] = corners(&targets, face);
         (a.min(b).min(c) - within, a.max(b).max(c) + within)

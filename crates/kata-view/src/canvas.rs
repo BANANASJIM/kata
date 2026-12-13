@@ -1,9 +1,8 @@
 use font8x8::legacy::BASIC_LEGACY;
-use image::{ImageFormat, RgbImage};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::image::byte;
+use crate::image::{byte, encode_png};
 
 const GLYPH: usize = 8;
 const LEAD: usize = 2;
@@ -126,11 +125,6 @@ impl Canvas {
 
     pub fn png(&self) -> Result<Vec<u8>, Error> {
         let [width, height] = self.size.map(|side| u32::try_from(side).expect("a canvas side fits"));
-        let image = RgbImage::from_raw(width, height, self.rgb.clone()).expect("a canvas fills its size");
-        let mut out = std::io::Cursor::new(Vec::new());
-        image
-            .write_to(&mut out, ImageFormat::Png)
-            .map_err(|error| Error::Image(error.to_string()))?;
-        Ok(out.into_inner())
+        encode_png([width, height], png::ColorType::Rgb, png::BitDepth::Eight, &self.rgb)
     }
 }

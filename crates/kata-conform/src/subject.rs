@@ -271,12 +271,11 @@ impl<'a> Subject<'a> {
 
     pub fn owner_of(&self, mesh: &Mesh, vertex: usize) -> Option<&str> {
         let (joints, weights) = (mesh.joints.as_ref()?, mesh.weights.as_ref()?);
-        let weights = weights[vertex];
-        let slot = (0..weights.len()).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
-        if weights[slot] <= 0.0 {
+        let (joint, weight) = kata_kernel::weights::dominant(joints[vertex], weights[vertex]);
+        if weight <= 0.0 {
             return None;
         }
-        self.owner.get(usize::from(joints[vertex][slot]))?.as_deref()
+        self.owner.get(joint)?.as_deref()
     }
 
     pub fn owned(&self, owners: &[String], kind: Option<&str>, evidence: &mut Evidence) -> Vec<Point> {

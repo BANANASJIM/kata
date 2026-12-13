@@ -17,6 +17,23 @@ pub use path::{PathError, SemanticPath, glob, within};
 
 pub type Column<T> = Arc<[T]>;
 
+#[must_use]
+pub fn transpose(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    std::array::from_fn(|row| std::array::from_fn(|column| m[column][row]))
+}
+
+/// The axis-aligned box `[low, high]` of `points`; inverted and infinite when there are none.
+pub fn bounds(points: impl IntoIterator<Item = [f32; 3]>) -> [[f32; 3]; 2] {
+    points
+        .into_iter()
+        .fold([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], |[low, high], point| {
+            [
+                std::array::from_fn(|axis| low[axis].min(point[axis])),
+                std::array::from_fn(|axis| high[axis].max(point[axis])),
+            ]
+        })
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub positions: Column<[f32; 3]>,

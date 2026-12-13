@@ -16,6 +16,8 @@ use kata_model::{
     PathError, Relations, Report, SemanticPath, Skeleton,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::import::Names;
 use serde_json::{Value, json};
 
 use crate::vrm;
@@ -196,19 +198,7 @@ fn primitive_path(
         );
         part_path(&format!("{base}.{suffix}"), report)?
     };
-    let mut unique = path.clone();
-    for suffix in 1.. {
-        if !tree.parts.contains_key(&unique) {
-            break;
-        }
-        unique = format!("{path}.{suffix}").parse()?;
-    }
-    if unique != path {
-        report
-            .defaults
-            .push(format!("part path {path} is taken; named this glTF primitive {unique}"));
-    }
-    Ok(unique)
+    Ok(crate::import::uniquify(tree, &path, '.', report)?)
 }
 
 fn remapped(joints: &[[u16; 4]], remap: &[u16], path: &SemanticPath) -> Result<Column<[u16; 4]>, Error> {
@@ -302,6 +292,7 @@ fn union_of_skins<'a, 's>(
 ) -> Result<Union<'a>, Error> {
     let mut joints: Vec<Joint<'a>> = Vec::new();
     let mut names: Vec<String> = Vec::new();
+    let mut taken = Names::default();
     let mut remaps = Vec::new();
     for skin in document.skins() {
         let binds: Vec<_> = skin.reader(data.clone()).read_inverse_bind_matrices().map_or_else(
@@ -312,7 +303,7 @@ fn union_of_skins<'a, 's>(
                 ));
                 vec![IDENTITY; skin.joints().len()]
             },
-            |matrices| matrices.map(transpose).collect(),
+            |matrices| matrices.map(kata_model::transpose).collect(),
         );
         let mut rebound = Vec::new();
         let mut remap = Vec::new();
@@ -331,7 +322,7 @@ fn union_of_skins<'a, 's>(
                             Some(format!("{}@skin{}", names[original], skin.index()))
                         },
                     );
-                    names.push(name_of(name.as_deref(), "joint", node.index(), &names, report));
+                    names.push(taken.unique(name.as_deref().unwrap_or_default(), "joint", node.index(), report));
                     joints.push(Joint { node, bind, rebinds });
                     joints.len() - 1
                 });
@@ -424,31 +415,6 @@ struct Library {
     kept_extensions: BTreeSet<String>,
 }
 
-fn name_of(given: Option<&str>, kind: &str, index: usize, taken: &[String], report: &mut Report) -> String {
-    let base = given.map_or_else(
-        || {
-            let name = format!("{kind}{index}");
-            report
-                .defaults
-                .push(format!("{kind} {index} has no name; named {name}"));
-            name
-        },
-        str::to_owned,
-    );
-    let mut name = base.clone();
-    let mut suffix = index;
-    while taken.contains(&name) {
-        name = format!("{base}.{suffix}");
-        suffix += 1;
-    }
-    if name != base {
-        report
-            .defaults
-            .push(format!("two {kind}s are named {base:?}; named {kind} {index} {name:?}"));
-    }
-    name
-}
-
 fn swap_key(
     value: &mut Value,
     from: &str,
@@ -513,6 +479,7 @@ fn read_library(
     };
     let mut materials = BTreeMap::new();
     let mut names = Vec::new();
+    let mut taken = Names::default();
     let mut kept_extensions = BTreeSet::new();
     let migration = edge.and_then(vrm::Edge::materials);
     let mut migrated = Vec::new();
@@ -525,11 +492,10 @@ fn read_library(
         .enumerate()
     {
         let map = value.as_object_mut().expect("glTF materials are objects");
-        let name = name_of(
-            map.remove("name").as_ref().and_then(Value::as_str),
+        let name = taken.unique(
+            map.remove("name").as_ref().and_then(Value::as_str).unwrap_or_default(),
             "material",
             index,
-            &names,
             report,
         );
         if let Some(Value::Object(mut mtoon)) = map
@@ -592,10 +558,10 @@ type Images = (BTreeMap<String, Image>, Vec<Option<String>>);
 
 fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut Report) -> Images {
     let mut images = BTreeMap::new();
-    let mut taken = Vec::new();
+    let mut taken = Names::default();
     let mut image_names: Vec<Option<String>> = Vec::new();
     for image in document.images() {
-        let name = name_of(image.name(), "image", image.index(), &taken, report);
+        let name = taken.unique(image.name().unwrap_or_default(), "image", image.index(), report);
         let Source::View { view, mime_type } = image.source() else {
             report.losses.push(format!(
                 "dropped image {name:?}: stored by uri; Kata reads images embedded in a GLB"
@@ -612,7 +578,6 @@ fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut
                 data: data.into(),
             },
         );
-        taken.push(name.clone());
         image_names.push(Some(name));
     }
     (images, image_names)
@@ -756,16 +721,7 @@ fn float_values<'s>(
     }
 }
 
-fn transpose(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
-    std::array::from_fn(|row| std::array::from_fn(|column| m[column][row]))
-}
-
-const IDENTITY: [[f32; 4]; 4] = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-    [0.0, 0.0, 0.0, 1.0],
-];
+const IDENTITY: [[f32; 4]; 4] = Mat4::IDENTITY.to_cols_array_2d();
 
 fn label(node: &Node) -> String {
     node.name()
@@ -952,7 +908,12 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
             }
             nodes.push(node);
         }
-        let matrices: Vec<_> = skeleton.inverse_binds.iter().copied().map(transpose).collect();
+        let matrices: Vec<_> = skeleton
+            .inverse_binds
+            .iter()
+            .copied()
+            .map(kata_model::transpose)
+            .collect();
         let inverse_binds = out.push(&matrices, matrices.len(), Type::Mat4, ComponentType::F32);
         skins.push(
             json!({"joints": (0..skeleton.names.len()).collect::<Vec<_>>(), "inverseBindMatrices": inverse_binds}),
@@ -1084,13 +1045,9 @@ impl Out {
 
     fn vec3(&mut self, items: &[[f32; 3]]) -> usize {
         let index = self.push(items, items.len(), Type::Vec3, ComponentType::F32);
-        let bound = |pick: fn(f32, f32) -> f32, start: f32| {
-            items.iter().fold([start; 3], |acc, item| {
-                std::array::from_fn(|axis| pick(acc[axis], item[axis]))
-            })
-        };
-        self.accessors[index]["min"] = json!(bound(f32::min, f32::INFINITY));
-        self.accessors[index]["max"] = json!(bound(f32::max, f32::NEG_INFINITY));
+        let [low, high] = kata_model::bounds(items.iter().copied());
+        self.accessors[index]["min"] = json!(low);
+        self.accessors[index]["max"] = json!(high);
         index
     }
 

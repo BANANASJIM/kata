@@ -39,10 +39,7 @@ fn rig() -> PartTree {
     };
     let inverse_binds = world_matrices(&skeleton)
         .iter()
-        .map(|rows| {
-            let world = Mat4::from_cols_array_2d(rows).transpose();
-            world.inverse().transpose().to_cols_array_2d()
-        })
+        .map(|rows| kata_kernel::rows(kata_kernel::matrix(rows).inverse()))
         .collect();
     let part = Mesh {
         positions: [[0.0, 1.5, 0.0], [0.0, 1.2, 0.0], [0.2, 1.0, 0.0]].into(),

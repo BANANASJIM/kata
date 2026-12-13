@@ -11,7 +11,7 @@ pub const VRM0: &str = "VRM";
 pub const VRM1: &str = "VRMC_vrm";
 const CONSUMED: [&str; 3] = ["humanoid", "expressions", "blendShapeMaster"];
 
-pub struct Edge<'a> {
+pub(crate) struct Edge<'a> {
     map: &'static SourceMap,
     extension: &'a Value,
     name: &'static str,
@@ -19,7 +19,7 @@ pub struct Edge<'a> {
 
 impl<'a> Edge<'a> {
     #[must_use]
-    pub fn of(root: &'a Value) -> Option<Self> {
+    pub(crate) fn of(root: &'a Value) -> Option<Self> {
         let extensions = root.get("extensions")?;
         [(VRM1, "vrm1"), (VRM0, "vrm0")].into_iter().find_map(|(key, map)| {
             Some(Self {
@@ -31,7 +31,7 @@ impl<'a> Edge<'a> {
     }
 
     #[must_use]
-    pub fn materials(&self) -> Option<Migration<'a>> {
+    pub(crate) fn materials(&self) -> Option<Migration<'a>> {
         let rules = self.map.mtoon.as_ref()?;
         let properties = self.extension.get("materialProperties")?.as_array()?;
         Some(Migration {
@@ -41,7 +41,7 @@ impl<'a> Edge<'a> {
         })
     }
 
-    pub fn semantics(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> Mapping {
+    pub(crate) fn semantics(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> Mapping {
         let mapping = Mapping {
             bones: self.bones(parts, report),
             expressions: self.expressions(parts, tree, report),
@@ -223,7 +223,7 @@ impl<'a> Edge<'a> {
 }
 
 #[derive(Default)]
-pub struct Parts {
+pub(crate) struct Parts {
     pub nodes: BTreeMap<u64, Vec<SemanticPath>>,
     pub meshes: BTreeMap<u64, BTreeSet<u64>>,
     pub joints: BTreeMap<u64, String>,
@@ -243,7 +243,7 @@ impl Parts {
     }
 }
 
-pub struct Migration<'a> {
+pub(crate) struct Migration<'a> {
     rules: &'static MToonV0,
     queues: Queues,
     properties: &'a [Value],
@@ -359,7 +359,7 @@ impl Props<'_> {
 }
 
 impl Migration<'_> {
-    pub fn material(
+    pub(crate) fn material(
         &self,
         index: usize,
         base: &Material,
@@ -382,11 +382,8 @@ impl Migration<'_> {
             };
             let image = image(index).ok_or_else(|| format!("VRM 0.x texture {index} names no image Kata kept"))?;
             Ok(Some(TextureRef {
-                image,
-                tex_coord: None,
-                scale: None,
-                strength: None,
                 extensions: if transformed { props.transform() } else { None },
+                ..TextureRef::new(image)
             }))
         };
         let queue = props.queue().map_or(0, |(queue, written)| {

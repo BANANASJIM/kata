@@ -251,13 +251,8 @@ fn clear_band(recipe: &mut Recipe, band: usize, side: u32) -> Result<(), Error> 
     Ok(())
 }
 
-fn union(bounds: Option<[[f32; 3]; 2]>, [low, high]: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
-    bounds.map_or([low, high], |[min, max]| {
-        [
-            std::array::from_fn(|axis| min[axis].min(low[axis])),
-            std::array::from_fn(|axis| max[axis].max(high[axis])),
-        ]
-    })
+fn union(bounds: Option<[[f32; 3]; 2]>, probed: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
+    kata_model::bounds(bounds.into_iter().flatten().chain(probed))
 }
 
 fn fixed_framing(

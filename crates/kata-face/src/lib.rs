@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat3, Vec3};
 use kata_kernel::field::{Axes, Field, FieldError, Rigid, Term, Tools, mean};
-use kata_kernel::spec::{landmarks, width};
-pub use kata_kernel::spec::{mark_points, point};
+use kata_kernel::spec::{landmarks, mark_points, out_of_range, width};
 use kata_lib::mesh::position_remap;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, UP};
 use serde::{Deserialize, Serialize};
@@ -120,16 +119,12 @@ pub struct Control {
     #[serde(default)]
     pub turn: f32,
     pub falloff: [f32; 2],
-    #[serde(default = "round")]
+    #[serde(default = "kata_kernel::spec::round")]
     pub shape: [f32; 3],
     #[serde(default)]
     pub parts: Option<Vec<SemanticPath>>,
     #[serde(default)]
     pub changes: Vec<String>,
-}
-
-const fn round() -> [f32; 3] {
-    [1.0; 3]
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,13 +185,7 @@ impl Rig {
             .iter()
             .filter_map(|(name, &value)| {
                 let control = self.controls.get(name)?;
-                let [low, high] = control.range;
-                (!(low..=high).contains(&value)).then(|| {
-                    format!(
-                        "{name}={value} is outside the typical range {low}..{high} {}",
-                        control.unit
-                    )
-                })
+                out_of_range(name, value, control.range, &control.unit)
             })
             .collect()
     }

@@ -2,17 +2,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::Mat4;
-use kata_model::{AlphaMode, Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
+use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 
-use crate::import::{Error, Names, Options, SkinTally, Textures, count_loss, input, rows, strongest, unique_path};
+use crate::import::{
+    Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, strongest,
+    translucent, unique_path,
+};
 
 const MAGIC_VERSION_MIN: f32 = 2.0;
 const GLOBALS: usize = 8;
 const VERSION_2_1: f32 = 2.05;
 const UTF8: u8 = 1;
-const OPAQUE: f32 = 1.0;
-const NO_METAL: f32 = 0.0;
-const FULL_ROUGH: f32 = 1.0;
 const TWO_SIDED: u8 = 0x01;
 
 const BONE_TAIL_INDEXED: u16 = 0x0001;
@@ -431,16 +431,10 @@ pub fn read(bytes: &[u8], base: Option<&Path>, options: Options) -> Result<(Part
         "PMX {version:.1}: 1 MMD unit = {scale} m (default; pass mmd_unit_meters to change); converted from left-handed \
          -Z forward to Kata's right-handed +Z forward by negating z and reversing triangle winding"
     ));
+    check_joints("PMX", bones.len())?;
     let mut tree = PartTree::default();
     if !bones.is_empty() {
         tree.skeleton = Some(skeleton(&bones, scale, &mut report)?);
-    }
-    let joint_count = bones.len();
-    if joint_count > usize::from(u16::MAX) + 1 {
-        return Err(input(
-            "PMX",
-            format!("{joint_count} bones; Kata addresses at most 65536 joints"),
-        ));
     }
     let materials = materials(&surfaces, &textures, base, &mut tree, &mut report);
     build_parts(
@@ -452,7 +446,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>, options: Options) -> Result<(Part
             scale,
         },
         &materials,
-        joint_count,
+        bones.len(),
         &mut tree,
         &mut report,
     )?;
@@ -521,7 +515,9 @@ fn skeleton(bones: &[Bone], scale: f32, report: &mut Report) -> Result<Skeleton,
         bind_reference: None,
         inverse_binds: heads
             .iter()
-            .map(|head| rows(Mat4::from_translation(-glam::Vec3::from_array(*head))))
+            .map(|head| {
+                kata_model::transpose(Mat4::from_translation(-glam::Vec3::from_array(*head)).to_cols_array_2d())
+            })
             .collect(),
     })
 }
@@ -549,18 +545,12 @@ fn materials(
             Material {
                 pbr_metallic_roughness: Some(Pbr {
                     base_color_factor: Some(surface.diffuse),
-                    base_color_texture: image.map(|image| TextureRef {
-                        image,
-                        tex_coord: None,
-                        scale: None,
-                        strength: None,
-                        extensions: None,
-                    }),
+                    base_color_texture: image.map(TextureRef::new),
                     metallic_factor: Some(NO_METAL),
                     roughness_factor: Some(FULL_ROUGH),
                     metallic_roughness_texture: None,
                 }),
-                alpha_mode: (alpha < OPAQUE).then_some(AlphaMode::Blend),
+                alpha_mode: translucent(f64::from(alpha)),
                 double_sided: Some(surface.flags & TWO_SIDED != 0),
                 ..Material::default()
             },

@@ -2,9 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use glam::Mat4;
 use image::ImageFormat;
-use kata_model::{Image, PartTree, PathError, Report, SemanticPath};
+use kata_model::{AlphaMode, Image, PartTree, PathError, Report, SemanticPath};
 
 use crate::{fbx, gltf, pmx};
 
@@ -20,6 +19,13 @@ pub enum Error {
 
 pub const MMD_UNIT_METERS: f32 = 0.08;
 
+pub(crate) const NO_METAL: f32 = 0.0;
+pub(crate) const FULL_ROUGH: f32 = 1.0;
+
+pub(crate) fn translucent(alpha: f64) -> Option<AlphaMode> {
+    (alpha < 1.0).then_some(AlphaMode::Blend)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub mmd_unit_meters: f32,
@@ -34,7 +40,7 @@ impl Default for Options {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
+pub(crate) enum Format {
     Gltf,
     Fbx,
     Pmx,
@@ -48,7 +54,7 @@ const PMD_MAGIC: &[u8] = b"Pmd";
 const GLB_MAGIC: &[u8] = b"glTF";
 const SNIFF_WINDOW: usize = 1024;
 
-pub fn sniff(bytes: &[u8]) -> Result<Format, Error> {
+pub(crate) fn sniff(bytes: &[u8]) -> Result<Format, Error> {
     let head = &bytes[..bytes.len().min(SNIFF_WINDOW)];
     let trimmed = head.trim_ascii_start();
     if bytes.starts_with(PMX_MAGIC) {
@@ -81,6 +87,13 @@ pub fn read(bytes: &[u8], base: Option<&Path>, options: Options) -> Result<(Part
     }
 }
 
+pub(crate) fn check_joints(format: &str, count: usize) -> Result<(), Error> {
+    if count > usize::from(u16::MAX) + 1 {
+        return Err(input(format, format!("{count} joints; Kata addresses at most 65536")));
+    }
+    Ok(())
+}
+
 pub(crate) fn input(format: &str, message: impl std::fmt::Display) -> Error {
     Error::Input(format!("{format}: {message}"))
 }
@@ -97,14 +110,23 @@ pub(crate) fn unique_path(
         ));
         fallback.parse()
     })?;
+    Ok(uniquify(tree, &path, '_', report)?)
+}
+
+pub(crate) fn uniquify(
+    tree: &PartTree,
+    path: &SemanticPath,
+    separator: char,
+    report: &mut Report,
+) -> Result<SemanticPath, PathError> {
     let mut unique = path.clone();
     for suffix in 1.. {
         if !tree.parts.contains_key(&unique) {
             break;
         }
-        unique = format!("{path}_{suffix}").parse()?;
+        unique = format!("{path}{separator}{suffix}").parse()?;
     }
-    if unique != path {
+    if unique != *path {
         report
             .defaults
             .push(format!("part path {path} is taken; named this part {unique}"));
@@ -369,23 +391,16 @@ impl SkinTally {
             ));
         }
         if self.clipped > 0 {
+            #[allow(clippy::cast_precision_loss)]
+            let mean_over = self.clipped as f32;
             report.losses.push(format!(
                 "{owner}: {} vertices have more than {INFLUENCES} influences; kept the strongest {INFLUENCES} and \
                  renormalized (mean dropped weight {:.4})",
                 self.clipped,
-                self.dropped / usize_f32(self.clipped)
+                self.dropped / mean_over
             ));
         }
     }
-}
-
-#[allow(clippy::cast_precision_loss)]
-pub(crate) const fn usize_f32(count: usize) -> f32 {
-    count as f32
-}
-
-pub(crate) fn rows(matrix: Mat4) -> [[f32; 4]; 4] {
-    matrix.transpose().to_cols_array_2d()
 }
 
 pub(crate) fn count_loss(report: &mut Report, count: usize, what: &str) {

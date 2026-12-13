@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_face::TOOLS;
-use kata_kernel::field::{Diagnostics, FieldError, carry};
+use kata_kernel::field::{Diagnostics, FieldError, displace_mesh};
 pub use kata_kernel::spec::FieldSpec;
 use kata_kernel::spec::{Bones, Control, Measure, controls, measure, resolve};
 use kata_kernel::surface;
@@ -415,11 +415,11 @@ fn displace_parts(
                 if !names.is_empty() {
                     morphs.insert(path.clone(), json!(names));
                 }
-                carry(mesh, &|vertex, _| shifts[vertex])
+                displace_mesh(mesh, &|vertex, _| shifts[vertex])
             }
             Transport::Surface => {
                 let projector = Projector::new(mesh, None).map_err(|e| Error::Input(format!("{path}: {e}")))?;
-                carry(mesh, &|vertex, p| {
+                displace_mesh(mesh, &|vertex, p| {
                     if p == Vec3::from(mesh.positions[vertex]) {
                         return shifts[vertex];
                     }
@@ -666,7 +666,7 @@ pub fn follow(tree: &PartTree, path: &str, was: &PartTree) -> Result<Edit, Error
         .map(|&(anchor, offset)| surface::follow(target, old, anchor, offset))
         .collect::<Result<_, _>>()
         .map_err(input)?;
-    let Some(followed) = carry(mesh, &|vertex, _| shifts[vertex]) else {
+    let Some(followed) = displace_mesh(mesh, &|vertex, _| shifts[vertex]) else {
         return Ok(Receipt::new(FOLLOW.name, tree, tree)
             .with("moved", json!({}))
             .into_edit(tree.clone()));
@@ -707,7 +707,7 @@ pub fn clearance(
         })
         .collect::<Result<_, String>>()
         .map_err(input)?;
-    let Some(cleared) = carry(mesh, &|vertex, _| shifts[vertex]) else {
+    let Some(cleared) = displace_mesh(mesh, &|vertex, _| shifts[vertex]) else {
         return Ok(Receipt::new(CLEARANCE.name, tree, tree)
             .with("moved", json!({}))
             .into_edit(tree.clone()));

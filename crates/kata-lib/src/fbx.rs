@@ -2,15 +2,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use glam::{DMat4, DVec3, Mat4};
-use kata_model::{AlphaMode, Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
+use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 use ufbx::{Matrix, Vec3};
 
-use crate::import::{Error, Names, SkinTally, Textures, count_loss, input, rows, strongest, unique_path};
+use crate::import::{
+    Error, FULL_ROUGH, NO_METAL, Names, SkinTally, Textures, check_joints, count_loss, input, strongest, translucent,
+    unique_path,
+};
 
 const FORMAT: &str = "FBX";
-const NO_METAL: f32 = 0.0;
-const FULL_ROUGH: f32 = 1.0;
-const OPAQUE: f64 = 1.0;
 const BIND_TOLERANCE: f64 = 1e-4;
 const DIFFUSE_PROP: &str = "diffuse";
 const TARGET_UNIT_METERS: f64 = 1.0;
@@ -109,6 +109,7 @@ impl Joints {
                 mark(node);
             }
         }
+        check_joints(FORMAT, marked.len())?;
         let mut joints = Self {
             order: Vec::new(),
             names: Vec::new(),
@@ -180,12 +181,6 @@ impl Joints {
                     .map_err(|_| input(FORMAT, "joint count exceeds i32"))?;
             }
         }
-        if joints.order.len() > usize::from(u16::MAX) + 1 {
-            return Err(input(
-                FORMAT,
-                format!("{} joints; Kata addresses at most 65536", joints.order.len()),
-            ));
-        }
         Ok(joints)
     }
 
@@ -218,7 +213,7 @@ impl Joints {
             inverse_binds: self
                 .world
                 .iter()
-                .map(|world| rows(single_matrix(world.inverse())))
+                .map(|world| kata_model::transpose(single_matrix(world.inverse()).to_cols_array_2d()))
                 .collect(),
         })
     }
@@ -236,7 +231,7 @@ fn read_materials(scene: &ufbx::Scene, base: Option<&Path>, tree: &mut PartTree,
         let opacity = if pbr.opacity.has_value {
             pbr.opacity.value_vec4.x
         } else {
-            OPAQUE
+            1.0
         };
         let factor = if pbr.base_factor.has_value {
             pbr.base_factor.value_vec4.x
@@ -303,7 +298,7 @@ fn read_materials(scene: &ufbx::Scene, base: Option<&Path>, tree: &mut PartTree,
                         channel(emission.value_vec4.z),
                     ]
                 }),
-                alpha_mode: (opacity < OPAQUE).then_some(AlphaMode::Blend),
+                alpha_mode: translucent(opacity),
                 ..Material::default()
             },
         );
@@ -325,13 +320,7 @@ fn reference(
     loaded: &mut Textures,
 ) -> Option<TextureRef> {
     let image = texture_image(texture?, base, tree, loaded)?;
-    Some(TextureRef {
-        image,
-        tex_coord: None,
-        scale: None,
-        strength: None,
-        extensions: None,
-    })
+    Some(TextureRef::new(image))
 }
 
 fn texture_image(

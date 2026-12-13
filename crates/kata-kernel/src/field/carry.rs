@@ -1,7 +1,10 @@
 use glam::{DQuat, DVec3, Vec3};
 use kata_model::{Column, Mesh, Morph};
 
-pub(super) fn referenced(mesh: &Mesh) -> Vec<bool> {
+use crate::surface::shifted;
+
+#[must_use]
+pub fn referenced(mesh: &Mesh) -> Vec<bool> {
     let mut used = vec![false; mesh.positions.len()];
     for &v in mesh.indices.as_flattened() {
         used[v as usize] = true;
@@ -57,7 +60,7 @@ fn transport(
 }
 
 #[must_use]
-pub fn carry(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh> {
+pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh> {
     let used = referenced(mesh);
     let shifts: Vec<_> = mesh
         .positions
@@ -114,12 +117,8 @@ pub fn carry(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh
             }
             changed = true;
             let target_normals = morph.normals.as_ref().map(|old| {
-                let targets = |rest: &Rows, delta: &Rows| -> Rows {
-                    rest.iter()
-                        .zip(delta.iter())
-                        .map(|(&p, &d)| (Vec3::from(p) + Vec3::from(d)).to_array())
-                        .collect()
-                };
+                let targets =
+                    |rest: &Rows, delta: &Rows| -> Rows { shifted(rest, delta).map(|p| p.to_array()).collect() };
                 transport(
                     &mesh.indices,
                     &targets(&mesh.positions, &morph.positions),
@@ -163,12 +162,12 @@ mod tests {
             )],
             ..Mesh::default()
         };
-        let out = carry(&mesh, &|_, p| Vec3::Z * p.y * p.z).expect("moved");
+        let out = displace_mesh(&mesh, &|_, p| Vec3::Z * p.y * p.z).expect("moved");
         assert_eq!(out.normals, mesh.normals);
         let deltas = out.morphs[0].1.normals.as_ref().expect("normals");
         assert!((Vec3::X + Vec3::from(deltas[0])).abs_diff_eq((Vec3::Z - Vec3::Y).normalize(), 1e-6));
         assert_eq!(deltas[3], [-1., 0., 1.]);
-        let shifted = carry(&mesh, &|_, _| Vec3::Y).expect("moved");
+        let shifted = displace_mesh(&mesh, &|_, _| Vec3::Y).expect("moved");
         assert_eq!(shifted.positions[3], mesh.positions[3]);
         assert_eq!(shifted.normals, mesh.normals);
         assert_eq!(shifted.morphs, mesh.morphs);

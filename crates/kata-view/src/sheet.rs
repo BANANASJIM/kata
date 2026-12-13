@@ -1,7 +1,8 @@
 use image::imageops::{FilterType, replace, resize};
-use image::{ImageFormat, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 
 use crate::Error;
+use crate::image::encode_png;
 
 pub struct Tile {
     pub image: RgbaImage,
@@ -72,11 +73,12 @@ pub fn sheet(tiles: &[Tile], columns: usize, marker: u32) -> Result<Vec<u8>, Err
         }
         top += height;
     }
-    let mut out = std::io::Cursor::new(Vec::new());
-    canvas
-        .write_to(&mut out, ImageFormat::Png)
-        .map_err(|error| Error::Image(error.to_string()))?;
-    Ok(out.into_inner())
+    encode_png(
+        canvas.dimensions().into(),
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        &canvas,
+    )
 }
 
 fn line(image: &mut RgbaImage, [ax, ay]: [f32; 2], [bx, by]: [f32; 2], color: Rgba<u8>) {

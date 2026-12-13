@@ -59,10 +59,7 @@ fn dominant(mesh: &Mesh) -> Option<Vec<usize>> {
         joints
             .iter()
             .zip(weights.iter())
-            .map(|(joints, weights)| {
-                let best = (0..4).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
-                usize::from(joints[best])
-            })
+            .map(|(&joints, &weights)| kata_kernel::weights::dominant(joints, weights).0)
             .collect(),
     )
 }

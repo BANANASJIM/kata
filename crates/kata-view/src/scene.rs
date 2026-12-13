@@ -52,11 +52,7 @@ impl<'a> Scene<'a> {
                         known: geometry.keys().map(SemanticPath::as_str).collect::<Vec<_>>().join(", "),
                     });
                 }
-                Shape::Box(
-                    framed().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], point| {
-                        [low.min(point), high.max(point)]
-                    }),
-                )
+                Shape::Box(kata_model::bounds(framed().map(|p| p.to_array())).map(Vec3::from))
             }
         };
         let known = || {

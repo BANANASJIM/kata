@@ -1,4 +1,4 @@
-use kata_kernel::weights::{limit, merged, pack};
+use kata_kernel::weights::{limit, merged, pack, pack_row};
 
 const TOLERANCE: f32 = 1e-6;
 
@@ -34,4 +34,24 @@ fn merged_sums_repeated_joints_and_pads_with_joint_zero() {
         merged([3, 5, 3, 9], [0.25, 0.5, 0.25, 0.0]),
         ([3, 5, 0, 0], [0.5, 0.5, 0.0, 0.0])
     );
+}
+
+#[test]
+fn merges_before_limiting_with_deterministic_ties() {
+    let skin = pack_row(
+        [(4, 0.125), (5, 0.125), (3, 0.25), (4, 0.125), (2, 0.125), (1, 0.25)],
+        4,
+    )
+    .expect("weights");
+    assert_eq!(skin.joints, [1, 3, 4, 2]);
+    assert!((skin.dropped - 0.125).abs() <= f32::EPSILON);
+    assert!((skin.weights.iter().sum::<f32>() - 1.0).abs() <= f32::EPSILON);
+    assert!((skin.weights[0] - 2.0 / 7.0).abs() <= f32::EPSILON);
+}
+
+#[test]
+fn retains_unweighted_rows_and_reports_loss() {
+    let skin = pack_row([(1, 0.0)], 4).expect("unweighted row");
+    assert_eq!(skin.weights, [0.0; 4]);
+    assert_eq!(skin.dropped, 1.0);
 }

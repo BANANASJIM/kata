@@ -242,7 +242,7 @@ mod tests {
                 let mut edited = tree.clone();
                 edited.parts.insert(
                     path.clone(),
-                    crate::field::carry(&mesh, &|_, p| shift(p)).expect("target changed"),
+                    crate::field::displace_mesh(&mesh, &|_, p| shift(p)).expect("target changed"),
                 );
                 Ok(edited)
             })
