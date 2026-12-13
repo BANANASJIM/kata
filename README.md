@@ -86,6 +86,20 @@ print(edit.receipt["joints"])  # world shifts in meters
 
 Use `kata skeleton refit in.glb out.glb --anchors=anchors.json` for a single edit. Set `definition["joint_anchors"] = anchors` to refit automatically on generate, fit and tune, after detail and sculpt replay and before checking poses. The target needs the named joints. Fit supplies missing driver landmarks from the template.
 
+**Shoulders** · Run `pixi run python examples/shoulder.py input.glb out` once on a mapped, skinned A-pose body or a rigged body template facing +Z. Use continuous `body.skin` around the shoulders and chest, with `clavicle`, `upper_arm` and `forearm` chains. Attach clothes after shaping. The [example](examples/shoulder.py) scales its profile by half the original upper-arm joint span, preserves open boundaries and blends chest, clavicle and arm weights. It keeps the input template's controls. A plain body starts with just the seven `girdle.*` controls for lift, spread, trapezius, clavicle, deltoid, axilla and scapula.
+
+```python
+from examples.shoulder import share_swing
+
+body = kata.load("out/base.glb")[0]
+variant = kata.param_tune(body, "out/template.glb", delta={"girdle.lift": 0.01})
+print(variant.receipt.measures)
+raised = next(p for p in kata.default_poses()["poses"] if p["name"] == "arms_raised")
+preview = kata.pose(variant.value, share_swing(variant.value, raised))
+```
+
+`girdle.acromion_span_m` uses surface peaks above the sockets as anatomical proxies. `girdle.socket_span_m` measures the pivots between front and back skin intersections. Check those landmarks before adapting the profile to another body family. The optional `share_swing` takes a standard `bones` pose and shares elevation above horizontal and forward swing with the clavicle. The arm keeps its world orientation while the socket and hand move. Save the resulting pose for playback. The GLB has no automatic driver.
+
 The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
 
 ## Hair sheets and garment panels
