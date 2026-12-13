@@ -152,6 +152,10 @@ impl Error {
     }
 }
 
+pub(crate) fn input(error: impl std::fmt::Display) -> Error {
+    Error::Input(error.to_string())
+}
+
 impl From<import::Error> for Error {
     fn from(error: import::Error) -> Self {
         match error {
@@ -1237,19 +1241,15 @@ pub fn with_skeleton(
 }
 
 pub fn part_path(name: &str) -> Result<SemanticPath, Error> {
-    gltf::part_path(name, &mut Report::default()).map_err(|error| Error::Input(error.to_string()))
-}
-
-fn rig<T>(result: Result<T, kata_rig::Error>) -> Result<T, Error> {
-    result.map_err(|error| Error::Input(error.to_string()))
+    gltf::part_path(name, &mut Report::default()).map_err(input)
 }
 
 pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
-    rig(kata_rig::prune(tree, keep))
+    kata_rig::prune(tree, keep).map_err(input)
 }
 
 pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
-    let renamed = rig(kata_rig::rename(tree, names))?;
+    let renamed = kata_rig::rename(tree, names).map_err(input)?;
     renamed.skeleton.as_ref().map(check_skeleton).transpose()?;
     Ok(renamed)
 }
@@ -1260,7 +1260,7 @@ pub fn retarget(
     joints: Option<&BTreeMap<String, String>>,
 ) -> Result<(PartTree, Moves), Error> {
     check_skeleton(skeleton)?;
-    rig(kata_rig::retarget(tree, skeleton, joints))
+    kata_rig::retarget(tree, skeleton, joints).map_err(input)
 }
 
 pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Column<[f32; 3]>, Error> {
@@ -1280,11 +1280,11 @@ pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Vec<
 
 pub fn limit_weights(joints: &[[u16; 4]], weights: &[[f32; 4]], limit: usize) -> Result<Skin, Error> {
     primitives::matching_rows(joints.len(), weights.len())?;
-    weights::limit(joints, weights, limit).map_err(|error| Error::Input(error.to_string()))
+    weights::limit(joints, weights, limit).map_err(input)
 }
 
 pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, Error> {
-    weights::pack(dense, joints, limit).map_err(|error| Error::Input(error.to_string()))
+    weights::pack(dense, joints, limit).map_err(input)
 }
 
 fn check_faces(name: &str, positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<(), Error> {
@@ -1445,7 +1445,7 @@ pub fn check(
         used,
         baseline,
     )
-    .map_err(|error| Error::Input(error.to_string()))?;
+    .map_err(input)?;
     report.inputs.character = Some(fingerprint(tree));
     if touch.is_none() {
         report
@@ -1465,8 +1465,7 @@ pub fn check(
 }
 
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
-    kata_kernel::pose(tree, pose, Some(mapping.unwrap_or(&tree.mapping)))
-        .map_err(|error| Error::Input(error.to_string()))
+    kata_kernel::pose(tree, pose, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)
 }
 
 pub fn bake_rest_pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {

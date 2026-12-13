@@ -3,7 +3,7 @@ use kata_lib::strip::{Profile, Strip};
 
 use kata_model::{EDIT_TY, Ty};
 
-use super::{CHARACTER, Error, LIMIT, Mesh, OpSpec, PartTree, Skin, op, param};
+use super::{CHARACTER, Error, LIMIT, Mesh, OpSpec, PartTree, Skin, input, op, param};
 
 pub const PROFILE: OpSpec = op(
     "profile",
@@ -126,7 +126,7 @@ pub fn append_chains(tree: &PartTree, parent: &str, chains: &[Vec<(String, [f32;
         .iter()
         .position(|name| name == parent)
         .ok_or_else(|| Error::Input(format!("no parent joint {parent}")))?;
-    let id = u16::try_from(id).map_err(|error| Error::Input(error.to_string()))?;
+    let id = u16::try_from(id).map_err(input)?;
     kata_kernel::skeleton::append_chains(rig, id, chains).map_err(Error::Input)?;
     Ok(tree)
 }
@@ -151,7 +151,7 @@ pub fn blend_weights(joints: &[Vec<u16>], weights: &[Vec<f32>], limit: usize) ->
                     w.len()
                 )));
             }
-            weights::pack_row(j.iter().copied().zip(w.iter().copied()), limit).map_err(|e| Error::Input(e.to_string()))
+            weights::pack_row(j.iter().copied().zip(w.iter().copied()), limit).map_err(input)
         })
         .collect()
 }

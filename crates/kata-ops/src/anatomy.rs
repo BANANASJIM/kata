@@ -7,7 +7,7 @@ use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Target, Tile};
 use serde_json::{Value, json};
 
-use super::{CHARACTER, Error, OpSpec, Overrides, Param, param, parse, view};
+use super::{CHARACTER, Error, OpSpec, Overrides, Param, input, param, parse, view};
 
 pub use kata_anatomy::{Hints, Standard};
 
@@ -118,10 +118,6 @@ pub fn standard(standard: Option<Value>) -> Result<Standard, Error> {
     serde_json::from_value(value).map_err(|error| Error::Input(format!("anatomy standard: {error}")))
 }
 
-fn anatomy<T>(result: Result<T, kata_anatomy::Error>) -> Result<T, Error> {
-    result.map_err(|error| Error::Input(error.to_string()))
-}
-
 pub fn extract(
     tree: &PartTree,
     target: &str,
@@ -137,9 +133,9 @@ pub fn extract(
                 .collect::<Result<Vec<SemanticPath>, _>>()
         })
         .transpose()?;
-    let parts = anatomy(kata_anatomy::parts(tree, standard, target, parts.as_deref()))?;
+    let parts = kata_anatomy::parts(tree, standard, target, parts.as_deref()).map_err(input)?;
     let positions = kata_face::rest(tree);
-    anatomy(kata_anatomy::extract(tree, &positions, standard, target, &parts, hints))
+    kata_anatomy::extract(tree, &positions, standard, target, &parts, hints).map_err(input)
 }
 
 #[derive(serde::Deserialize)]

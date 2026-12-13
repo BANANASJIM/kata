@@ -2,7 +2,7 @@ use kata_conform::{Report, Standard};
 
 use kata_model::{CHARACTER_TY, JSON_TY, Ty};
 
-use super::{Error, Mapping, OpSpec, PartTree, op, param};
+use super::{Error, Mapping, OpSpec, PartTree, input, op, param};
 
 pub use kata_model::standard::STANDARD;
 
@@ -47,6 +47,5 @@ pub const DEFAULT_STANDARD: OpSpec = op(
 
 pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<Report, Error> {
     let standard = Standard::parse(STANDARD).map_err(|e| Error::Bundled(format!("bundled standard: {e}")))?;
-    kata_conform::conform(tree, &standard, profile, Some(mapping.unwrap_or(&tree.mapping)))
-        .map_err(|e| Error::Input(e.to_string()))
+    kata_conform::conform(tree, &standard, profile, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)
 }

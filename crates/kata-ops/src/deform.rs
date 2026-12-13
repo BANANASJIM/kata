@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::modeling::{attached, stamp};
 use super::receipt::{Edit, Receipt};
-use super::{CHARACTER, Error, Footprint, MAPPING, OpSpec, PATH, Param, diff, param, parse, part};
+use super::{CHARACTER, Error, Footprint, MAPPING, OpSpec, PATH, Param, diff, input, param, parse, part};
 
 pub const BODY: &str = include_str!("../../../assets/body.json");
 
@@ -259,10 +259,6 @@ pub const CLEARANCE: OpSpec = super::op(
 })
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"]);
-
-fn input(error: impl std::fmt::Display) -> Error {
-    Error::Input(error.to_string())
-}
 
 pub fn body(body: Option<Body>) -> Result<Body, Error> {
     if let Some(body) = body {

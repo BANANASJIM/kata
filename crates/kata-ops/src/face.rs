@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::modeling::stamp;
 use super::receipt::{Edit, Receipt};
-use super::{CHARACTER, Error, Footprint, OpSpec, Overrides, Param, param, parse, view};
+use super::{CHARACTER, Error, Footprint, OpSpec, Overrides, Param, input, param, parse, view};
 
 pub use kata_face::{Edits, Expression, Rig};
 
@@ -210,10 +210,6 @@ pub const COMPARE: OpSpec = super::op(
 .returns(Ty::Tuple(&[Ty::Union(&[Ty::Bytes, Ty::Nothing]), JSON_TY]))
 .errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
-fn face<T>(result: Result<T, kata_face::Error>) -> Result<T, Error> {
-    result.map_err(|error| Error::Input(error.to_string()))
-}
-
 pub fn rig(rig: Option<Rig>) -> Result<Rig, Error> {
     rig.map_or_else(|| super::bundled("bundled face rig", RIG), Ok)
 }
@@ -262,7 +258,7 @@ fn named<'a>(rig: &'a Rig, name: &str) -> Result<&'a Expression, Error> {
 
 fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> {
     let posed = super::pose(tree, pose, None)?;
-    face(kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)))
+    kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)).map_err(input)
 }
 
 fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f32>, f32)> {
@@ -291,7 +287,7 @@ fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f3
 }
 
 pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<Edit, Error> {
-    let (mut edited, folds) = face(kata_face::edit_with_report(tree, rig, edits))?;
+    let (mut edited, folds) = kata_face::edit_with_report(tree, rig, edits).map_err(input)?;
     for (path, mesh) in &mut edited.parts {
         let before = &tree.parts[path];
         if mesh.positions != before.positions || mesh.morphs != before.morphs {
@@ -359,7 +355,7 @@ pub fn displace(
     rig: &Rig,
 ) -> Result<Vec<[f32; 3]>, Error> {
     let path = path.map_or_else(|| Ok(rig.part.clone()), parse)?;
-    face(kata_face::displace_points(tree, rig, edits, &path, points))
+    kata_face::displace_points(tree, rig, edits, &path, points).map_err(input)
 }
 
 fn unclosed(tree: &PartTree, rig: &Rig) -> Result<Value, Error> {
@@ -389,7 +385,7 @@ pub fn measure(tree: &PartTree, expressions: Option<&BTreeMap<String, Expression
 }
 
 fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Error> {
-    let resolved = face(kata_face::resolve(rig, tree, &kata_kernel::evaluate(tree)))?;
+    let resolved = kata_face::resolve(rig, tree, &kata_kernel::evaluate(tree)).map_err(input)?;
     let points: Vec<Vec3> = rig
         .framing
         .iter()
@@ -416,7 +412,7 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
     let posed = super::pose(tree, pose, None)?;
     let render = view(&posed, recipe.clone(), overrides, None)?;
     let positions = kata_kernel::evaluate(&posed);
-    let mesh = face(rig.part(&posed))?;
+    let mesh = rig.part(&posed).map_err(input)?;
     let names = rig.marks(mesh);
     let world: Vec<[f32; 3]> = names
         .iter()
@@ -469,7 +465,7 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
             (*name, json!({"pixels": seen, "visible": fraction}))
         })
         .collect();
-    let measures = face(kata_face::measure(rig, &posed, &positions))?;
+    let measures = kata_face::measure(rig, &posed, &positions).map_err(input)?;
     let data = json!({
         "marks": marks.iter().map(|(name, (at, visible))| (name.clone(), json!({"at": [at[0], at[1]], "depth": at[2], "visible": visible}))).collect::<serde_json::Map<_, _>>(),
         "iris": iris,
@@ -511,7 +507,7 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
     let edited = request
         .edits
         .iter()
-        .map(|edits| face(kata_face::edit(tree, rig, edits)))
+        .map(|edits| kata_face::edit(tree, rig, edits).map_err(input))
         .collect::<Result<Vec<_>, _>>()?;
     let rows = request.rows.as_deref().unwrap_or(&rig.sheet.rows);
     let columns = request.edits.len() * views.len();
@@ -573,7 +569,7 @@ fn first<'a>(list: &'a [String], what: &str) -> Result<&'a str, Error> {
 }
 
 pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Option<Vec<u8>>, Value), Error> {
-    let mesh = face(rig.part(tree))?;
+    let mesh = rig.part(tree).map_err(input)?;
     if let Some(name) = request
         .reference
         .keys()
@@ -603,7 +599,7 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
     let posed = super::pose(tree, &pose, None)?;
     let render = view(&posed, recipe, &overrides(request.size, request.backend, rig), None)?;
     let positions = kata_kernel::evaluate(&posed);
-    let mesh = face(rig.part(&posed))?;
+    let mesh = rig.part(&posed).map_err(input)?;
     let names: Vec<&String> = request.reference.keys().collect();
     let world: Vec<[f32; 3]> = names
         .iter()
