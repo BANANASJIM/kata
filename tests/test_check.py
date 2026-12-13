@@ -50,8 +50,9 @@ def test_triage_ranks_issues_by_pixels_shown(sample_glb: Path) -> None:
     ranked = kata.triage(character, report, poses=POSES, views=["front"], top=1, backend="cpu")
     assert (len(ranked["issues"]), ranked["omitted"], "findings" in ranked) == (1, len(report["issues"]) - 1, False)
     assert all(isinstance(issue["visible"], int) for issue in ranked["issues"])
-    with pytest.raises(ValueError, match="detail"):
-        kata.triage(character, kata.check(character, poses=POSES), poses=POSES, backend="cpu")
+    brief = kata.check(character, poses=POSES)
+    again = kata.triage(character, brief, poses=POSES, views=["front"], top=1, backend="cpu")
+    assert again["issues"] == ranked["issues"]
 
 
 def test_check_locates_pairs_detachments_and_deltas(sample_glb: Path) -> None:

@@ -6,20 +6,23 @@ use kata_check::{Finding, rank};
 use kata_model::{OpSpec, PartTree, Ty};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, bundled, recipe, shorten, thresholds, view};
+use crate::{
+    CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, Show, bundled, check, recipe, shorten, thresholds, view,
+};
 
 pub const TRIAGE: OpSpec = op(
     "triage",
     "Rank a check report's issues by what shows: render the character in every pose that has findings from each \
      view, count the pixels whose faces are the faces of an issue, and set each issue's visible to its largest count \
      over poses and views. Issues rank problems first, then by the bundled rank (visible, size, poses, count); the \
-     result is a check report with the first top issues and the rest counted in omitted. Needs the findings, so the \
-     report comes from check with detail. Faces seen are the faces involved, not only where the crossing is",
+     result is a check report with the first top issues and the rest counted in omitted. A report without findings \
+     (check without detail) is checked again with detail, with the character's own relations and the report's touch. \
+     Faces seen are the faces involved, not only where the crossing is",
     &[
         CHARACTER,
         param(
             "report",
-            "a check report of the character with its findings (check with detail)",
+            "a check report of the character, ideally with its findings (check with detail)",
         )
         .of(Ty::Object("CheckReport")),
         param(
@@ -71,11 +74,18 @@ pub struct Request<'a> {
 
 pub fn triage(tree: &PartTree, report: &CheckReport, request: &Request) -> Result<CheckReport, Error> {
     let bundle = thresholds()?;
-    if report.findings.is_empty() && !report.issues.is_empty() {
-        return Err(Error::Input(
-            "report has no findings to see; check the character again with detail".into(),
-        ));
-    }
+    let rechecked;
+    let report = if report.findings.is_empty() && !report.issues.is_empty() {
+        let show = Show {
+            top: Some(0),
+            detail: true,
+        };
+        let touch = Some(report.inputs.touch);
+        rechecked = check(tree, request.poses, request.mapping, None, touch, None, show)?;
+        &rechecked
+    } else {
+        report
+    };
     let mut issues = kata_check::issues(&report.findings, report.coverage.neutral.as_deref(), &bundle.rank);
     let places: BTreeMap<_, usize> = issues
         .iter()
