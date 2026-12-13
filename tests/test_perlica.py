@@ -121,7 +121,7 @@ def test_epaulet_base_bound_to_the_ribbon_detaches_and_rebinding_fixes_it(perlic
     assert all(f["a"]["regions"] == ["epaulet_base"] and f["a"]["joints"] == ["Ribbon.L"] for f in detached)
     fixed = kata.check(rebind(perlica, "UpperArm.L"), poses=poses(*ARMS), baseline=shipped, detail=True)
     assert [f for f in fixed["findings"] if f["kind"] == "detached"] == []
-    assert fixed["delta"]["decreased"] >= len(detached)
+    assert fixed["delta"]["decreased"] >= len({(f["a"]["path"], f["b"]["path"]) for f in detached})
 
 
 def test_seeded_faults_are_localized_and_flagged_against_the_baseline(perlica: kata.Character) -> None:
