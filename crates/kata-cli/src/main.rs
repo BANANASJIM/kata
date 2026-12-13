@@ -47,6 +47,18 @@ const VERBS: &[Verb] = &[
         flags: &["parent", "chains"],
     },
     Verb {
+        words: "surface panels",
+        ops: &["surface_panels", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "pattern"],
+    },
+    Verb {
+        words: "surface section",
+        ops: &["surface_section", "load"],
+        positional: &["file"],
+        flags: &["path", "plane"],
+    },
+    Verb {
         words: "hair cards",
         ops: &["hair_cards", "load", "save"],
         positional: &["file", "out"],
@@ -606,7 +618,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             Value::Array(records)
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
-        "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
+        "surface panels" | "surface section" | "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
             modeling(verb.words, &load(positional[0])?, &positional, &flags)?
         }
         "model convert" => {
@@ -758,6 +770,19 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         .get("path")
         .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;
     let flag = match verb {
+        "surface panels" => {
+            return written(
+                files[1],
+                &kata_ops::surface::surface_panels(tree, path, &needed(flags, "pattern", verb)?)?,
+            );
+        }
+        "surface section" => {
+            return Ok(kata_ops::surface::surface_section(
+                tree,
+                path,
+                &needed(flags, "plane", verb)?,
+            )?);
+        }
         "hair cards" => "group",
         "garment shell" => "shell",
         _ => {

@@ -12,6 +12,7 @@ mod resources;
 pub mod review;
 pub mod shading;
 mod spec;
+pub mod surface;
 mod triage;
 mod validate;
 mod verify;

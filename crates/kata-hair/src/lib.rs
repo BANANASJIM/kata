@@ -7,13 +7,14 @@ use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, pack_row};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
-use kata_model::{Column, Mesh, SemanticPath, Skeleton};
+use kata_model::{Attribute, Column, Mesh, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
     pub head: Option<String>,
+    pub material: Option<String>,
     pub guides: BTreeMap<SemanticPath, Guide>,
     #[serde(default)]
     pub chains: BTreeMap<SemanticPath, Chain>,
@@ -42,6 +43,7 @@ pub struct Guide {
     pub across: [f32; 3],
     #[serde(default = "default_sides")]
     pub sides: u16,
+    pub section: Option<Vec<[f32; 2]>>,
 }
 
 const fn default_across() -> [f32; 3] {
@@ -113,7 +115,7 @@ impl Cards {
         let width = guide.width.values("width", count)?;
         let thickness = guide.thickness.values("thickness", count)?;
         let twist = guide.twist.values("twist", count)?;
-        let solid = thickness.iter().any(|&t| t != 0.0);
+        let solid = guide.section.is_none() && thickness.iter().any(|&t| t != 0.0);
         if solid && guide.sides < 3 {
             return Err("a thick section needs at least three sides".into());
         }
@@ -130,8 +132,10 @@ impl Cards {
             let across = Quat::from_axis_angle(tangent, twist[i].to_radians()) * side;
             let x = across * (width[i] * 0.5);
             row.clear();
-            if solid {
-                let y = tangent.cross(across) * (thickness[i] * 0.5);
+            let y = tangent.cross(across) * (thickness[i] * 0.5);
+            if let Some(profile) = &guide.section {
+                row.extend(profile.iter().map(|&[u, v]| (point + x * u + y * v).to_array()));
+            } else if solid {
                 for j in 0..guide.sides {
                     let (sin, cos) = (TAU * f32::from(j) / f32::from(guide.sides)).sin_cos();
                     row.push((point - x * cos + y * sin).to_array());
@@ -260,6 +264,16 @@ pub fn cards(
                 offsets.push(offset(mesh, anchor, p.into())?);
             }
         }
+        let positions = &cards.strip.positions;
+        let mut faces = cards.strip.indices.split_off(start);
+        faces.retain(|face| {
+            let [a, b, c] = face.map(|i| Vec3::from(positions[i as usize]));
+            (b - a).cross(c - a).length_squared() > 0.0
+        });
+        if faces.is_empty() {
+            return Err(format!("{name}: no nondegenerate faces"));
+        }
+        cards.strip.indices.extend(faces);
         regions.insert(
             name.to_string(),
             (start..cards.strip.indices.len())
@@ -270,10 +284,18 @@ pub fn cards(
     }
     let mut mesh = Mesh {
         regions,
+        material: group.material.clone(),
         joints: head.map(|_| cards.joints.into()),
         weights: head.map(|_| cards.weights.into()),
         ..cards.strip.finish()
     };
+    mesh.attributes.insert(
+        "_HAIR_FLOW".into(),
+        Attribute {
+            width: 2,
+            values: [0.0, 1.0].repeat(mesh.positions.len()).into(),
+        },
+    );
     if projector.is_some() {
         mesh.attributes.extend(attachments(&anchors, &offsets));
     }

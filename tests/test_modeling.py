@@ -190,6 +190,7 @@ def test_cli_and_python_agree(
         "group.guides.outer.twist: 0.0",
         "group.guides.outer.across: [1.0,0.0,0.0]",
         "group.guides.outer.sides: 8",
+        "group.guides.outer.section: null",
     ]
     assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
     receipt = cli_json(

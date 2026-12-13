@@ -47,14 +47,15 @@ pub const TRANSFER: OpSpec = op(
 
 pub const HAIR: OpSpec = OpSpec::new(
     "hair_cards",
-    "Return a character with one UV strip mesh, a region per guide and optional named chains. V follows arc length.",
+    "Return a character with one UV strip mesh, a region per guide and optional named chains. V \
+             follows arc length. _HAIR_FLOW points down V.",
     &[
         CHARACTER,
         PATH,
         param(
             "group",
-            "JSON object (file in CLI): {head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
-             width, thickness, twist, across (perpendicular fallback), sides for thick sections}}, chains: {NAME: \
+            "JSON object (file in CLI): {material: optional material name, head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
+             width, thickness, twist, across (perpendicular fallback), sides for thick sections, section: optional OPEN array of [across, depth] in half-width and half-thickness units overriding sides}}, chains: {NAME: \
              {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. Profiles are \
              numbers or one value per point. Each chain follows its first guide in equal arc intervals. Unlisted \
              guides follow head. With surface, every vertex of a guide is attached to the surface point closest to \
@@ -72,7 +73,7 @@ pub const HAIR: OpSpec = OpSpec::new(
         "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an attachment \
          relation to the surface part",
     ],
-    side_effects: &["nonzero thickness switches two columns to sides+1; strips may cross each other or the body"],
+    side_effects: &["nonzero thickness without section switches two columns to sides+1; strips may cross each other or the body"],
 })
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -162,7 +163,7 @@ pub fn transfer_weights(
         .collect()
 }
 
-fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
+pub fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
     T::deserialize(raw).map_err(|e| Error::Input(format!("{flag}: {e}")))
 }
 
@@ -244,7 +245,7 @@ fn shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<Par
     )
 }
 
-fn generated(
+pub fn generated(
     tree: PartTree,
     path: SemanticPath,
     mut mesh: Mesh,
@@ -358,7 +359,7 @@ fn defaults_used(input: &Value, resolved: &Value) -> Value {
     Value::Object(defaults)
 }
 
-fn defaults<T: Serialize + DeserializeOwned>(input: &Value) -> Value {
+pub fn defaults<T: Serialize + DeserializeOwned>(input: &Value) -> Value {
     let resolved: T = serde_json::from_value(input.clone()).expect("required parameters");
     defaults_used(input, &json!(resolved))
 }

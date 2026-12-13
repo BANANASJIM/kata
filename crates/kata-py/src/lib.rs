@@ -1889,6 +1889,34 @@ fn rename_joints<'py>(
 }
 
 #[pyfunction]
+fn surface_panels<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    pattern: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python(pattern, "pattern")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_panels(&character.0, path, &raw))
+        .map_err(error)?;
+    edited(py, output)
+}
+
+#[pyfunction]
+fn surface_section<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    plane: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw = from_python(plane, "plane")?;
+    let output = py
+        .detach(|| kata_ops::surface::surface_section(&character.0, path, &raw))
+        .map_err(error)?;
+    to_python(py, &output)
+}
+
+#[pyfunction]
 fn hair_cards<'py>(
     py: Python<'py>,
     character: &Character,
@@ -2202,6 +2230,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(strip, module)?)?;
     module.add_function(wrap_pyfunction!(closest_points, module)?)?;
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_panels, module)?)?;
+    module.add_function(wrap_pyfunction!(surface_section, module)?)?;
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_function(wrap_pyfunction!(face_rig, module)?)?;
