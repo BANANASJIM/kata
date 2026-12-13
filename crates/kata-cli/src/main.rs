@@ -214,6 +214,20 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
+        words: "view video-defaults",
+        ops: &["default_video"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "view video",
+        ops: &["render_video", "load"],
+        positional: &["file", "mp4"],
+        flags: &[
+            "sequence", "variants", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
+        ],
+    },
+    Verb {
         words: "view recipes",
         ops: &["default_recipes"],
         positional: &[],
@@ -229,6 +243,11 @@ const VERBS: &[Verb] = &[
 
 const CLI_PARAMS: &[(&str, &str)] = &[
     ("png", "PNG file to write"),
+    ("mp4", "MP4 file to write, or a .png for a one-frame sequence"),
+    (
+        "variants",
+        "more characters as cells of the grid after FILE: a JSON list of {label, file, recipe (optional)}, inline or a file",
+    ),
     (
         "channel",
         "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across camera.near to camera.far in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
@@ -389,6 +408,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
+        "view video" => video(&load, &positional, &flags)?,
+        "view video-defaults" => kata_ops::from_json("bundled video", kata_ops::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
         "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
@@ -669,20 +690,110 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         .map_or("color", String::as_str)
         .parse::<kata_ops::Channel>()
         .map_err(|error| Failure::Usage(error.to_string()))?;
-    let name = flags
-        .get("recipe")
+    let recipe = recipe_flag(flags)?
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
-    let recipe = if name.trim_start().starts_with('{') {
-        kata_ops::from_json("--recipe", name)?
-    } else if Path::new(name).is_file() {
-        read_json(flags, "recipe")?.expect("the flag is set")
-    } else {
-        kata_ops::recipe(name)?
-    };
     let render = kata_ops::view(tree, recipe, &overrides, read_json(flags, "pose")?.as_ref())?;
     let png = render.png(channel).map_err(Error::from)?;
     write(out, &png)?;
     Ok(json!(render.summary()))
+}
+
+fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe>, Failure> {
+    flags
+        .get("recipe")
+        .map(|name| {
+            if name.trim_start().starts_with('{') {
+                Ok(kata_ops::from_json("--recipe", name)?)
+            } else if Path::new(name).is_file() {
+                Ok(read_json(flags, "recipe")?.expect("the flag is set"))
+            } else {
+                Ok(kata_ops::recipe(name)?)
+            }
+        })
+        .transpose()
+}
+
+fn json_arg<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    match flags.get(flag) {
+        Some(text) if text.trim_start().starts_with(['{', '[']) => {
+            Ok(Some(kata_ops::from_json(&format!("--{flag}"), text)?))
+        }
+        _ => read_json(flags, flag),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Variant {
+    label: String,
+    file: String,
+    #[serde(default)]
+    recipe: Option<Value>,
+}
+
+fn video(
+    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
+    positional: &[&str],
+    flags: &BTreeMap<&str, String>,
+) -> Result<Value, Failure> {
+    if positional[1] == STDIO {
+        return Err(Failure::Usage(
+            "view video writes a file; give a path for MP4, not -".into(),
+        ));
+    }
+    let variants: Vec<Variant> = json_arg(flags, "variants")?.unwrap_or_default();
+    let stem = Path::new(positional[0])
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    let trees = std::iter::once((stem, positional[0], None))
+        .chain(
+            variants
+                .iter()
+                .map(|variant| (variant.label.clone(), variant.file.as_str(), variant.recipe.as_ref())),
+        )
+        .map(|(label, file, recipe)| {
+            let recipe = recipe
+                .map(|recipe| match recipe.as_str() {
+                    Some(name) => Ok(kata_ops::recipe(name)?),
+                    None => kata_ops::from_json("variant recipe", &recipe.to_string()),
+                })
+                .transpose()?;
+            Ok((label, load(file)?, recipe))
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let cells: Vec<_> = trees
+        .iter()
+        .map(|(label, tree, recipe)| kata_ops::video::Cell {
+            label: label.clone(),
+            tree,
+            recipe: recipe.clone(),
+        })
+        .collect();
+    let sequence: kata_ops::video::Sequence = json_arg(flags, "sequence")?
+        .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?;
+    let options = kata_ops::video::Options {
+        recipe: recipe_flag(flags)?,
+        fps: json_flag(flags, "fps")?,
+        size: json_flag(flags, "size")?,
+        backend: flags
+            .get("backend")
+            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
+            .transpose()?,
+        mapping: read_json(flags, "mapping")?,
+        channel: flags
+            .get("channel")
+            .map(|name| name.parse::<kata_ops::Channel>())
+            .transpose()
+            .map_err(|error| Failure::Usage(error.to_string()))?,
+        label: json_flag(flags, "label")?,
+        columns: json_flag(flags, "columns")?,
+    };
+    Ok(json!(kata_ops::video::render_video(
+        &cells,
+        &sequence,
+        &options,
+        Path::new(positional[1])
+    )?))
 }
 
 fn json_flag<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {

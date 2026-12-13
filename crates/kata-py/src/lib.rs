@@ -824,6 +824,95 @@ fn render(
     })
 }
 
+type VideoCell = (String, Py<Character>, Option<kata_ops::Recipe>);
+
+fn video_cell(index: usize, item: &Bound<'_, PyAny>) -> PyResult<VideoCell> {
+    let bad =
+        || PyTypeError::new_err("a cell is a Character, (label, Character[, recipe]) or {label, character, recipe}");
+    let named =
+        |label: Option<Bound<'_, PyAny>>, character: Option<Bound<'_, PyAny>>, recipe: Option<Bound<'_, PyAny>>| {
+            let label = label.map_or_else(|| Ok(index.to_string()), |label| label.extract())?;
+            let character = character.ok_or_else(bad)?.extract().map_err(|_| bad())?;
+            let recipe = recipe
+                .filter(|recipe| !recipe.is_none())
+                .map(|recipe| recipe_value(&recipe))
+                .transpose()?;
+            Ok((label, character, recipe))
+        };
+    if let Ok(character) = item.extract::<Py<Character>>() {
+        return Ok((index.to_string(), character, None));
+    }
+    if let Ok(cell) = item.cast::<PyDict>() {
+        return named(
+            cell.get_item("label")?,
+            cell.get_item("character")?,
+            cell.get_item("recipe")?,
+        );
+    }
+    let parts: Vec<Bound<'_, PyAny>> = item.try_iter().map_err(|_| bad())?.collect::<PyResult<_>>()?;
+    match parts.as_slice() {
+        [label, character] => named(Some(label.clone()), Some(character.clone()), None),
+        [label, character, recipe] => named(Some(label.clone()), Some(character.clone()), Some(recipe.clone())),
+        _ => Err(bad()),
+    }
+}
+
+fn video_cells(value: &Bound<'_, PyAny>) -> PyResult<Vec<VideoCell>> {
+    if let Ok(character) = value.extract::<Py<Character>>() {
+        return Ok(vec![("0".to_owned(), character, None)]);
+    }
+    value
+        .try_iter()?
+        .enumerate()
+        .map(|(index, item)| video_cell(index, &item?))
+        .collect()
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, sequence, out, *, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
+#[allow(clippy::too_many_arguments)]
+fn render_video<'py>(
+    py: Python<'py>,
+    character: &Bound<'py, PyAny>,
+    sequence: &Bound<'py, PyAny>,
+    out: PathBuf,
+    recipe: Option<&Bound<'py, PyAny>>,
+    fps: Option<u32>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    channel: Option<&str>,
+    label: Option<bool>,
+    columns: Option<u32>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let held = video_cells(character)?;
+    let cells: Vec<_> = held
+        .iter()
+        .map(|(label, character, recipe)| kata_ops::video::Cell {
+            label: label.clone(),
+            tree: &character.get().0,
+            recipe: recipe.clone(),
+        })
+        .collect();
+    let sequence: kata_ops::video::Sequence = from_python(sequence, "sequence")?;
+    let options = kata_ops::video::Options {
+        recipe: recipe.map(recipe_value).transpose()?,
+        fps,
+        size,
+        backend: backend_value(backend)?,
+        mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
+        channel: channel
+            .map(|name| name.parse::<kata_ops::Channel>().map_err(|e| error(e.into())))
+            .transpose()?,
+        label,
+        columns,
+    };
+    let summary = py
+        .detach(move || kata_ops::video::render_video(&cells, &sequence, &options, &out))
+        .map_err(error)?;
+    to_python(py, &summary)
+}
+
 fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
     value.extract::<String>().map_or_else(
         |_| from_python(value, "recipe"),
@@ -960,6 +1049,11 @@ fn face_compare<'py>(
         .detach(|| kata_ops::face::compare(&character.0, &request, &rig))
         .map_err(error)?;
     Ok((png.map(|png| PyBytes::new(py, &png)), to_python(py, &report)?))
+}
+
+#[pyfunction]
+fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::video::VIDEO)
 }
 
 #[pyfunction]
@@ -1361,7 +1455,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pose, module)?)?;
     module.add_function(wrap_pyfunction!(bake_rest_pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
+    module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
+    module.add_function(wrap_pyfunction!(default_video, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
     module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;

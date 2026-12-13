@@ -2,6 +2,7 @@ pub mod face;
 mod modeling;
 mod primitives;
 mod verify;
+pub mod video;
 
 pub use modeling::{
     closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,
@@ -523,6 +524,93 @@ pub const OPS: &[OpSpec] = &[
                 )
             },
         ],
+        &[],
+    ),
+    op(
+        "render_video",
+        "Render a sequence of frames of one or more characters into an H.264 MP4 (yuv420p) for an agent that can \
+         watch video; a .png out takes a one-frame sequence and writes the comparison sheet. Several characters \
+         are laid out as a grid of cells, every cell drawn from the same camera and the same sequence frame, \
+         labeled with its variant. The camera is held still across the whole sequence (one target fitted to the \
+         union of every frame and cell; a turntable fits the bounding sphere). Deterministic per backend: the same \
+         input gives the same bytes. The summary lists the resolved sequence, per cell its placement and fixed recipe, per frame its \
+         label, values and hold, the encoder with the ffmpeg and x264 build, defaults used, adapter used, and \
+         what the renderer ignored",
+        &[
+            Param {
+                help: "a character, or a list of cells (Python: each a Character, a (label, Character) or (label, Character, \
+                       recipe) tuple, or {label, character, recipe}; CLI: FILE plus --variants, a list of {label, file, \
+                       recipe}); a cell is labeled by its label or its index and may carry its own recipe, like a \
+                       front, side and back view of one character in one synchronized grid",
+                ..CHARACTER
+            },
+            param(
+                "sequence",
+                "one of {turntable: {frames, degrees, start, pose}} (frame i at start + degrees * i / frames about \
+                 +Y, positive counter-clockwise seen from above); {poses: {set: POSE SET, between, hold}} (each pose, held \
+                 hold seconds, with between interpolated frames toward the next, each turn along its shortest arc, so \
+                 350 to 10 degrees is 20 degrees); {sweep: {expression: NAME | morph: {part, \
+                 morph}, from, to, frames}} (weights from to, ends included); {frames: [{label, pose, direction, \
+                 up, hold}]} (hold in seconds, default bundled, so a sampler at 1 frame a second sees every one); \
+                 {still: {pose, hold}}; absent fields take the bundled values, which the summary lists; a JSON \
+                 file in the CLI",
+            ),
+            param("out", "MP4 file to write, or a .png for a one-frame sequence"),
+            Param {
+                default: Some("None"),
+                ..param(
+                    "recipe",
+                    "as for render; its target is replaced by one fixed over the sequence; None is the bundled one",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param("fps", "frames per second; None keeps the bundled one")
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "size",
+                    "[width, height] of one cell, in pixels; the canvas of an mp4 must come out even; None keeps the bundled size",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "backend",
+                    "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..MAPPING
+            },
+            Param {
+                default: Some("None"),
+                ..param("channel", "color, depth, normal or id, drawn as video; None is color")
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "label",
+                    "draw the frame index and value, and the variant label on each cell of a grid; None keeps the bundled one",
+                )
+            },
+            Param {
+                default: Some("None"),
+                ..param(
+                    "columns",
+                    "cells per row; None is the square root of the cell count, rounded up",
+                )
+            },
+        ],
+        &[],
+    ),
+    op(
+        "default_video",
+        "The bundled values render_video uses where the sequence or arguments give none: fps, cell size, recipe, \
+         hold, turntable, sweep, label overlay, id palette and encoder settings",
+        &[],
         &[],
     ),
     op(

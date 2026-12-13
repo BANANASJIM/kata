@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 bytemuck.workspace = true
+font8x8.workspace = true
 glam.workspace = true
 image.workspace = true
 png.workspace = true
