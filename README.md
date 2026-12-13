@@ -4,6 +4,7 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 A Rust kernel with a Python API and a Unix CLI over the same ops (`kata.spec()` and `kata spec` list them).
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR and MToon 1.0) and images are data in the character; `kata.export(character, "vrm1", mapping, meta)` and `kata model export` write VRM 1.0 and return what the file lost.
+`kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 
 ```python

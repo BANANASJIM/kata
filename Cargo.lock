@@ -609,6 +609,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "gltf",
+ "image",
  "kata-model",
  "meshopt",
  "parry3d",
@@ -616,6 +617,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "ufbx",
 ]
 
 [[package]]
@@ -633,6 +635,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "image",
  "kata-check",
  "kata-export",
  "kata-face",
@@ -1501,6 +1504,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "ufbx"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "addb7ab25d67cc43ad6ff9d0d6f2148ae181c0d80cc8a380baa803964f3d61e7"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
