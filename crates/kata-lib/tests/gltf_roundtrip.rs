@@ -34,35 +34,13 @@ fn materials() -> BTreeMap<String, Material> {
                 "shade": {"value": [0.9, 0.8, 0.7], "texture": texture("albedo")},
                 "shadow_bias": {"texture": {"image": "normal", "texCoord": 1}, "component": "g", "scale": -0.25},
                 "studio.fuzz": {"value": 0.5},
+                "matcap": {"value": [1.0, 0.9, 0.8], "texture": texture("normal")},
+                "rim.color": {"value": [0.1, 0.1, 0.1], "texture": texture("normal")},
+                "outline.width": {"texture": texture("albedo"), "component": "g"},
+                "order.queue_offset": {"value": -3},
             },
             "ramp": {"stops": [{"at": -0.235, "color": "shade"}, {"at": 0.145, "color": "base"}], "interpolation": "smooth"},
             "outline": {"mode": "hull", "width": 0.0015, "unit": "screen_ratio"},
-        },
-        "mtoon": {
-            "transparentWithZWrite": true,
-            "renderQueueOffsetNumber": -3,
-            "shadeColorFactor": [0.9, 0.8, 0.7],
-            "shadeMultiplyTexture": texture("albedo"),
-            "shadingShiftFactor": -0.1,
-            "shadingShiftTexture": {"image": "normal", "scale": 0.3},
-            "shadingToonyFactor": 0.95,
-            "giEqualizationFactor": 0.5,
-            "matcapFactor": [1.0, 0.9, 0.8],
-            "matcapTexture": texture("normal"),
-            "parametricRimColorFactor": [0.1, 0.1, 0.1],
-            "rimMultiplyTexture": texture("normal"),
-            "rimLightingMixFactor": 0.6,
-            "parametricRimFresnelPowerFactor": 4.0,
-            "parametricRimLiftFactor": 0.05,
-            "outlineWidthMode": "worldCoordinates",
-            "outlineWidthFactor": 0.002,
-            "outlineWidthMultiplyTexture": texture("albedo"),
-            "outlineColorFactor": [0.0, 0.0, 0.1],
-            "outlineLightingMixFactor": 0.8,
-            "uvAnimationMaskTexture": texture("normal"),
-            "uvAnimationScrollXSpeedFactor": 0.1,
-            "uvAnimationScrollYSpeedFactor": -0.1,
-            "uvAnimationRotationSpeedFactor": 0.2,
         },
     });
     let sparse = json!({"pbrMetallicRoughness": {"roughnessFactor": 0.5}});
@@ -271,7 +249,7 @@ fn texture_extensions_survive_and_are_declared() {
     let built = gltf::build(&skinned_character()).expect("build");
     assert_eq!(
         built.root["extensionsUsed"],
-        json!(["KATA_materials_toon", "KHR_texture_transform", "VRMC_materials_mtoon"])
+        json!(["KATA_materials_toon", "KHR_texture_transform"])
     );
     assert!(built.root.get("extensionsRequired").is_none());
     let (_, report) = gltf::read(&bytes, None).expect("read");

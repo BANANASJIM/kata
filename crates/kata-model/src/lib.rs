@@ -16,12 +16,11 @@ pub use contract::{
     CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
 };
 pub use material::{
-    AlphaMode, IMAGE_MIME_TYPES, Image, MToon, MagFilter, Material, MinFilter, OutlineWidthMode, Pbr, Sampler,
-    TextureRef, Wrap,
+    AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
 };
 pub use path::{PathError, SemanticPath, glob, within};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
-pub use toon::{ChannelValue, Component, Interpolation, Outline, OutlineMode, OutlineUnit, Ramp, Stop, Toon};
+pub use toon::{ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, Stop, Toon};
 pub use validate::Field;
 
 pub type Column<T> = Arc<[T]>;

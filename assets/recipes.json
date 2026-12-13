@@ -11,8 +11,7 @@
       "ambient": 0.35,
       "base": [0.8, 0.8, 0.8],
       "clay": [0.62, 0.62, 0.62],
-      "background": [0.4, 0.4, 0.4],
-      "toon": {"shade": [1, 1, 1], "shift": 0.0, "toony": 0.9}
+      "background": [0.4, 0.4, 0.4]
     },
     "highlight": {
       "colors": {

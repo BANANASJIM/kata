@@ -14,7 +14,7 @@ use serde::Serialize;
 
 pub use gpu::Adapter;
 pub use recipe::{
-    Backend, Camera, Highlight, Lens, Light, Mark, Options, Projection, Recipe, Shading, Shape, Site, Target, Toon,
+    Backend, Camera, Highlight, Lens, Light, Mark, Options, Projection, Recipe, Shading, Shape, Site, Target,
 };
 
 pub use canvas::{Canvas, Overlay};

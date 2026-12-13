@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 
 use bytemuck::Pod;
 use glam::Vec3;
-use kata_model::{AlphaMode, Material, PartTree, TextureRef};
+use kata_model::{AlphaMode, Material, PartTree, TextureRef, Toon, registry};
 use serde::Serialize;
 use wgpu::util::{BufferInitDescriptor, DeviceExt, TextureDataOrder};
 
@@ -358,7 +358,21 @@ fn base_texture(material: &Material) -> Option<&TextureRef> {
 }
 
 fn shade_texture(material: &Material) -> Option<&TextureRef> {
-    material.mtoon.as_ref()?.shade_multiply_texture.as_ref()
+    material.toon.as_ref()?.channels.get("shade")?.texture.as_ref()
+}
+
+/// The shade colour and where the ramp starts and ends, resolved against the registry.
+fn toon_values(toon: &Toon, base: [f32; 3]) -> ([f32; 3], [f32; 2]) {
+    let registry = registry();
+    let shade = registry.resolve(toon, "shade").expect("shade has a default").channel;
+    let color = shade.base_tint.map_or_else(
+        || serde_json::from_value(shade.value.expect("a shade without a tint has a value")).expect("a colour"),
+        |tint| std::array::from_fn(|axis| base[axis] * tint[axis]),
+    );
+    let [first, .., last] = &registry.ramp(toon).0.stops[..] else {
+        unreachable!("a ramp has two stops")
+    };
+    (color, [first.at, last.at])
 }
 
 fn material_values(material: Option<&Material>, options: &Options, clay: bool) -> [f32; 12] {
@@ -368,10 +382,8 @@ fn material_values(material: Option<&Material>, options: &Options, clay: bool) -
         pbr.and_then(|pbr| pbr.base_color_factor)
             .unwrap_or([shading.base[0], shading.base[1], shading.base[2], 1.0]);
     let [r, g, b] = if clay { shading.clay } else { [r, g, b] };
-    let toon = material.and_then(|material| material.mtoon.as_ref()).filter(|_| !clay);
-    let [sr, sg, sb] = toon
-        .and_then(|toon| toon.shade_color_factor)
-        .unwrap_or(shading.toon.shade);
+    let toon = material.and_then(|material| material.toon.as_ref()).filter(|_| !clay);
+    let ([sr, sg, sb], [start, end]) = toon.map_or_default(|toon| toon_values(toon, [r, g, b]));
     let cutoff = match material.and_then(|material| material.alpha_mode.as_ref()) {
         Some(AlphaMode::Mask) => material.and_then(|material| material.alpha_cutoff).unwrap_or(0.5),
         Some(AlphaMode::Blend) => 0.5,
@@ -386,10 +398,8 @@ fn material_values(material: Option<&Material>, options: &Options, clay: bool) -
         sg,
         sb,
         f32::from(u8::from(toon.is_some())),
-        toon.and_then(|toon| toon.shading_shift_factor)
-            .unwrap_or(shading.toon.shift),
-        toon.and_then(|toon| toon.shading_toony_factor)
-            .unwrap_or(shading.toon.toony),
+        start,
+        end,
         cutoff,
         f32::from(u8::from(clay)),
     ]

@@ -86,14 +86,6 @@ pub enum AlphaMode {
     Blend,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum OutlineWidthMode {
-    None,
-    WorldCoordinates,
-    ScreenCoordinates,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Pbr {
@@ -102,35 +94,6 @@ pub struct Pbr {
     pub metallic_factor: Option<f32>,
     pub roughness_factor: Option<f32>,
     pub metallic_roughness_texture: Option<TextureRef>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct MToon {
-    pub transparent_with_z_write: Option<bool>,
-    pub render_queue_offset_number: Option<i32>,
-    pub shade_color_factor: Option<[f32; 3]>,
-    pub shade_multiply_texture: Option<TextureRef>,
-    pub shading_shift_factor: Option<f32>,
-    pub shading_shift_texture: Option<TextureRef>,
-    pub shading_toony_factor: Option<f32>,
-    pub gi_equalization_factor: Option<f32>,
-    pub matcap_factor: Option<[f32; 3]>,
-    pub matcap_texture: Option<TextureRef>,
-    pub parametric_rim_color_factor: Option<[f32; 3]>,
-    pub rim_multiply_texture: Option<TextureRef>,
-    pub rim_lighting_mix_factor: Option<f32>,
-    pub parametric_rim_fresnel_power_factor: Option<f32>,
-    pub parametric_rim_lift_factor: Option<f32>,
-    pub outline_width_mode: Option<OutlineWidthMode>,
-    pub outline_width_factor: Option<f32>,
-    pub outline_width_multiply_texture: Option<TextureRef>,
-    pub outline_color_factor: Option<[f32; 3]>,
-    pub outline_lighting_mix_factor: Option<f32>,
-    pub uv_animation_mask_texture: Option<TextureRef>,
-    pub uv_animation_scroll_x_speed_factor: Option<f32>,
-    pub uv_animation_scroll_y_speed_factor: Option<f32>,
-    pub uv_animation_rotation_speed_factor: Option<f32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -144,7 +107,6 @@ pub struct Material {
     pub alpha_mode: Option<AlphaMode>,
     pub alpha_cutoff: Option<f32>,
     pub double_sided: Option<bool>,
-    pub mtoon: Option<MToon>,
     pub toon: Option<Toon>,
 }
 
@@ -158,7 +120,6 @@ impl Material {
     /// Every texture with the registry channel it carries, so its encoding follows from its meaning.
     pub fn bindings(&self) -> impl Iterator<Item = (&str, &TextureRef)> {
         let pbr = self.pbr_metallic_roughness.iter();
-        let mtoon = self.mtoon.iter();
         let core = [
             ("normal", &self.normal_texture),
             ("occlusion", &self.occlusion_texture),
@@ -171,18 +132,7 @@ impl Material {
                 ("metallic_roughness", &pbr.metallic_roughness_texture),
             ]
         }));
-        let legacy = mtoon.flat_map(|mtoon| {
-            [
-                ("shade", &mtoon.shade_multiply_texture),
-                ("shadow_bias", &mtoon.shading_shift_texture),
-                ("matcap", &mtoon.matcap_texture),
-                ("rim.color", &mtoon.rim_multiply_texture),
-                ("outline.width", &mtoon.outline_width_multiply_texture),
-                ("uv_animation.mask", &mtoon.uv_animation_mask_texture),
-            ]
-        });
-        core.chain(legacy)
-            .filter_map(|(channel, texture)| Some((channel, texture.as_ref()?)))
+        core.filter_map(|(channel, texture)| Some((channel, texture.as_ref()?)))
             .chain(self.toon.iter().flat_map(Toon::textures))
     }
 
@@ -211,17 +161,11 @@ impl Material {
     #[must_use]
     pub fn defaulted(&self) -> Vec<String> {
         let json = self.to_json();
-        let mtoon = self.mtoon.is_some().then(fields::<MToon>);
-        [("pbrMetallicRoughness", Some(fields::<Pbr>())), ("mtoon", mtoon)]
+        let present = json.get("pbrMetallicRoughness").cloned().unwrap_or(Value::Null);
+        fields::<Pbr>()
             .into_iter()
-            .filter_map(|(section, fields)| Some((section, fields?)))
-            .flat_map(|(section, fields)| {
-                let present = json.get(section).cloned().unwrap_or(Value::Null);
-                fields
-                    .into_iter()
-                    .filter(move |field| present.get(field).is_none())
-                    .map(move |field| format!("{section}.{field}"))
-            })
+            .filter(|field| present.get(field).is_none())
+            .map(|field| format!("pbrMetallicRoughness.{field}"))
             .collect()
     }
 
@@ -238,7 +182,8 @@ fn fields<T: Default + Serialize>() -> Vec<String> {
     }
 }
 
-fn compact(value: Value) -> Value {
+#[must_use]
+pub fn compact(value: Value) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.into_iter()

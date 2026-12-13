@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use kata_model::{MToon, Material, Mesh, PartTree, SemanticPath};
+use kata_model::{Material, Mesh, PartTree, SemanticPath};
 use kata_view::{Geometry, Lens, Options, Recipe, Render, render};
 
 const RECIPE: &str = r#"{
@@ -13,8 +13,7 @@ const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
         "lights": [{"direction": [0, 0, 1], "intensity": 1.0}], "ambient": 0.2, "base": [0.5, 0.5, 0.5],
-        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5],
-        "toon": {"shade": [1, 1, 1], "shift": 0.0, "toony": 0.9}
+        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5]
     },
     "highlight": {
         "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
@@ -56,10 +55,7 @@ fn draw(material: Option<Material>, recipe: &str, options: &str) -> Render {
 
 fn toon(shade: [f32; 3]) -> Material {
     Material {
-        mtoon: Some(MToon {
-            shade_color_factor: Some(shade),
-            ..MToon::default()
-        }),
+        toon: Some(serde_json::from_value(serde_json::json!({"channels": {"shade": {"value": shade}}})).expect("toon")),
         ..Material::default()
     }
 }

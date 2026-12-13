@@ -76,7 +76,6 @@ pub struct Shading {
     pub base: [f32; 3],
     pub clay: [f32; 3],
     pub background: [f32; 3],
-    pub toon: Toon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,14 +92,6 @@ pub struct Highlight {
     pub strength: f32,
     pub min_width: u32,
     pub legend: Overlay,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Toon {
-    pub shade: [f32; 3],
-    pub shift: f32,
-    pub toony: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

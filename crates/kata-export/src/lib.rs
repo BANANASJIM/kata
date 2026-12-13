@@ -1,6 +1,7 @@
+mod mtoon;
 mod profile;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_kernel::weights::merged;
@@ -97,6 +98,7 @@ pub fn export(
         "node extras",
         "Kata paths, regions, landmarks, layers and sources live in node extras; node names keep the part paths",
     );
+    mtoon::write(&stripped, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
         entry(
@@ -125,13 +127,22 @@ pub fn export(
         "expressions": expressions,
     }});
     let used = built.root["extensionsUsed"].take();
-    built.root["extensionsUsed"] = used
+    let used: BTreeSet<&str> = used
         .as_array()
         .into_iter()
         .flatten()
-        .cloned()
-        .chain([json!(VRM)])
+        .filter_map(Value::as_str)
+        .filter(|name| *name != gltf::TOON)
+        .chain([VRM])
+        .chain(
+            stripped
+                .materials
+                .values()
+                .any(|material| material.toon.is_some())
+                .then_some(gltf::MTOON),
+        )
         .collect();
+    built.root["extensionsUsed"] = json!(used);
     Ok((built.to_glb()?, manifest))
 }
 

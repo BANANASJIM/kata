@@ -3,8 +3,7 @@ from pathlib import Path
 import pytest
 
 import kata
-from tests.test_export import PNG
-from tests.test_local import gltf_json
+from tests.test_export import PNG, gltf_json
 
 TOON = {
     "class": "skin",

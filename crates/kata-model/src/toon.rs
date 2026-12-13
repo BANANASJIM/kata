@@ -5,6 +5,8 @@ use serde_json::Value;
 
 use crate::TextureRef;
 
+pub const MM_PER_M: f32 = 1000.0;
+
 /// The `KATA_materials_toon` extension: a material's semantic channels, ramp and outline.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -67,7 +69,8 @@ pub enum Interpolation {
 pub struct Outline {
     pub mode: OutlineMode,
     pub width: Option<f32>,
-    pub unit: Option<OutlineUnit>,
+    #[serde(default)]
+    pub unit: OutlineUnit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,9 +80,10 @@ pub enum OutlineMode {
     Hull,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutlineUnit {
+    #[default]
     ScreenRatio,
     WorldMm,
 }
@@ -93,12 +97,17 @@ impl Toon {
 }
 
 impl ChannelValue {
-    /// This channel's fields, with what it leaves out taken from `lower`.
+    /// This channel's fields, with what it leaves out taken from `lower`; a constant and a tint go together.
     #[must_use]
     pub fn over(&self, lower: &Self) -> Self {
+        let own = if self.value.is_some() || self.base_tint.is_some() {
+            self
+        } else {
+            lower
+        };
         Self {
-            value: self.value.clone().or_else(|| lower.value.clone()),
-            base_tint: self.base_tint.or(lower.base_tint),
+            value: own.value.clone(),
+            base_tint: own.base_tint,
             texture: self.texture.clone().or_else(|| lower.texture.clone()),
             component: self.component.or(lower.component),
             scale: self.scale.or(lower.scale),

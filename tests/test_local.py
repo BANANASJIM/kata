@@ -28,8 +28,11 @@ def test_local_glb_round_trips_bit_identically(tmp_path: Path) -> None:
 def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path: Path) -> None:
     character, _ = kata.load(os.environ["KATA_LOCAL_GLB"])
     skin = next(name for name in character.materials if name.endswith("skin"))
-    toon = {"shadeColorFactor": [0.8, 0.6, 0.6], "outlineWidthMode": "worldCoordinates", "outlineWidthFactor": 0.002}
-    character = character.with_material(skin, {**character.materials[skin], "mtoon": toon})
+    toon = {
+        "channels": {"shade": {"value": [0.8, 0.6, 0.6]}},
+        "outline": {"mode": "hull", "width": 2, "unit": "world_mm"},
+    }
+    character = character.with_material(skin, {**character.materials[skin], "toon": toon})
     mapping = data("perlica-mapping")
     vrm, receipt = kata.export(character, "vrm1", mapping, data("perlica-meta"))
     manifest = receipt["manifest"]

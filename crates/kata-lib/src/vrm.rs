@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};
 use kata_model::standard::standard;
-use kata_model::{
-    AlphaMode, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report, SemanticPath, TextureRef,
-};
+use kata_model::{AlphaMode, Mapping, Material, MorphBind, PartTree, Pbr, Report, SemanticPath, TextureRef};
 use serde_json::{Value, json};
+
+use crate::mtoon::{MToon, OutlineWidthMode};
 
 pub const VRM0: &str = "VRM";
 pub const VRM1: &str = "VRMC_vrm";
@@ -430,13 +430,16 @@ impl Migration<'_> {
                 Unlit::Transparent | Unlit::TransparentZwrite => AlphaMode::Blend,
             }),
             alpha_cutoff: (unlit == Unlit::Cutout).then(|| props.float("cutoff")),
-            mtoon: Some(MToon {
-                transparent_with_z_write: Some(unlit == Unlit::TransparentZwrite),
-                render_queue_offset_number: Some(queue),
-                shade_color_factor: Some([color[0], color[1], color[2]]),
-                shade_multiply_texture: base_texture,
-                ..MToon::default()
-            }),
+            toon: Some(
+                MToon {
+                    transparent_with_z_write: Some(unlit == Unlit::TransparentZwrite),
+                    render_queue_offset_number: Some(queue),
+                    shade_color_factor: Some([color[0], color[1], color[2]]),
+                    shade_multiply_texture: base_texture,
+                    ..MToon::default()
+                }
+                .into_toon(),
+            ),
             ..base.clone()
         })
     }
@@ -477,32 +480,35 @@ impl Migration<'_> {
             }),
             alpha_cutoff: cutout.then(|| props.float("cutoff")),
             double_sided: Some(props.is("cull", self.rules.cull_off)),
-            mtoon: Some(MToon {
-                transparent_with_z_write: Some(transparent && props.is("zwrite", self.rules.zwrite_on)),
-                render_queue_offset_number: Some(queue),
-                shade_color_factor: Some(self.rgb(props.color("shade_color"))),
-                shade_multiply_texture: texture("shade", true)?,
-                shading_shift_factor: Some(-shift - (1.0 - toony)),
-                shading_shift_texture: None,
-                shading_toony_factor: Some(toony),
-                gi_equalization_factor: (gi != 0.0).then_some(1.0 - gi),
-                matcap_factor: matcap.as_ref().map(|_| [1.0; 3]),
-                matcap_texture: matcap,
-                parametric_rim_color_factor: Some(self.rgb(props.color("rim_color"))),
-                rim_multiply_texture: texture("rim", true)?,
-                rim_lighting_mix_factor: Some(props.float("rim_mix")),
-                parametric_rim_fresnel_power_factor: Some(props.float("rim_fresnel")),
-                parametric_rim_lift_factor: Some(props.float("rim_lift")),
-                outline_width_mode: Some(outline_mode(&self.rules.outline_modes, props.float("outline_mode"))),
-                outline_width_factor: Some(self.rules.outline_width_unit * props.float("outline_width")),
-                outline_width_multiply_texture: texture("outline_width", true)?,
-                outline_color_factor: Some(self.rgb(props.color("outline_color"))),
-                outline_lighting_mix_factor: Some(if mixed { props.float("outline_mix") } else { 0.0 }),
-                uv_animation_mask_texture: texture("uv_mask", true)?,
-                uv_animation_scroll_x_speed_factor: Some(props.float("scroll_x")),
-                uv_animation_scroll_y_speed_factor: Some(-props.float("scroll_y")),
-                uv_animation_rotation_speed_factor: Some(props.float("rotation")),
-            }),
+            toon: Some(
+                MToon {
+                    transparent_with_z_write: Some(transparent && props.is("zwrite", self.rules.zwrite_on)),
+                    render_queue_offset_number: Some(queue),
+                    shade_color_factor: Some(self.rgb(props.color("shade_color"))),
+                    shade_multiply_texture: texture("shade", true)?,
+                    shading_shift_factor: Some(-shift - (1.0 - toony)),
+                    shading_shift_texture: None,
+                    shading_toony_factor: Some(toony),
+                    gi_equalization_factor: (gi != 0.0).then_some(1.0 - gi),
+                    matcap_factor: matcap.as_ref().map(|_| [1.0; 3]),
+                    matcap_texture: matcap,
+                    parametric_rim_color_factor: Some(self.rgb(props.color("rim_color"))),
+                    rim_multiply_texture: texture("rim", true)?,
+                    rim_lighting_mix_factor: Some(props.float("rim_mix")),
+                    parametric_rim_fresnel_power_factor: Some(props.float("rim_fresnel")),
+                    parametric_rim_lift_factor: Some(props.float("rim_lift")),
+                    outline_width_mode: Some(outline_mode(&self.rules.outline_modes, props.float("outline_mode"))),
+                    outline_width_factor: Some(self.rules.outline_width_unit * props.float("outline_width")),
+                    outline_width_multiply_texture: texture("outline_width", true)?,
+                    outline_color_factor: Some(self.rgb(props.color("outline_color"))),
+                    outline_lighting_mix_factor: Some(if mixed { props.float("outline_mix") } else { 0.0 }),
+                    uv_animation_mask_texture: texture("uv_mask", true)?,
+                    uv_animation_scroll_x_speed_factor: Some(props.float("scroll_x")),
+                    uv_animation_scroll_y_speed_factor: Some(-props.float("scroll_y")),
+                    uv_animation_rotation_speed_factor: Some(props.float("rotation")),
+                }
+                .into_toon(),
+            ),
             ..base.clone()
         })
     }

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::import::Names;
 use serde_json::{Value, json};
 
+use crate::mtoon::{self, MToon};
 use crate::vrm;
 
 #[derive(Debug, thiserror::Error)]
@@ -41,8 +42,7 @@ struct MeshExtras {
 }
 
 pub const TOON: &str = "KATA_materials_toon";
-const MTOON: &str = "VRMC_materials_mtoon";
-const MTOON_SPEC_VERSION: &str = "1.0";
+pub const MTOON: &str = "VRMC_materials_mtoon";
 
 const CORE: [Semantic; 5] = [
     Semantic::Positions,
@@ -417,7 +417,7 @@ struct Library {
 }
 
 type Texture = Option<(String, Option<Sampler>)>;
-type TextureLookup<'a> = dyn Fn(&str, Option<Sampler>) -> Result<usize, Error> + 'a;
+pub type TextureLookup<'a> = dyn Fn(&str, Option<Sampler>) -> Result<usize, Error> + 'a;
 
 /// Turns each `{index}` texture reference into the image and sampler it names.
 fn name_textures(
@@ -443,7 +443,7 @@ fn name_textures(
 }
 
 /// Turns each `{image, sampler}` reference into the index of the texture that pairs them.
-fn index_textures(value: &mut Value, texture: &TextureLookup) -> Result<(), Error> {
+pub fn index_textures(value: &mut Value, texture: &TextureLookup) -> Result<(), Error> {
     match value {
         Value::Object(map) => {
             if let Some(image) = map.remove("image") {
@@ -572,8 +572,23 @@ fn read_library(
                 ))
             })
         })?;
+        let mtoon = value
+            .as_object_mut()
+            .and_then(|map| map.remove("mtoon"))
+            .map(serde_json::from_value::<MToon>)
+            .transpose()
+            .map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
         let mut material: Material =
             serde_json::from_value(value).map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
+        if let Some(mtoon) = mtoon {
+            if material.toon.is_some() {
+                report.losses.push(format!(
+                    "material {name:?}: dropped {MTOON}, as {TOON} says the same in Kata's terms"
+                ));
+            } else {
+                material.toon = Some(mtoon.into_toon());
+            }
+        }
         if let Some(toon) = &material.toon {
             registry()
                 .validate(toon)
@@ -600,11 +615,11 @@ fn read_library(
     })
 }
 
-/// The material extensions Kata keeps as fields: glTF extension, field, spec version.
+/// The material extensions Kata reads into fields: glTF extension, field, spec version. Only its own is written.
 fn material_extensions() -> [(&'static str, &'static str, &'static str); 2] {
     [
         (TOON, "toon", registry().version.as_str()),
-        (MTOON, "mtoon", MTOON_SPEC_VERSION),
+        (MTOON, "mtoon", mtoon::SPEC_VERSION),
     ]
 }
 
@@ -878,12 +893,19 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
 
 pub struct Built {
     pub root: Value,
+    textures: BTreeMap<(String, Option<Sampler>), usize>,
     pub bin: Vec<u8>,
     pub joint_nodes: Vec<usize>,
     pub part_nodes: BTreeMap<SemanticPath, usize>,
 }
 
 impl Built {
+    /// The index of the texture that pairs this image with this sampler, if any material uses the pair.
+    #[must_use]
+    pub fn texture(&self, image: &str, sampler: Option<Sampler>) -> Option<usize> {
+        self.textures.get(&(image.to_owned(), sampler)).copied()
+    }
+
     pub fn to_glb(&self) -> Result<Vec<u8>, Error> {
         let glb = Glb {
             header: Header {
@@ -924,17 +946,21 @@ fn material_json(
                 ))
             })
     })?;
-    for (extension, field, version) in material_extensions() {
-        if let Some(mut body) = value.as_object_mut().and_then(|map| map.remove(field)) {
-            body["specVersion"] = json!(version);
-            value["extensions"][extension] = body;
-        }
+    if let Some(mut body) = value.as_object_mut().and_then(|map| map.remove("toon")) {
+        body["specVersion"] = json!(registry().version);
+        value["extensions"][TOON] = body;
     }
     value["name"] = json!(name);
     Ok(value)
 }
 
-type LibraryJson = (Vec<Value>, Vec<Value>, Vec<Value>, Vec<Value>);
+struct LibraryJson {
+    materials: Vec<Value>,
+    textures: Vec<Value>,
+    images: Vec<Value>,
+    samplers: Vec<Value>,
+    index: BTreeMap<(String, Option<Sampler>), usize>,
+}
 
 fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
     let images: BTreeMap<&str, usize> = tree
@@ -973,19 +999,24 @@ fn library_json(tree: &PartTree, out: &mut Out) -> Result<LibraryJson, Error> {
         }
         texture_json.push(texture);
     }
-    let samplers = samplers.into_iter().map(sampler_json).collect();
-    Ok((materials, texture_json, image_json, samplers))
+    Ok(LibraryJson {
+        materials,
+        textures: texture_json,
+        images: image_json,
+        samplers: samplers.into_iter().map(sampler_json).collect(),
+        index: textures
+            .into_iter()
+            .map(|((image, sampler), index)| ((image.to_owned(), sampler), index))
+            .collect(),
+    })
 }
 
 fn used_extensions(tree: &PartTree) -> BTreeSet<String> {
     tree.materials
         .values()
         .flat_map(|material| {
-            let own = [(material.toon.is_some(), TOON), (material.mtoon.is_some(), MTOON)]
-                .into_iter()
-                .filter(|(used, _)| *used)
-                .map(|(_, name)| name.to_owned());
-            own.chain(extension_names(material))
+            let own = material.toon.is_some().then(|| TOON.to_owned());
+            own.into_iter().chain(extension_names(material))
         })
         .collect()
 }
@@ -1048,7 +1079,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
     }
-    let (materials, textures, images, samplers) = library_json(tree, &mut out)?;
+    let library = library_json(tree, &mut out)?;
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
         "scene": 0,
@@ -1058,10 +1089,10 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         ("nodes", nodes),
         ("meshes", meshes),
         ("skins", skins),
-        ("materials", materials),
-        ("samplers", samplers),
-        ("textures", textures),
-        ("images", images),
+        ("materials", library.materials),
+        ("samplers", library.samplers),
+        ("textures", library.textures),
+        ("images", library.images),
         ("accessors", out.accessors),
         ("bufferViews", out.views),
     ] {
@@ -1081,6 +1112,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     }
     Ok(Built {
         root,
+        textures: library.index,
         bin: out.bin,
         joint_nodes,
         part_nodes,

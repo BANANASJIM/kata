@@ -4,7 +4,7 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 A Rust kernel with a Python API and a Unix CLI over the same ops: `kata.spec()` (`kata spec`) lists them one line each, and `kata.spec("deform")` (`kata spec --name=deform`) gives one op's contract: signature, input and output schema with units and defaults, footprint, error codes and examples. Docstrings, `kata/_kata.pyi` (`pixi run stubs`) and CLI help come from that contract.
 Every op that changes a character returns an `Edit`: the new character (it passes wherever a `Character` does; `edit.value` is the character alone) with `edit.receipt`, one shape for every op: `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
-Materials (glTF PBR and MToon 1.0) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
+Materials (glTF PBR plus the `KATA_materials_toon` semantic channels, registered in `kata.default_standard()["materials"]`) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 
@@ -31,7 +31,7 @@ Kata describes every character in its own vocabulary, `kata.default_standard()` 
 Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
 
 The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `check`, `deform`, `deform_displace`, `render` and `export` use it when given none.
-Loading a VRM fills it from the file's humanoid and expressions and converts VRM 0.x MToon to MToon 1.0.
+Loading a VRM fills it from the file's humanoid and expressions and converts MToon (VRM 1.0, and VRM 0.x through MToon 1.0) to Kata's toon channels; export maps them back.
 `kata.annotate` fills the rest and normalizes: it maps joints by the source's names, names each part by role (name tokens, checked against which joints its vertices follow), adds regions and landmarks, finds and composes expressions, turns a character that faces -Z, and bakes the A-pose.
 Its report gives every joint, part, landmark and expression a status (authored, inferred, composed or missing) with confidence and evidence; `parts[].from` is the source path.
 

@@ -483,8 +483,9 @@ pub const OPS: &[OpSpec] = &[
                  ramp the material leaves out takes its class's value, then the registry default (ramp stops -0.1 \
                  shade, 0.1 base). A core field you leave out takes the initial value of a new material: \
                  baseColorFactor [1,1,1,1], metallicFactor 0, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode \
-                 OPAQUE, alphaCutoff 0.5 (MASK only), doubleSided false. Also an mtoon object (VRMC_materials_mtoon \
-                 1.0), whose absent fields take the format defaults",
+                 OPAQUE, alphaCutoff 0.5 (MASK only), doubleSided false. export writes the toon object as \
+                 VRMC_materials_mtoon 1.0 (shift = -(a+b)/2 and toony = 1-(b-a)/2 for a two-colour ramp from a to \
+                 b) and lists what MToon cannot hold",
             )
             .of(Ty::Object("Material")),
         ],

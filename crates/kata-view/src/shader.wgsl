@@ -72,9 +72,9 @@ fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
     }
     var rgb = base.rgb * mix(camera.params.x, 1.0, min(lit_front, 1.0));
     if material.shade.w > 0.5 {
-        let low = material.params.y - 1.0;
-        let high = 1.0 - material.params.y;
-        let step = clamp((lit + material.params.x - low) / (high - low), 0.0, 1.0);
+        let start = material.params.x;
+        let end = material.params.y;
+        let step = select(clamp((lit - start) / (end - start), 0.0, 1.0), select(0.0, 1.0, lit >= start), end <= start);
         let shade = material.shade.rgb * textureSampleLevel(shade_texture, texture_sampler, in.uv, 0.0).rgb;
         rgb = mix(shade, base.rgb, step);
     }

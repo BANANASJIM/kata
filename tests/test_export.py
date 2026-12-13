@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import BONES, JOINTS, MATERIAL, META, PNG, humanoid, validate
+from tests.helpers import BONES, JOINTS, MATERIAL, META, PNG, gltf_json, humanoid, validate
 
 
 def test_materials_round_trip_bit_identically(tmp_path: Path) -> None:
@@ -84,7 +84,19 @@ def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
     assert [loss for loss in report.losses if "VRMC_vrm" in loss] == [
         "dropped VRMC_vrm meta: Kata keeps the humanoid, expressions and materials"
     ]
-    assert back.materials["skin"]["mtoon"]["outlineWidthMode"] == "worldCoordinates"
+    outline = back.materials["skin"]["toon"]["outline"]
+    assert (outline["mode"], outline["unit"], outline["width"]) == ("hull", "world_mm", pytest.approx(2.0))
+    root = gltf_json(vrm)
+    assert "KATA_materials_toon" not in root["extensionsUsed"]
+    assert "VRMC_materials_mtoon" in root["extensionsUsed"]
+    mtoon = root["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert "KATA_materials_toon" not in root["materials"][0]["extensions"]
+    assert mtoon["shadeColorFactor"] == pytest.approx([0.6, 0.5, 0.5])
+    assert (mtoon["outlineWidthMode"], mtoon["outlineWidthFactor"]) == ("worldCoordinates", pytest.approx(0.002))
+    assert mtoon["shadingShiftTexture"]["scale"] == 0.5
+    assert mtoon["shadeMultiplyTexture"]["index"] == mtoon["shadingShiftTexture"]["index"]
+    assert "specVersion" in mtoon
+    assert ("converted", "material skin") in kinds
 
 
 def test_export_names_missing_bones_and_fixes() -> None:
@@ -240,3 +252,31 @@ def test_vrm_export_flags_a_palm_off_the_t_pose(across: list[float], expected: l
     manifest = receipt["manifest"]
     palms = [entry["kind"] for entry in manifest if entry["subject"] == "rest pose left palm (toward -Y)"]
     assert palms == expected
+
+
+def test_a_two_colour_ramp_exports_as_mtoon_shift_and_toony_and_survives_a_second_export(tmp_path: Path) -> None:
+    low, high = -0.235, 0.145
+    ramp = {"stops": [{"at": low, "color": "shade"}, {"at": high, "color": "base"}], "interpolation": "linear"}
+    toon = {"channels": {"shade": {"value": [0.5, 0.4, 0.3]}, "studio.fuzz": {"value": 1}}, "ramp": ramp}
+    character = humanoid().with_material("skin", {"toon": toon})
+    data, receipt = kata.export(character, "vrm1", {"bones": BONES}, META)
+    file = tmp_path / "ramp.vrm"
+    file.write_bytes(data)
+    validate(file)
+    mtoon = gltf_json(file)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert mtoon["shadingShiftFactor"] == pytest.approx(-(low + high) / 2, abs=1e-6)
+    assert mtoon["shadingToonyFactor"] == pytest.approx(1 - (high - low) / 2, abs=1e-6)
+    assert any(
+        e["kind"] == "dropped" and "studio.fuzz" in e["note"]
+        for e in receipt["manifest"]
+        if e["subject"] == "material skin"
+    )
+    back, _ = kata.load(file)
+    stops = back.materials["skin"]["toon"]["ramp"]["stops"]
+    assert [stop["at"] for stop in stops] == pytest.approx([low, high], abs=1e-6)
+    again, _ = kata.export(back, "vrm1", {"bones": BONES}, META)
+    (tmp_path / "again.vrm").write_bytes(again)
+    second = gltf_json(tmp_path / "again.vrm")["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    assert second.keys() == mtoon.keys()
+    for key in ("shadingShiftFactor", "shadingToonyFactor", "shadeColorFactor"):
+        assert second[key] == pytest.approx(mtoon[key], abs=1e-6)

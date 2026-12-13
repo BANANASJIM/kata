@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{AlphaMode, Column, Mesh, PartTree, SemanticPath, glob};
+use kata_model::{AlphaMode, Column, Mesh, OutlineMode, PartTree, SemanticPath, glob, registry};
 use serde_json::Value;
 
 use crate::recipe::{Camera, Recipe, Shape, Target};
@@ -135,6 +135,22 @@ impl<'a> Scene<'a> {
                     note(&format!("{what} is not drawn"));
                 }
             }
+            if let Some(toon) = &material.toon {
+                for (channel, value) in &toon.channels {
+                    let default = registry().channels.get(channel).and_then(|def| def.default.as_ref());
+                    let set = value.texture.is_some() || value.value.as_ref() != default;
+                    if channel != "shade" && set {
+                        note(&format!("channel {channel} is not drawn"));
+                    }
+                }
+                if toon
+                    .outline
+                    .as_ref()
+                    .is_some_and(|outline| outline.mode != OutlineMode::None)
+                {
+                    note("the outline is not drawn");
+                }
+            }
         }
         losses.into_iter().collect()
     }
@@ -148,7 +164,7 @@ fn hides(pattern: &str, path: &SemanticPath) -> bool {
         .any(|prefix| glob(pattern, prefix))
 }
 
-const IGNORED: [(&str, &str); 10] = [
+const IGNORED: [(&str, &str); 5] = [
     ("normalTexture", "the normal map"),
     ("occlusionTexture", "the occlusion map"),
     ("emissiveTexture", "emission"),
@@ -157,11 +173,6 @@ const IGNORED: [(&str, &str); 10] = [
         "pbrMetallicRoughness.metallicRoughnessTexture",
         "the metallic-roughness texture",
     ),
-    ("mtoon.shadingShiftTexture", "the shading shift texture"),
-    ("mtoon.matcapTexture", "matcap"),
-    ("mtoon.parametricRimColorFactor", "rim lighting"),
-    ("mtoon.outlineWidthMode", "the outline"),
-    ("mtoon.uvAnimationMaskTexture", "UV animation"),
 ];
 
 fn active(json: &Value, field: &str) -> bool {

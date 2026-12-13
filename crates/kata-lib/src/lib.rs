@@ -3,6 +3,7 @@ pub mod gltf;
 pub mod import;
 pub mod intersect;
 pub mod mesh;
+pub mod mtoon;
 mod pmx;
 pub mod project;
 pub mod strip;

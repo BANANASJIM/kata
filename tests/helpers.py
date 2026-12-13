@@ -67,13 +67,13 @@ META = {"name": "Synthetic", "authors": ["tests"]}
 MATERIAL = {
     "pbrMetallicRoughness": {"baseColorFactor": [1, 0.9, 0.8, 1], "baseColorTexture": {"image": "albedo"}},
     "doubleSided": True,
-    "mtoon": {
-        "shadeColorFactor": [0.6, 0.5, 0.5],
-        "shadeMultiplyTexture": {"image": "albedo"},
-        "shadingShiftTexture": {"image": "albedo", "scale": 0.5},
-        "outlineWidthMode": "worldCoordinates",
-        "outlineWidthFactor": 0.002,
-        "outlineColorFactor": [0, 0, 0],
+    "toon": {
+        "channels": {
+            "shade": {"value": [0.6, 0.5, 0.5], "texture": {"image": "albedo"}},
+            "shadow_bias": {"texture": {"image": "albedo"}, "scale": 0.5},
+            "outline.color": {"value": [0, 0, 0]},
+        },
+        "outline": {"mode": "hull", "width": 2, "unit": "world_mm"},
     },
 }
 
