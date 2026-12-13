@@ -255,3 +255,25 @@ impl Camera {
             .collect()
     }
 }
+
+impl Camera {
+    /// The world point at `pixel` (window coordinates, pixel centres at .5) that lies `depth` along the forward axis.
+    #[must_use]
+    pub fn unproject(&self, pixel: [f32; 2], depth: f32) -> [f32; 3] {
+        let inverse = self.matrix().inverse();
+        #[allow(clippy::cast_precision_loss)]
+        let [width, height] = [self.window[2] as f32, self.window[3] as f32];
+        let ndc = [
+            (pixel[0] / width).mul_add(2.0, -1.0),
+            (pixel[1] / height).mul_add(-2.0, 1.0),
+        ];
+        let at = |z: f32| {
+            let point = inverse * Vec4::new(ndc[0], ndc[1], z, 1.0);
+            point.truncate() / point.w
+        };
+        let (near, far) = (at(0.0), at(1.0));
+        let (eye, forward) = (Vec3::from(self.eye), Vec3::from(self.forward));
+        let (low, high) = ((near - eye).dot(forward), (far - eye).dot(forward));
+        (near + (far - near) * ((depth - low) / (high - low))).to_array()
+    }
+}

@@ -69,6 +69,11 @@ __all__ = [
     "render_video",
     "resources",
     "retarget",
+    "review",
+    "review_depth",
+    "review_metrics",
+    "review_overlay",
+    "review_relief",
     "sources",
     "spec",
     "strip",
@@ -373,6 +378,57 @@ def anatomy_overlay(
     size: Sequence[int] | None = None,
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def review_depth(
+    character: Character,
+    reference: Character,
+    *,
+    view: str | Mapping[str, Any] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    layers: Mapping[str, Sequence[str]] | None = None,
+    scale: float | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def review_overlay(
+    character: Character,
+    reference: Character,
+    *,
+    view: str | Mapping[str, Any] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    layers: Mapping[str, Sequence[str]] | None = None,
+    features: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def review_metrics(
+    character: Character,
+    reference: Character,
+    *,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    layers: Mapping[str, Sequence[str]] | None = None,
+    features: Mapping[str, Sequence[str]] | None = None,
+    scale: float | None = None,
+) -> dict[str, Any]: ...
+def review_relief(
+    character: Character,
+    *,
+    view: str | Mapping[str, Any] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    hide: Sequence[str] | None = None,
+) -> bytes: ...
+def review(
+    character: Character,
+    reference: Character | None = None,
+    *,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    layers: Mapping[str, Sequence[str]] | None = None,
+    features: Mapping[str, Sequence[str]] | None = None,
+    scale: float | None = None,
+    hide: Sequence[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,

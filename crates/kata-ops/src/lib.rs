@@ -9,6 +9,7 @@ pub mod param;
 mod primitives;
 mod receipt;
 mod resources;
+pub mod review;
 mod spec;
 mod validate;
 mod verify;
@@ -649,7 +650,18 @@ pub fn recipe_arg(value: &Value) -> Result<Recipe, Error> {
     value.as_str().map_or_else(|| recipe_value(value.clone()), recipe)
 }
 
-pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
+pub fn view(tree: &PartTree, recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
+    view_through(tree, recipe, overrides, pose, None)
+}
+
+/// [`view`] from the camera of another render, so the two compare pixel for pixel; a bone target is not resolved then.
+pub fn view_through(
+    tree: &PartTree,
+    mut recipe: Recipe,
+    overrides: &Overrides,
+    pose: Option<&Pose>,
+    camera: Option<&kata_view::Camera>,
+) -> Result<Render, Error> {
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
     let mut defaults = vec!["shading: the bundled light, ambient, base and background".to_owned()];
     if overrides.size.is_none() {
@@ -674,6 +686,14 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
         .transpose()?;
     let tree = posed.as_ref().unwrap_or(tree);
     let positions = kata_kernel::evaluate(tree);
+    if camera.is_some()
+        && matches!(
+            recipe.target,
+            kata_view::Target::Bone(_) | kata_view::Target::BoneSphere(_)
+        )
+    {
+        recipe.target = kata_view::Target::Whole;
+    }
     if let kata_view::Target::Bone(bone) | kata_view::Target::BoneSphere(bone) = &recipe.target {
         let [min, max] = bone_bounds(
             tree,
@@ -699,7 +719,7 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
             (path, kata_view::Geometry { positions, normals })
         })
         .collect();
-    let mut render = kata_view::render(tree, &geometry, &recipe, &options)?;
+    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, camera)?;
     render.defaults = defaults;
     Ok(render)
 }

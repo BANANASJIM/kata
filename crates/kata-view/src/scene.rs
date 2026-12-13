@@ -153,7 +153,8 @@ impl<'a> Scene<'a> {
     }
 }
 
-fn hides(pattern: &str, path: &SemanticPath) -> bool {
+#[must_use]
+pub fn hides(pattern: &str, path: &SemanticPath) -> bool {
     let text = path.as_str();
     text.match_indices('.')
         .map(|(at, _)| &text[..at])

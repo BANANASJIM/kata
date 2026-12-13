@@ -3,6 +3,7 @@ mod gpu;
 mod highlight;
 mod image;
 mod recipe;
+mod review;
 mod scene;
 mod sheet;
 
@@ -19,6 +20,8 @@ pub use recipe::{
 
 pub use canvas::{Canvas, Overlay};
 pub use highlight::Tally;
+pub use review::{Difference, FeatureReport, Picture, Settings as ReviewSettings, mask, measure, overlay, relief};
+pub use scene::hides as selects;
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
@@ -49,6 +52,8 @@ pub enum Error {
     NoPng(&'static str),
     #[error("{0}")]
     Gpu(String),
+    #[error("{0}")]
+    Review(String),
     #[error("image: {0}")]
     Image(String),
 }
@@ -121,6 +126,17 @@ pub fn render(
     recipe: &Recipe,
     options: &Options,
 ) -> Result<Render, Error> {
+    render_through(tree, geometry, recipe, options, None)
+}
+
+/// Like [`render`], but from `camera` when given, so two renders compare pixel for pixel; its far plane follows the scene.
+pub fn render_through(
+    tree: &PartTree,
+    geometry: &BTreeMap<SemanticPath, Geometry>,
+    recipe: &Recipe,
+    options: &Options,
+    camera: Option<&Camera>,
+) -> Result<Render, Error> {
     let [width, height] = options.size;
     let window = options.crop.unwrap_or([0, 0, width, height]);
     let [x, y, crop_width, crop_height] = window;
@@ -129,7 +145,10 @@ pub fn render(
         return Err(Error::Window(options.size, options.crop));
     }
     let scene = Scene::new(tree, geometry, recipe)?;
-    let mut camera = Camera::fit(recipe, scene.shape, options.size, window)?;
+    let mut camera = match camera {
+        Some(camera) => *camera,
+        None => Camera::fit(recipe, scene.shape, options.size, window)?,
+    };
     camera.far = scene.far(&camera);
     let drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
     let background = options.shading.background.map(image::byte);

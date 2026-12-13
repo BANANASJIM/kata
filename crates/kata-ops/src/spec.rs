@@ -3,7 +3,9 @@ use kata_model::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, resources, verify};
+use crate::{
+    ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, resources, review, verify,
+};
 
 pub const fn param(name: &'static str, help: &'static str) -> Param {
     Param::new(name, help)
@@ -130,6 +132,11 @@ pub const OPS: &[OpSpec] = &[
     anatomy::DEFINITIONS,
     anatomy::EXTRACT,
     anatomy::OVERLAY,
+    review::DEPTH_OP,
+    review::OVERLAY_OP,
+    review::METRICS_OP,
+    review::RELIEF_OP,
+    review::REVIEW_OP,
     verify::VERIFY,
     conform::CONFORM,
     conform::DEFAULT_STANDARD,

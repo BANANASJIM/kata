@@ -1271,6 +1271,186 @@ fn anatomy<'py>(
     to_python(py, &report)
 }
 
+type Groups = BTreeMap<String, Vec<String>>;
+
+/// The owned arguments of a review op, which a `kata_ops::review::Request` borrows.
+struct ReviewArgs {
+    views: Option<Vec<serde_json::Value>>,
+    layers: Option<Groups>,
+    features: Option<Groups>,
+    hide: Option<Vec<String>>,
+    size: Option<[u32; 2]>,
+    backend: Option<kata_ops::Backend>,
+    scale: Option<f32>,
+}
+
+impl ReviewArgs {
+    fn request<'a>(&'a self, reference: Option<&'a Character>) -> kata_ops::review::Request<'a> {
+        kata_ops::review::Request {
+            reference: reference.map(|character| &character.0),
+            views: self.views.as_deref(),
+            size: self.size,
+            backend: self.backend,
+            features: self.features.as_ref(),
+            layers: self.layers.as_ref(),
+            scale: self.scale,
+            hide: self.hide.as_deref(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn review_args(
+    views: Option<Vec<Bound<'_, PyAny>>>,
+    layers: Option<&Bound<'_, PyAny>>,
+    features: Option<&Bound<'_, PyAny>>,
+    hide: Option<Vec<String>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    scale: Option<f32>,
+) -> PyResult<ReviewArgs> {
+    Ok(ReviewArgs {
+        views: views
+            .map(|views| {
+                views
+                    .iter()
+                    .map(|view| from_python(view, "view"))
+                    .collect::<PyResult<_>>()
+            })
+            .transpose()?,
+        layers: from_python_opt(layers, "layers")?,
+        features: from_python_opt(features, "features")?,
+        hide,
+        size,
+        backend: backend_value(backend)?,
+        scale,
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, reference, *, view=None, size=None, backend=None, layers=None, scale=None))]
+#[allow(clippy::too_many_arguments)]
+fn review_depth<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: &Character,
+    view: Option<&Bound<'py, PyAny>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    layers: Option<&Bound<'py, PyAny>>,
+    scale: Option<f32>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let args = review_args(
+        view.map(|view| vec![view.clone()]),
+        layers,
+        None,
+        None,
+        size,
+        backend,
+        scale,
+    )?;
+    let (png, data) = py
+        .detach(|| kata_ops::review::depth(&character.0, &args.request(Some(reference))))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, reference, *, view=None, size=None, backend=None, layers=None, features=None))]
+#[allow(clippy::too_many_arguments)]
+fn review_overlay<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: &Character,
+    view: Option<&Bound<'py, PyAny>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    layers: Option<&Bound<'py, PyAny>>,
+    features: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let args = review_args(
+        view.map(|view| vec![view.clone()]),
+        layers,
+        features,
+        None,
+        size,
+        backend,
+        None,
+    )?;
+    let (png, data) = py
+        .detach(|| kata_ops::review::overlay(&character.0, &args.request(Some(reference))))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, reference, *, views=None, size=None, backend=None, layers=None, features=None, scale=None))]
+#[allow(clippy::too_many_arguments)]
+fn review_metrics<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: &Character,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    layers: Option<&Bound<'py, PyAny>>,
+    features: Option<&Bound<'py, PyAny>>,
+    scale: Option<f32>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let args = review_args(views, layers, features, None, size, backend, scale)?;
+    let data = py
+        .detach(|| kata_ops::review::metrics(&character.0, &args.request(Some(reference))))
+        .map_err(error)?;
+    to_python(py, &data)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, *, view=None, size=None, backend=None, hide=None))]
+fn review_relief<'py>(
+    py: Python<'py>,
+    character: &Character,
+    view: Option<&Bound<'py, PyAny>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    hide: Option<Vec<String>>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let args = review_args(
+        view.map(|view| vec![view.clone()]),
+        None,
+        None,
+        hide,
+        size,
+        backend,
+        None,
+    )?;
+    let png = py
+        .detach(|| kata_ops::review::relief(&character.0, &args.request(None)))
+        .map_err(error)?;
+    Ok(PyBytes::new(py, &png))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, reference=None, *, views=None, size=None, backend=None, layers=None, features=None, scale=None, hide=None))]
+#[allow(clippy::too_many_arguments)]
+fn review<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: Option<&Character>,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    layers: Option<&Bound<'py, PyAny>>,
+    features: Option<&Bound<'py, PyAny>>,
+    scale: Option<f32>,
+    hide: Option<Vec<String>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let args = review_args(views, layers, features, hide, size, backend, scale)?;
+    let (png, data) = py
+        .detach(|| kata_ops::review::review(&character.0, &args.request(reference)))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
 #[pyfunction]
 #[pyo3(signature = (character, report, views=None, size=None, backend=None, standard=None))]
 fn anatomy_overlay<'py>(
@@ -2016,6 +2196,11 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(anatomy, module)?)?;
     module.add_function(wrap_pyfunction!(anatomy_standard, module)?)?;
     module.add_function(wrap_pyfunction!(anatomy_overlay, module)?)?;
+    module.add_function(wrap_pyfunction!(review_depth, module)?)?;
+    module.add_function(wrap_pyfunction!(review_overlay, module)?)?;
+    module.add_function(wrap_pyfunction!(review_metrics, module)?)?;
+    module.add_function(wrap_pyfunction!(review_relief, module)?)?;
+    module.add_function(wrap_pyfunction!(review, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;

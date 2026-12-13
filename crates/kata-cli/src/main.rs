@@ -194,6 +194,45 @@ const VERBS: &[Verb] = &[
         flags: &["target", "parts", "hints", "standard"],
     },
     Verb {
+        words: "review depth",
+        ops: &["review_depth", "load"],
+        positional: &["file", "reference", "png"],
+        flags: &["view", "size", "backend", "layers", "scale"],
+    },
+    Verb {
+        words: "review overlay",
+        ops: &["review_overlay", "load"],
+        positional: &["file", "reference", "png"],
+        flags: &["view", "size", "backend", "layers", "features"],
+    },
+    Verb {
+        words: "review metrics",
+        ops: &["review_metrics", "load"],
+        positional: &["file", "reference"],
+        flags: &["views", "size", "backend", "layers", "features", "scale"],
+    },
+    Verb {
+        words: "review relief",
+        ops: &["review_relief", "load"],
+        positional: &["file", "png"],
+        flags: &["view", "size", "backend", "hide"],
+    },
+    Verb {
+        words: "review run",
+        ops: &["review", "load"],
+        positional: &["file", "png"],
+        flags: &[
+            "reference",
+            "views",
+            "size",
+            "backend",
+            "layers",
+            "features",
+            "scale",
+            "hide",
+        ],
+    },
+    Verb {
         words: "anatomy overlay",
         ops: &["anatomy_overlay", "load"],
         positional: &["file", "png"],
@@ -576,6 +615,9 @@ fn run(args: &[String]) -> Result<String, Failure> {
             face(verb.words, &load(positional[0])?, &positional, &flags)?
         }
         "anatomy standard" => kata_ops::anatomy::bundled()?,
+        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" => {
+            review(verb.words, &load(positional[0])?, &positional, &flags, &load)?
+        }
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
@@ -778,6 +820,71 @@ fn param(
         )?,
         _ => unreachable!("param verb"),
     })
+}
+
+fn review(
+    words: &str,
+    tree: &PartTree,
+    files: &[&str],
+    flags: &BTreeMap<&str, String>,
+    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
+    let reference = match words {
+        "review depth" | "review overlay" | "review metrics" => Some(load(files[1])?),
+        "review run" => flags.get("reference").map(|file| load(file)).transpose()?,
+        _ => None,
+    };
+    let view: Option<Value> = flags
+        .get("view")
+        .map(|text| {
+            if inline(text) {
+                kata_ops::from_json("--view", text)
+            } else {
+                Ok(Value::String(text.clone()))
+            }
+        })
+        .transpose()?;
+    let views: Option<Vec<Value>> = match view {
+        Some(view) => Some(vec![view]),
+        None => json_flag(flags, "views")?,
+    };
+    let (layers, features, hide) = (
+        json_flag(flags, "layers")?,
+        json_flag(flags, "features")?,
+        json_flag::<Vec<String>>(flags, "hide")?,
+    );
+    let request = kata_ops::review::Request {
+        reference: reference.as_ref(),
+        views: views.as_deref(),
+        size: json_flag(flags, "size")?,
+        backend: named(flags, "backend")?,
+        features: features.as_ref(),
+        layers: layers.as_ref(),
+        scale: flags
+            .get("scale")
+            .map(|scale| {
+                scale
+                    .parse()
+                    .map_err(|_| Failure::Usage(format!("--scale={scale} is not a number")))
+            })
+            .transpose()?,
+        hide: hide.as_deref(),
+    };
+    Ok(match words {
+        "review depth" => written_png(files[2], kata_ops::review::depth(tree, &request)?)?,
+        "review overlay" => written_png(files[2], kata_ops::review::overlay(tree, &request)?)?,
+        "review metrics" => kata_ops::review::metrics(tree, &request)?,
+        "review relief" => {
+            write(files[1], &kata_ops::review::relief(tree, &request)?)?;
+            Value::Null
+        }
+        _ => written_png(files[1], kata_ops::review::review(tree, &request)?)?,
+    })
+}
+
+fn written_png(file: &str, (png, data): (Vec<u8>, Value)) -> Result<Value, Failure> {
+    write(file, &png)?;
+    Ok(data)
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
