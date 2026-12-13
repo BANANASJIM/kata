@@ -4,6 +4,7 @@ use image::{Rgba, RgbaImage};
 use crate::Error;
 use crate::image::encode_png;
 
+#[derive(Clone)]
 pub struct Tile {
     pub image: RgbaImage,
     pub marks: Vec<([f32; 2], [u8; 4])>,

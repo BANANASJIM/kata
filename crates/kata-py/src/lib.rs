@@ -1080,10 +1080,15 @@ fn render(
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
         .map_err(error)?;
     let [width, height] = inner.size.map(|side| side as usize);
-    let wanted = channels.unwrap_or_else(|| kata_ops::Channel::ALL.map(|channel| channel.name().to_owned()).to_vec());
+    let wanted = channels.unwrap_or_else(|| {
+        kata_ops::Channel::DEFAULT
+            .map(|channel| channel.name().to_owned())
+            .to_vec()
+    });
     let arrays = PyDict::new(py);
     for name in wanted {
         let array = match name.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))? {
+            kata_ops::Channel::Present => owned(py, inner.present().as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
@@ -2052,6 +2057,47 @@ fn export_preview<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature=(character,reference,views,*,variants=None,size=None,backend=None,mapping=None,channel=None))]
+#[allow(clippy::too_many_arguments)]
+fn shading_sheet<'py>(
+    py: Python<'py>,
+    character: &Character,
+    reference: &Character,
+    views: &Bound<'py, PyAny>,
+    variants: Option<BTreeMap<String, Py<Character>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    channel: Option<&str>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let recipes = from_python::<Vec<serde_json::Value>>(views, "views")?;
+    let request = kata_ops::Overrides {
+        size,
+        backend: backend_value(backend)?,
+        mapping: from_python_opt(mapping, "mapping")?,
+        ..Default::default()
+    };
+    let variants = variants.unwrap_or_default();
+    let rows = variants
+        .iter()
+        .map(|(name, c)| (name.as_str(), &c.get().0))
+        .collect::<Vec<_>>();
+    let (png, report) = py
+        .detach(|| {
+            kata_ops::shading::shading_sheet(
+                &character.0,
+                &reference.0,
+                &recipes,
+                &rows,
+                &request,
+                channel.unwrap_or("color"),
+            )
+        })
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
+}
+
+#[pyfunction]
 fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
 }
@@ -2761,6 +2807,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(default_shading, module)?)?;
     module.add_function(wrap_pyfunction!(export_preview, module)?)?;
+    module.add_function(wrap_pyfunction!(shading_sheet, module)?)?;
     module.add_function(wrap_pyfunction!(face_threshold, module)?)?;
     module.add_function(wrap_pyfunction!(outline_normals, module)?)?;
     module.add_function(wrap_pyfunction!(light_sweep, module)?)?;

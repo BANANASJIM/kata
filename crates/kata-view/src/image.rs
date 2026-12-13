@@ -17,12 +17,55 @@ pub fn encode_png(
 }
 
 impl Render {
+    /// Optional display pass. Work in linear light, including the Gaussian spread.
+    /// Never feed display pixels back into coverage, material comparisons or picking.
+    #[must_use]
+    pub fn present(&self) -> std::borrow::Cow<'_, [[u8; 4]]> {
+        let Some(style) = self.recipe.present else {
+            return (&self.color[..]).into();
+        };
+        let gain = style.tint.unwrap_or([1.; 3]).map(|v| v * style.exposure.exp2());
+        let mut rgb: Vec<[f32; 3]> = self
+            .linear
+            .iter()
+            .map(|pixel| std::array::from_fn(|i| pixel[i] * gain[i]))
+            .collect();
+        if let Some(bloom) = style.bloom {
+            let [w, h] = self.size;
+            let bright = ::image::Rgb32FImage::from_raw(
+                w,
+                h,
+                rgb.as_flattened()
+                    .iter()
+                    .map(|x| (x - bloom.threshold).max(0.))
+                    .collect(),
+            )
+            .expect("frame size");
+            let glow = ::image::imageops::blur(&bright, bloom.sigma);
+            for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow.as_raw()) {
+                *dst = src.mul_add(bloom.strength, *dst);
+            }
+        }
+        rgb.into_iter()
+            .map(|pixel| {
+                let [r, g, b] = pixel.map(|x| byte(encode(x)));
+                [r, g, b, 255]
+            })
+            .collect::<Vec<_>>()
+            .into()
+    }
+
     pub fn png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
         let (kind, depth, bytes) = match channel {
             Channel::Color => (
                 png::ColorType::Rgba,
                 png::BitDepth::Eight,
                 self.color.as_flattened().to_vec(),
+            ),
+            Channel::Present => (
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                self.present().as_flattened().to_vec(),
             ),
             Channel::Linear => return Err(Error::NoPng(Channel::Linear.name())),
             Channel::Normal => (png::ColorType::Rgba, png::BitDepth::Eight, self.normal_bytes()),
@@ -38,19 +81,20 @@ impl Render {
 
     #[must_use]
     pub fn rgb(&self, channel: Channel, palette: &[[u8; 3]]) -> Vec<u8> {
+        let display = (channel == Channel::Present).then(|| self.present());
         let background = self.options.shading.background.map(byte);
         let span = self.camera.far - self.camera.near;
         self.id
             .iter()
             .enumerate()
             .flat_map(|(pixel, id)| {
-                if id[0] < 0 && !matches!(channel, Channel::Color | Channel::Linear) {
+                if id[0] < 0 && !matches!(channel, Channel::Color | Channel::Linear | Channel::Present) {
                     return background;
                 }
                 let part = usize::try_from(id[0]).unwrap_or_default();
                 match channel {
-                    Channel::Color | Channel::Linear => {
-                        let [red, green, blue, _] = self.color[pixel];
+                    Channel::Color | Channel::Linear | Channel::Present => {
+                        let [red, green, blue, _] = display.as_deref().unwrap_or(&self.color)[pixel];
                         [red, green, blue]
                     }
                     Channel::Depth => [byte(1.0 - (self.depth[pixel] - self.camera.near) / span); 3],

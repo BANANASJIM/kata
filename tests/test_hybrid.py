@@ -182,3 +182,83 @@ def test_profile_preview_and_readback(profile: str, program: str, tmp_path: Path
     assert not any(report["materials"]["preview_to_readback"].values())
     loss = next(item for item in report["manifest"] if item.get("semantic") == "face.threshold")
     assert (loss["profile"], loss["parts"], loss["material"]) == (profile, ["head.face"], "head.face.face")
+
+
+def test_inspect_specular_matcap_rim_and_hair() -> None:
+    for model in ("step", "ggx"):
+        c = sample(channels={"specular": {"value": model}, "spec_strength": {"value": 0.5}})
+        assert draw(c, "debug.specular").channels["linear"][24, 24, 0] > 0
+    c = sample(
+        channels={
+            "matcap": {"value": [0.6, 0.5, 0.4]},
+            "matcap_mask": {"value": 0.5},
+            "rim.color": {"value": [1, 0, 0]},
+            "rim.lift": {"value": 1},
+        }
+    )
+    np.testing.assert_allclose(draw(c, "debug.matcap").channels["linear"][24, 24, :3], [0.3, 0.25, 0.2], atol=0.002)
+    np.testing.assert_allclose(draw(c, "debug.rim").channels["linear"][24, 24, :3], [1, 0, 0], atol=0.002)
+    hair = sample(**{"class": "hair"})
+    band = draw(hair, "debug.hair_band").channels["linear"]
+    assert band[:, 24, 0].max() > 0.8
+    assert band[24, 24, 0] == 0
+
+
+def test_oblique_iris_parallax_and_highlight_motion() -> None:
+    gradient = png([[(i * 8, 0, 0, 255) for i in range(32)]])
+    c = sample().with_image("iris", gradient, "image/png")
+    texture = {"image": "iris"}
+
+    def red(channels: dict[str, Any], time: float = 0) -> float:
+        mat = {
+            "pbrMetallicRoughness": {"baseColorTexture": texture},
+            "toon": {"channels": {"eye.layer": {"value": "iris"}, "eye.depth": {"value": 0.22}, **channels}},
+        }
+        r = kata.render(
+            c.with_material("surface", mat), "yaw_p45", lighting=KEY | {"time": time}, size=(48, 48), backend="cpu"
+        )
+        return float(r.channels["linear"][24, 24, 0])
+
+    flat = red({})
+    offset = red({"eye.parallax": {"value": "offset"}})
+    assert abs(offset - flat) > 0.05
+    assert red({"eye.parallax": {"value": "pom"}}) == pytest.approx(offset, abs=0.002)
+    shine = {
+        "eye.highlight": {"texture": texture},
+        "eye.amplitude": {"value": 0.6},
+        "eye.animation": {"value": "flash"},
+    }
+    assert red(shine, 0.125) > red(shine) > flat
+    assert red(shine | {"eye.highlight_follow": {"value": "light"}}) < red(shine)
+    assert red(shine | {"iris_mask": {"value": 0}}) < red(shine)
+
+
+def test_present_is_separate_and_variants_share_each_camera() -> None:
+    c = sample(channels={"matcap": {"value": [1.5, 0, 0]}})
+    display = {"exposure": -1, "tint": [1, 0.8, 0.5], "bloom": {"threshold": 0.6, "sigma": 3, "strength": 0.5}}
+    recipe = {"base": "front", "present": display}
+    r = kata.render(
+        c,
+        recipe,
+        size=(48, 48),
+        backend="cpu",
+        lighting=KEY,
+        channels=["color", "id", "normal", "depth", "linear", "present"],
+    )
+    plain = draw(c)
+    for name, pixels in plain.channels.items():
+        np.testing.assert_array_equal(r.channels[name], pixels)
+    assert r.png("present") != r.png("color")
+    assert r.channels["present"][0, 24, 0] > r.channels["present"][0, 24, 1]
+    sheet, report = kata.shading_sheet(
+        c,
+        sample(),
+        [recipe, "yaw_p30"],
+        variants={"alternative": sample()},
+        size=(48, 48),
+        backend="cpu",
+        channel="present",
+    )
+    assert struct.unpack_from(">II", sheet, 16) == (192, 96)
+    assert report["columns"] == ["reference", "current", "alternative", "difference"]
+    assert len(report["cameras"]) == 2

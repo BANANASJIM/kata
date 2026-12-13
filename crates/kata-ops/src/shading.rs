@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use kata_model::{JSON_TY, OpSpec, Param, Ty};
+use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 use kata_view::{ABI, ABI_SOURCE, LIGHTS, Program};
 use serde_json::{Map, Value, json};
 
@@ -103,6 +103,7 @@ const RECIPE: Param =
     param("recipe", "fixed camera recipe name or value, as for render").of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]));
 const SIZE: Param = param("size", "tile width and height in pixels")
     .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+    .unit("px")
     .optional()
     .keyword();
 const BACKEND: Param = param("backend", "same Vulkan backend as render")
@@ -118,7 +119,7 @@ pub const FACE_THRESHOLD: OpSpec=op(
 ).returns(EDIT_TY).errors(&["unknown_part","invalid_input","render","bundled_data"]);
 
 pub const OUTLINE_NORMALS:OpSpec=op("outline_normals","Bake angle-weighted normals across equal positions in one part. Optional region multipliers write _KATA_OUTLINE_WIDTH, smallest wins at shared vertices.",
-    &[CHARACTER,PATH,param("widths","region to width multiplier. None preserves existing widths").of(Ty::Map(&Ty::Float)).optional().keyword()],&["parts"]
+    &[CHARACTER,PATH,param("widths","region to width multiplier. None preserves existing widths").of(Ty::Map(&Ty::Float)).unit("ratio").optional().keyword()],&["parts"]
 ).returns(EDIT_TY).errors(&["unknown_part","invalid_input"]);
 
 pub const LIGHT_SWEEP:OpSpec=op("light_sweep","Return (PNG contact sheet, report) for a fixed camera with one row per pitch. The shadow fraction is mean hybrid shadow weight on visible pixels of path.",
@@ -369,4 +370,60 @@ pub fn export_preview(
         "preview_to_readback_pixels":changed(&mapped,&readback)
     });
     Ok((kata_view::sheet(&tiles, tiles.len(), 0)?, report))
+}
+
+pub const SHADING_SHEET:OpSpec=op("shading_sheet",
+    "One locked camera per view. Each row shows reference, current, variants by name, and absolute current/reference RGB difference. Returns (PNG, report).",
+    &[CHARACTER,param("reference","character setting each camera").of(CHARACTER_TY),
+    param("views","recipe names or values, one per row").of(Ty::List(&Ty::Union(&[Ty::Str,Ty::Object("Recipe")]))),
+    param("variants","named characters with alternative materials, geometry, poses or expressions").of(Ty::Map(&CHARACTER_TY)).optional().keyword(),
+    SIZE,BACKEND,MAPPING.optional().keyword(),param("channel","color for material review (default), present for final display").of(Ty::Choice(&["color","present"])).optional().keyword()],
+    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["invalid_input","render","bundled_data","unknown_name"]);
+
+pub fn shading_sheet(
+    tree: &PartTree,
+    reference: &PartTree,
+    views: &[Value],
+    variants: &[(&str, &PartTree)],
+    request: &Overrides,
+    channel: &str,
+) -> Result<(Vec<u8>, Value), Error> {
+    if views.is_empty() || !matches!(channel, "color" | "present") {
+        return Err(input("supply at least one view and choose color or present"));
+    }
+    let mut tiles = Vec::new();
+    let mut cameras = Vec::new();
+    let mut columns = vec!["reference", "current"];
+    columns.extend(variants.iter().map(|(name, _)| *name));
+    columns.push("difference");
+    for view in views {
+        let recipe = crate::recipe_arg(view)?;
+        let draw = |character, camera| {
+            let image = view_through(character, recipe.clone(), request, None, camera)?;
+            let pixels = if channel == "present" {
+                image.present().into_owned()
+            } else {
+                image.color
+            };
+            Ok::<_, Error>((image.camera, Tile::new(image.size, &pixels)))
+        };
+        let (camera, base) = draw(reference, None)?;
+        cameras.push(camera);
+        let (_, current) = draw(tree, Some(&camera))?;
+        let mut difference = base.clone();
+        for (dst, pixel) in difference.image.pixels_mut().zip(current.image.pixels()) {
+            for i in 0..3 {
+                dst[i] = dst[i].abs_diff(pixel[i]);
+            }
+        }
+        tiles.extend([base, current]);
+        for (_, variant) in variants {
+            tiles.push(draw(variant, Some(&camera))?.1);
+        }
+        tiles.push(difference);
+    }
+    Ok((
+        kata_view::sheet(&tiles, columns.len(), 0)?,
+        json!({"columns":columns,"cameras":cameras,"channel":channel}),
+    ))
 }

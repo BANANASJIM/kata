@@ -96,6 +96,7 @@ __all__ = [
     "sculpt",
     "sculpt_layers",
     "soft_select",
+    "shading_sheet",
     "sources",
     "spec",
     "strip",
@@ -540,6 +541,17 @@ def export_preview(
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def shading_sheet(
+    character: Character,
+    reference: Character,
+    views: Sequence[str | Mapping[str, Any]],
+    *,
+    variants: Mapping[str, Character] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    channel: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,

@@ -160,6 +160,7 @@ pub const OPS: &[OpSpec] = &[
     shading::OUTLINE_NORMALS,
     shading::LIGHT_SWEEP,
     shading::EXPORT_PREVIEW,
+    shading::SHADING_SHEET,
     verify::VERIFY,
     triage::TRIAGE,
     conform::CONFORM,
@@ -675,7 +676,7 @@ pub const OPS: &[OpSpec] = &[
                  program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
                  under it], highlight: [check findings to colour by kind, with a legend], lighting: as the lighting \
                  argument, outline: {unit: screen_ratio | world_mm, scale}, how this camera will scale outline \
-                 widths (kept for the outline pass, not drawn yet)}, or {base: NAME, ...fields to change}; geometry \
+                 widths, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, sigma in px, strength}}}, or {base: NAME, ...fields to change}; geometry \
                  nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
                  the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
                  judging a character, lit by the character lighting",
@@ -738,11 +739,11 @@ pub const OPS: &[OpSpec] = &[
             MAPPING.optional().keyword(),
             param(
                 "channels",
-                "which of color, linear, depth, normal, id to return in Python, None for all five; color is the \
+                "color, linear, depth, normal, id and opt-in present (display transform) in Python, None for the first five. color is the \
                  8-bit sRGB preview of linear, the float32 linear RGBA the lights give, before any tone mapping; \
                  the CLI writes one PNG, chosen with --channel",
             )
-            .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "normal", "id"])))
+            .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "normal", "id", "present"])))
             .optional()
             .keyword(),
             param(
@@ -762,7 +763,7 @@ pub const OPS: &[OpSpec] = &[
             .keyword(),
             param(
                 "shading",
-                "the shading program: a built-in name from default_shading() (hybrid, the default, cel, pbr, debug.<input semantic or effect>, toon: a two-tone \
+                "the shading program: a built-in name from default_shading() (hybrid, the default, cel, pbr, mtoon, debug.<input semantic or effect>, toon: a two-tone \
                  ramp; clay: one matte colour for judging the surface; flat: the base colour unlit), or a program \
                  from load_shading; None keeps the recipe's, or the bundled one. The summary's program gives its \
                  name and reads, and coverage per material the data it leaves unread (losses) and the defaults its \

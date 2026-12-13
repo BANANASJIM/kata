@@ -29,8 +29,8 @@ pub use program::{
     ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options, OutlineScale,
-    Projection, Recipe, Rim, Shading, Shape, Site, Target,
+    Aim, Backend, Bloom, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options,
+    OutlineScale, Present, Projection, Recipe, Rim, Shading, Shape, Site, Target,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -86,6 +86,7 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Color,
+    Present,
     Linear,
     Depth,
     Normal,
@@ -93,12 +94,21 @@ pub enum Channel {
 }
 
 impl Channel {
-    pub const ALL: [Self; 5] = [Self::Color, Self::Linear, Self::Depth, Self::Normal, Self::Id];
+    pub const ALL: [Self; 6] = [
+        Self::Color,
+        Self::Linear,
+        Self::Depth,
+        Self::Normal,
+        Self::Id,
+        Self::Present,
+    ];
+    pub const DEFAULT: [Self; 5] = [Self::Color, Self::Linear, Self::Depth, Self::Normal, Self::Id];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Color => "color",
+            Self::Present => "present",
             Self::Linear => "linear",
             Self::Depth => "depth",
             Self::Normal => "normal",
@@ -177,6 +187,17 @@ pub struct ProgramSummary {
     pub reads: Reads,
 }
 
+fn check_display(recipe: &Recipe) -> Result<(), Error> {
+    if let Some(bloom) = recipe.present.and_then(|p| p.bloom)
+        && (!bloom.sigma.is_normal() || bloom.sigma <= 0. || bloom.threshold < 0. || bloom.strength < 0.)
+    {
+        return Err(Error::Review(
+            "present.bloom needs positive sigma in pixels and nonnegative strength and threshold".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Like [`render`], with what [`Setup`] gives.
 pub fn render_through(
     tree: &PartTree,
@@ -192,6 +213,7 @@ pub fn render_through(
     if crop_width == 0 || crop_height == 0 || !fits(x, crop_width, width) || !fits(y, crop_height, height) {
         return Err(Error::Window(options.size, options.crop));
     }
+    check_display(recipe)?;
     let scene = Scene::new(tree, geometry, recipe)?;
     let mut camera = match setup.camera {
         Some(camera) => *camera,

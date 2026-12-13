@@ -30,6 +30,25 @@ pub struct Recipe {
     pub lighting: Option<LightingChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<OutlineScale>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub present: Option<Present>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Present {
+    #[serde(default)]
+    pub exposure: f32,
+    pub tint: Option<[f32; 3]>,
+    pub bloom: Option<Bloom>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bloom {
+    pub threshold: f32,
+    pub sigma: f32,
+    pub strength: f32,
 }
 
 /// A lighting by its name in `options.lighting`, or given in full.
@@ -97,7 +116,7 @@ pub struct Rim {
 }
 
 /// How a camera scales outline widths: `screen_ratio` keeps their pixel width over distance and field of view,
-/// `world_mm` keeps their size on the model. Kept for the outline pass.
+/// `world_mm` keeps their size on the model.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutlineScale {
