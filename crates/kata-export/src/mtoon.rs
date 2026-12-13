@@ -10,12 +10,42 @@ use serde_json::{Value, json};
 
 use crate::{Error, Kind, Manifest, entry};
 
-/// Replaces each toon extension of the built file with the `MToon` one it maps to, and reports what the mapping lost.
-pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
+/// Only upload textures that survive the mapping. The preview and writer use
+/// the same `MToon` values, including approximations and defaulted fields.
+pub fn map(tree: &mut PartTree, profile: &str, manifest: &mut Manifest) -> Vec<(usize, String, MToon)> {
+    let mut mapped = Vec::new();
     for (index, (name, material)) in tree.materials.iter().enumerate() {
         let Some(toon) = &material.toon else { continue };
-        let mut value =
-            compact(serde_json::to_value(mtoon(name, material, toon, manifest)).map_err(gltf::Error::from)?);
+        let defaults = toon.class.as_ref().and_then(|class| registry().classes.get(class));
+        for semantic in toon.channels.keys().chain(
+            defaults
+                .into_iter()
+                .flat_map(|d| d.keys())
+                .filter(|k| !toon.channels.contains_key(*k)),
+        ) {
+            if !MAPPED.contains(&semantic.as_str()) {
+                crate::lost(tree, manifest, name, profile, semantic, "mtoon");
+            }
+        }
+        if let Some(ramp) = &toon.ramp {
+            if !ramp.rows.is_empty() {
+                crate::lost(tree, manifest, name, profile, "ramp.rows", "default ramp");
+            }
+            if ramp.stops.iter().any(|stop| stop.cool.is_some()) {
+                crate::lost(tree, manifest, name, profile, "ramp.cool", "warm stops");
+            }
+        }
+        mapped.push((index, name.clone(), mtoon(name, material, toon, manifest)));
+    }
+    for (_, name, value) in &mapped {
+        tree.materials.get_mut(name).expect("mapped material").toon = Some(value.clone().into_toon());
+    }
+    mapped
+}
+
+pub fn write(mapped: Vec<(usize, String, MToon)>, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
+    for (index, name, material) in mapped {
+        let mut value = compact(serde_json::to_value(material).map_err(gltf::Error::from)?);
         let missing = absent_fields(&value);
         gltf::index_textures(&mut value, &|image, sampler| {
             built.texture(image, sampler).ok_or_else(|| {
@@ -141,7 +171,7 @@ fn mtoon(name: &str, material: &Material, toon: &Toon, manifest: &mut Manifest) 
             outline.width.map(|width| width / MM_PER_M),
         ),
     });
-    let written = MToon {
+    MToon {
         transparent_with_z_write: stated(toon, "order.z_write").and_then(|channel| channel.value?.as_bool()),
         render_queue_offset_number: stated(toon, "order.queue_offset")
             .and_then(|channel| channel.value?.as_i64()?.try_into().ok()),
@@ -167,22 +197,7 @@ fn mtoon(name: &str, material: &Material, toon: &Toon, manifest: &mut Manifest) 
         uv_animation_scroll_x_speed_factor: number(toon, "uv_animation.scroll_x"),
         uv_animation_scroll_y_speed_factor: number(toon, "uv_animation.scroll_y"),
         uv_animation_rotation_speed_factor: number(toon, "uv_animation.rotation"),
-    };
-    let unmapped: Vec<&str> = toon
-        .channels
-        .keys()
-        .map(String::as_str)
-        .filter(|channel| !MAPPED.contains(channel))
-        .collect();
-    if !unmapped.is_empty() {
-        entry(
-            manifest,
-            Kind::Dropped,
-            subject,
-            format!("channels with no MToon form: {}", unmapped.join(", ")),
-        );
     }
-    written
 }
 
 const MAPPED: [&str; 17] = [
@@ -210,7 +225,9 @@ fn shift_toony(ramp: &Ramp, subject: &str, manifest: &mut Manifest) -> (f32, f32
     let [first, .., last] = &ramp.stops[..] else {
         unreachable!("a ramp has two stops")
     };
-    let exact = ramp.stops.len() == 2
+    let exact = last.at > first.at
+        && last.at - first.at <= 2.0
+        && ramp.stops.len() == 2
         && (first.color.as_str(), last.color.as_str()) == ("shade", "base")
         && ramp.interpolation == Interpolation::Linear;
     if !exact {
@@ -221,6 +238,6 @@ fn shift_toony(ramp: &Ramp, subject: &str, manifest: &mut Manifest) -> (f32, f32
             "MToon has one linear shade-to-base transition; the ramp is fitted to its first and last stops",
         );
     }
-    let toony = (1.0 - (last.at - first.at) / 2.0).clamp(0.0, 1.0);
+    let toony = (1.0 - (last.at - first.at) / 2.0).clamp(0.0, 1.0 - f32::EPSILON);
     (-(first.at + last.at) / 2.0, toony)
 }

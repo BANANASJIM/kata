@@ -968,7 +968,7 @@
       "eye.visible": {"semantic": "enable the authored layer in colour", "type": "bool", "default": true},
       "eye.see_through_hair": {"semantic": "front view fraction of eye visible through hair", "type": "f32", "default": 0},
       "eye.visibility_mask": {"semantic": "local hair transparency multiplier", "type": "f32", "default": 1, "color_space": "linear"},
-      "stencil_bit": {"semantic": "character index in the eye/hair stencil", "type": "u32", "default": 0},
+      "stencil_bit": {"semantic": "character index in the eye/hair stencil", "type": "u32", "default": 0, "range": [0, 7]},
       "iris_mask": {"semantic": "iris effect weight", "type": "f32", "default": 1, "color_space": "linear"},
       "iris_height": {"semantic": "height field used for offset and parallax occlusion", "type": "f32", "default": 0.5, "color_space": "linear"},
       "eye.parallax": {"semantic": "iris depth mode", "type": "u32", "default": 0, "choices": ["none", "offset", "pom"]},

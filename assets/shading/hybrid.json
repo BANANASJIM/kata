@@ -81,6 +81,7 @@
     "eyes": {"type": "bool", "default": true},
     "face": {"type": "bool", "default": true},
     "cel": {"type": "bool", "default": false},
+    "mtoon": {"type": "bool", "default": false},
     "physical": {"type": "bool", "default": false},
     "debug": {"type": "u32", "default": 0},
     "band_tilt": {"type": "f32", "default": 0.032},

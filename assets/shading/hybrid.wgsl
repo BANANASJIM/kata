@@ -134,7 +134,9 @@ fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32
     if layer == eye_layer_lid_shadow {
         base = vec4<f32>(base.rgb*read_eye_lid_color(uv),base.a);
     }
-    var rgb = base.rgb * params.eye_white;
+    let peak = max(ctx.ambient.x,max(ctx.ambient.y,ctx.ambient.z));
+    let tint = select(vec3<f32>(1.0),ctx.ambient/max(peak,1e-6),peak>0.0);
+    var rgb = base.rgb * params.eye_white * tint;
     if layer == eye_layer_iris || layer == eye_layer_highlight {
         rgb += cap*mask;
         if has_eye_highlight() {
@@ -145,10 +147,14 @@ fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32
     return ShadeResult(rgb,base.a*read_eye_opacity(uv));
 }
 
+fn visible(uv: vec2<f32>) -> bool {
+    return read_eye_visible(uv) && (read_eye_layer(uv)!=eye_layer_overlay || has_eye_visible());
+}
+
 // A separate additive draw. Screen coordinates stay fixed across crops.
 // Stencil and depth restrict it to the visible cornea.
 fn cornea(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
-    if !params.eyes || !read_eye_visible(g.uv0) { discard; }
+    if !params.eyes || !visible(g.uv0) { discard; }
     let n = view_space(s.normal);
     let v = view_space(ctx.view_dir);
     let ior = max(1.0,read_eye_ior(g.uv0));
@@ -162,7 +168,7 @@ fn cornea(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
 
 fn reveal(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let tbn = basis(g,g.base_uv);
-    if !params.eyes || !read_eye_visible(g.uv0) { discard; }
+    if !params.eyes || !visible(g.uv0) { discard; }
     let result = eye(g,s,ctx,tbn,vec3<f32>(0.0));
     let visibility = read_eye_see_through_hair(g.uv0)*read_eye_visibility_mask(uv_eye_visibility_mask(g));
     let front = saturate(dot(ctx.view_dir,ctx.head.forward));
@@ -170,10 +176,11 @@ fn reveal(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
 }
 
 fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(read_outline_width(uv),read_outline_z_offset(uv));
+    return vec2<f32>(read_outline_width(coord_outline_width(uv,uv1)),read_outline_z_offset(coord_outline_z_offset(uv,uv1)));
 }
 
 fn ink(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
+    if params.mtoon && !has_outline() { discard; }
     let color = select(params.outline_tint*s.base.rgb,read_outline_color(uv_outline_color(g)),has_outline_color());
     let lit = mix(vec3<f32>(1.0),ctx.lights[0].color*ctx.lights[0].intensity,read_outline_lighting_mix(g.uv0));
     return ShadeResult(select(color*lit,vec3<f32>(1.0),params.debug==8u),s.base.a);
@@ -196,7 +203,7 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let rough = mr.g*s.roughness;
     let base = s.base.rgb;
     let f0 = mix(vec3<f32>(0.04),base,metal);
-    let shadow = select(base*params.shade_tint, read_shade(uv_shade(g)),has_shade());
+    let shadow = select(base*params.shade_tint, read_shade(uv_shade(g)),has_shade() || params.mtoon);
     let id = read_class_id(uv_class_id(g));
     let bias = read_shadow_bias(uv_shadow_bias(g));
     let key = ctx.lights[0];
@@ -221,17 +228,18 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     if ctx.light_count==0u { diffuse = base*ambient; }
     var spec = vec3<f32>(0.0);
     let hair = band(g,ctx,n,key.direction,tbn);
-    if params.physical { diffuse = base*ambient*(1.0-metal); }
+    let physical = params.physical || (params.mtoon && !s.toon);
+    if physical { diffuse = base*ambient*(1.0-metal); }
     for (var i = 0u; i<ctx.light_count; i++) {
         let light = ctx.lights[i];
         let energy = light.color*light.intensity;
         let direct = energy*max(0.0,dot(n,light.direction));
-        if params.physical {
+        if physical {
             diffuse += direct*base*((1.0-metal)/PI);
         } else if i>0u {
             diffuse += direct*base*params.ambient_lift;
         }
-        if params.physical || (model==specular_ggx && !params.cel) {
+        if physical || (model==specular_ggx && !params.cel) {
             spec += ggx(n,v,light.direction,f0,rough)*energy;
         } else if model==specular_hair_band && i==0u && !params.cel {
             spec += hair*energy*sqrt(base);
@@ -239,7 +247,7 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
             spec += direct*step(read_spec_threshold(uv_spec_threshold(g)),dot(n,unit(v+light.direction)));
         }
     }
-    if !params.physical {
+    if !physical {
         spec = min(spec*read_spec_strength(uv)*read_spec_color(uv)*read_spec_mask(uv_spec_mask(g)),vec3<f32>(params.spec_limit));
     }
     if !params.specular { spec = vec3<f32>(0.0); }
@@ -249,13 +257,14 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     }
     let edge = 1.0-saturate(dot(n,v));
     var rim = ctx.rim_color*pow(edge,ctx.rim_power)*params.rim_gain;
+    if params.mtoon { rim = vec3<f32>(0.0); }
     let rim_light = mix(vec3<f32>(1.0),key.color*key.intensity,read_rim_lighting_mix(uv));
     rim += rim_light*read_rim_color(uv_rim_color(g))*pow(saturate(edge+read_rim_lift(uv)),read_rim_fresnel_power(uv));
     rim *= read_rim_mask(uv_rim_mask(g));
     if !params.rim || params.physical { rim = vec3<f32>(0.0); }
     let emission = s.emissive*read_emission(uv_emission(g))*read_emission_mask(uv_emission_mask(g));
     let is_eye = params.eyes && read_eye_layer(uv)!=eye_layer_none && !params.physical;
-    if is_eye && (!read_eye_visible(uv) || (read_eye_layer(uv)==eye_layer_overlay && !has_eye_visible())) { discard; }
+    if is_eye && !visible(uv) { discard; }
     var result = ShadeResult(diffuse+spec+rim+emission+cap,s.base.a);
     if is_eye {
         result = eye(g,s,ctx,tbn,cap);

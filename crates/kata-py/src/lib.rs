@@ -2025,6 +2025,33 @@ fn light_sweep<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature=(character,profile,recipe,*,size=None,backend=None,mapping=None,meta=None))]
+#[allow(clippy::too_many_arguments)]
+fn export_preview<'py>(
+    py: Python<'py>,
+    character: &Character,
+    profile: &str,
+    recipe: &Bound<'py, PyAny>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    meta: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let recipe = recipe_value(recipe)?;
+    let request = kata_ops::Overrides {
+        size,
+        backend: backend_value(backend)?,
+        mapping: from_python_opt(mapping, "mapping")?,
+        ..Default::default()
+    };
+    let meta = meta.map(dumps).transpose()?;
+    let (png, report) = py
+        .detach(|| kata_ops::shading::export_preview(&character.0, profile, recipe, request, meta.as_deref()))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
+}
+
+#[pyfunction]
 fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
 }
@@ -2733,6 +2760,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(default_shading, module)?)?;
+    module.add_function(wrap_pyfunction!(export_preview, module)?)?;
     module.add_function(wrap_pyfunction!(face_threshold, module)?)?;
     module.add_function(wrap_pyfunction!(outline_normals, module)?)?;
     module.add_function(wrap_pyfunction!(light_sweep, module)?)?;

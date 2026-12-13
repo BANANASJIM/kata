@@ -79,7 +79,7 @@ fn value(toon: Option<&Toon>, name: &str) -> Value {
         .unwrap_or_default()
 }
 
-fn choice(toon: Option<&Toon>, name: &str) -> u32 {
+pub fn choice(toon: Option<&Toon>, name: &str) -> u32 {
     let v = value(toon, name);
     let n = registry().channels[name]
         .choices
@@ -181,9 +181,10 @@ pub fn width(material: Option<&Material>, view: &View) -> [f32; 4] {
         .map(|o| o.unit)
         .or_else(|| view.outline.map(|o| o.unit))
         .unwrap_or_default();
+    let explicit = f32::from(u8::from(outline.is_some()));
     match unit {
-        OutlineUnit::ScreenRatio => [width * view.camera.frame[1] as f32, 0., 0., 0.],
-        OutlineUnit::WorldMm => [0., width / MM_PER_M, 0., 0.],
+        OutlineUnit::ScreenRatio => [width * view.camera.frame[1] as f32, 0., explicit, 0.],
+        OutlineUnit::WorldMm => [0., width / MM_PER_M, explicit, 0.],
     }
 }
 

@@ -159,6 +159,7 @@ pub const OPS: &[OpSpec] = &[
     shading::FACE_THRESHOLD,
     shading::OUTLINE_NORMALS,
     shading::LIGHT_SWEEP,
+    shading::EXPORT_PREVIEW,
     verify::VERIFY,
     triage::TRIAGE,
     conform::CONFORM,
@@ -569,7 +570,7 @@ pub const OPS: &[OpSpec] = &[
             param("character", "a character").of(CHARACTER_TY),
             param(
                 "profile",
-                "a built-in profile name (vrm1) or the path of a profile JSON file",
+                "a built-in profile name (vrm1 or gltf) or the path of a profile JSON file",
             )
             .of(Ty::Str),
             MAPPING.optional(),

@@ -39,6 +39,18 @@ pub struct Entry {
     pub kind: Kind,
     pub subject: String,
     pub note: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Location {
+    pub profile: String,
+    pub material: String,
+    pub parts: Vec<String>,
+    pub semantic: String,
+    pub fallback: String,
+    pub reason: &'static str,
 }
 
 pub type Manifest = Vec<Entry>;
@@ -48,11 +60,93 @@ fn entry(manifest: &mut Manifest, kind: Kind, subject: impl Into<String>, note: 
         kind,
         subject: subject.into(),
         note: note.into(),
+        location: None,
     });
 }
 
 const fn invalid<T>(message: String) -> Result<T, Error> {
     Err(Error::Input(message))
+}
+
+pub const CORE: &str = "gltf";
+
+fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, semantic: &str, fallback: &str) {
+    let parts = tree
+        .parts
+        .iter()
+        .filter(|(_, mesh)| mesh.material.as_deref() == Some(name))
+        .map(|(path, _)| path.to_string())
+        .collect();
+    manifest.push(Entry {
+        kind: Kind::Dropped,
+        subject: format!("material {name}"),
+        note: format!("{semantic} unsupported in {profile}, using {fallback}"),
+        location: Some(Location {
+            profile: profile.into(),
+            material: name.into(),
+            semantic: semantic.into(),
+            parts,
+            fallback: fallback.into(),
+            reason: "unsupported",
+        }),
+    });
+}
+
+/// The two stages before encoding share the exact target rest pose.
+pub struct Distribution {
+    pub native: PartTree,
+    pub target: PartTree,
+    pub bytes: Vec<u8>,
+    pub manifest: Manifest,
+}
+
+fn distribution(tree: &mut PartTree) -> Result<gltf::Built, Error> {
+    let used: BTreeSet<_> = tree
+        .materials
+        .values()
+        .flat_map(kata_model::Material::textures)
+        .map(|t| &t.image)
+        .collect();
+    tree.images.retain(|key, _| used.contains(key));
+
+    let mut built = gltf::build(tree)?;
+    built.root.as_object_mut().expect("GLB root").remove("extras");
+    for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
+        node.as_object_mut().map(|map| map.remove("extras"));
+    }
+    Ok(built)
+}
+
+/// Standard metallic-roughness GLB, in the authored rest pose, with no Kata extras.
+pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
+    let mut manifest = Manifest::new();
+    let mut copy = strip(tree, &mut manifest);
+    for (name, mat) in &mut copy.materials {
+        if let Some(toon) = mat.toon.take() {
+            for semantic in toon
+                .channels
+                .keys()
+                .map(String::as_str)
+                .chain(toon.ramp.is_some().then_some("ramp"))
+                .chain(toon.outline.is_some().then_some("outline"))
+                .chain(toon.class.is_some().then_some("class"))
+            {
+                lost(tree, &mut manifest, name, CORE, semantic, "metallic-roughness");
+            }
+        }
+    }
+    entry(
+        &mut manifest,
+        Kind::Dropped,
+        "Kata extras",
+        "node metadata, sources, relations and mapping",
+    );
+    Ok(Distribution {
+        bytes: distribution(&mut copy)?.to_glb()?,
+        native: tree.clone(),
+        target: copy,
+        manifest,
+    })
 }
 
 pub fn export(
@@ -61,6 +155,16 @@ pub fn export(
     mapping: &Mapping,
     meta: &Map<String, Value>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
+    let result = vrm(tree, profile, mapping, meta)?;
+    Ok((result.bytes, result.manifest))
+}
+
+pub fn vrm(
+    tree: &PartTree,
+    profile: &Profile,
+    mapping: &Mapping,
+    meta: &Map<String, Value>,
+) -> Result<Distribution, Error> {
     let mut manifest = Manifest::new();
     let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
     let meta = meta_with_defaults(profile, meta, &mut manifest)?;
@@ -75,7 +179,8 @@ pub fn export(
         ),
     );
     let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest);
+    let native = rest(tree, profile, &humanoid, backward, &mut manifest);
+    let tree = &native;
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -88,17 +193,16 @@ pub fn export(
         }
     }
     let stripped = strip(tree, &mut manifest);
-    let mut built = gltf::build(&stripped)?;
-    for node in built.root["nodes"].as_array_mut().into_iter().flatten() {
-        node.as_object_mut().map(|node| node.remove("extras"));
-    }
+    let mut target = stripped.clone();
+    let materials = mtoon::map(&mut target, &profile.name, &mut manifest);
+    let mut built = distribution(&mut target)?;
     entry(
         &mut manifest,
         Kind::Dropped,
         "node extras",
         "Kata paths, regions, landmarks, layers and sources live in node extras; node names keep the part paths",
     );
-    mtoon::write(&stripped, &mut built, &mut manifest)?;
+    mtoon::write(materials, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
         entry(
@@ -143,7 +247,12 @@ pub fn export(
         )
         .collect();
     built.root["extensionsUsed"] = json!(used);
-    Ok((built.to_glb()?, manifest))
+    Ok(Distribution {
+        bytes: built.to_glb()?,
+        native,
+        target,
+        manifest,
+    })
 }
 
 fn faces_backward(

@@ -135,7 +135,7 @@ def test_an_agent_program_from_a_file_runs_on_the_same_abi_as_the_built_ins() ->
     assert (shading["abi"], shading["default"], sorted(shading["programs"])) == (
         "kata.shading/1",
         "hybrid",
-        ["cel", "clay", "flat", "hybrid", "pbr", "toon"],
+        ["cel", "clay", "flat", "hybrid", "mtoon", "pbr", "toon"],
     )
     for program in shading["programs"].values():
         assert kata.load_shading(program["manifest"], program["source"])["manifest"] == program["manifest"]

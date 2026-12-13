@@ -42,6 +42,7 @@ __all__ = [
     "diff",
     "evaluate",
     "export",
+    "export_preview",
     "expression_bind",
     "expression_check",
     "face_compare",
@@ -529,6 +530,16 @@ def light_sweep(
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
     settings: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def export_preview(
+    character: Character,
+    profile: str,
+    recipe: str | Mapping[str, Any],
+    *,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    meta: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,

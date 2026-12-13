@@ -74,6 +74,9 @@ fn ramp_bounds() -> vec2<f32> {
     return kata_material.pbr.zw;
 }
 
+// Whether outline mode is explicit on the material.
+fn has_outline() -> bool { return kata_material.outline.z > 0.5; }
+
 // Sample the base again, for displaced UVs. Texture transforms apply after displacement.
 fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }
 

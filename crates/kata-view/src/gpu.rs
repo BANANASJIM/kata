@@ -592,7 +592,9 @@ fn material_values(material: Option<&Material>, options: &Options, view: &View) 
                 .expect("the registry states the mask cutoff")
         }),
         options.shading.blend_pick,
-        0.0,
+        f32::from(u8::from(
+            crate::draw::choice(material.and_then(|m| m.toon.as_ref()), "eye.blend") == 1,
+        )),
     ];
     data.extend(crate::draw::width(material, view));
     data.extend(transform(pbr.and_then(|p| p.base_color_texture.as_ref()), toon));

@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC
-from tests.test_shading import QUAD, png
+from tests.helpers import BONES, META, PNG_MAGIC, humanoid, validate
+from tests.test_shading import ALBEDO, QUAD, png
 
 PLANE = QUAD.replace(uvs=[[0, 0], [1, 0], [0, 1], [1, 1]], material="surface")
 KEY: dict[str, Any] = {
@@ -158,3 +158,27 @@ def test_eye_layers_stencil_and_low_opacity_blend() -> None:
     r = draw(layered)
     assert r.channels["linear"][24, 24, 0] == pytest.approx(0.75 * behind.channels["linear"][24, 24, 0], abs=0.002)
     assert r.channels["id"][24, 24, 0] == 1
+
+
+@pytest.mark.parametrize(("profile", "program"), [("vrm1", "mtoon"), ("gltf", "pbr")])
+def test_profile_preview_and_readback(profile: str, program: str, tmp_path: Path) -> None:
+    c = kata.face_threshold(
+        humanoid().with_image("albedo", ALBEDO, "image/png"), "head.face", settings={"resolution": 32}
+    )
+    data, receipt = kata.export(c, profile, {"bones": BONES}, META)
+    path = tmp_path / ("out.vrm" if profile == "vrm1" else "out.glb")
+    path.write_bytes(data)
+    validate(path)
+    back, _ = kata.load(path)
+    assert "head.face.threshold" not in back.images
+    assert ("toon" in back.materials["head.face.face"]) == (profile == "vrm1")
+    sheet, report = kata.export_preview(
+        c, profile, "front", size=(48, 48), backend="cpu", mapping={"bones": BONES}, meta=META
+    )
+    assert struct.unpack_from(">II", sheet, 16) == (144, 48)
+    assert report["program"] == program
+    assert report["preview_to_readback_pixels"] == 0
+    assert report["manifest"] == receipt["manifest"]
+    assert not any(report["materials"]["preview_to_readback"].values())
+    loss = next(item for item in report["manifest"] if item.get("semantic") == "face.threshold")
+    assert (loss["profile"], loss["parts"], loss["material"]) == (profile, ["head.face"], "head.face.face")

@@ -160,7 +160,7 @@ impl Program {
             let span = error.labels().next().map_or_else(Span::default, |(span, _)| span);
             at.error(&program, span, error.message())
         })?;
-        for pass in &manifest.passes {
+        for (index, pass) in manifest.passes.iter().enumerate() {
             let entry = &pass.entry;
             let shade = parsed
                 .functions
@@ -169,7 +169,7 @@ impl Program {
                 .map(|(handle, _)| handle)
                 .ok_or_else(|| {
                     Error::Manifest(format!(
-                        "/passes/0/entry: {} defines no function {entry}",
+                        "/passes/{index}/entry: {} defines no function {entry}",
                         manifest.source
                     ))
                 })?;
@@ -258,7 +258,7 @@ pub fn builtins() -> impl Iterator<Item = (Value, &'static str)> {
         .map(|(m, s)| (serde_json::from_str(m).expect("bundled JSON"), *s))
         .collect();
     let (hybrid, source) = list.last().expect("hybrid");
-    let variants = [("cel", "cel"), ("pbr", "physical")].map(|(name, param)| {
+    let variants = [("cel", "cel"), ("pbr", "physical"), ("mtoon", "mtoon")].map(|(name, param)| {
         let mut variant = hybrid.clone();
         variant["name"] = name.into();
         variant["params"][param]["default"] = true.into();
@@ -399,10 +399,22 @@ fn identifier(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-fn check(manifest: &Manifest) -> Result<(), (String, String)> {
+fn check_passes(manifest: &Manifest) -> Result<(), (String, String)> {
     let fail = |pointer: String, message: String| Err((pointer, message));
     if manifest.abi != ABI {
         return fail("/abi".into(), format!("expected {ABI}, got {:?}", manifest.abi));
+    }
+    if manifest.raw && manifest.passes.len() != 1 {
+        return fail(
+            "/passes".into(),
+            "raw float32 output only supports a single surface pass".into(),
+        );
+    }
+    let mut ids = BTreeSet::new();
+    for (index, pass) in manifest.passes.iter().enumerate() {
+        if !ids.insert(&pass.id) {
+            return fail(format!("/passes/{index}/id"), format!("duplicate pass {}", pass.id));
+        }
     }
     if manifest.passes.first().is_none_or(|p| p.id != "surface")
         || manifest
@@ -414,11 +426,17 @@ fn check(manifest: &Manifest) -> Result<(), (String, String)> {
         return fail(
             "/passes".into(),
             format!(
-                "{ABI} expects surface and optional hull and cornea passes, got {}",
+                "{ABI} expects surface and optional hull, cornea and reveal passes, got {}",
                 manifest.passes.len()
             ),
         );
     }
+    Ok(())
+}
+
+fn check(manifest: &Manifest) -> Result<(), (String, String)> {
+    check_passes(manifest)?;
+    let fail = |pointer: String, message: String| Err((pointer, message));
     let registry = registry();
     for (name, input) in &manifest.inputs {
         let pointer = format!("/inputs/{name}");
@@ -575,7 +593,8 @@ fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
         writeln!(
             text,
             "fn has_{name}() -> bool {{ return kata_inputs.transform[{index}].w > 0.0; }}
-fn uv_{name}(g: Geometry) -> vec2<f32> {{ return select(g.uv0,g.uv1,kata_inputs.transform[{index}].z == 1.0); }}
+fn coord_{name}(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {{ return select(a,b,kata_inputs.transform[{index}].z == 1.0); }}
+fn uv_{name}(g: Geometry) -> vec2<f32> {{ return coord_{name}(g.uv0,g.uv1); }}
 fn read_{name}(uv: vec2<f32>) -> {ty} {{
     let sample = {sample};
     let value = kata_inputs.values[{index}];

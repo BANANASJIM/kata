@@ -325,3 +325,48 @@ pub fn light_sweep(
         json!({"path":path,"camera":camera,"curve":curve}),
     ))
 }
+
+pub const EXPORT_PREVIEW:OpSpec=op("export_preview",
+    "Compare native, mapped materials and a reloaded export in the target rest pose, left to right. Returns (PNG, report) with the manifest, material changes, import losses and pixel differences. The source sets the camera.",
+    &[CHARACTER,param("profile","vrm1, gltf or a VRM profile file, as for export").of(Ty::Str),RECIPE,SIZE,BACKEND,MAPPING.optional().keyword(),param("meta","profile metadata as for export").of(Ty::Object("Meta")).optional().keyword()],
+    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["invalid_input","render","bundled_data","unknown_name","gltf"]);
+
+pub fn export_preview(
+    tree: &PartTree,
+    profile: &str,
+    recipe: Recipe,
+    mut request: Overrides,
+    meta: Option<&str>,
+) -> Result<(Vec<u8>, Value), Error> {
+    let mapping = request.mapping.as_ref().map(|m| json!(m).to_string());
+    let kata_export::Distribution {
+        bytes,
+        manifest,
+        native: posed,
+        target: preview,
+    } = crate::distribution(tree, profile, mapping.as_deref(), meta)?;
+    let (back, import) = kata_lib::gltf::read(&bytes, None)?;
+    let native = crate::view(&posed, recipe.clone(), &request, None)?;
+    let program = if profile == kata_export::CORE { "pbr" } else { "mtoon" };
+    request.shading = Some(crate::ShadingChoice::Named(program.into()));
+    let mapped = view_through(&preview, recipe.clone(), &request, None, Some(&native.camera))?;
+    let readback = view_through(&back, recipe, &request, None, Some(&native.camera))?;
+    let tiles = [&native, &mapped, &readback].map(|image| Tile::new(image.size, &image.color));
+    let changed = |a: &crate::Render, b: &crate::Render| a.color.iter().zip(&b.color).filter(|(x, y)| x != y).count();
+    let materials = |a, b| {
+        let mut diff = crate::diff(a, b);
+        for keys in [&mut diff.created, &mut diff.changed, &mut diff.removed] {
+            keys.retain(|key| key.starts_with("materials/"));
+        }
+        diff
+    };
+    let report = json!({
+        "profile":profile,"program":program,"camera":native.camera,"manifest":manifest,
+        "import_losses":import.losses,"import_defaults":import.defaults,
+        "materials":{"native_to_preview":materials(&posed,&preview),"preview_to_readback":materials(&preview,&back)},
+        "coverage":native.coverage,
+        "native_to_preview_pixels":changed(&native,&mapped),
+        "preview_to_readback_pixels":changed(&mapped,&readback)
+    });
+    Ok((kata_view::sheet(&tiles, tiles.len(), 0)?, report))
+}

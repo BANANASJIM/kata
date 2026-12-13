@@ -542,10 +542,24 @@ pub fn export(
     mapping: Option<&str>,
     meta: Option<&str>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
+    let result = distribution(tree, profile, mapping, meta)?;
+    Ok((result.bytes, result.manifest))
+}
+
+fn distribution(
+    tree: &PartTree,
+    profile: &str,
+    mapping: Option<&str>,
+    meta: Option<&str>,
+) -> Result<kata_export::Distribution, Error> {
+    if profile == kata_export::CORE {
+        return Ok(kata_export::core(tree)?);
+    }
     let profile = match Profile::builtin(profile) {
         Some(profile) => profile,
         None => Profile::parse(&std::fs::read_to_string(profile).map_err(|_| {
-            let names = Profile::builtin_names();
+            let mut names = Profile::builtin_names();
+            names.push(kata_export::CORE);
             let message = format!(
                 "no profile {profile}; built-in profiles: {}; or give the path of a profile JSON file",
                 names.join(", ")
@@ -554,7 +568,7 @@ pub fn export(
         })?)?,
     };
     let invalid = |what: &'static str| move |error: serde_json::Error| Error::Input(format!("{what}: {error}"));
-    Ok(kata_export::export(
+    Ok(kata_export::vrm(
         tree,
         &profile,
         &mapping
