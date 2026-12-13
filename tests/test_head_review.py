@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from examples.head_review import write_player
 
 import kata
 from tests.helpers import PNG_MAGIC
@@ -25,6 +26,12 @@ def test_orbit_registers_per_character_and_reports_each_angle(tmp_path: Path) ->
         fps=8,
         backend="cpu",
     )
+    player = tmp_path / "review.html"
+    write_player(player, {"A </script> B": result})
+    document = player.read_text(encoding="utf-8")
+    assert document.count("</script>") == 1
+    assert '"src":"orbit.mp4"' in document
+    assert '"labels":["a","b"]' in document
     assert int(probe(out)["nb_read_frames"]) == result["frame_count"] == 12
     a, b = [c["recipe"]["target"]["point"] for c in result["cells"]]
     np.testing.assert_allclose(np.subtract(b["at"], a["at"]), [1, 2, 3], atol=1e-5)

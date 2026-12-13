@@ -343,7 +343,8 @@ from examples.face_fit import fit, profile, controls
 
 before = profile(base)
 edited, fit_report = fit(
-    base, {"eye_width": before["eye_width"] + 2, "far_over_near_45": 0.55},
+    base,
+    {"eye_width": before["eye_width"] + 2, "far_over_near_45": 0.55},
     ["eye_spacing", "eye_size", "eye_wrap"],
 )
 print(fit_report["goals"], fit_report["after"], kata.face_measure(edited)["unclosed"])
@@ -375,6 +376,12 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 cells = [("base", base), ("fit", edited)]
 review = kata.review_head(cells, "orbit.mp4", orbit={"steps": 96}, size=(640, 640))
 print(review["adapter"])
+
+# Scrub angles and compare pixel counts offline. The videos stay beside or below the HTML.
+from pathlib import Path
+from examples.head_review import write_player
+
+write_player(Path("review.html"), {"Comparison": review})
 # Find and replay the most exposed scalp. Compare the identical view at higher resolution.
 worst = max(review["frames"], key=lambda f: f["values"]["visible_pixels"][1].get("head.scalp", 0))
 print(worst["index"] / review["fps"], worst["label"])
@@ -382,6 +389,7 @@ v = worst["values"]
 kata.review_head(cells, "angle.png", orbit={"views": [[v["yaw"], v["pitch"]]]}, size=(1024, 1024))
 ```
 
+- In the player, switch between reviews to keep the nearest angle. Use the arrow buttons to step between camera samples, including held poles. Pick a cell and a part, then jump to the minimum or maximum visible area at the current pitch.
 - A part missing from a cell's visible pixel counts has zero pixels in the ID pass. Counts include any visible neck or ear on the scalp mesh. Check the frame before treating exposure as a defect.
 - Use `orbit={"center": [0, .77, -.27], "radius": 1.2, "padding": 1.3, "pitches": [0, 20, -25]}` for close-ups. Center is relative to the anatomy origin in E. Orthographic padding moves the near plane toward the viewer by that many radii without zooming. For unobstructed views from below, supply a second cell with the torso and clothes in its recipe's `hide` list. The original cell shows the assembly.
 - For unannotated references, posed heads or exact before/after registration, pass a front recipe with `target={"point": {"at": [x, y, z], "radius": r}}` in world meters per cell. All other targets are replaced. A single explicit angle supports PNG. The summary includes resolved targets, directions and up vectors. Use the same cell size and label settings to preserve the margins.

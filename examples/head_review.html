@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kata · Head review</title>
+<style>
+:root{color-scheme:dark;font:15px/1.5 system-ui;color:#eeeaf3;background:#181920;--a:#95e7d6}
+body{max-width:1380px;padding:1.2em;margin:auto}
+header,section{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}
+strong{letter-spacing:.13em;margin-right:.8rem}label,aside{color:#b1b7ce}
+button,select{padding:.42rem .75rem;background:#272935;border:1px solid #454759;border-radius:.42em;color:inherit;
+font:inherit;cursor:pointer;max-width:100%}
+button:hover,button[aria-pressed=true]{color:#141922;background:var(--a)}
+video{display:block;margin:1em auto;width:100%;height:61vh;object-fit:contain;background:#101115}
+output{margin-left:auto;color:var(--a);font-variant-numeric:tabular-nums}
+#yaw{min-width:min(22em,55vw);accent-color:var(--a)} a{color:var(--a)}
+</style>
+<header><strong>KATA / HEAD</strong><select id="clip" aria-label="Review"></select>
+<output id="info"></output></header>
+<video id="movie" controls muted playsinline loop></video>
+<section><label for="yaw">Yaw</label><input type="range" min="-180" max="180" step=".25" id="yaw">
+  <button id="prev">←</button><button id="next">→</button><span id="views"></span></section>
+<section id="rings"><label>Pitch</label></section>
+<section><label>Visible pixels</label><select id="cell" aria-label="Character"></select>
+<select id="part" aria-label="Part"></select><output id="value"></output>
+<button id="min">Pitch min</button><button id="max">Pitch max</button></section>
+<aside>Switch reviews to keep the closest camera. Arrows step through recorded views.
+Extremes include occlusion and framing. <a id="file">Open MP4</a></aside>
+<script>
+const clips=/*CLIPS*/;
+const el=id=>document.getElementById(id);
+const movie=el('movie');
+const wrap=x=>((x+180)%360+360)%360-180;
+let clip,frame=[0,0,0,[]],target=[0,0];
+function menu(id,labels,preferred) {
+  const node=el(id);
+  node.replaceChildren(...labels.map(label=>new Option(label)));
+  if (labels.includes(preferred)) node.value=preferred;
+}
+function pixels(f){return f[3][el('cell').selectedIndex]?.[el('part').value]??0}
+function show(f) {
+  frame=f;
+  el('yaw').value=wrap(f[1]);
+  el('info').textContent='Yaw '+wrap(f[1]).toFixed(1)+'°   /   Pitch '+f[2].toFixed(1)+'°   ·   Frame '+f[0];
+  el('value').textContent=pixels(f).toLocaleString()+' px';
+  for (const b of el('rings').querySelectorAll('button')) b.setAttribute('aria-pressed',+b.value===f[2]);
+}
+function seek(f,aim=f.slice(1,3)){
+  movie.pause();
+  target=aim;
+  show(f);
+  movie.currentTime=(f[0]+.25)/clip.fps;
+}
+function closest(list,score) {return list.reduce((a,b)=>score(a)<=score(b)?a:b)}
+function go(y,p){
+  const pitch=closest(clip.pitches,t=>Math.abs(t-p));
+  seek(closest(clip.frames.filter(f=>f[2]===pitch),f=>Math.abs(wrap(f[1]-y))),[y,p]);
+}
+function step(i){
+  const frames=clip.frames;
+  seek(frames[(frames.indexOf(frame)+i+frames.length)%frames.length]);
+}
+function extremum(sign){
+  seek(closest(clip.frames.filter(f=>f[2]===frame[2]),f=>sign*pixels(f)));
+}
+function buttons(id,angles,fn){
+  for(const a of angles){
+    const b=document.createElement('button');
+    b.textContent=a+'°';b.value=a;b.onclick=()=>fn(a);el(id).append(b);
+  }
+}
+function parts(){
+  const names=clip.frames.flatMap(f=>Object.keys(f[3][el('cell').selectedIndex]));
+  menu('part',[...new Set(names)].sort(),el('part').value||'head.scalp');
+  if(clip.frames.includes(frame)) show(frame);
+}
+function load(){
+  movie.pause();
+  const [y,p]=target;
+  clip=clips[el('clip').selectedIndex];
+  clip.pitches=[...new Set(clip.frames.map(f=>f[2]))].sort((a,b)=>a-b);
+  el('rings').querySelectorAll('button').forEach(b=>b.remove());
+  buttons('rings',clip.pitches,p=>go(target[0],p));
+  menu('cell',clip.labels);
+  parts();
+  movie.onloadedmetadata=()=>go(y,p);
+  el('file').href=movie.src=clip.src;
+}
+function update(t=movie.currentTime){
+  if(movie.readyState>=2 && !movie.seeking){
+    const index=Math.floor(t*clip.fps+.0001);
+    const f=clip.frames.findLast(f=>f[0]<=index);
+    if(f && f!==frame){show(f);target=f.slice(1,3);}
+  }
+}
+movie.onseeked=movie.onpause=()=>update();
+if(movie.requestVideoFrameCallback){
+  function tick(_,metadata){
+    if(!movie.paused) update(metadata.mediaTime);
+    movie.requestVideoFrameCallback(tick);
+  }
+  movie.requestVideoFrameCallback(tick);
+}else movie.ontimeupdate=()=>update();
+el('cell').onchange=parts;
+el('part').onchange=()=>show(frame);
+el('yaw').oninput=e=>go(+e.target.value,frame[2]);
+el('prev').onclick=()=>step(-1);
+el('next').onclick=()=>step(1);
+el('min').onclick=()=>extremum(1);
+el('max').onclick=()=>extremum(-1);
+buttons('views',[-90,-45,0,45,90,180],y=>go(y,frame[2]));
+menu('clip',clips.map(c=>c.title));
+el('clip').onchange=load;
+load();
+</script>
+</html>
