@@ -781,5 +781,12 @@ pub fn clearance(
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "deform",
     summary: "reshape the rest shape with fields and controls, and keep parts on surfaces",
-    ops: &[DEFORM, DISPLACE, CONTROL_SET, ATTACH, FOLLOW, CLEARANCE],
+    ops: &[
+        crate::Op::contract(DEFORM),
+        crate::Op::contract(DISPLACE),
+        crate::Op::contract(CONTROL_SET),
+        crate::Op::contract(ATTACH),
+        crate::Op::contract(FOLLOW),
+        crate::Op::contract(CLEARANCE),
+    ],
 };

@@ -1,7 +1,7 @@
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 use serde_json::{Map, Value, json};
 
-use crate::core::op::Domain;
+use crate::core::op::{Domain, Op};
 use crate::{DOMAINS, ERRORS, Error};
 
 pub const fn param(name: &'static str, help: &'static str) -> Param {
@@ -67,7 +67,19 @@ pub fn domains() -> impl Iterator<Item = &'static Domain> {
 
 /// Every op's contract, domain by domain.
 pub fn ops() -> impl Iterator<Item = &'static OpSpec> {
-    domains().flat_map(|domain| domain.ops)
+    domains().flat_map(|domain| domain.ops).map(|op| &op.spec)
+}
+
+/// One op by name.
+pub fn lookup(name: &str) -> Result<&'static Op, Error> {
+    domains()
+        .flat_map(|domain| domain.ops)
+        .find(|op| op.spec.name == name)
+        .ok_or_else(|| {
+            let known: Vec<&str> = ops().map(|op| op.name).collect();
+            let message = format!("no op {name}; spec() lists them: {}", known.join(", "));
+            Error::unknown("unknown_name", name, known, message)
+        })
 }
 
 /// One op's contract by name, or the catalog of every op.
@@ -76,7 +88,7 @@ pub fn spec(name: Option<&str>) -> Result<Value, Error> {
         let ops: Map<String, Value> = ops().map(|op| (op.name.to_owned(), json!(op.headline()))).collect();
         let domains: Map<String, Value> = domains()
             .map(|domain| {
-                let names: Vec<&str> = domain.ops.iter().map(|op| op.name).collect();
+                let names: Vec<&str> = domain.ops.iter().map(|op| op.spec.name).collect();
                 (domain.name.to_owned(), json!({"summary": domain.summary, "ops": names}))
             })
             .collect();
@@ -91,11 +103,7 @@ pub fn spec(name: Option<&str>) -> Result<Value, Error> {
             "errors": errors,
         }));
     };
-    ops().find(|op| op.name == name).map(|op| json!(op)).ok_or_else(|| {
-        let known: Vec<&str> = ops().map(|op| op.name).collect();
-        let message = format!("no op {name}; spec() lists them: {}", known.join(", "));
-        Error::unknown("unknown_name", name, known, message)
-    })
+    lookup(name).map(|op| json!(op.spec))
 }
 
 #[cfg(test)]

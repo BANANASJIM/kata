@@ -253,8 +253,18 @@ pub fn check(tree: &PartTree, expressions: Option<Mixes>) -> Value {
     json!({"missing":missing,"stationary":stationary,"incomplete":incomplete,"moved_m":moved,"reversed":turns})
 }
 
+fn run_bind(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let profile: Option<Value> = args.json_opt("profile")?;
+    bind(args.character("character")?, args.str("path")?, profile.as_ref()).map(crate::Out::edit)
+}
+
+fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let report = check(args.character("character")?, args.json_opt("expressions")?);
+    Ok(crate::Out::json(&report))
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "expression",
     summary: "bake and audit semantic expression profiles as morph targets",
-    ops: &[BIND, CHECK],
+    ops: &[crate::Op::new(BIND, run_bind), crate::Op::new(CHECK, run_check)],
 };

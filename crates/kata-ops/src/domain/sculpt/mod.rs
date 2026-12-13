@@ -282,5 +282,9 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "sculpt",
     summary: "named detail layers over soft selections",
-    ops: &[SELECT, LAYERS, SCULPT],
+    ops: &[
+        crate::Op::contract(SELECT),
+        crate::Op::contract(LAYERS),
+        crate::Op::contract(SCULPT),
+    ],
 };

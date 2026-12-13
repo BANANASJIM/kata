@@ -366,5 +366,12 @@ pub fn layer_check(tree: &PartTree, layers: &Layers, poses: &[Pose]) -> Value {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "param",
     summary: "parametric heads and bodies: generate, fit, tune and check",
-    ops: &[SPEC, GENERATE, FIT, TUNE, CHECK, LAYERS],
+    ops: &[
+        crate::Op::contract(SPEC),
+        crate::Op::contract(GENERATE),
+        crate::Op::contract(FIT),
+        crate::Op::contract(TUNE),
+        crate::Op::contract(CHECK),
+        crate::Op::contract(LAYERS),
+    ],
 };

@@ -285,5 +285,10 @@ pub fn cloth_motion(
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
     summary: "garments sewn from named panels",
-    ops: &[crate::core::modeling::GARMENT, DRAPE, EDIT, REVIEW],
+    ops: &[
+        crate::Op::contract(crate::core::modeling::GARMENT),
+        crate::Op::contract(DRAPE),
+        crate::Op::contract(EDIT),
+        crate::Op::contract(REVIEW),
+    ],
 };

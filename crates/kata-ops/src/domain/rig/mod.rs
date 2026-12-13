@@ -128,10 +128,10 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
     summary: "skeleton edits: append, refit, prune, rename and retarget",
     ops: &[
-        crate::core::primitives::APPEND,
-        RIG_REFIT,
-        PRUNE_JOINTS,
-        RENAME_JOINTS,
-        RETARGET,
+        crate::Op::contract(crate::core::primitives::APPEND),
+        crate::Op::contract(RIG_REFIT),
+        crate::Op::contract(PRUNE_JOINTS),
+        crate::Op::contract(RENAME_JOINTS),
+        crate::Op::contract(RETARGET),
     ],
 };

@@ -44,11 +44,11 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "skin",
     summary: "skin weights: merge, blend, limit, pack and transfer",
     ops: &[
-        crate::core::primitives::MERGE,
-        crate::core::primitives::BLEND,
-        crate::core::modeling::CLOSEST,
-        crate::core::modeling::TRANSFER,
-        LIMIT_WEIGHTS,
-        PACK_WEIGHTS,
+        crate::Op::contract(crate::core::primitives::MERGE),
+        crate::Op::contract(crate::core::primitives::BLEND),
+        crate::Op::contract(crate::core::modeling::CLOSEST),
+        crate::Op::contract(crate::core::modeling::TRANSFER),
+        crate::Op::contract(LIMIT_WEIGHTS),
+        crate::Op::contract(PACK_WEIGHTS),
     ],
 };

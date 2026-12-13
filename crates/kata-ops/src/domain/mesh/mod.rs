@@ -101,5 +101,11 @@ pub const INTERSECTING_FACES: OpSpec = op(
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "mesh",
     summary: "geometry on raw arrays: normals, welds, boundaries, crossings and cloth motion",
-    ops: &[CLOTH_MOTION, VERTEX_NORMALS, WELD, BOUNDARY_LOOPS, INTERSECTING_FACES],
+    ops: &[
+        crate::Op::contract(CLOTH_MOTION),
+        crate::Op::contract(VERTEX_NORMALS),
+        crate::Op::contract(WELD),
+        crate::Op::contract(BOUNDARY_LOOPS),
+        crate::Op::contract(INTERSECTING_FACES),
+    ],
 };

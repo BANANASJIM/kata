@@ -377,8 +377,13 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     Ok(receipt.into_edit(value))
 }
 
+fn run_bind(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let layer: Option<Value> = args.json_opt("layer")?;
+    bind(args.character("character")?, args.str("path")?, layer.as_ref()).map(crate::Out::edit)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "layer",
     summary: "layers bound along landmark curves or to a driver mesh",
-    ops: &[BIND],
+    ops: &[crate::Op::new(BIND, run_bind)],
 };

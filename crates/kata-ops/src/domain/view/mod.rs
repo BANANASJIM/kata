@@ -301,11 +301,11 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
     summary: "render images and videos from camera recipes, and read renders back",
     ops: &[
-        pick::PICK,
-        RENDER,
-        REVIEW_HEAD,
-        RENDER_VIDEO,
-        DEFAULT_VIDEO,
-        DEFAULT_RECIPES,
+        crate::Op::contract(pick::PICK),
+        crate::Op::contract(RENDER),
+        crate::Op::contract(REVIEW_HEAD),
+        crate::Op::contract(RENDER_VIDEO),
+        crate::Op::contract(DEFAULT_VIDEO),
+        crate::Op::contract(DEFAULT_RECIPES),
     ],
 };

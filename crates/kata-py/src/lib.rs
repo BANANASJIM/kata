@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree};
+use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, Ty};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 pyo3::create_exception!(
     kata,
@@ -1278,33 +1278,6 @@ fn range_guide<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, path, profile=None))]
-fn expression_bind<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    profile: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python_opt(profile, "profile")?;
-    let edit = py
-        .detach(|| kata_ops::expression::bind(&character.0, path, raw.as_ref()))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, expressions=None))]
-fn expression_check<'py>(
-    py: Python<'py>,
-    character: &Character,
-    expressions: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let raw = from_python_opt(expressions, "expressions")?;
-    let report = py.detach(|| kata_ops::expression::check(&character.0, raw));
-    to_python(py, &report)
-}
-
-#[pyfunction]
 #[pyo3(signature = (character, recipe, *, guide=None))]
 fn feature_recipe<'py>(
     py: Python<'py>,
@@ -2313,140 +2286,6 @@ fn rename_joints<'py>(
 }
 
 #[pyfunction]
-fn surface_panels<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    pattern: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python(pattern, "pattern")?;
-    let output = py
-        .detach(|| kata_ops::surface::surface_panels(&character.0, path, &raw))
-        .map_err(error)?;
-    edited(py, output)
-}
-
-#[pyfunction]
-fn surface_section<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    plane: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let raw = from_python(plane, "plane")?;
-    let output = py
-        .detach(|| kata_ops::surface::surface_section(&character.0, path, &raw))
-        .map_err(error)?;
-    to_python(py, &output)
-}
-
-#[pyfunction]
-fn surface_review<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    review: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let raw = from_python(review, "review")?;
-    let output = py
-        .detach(|| kata_ops::surface::surface_review(&character.0, path, &raw))
-        .map_err(error)?;
-    to_python(py, &output)
-}
-
-#[pyfunction]
-fn surface_settle<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    settings: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python(settings, "settings")?;
-    let output = py
-        .detach(|| kata_ops::surface::surface_settle(&character.0, path, &raw))
-        .map_err(error)?;
-    edited(py, output)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, path, layer=None))]
-fn layer_bind<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    layer: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Bound<'py, Edit>> {
-    let raw = from_python_opt(layer, "layer")?;
-    let edit = py
-        .detach(|| kata_ops::layer::bind(&character.0, path, raw.as_ref()))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn hair_layout<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    style: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let style: serde_json::Value = from_python(style, "style")?;
-    let edit = py
-        .detach(|| kata_ops::hair::layout(&character.0, path, &style))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, path, reference=None, *, mode="color", views=None, size=None, backend=None, features=None))]
-#[allow(clippy::too_many_arguments)]
-fn hair_review<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    reference: Option<&Character>,
-    mode: &str,
-    views: Option<Vec<Bound<'py, PyAny>>>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    features: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let args = review_args(views, None, features, None, size, backend, None)?;
-    let (png, data) = py
-        .detach(|| kata_ops::review::hair::review(&character.0, path, mode, &args.request(reference)))
-        .map_err(error)?;
-    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
-}
-
-#[pyfunction]
-fn hair_edit<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    batch: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let batch: serde_json::Value = from_python(batch, "batch")?;
-    let edit = py
-        .detach(|| kata_ops::hair::edit(&character.0, path, &batch))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
-fn hair_cards<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    group: &Bound<'_, PyAny>,
-) -> PyResult<Bound<'py, Edit>> {
-    let group: serde_json::Value = from_python(group, "group")?;
-    let edit = py
-        .detach(|| kata_ops::hair_cards(&character.0, path, &group))
-        .map_err(error)?;
-    edited(py, edit)
-}
-
-#[pyfunction]
 #[pyo3(signature = (character, skeleton, joints=None))]
 fn retarget<'py>(
     py: Python<'py>,
@@ -2791,6 +2630,88 @@ fn spec<'py>(py: Python<'py>, name: Option<&str>) -> PyResult<Bound<'py, PyAny>>
     to_python(py, &kata_ops::spec(name).map_err(error)?)
 }
 
+/// pyo3's wording for an argument it could not take, so a generated function reads like a native one.
+fn argument_error(py: Python<'_>, name: &str, cause: PyErr) -> PyErr {
+    if cause.get_type(py).is(py.get_type::<PyTypeError>()) {
+        PyTypeError::new_err(format!("argument '{name}': {}", cause.value(py)))
+    } else {
+        cause
+    }
+}
+
+fn fits(ty: &Ty, value: &Bound<'_, PyAny>) -> bool {
+    match ty {
+        Ty::Value("Character") => value.is_instance_of::<Character>(),
+        Ty::Str | Ty::Choice(_) => value.is_instance_of::<PyString>(),
+        Ty::Bool => value.is_instance_of::<PyBool>(),
+        Ty::Int => value.is_instance_of::<PyInt>() && !value.is_instance_of::<PyBool>(),
+        Ty::Float => value.is_instance_of::<PyFloat>() || value.is_instance_of::<PyInt>(),
+        Ty::Object(_) | Ty::Map(_) => value.is_instance_of::<PyDict>(),
+        Ty::List(_) | Ty::Tuple(_) => value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>(),
+        Ty::Union(options) => options.iter().any(|option| fits(option, value)),
+        _ => false,
+    }
+}
+
+/// One argument converted by its parameter's type.
+fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<kata_ops::Arg<'a>> {
+    use kata_ops::Arg;
+    if value.is_none() {
+        return Ok(Arg::None);
+    }
+    let converted = match ty {
+        Ty::Union(options) => {
+            let some = || options.iter().find(|option| **option != Ty::Nothing);
+            let option = options.iter().find(|option| fits(option, value)).or_else(some);
+            return option.map_or_else(|| Ok(Arg::Json(dumps(value)?)), |option| argument(name, option, value));
+        }
+        Ty::Value("Character") => value
+            .cast::<Character>()
+            .map(|character| Arg::Character(&character.get().0))
+            .map_err(PyErr::from),
+        Ty::Str | Ty::Choice(_) => value.extract().map(Arg::Str),
+        Ty::Bool => value.extract().map(Arg::Bool),
+        Ty::Int => value.extract().map(Arg::Int),
+        Ty::Float => value.extract().map(Arg::Float),
+        Ty::File => value.extract().map(Arg::File),
+        _ => return Ok(Arg::Json(dumps(value)?)),
+    };
+    converted.map_err(|cause| argument_error(value.py(), name, cause))
+}
+
+fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
+    match out {
+        kata_ops::Out::Edit(edit) => Ok(edited(py, *edit)?.into_any()),
+        kata_ops::Out::Json(text) => loads(py, &text),
+        kata_ops::Out::Picture(png, report) => Ok((PyBytes::new(py, &png), loads(py, &report)?)
+            .into_pyobject(py)?
+            .into_any()),
+    }
+}
+
+/// Call an op by name with its arguments by parameter name; kata's generated functions call this.
+#[pyfunction]
+#[pyo3(name = "_call", signature = (name, args, /))]
+fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyAny>> {
+    let op = kata_ops::lookup(name).map_err(error)?;
+    let values = op
+        .spec
+        .params
+        .iter()
+        .map(|param| Ok((param, args.get_item(param.name)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut converted = kata_ops::Args::default();
+    for (param, value) in &values {
+        let arg = match value {
+            Some(value) => argument(param.name, &param.ty, value)?,
+            None => kata_ops::Arg::None,
+        };
+        converted.push(param.name, arg);
+    }
+    let out = py.detach(|| op.call(&converted)).map_err(error)?;
+    present(py, out)
+}
+
 #[pymodule]
 #[pyo3(name = "_kata")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -2808,6 +2729,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         kata_error.setattr(unset, module.py().None())?;
     }
     module.add("KataError", kata_error)?;
+    module.setattr("_call", wrap_pyfunction!(call, module)?)?;
     functions(module)
 }
 
@@ -2819,22 +2741,11 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(strip, module)?)?;
     module.add_function(wrap_pyfunction!(closest_points, module)?)?;
     module.add_function(wrap_pyfunction!(garment_shell, module)?)?;
-    module.add_function(wrap_pyfunction!(surface_panels, module)?)?;
-    module.add_function(wrap_pyfunction!(surface_section, module)?)?;
-    module.add_function(wrap_pyfunction!(surface_review, module)?)?;
     module.add_function(wrap_pyfunction!(garment_drape, module)?)?;
     module.add_function(wrap_pyfunction!(garment_edit, module)?)?;
     module.add_function(wrap_pyfunction!(garment_review, module)?)?;
-    module.add_function(wrap_pyfunction!(surface_settle, module)?)?;
-    module.add_function(wrap_pyfunction!(layer_bind, module)?)?;
-    module.add_function(wrap_pyfunction!(hair_layout, module)?)?;
-    module.add_function(wrap_pyfunction!(hair_edit, module)?)?;
-    module.add_function(wrap_pyfunction!(hair_review, module)?)?;
-    module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_function(wrap_pyfunction!(range_guide, module)?)?;
-    module.add_function(wrap_pyfunction!(expression_bind, module)?)?;
-    module.add_function(wrap_pyfunction!(expression_check, module)?)?;
     module.add_function(wrap_pyfunction!(feature_recipe, module)?)?;
     module.add_function(wrap_pyfunction!(face_rig, module)?)?;
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;

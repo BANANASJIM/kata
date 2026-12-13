@@ -88,11 +88,11 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "check",
     summary: "pose a character through pose sets and report what crosses, drifts or departs from the standard",
     ops: &[
-        triage::TRIAGE,
-        conform::CONFORM,
-        conform::DEFAULT_STANDARD,
-        CHECK,
-        DEFAULT_THRESHOLDS,
-        DEFAULT_POSES,
+        crate::Op::contract(triage::TRIAGE),
+        crate::Op::contract(conform::CONFORM),
+        crate::Op::contract(conform::DEFAULT_STANDARD),
+        crate::Op::contract(CHECK),
+        crate::Op::contract(DEFAULT_THRESHOLDS),
+        crate::Op::contract(DEFAULT_POSES),
     ],
 };

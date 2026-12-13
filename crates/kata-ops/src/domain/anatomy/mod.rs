@@ -328,5 +328,9 @@ pub fn overlay(
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "anatomy",
     summary: "read a character's anatomy and draw it over renders",
-    ops: &[DEFINITIONS, EXTRACT, OVERLAY],
+    ops: &[
+        crate::Op::contract(DEFINITIONS),
+        crate::Op::contract(EXTRACT),
+        crate::Op::contract(OVERLAY),
+    ],
 };

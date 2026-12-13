@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Overrides, bundled, recipe_arg, view, view_through};
+use crate::{Args, Error, Overrides, bundled, from_name, recipe_arg, view, view_through};
 
 pub const REVIEW: &str = include_str!("../../../../assets/review.json");
 
@@ -171,6 +171,49 @@ pub struct Request<'a> {
     pub layers: Option<&'a Groups>,
     pub scale: Option<f32>,
     pub hide: Option<&'a [String]>,
+}
+
+/// The owned arguments of a review op, which a `Request` borrows.
+pub struct Arguments {
+    views: Option<Vec<Value>>,
+    layers: Option<Groups>,
+    features: Option<Groups>,
+    hide: Option<Vec<String>>,
+    size: Option<[u32; 2]>,
+    backend: Option<Backend>,
+    scale: Option<f32>,
+}
+
+impl Arguments {
+    pub fn read(args: &Args<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            views: args.json_opt("views")?,
+            layers: args.json_opt("layers")?,
+            features: args.json_opt("features")?,
+            hide: args.json_opt("hide")?,
+            size: args.json_opt("size")?,
+            backend: args
+                .str_opt("backend")?
+                .map(|name| from_name("backend", name))
+                .transpose()?,
+            scale: args.json_opt("scale")?,
+        })
+    }
+
+    #[must_use]
+    pub fn request<'a>(&'a self, reference: Option<&'a PartTree>) -> Request<'a> {
+        Request {
+            guide: None,
+            reference,
+            views: self.views.as_deref(),
+            size: self.size,
+            backend: self.backend,
+            features: self.features.as_ref(),
+            layers: self.layers.as_ref(),
+            scale: self.scale,
+            hide: self.hide.as_deref(),
+        }
+    }
 }
 
 struct Shot {

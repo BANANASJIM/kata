@@ -316,15 +316,35 @@ pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
     Ok(receipt.into_edit(edited))
 }
 
+fn run_panels(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let pattern: Value = args.json("pattern")?;
+    surface_panels(args.character("character")?, args.str("path")?, &pattern).map(crate::Out::edit)
+}
+
+fn run_section(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let plane: Value = args.json("plane")?;
+    surface_section(args.character("character")?, args.str("path")?, &plane).map(|report| crate::Out::json(&report))
+}
+
+fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review: Value = args.json("review")?;
+    surface_review(args.character("character")?, args.str("path")?, &review).map(|report| crate::Out::json(&report))
+}
+
+fn run_settle(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let settings: Value = args.json("settings")?;
+    surface_settle(args.character("character")?, args.str("path")?, &settings).map(crate::Out::edit)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
     summary: "build, slice, settle and measure surface sheets",
     ops: &[
-        crate::core::primitives::STRIP,
-        crate::core::primitives::PROFILE,
-        PANELS,
-        SECTION,
-        REVIEW,
-        SETTLE,
+        crate::Op::contract(crate::core::primitives::STRIP),
+        crate::Op::contract(crate::core::primitives::PROFILE),
+        crate::Op::new(PANELS, run_panels),
+        crate::Op::new(SECTION, run_section),
+        crate::Op::new(REVIEW, run_review),
+        crate::Op::new(SETTLE, run_settle),
     ],
 };

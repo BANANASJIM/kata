@@ -524,5 +524,11 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "face",
     summary: "the face rig: edit, measure and compare facial features",
-    ops: &[features::RECIPE, FACE, MEASURE, SHEET, COMPARE],
+    ops: &[
+        crate::Op::contract(features::RECIPE),
+        crate::Op::contract(FACE),
+        crate::Op::contract(MEASURE),
+        crate::Op::contract(SHEET),
+        crate::Op::contract(COMPARE),
+    ],
 };

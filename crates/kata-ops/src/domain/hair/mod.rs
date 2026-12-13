@@ -139,13 +139,36 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     finish(tree, path, &style, built, EDIT.name, &defaults_used(raw, &json!(batch)))
 }
 
+fn run_layout(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let style: Value = args.json("style")?;
+    layout(args.character("character")?, args.str("path")?, &style).map(crate::Out::edit)
+}
+
+fn run_edit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let batch: Value = args.json("batch")?;
+    edit(args.character("character")?, args.str("path")?, &batch).map(crate::Out::edit)
+}
+
+fn run_cards(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let group: Value = args.json("group")?;
+    crate::hair_cards(args.character("character")?, args.str("path")?, &group).map(crate::Out::edit)
+}
+
+fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review = crate::review::Arguments::read(args)?;
+    let request = review.request(args.character_opt("reference")?);
+    let mode = args.str("mode")?;
+    crate::review::hair::review(args.character("character")?, args.str("path")?, mode, &request)
+        .map(crate::Out::picture)
+}
+
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "hair",
     summary: "editable hair sheets and hair cards",
     ops: &[
-        crate::core::modeling::HAIR,
-        LAYOUT,
-        EDIT,
-        crate::core::review::hair::SPEC,
+        crate::Op::new(crate::core::modeling::HAIR, run_cards),
+        crate::Op::new(LAYOUT, run_layout),
+        crate::Op::new(EDIT, run_edit),
+        crate::Op::new(crate::core::review::hair::SPEC, run_review),
     ],
 };
