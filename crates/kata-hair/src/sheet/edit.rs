@@ -27,6 +27,8 @@ struct Edit {
 #[serde(deny_unknown_fields)]
 struct Values {
     tip: Option<Point>,
+    tip_span: Option<Point>,
+    thickness: Option<f32>,
     left: Option<Point>,
     right: Option<Point>,
     ridge: Option<Point>,
@@ -49,6 +51,10 @@ impl Lock {
         };
         let update = |old, value| if delta { old + value } else { value };
         shift(&mut self.tip, values.tip);
+        shift(&mut self.tip_span, values.tip_span);
+        if let Some(thickness) = values.thickness {
+            self.thickness = update(self.thickness, thickness);
+        }
         if let Some(rise) = values.bulge {
             self.bulge = update(self.bulge, rise);
         }

@@ -17,21 +17,24 @@ pub const LAYOUT: OpSpec = op(
         param(
             "style",
             "{scalp: {center, radii}, head: optional joint for local coordinates and rigid binding, \
-             material, layer, steps per interval, columns, locks: {ID: {left, right, tip, ridge, bulge, tilt, \
+             material, layer, steps per interval, columns, locks: {ID: {left, right, tip, tip_span, thickness, ridge, bulge, tilt, \
              uv: [u0,v0,u1,v1], frozen}}, forks: [[a,b,k],...], masses, fan}. Each rail is an equal-length list \
-             of XYZ controls. Control 0 is a scalp root in radii from center. Others and the common \
-             tip are head-local (bind world if no head). Down cross across faces out. bulge is rise / \
+             of XYZ controls. Control 0 is a scalp root in radii from center. Others and the \
+             tip are head-local (bind world if no head). tip_span is the full right-minus-left XYZ vector \
+             centered on tip (zero for a point). Down cross across faces out. Positive thickness in m adds \
+             a separate inner wall with parabolic gap, limited to 1/4 local width and zero at the end. \
+             Use at least three columns. bulge is rise / \
              width. Optional ridge adds an XYZ midpoint offset in m per rail control. _HAIR_FLOW is \
              UV direction along arc length. _HAIR_HIGHLIGHT is a bind tangent \
              across the flow, tilt toward the tip. Fork joins a.right to b.left through control k \
              inclusive, a wins unless b is frozen. Optional masses: {ID: {stroke: [[x,y,z,full width],...], tip: XYZ, \
-             roll: degrees or one per stroke point, bulge, uv}}. Stroke and tip in scalp radii. Width is \
+             tip_span, thickness, roll: degrees or one per stroke point, bulge, uv}}. Stroke, tip and tip_span in scalp radii. Width is \
              perpendicular to the front projection (+X for downward flow, +X for axial flow), rolled around \
              the 3D tangent before scaling by radii. Explicit locks override masses, then fan. \
              Optional fan {count, arc: azimuth [from,to] from +Z \
              toward +X, crown: scalp point, sweep: degrees, split: height at fork, hem: tip height, \
              flare: extra radius, uv, bulge}. Heights in scalp radii. Give scalar or count values (count+1 for \
-             split). IDs fan.0 onward, explicit locks override. Receipt charts locate row-major vertices.",
+             split). IDs fan.0 onward, explicit locks override. Receipt charts and inner locate row-major outer and inner vertices.",
         )
         .of(Ty::Object("HairStyle"))
         .defaults(style_defaults)
@@ -55,10 +58,10 @@ pub const EDIT: OpSpec = op(
         param(
             "batch",
             "{edits: [{id, range: [first,last], set, delta, freeze: bool}], relayout: {fan, masses, locks} as in \
-             hair_layout}. set then delta each take {tip: XYZ, left: XYZ, right: XYZ, ridge: XYZ, width: full span, \
+             hair_layout}. set then delta each take {tip: XYZ, tip_span: XYZ, thickness: m, left: XYZ, right: XYZ, ridge: XYZ, width: full span, \
              depth: midpoint Z, bulge: rise / width, tilt: degrees}. Range selects rail controls inclusive, \
              default all except root. Use [0,0] for scalp root XYZ. Width and depth follow edge edits. \
-             Tip, bulge, tilt, freeze apply to the lock. Shared edges update both locks. Freeze protects \
+             Tip, tip_span, thickness, bulge, tilt, freeze apply to the lock. Shared edges update both locks. Freeze protects \
              against relayout, explicit edits still work. Relayout runs last on existing IDs and \
              keeps their fork graph. Use hair_layout for new IDs.",
         )
@@ -105,6 +108,7 @@ fn finish(
     let value = generated(attached(tree.clone(), &key, None), key, built.mesh, &LAYOUT, style)?;
     let mut receipt = Receipt::new(op, tree, &value)
         .with("charts", built.charts)
+        .with("inner", built.inner)
         .with("rebuilt", built.rebuilt);
     flatten(
         if op == EDIT.name { "batch" } else { "style" },

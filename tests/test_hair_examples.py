@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 from examples import whale
 from examples.hair import PATH, design, longer
+from examples.hair_compare import compare, distances, sphere, surface
 from examples.hair_volume import Frame, fit, hints, measure
 
 import kata
@@ -65,3 +66,24 @@ def test_draw_and_replay_on_mapped_bases(tmp_path: Path) -> None:
         assert src
         replay = kata.hair_layout(new, PATH, src["params"]["style"])
         assert not kata.diff(new, replay).changed
+
+
+def test_rest_comparison_separates_depth_from_outline() -> None:
+
+    points = np.array([[-0.1, -0.1, 0], [0.1, -0.1, 0], [0.1, 0.1, 0], [-0.1, 0.1, 0]], dtype="f")
+    first = kata.Character().with_part("left", kata.Part(points, [[0, 1, 2]]))
+    both = first.with_part("right", kata.Part(points, [[2, 3, 0]]))
+    a = surface(both, ["left", "right"])
+    b = kata.Part(points + np.array([0, 0, 0.005]), [[0, 1, 3], [1, 2, 3]])
+    np.testing.assert_allclose(distances(a, b, 100), 0.005, atol=1e-7)
+    np.testing.assert_allclose(distances(b, a, 100), 0.005, atol=1e-7)
+    angles = sphere()
+    assert len(angles) == 170
+    assert (0, 90) in angles
+    assert (0, -90) in angles
+    rows = compare(a, b, [0, 0, 0], 0.2, [(0, 0), (90, 0)])
+    assert rows[0]["iou"] == 1
+    assert rows[0]["depth"] == pytest.approx(0.005, abs=1e-6)
+    assert rows[1]["depth"] is None
+    with pytest.raises(ValueError, match="radius"):
+        compare(a, b, [0, 0, 0], 0.1, angles)

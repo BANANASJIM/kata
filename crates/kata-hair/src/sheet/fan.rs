@@ -87,6 +87,8 @@ impl Fan {
             right: edge(angle + stride, i + 1)?,
             tip: scalp.local(tip.to_array()).to_array(),
             bulge: self.bulge,
+            tip_span: [0.; 3],
+            thickness: 0.,
             tilt: 0.,
             ridge: None,
             uv: self.uv,

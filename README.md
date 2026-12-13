@@ -188,6 +188,20 @@ print(dressed.part("dress.skirt").source["op"])
 
 The [whale maid example](examples/whale.md) fits a volume from registered views, expands variable-width `masses` to rails, then refines the curls and measures the panels. Run `pixi run python -m examples.whale .tmp/waves`.
 
+For two aligned rest poses, [examples/hair_compare.py](examples/hair_compare.py) measures surface error and finds views where the outlines or depths diverge. Select hair parts by path on each model. Keep the same center and radius in meters for all revisions. The sphere must contain both hairstyles. An empty union or an empty intersection gives `None` for the corresponding metric.
+
+```python
+import numpy as np
+from examples.hair_compare import compare, distances, sphere, surface
+
+a = surface(reference, ["hair.sheets"])
+b = surface(candidate, ["hair.fringe", "hair.fall"])
+mm = np.concatenate([distances(a, b), distances(b, a)]) * 1000
+print(mm.mean(), np.percentile(mm, 95))
+views = compare(a, b, [0, 1.5, 0], 0.4, sphere())
+print(min((v for v in views if v["iou"] is not None), key=lambda v: v["iou"]))
+```
+
 Start with named locks, a fan, or both. This example pins one tip while sweeping the rest of the fan, then adjusts the edge of a single lock.
 
 ```python
@@ -222,11 +236,13 @@ Path("review.png").write_bytes(png)
 last.save("last.glb")
 ```
 
-- For direct control, give `locks` as a map from ID to `{left, right, tip}`. Each side has the same number of XYZ points. Point 0 uses scalp coordinates, with position `center + radii * point`. All later points and the common sharp tip are in meters, local to the bind frame of the named `head` joint or in world space when omitted. Supplying `head` binds the part rigidly. The down direction crossed with left-to-right gives the outward normal.
+- For direct control, give `locks` as a map from ID to `{left, right, tip}`. Each side has the same number of XYZ points. Point 0 uses scalp coordinates, with position `center + radii * point`. All later points and the tip are in meters, local to the bind frame of the named `head` joint or in world space when omitted. Supplying `head` binds the part rigidly. The down direction crossed with left-to-right gives the outward normal.
+- For a flat or slanted cut, set `tip_span` to the full vector from the left corner to the right corner. The two rails end at `tip ± tip_span / 2`. Zero gives a point. For example, `{"id": "fan.6", "set": {"tip_span": [0.012, 0.002, 0], "thickness": 0.002}}` cuts a lock on a slight diagonal and adds a thin inner wall. Like `tip`, the span uses scalp radii in a mass and meters in a lock or edit.
+- `thickness` is always in meters. Zero keeps a single sheet. With positive thickness use at least three columns. The inner wall follows the outer arch with a parabolic gap, widest at the center and limited to a quarter of the local width. Both walls meet on the rails and last row, with independent normals and an open root. The outer silhouette and UVs stay fixed. Both sides belong to one region. Read matching row-major grids from `receipt["charts"][id]` and `receipt["inner"][id]`.
 - Set `forks` to e.g. `[["outer", "inner", 2]]` to copy the outer right edge onto the inner left through point 2, then let each continue to its own tip. Editing either shared edge moves both. The optional `fan` expands to ordinary locks and forks in `part.source["params"]["style"]`. Reuse that style in `hair_layout` to change the graph or add locks.
 - Each edit applies `set` then `delta`. An inclusive `range` selects rail controls, defaulting to all except the root. Use `[0, 0]` for roots. Width is the full span, depth the midpoint Z. Freeze protects a lock during subsequent `relayout` proposals on existing IDs. Direct edits still apply. Unchanged locks reuse their sampled positions and UVs. Face indices, smooth normals and shading directions are assembled across the part. Keep the editable value before binding or baking.
 - U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
-- Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"base": "front", "target": {"point": {"at": [0, 0, 0.09], "radius": 0.06}}}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. Inspect `report["views"]` for counts and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
+- Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"base": "front", "target": {"point": {"at": [0, 0, 0.09], "radius": 0.06}}}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
 
 ### Sew pieces, then check the pose
 

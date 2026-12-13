@@ -14,6 +14,10 @@ pub struct Mass {
     stroke: Vec<[f32; 4]>,
     tip: Point,
     #[serde(default)]
+    tip_span: Point,
+    #[serde(default)]
+    thickness: f32,
+    #[serde(default)]
     roll: Profile,
     #[serde(default = "bulge")]
     bulge: f32,
@@ -49,6 +53,8 @@ impl Mass {
             left,
             right,
             tip: scalp.local(self.tip).to_array(),
+            tip_span: (Vec3::from(self.tip_span) * Vec3::from(scalp.radii)).to_array(),
+            thickness: self.thickness,
             ridge: None,
             bulge: self.bulge,
             tilt: 0.,

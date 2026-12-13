@@ -2,6 +2,7 @@
 mod edit;
 mod fan;
 mod mass;
+mod wall;
 
 pub use edit::Batch;
 pub use fan::Fan;
@@ -35,6 +36,10 @@ pub struct Lock {
     left: Vec<Point>,
     right: Vec<Point>,
     tip: Point,
+    #[serde(default)]
+    tip_span: Point,
+    #[serde(default)]
+    thickness: f32,
     ridge: Option<Vec<Point>>,
     #[serde(default = "bulge")]
     bulge: f32,
@@ -125,14 +130,30 @@ impl Lock {
         self.left == other.left
             && self.right == other.right
             && self.tip.map(f32::to_bits) == other.tip.map(f32::to_bits)
+            && self.tip_span.map(f32::to_bits) == other.tip_span.map(f32::to_bits)
+            && self.thickness.to_bits() == other.thickness.to_bits()
             && self.ridge == other.ridge
             && self.bulge.to_bits() == other.bulge.to_bits()
             && self.uv.map(f32::to_bits) == other.uv.map(f32::to_bits)
     }
 
     fn panel(&self, style: &Style, bind: Mat4, forks: [Option<usize>; 2]) -> Panel {
-        let l = rail(&self.left, self.tip, Some(&style.scalp), style.steps, forks[0]);
-        let r = rail(&self.right, self.tip, Some(&style.scalp), style.steps, forks[1]);
+        let half = Vec3::from(self.tip_span) * 0.5;
+        let tip = Vec3::from(self.tip);
+        let l = rail(
+            &self.left,
+            (tip - half).to_array(),
+            Some(&style.scalp),
+            style.steps,
+            forks[0],
+        );
+        let r = rail(
+            &self.right,
+            (tip + half).to_array(),
+            Some(&style.scalp),
+            style.steps,
+            forks[1],
+        );
         let centers: Vec<_> = l.iter().zip(&r).map(|(a, b)| (*a + *b) * 0.5).collect();
         let offsets = self
             .ridge
@@ -195,6 +216,11 @@ impl Style {
         }
         let mut limits = Forks::new();
         for (name, lock) in &self.locks {
+            if lock.thickness < 0. || (lock.thickness > 0. && self.columns < 3) {
+                return Err(format!(
+                    "{name}: give nonnegative thickness and at least 3 columns for an inner wall"
+                ));
+            }
             if lock.left.is_empty() || lock.left.len() != lock.right.len() {
                 return Err(format!(
                     "{name}: give a root and equal numbers of controls on left and right"
@@ -274,6 +300,7 @@ impl Style {
         }
         // Rails are already identical along every shared interval. Keep split UVs.
         let (mut mesh, charts) = sheets(&panels, &[], None, 0., true)?;
+        let inner = wall::append(&mut mesh, &charts, &self.locks, self.columns)?;
         let n = mesh.positions.len();
         mesh.joints = head.map(|j| vec![[j, 0, 0, 0]; n].into());
         mesh.weights = head.map(|_| vec![[1., 0., 0., 0.]; n].into());
@@ -281,7 +308,7 @@ impl Style {
         mesh.layer = self.layer;
         let normals = mesh.normals.as_ref().expect("sheet normals");
         let mut highlights = Vec::with_capacity(3 * n);
-        for (id, chart) in &charts {
+        for (id, chart) in charts.iter().chain(&inner) {
             let (sin, cos) = self.locks[id].tilt.to_radians().sin_cos();
             for (i, a, b) in chart.along() {
                 let p = |index| Vec3::from(mesh.positions[index]);
@@ -300,12 +327,18 @@ impl Style {
                 values: highlights.into(),
             },
         );
-        Ok(Built { mesh, charts, rebuilt })
+        Ok(Built {
+            mesh,
+            charts,
+            inner,
+            rebuilt,
+        })
     }
 }
 
 pub struct Built {
     pub mesh: Mesh,
     pub charts: Layout,
+    pub inner: Layout,
     pub rebuilt: BTreeSet<Id>,
 }

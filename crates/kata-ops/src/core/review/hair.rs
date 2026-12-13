@@ -32,7 +32,9 @@ pub const SPEC: OpSpec = op(
         BACKEND,
         param(
             "features",
-            "Optional groups of part or region patterns to count, e.g. {'eyes':['eye.*.iris']}.",
+            "Optional groups of part or region patterns to count, e.g. {'eyes':['eye.*.iris']}. \
+             With a reference, overlap[feature][lock] counts pixels showing the feature in the reference \
+             and that lock in the current view. Only positive overlaps are listed.",
         )
         .of(Ty::Map(&Ty::List(&Ty::Str)))
         .keyword()
@@ -59,7 +61,14 @@ fn swatch(name: &str) -> [u8; 3] {
     [r, g, b].map(|v| 64 + (v >> 1) + (v >> 2))
 }
 
-fn identify(render: &Render, mesh: &Mesh, index: i32, mode: &str) -> (Tile, Value) {
+fn identify(
+    render: &Render,
+    mesh: &Mesh,
+    index: i32,
+    mode: &str,
+    masks: &BTreeMap<&str, Vec<bool>>,
+    entry: &mut Value,
+) -> Tile {
     let mut pixels = BTreeMap::new();
     let mut faces = vec![None; mesh.indices.len()];
     for (name, region) in &mesh.regions {
@@ -77,6 +86,17 @@ fn identify(render: &Render, mesh: &Mesh, index: i32, mode: &str) -> (Tile, Valu
     }
     let mut color = render.color.clone();
     let counts: BTreeMap<_, _> = pixels.iter().map(|(&name, hits)| (name, hits.len())).collect();
+    entry["locks"] = json!(counts);
+    for (feature, mask) in masks {
+        let overlap: BTreeMap<_, _> = pixels
+            .iter()
+            .filter_map(|(name, hits)| {
+                let count = hits.iter().filter(|&&i| mask[i]).count();
+                (count > 0).then_some((name, count))
+            })
+            .collect();
+        entry["overlap"][*feature] = json!(overlap);
+    }
     if mode == "flow" {
         for (rgba, &[part, _]) in color.iter_mut().zip(&render.id) {
             if part == index {
@@ -120,7 +140,7 @@ fn identify(render: &Render, mesh: &Mesh, index: i32, mode: &str) -> (Tile, Valu
             label.blit_into(&mut color, render.size, [x, y]);
         }
     }
-    (Tile::new(render.size, &color), json!(counts))
+    Tile::new(render.size, &color)
 }
 
 // Map both directions through the visible triangle, so a rotated head, a
@@ -213,21 +233,27 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
         }
         let render = view(tree, recipe.clone(), &options, None)?;
         let mut entry = json!({"view":label, "features":features(&render)});
+        let mut masks = BTreeMap::new();
         if let Some(reference) = request.reference {
             if !recipe.isolate {
                 recipe.target = kata_view::Target::Whole;
             }
             let target = view_through(reference, recipe, &options, None, Some(&render.camera))?;
             before.push(Tile::new(target.size, &target.color));
-            entry["reference"] = json!(features(&target));
+            let mut counts = BTreeMap::new();
+            for (name, group) in request.features.into_iter().flatten() {
+                let mask = kata_view::mask(&target, group);
+                counts.insert(name, mask.iter().filter(|&&hit| hit).count());
+                masks.insert(name.as_str(), mask);
+            }
+            entry["reference"] = json!(counts);
         }
         if let Some(i) = render.parts.iter().position(|p| p.as_str() == path) {
             let index = i32::try_from(i).map_err(input)?;
-            let (mut tile, counts) = identify(&render, mesh, index, mode);
+            let mut tile = identify(&render, mesh, index, mode, &masks, &mut entry);
             if let Some(all) = &posed {
                 strokes(&mut tile, &render, mesh, &all[&render.parts[i]], index)?;
             }
-            entry["locks"] = counts;
             after.push(tile);
         } else {
             after.push(Tile::new(render.size, &render.color));

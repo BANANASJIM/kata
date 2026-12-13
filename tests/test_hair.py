@@ -234,3 +234,68 @@ def test_masses_expand_in_scalp_space_and_yield_to_panel_edits() -> None:
     assert unchanged(kata.diff(new, kata.hair_layout(base, PATH, style(new))))
     with pytest.raises(ValueError, match=r"mid.wave.*roll"):
         kata.hair_edit(new, PATH, {"relayout": {"masses": {"mid.wave": {**wave, "roll": [0]}}}})
+
+
+def test_cut_and_inner_wall_preserve_front_forks_and_lock_ids(tmp_path: Path) -> None:
+    base = kata.Character()
+    spec = pair()
+    span = [0.012, 0.002, -0.004]
+    spec["locks"]["sweep"].update(tip_span=span, bulge=0)
+    original = kata.hair_layout(base, PATH, spec)
+    edit = {"id": "sweep", "set": {"thickness": 0.002}}
+    hair = kata.hair_edit(original, PATH, {"edits": [edit]})
+    assert hair.receipt["rebuilt"] == ["sweep"]
+    assert hair.receipt["inner"] == {"sweep": {"start": 130, "rows": 13, "columns": 5}}
+    p = hair.part(PATH)
+    np.testing.assert_array_equal(p.positions[:130], original.part(PATH).positions)
+    assert p.uvs is not None
+    np.testing.assert_array_equal(p.uvs[65:130], p.uvs[130:])
+    grids = p.positions.reshape(3, 13, 5, 3)
+    outer, inner = grids[1:]
+    np.testing.assert_array_equal(inner[:, [0, -1]], outer[:, [0, -1]])
+    np.testing.assert_array_equal(inner[-1], outer[-1])
+    np.testing.assert_allclose(outer[-1, -1] - outer[-1, 0], span, atol=1e-8)
+    np.testing.assert_allclose(outer[-1, 2], spec["locks"]["sweep"]["tip"])
+    np.testing.assert_allclose(np.linalg.norm(inner[6, 2] - outer[6, 2]), 0.002, atol=1e-8)
+    assert p.normals is not None
+    assert p.normals[97] @ p.normals[162] < -0.95
+    assert len(p.regions["sweep"]) == 2 * len(original.part(PATH).regions["sweep"])
+    assert sum(map(len, p.regions.values())) == len(p.indices)
+    for name in ("_HAIR_FLOW", "_HAIR_HIGHLIGHT"):
+        np.testing.assert_allclose(np.linalg.norm(p.attributes[name], axis=1), 1, atol=1e-6)
+    hair.save(tmp_path / "cut.glb")
+    loaded = kata.load(tmp_path / "cut.glb")[0]
+    assert unchanged(kata.diff(hair, loaded))
+    move = {"id": "inner", "delta": {"tip_span": span, "thickness": 0.001}}
+    two = kata.hair_edit(loaded, PATH, {"edits": [move]})
+    assert two.receipt["rebuilt"] == ["inner"]
+    assert unchanged(kata.diff(two, kata.hair_layout(base, PATH, style(two))))
+    flat = kata.hair_edit(hair, PATH, {"edits": [{"id": "sweep", "delta": {"thickness": -0.002}}]})
+    assert unchanged(kata.diff(flat, original))
+
+
+def test_cut_mass_units_taper_and_diagnostics() -> None:
+    mass = {"stroke": [[0, 1, 0, 0.4], [0, 0, 0, 0.02]], "tip": [0, -1, 0], "thickness": 0.003}
+    spec = {"scalp": SCALP, "masses": {"bob": {**mass, "tip_span": [0.01, 0, 0]}}}
+    hair = kata.hair_layout(kata.Character(), PATH, spec)
+    p = hair.part(PATH)
+    front, back = p.positions.reshape(2, 9, 7, 3)
+    np.testing.assert_allclose(front[-1, -1] - front[-1, 0], [0.001, 0, 0])
+    assert (front[0, 3] - back[0, 3])[2] == pytest.approx(0.003)
+    assert (front[4, 3] - back[4, 3])[2] == pytest.approx(0.0005)
+    with pytest.raises(ValueError, match=r"bob.*thickness"):
+        kata.hair_edit(hair, PATH, {"edits": [{"id": "bob", "set": {"thickness": -1}}]})
+    with pytest.raises(ValueError, match=r"bob.*columns"):
+        kata.hair_layout(kata.Character(), PATH, {**spec, "columns": 2})
+
+
+def test_review_attributes_reference_feature_pixels_to_visible_locks() -> None:
+    hair = kata.hair_layout(kata.Character(), PATH, pair())
+    views = [{"base": "front", "target": {"point": {"at": [0, 0.03, 0], "radius": 0.13}}}]
+    features = {"one": ["sweep"], "all": [PATH], "missing": ["eye.*"]}
+    _, report = kata.hair_review(hair, PATH, hair, views=views, features=features, size=(180, 180), backend="cpu")
+    view = report["views"][0]
+    assert view["reference"]["one"] > 0
+    assert view["overlap"]["one"] == {"sweep": view["locks"]["sweep"]}
+    assert view["overlap"]["all"] == view["locks"]
+    assert view["overlap"]["missing"] == {}
