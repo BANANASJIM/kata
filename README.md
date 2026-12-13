@@ -288,6 +288,8 @@ kata model pose in.glb - --pose=look.json | kata deform run - - --controls=edits
 
 ## Face
 
+Use [feature recipes](examples/features/README.md) to combine a rest sculpt, expression drivers, eyelash strips and landmark-based paint. Start with the synthetic example or find local examples with `kata.resources("feature_recipe")`. Each section works independently, including a repaint on a saved character.
+
 Face shape edits are `deform` controls on the standard landmarks that `kata.annotate` finds on `head.face`: eye corners `eye.L.inner`/`outer` and lid chains `eye.L.upper.*`/`lower.*`, mouth corners `mouth.R`/`L` and lip chains, `nose.tip`, and the `brow.L`/`brow.R` regions of `brow`. `kata.deform_controls()` holds them beside the body controls (eyes, brows, nose, mouth, jaw width, face length); each is plain data, a list of field terms anchored on those names, so an agent can read one, copy it, change it or write its own field instead. Values scale each term; the receipt measures the control set's eye, brow, nose, mouth and jaw measures before and after.
 
 ```python
