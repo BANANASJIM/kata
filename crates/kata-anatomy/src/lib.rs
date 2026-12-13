@@ -1,3 +1,4 @@
+mod frame;
 mod openings;
 mod surface;
 
@@ -8,7 +9,7 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::{Deserialize, Serialize};
 
 use openings::Opening;
-use surface::{Frame, Hit, Surface, cut};
+use surface::{Hit, Surface, cut};
 
 pub type Positions = BTreeMap<SemanticPath, Column<[f32; 3]>>;
 
@@ -31,6 +32,7 @@ pub struct Target {
     pub parts: Vec<SemanticPath>,
     pub openings: Openings,
     pub chin: Chin,
+    pub facing: Facing,
     pub structures: BTreeMap<String, Structure>,
     pub landmarks: BTreeMap<String, LandmarkDef>,
     pub curves: BTreeMap<String, CurveDef>,
@@ -43,6 +45,10 @@ pub struct Target {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Openings {
+    pub eyes: [String; 2],
+    pub mouth: String,
+    pub width_fraction: [f64; 2],
+    pub aspect: [f64; 2],
     pub min_vertices: usize,
     pub mirror: f64,
     pub level: f64,
@@ -53,7 +59,18 @@ pub struct Openings {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Facing {
+    pub nose: String,
+    pub min_wrap: f64,
+    pub min_projection: f64,
+    pub min_down_slope: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Chin {
+    pub ahead: f64,
+    pub min_drop: f64,
     pub lateral: f64,
     pub behind: f64,
     pub reach: f64,
@@ -90,7 +107,7 @@ pub enum Find {
     Opening { of: String, end: End },
     Front([f64; 2]),
     FrontAt(f64),
-    Section { of: String, end: End },
+    Section { of: String, end: Side },
     Support { of: String, at: f64 },
 }
 
@@ -147,13 +164,19 @@ pub struct Levels {
 }
 
 impl Levels {
-    fn values(self) -> Vec<f64> {
+    fn values(self) -> Result<Vec<f64>, String> {
+        let span = self.to - self.from;
+        if !span.is_finite() || span <= 0.0 || !self.step.is_finite() || self.step <= 0.0 {
+            return Err("sampling needs increasing finite levels and a positive step".into());
+        }
+        let steps = (span / self.step).round().max(1.0);
+        if steps > 10_000.0 {
+            return Err("too many curve levels; increase the sampling step".into());
+        }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let steps = ((self.to - self.from) / self.step).round() as usize;
-        #[allow(clippy::cast_precision_loss)]
-        (0..=steps)
-            .map(|i| self.from + (self.to - self.from) * i as f64 / steps as f64)
-            .collect()
+        Ok((0..=steps as u32)
+            .map(|i| span.mul_add(f64::from(i) / steps, self.from))
+            .collect())
     }
 }
 
@@ -251,9 +274,15 @@ pub struct Distribution {
 #[serde(deny_unknown_fields)]
 pub struct Hints {
     #[serde(default)]
+    pub turn: bool,
+    #[serde(default)]
+    pub pitch: f64,
+    #[serde(default)]
+    pub chin: Option<String>,
+    #[serde(default)]
     pub eyes: Option<Eyes>,
     #[serde(default)]
-    pub mouth: Option<String>,
+    pub mouth: Option<Outline>,
     #[serde(default)]
     pub blink: Option<String>,
     #[serde(default)]
@@ -264,9 +293,16 @@ pub struct Hints {
 #[serde(deny_unknown_fields)]
 pub struct Eyes {
     #[serde(rename = "L")]
-    pub left: String,
+    pub left: Outline,
     #[serde(rename = "R")]
-    pub right: String,
+    pub right: Outline,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Outline {
+    Prefix(String),
+    Ordered(Vec<String>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -315,6 +351,8 @@ pub struct SurfacePoint {
 pub struct Scale {
     pub e: f64,
     pub origin: [f64; 3],
+    pub axes: [[f64; 3]; 3],
+    pub eye_confidence: Confidence,
     pub confidence: Confidence,
     pub evidence: Vec<String>,
 }
@@ -329,6 +367,9 @@ pub struct Landmark {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Curve {
+    pub closed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silhouette_view: Option<[f64; 3]>,
     pub points: Vec<SurfacePoint>,
     pub confidence: Confidence,
     pub evidence: Vec<String>,
@@ -432,6 +473,10 @@ pub fn extract(
     hints: &Hints,
 ) -> Result<Report, Error> {
     let spec = self::target(standard, target)?;
+    let [left, right] = &spec.openings.eyes;
+    if left == right || spec.openings.eyes.contains(&spec.openings.mouth) {
+        return Err(Error("the eye and mouth opening names must be distinct".into()));
+    }
     let surface = Surface::new(tree, positions, parts)?;
     let mut reader = Reader::new(surface, spec, hints);
     let landmarks = spec
@@ -452,7 +497,7 @@ pub fn extract(
     let metrics = spec
         .metrics
         .keys()
-        .map(|name| (name.clone(), reader.metric(name)))
+        .map(|name| (name.clone(), reader.metric(name, &curves)))
         .collect();
     let volumes = spec
         .volumes
@@ -486,6 +531,7 @@ struct Reader<'a> {
     hints: &'a Hints,
     scale: Found<Scale>,
     eyes: Option<[Opening; 2]>,
+    chin: Option<Point>,
     mouth: Option<Result<Opening, String>>,
     points: BTreeMap<String, Found<Point>>,
     resolving: BTreeSet<String>,
@@ -493,33 +539,9 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(mut surface: Surface, spec: &'a Target, hints: &'a Hints) -> Self {
-        let mut points = BTreeMap::new();
-        let mut eyes = None;
-        let scale = match openings::eyes(&surface, &spec.openings, hints) {
-            Err(reason) => Found::missing(format!("E needs both eye openings: {reason}")),
-            Ok(found) => match chin(&surface, &spec.chin, &found) {
-                Err(reason) => Found::missing(format!("E needs the chin bottom: {reason}")),
-                Ok((vertex, frame, evidence)) => {
-                    surface.reframe(frame);
-                    let confidence = found[0].confidence.min(found[1].confidence);
-                    let mut all = found[0].evidence.clone();
-                    all.extend(evidence.iter().cloned());
-                    points.insert(
-                        "chin".to_owned(),
-                        Found::Known((surface.vertex(vertex), confidence, evidence)),
-                    );
-                    eyes = Some(found.map(|eye| Opening {
-                        points: eye.points.iter().map(|hit| surface.locate(hit)).collect(),
-                        ..eye
-                    }));
-                    Found::Known(Scale {
-                        e: frame.scale,
-                        origin: frame.origin.to_array(),
-                        confidence,
-                        evidence: all,
-                    })
-                }
-            },
+        let (scale, eyes, chin) = match frame::fit(&mut surface, spec, hints) {
+            Err(reason) => (Found::missing(reason), None, None),
+            Ok((scale, eyes, chin)) => (Found::Known(scale), Some(eyes), Some(chin)),
         };
         Self {
             surface,
@@ -527,8 +549,9 @@ impl<'a> Reader<'a> {
             hints,
             scale,
             eyes,
+            chin,
             mouth: None,
-            points,
+            points: BTreeMap::new(),
             resolving: BTreeSet::new(),
         }
     }
@@ -543,14 +566,19 @@ impl<'a> Reader<'a> {
     fn opening(&mut self, name: &str) -> Result<Opening, String> {
         self.scaled()?;
         let eyes = self.eyes.as_ref().expect("a scale has eyes");
-        match name {
-            "eye.L" => Ok(eyes[0].clone()),
-            "eye.R" => Ok(eyes[1].clone()),
-            "mouth" => self
-                .mouth
-                .get_or_insert_with(|| openings::mouth(&self.surface, &self.spec.openings, self.hints))
-                .clone(),
-            _ => Err(format!("no opening {name}; openings: eye.L, eye.R, mouth")),
+        let rules = &self.spec.openings;
+        if let Some(i) = rules.eyes.iter().position(|n| n == name) {
+            Ok(eyes[i].clone())
+        } else if name == rules.mouth {
+            self.mouth
+                .get_or_insert_with(|| openings::mouth(&self.surface, rules, self.hints))
+                .clone()
+        } else {
+            Err(format!(
+                "no opening {name}; openings: {}, {}",
+                rules.eyes.join(", "),
+                rules.mouth
+            ))
         }
     }
 
@@ -575,13 +603,9 @@ impl<'a> Reader<'a> {
     }
 
     fn find(&mut self, find: &Find) -> Found<Point> {
-        let base = self.scaled().unwrap_or(Confidence::Geometric);
+        let base = Confidence::Geometric;
         match find {
-            Find::Chin => self
-                .points
-                .get("chin")
-                .cloned()
-                .unwrap_or_else(|| Found::missing("no chin")),
+            Find::Chin => Found::Known(self.chin.clone().expect("a scale has a chin")),
             Find::Opening { of, end } => match self.opening(of) {
                 Err(reason) => Found::missing(reason),
                 Ok(opening) => {
@@ -599,15 +623,7 @@ impl<'a> Reader<'a> {
             },
             Find::Front([low, high]) => {
                 let profile = self.surface.slice(0, 0.0);
-                let mut hits: Vec<Hit> = profile
-                    .iter()
-                    .flatten()
-                    .filter(|hit| (*low..=*high).contains(&hit.p.y))
-                    .copied()
-                    .collect();
-                hits.extend(cut(&profile, 1, *low));
-                hits.extend(cut(&profile, 1, *high));
-                first_max(&hits, |hit| hit.p.z).map_or_else(
+                frontmost(&profile, [*low, *high]).map_or_else(
                     || Found::missing(format!("the midline crosses no face between t {low} and {high}")),
                     |hit| {
                         Found::Known((
@@ -628,7 +644,7 @@ impl<'a> Reader<'a> {
             Find::Section { of, end } => match self.cross(of) {
                 Err(reason) => Found::missing(reason),
                 Ok(cross) => {
-                    let hit = if matches!(end, End::Right) {
+                    let hit = if matches!(end, Side::Right) {
                         cross.right
                     } else {
                         cross.left
@@ -669,21 +685,30 @@ impl<'a> Reader<'a> {
 
     fn front(&mut self, front: &Front) -> Result<(f64, Confidence), String> {
         match self.point(&front.behind) {
-            Found::Known((hit, confidence, _)) => Ok((hit.p.z - front.depth, confidence)),
+            Found::Known((hit, confidence, _)) => Ok((hit.p.z - front.depth, confidence.min(Confidence::Geometric))),
             Found::Unknown(reason) => Err(format!("{} sets the front: {}", front.behind, reason.unknown)),
         }
     }
 
-    fn ends(&self, level: f64, limit: f64) -> Option<(Hit, Hit)> {
+    fn ends(&self, level: f64, limit: f64) -> Result<(Hit, Hit), String> {
         let segments = self.surface.slice(1, level);
+        let cuts = cut(&segments, 2, limit);
+        if !cuts.iter().any(|hit| hit.p.x > 0.0) || !cuts.iter().any(|hit| hit.p.x < 0.0) {
+            return Err(format!(
+                "at t {level} the parts end in front of the depth limit on one or both sides; include the full face or adjust the section depth"
+            ));
+        }
         let mut hits: Vec<Hit> = segments
             .iter()
             .flatten()
             .filter(|hit| hit.p.z > limit)
             .copied()
             .collect();
-        hits.extend(cut(&segments, 2, limit));
-        Some((first_max(&hits, |hit| hit.p.x)?, first_max(&hits, |hit| -hit.p.x)?))
+        hits.extend(cuts);
+        Ok((
+            first_max(&hits, |hit| hit.p.x).expect("left cut"),
+            first_max(&hits, |hit| -hit.p.x).expect("right cut"),
+        ))
     }
 
     fn cross(&mut self, name: &str) -> Result<Cross, String> {
@@ -694,12 +719,9 @@ impl<'a> Reader<'a> {
             .cloned()
             .ok_or_else(|| format!("no section {name} in the standard"))?;
         let (limit, confidence) = self.front(&def.front)?;
-        let (left, right) = self.ends(def.level, limit).ok_or_else(|| {
-            format!(
-                "section {name} at t {} crosses no face in front of the limit",
-                def.level
-            )
-        })?;
+        let (left, right) = self
+            .ends(def.level, limit)
+            .map_err(|why| format!("section {name}: {why}"))?;
         let support =
             [Side::Left, Side::Right].map(|side| self.support(def.level, side, def.degrees).map(|(_, value)| value));
         let [Ok(l), Ok(r)] = support else {
@@ -752,7 +774,8 @@ impl<'a> Reader<'a> {
     }
 
     fn trace(&mut self, name: &str) -> Result<(Vec<Hit>, Confidence, Vec<String>), String> {
-        let base = self.scaled()?;
+        self.scaled()?;
+        let base = Confidence::Geometric;
         let def = self
             .spec
             .curves
@@ -762,22 +785,35 @@ impl<'a> Reader<'a> {
         match def.kind {
             CurveKind::Opening(of) => {
                 let opening = self.opening(&of)?;
-                let center = opening.mean();
-                let mut points = opening.points;
-                points.sort_by(|a, b| {
-                    let angle = |hit: &Hit| (hit.p.y - center.y).atan2(hit.p.x - center.x);
-                    angle(a).total_cmp(&angle(b))
-                });
-                Ok((points, opening.confidence.min(base), opening.evidence))
+                Ok((opening.points, opening.confidence, opening.evidence))
             }
             CurveKind::Profile(levels) => {
                 let profile = self.surface.slice(0, 0.0);
-                let points = levels
-                    .values()
+                let mut points = levels
+                    .values()?
                     .into_iter()
-                    .filter_map(|level| first_max(&cut(&profile, 1, level), |hit| hit.p.z))
-                    .collect();
-                Ok((points, base, vec!["front-most midline point per level".into()]))
+                    .map(|level| {
+                        first_max(&cut(&profile, 1, level), |hit| hit.p.z)
+                            .ok_or_else(|| format!("missing midline at t {level}; include the complete face"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                // Preserve the actual extremum and its surface anchor even
+                // when the uniform sampling grid straddles the nose tip.
+                for def in self.spec.landmarks.values() {
+                    if let Find::Front(window) = def.find
+                        && let Some(hit) = frontmost(&profile, window)
+                        && (levels.from..=levels.to).contains(&hit.p.y)
+                    {
+                        points.push(hit);
+                    }
+                }
+                points.sort_by(|a, b| a.p.y.total_cmp(&b.p.y));
+                points.dedup_by(|a, b| a.p == b.p);
+                Ok((
+                    points,
+                    base,
+                    vec!["front-most midline per level including window extrema".into()],
+                ))
             }
             CurveKind::Support(def) => {
                 let levels = Levels {
@@ -786,10 +822,10 @@ impl<'a> Reader<'a> {
                     step: def.step,
                 };
                 let points = levels
-                    .values()
+                    .values()?
                     .into_iter()
-                    .filter_map(|level| self.support(level, def.side, def.degrees).ok().map(|(hit, _)| hit))
-                    .collect();
+                    .map(|level| self.support(level, def.side, def.degrees).map(|(hit, _)| hit))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let evidence = format!("farthest point of each section toward {} degrees", def.degrees);
                 Ok((points, base, vec![evidence]))
             }
@@ -801,13 +837,13 @@ impl<'a> Reader<'a> {
                     step: def.step,
                 };
                 let points = levels
-                    .values()
+                    .values()?
                     .into_iter()
-                    .filter_map(|level| {
+                    .map(|level| {
                         let (left, right) = self.ends(level, limit)?;
-                        Some(if matches!(def.side, Side::Left) { left } else { right })
+                        Ok(if matches!(def.side, Side::Left) { left } else { right })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, String>>()?;
                 Ok((
                     points,
                     confidence,
@@ -821,6 +857,15 @@ impl<'a> Reader<'a> {
         match self.trace(name) {
             Err(reason) => Found::missing(reason),
             Ok((hits, confidence, evidence)) => Found::Known(Curve {
+                closed: matches!(self.spec.curves[name].kind, CurveKind::Opening(_)),
+                silhouette_view: match &self.spec.curves[name].kind {
+                    CurveKind::Support(def) => {
+                        let (sin, cos) = def.degrees.to_radians().sin_cos();
+                        Some([-def.side.sign() * cos, 0.0, sin])
+                    }
+                    CurveKind::Contour(_) => Some([0.0, 0.0, 1.0]),
+                    _ => None,
+                },
                 points: hits.iter().map(|hit| self.surface_point(hit)).collect(),
                 confidence,
                 evidence,
@@ -829,7 +874,8 @@ impl<'a> Reader<'a> {
     }
 
     fn bow(&self, curves: &[String], at: Option<f64>) -> Result<(f64, Confidence), String> {
-        let base = self.scaled()?;
+        self.scaled()?;
+        let base = Confidence::Geometric;
         let mut sum: Option<Vec<(f64, f64)>> = None;
         for name in curves {
             let Some(CurveKind::Support(def)) = self.spec.curves.get(name).map(|def| def.kind.clone()) else {
@@ -840,7 +886,15 @@ impl<'a> Reader<'a> {
                 to: def.to,
                 step: def.step,
             };
-            let values = at.map_or_else(|| levels.values(), |at| vec![def.from, at, def.to]);
+            let grid = levels.values()?;
+            let values = if let Some(at) = at {
+                if !(def.from..=def.to).contains(&at) {
+                    return Err(format!("t {at} is outside curve {name}"));
+                }
+                vec![def.from, at, def.to]
+            } else {
+                grid
+            };
             let samples = values
                 .into_iter()
                 .map(|level| {
@@ -848,10 +902,16 @@ impl<'a> Reader<'a> {
                         .map(|(_, value)| (level, value))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            sum = Some(sum.map_or_else(
-                || samples.clone(),
-                |sum| sum.iter().zip(&samples).map(|(a, b)| (a.0, a.1 + b.1)).collect(),
-            ));
+            if let Some(sum) = &mut sum {
+                if sum.iter().map(|v| v.0).ne(samples.iter().map(|v| v.0)) {
+                    return Err("bow curves need matching levels".into());
+                }
+                for (a, b) in sum.iter_mut().zip(samples) {
+                    a.1 += b.1;
+                }
+            } else {
+                sum = Some(samples);
+            }
         }
         let sum = sum.ok_or("a bow needs curves")?;
         #[allow(clippy::cast_precision_loss)]
@@ -875,9 +935,20 @@ impl<'a> Reader<'a> {
     fn value(&mut self, measure: &Measure) -> Result<(f64, Confidence, Vec<String>), String> {
         match measure {
             Measure::Opening { curves, measure } => {
+                if curves.is_empty() {
+                    return Err("an opening metric needs at least one opening curve".into());
+                }
                 let mut total = 0.0;
-                let mut confidence = Confidence::Given;
+                let mut confidence = self.scaled()?;
                 for name in curves {
+                    if !self
+                        .spec
+                        .curves
+                        .get(name)
+                        .is_some_and(|c| matches!(c.kind, CurveKind::Opening(_)))
+                    {
+                        return Err(format!("{name} is not an opening curve"));
+                    }
                     let (points, level, _) = self.trace(name)?;
                     confidence = confidence.min(level);
                     let (low, high) = points
@@ -935,11 +1006,23 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn metric(&mut self, name: &str) -> Found<Metric> {
+    fn metric(&mut self, name: &str, traced: &BTreeMap<String, Found<Curve>>) -> Found<Metric> {
         let def = &self.spec.metrics[name];
         let bands = &self.spec.bands;
+        // A chord can still be computed from three points on a broken cheek.
+        // Require its whole sampled curve before reporting either bow or peak.
+        if let Measure::Bow { curves, .. } | Measure::Peak { curves } = &def.of {
+            for curve in curves {
+                if let Some(Found::Unknown(why)) = traced.get(curve) {
+                    return Found::missing(format!("{curve}: {}", why.unknown));
+                }
+            }
+        }
         match self.value(&def.of.clone()) {
             Err(reason) => Found::missing(reason),
+            Ok((value, _, _)) if !value.is_finite() => {
+                Found::missing(format!("{name} is not finite; check the metric inputs"))
+            }
             Ok((value, confidence, evidence)) => Found::Known(Metric {
                 value,
                 unit: def.unit.clone(),
@@ -986,38 +1069,14 @@ fn first_max<T: Copy>(items: &[T], key: impl Fn(&T) -> f64) -> Option<T> {
         .map(|(item, _)| item)
 }
 
-fn chin(surface: &Surface, rules: &Chin, eyes: &[Opening; 2]) -> Result<(usize, Frame, Vec<String>), String> {
-    let (left, right) = (eyes[0].center(), eyes[1].center());
-    let midline = f64::midpoint(left.x, right.x);
-    let line = f64::midpoint(left.y, right.y);
-    let spacing = (eyes[0].mean().x - eyes[1].mean().x).abs();
-    let depth = f64::midpoint(eyes[0].mean().z, eyes[1].mean().z);
-    let vertex = surface
-        .used()
-        .filter(|&v| {
-            let p = surface.world[v];
-            (p.x - midline).abs() < rules.lateral * spacing
-                && p.z > rules.behind.mul_add(-spacing, depth)
-                && p.y > rules.reach.mul_add(-spacing, line)
-        })
-        .fold(None, |best: Option<usize>, v| match best {
-            Some(b) if surface.world[b].y <= surface.world[v].y => best,
-            _ => Some(v),
-        })
-        .ok_or_else(|| {
-            format!(
-                "no vertex within {} eye spacings of the midline, {} behind the eye openings and {} below them",
-                rules.lateral, rules.behind, rules.reach
-            )
-        })?;
-    let bottom = surface.world[vertex];
-    let frame = Frame {
-        origin: DVec3::new(midline, bottom.y, bottom.z),
-        scale: line - bottom.y,
-    };
-    let evidence = vec![format!(
-        "chin bottom: the lowest vertex within {} eye spacings of the midline, at most {} behind the eye openings",
-        rules.lateral, rules.behind
-    )];
-    Ok((vertex, frame, evidence))
+fn frontmost(profile: &[[Hit; 2]], [low, high]: [f64; 2]) -> Option<Hit> {
+    let mut hits: Vec<Hit> = profile
+        .iter()
+        .flatten()
+        .filter(|hit| (low..=high).contains(&hit.p.y))
+        .copied()
+        .collect();
+    hits.extend(cut(profile, 1, low));
+    hits.extend(cut(profile, 1, high));
+    first_max(&hits, |hit| hit.p.z)
 }

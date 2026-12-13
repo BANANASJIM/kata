@@ -1,11 +1,17 @@
 {
   "schema": 1,
-  "scale": "E is the vertical distance from the chin bottom to the line through the centres of both eye openings; heights are t = (y - chin bottom) / E, so the eye line is t = 1; x is measured from the midline between the eyes and z from the chin bottom, both in E. Hair and hats do not change E",
+  "scale": "E is the head-local vertical distance from the chin bottom to the line through the centres of both eye openings; heights are t = (y - chin bottom) / E, so the eye line is t = 1; x is measured from the midline between the eyes and z from the chin bottom, both in E. Hair and hats do not change E",
   "targets": {
     "head": {
       "parts": ["head.face"],
-      "openings": {"min_vertices": 6, "mirror": 0.25, "level": 0.25, "apart": 0.5, "closure": 0.4, "opens": 2.0},
-      "chin": {"lateral": 0.05, "behind": 0.1, "reach": 1.6},
+      "openings": {
+        "eyes": ["eye.L", "eye.R"], "mouth": "mouth",
+        "min_vertices": 6, "mirror": 0.25, "level": 0.25, "apart": 0.5,
+        "width_fraction": [0.1, 0.4], "aspect": [0.18, 1.1],
+        "closure": 0.4, "opens": 2.0
+      },
+      "facing": {"nose": "nose.tip", "min_wrap": 0.01, "min_projection": 0.05, "min_down_slope": 0.5},
+      "chin": {"lateral": 0.05, "behind": 0.1, "ahead": 0.12, "min_drop": 0.65, "reach": 1.6},
       "structures": {
         "cranium": {"help": "enlarged skull vault; sets the upper face and how young the head reads", "volumes": ["cranium"]},
         "forehead": {"help": "rounded forehead with little bony relief", "curves": ["profile"]},
@@ -80,8 +86,8 @@
         "mouth.R": {"help": "right corner of the mouth opening", "structure": "mouth", "find": {"opening": {"of": "mouth", "end": "right"}}},
         "mouth.top": {"help": "highest point of the mouth opening", "structure": "mouth", "find": {"opening": {"of": "mouth", "end": "top"}}},
         "mouth.bottom": {"help": "lowest point of the mouth opening", "structure": "mouth", "find": {"opening": {"of": "mouth", "end": "bottom"}}},
-        "chin.bottom": {"help": "lowest point of the face near the midline, in front of the eye openings; the origin of t", "structure": "chin", "find": "chin"},
-        "chin.front": {"help": "front-most midline point between t 0 and 0.15", "structure": "chin", "find": {"front": [0.0, 0.15]}},
+        "chin.bottom": {"help": "lowest point near the midline within the chin depth tolerance of the eye openings, the origin of t", "structure": "chin", "find": "chin"},
+        "chin.front": {"help": "front-most midline point in the closed interval from t 0 to 0.15, including an endpoint if it projects farthest", "structure": "chin", "find": {"front": [0.0, 0.15]}},
         "nose.tip": {"help": "front-most midline point between t 0.36 and 0.89", "structure": "nose", "find": {"front": [0.36, 0.89]}},
         "nose.root": {"help": "front-most midline point at t 0.95, just below the eye line", "structure": "nose", "find": {"front_at": 0.95}},
         "brow.front": {"help": "front-most midline point at t 1.2", "structure": "brow", "find": {"front_at": 1.2}},
@@ -111,19 +117,19 @@
           "kind": {"support": {"side": "right", "degrees": 45, "from": 0.25, "to": 0.95, "step": 0.01}}
         },
         "contour.L": {
-          "help": "left front contour: the left end of each section within depth of the nose tip, the jaw line below the cheek",
+          "help": "left front contour from t 0.1 to the eye line, where both sides reach 0.6 E behind the nose tip",
           "structure": "jaw",
-          "kind": {"contour": {"side": "left", "from": 0.0, "to": 1.0, "step": 0.05, "front": {"behind": "nose.tip", "depth": 0.6}}}
+          "kind": {"contour": {"side": "left", "from": 0.1, "to": 1.0, "step": 0.05, "front": {"behind": "nose.tip", "depth": 0.6}}}
         },
         "contour.R": {
           "help": "right front contour, mirrored",
           "structure": "jaw",
-          "kind": {"contour": {"side": "right", "from": 0.0, "to": 1.0, "step": 0.05, "front": {"behind": "nose.tip", "depth": 0.6}}}
+          "kind": {"contour": {"side": "right", "from": 0.1, "to": 1.0, "step": 0.05, "front": {"behind": "nose.tip", "depth": 0.6}}}
         }
       },
       "sections": {
         "jaw": {
-          "help": "horizontal section at t 0.25; width counts only points within depth E of the nose tip, which keeps ears out",
+          "help": "horizontal section at t 0.25; width counts only points within 0.6 E of the nose tip, which keeps ears out",
           "structure": "jaw",
           "level": 0.25,
           "front": {"behind": "nose.tip", "depth": 0.6},
@@ -314,7 +320,11 @@
     }
   },
   "overlay": {
-    "views": ["front", "left", {"direction": [-1, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.08}],
+    "views": [
+      "front", "left",
+      {"direction": [-1, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.08},
+      {"direction": [1, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.08}
+    ],
     "size": [768, 768],
     "marker": 4,
     "colors": {

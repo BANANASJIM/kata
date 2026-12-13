@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{DMat3, DVec3};
 
 use kata_anatomy::{Found, Report};
 use kata_model::{PartTree, SemanticPath};
@@ -32,11 +34,11 @@ pub const DEFINITIONS: OpSpec = super::op(
 
 pub const EXTRACT: OpSpec = super::op(
     "anatomy",
-    "Read a character's anatomy: eye openings (boundary loops mirrored about x = 0, confirmed by a morph that closes \
-     both, or hint landmarks), the chin bottom and with them E; then landmarks as surface anchors (part, face, \
+    "Read a character's anatomy using complete eye loops mirrored about the face centre and checked for closure \
+     on each side, or ordered landmarks. The chin bottom and eyes set E. Return surface anchors (part, face, \
      barycentric) with world position and position in E, curves (openings, midline profile, 45 degree cheek lines, \
      front contours), horizontal sections, and metrics in E with confidence, evidence and where each sits in the \
-     pooled band. Anything without evidence is {unknown: reason}. Rest pose, world space; reads only",
+     pooled band. Anything without evidence is {unknown: reason}. Uses unskinned positions and reports axes in world space",
     &[
         CHARACTER,
         Param {
@@ -55,9 +57,10 @@ pub const EXTRACT: OpSpec = super::op(
             default: Some("None"),
             ..param(
                 "hints",
-                "{eyes: {L: prefix, R: prefix}, mouth: prefix, blink: morph, open: morph}, each optional; a prefix \
-                 names landmarks on the opening (eye.L takes eye.L.*); blink and open limit the morphs that confirm \
-                 the eyes and mouth; a JSON file in the CLI",
+                "Optional hints include eyes {L, R} and mouth, each outline a list of landmark names in loop order \
+                 or a prefix for sorted landmarks (upper and lower run from the same corner). Use chin for a chin-bottom \
+                 landmark, turn=true for -Z faces, pitch for degrees about +X, blink and open for morph names. \
+                 Supply a JSON file in the CLI",
             )
         },
         STANDARD_PARAM,
@@ -125,7 +128,7 @@ pub fn extract(
         })
         .transpose()?;
     let parts = anatomy(kata_anatomy::parts(tree, standard, target, parts.as_deref()))?;
-    let positions = kata_kernel::evaluate(tree);
+    let positions = kata_face::rest(tree);
     anatomy(kata_anatomy::extract(tree, &positions, standard, target, &parts, hints))
 }
 
@@ -145,7 +148,48 @@ struct Settings {
     colors: BTreeMap<String, [u8; 4]>,
 }
 
-type Line<'a> = (&'a String, Vec<[f32; 3]>, [u8; 4]);
+struct Line<'a> {
+    name: &'a str,
+    points: Vec<[f32; 3]>,
+    color: [u8; 4],
+    silhouette: Option<[f64; 3]>,
+}
+
+impl Line<'_> {
+    fn visible(&self, recipe: &Recipe) -> bool {
+        // Support contacts can jump between facets. Only their projection
+        // from the matching orthographic direction is a silhouette.
+        self.silhouette.is_none_or(|direction| {
+            matches!(recipe.projection, kata_view::Projection::Orthographic)
+                && DVec3::from(recipe.direction.map(f64::from))
+                    .normalize()
+                    .dot(direction.into())
+                    > 1.0 - 1e-6
+        })
+    }
+}
+
+fn lines<'a>(report: &'a Report, settings: &Settings) -> Result<Vec<Line<'a>>, Error> {
+    report
+        .curves
+        .iter()
+        .filter_map(|(name, curve)| curve.known().map(|c| (name, c)))
+        .map(|(name, curve)| {
+            let mut points: Vec<_> = curve.points.iter().map(|p| single(p.position)).collect();
+            if curve.closed
+                && let Some(&start) = points.first()
+            {
+                points.push(start);
+            }
+            Ok(Line {
+                name,
+                points,
+                color: color(settings, name.split('.').next().unwrap_or(name))?,
+                silhouette: curve.silhouette_view,
+            })
+        })
+        .collect()
+}
 
 pub struct Overlay<'a> {
     pub views: Option<&'a [Recipe]>,
@@ -180,19 +224,10 @@ pub fn overlay(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let views = request.views.unwrap_or(&bundled);
-    let curves: Vec<Line> = report
-        .curves
-        .iter()
-        .filter_map(|(name, curve)| curve.known().map(|curve| (name, curve)))
-        .map(|(name, curve)| {
-            let key = name.split('.').next().unwrap_or(name);
-            Ok((
-                name,
-                curve.points.iter().map(|p| single(p.position)).collect(),
-                color(&settings, key)?,
-            ))
-        })
-        .collect::<Result<_, Error>>()?;
+    if views.is_empty() {
+        return Err(Error::Input("give at least one overlay view".into()));
+    }
+    let curves = lines(report, &settings)?;
     let marks: Vec<[f32; 3]> = report
         .landmarks
         .values()
@@ -201,7 +236,7 @@ pub fn overlay(
         .collect();
     let points: Vec<[f32; 3]> = curves
         .iter()
-        .flat_map(|(_, p, _)| p.iter().copied())
+        .flat_map(|line| line.points.iter().copied())
         .chain(marks.iter().copied())
         .collect();
     if points.is_empty() {
@@ -221,14 +256,35 @@ pub fn overlay(
     let landmark = color(&settings, "landmark")?;
     let mut tiles = Vec::new();
     let mut used = Vec::new();
-    for recipe in views {
-        let mut recipe = recipe.clone();
+    let mut drawn = BTreeSet::new();
+    let mut rest = tree.clone();
+    rest.skeleton = None;
+    for mesh in rest.parts.values_mut() {
+        mesh.joints = None;
+        mesh.weights = None;
+    }
+    let axes = report
+        .scale
+        .known()
+        .map_or(DMat3::IDENTITY, |scale| DMat3::from_cols_array_2d(&scale.axes));
+    for local in views {
+        let mut recipe = local.clone();
+        let orient = |v: [f32; 3]| single((axes * DVec3::from(v.map(f64::from))).to_array());
+        recipe.direction = orient(local.direction);
+        recipe.up = orient(local.up);
         recipe.target = Target::Bounds { min, max };
-        let render = view(tree, recipe.clone(), &overrides, None)?;
+        let render = view(&rest, recipe.clone(), &overrides, None)?;
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves
             .iter()
-            .map(|(_, points, color)| (render.project(points).iter().map(|p| [p[0], p[1]]).collect(), *color))
+            .filter(|line| line.visible(local))
+            .map(|line| {
+                drawn.insert(line.name);
+                (
+                    render.project(&line.points).iter().map(|p| [p[0], p[1]]).collect(),
+                    line.color,
+                )
+            })
             .collect();
         tile.marks = render
             .project(&marks)
@@ -254,6 +310,6 @@ pub fn overlay(
         .collect();
     Ok((
         png,
-        json!({"views": used, "curves": curves.iter().map(|(name, _, _)| name).collect::<Vec<_>>(), "landmarks": marks.len(), "unknown": unknown}),
+        json!({"views": used, "curves": drawn, "landmarks": marks.len(), "unknown": unknown}),
     ))
 }

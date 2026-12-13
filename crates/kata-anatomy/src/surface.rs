@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 use kata_model::{Anchor, PartTree, SemanticPath};
 
 use crate::{Error, Positions};
@@ -22,18 +22,6 @@ pub struct Surface {
     pub landmarks: BTreeMap<String, Hit>,
     remap: Vec<u32>,
     corner: Vec<Option<(usize, usize)>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Frame {
-    pub origin: DVec3,
-    pub scale: f64,
-}
-
-impl Frame {
-    pub fn local(&self, p: DVec3) -> DVec3 {
-        (p - self.origin) / self.scale
-    }
 }
 
 impl Surface {
@@ -75,6 +63,9 @@ impl Surface {
                 surface.landmarks.insert(name.clone(), hit);
             }
         }
+        if surface.world.iter().any(|p| !p.is_finite()) {
+            return Err(Error("face positions must be finite".into()));
+        }
         let count = surface.world.len();
         for deltas in surface.morphs.values_mut() {
             deltas.resize(count, DVec3::ZERO);
@@ -96,10 +87,16 @@ impl Surface {
         Hit { tri, bary, p }
     }
 
-    pub fn reframe(&mut self, frame: Frame) {
-        self.at = self.world.iter().map(|&p| frame.local(p)).collect();
+    pub fn reframe(&mut self, axes: DMat3, origin: DVec3, scale: f64) {
+        let transform = axes.transpose() / scale;
+        for p in &mut self.at {
+            *p = transform * (*p - origin);
+        }
         for hit in self.landmarks.values_mut() {
-            hit.p = frame.local(hit.p);
+            hit.p = transform * (hit.p - origin);
+        }
+        for d in self.morphs.values_mut().flatten() {
+            *d = transform * *d;
         }
     }
 

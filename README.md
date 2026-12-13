@@ -212,10 +212,17 @@ The dressed `anime_female` fixture kept 46 problems before and after a 20 mm kne
 
 ## Anatomy
 
-`kata.anatomy(character, parts=[...])` reads the head the way an artist draws it, on any topology. The scale is E, from the chin bottom to the line through both eye openings, so hair does not change it. The eye openings come from boundary loops mirrored about x = 0 and confirmed by a morph that closes both. On a closed head, name landmarks on them with `hints={"eyes": {"L": "eye.L", "R": "eye.R"}}`. The report lists landmarks as surface anchors `(part, face, barycentric)` and curves: the openings, the midline profile, the 45 degree cheek lines and the front contours. It also lists horizontal sections and metrics in E with confidence and evidence, plus where each metric sits in the pooled band of 57 game characters. Anything without evidence is `{"unknown": reason}`. Every rule, window and band is data in `kata.anatomy_standard()`. `kata.anatomy_overlay(character, report)` draws the curves and landmarks over front, side and 45 degree renders.
+`kata.anatomy(character, parts=[...])` measures the selected face in unskinned geometry. Use it to check an import and review the overlay before keeping the surface anchors. E is the vertical distance in the head frame from the chin bottom to the line through both eye openings. The report gives the world origin and left, up and forward axes, plus each anchor's part, triangle, barycentric coordinates, world position and coordinates in E.
+
+- Start with an upright head facing +Z. For a head facing −Z use `hints={"turn": True}`. Supply a known pitch about +X in degrees with `hints={"pitch": 10}`. The eye line sets the lateral axis. Eye corners, chin and nose check the orientation. These checks cannot distinguish every small tilt from differences in face shape.
+- Detection uses closed rims mirrored about the selected surface centre. The largest pair with independent closing evidence wins. Separate winks work. `scale.eye_confidence` describes the pair, while `scale.confidence` also accounts for the chin. A geometric chin limits confidence in E.
+- To annotate a closed face, use `hints={"eyes": {"L": "eye.L", "R": "eye.R"}, "mouth": "mouth", "chin": "chin.bottom"}`. Each outline can be a list of landmark names in traversal order or a prefix for sorted, zero-padded names. For separate `.upper.*` and `.lower.*` rows, start both at the same corner. The optional `blink` and `open` hints select morphs.
+- Missing evidence gives `{"unknown": reason}`. Horizontal widths need depth cuts on both sides. The rules, windows and pooled bands from 57 characters are in `kata.anatomy_standard()`. The bands describe the sample. They do not determine confidence.
+- `kata.anatomy_overlay(character, report)` draws closed openings and the midline profile. Inspect the front contours from the front and each cheek silhouette from its matching 45° view. The default sheet includes both angles.
 
 ```sh
-kata anatomy extract head.glb --parts='["head.face"]' | jq '.metrics["head.cheek_bow"]'
+kata anatomy extract head.glb --parts='["head.face"]' > report.json
+jq '.metrics["head.cheek_bow"]' report.json
 kata anatomy overlay head.glb overlay.png --report=report.json
 ```
 
