@@ -123,6 +123,7 @@ pub const OPS: &[OpSpec] = &[
     crate::surface::SECTION,
     crate::surface::REVIEW,
     crate::surface::SETTLE,
+    crate::layer::BIND,
     face::FACE,
     face::MEASURE,
     face::SHEET,

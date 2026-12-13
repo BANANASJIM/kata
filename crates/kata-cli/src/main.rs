@@ -95,6 +95,12 @@ const VERBS: &[Verb] = &[
         flags: &["path", "points", "region", "format"],
     },
     Verb {
+        words: "layer bind",
+        ops: &["layer_bind", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "layer"],
+    },
+    Verb {
         words: "face rig",
         ops: &["face_rig"],
         positional: &[],
@@ -643,8 +649,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             Value::Array(records)
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
-        "surface panels" | "surface section" | "surface review" | "surface settle" | "hair cards" | "garment shell"
-        | "surface closest" | "skin transfer" => modeling(verb.words, &load(positional[0])?, &positional, &flags)?,
+        words if MODELING.contains(&words) => modeling(words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
             emit(positional[1], &kata_ops::glb(&tree)?)?;
@@ -797,6 +802,18 @@ fn records(rows: &impl serde::Serialize) -> Value {
     serde_json::from_str(&json).expect("records parse")
 }
 
+const MODELING: &[&str] = &[
+    "surface panels",
+    "surface section",
+    "surface review",
+    "surface settle",
+    "layer bind",
+    "hair cards",
+    "garment shell",
+    "surface closest",
+    "skin transfer",
+];
+
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let path = flags
         .get("path")
@@ -826,6 +843,12 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
             return written(
                 files[1],
                 &kata_ops::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
+            );
+        }
+        "layer bind" => {
+            return written(
+                files[1],
+                &kata_ops::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
             );
         }
         "hair cards" => "group",

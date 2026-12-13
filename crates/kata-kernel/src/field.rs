@@ -4,8 +4,8 @@ mod joints;
 mod similarity;
 
 use crate::fold::{self, Samples};
-pub use carry::displace_mesh;
 pub use carry::referenced;
+pub use carry::{displace_mesh, morph_target};
 use glam::{Mat3, Vec3};
 pub use joints::move_joints;
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};

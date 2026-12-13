@@ -59,6 +59,20 @@ fn transport(
         .collect()
 }
 
+/// Bake a position target and transport its authored normals by the corresponding local rotation.
+#[must_use]
+pub fn morph_target(mesh: &Mesh, positions: Vec<[f32; 3]>) -> Morph {
+    let normals = mesh.normals.as_ref().map(|rest| {
+        let moved: Rows = shifted(&mesh.positions, &positions).map(|p| p.to_array()).collect();
+        let zeros: Rows = vec![[0.; 3]; rest.len()].into();
+        transport(&mesh.indices, &mesh.positions, &moved, &zeros, Some((rest, rest)))
+    });
+    Morph {
+        positions: positions.into(),
+        normals,
+    }
+}
+
 #[must_use]
 pub fn displace_mesh(mesh: &Mesh, displace: &dyn Fn(usize, Vec3) -> Vec3) -> Option<Mesh> {
     let used = referenced(mesh);

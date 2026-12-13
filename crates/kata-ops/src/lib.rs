@@ -4,6 +4,7 @@ pub mod deform;
 mod diff;
 pub mod edits;
 pub mod face;
+pub mod layer;
 mod modeling;
 pub mod param;
 mod primitives;

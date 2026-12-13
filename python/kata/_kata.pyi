@@ -50,6 +50,8 @@ __all__ = [
     "garment_shell",
     "hair_cards",
     "intersecting_faces",
+    "layer_bind",
+    "layer_check",
     "limit_weights",
     "load",
     "load_shading",
@@ -64,6 +66,7 @@ __all__ = [
     "pose",
     "profile",
     "prune_joints",
+    "range_guide",
     "rename_joints",
     "render",
     "render_video",
@@ -324,6 +327,7 @@ def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) 
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_settle(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
+def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
 def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,
