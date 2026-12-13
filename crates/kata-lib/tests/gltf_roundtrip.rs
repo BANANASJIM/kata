@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use kata_lib::gltf;
 use kata_model::{
-    AllowedContact, Anchor, Attachment, Attribute, Image, Mapping, Material, Mesh, Morph, MorphBind, PartTree,
-    Relations, RigidAttachment, SemanticPath, Skeleton,
+    AllowedContact, Anchor, Attachment, Attribute, Image, Mapping, Material, Mesh, MinFilter, Morph, MorphBind,
+    PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Wrap,
 };
 use serde_json::json;
 
@@ -21,7 +21,7 @@ fn materials() -> BTreeMap<String, Material> {
             "roughnessFactor": 0.85,
             "metallicRoughnessTexture": texture("albedo"),
         },
-        "normalTexture": {"image": "normal", "scale": 0.7},
+        "normalTexture": {"image": "normal", "scale": 0.7, "sampler": {"magFilter": "nearest", "wrapS": "clamp_to_edge"}},
         "occlusionTexture": {"image": "albedo", "strength": 0.4},
         "emissiveTexture": texture("albedo"),
         "emissiveFactor": [0.0, 0.5, 1.0],
@@ -352,5 +352,91 @@ fn the_toon_extension_is_read_back_whole_and_a_bad_one_is_named() {
             .iter()
             .any(|loss| loss.contains("specVersion \"9\" is written as 0.1")),
         "{report:?}"
+    );
+}
+
+#[test]
+fn one_image_can_have_several_samplers_and_texture_indices_are_not_image_indices() {
+    let tree = skinned_character();
+    let built = gltf::build(&tree).expect("build");
+    let sources: Vec<_> = built.root["textures"]
+        .as_array()
+        .expect("textures")
+        .iter()
+        .map(|texture| (texture["source"].as_u64(), texture.get("sampler").is_some()))
+        .collect();
+    assert!(sources.len() > tree.images.len(), "{sources:?}");
+    assert_eq!(built.root["samplers"], json!([{"magFilter": 9728, "wrapS": 33071}]));
+    let (back, report) = gltf::read(&built.to_glb().expect("glb"), None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+    assert_eq!(back.materials, tree.materials);
+}
+
+#[test]
+fn a_file_with_shuffled_textures_reads_each_reference_to_its_image_and_sampler() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "images": [{"bufferView": 0, "mimeType": "image/png", "name": "a"}, {"bufferView": 0, "mimeType": "image/png", "name": "b"}],
+        "bufferViews": [{"buffer": 0, "byteLength": 1}],
+        "buffers": [{"byteLength": 1, "uri": "data:application/octet-stream;base64,AA=="}],
+        "samplers": [{"wrapS": 33648, "wrapT": 33071, "minFilter": 9987}],
+        "textures": [{"source": 1}, {"source": 0, "sampler": 0}, {"source": 0}],
+        "materials": [{
+            "name": "m",
+            "pbrMetallicRoughness": {"baseColorTexture": {"index": 1, "texCoord": 1}, "metallicRoughnessTexture": {"index": 2}},
+            "normalTexture": {"index": 0}
+        }],
+    });
+    let (tree, report) = read_json(&file).expect("loads");
+    assert!(report.losses.is_empty(), "{report:?}");
+    let material = &tree.materials["m"];
+    let base = material
+        .pbr_metallic_roughness
+        .as_ref()
+        .and_then(|pbr| pbr.base_color_texture.as_ref())
+        .expect("base");
+    assert_eq!((base.image.as_str(), base.tex_coord), ("a", Some(1)));
+    assert_eq!(
+        base.sampler,
+        Some(Sampler {
+            wrap_s: Some(Wrap::MirroredRepeat),
+            wrap_t: Some(Wrap::ClampToEdge),
+            min_filter: Some(MinFilter::LinearMipmapLinear),
+            mag_filter: None,
+        })
+    );
+    assert_eq!(
+        material.normal_texture.as_ref().map(|texture| texture.image.as_str()),
+        Some("b")
+    );
+    let rewritten = gltf::build(&tree).expect("build");
+    assert_eq!(rewritten.root["textures"].as_array().map(Vec::len), Some(3));
+    assert_eq!(rewritten.root["samplers"].as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
+    let mut tree = skinned_character();
+    let mesh = tree.parts.values_mut().next().expect("part");
+    mesh.attributes.insert(
+        "TEXCOORD_1".into(),
+        Attribute {
+            width: 2,
+            values: [0.25, 0.75].repeat(4).into(),
+        },
+    );
+    let (back, report) = gltf::read(&gltf::write(&tree).expect("write"), None).expect("read");
+    assert!(report.losses.is_empty(), "{report:?}");
+    assert_eq!(
+        back.parts.values().next().expect("part").attributes["TEXCOORD_1"],
+        tree.parts.values().next().expect("part").attributes["TEXCOORD_1"]
+    );
+    let toon = back.materials["skin"].toon.as_ref().expect("toon");
+    assert_eq!(
+        toon.channels["shadow_bias"]
+            .texture
+            .as_ref()
+            .and_then(|texture| texture.tex_coord),
+        Some(1)
     );
 }

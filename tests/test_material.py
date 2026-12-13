@@ -64,3 +64,24 @@ def test_the_toon_material_survives_save_and_load_and_the_file_declares_the_exte
     assert root["materials"][0]["extensions"]["KATA_materials_toon"]["specVersion"] == "0.1"
     again.save(second)
     assert first.read_bytes() == second.read_bytes()
+
+
+def test_one_image_with_two_samplers_round_trips_as_two_textures(tmp_path: Path) -> None:
+    clamp = {"wrapS": "clamp_to_edge", "wrapT": "clamp_to_edge", "magFilter": "nearest"}
+    material = {
+        "pbrMetallicRoughness": {"baseColorTexture": {"image": "bias"}},
+        "normalTexture": {"image": "bias", "sampler": clamp},
+        "toon": {"channels": {"shadow_bias": {"texture": {"image": "bias", "texCoord": 1, "sampler": clamp}}}},
+    }
+    made = character().with_material("m", material)
+    file = tmp_path / "samplers.glb"
+    made.save(file)
+    root = gltf_json(file)
+    assert len(root["images"]) == 1
+    assert [texture.get("sampler") for texture in root["textures"]] == [None, 0]
+    assert root["samplers"] == [{"magFilter": 9728, "wrapS": 33071, "wrapT": 33071}]
+    again, report = kata.load(file)
+    assert report.losses == []
+    assert again.materials == made.materials
+    shadow_bias = again.materials["m"]["toon"]["channels"]["shadow_bias"]["texture"]
+    assert (shadow_bias["texCoord"], shadow_bias["sampler"]["wrapS"]) == (1, "clamp_to_edge")
