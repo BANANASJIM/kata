@@ -1,0 +1,9 @@
+{
+  "pelvis": "hips", "chest": "chest", "neck": "neck", "head": "head",
+  "thigh.L": "leftUpperLeg", "thigh.R": "rightUpperLeg",
+  "shin.L": "leftLowerLeg", "shin.R": "rightLowerLeg",
+  "foot.L": "leftFoot", "foot.R": "rightFoot",
+  "toes.L": "leftToes", "toes.R": "rightToes",
+  "upper_arm.L": "leftUpperArm", "upper_arm.R": "rightUpperArm",
+  "hand.L": "leftHand", "hand.R": "rightHand"
+}

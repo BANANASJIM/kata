@@ -18,6 +18,7 @@ fn root() -> Skeleton {
         translations: [[0.0; 3]].into(),
         rotations: [[0.0, 0.0, 0.0, 1.0]].into(),
         scales: [[1.0; 3]].into(),
+        bind_reference: None,
         inverse_binds: [[
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],

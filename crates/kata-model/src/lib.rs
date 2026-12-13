@@ -63,6 +63,8 @@ pub struct Skeleton {
     pub rotations: Column<[f32; 4]>,
     pub scales: Column<[f32; 3]>,
     pub inverse_binds: Column<[[f32; 4]; 4]>,
+    /// Original world times inverse bind, in double precision, per joint.
+    pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -213,6 +215,8 @@ pub struct FileExtras {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct KataFile {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_reference: Option<Column<[[f64; 4]; 4]>>,
     #[serde(default)]
     pub relations: Relations,
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]

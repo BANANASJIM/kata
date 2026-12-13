@@ -143,7 +143,7 @@ const VERBS: &[Verb] = &[
         words: "surface follow",
         ops: &["follow", "load", "save"],
         positional: &["file", "out"],
-        flags: &["path"],
+        flags: &["path", "was"],
     },
     Verb {
         words: "surface clearance",
@@ -441,6 +441,11 @@ fn run(args: &[String]) -> Result<String, Failure> {
             verb.words
         )));
     }
+    if verb.words == "surface follow" && positional[0] == STDIO && flags.get("was").is_some_and(|was| was == STDIO) {
+        return Err(Failure::Usage(
+            "surface follow needs a path for either the input or --was".into(),
+        ));
+    }
     let options = import_options(&flags)?;
     let load = |file: &str| -> Result<PartTree, Failure> {
         let (tree, report) = kata_ops::load_with(Path::new(file), options)?;
@@ -495,7 +500,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "deform controls" => kata_ops::from_json("bundled body controls", kata_ops::deform::BODY)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
-            refit(verb.words, &load(positional[0])?, positional[1], &flags)?
+            refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
             face(verb.words, &load(positional[0])?, &positional, &flags)?
@@ -781,7 +786,13 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
     Ok(receipt)
 }
 
-fn refit(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+fn refit(
+    words: &str,
+    tree: &PartTree,
+    out: &str,
+    flags: &BTreeMap<&str, String>,
+    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
     let flag = |name: &str| {
         flags
             .get(name)
@@ -791,7 +802,7 @@ fn refit(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>
     let region = flags.get("region").map(String::as_str);
     let (edited, receipt) = match words {
         "surface attach" => kata_ops::deform::attach(tree, flag("path")?, flag("surface")?, region)?,
-        "surface follow" => kata_ops::deform::follow(tree, flag("path")?)?,
+        "surface follow" => kata_ops::deform::follow(tree, flag("path")?, &load(flag("was")?)?)?,
         _ => {
             let clearance = json_flag(flags, "clearance")?
                 .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;

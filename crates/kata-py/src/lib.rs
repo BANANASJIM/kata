@@ -439,6 +439,7 @@ impl Skeleton {
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let mut skeleton = self.0.clone();
         for (field, value) in changes.into_iter().flatten() {
+            skeleton.bind_reference = None;
             set_skeleton(&mut skeleton, &field.extract::<String>()?, &value)?;
         }
         kata_ops::check_skeleton(&skeleton).map_err(error)?;
@@ -1189,9 +1190,14 @@ fn attach<'py>(
 }
 
 #[pyfunction]
-fn follow<'py>(py: Python<'py>, character: &Character, path: &str) -> PyResult<(Character, Bound<'py, PyAny>)> {
+fn follow<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    was: &Character,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
     let (edited, receipt) = py
-        .detach(|| kata_ops::deform::follow(&character.0, path))
+        .detach(|| kata_ops::deform::follow(&character.0, path, &was.0))
         .map_err(error)?;
     Ok((Character(edited), to_python(py, &receipt)?))
 }

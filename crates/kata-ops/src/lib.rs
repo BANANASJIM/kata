@@ -1474,6 +1474,13 @@ pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
             ));
         }
     }
+    if skeleton
+        .bind_reference
+        .as_ref()
+        .is_some_and(|rows| rows.len() != joints || !rows.iter().flatten().flatten().all(|x| x.is_finite()))
+    {
+        return invalid("bind_reference needs one finite matrix per joint".into());
+    }
     if let Some((joint, parent)) = skeleton.parents.iter().enumerate().find(|&(joint, &parent)| {
         parent < -1 || usize::try_from(parent).is_ok_and(|parent| parent >= joints || parent == joint)
     }) {
@@ -1639,6 +1646,9 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         fields.insert("skeleton/rotations".into(), bytes(&skeleton.rotations));
         fields.insert("skeleton/scales".into(), bytes(&skeleton.scales));
         fields.insert("skeleton/inverse_binds".into(), bytes(&skeleton.inverse_binds));
+        if let Some(reference) = &skeleton.bind_reference {
+            fields.insert("skeleton/bind_reference".into(), bytes(reference));
+        }
     }
     fields
 }

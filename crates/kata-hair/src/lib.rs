@@ -257,7 +257,7 @@ pub fn cards(
             let anchor = projector.closest(guide.points[0]).anchor;
             for &p in &cards.strip.positions[first..] {
                 anchors.push(anchor);
-                offsets.push(offset(mesh, anchor, p.into()));
+                offsets.push(offset(mesh, anchor, p.into())?);
             }
         }
         regions.insert(

@@ -93,7 +93,7 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
         .iter()
         .zip(mesh.positions.iter())
         .map(|(&anchor, &p)| offset(body, anchor, p.into()))
-        .collect();
+        .collect::<Result<_, _>>()?;
     mesh.attributes.extend(attachments(&anchors, &offsets));
     if body.weights.is_some() || shell.blend.is_some() {
         let stride = columns + usize::from(!shell.open);

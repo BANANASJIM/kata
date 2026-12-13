@@ -941,6 +941,7 @@ fn a_skeleton_whose_joints_are_their_own_ancestors_is_refused() {
         translations: [[0.0; 3]; 2].into(),
         rotations: [[0.0, 0.0, 0.0, 1.0]; 2].into(),
         scales: [[1.0; 3]; 2].into(),
+        bind_reference: None,
         inverse_binds: [[
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],

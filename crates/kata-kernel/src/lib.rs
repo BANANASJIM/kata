@@ -1,4 +1,5 @@
 pub mod field;
+pub mod fold;
 pub mod skeleton;
 pub mod spec;
 pub mod surface;
@@ -332,6 +333,7 @@ pub fn bake(tree: &PartTree) -> PartTree {
     PartTree {
         parts,
         skeleton: tree.skeleton.as_ref().map(|skeleton| Skeleton {
+            bind_reference: None,
             inverse_binds: worlds(skeleton)
                 .into_iter()
                 .map(|world| {

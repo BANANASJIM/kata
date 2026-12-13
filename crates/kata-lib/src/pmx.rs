@@ -518,6 +518,7 @@ fn skeleton(bones: &[Bone], scale: f32, report: &mut Report) -> Result<Skeleton,
         translations,
         rotations: vec![[0.0, 0.0, 0.0, 1.0]; bones.len()].into(),
         scales: vec![[1.0; 3]; bones.len()].into(),
+        bind_reference: None,
         inverse_binds: heads
             .iter()
             .map(|head| rows(Mat4::from_translation(-glam::Vec3::from_array(*head))))

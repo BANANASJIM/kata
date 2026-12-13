@@ -7,24 +7,41 @@ use serde::Serialize;
 use crate::field::Axes;
 use crate::spec::point;
 
-#[must_use]
-pub fn frame(mesh: &Mesh, positions: &[[f32; 3]], anchor: Anchor) -> (Vec3, Axes) {
-    let [a, b, c] = mesh.indices[anchor.face as usize].map(|vertex| Vec3::from(positions[vertex as usize]));
-    let edge = (b - a).normalize();
-    let normal = (b - a).cross(c - a).normalize();
-    (point(mesh, positions, anchor), Axes([edge, normal.cross(edge), normal]))
+pub fn frame(mesh: &Mesh, anchor: Anchor) -> Result<(Vec3, Axes), String> {
+    let indices = mesh
+        .indices
+        .get(anchor.face as usize)
+        .ok_or_else(|| format!("no attachment face {}", anchor.face))?;
+    let [a, b, c] = indices.map(|vertex| Vec3::from(mesh.positions[vertex as usize]));
+    let bad = || format!("degenerate attachment face {}", anchor.face);
+    let edge = (b - a).try_normalize().ok_or_else(bad)?;
+    let across = (c - a).try_normalize().ok_or_else(bad)?;
+    let cross = edge.cross(across);
+    if cross.length_squared() <= f32::EPSILON.powi(2) {
+        return Err(bad());
+    }
+    let normal = cross.normalize();
+    Ok((
+        point(mesh, &mesh.positions, anchor),
+        Axes([edge, normal.cross(edge), normal]),
+    ))
 }
 
-#[must_use]
-pub fn offset(surface: &Mesh, anchor: Anchor, at: Vec3) -> Vec3 {
-    let (foot, axes) = frame(surface, &surface.positions, anchor);
-    axes.local(at - foot)
+pub fn offset(surface: &Mesh, anchor: Anchor, at: Vec3) -> Result<Vec3, String> {
+    let (foot, axes) = frame(surface, anchor)?;
+    Ok(axes.local(at - foot))
 }
 
-#[must_use]
-pub fn place(surface: &Mesh, anchor: Anchor, offset: Vec3) -> Vec3 {
-    let (foot, axes) = frame(surface, &surface.positions, anchor);
-    foot + axes.world(offset)
+pub fn place(surface: &Mesh, anchor: Anchor, offset: Vec3) -> Result<Vec3, String> {
+    let (foot, axes) = frame(surface, anchor)?;
+    Ok(foot + axes.world(offset))
+}
+
+pub fn follow(now: &Mesh, was: &Mesh, anchor: Anchor, offset: Vec3) -> Result<Vec3, String> {
+    if now.indices.get(anchor.face as usize) != was.indices.get(anchor.face as usize) {
+        return Err(format!("attachment face {} changed topology", anchor.face));
+    }
+    Ok(place(now, anchor, offset)? - place(was, anchor, offset)?)
 }
 
 #[must_use]
@@ -58,6 +75,9 @@ pub fn attachments(anchors: &[Anchor], offsets: &[Vec3]) -> [(String, Attribute)
 #[must_use]
 pub fn anchors(mesh: &Mesh) -> Option<Vec<(Anchor, Vec3)>> {
     let (anchors, offsets) = (mesh.attributes.get(ANCHOR)?, mesh.attributes.get(OFFSET)?);
+    if anchors.width != 4 || offsets.width != 3 {
+        return None;
+    }
     Some(
         anchors
             .values
@@ -122,11 +142,11 @@ fn corners(positions: &[Vec3], face: [u32; 3]) -> [Vec3; 3] {
 
 #[must_use]
 pub fn gap(mesh: &Mesh, morph: usize, contact: &Contact) -> f32 {
-    let targets = targets(mesh, morph);
-    distance(
-        targets[contact.vertex as usize],
-        corners(&targets, mesh.indices[contact.face as usize]),
-    )
+    let target = |v: u32| {
+        let i = v as usize;
+        Vec3::from(mesh.positions[i]) + Vec3::from(mesh.morphs[morph].1.positions[i])
+    };
+    distance(target(contact.vertex), mesh.indices[contact.face as usize].map(target))
 }
 
 fn targets(mesh: &Mesh, morph: usize) -> Vec<Vec3> {
@@ -141,11 +161,18 @@ fn targets(mesh: &Mesh, morph: usize) -> Vec<Vec3> {
 pub fn contacts(mesh: &Mesh, morph: usize, within: f32, twins: &[u32]) -> Vec<Contact> {
     let rest: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
     let targets = targets(mesh, morph);
+    let mut used = vec![false; mesh.positions.len()];
+    for &v in mesh.indices.as_flattened() {
+        used[v as usize] = true;
+    }
     let active: Vec<u32> = (0_u32..)
         .zip(mesh.morphs[morph].1.positions.iter())
-        .filter(|(_, delta)| Vec3::from(**delta) != Vec3::ZERO)
+        .filter(|(v, delta)| used[*v as usize] && Vec3::from(**delta) != Vec3::ZERO)
         .map(|(vertex, _)| vertex)
         .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
     let (low, high) = active
         .iter()
         .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), &v| {
@@ -196,4 +223,41 @@ pub fn contacts(mesh: &Mesh, morph: usize, within: f32, twins: &[u32]) -> Vec<Co
             Some(Contact { vertex, face })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn follow_is_exact_on_unchanged_faces_and_preserves_offset_length() {
+        let mesh = Mesh {
+            positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
+            indices: [[0, 1, 2]].into(),
+            ..Mesh::default()
+        };
+        let anchor = Anchor {
+            face: 0,
+            barycentric: [0.2, 0.3, 0.5],
+        };
+        let offset = Vec3::new(0.001, 0.005, 0.003);
+        assert_eq!(
+            follow(&mesh, &mesh, anchor, offset)
+                .expect("unchanged")
+                .to_array()
+                .map(f32::to_bits),
+            [0; 3]
+        );
+        let stretched = Mesh {
+            positions: [[0., 0., 0.], [0., 2., 0.], [-1., 0., 0.]].into(),
+            ..mesh.clone()
+        };
+        let moved = place(&stretched, anchor, offset).expect("stretch");
+        assert!(moved.abs_diff_eq(Vec3::new(-0.505, 0.601, 0.003), 1e-6));
+        let collapsed = Mesh {
+            positions: [[0.; 3]; 3].into(),
+            ..mesh.clone()
+        };
+        assert!(follow(&collapsed, &mesh, anchor, offset).is_err());
+    }
 }

@@ -66,10 +66,10 @@ pub const CONTROLS: OpSpec = super::op(
 pub const EDIT: OpSpec = OpSpec {
     name: "face_edit",
     summary: "Fine-tune the face: each control moves, scales or turns its features in their own frame (lateral from \
-              first to last point of the first mark, up, forward), fully inside falloff[0] extents of the feature and \
+              first to last point of the first mark, up, their cross product), fully inside falloff[0] extents of the feature and \
               fading smoothly to nothing at falloff[1]. Morph targets go through the same displacement, so points that \
               met in an expression still meet. Also returns a receipt: diff, hints, moved vertices per part, measures \
-              before and after, surprises (measures that changed though no edited control declares them) and unclosed \
+              before and after, folds (sampling and applied factor), surprises (measures that changed though no edited control declares them) and unclosed \
               (closures left open, as face_measure reports them)",
     params: &[CHARACTER, EDITS, FACE_RIG],
     footprint: Footprint {
@@ -80,17 +80,18 @@ pub const EDIT: OpSpec = OpSpec {
             "<rig parts>/source",
             "skeleton/translations",
             "skeleton/inverse_binds",
+            "skeleton/bind_reference",
         ],
         knock_on: &[
             "morph deltas become displaced target minus displaced rest, so blink closes and lips meet as before",
             "the rig's rigid groups (eyeballs) and their joints move by one similarity (turn, uniform scale, \
              shift) fitted to the field over the group, so they keep their shape and turn about their joint; inverse binds follow so the rest pose holds",
-            "normals are recomputed where a vertex or a neighbor moved",
+            "authored normals turn with local surface orientation",
         ],
         side_effects: &[
             "per unit, see each control's help and changes in face_controls; local: nothing beyond falloff[1] \
              extents moves, bit for bit",
-            "steep falloffs with large values can fold the surface; the receipt lists closures left open \
+            "folds reports sampled orientation and any reduction of the edit; the receipt lists closures left open \
              (unclosed); check finds crossings",
         ],
     },
@@ -266,7 +267,7 @@ fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f3
 }
 
 pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Value), Error> {
-    let mut edited = face(kata_face::edit(tree, rig, edits))?;
+    let (mut edited, folds) = face(kata_face::edit_with_report(tree, rig, edits))?;
     for (path, mesh) in &mut edited.parts {
         let before = &tree.parts[path];
         if mesh.positions != before.positions || mesh.morphs != before.morphs {
@@ -300,9 +301,10 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Valu
             }
         }
     }
-    let moved = super::deform::moved(tree, &edited);
+    let moved = super::deform::moved(tree, &edited)?;
     let receipt = json!({
         "diff": diff(tree, &edited),
+        "folds": folds,
         "hints": rig.hints(edits),
         "moved": moved,
         "measures": changes,

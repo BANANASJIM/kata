@@ -109,7 +109,7 @@ pub struct FieldSpec {
     #[serde(default)]
     pub joints: Option<Vec<String>>,
     #[serde(default)]
-    pub rigid: Vec<Rigid>,
+    pub rigid: Option<Vec<Rigid>>,
     #[serde(default)]
     pub changes: Vec<String>,
 }
@@ -281,7 +281,10 @@ fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result
         })
         .transpose()?
         .unwrap_or(Mat3::IDENTITY);
-    Ok(Term {
+    if !extent.is_finite() || extent <= 0.0 {
+        return Err(FieldError("extent must be finite and positive".into()));
+    }
+    let term = Term {
         group,
         axes,
         space,
@@ -294,10 +297,52 @@ fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result
         turn,
         parts: spec.parts.clone(),
         geodesic: spec.geodesic.clone(),
-    })
+        seeds: match &spec.at {
+            Point::Region(path, name) => Some((path.clone(), name.clone())),
+            _ => None,
+        },
+    };
+    term.validate()?;
+    Ok(term)
 }
 
-pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, iterations: usize) -> Result<Field, FieldError> {
+fn rigid_groups(tree: &PartTree, spec: &FieldSpec, bones: &Bones) -> Result<Vec<Rigid>, FieldError> {
+    if let Some(groups) = &spec.rigid {
+        return Ok(groups
+            .iter()
+            .map(|group| Rigid {
+                joint: group.joint.as_ref().map(|name| named(bones, name).to_owned()),
+                ..group.clone()
+            })
+            .collect());
+    }
+    let mut by_joint = BTreeMap::new();
+    for attachment in &tree.relations.rigid_attachments {
+        let path = &attachment.part;
+        let mesh = part(tree, path)?;
+        let group = by_joint.entry(&attachment.joint).or_insert_with(|| Rigid {
+            joint: Some(attachment.joint.clone()),
+            parts: Vec::new(),
+            vertices: BTreeMap::new(),
+        });
+        if let Some(name) = &attachment.region {
+            let faces = mesh
+                .regions
+                .get(name)
+                .ok_or_else(|| FieldError(format!("no rigid region {name} on {path}")))?;
+            group
+                .vertices
+                .entry(path.clone())
+                .or_default()
+                .extend(faces.iter().flat_map(|&f| mesh.indices[f as usize]));
+        } else {
+            group.parts.push(path.clone());
+        }
+    }
+    Ok(by_joint.into_values().collect())
+}
+
+pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, tolerance: f32) -> Result<Field, FieldError> {
     let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
     let mut terms = Vec::new();
     for (index, term_spec) in spec.terms.iter().enumerate() {
@@ -312,22 +357,16 @@ pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, iterations: usi
         terms.push(made);
     }
     terms.sort_by_key(|term| term.group);
+    let rigid = rigid_groups(tree, spec, bones)?;
     Ok(Field {
         terms,
         parts: spec.parts.clone(),
-        rigid: spec
-            .rigid
-            .iter()
-            .map(|group| Rigid {
-                joint: group.joint.as_ref().map(|name| named(bones, name).to_owned()),
-                ..group.clone()
-            })
-            .collect(),
+        rigid,
         joints: spec
             .joints
             .as_ref()
             .map(|joints| joints.iter().map(|name| named(bones, name).to_owned()).collect()),
-        iterations,
+        tolerance,
     })
 }
 

@@ -214,6 +214,7 @@ impl Joints {
             translations: translations.into(),
             rotations: rotations.into(),
             scales: scales.into(),
+            bind_reference: None,
             inverse_binds: self
                 .world
                 .iter()

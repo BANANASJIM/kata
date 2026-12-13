@@ -4,7 +4,7 @@ use glam::{Mat3, Vec3};
 use kata_kernel::field::{Axes, Field, FieldError, Rigid, Term, Tools, mean};
 use kata_kernel::spec::{landmarks, width};
 pub use kata_kernel::spec::{mark_points, point};
-use kata_lib::mesh::{position_remap, vertex_normals};
+use kata_lib::mesh::position_remap;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, UP};
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,10 @@ impl From<FieldError> for Error {
 }
 
 pub const TOOLS: Tools = Tools {
-    normals: vertex_normals,
+    project: |mesh| {
+        let projector = kata_lib::project::Projector::new(mesh, None)?;
+        Ok(Box::new(move |p| projector.closest(p.to_array()).anchor))
+    },
     remap: position_remap,
 };
 
@@ -52,6 +55,7 @@ pub struct Rig {
     pub tolerance: Tolerance,
     pub occlusion: f32,
     pub iterations: usize,
+    pub folds: kata_kernel::fold::Policy,
     #[serde(default)]
     pub framing: Vec<String>,
     pub markers: Markers,
@@ -344,7 +348,7 @@ pub fn field(rig: &Rig, tree: &PartTree, values: &Edits) -> Result<Field, Error>
                 At::Start => frame.start,
                 At::End => frame.end,
             };
-            terms.push(Term {
+            let term = Term {
                 group,
                 axes: frame.axes,
                 space: frame.axes,
@@ -357,7 +361,10 @@ pub fn field(rig: &Rig, tree: &PartTree, values: &Edits) -> Result<Field, Error>
                 turn: Mat3::from_rotation_z((control.turn * value).to_radians()),
                 parts: control.parts.clone(),
                 geodesic: Vec::new(),
-            });
+                seeds: None,
+            };
+            term.validate()?;
+            terms.push(term);
         }
     }
     Ok(Field {
@@ -365,7 +372,7 @@ pub fn field(rig: &Rig, tree: &PartTree, values: &Edits) -> Result<Field, Error>
         parts: Some(rig.parts.clone()),
         rigid: rig.rigid.clone(),
         joints: Some(Vec::new()),
-        iterations: rig.iterations,
+        tolerance: rig.tolerance.length,
     })
 }
 
@@ -378,7 +385,26 @@ pub fn rest(tree: &PartTree) -> Positions {
 }
 
 pub fn edit(tree: &PartTree, rig: &Rig, values: &Edits) -> Result<PartTree, Error> {
-    Ok(kata_kernel::field::apply(tree, &field(rig, tree, values)?, TOOLS)?)
+    edit_with_report(tree, rig, values).map(|(tree, _)| tree)
+}
+
+pub fn edit_with_report(
+    tree: &PartTree,
+    rig: &Rig,
+    values: &Edits,
+) -> Result<(PartTree, kata_kernel::fold::Report), Error> {
+    let field = field(rig, tree, values)?;
+    Ok(kata_kernel::fold::guard(tree, rig.folds, |factor, samples| {
+        kata_kernel::field::apply(
+            tree,
+            &field,
+            TOOLS,
+            rig.folds,
+            factor,
+            samples,
+            &mut kata_kernel::field::Diagnostics::default(),
+        )
+    })?)
 }
 
 pub fn displace_points(
@@ -394,6 +420,7 @@ pub fn displace_points(
         Some(path),
         points,
         TOOLS,
+        rig.folds,
     )?)
 }
 

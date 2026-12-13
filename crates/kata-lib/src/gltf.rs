@@ -63,7 +63,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         .extend(dropped_document_parts(&document, &library.kept_extensions));
 
     let Skins {
-        skeleton,
+        mut skeleton,
         nodes: joints,
         named,
         remaps,
@@ -74,6 +74,9 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     };
 
     let file = file_extras(&document, &mut report)?;
+    if let Some(rig) = &mut skeleton {
+        rig.bind_reference = file.bind_reference;
+    }
     let mut tree = PartTree {
         skeleton,
         relations: file.relations,
@@ -285,6 +288,7 @@ fn read_skins<'s>(
         translations: trs.iter().map(|(t, _, _)| *t).collect(),
         rotations: trs.iter().map(|(_, r, _)| *r).collect(),
         scales: trs.iter().map(|(_, _, s)| *s).collect(),
+        bind_reference: None,
         inverse_binds: joints.iter().map(|joint| joint.bind).collect(),
     };
     Ok(Skins {
@@ -798,6 +802,7 @@ fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
 fn file_extras(document: &Document, report: &mut Report) -> Result<KataFile, Error> {
     let none = || KataFile {
         schema: EXTRAS_SCHEMA,
+        bind_reference: None,
         relations: Relations::default(),
         mapping: Mapping::default(),
         standard: None,
@@ -1003,11 +1008,17 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
             root[key] = Value::Array(items);
         }
     }
-    if tree.relations != Relations::default() || !tree.mapping.is_empty() || tree.standard.is_some() {
+    let bind_reference = tree.skeleton.as_ref().and_then(|s| s.bind_reference.clone());
+    if tree.relations != Relations::default()
+        || !tree.mapping.is_empty()
+        || tree.standard.is_some()
+        || bind_reference.is_some()
+    {
         root["extras"] = serde_json::to_value(FileExtras {
             kata: Some(KataFile {
                 schema: EXTRAS_SCHEMA,
                 relations: tree.relations.clone(),
+                bind_reference,
                 mapping: tree.mapping.clone(),
                 standard: tree.standard,
             }),
