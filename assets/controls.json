@@ -118,22 +118,22 @@
       "changes": ["eye.L", "eye.R", "brow.L", "brow.R"]
     },
     "brow_height": {
-      "help": "meters the brows move up; the skin stays", "unit": "m", "range": [-0.003, 0.004],
+      "help": "meters the brows move up with the skin under them, so they stay on the forehead; upper lids close below them follow a little", "unit": "m", "range": [-0.003, 0.004],
       "terms": [
-        {"at": {"region": ["brow", "brow.L"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.L.inner"]}, "to": {"landmark": ["head.face", "eye.L.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.L.inner"]}, {"landmark": ["head.face", "eye.L.outer"]}], "shape": [0.5, 0.5, 0.5], "falloff": [1.5, 2.5], "move": [0, 1, 0], "parts": ["brow"]},
-        {"at": {"region": ["brow", "brow.R"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.R.inner"]}, "to": {"landmark": ["head.face", "eye.R.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.R.inner"]}, {"landmark": ["head.face", "eye.R.outer"]}], "shape": [0.5, 0.5, 0.5], "falloff": [1.5, 2.5], "move": [0, 1, 0], "parts": ["brow"]}
+        {"at": {"region": ["brow", "brow.L"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.L.inner"]}, "to": {"landmark": ["head.face", "eye.L.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.L.inner"]}, {"landmark": ["head.face", "eye.L.outer"]}], "shape": [0.5, 0.2, 0.5], "falloff": [1.2, 2.2], "move": [0, 1, 0]},
+        {"at": {"region": ["brow", "brow.R"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.R.inner"]}, "to": {"landmark": ["head.face", "eye.R.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.R.inner"]}, {"landmark": ["head.face", "eye.R.outer"]}], "shape": [0.5, 0.2, 0.5], "falloff": [1.2, 2.2], "move": [0, 1, 0]}
       ],
       "joints": [],
-      "changes": ["brow.L", "brow.R"]
+      "changes": ["brow.L", "brow.R", "eye.L", "eye.R", "eye_gap"]
     },
     "brow_angle": {
-      "help": "degrees the brows turn about their centers in the plane of their eye, outer ends up", "unit": "deg", "range": [-12, 12],
+      "help": "degrees the brows turn with the skin under them about their centers in the plane of their eye, outer ends up", "unit": "deg", "range": [-12, 12],
       "terms": [
-        {"at": {"region": ["brow", "brow.L"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.L.inner"]}, "to": {"landmark": ["head.face", "eye.L.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.L.inner"]}, {"landmark": ["head.face", "eye.L.outer"]}], "shape": [0.5, 0.5, 0.5], "falloff": [1.5, 2.5], "turn": {"axis": [0, 0, 1], "degrees": 1}, "parts": ["brow"]},
-        {"at": {"region": ["brow", "brow.R"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.R.inner"]}, "to": {"landmark": ["head.face", "eye.R.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.R.inner"]}, {"landmark": ["head.face", "eye.R.outer"]}], "shape": [0.5, 0.5, 0.5], "falloff": [1.5, 2.5], "turn": {"axis": [0, 0, 1], "degrees": 1}, "parts": ["brow"]}
+        {"at": {"region": ["brow", "brow.L"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.L.inner"]}, "to": {"landmark": ["head.face", "eye.L.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.L.inner"]}, {"landmark": ["head.face", "eye.L.outer"]}], "shape": [0.5, 0.2, 0.5], "falloff": [1.2, 2.2], "turn": {"axis": [0, 0, 1], "degrees": 1}},
+        {"at": {"region": ["brow", "brow.R"]}, "frame": {"along": {"from": {"landmark": ["head.face", "eye.R.inner"]}, "to": {"landmark": ["head.face", "eye.R.outer"]}}}, "extent": [{"landmark": ["head.face", "eye.R.inner"]}, {"landmark": ["head.face", "eye.R.outer"]}], "shape": [0.5, 0.2, 0.5], "falloff": [1.2, 2.2], "turn": {"axis": [0, 0, 1], "degrees": 1}}
       ],
       "joints": [],
-      "changes": ["brow.L", "brow.R"]
+      "changes": ["brow.L", "brow.R", "eye.L", "eye.R", "eye_gap"]
     },
     "nose_size": {
       "help": "fraction the nose grows about a point just behind its tip", "unit": "ratio", "range": [-0.2, 0.25],
