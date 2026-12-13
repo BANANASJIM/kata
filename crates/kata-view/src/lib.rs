@@ -1,3 +1,4 @@
+mod canvas;
 mod gpu;
 mod image;
 mod recipe;
@@ -13,6 +14,7 @@ use serde::Serialize;
 pub use gpu::Adapter;
 pub use recipe::{Backend, Camera, Lens, Options, Projection, Recipe, Shading, Shape, Target, Toon};
 
+pub use canvas::{Canvas, Overlay};
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
@@ -82,6 +84,7 @@ pub struct Geometry {
 pub struct Render {
     pub size: [u32; 2],
     pub camera: Camera,
+    pub bounds: [[f32; 3]; 2],
     pub recipe: Recipe,
     pub options: Options,
     pub adapter: Adapter,
@@ -119,6 +122,7 @@ pub fn render(
     Ok(Render {
         size: [crop_width, crop_height],
         camera,
+        bounds: scene.shape.bounds(),
         recipe: recipe.clone(),
         options: options.clone(),
         adapter: drawn.adapter,

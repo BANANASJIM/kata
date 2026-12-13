@@ -26,6 +26,7 @@ kata-rig = { path = "crates/kata-rig" }
 bytemuck = "1.25.2"
 glam = "0.33.12"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+font8x8 = { version = "0.3.1", default-features = false }
 gltf = { version = "1.4.1", features = ["extras", "names"] }
 meshopt = "0.7.0"
 numpy = "0.30.0"

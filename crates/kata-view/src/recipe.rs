@@ -79,6 +79,16 @@ pub enum Shape {
     Sphere { center: Vec3, radius: f32 },
 }
 
+impl Shape {
+    #[must_use]
+    pub fn bounds(self) -> [[f32; 3]; 2] {
+        match self {
+            Self::Box([low, high]) => [low.to_array(), high.to_array()],
+            Self::Sphere { center, radius } => [(center - radius).to_array(), (center + radius).to_array()],
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Camera {
     pub eye: [f32; 3],

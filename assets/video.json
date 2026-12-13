@@ -1,0 +1,13 @@
+{
+  "fps": 24,
+  "size": [512, 512],
+  "recipe": "three_quarter",
+  "label": true,
+  "hold": 1.0,
+  "turntable": {"frames": 48, "degrees": 360, "start": 0},
+  "poses": {"between": 0},
+  "sweep": {"frames": 12, "from": 0, "to": 1},
+  "overlay": {"scale": 3, "margin": 4, "padding": 2, "color": [20, 20, 20], "backdrop": [245, 245, 245]},
+  "palette": [[228, 87, 86], [82, 140, 202], [96, 175, 99], [240, 190, 70], [160, 110, 190], [80, 180, 190], [235, 140, 80], [150, 150, 150]],
+  "encoder": {"codec": "libx264", "preset": "medium", "crf": 18, "pix_fmt": "yuv420p", "threads": 1, "color": "bt709", "scale_flags": "bitexact+accurate_rnd+full_chroma_int"}
+}

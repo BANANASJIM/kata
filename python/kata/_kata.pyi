@@ -22,6 +22,7 @@ __all__ = [
     "default_poses",
     "default_recipes",
     "default_thresholds",
+    "default_video",
     "diff",
     "evaluate",
     "export",
@@ -44,6 +45,7 @@ __all__ = [
     "prune_joints",
     "rename_joints",
     "render",
+    "render_video",
     "retarget",
     "spec",
     "strip",
@@ -240,6 +242,7 @@ def check(
 def default_poses() -> dict[str, Any]: ...
 def default_thresholds() -> dict[str, Any]: ...
 def default_recipes() -> dict[str, Any]: ...
+def default_video() -> dict[str, Any]: ...
 def pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Character: ...
 def bake_rest_pose(
     character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None
@@ -259,6 +262,21 @@ def render(
     mapping: Mapping[str, Any] | None = None,
     channels: Sequence[str] | None = None,
 ) -> Render: ...
+def render_video(
+    character: Character
+    | Sequence[Character | tuple[str, Character] | tuple[str, Character, str | Mapping[str, Any]] | Mapping[str, Any]],
+    sequence: Mapping[str, Any],
+    out: str | PathLike[str],
+    *,
+    recipe: str | Mapping[str, Any] | None = None,
+    fps: int | None = None,
+    size: tuple[int, int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    channel: str | None = None,
+    label: bool | None = None,
+    columns: int | None = None,
+) -> dict[str, Any]: ...
 def evaluate(character: Character) -> dict[str, _Floats]: ...
 def world_matrices(character: Character) -> _Floats: ...
 def intersecting_faces(

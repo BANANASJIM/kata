@@ -26,6 +26,30 @@ impl Render {
         Ok(out)
     }
 
+    #[must_use]
+    pub fn rgb(&self, channel: Channel, palette: &[[u8; 3]]) -> Vec<u8> {
+        let background = self.options.shading.background.map(byte);
+        let span = self.camera.far - self.camera.near;
+        self.id
+            .iter()
+            .enumerate()
+            .flat_map(|(pixel, id)| {
+                let Ok(part) = usize::try_from(id[0]) else {
+                    return background;
+                };
+                match channel {
+                    Channel::Color => {
+                        let [red, green, blue, _] = self.color[pixel];
+                        [red, green, blue]
+                    }
+                    Channel::Depth => [byte(1.0 - (self.depth[pixel] - self.camera.near) / span); 3],
+                    Channel::Normal => self.normal[pixel].map(|axis| byte(axis.mul_add(0.5, 0.5))),
+                    Channel::Id => palette[part % palette.len()],
+                }
+            })
+            .collect()
+    }
+
     fn normal_bytes(&self) -> Vec<u8> {
         self.normal
             .iter()
@@ -73,4 +97,9 @@ fn quantize(value: f32) -> u16 {
     {
         (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
     }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
