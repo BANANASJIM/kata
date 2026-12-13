@@ -1,5 +1,6 @@
 //! Implicit Euler vertex block descent. Alternate traversal for symmetry,
 //! project compressed springs' negative transverse Hessian eigenvalues to zero.
+mod gpu;
 use super::{
     Assembly, Collider, Draft, Vec3,
     contact::{self, Limit, Obstacle},
@@ -13,15 +14,16 @@ use std::collections::BTreeMap;
 #[serde(default, deny_unknown_fields)]
 pub struct Cloth {
     pub steps: u32,
+    backend: gpu::Backend,
     smooth: u32,
     iterations: u32,
     dt: f32,
     damping: f32,
     gravity: [f32; 3],
-    density: f32,
-    stretch: f32,
-    shear: f32,
-    bend: f32,
+    pub(super) density: f32,
+    pub(super) stretch: f32,
+    pub(super) shear: f32,
+    pub(super) bend: f32,
     guide: f32,
     pub(super) self_gap: Option<f32>,
     pub(super) search: f32,
@@ -33,6 +35,7 @@ impl Default for Cloth {
     fn default() -> Self {
         Self {
             steps: 24,
+            backend: gpu::Backend::Auto,
             smooth: 0,
             iterations: 8,
             dt: 0.008,
@@ -52,6 +55,21 @@ impl Default for Cloth {
 }
 
 impl Cloth {
+    fn device(&self, nodes: &[Node], groups: &[Vec<usize>]) -> Result<(Option<gpu::Solver>, String), String> {
+        if self.steps == 0 {
+            return Ok((None, "placement".into()));
+        }
+        match gpu::Solver::new(self.backend, nodes, groups) {
+            Ok(Some(device)) => {
+                let name = device.name();
+                Ok((Some(device), name))
+            }
+            Ok(None) => Ok((None, "cpu".into())),
+            Err(e) if self.backend == gpu::Backend::Auto => Ok((None, format!("cpu: {e}"))),
+            Err(e) => Err(e),
+        }
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.dt <= 0.
             || self.density <= 0.
@@ -72,6 +90,7 @@ impl Cloth {
 #[derive(Default)]
 struct Node {
     mass: f32,
+    surface: contact::SurfaceProps,
     guide: f32,
     links: Vec<(usize, f32, f32)>,
     bends: Vec<Bend>,
@@ -125,6 +144,38 @@ impl Node {
     }
 }
 
+const fn order(iter: u32, k: usize, n: usize) -> usize {
+    if iter.is_multiple_of(2) { k } else { n - 1 - k }
+}
+
+// Both endpoints of a spring and every vertex of a curvature stencil
+// must belong to different batches, including across welded seams.
+fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
+    let mut assigned = vec![usize::MAX; nodes.len()];
+    let mut groups: Vec<Vec<usize>> = vec![];
+    for &i in moving {
+        let node = &nodes[i];
+        let neighbors = node
+            .links
+            .iter()
+            .map(|l| l.0)
+            .chain(node.bends.iter().flat_map(|b| b.ends));
+        let mut used = vec![false; groups.len()];
+        for j in neighbors {
+            if let Some(taken) = used.get_mut(assigned[j]) {
+                *taken = true;
+            }
+        }
+        let color = used.iter().position(|&busy| !busy).unwrap_or(groups.len());
+        if color == groups.len() {
+            groups.push(vec![]);
+        }
+        assigned[i] = color;
+        groups[color].push(i);
+    }
+    groups
+}
+
 impl Assembly {
     fn nodes(&self, draft: &Draft, fields: &[Guide]) -> Result<Vec<Node>, String> {
         let cloth = &draft.solve;
@@ -141,9 +192,15 @@ impl Assembly {
         let length = |i: usize, j: usize| self.rest[i].distance(self.rest[j]);
         for (id, chart) in &self.layout {
             let cols = chart.columns;
-            let guide = draft.panels[id].guide.unwrap_or(cloth.guide);
+            let cut = &draft.panels[id];
+            let fabric = cut.material(draft)?;
+            let stretch = |i: usize, j: usize| cut.stiffness(self.rest[i] - self.rest[j], [fabric.warp, fabric.weft]);
+            let guide = cut.guide.unwrap_or(cloth.guide);
             let point = |i: usize| Vec3::from(self.strip.positions[i]);
             for (i, top, bottom) in chart.along() {
+                let prop = &mut nodes[self.leader[i]].surface;
+                prop.radius = prop.radius.max(0.5 * fabric.thickness);
+                prop.friction = prop.friction.max(fabric.friction);
                 let field = fields[i];
                 let col = (i - chart.start) % cols;
                 let row = (i - chart.start) / cols;
@@ -156,15 +213,15 @@ impl Assembly {
                     nodes[v].links.push((u, rest, k));
                 };
                 if right {
-                    link(i, i + 1, cloth.stretch);
+                    link(i, i + 1, stretch(i, i + 1));
                 }
                 if below {
-                    link(i, i + cols, cloth.stretch);
+                    link(i, i + cols, stretch(i, i + cols));
                 }
                 if right && below {
                     let [a, b, sw, se] = [i, i + 1, i + cols, i + cols + 1];
-                    link(a, se, cloth.shear);
-                    link(b, sw, cloth.shear);
+                    link(a, se, fabric.shear);
+                    link(b, sw, fabric.shear);
                     let [tl, tr, bl, br] = [a, b, sw, se].map(|j| self.rest[j]);
                     let area = f32::midpoint((tr - tl).perp_dot(bl - tl).abs(), (tr - br).perp_dot(bl - br).abs());
                     if area == 0. {
@@ -172,7 +229,7 @@ impl Assembly {
                     }
                     for j in [a, b, sw, se] {
                         let node = &mut nodes[self.leader[j]];
-                        node.mass += area * 0.25 * cloth.density / cloth.dt.powi(2);
+                        node.mass += area * 0.25 * fabric.density / cloth.dt.powi(2);
                         node.guide = (area * 0.25).mul_add(guide, node.guide);
                     }
                 }
@@ -196,8 +253,9 @@ impl Assembly {
                     let mut w = [scale / a, -2., scale / b];
                     let mut ids = [i - stride, i, i + stride].map(|j| self.leader[j]);
                     let target = normal * (-2. * scale * (0.5 * angle).sin());
+                    let bend = cut.stiffness(self.rest[i + stride] - self.rest[i - stride], fabric.bend);
                     for _ in 0..3 {
-                        let k = w[0] * cloth.bend;
+                        let k = w[0] * bend;
                         nodes[ids[0]].bends.push(Bend {
                             ends: [ids[1], ids[2]],
                             weights: w.map(|v| v * k),
@@ -219,14 +277,17 @@ impl Assembly {
         guides: &[Guide],
         active: &[bool],
         colliders: &[Collider],
-    ) -> Result<f32, String> {
+    ) -> Result<(f32, String), String> {
         let s = &draft.solve;
         let nodes = self.nodes(draft, guides)?;
+        let props: Vec<_> = nodes.iter().map(|n| n.surface).collect();
         let mut free = active.to_vec();
         for (i, &j) in self.leader.iter().enumerate() {
             free[j] &= !self.pinned[i];
         }
         let moving: Vec<_> = (0..x.len()).filter(|&i| self.leader[i] == i && free[i]).collect();
+        let groups = colors(&nodes, &moving);
+        let (mut gpu, mut backend) = s.device(&nodes, &groups)?;
         let fixed: Vec<_> = colliders.iter().map(Obstacle::new).collect();
         let target = x.to_vec();
         let mut load = vec![Vec3::ZERO; x.len()];
@@ -242,18 +303,34 @@ impl Assembly {
         }
         for _ in 0..s.steps {
             let old = x.to_vec();
-            let limits = contact::limits(self, x, s, colliders, &fixed, &free);
+            let limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
             for &i in &moving {
                 let inertia = x[i] + velocity[i] * s.damping + gravity;
                 load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide;
             }
-            for iter in 0..s.iterations {
-                for k in 0..moving.len() {
-                    let i = moving[if iter % 2 == 0 { k } else { moving.len() - 1 - k }];
-                    x[i] = nodes[i].step(x, i, load[i], old[i], &limits[i], s);
+            if let Some(device) = &gpu
+                && let Err(e) = device.sweep(x, &load, &limits, s)
+            {
+                if s.backend == gpu::Backend::Gpu {
+                    return Err(e);
+                }
+                backend = format!("cpu: {e}");
+                gpu = None;
+                x.copy_from_slice(&old);
+            }
+            if gpu.is_none() {
+                for iter in 0..s.iterations {
+                    for k in 0..groups.len() {
+                        for &i in &groups[order(iter, k, groups.len())] {
+                            x[i] = nodes[i].step(x, i, load[i], old[i], &limits[i], s);
+                        }
+                    }
                 }
             }
             residual = 0.0_f32;
+            for &i in &moving {
+                velocity[i] = x[i] - old[i];
+            }
             for &i in &moving {
                 // Directed contact also covers an open obstacle's plane outside
                 // its boundary. Count that correction against the same DAT cap.
@@ -261,9 +338,12 @@ impl Assembly {
                     let step = x[i] - old[i] + collider.shift(x[i]);
                     x[i] = old[i] + step.clamp_length_max(limits[i].radius);
                 }
+                x[i] = old[i] + limits[i].project(x[i] - old[i], &velocity);
                 if !x[i].is_finite() {
                     return Err(format!("non-finite solve at vertex {i}, check scale and stiffness"));
                 }
+            }
+            for &i in &moving {
                 velocity[i] = x[i] - old[i];
                 residual = residual.max(velocity[i].length());
             }
@@ -272,6 +352,7 @@ impl Assembly {
         // the pinned boundary intact. As with post, inspect contact afterwards.
         for _ in 0..s.smooth {
             let old = x.to_vec();
+            let limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
             for &i in &moving {
                 let mut avg = Vec3::ZERO;
                 let mut count = 0.;
@@ -280,13 +361,14 @@ impl Assembly {
                     count += 1.;
                 }
                 if count > 0. {
-                    x[i] = old[i].midpoint(target[i] + avg / count);
+                    let goal = old[i].midpoint(target[i] + avg / count);
+                    x[i] = old[i] + (goal - old[i]).clamp_length_max(limits[i].radius);
                 }
             }
         }
         for (i, &j) in self.leader.iter().enumerate() {
             x[i] = x[j];
         }
-        Ok(residual)
+        Ok((residual, backend))
     }
 }

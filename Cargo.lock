@@ -732,11 +732,15 @@ dependencies = [
 name = "kata-garment"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam 0.33.12",
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "pollster",
  "serde",
+ "serde_json",
+ "wgpu",
 ]
 
 [[package]]

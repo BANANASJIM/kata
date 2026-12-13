@@ -70,9 +70,17 @@ fn closest(a: Triangle, b: Triangle) -> Closest {
     best
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct SurfaceProps {
+    pub radius: f32,
+    pub friction: f32,
+}
+
 pub(super) struct Plane {
     pub normal: Vec3,
     pub offset: f32,
+    friction: f32,
+    other: Option<([usize; 3], [f32; 3])>,
 }
 
 pub(super) struct Limit {
@@ -81,13 +89,21 @@ pub(super) struct Limit {
 }
 
 impl Limit {
-    fn contact(&mut self, normal: Vec3, gap: f32, w: f32) {
-        if w > 0. && gap > 0. {
-            self.planes.push(Plane {
-                normal: normal * w,
-                offset: gap,
-            });
+    // Lagged Coulomb projection. Only damp motion relative to the other
+    // sheet. A rigid translation of both sheets must remain frictionless.
+    pub fn project(&self, step: Vec3, velocity: &[Vec3]) -> Vec3 {
+        let mut result = step;
+        for plane in &self.planes {
+            let compression = plane.offset - plane.normal.dot(result);
+            if compression > 0. && plane.friction > 0. {
+                let other = plane.other.map_or(Vec3::ZERO, |(ids, w)| {
+                    ids.into_iter().zip(w).map(|(i, a)| velocity[i] * a).sum()
+                });
+                let tangent = (result - other).reject_from_normalized(plane.normal.normalize());
+                result -= tangent.clamp_length_max(plane.friction * compression * plane.normal.length());
+            }
         }
+        result.clamp_length_max(self.radius)
     }
 }
 
@@ -111,10 +127,12 @@ pub(super) fn limits(
     colliders: &[Collider],
     fixed: &[Obstacle],
     free: &[bool],
+    props: &[SurfaceProps],
 ) -> Vec<Limit> {
     const SHARE: f32 = 0.45; // Two moving features must consume strictly less than the gap.
     let enabled = cloth.self_gap.is_some() || !fixed.is_empty();
-    let radius = if enabled { SHARE * cloth.search } else { f32::INFINITY };
+    let search = props.iter().map(|p| 2. * p.radius).fold(0., f32::max) + cloth.search;
+    let radius = if enabled { SHARE * search } else { f32::INFINITY };
     let mut limits: Vec<_> = (0..x.len()).map(|_| Limit { radius, planes: vec![] }).collect();
     if !enabled {
         return limits;
@@ -130,21 +148,46 @@ pub(super) fn limits(
         }
         let near = closest(ids.map(|i| x[i]), q);
         let dist = near.gap.length();
-        if dist == 0.0 || dist >= cloth.search {
+        if dist == 0.0 || dist >= search {
             return;
         }
         let normal = near.gap / dist;
+        let at = |tri: [usize; 3], side: usize| {
+            let mut p = SurfaceProps::default();
+            for (i, w) in tri.into_iter().zip(near.weights[side]) {
+                p.radius = props[i].radius.mul_add(w, p.radius);
+                p.friction = props[i].friction.mul_add(w, p.friction);
+            }
+            p
+        };
+        let first = at(ids, 0);
+        let second = other.map_or_else(SurfaceProps::default, |tri| at(tri, 1));
+        let gap = gap + first.radius + second.radius;
+        let friction = if other.is_some() {
+            first.friction.midpoint(second.friction)
+        } else {
+            first.friction
+        };
+
         for (side, vertices) in [Some(ids), other].into_iter().enumerate() {
             if let Some(vertices) = vertices {
                 for (i, w) in vertices.into_iter().zip(near.weights[side]) {
                     limits[i].radius = limits[i].radius.min(SHARE * dist);
-                    limits[i].contact(if side == 0 { normal } else { -normal }, gap - dist, w);
+                    if w > 0. && gap > dist {
+                        let peer = if side == 0 { other } else { Some(ids) };
+                        limits[i].planes.push(Plane {
+                            normal: if side == 0 { normal * w } else { -normal * w },
+                            offset: gap - dist,
+                            friction,
+                            other: peer.map(|tri| (tri, near.weights[1 - side])),
+                        });
+                    }
                 }
             }
         }
     };
     if let Some(gap) = cloth.self_gap {
-        for (i, j) in bvh.nearby(None, cloth.search) {
+        for (i, j) in bvh.nearby(None, search) {
             let (p, q) = (face(i), face(j));
             if !p.iter().any(|v| q.contains(v)) {
                 pair(p, Some(q), q.map(|v| x[v]), gap);
@@ -152,7 +195,7 @@ pub(super) fn limits(
         }
     }
     for (c, o) in colliders.iter().zip(fixed) {
-        for (i, j) in bvh.nearby(Some(&o.bvh), cloth.search) {
+        for (i, j) in bvh.nearby(Some(&o.bvh), search) {
             pair(
                 face(i),
                 None,

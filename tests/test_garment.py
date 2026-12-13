@@ -282,3 +282,39 @@ def test_coincident_trim_keeps_joint_order_at_exact_stitches() -> None:
     seam = {"id": "join", "at": [0.0, 0.15, 0.9, 1.0]}
     bound = kata.layer_bind(c, "hair.tail", {"driver": "dress", "seam": seam})
     np.testing.assert_array_equal(bound.part("hair.tail").joints, joints[:4])
+
+
+def test_panel_fabric_mass_and_rotated_grain_survive_reload(tmp_path: Path) -> None:
+    defaults = kata.spec("garment_drape")["input_schema"]["properties"]["pattern"]["defaults"]
+    fabrics = defaults["fabrics"]
+    assert {"cotton", "silk", "leather", "denim", "organza", "lace", "chiffon"} <= fabrics.keys()
+    anisotropic = {**fabrics["silk"], "warp": 700, "weft": 8, "shear": 0}
+    pattern = {
+        "panels": {
+            "a": {**panel(), "fabric": anisotropic, "rest": [0.16, 0.1]},
+            "b": {**panel(0.2), "fabric": "denim"},
+        },
+        "solve": {"steps": 2, "gravity": [0, 0, 0], "backend": "cpu"},
+    }
+    base = kata.garment_drape(sample(), "dress", pattern)
+    stats = base.receipt["fit"]["panels"]
+    assert stats["b"]["mass_kg"] == pytest.approx(0.02 * fabrics["denim"]["density"], rel=1e-5)
+    path = tmp_path / "cloth.glb"
+    base.save(path)
+    edit = kata.garment_edit(kata.load(path)[0], "dress", {"patch": {"panels": {"a": {"grain": 90}}}})
+    assert np.ptp(edit.part("dress").positions[:21, 0]) < np.ptp(base.part("dress").positions[:21, 0])
+    with pytest.raises(ValueError, match="unknown fabric"):
+        kata.garment_edit(base, "dress", {"patch": {"panels": {"a": {"fabric": "missing"}}}})
+
+
+def test_compute_sweeps_match_cpu_with_stitches_and_contact() -> None:
+    pattern = gathered()
+    pattern["panels"]["skirt"]["fabric"] = "cotton"
+    pattern["folds"] = {"crease": {**FOLD, "panel": "skirt", "angle": 24}}
+    pattern["panels"]["under"] = {**panel(-0.001), "fabric": "silk"}
+    pattern["solve"] = {"steps": 4, "self_gap": 0.001, "backend": "cpu"}
+    cpu = kata.garment_drape(sample(), "dress", pattern)
+    device = kata.garment_edit(cpu, "dress", {"patch": {"solve": {"backend": "gpu"}}})
+    assert device.receipt["backend"].startswith("vulkan:")
+    assert device.receipt["fit"]["seams"]["join"]["gap_m"] == 0
+    np.testing.assert_allclose(device.part("dress").positions, cpu.part("dress").positions, atol=1e-5)

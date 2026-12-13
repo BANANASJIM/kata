@@ -33,7 +33,7 @@ pub const DRAPE: OpSpec = op(
         param(
             "pattern",
             "{panels: {ID: {rest: [width,height] or XY grid, rows: XYZ placement grid, resolution: [rows,columns], pins: \
-             [[u,v]], uv: [u0,v0,u1,v1], guide}}, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance}}, \
+             [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance}}, \
              seams: {ID: [interface,interface]}, pins: [interface], folds: {ID: {panel,line: \
              [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_review, body, region, blend, \
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
@@ -41,7 +41,9 @@ pub const DRAPE: OpSpec = op(
              shorter edges refine. A whole edge matches a chain by material arc. gather divides stitch lengths. allowance is cut margin beyond the stitch line. \
              Panel UV runs [0,1] left to right and top to bottom regardless of texture. Fold width is UV radius, skew \
              (-1,1) broadens the positive side of the directed line, signed depth before and post after solve, taper \
-             fades each end over 0..0.5 of line length, angle biases signed material tangent turn. solve: {steps (0 for \
+             fades each end over 0..0.5 of line length, angle biases signed material tangent turn. fabric is a key in fabrics or a record \
+             {warp,weft,shear,bend:[warp,weft],density,friction,thickness}. grain rotates warp from material +Y. \
+             Fabric thickness adds contact radii, independent of mesh thickness. solve: {backend (auto, cpu or gpu), steps (0 for \
              placement), iterations, dt, damping (velocity retained), gravity, density, stretch, shear, bend, guide \
              (placement spring), relaxation, contact (offset stiffness), smooth (post passes on simulated displacement), \
              search (DAT proximity), self_gap (null disables self contact)}. Start separated, inspect residuals after \
@@ -172,6 +174,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
     let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?
         .with("charts", assembly.layout)
         .with("fit", fit)
+        .with("backend", built.backend)
         .with("selected", built.selected)
         .with("last_step_m", built.last_step_m);
     if let Some(old) = tree.parts.get(&key) {

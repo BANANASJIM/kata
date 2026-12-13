@@ -1,6 +1,8 @@
 //! Sew in material space, relax a single skin, then derive a regular editable part.
 mod contact;
+mod fabric;
 mod guide;
+
 mod report;
 mod solve;
 
@@ -29,6 +31,8 @@ type Edge = [usize; 2];
 #[serde(deny_unknown_fields)]
 pub struct Draft {
     pub panels: Named<Cut>,
+    #[serde(default = "fabric::presets")]
+    fabrics: BTreeMap<String, fabric::Fabric>,
     #[serde(default)]
     pub interfaces: Named<Interface>,
     #[serde(default)]
@@ -54,6 +58,9 @@ pub struct Draft {
 #[serde(deny_unknown_fields)]
 pub struct Cut {
     rest: Rest,
+    fabric: Option<fabric::Material>,
+    #[serde(default)]
+    grain: f32,
     rows: Vec<Vec<Point>>,
     resolution: Option<[u16; 2]>,
     uv: Option<[f32; 4]>,
@@ -314,6 +321,7 @@ impl Draft {
         let mut layout = Layout::new();
         let mut rest = Vec::new();
         for (id, cut) in &self.panels {
+            cut.material(self).map_err(|e| format!("{id}: {e}"))?;
             layout.insert(id.clone(), cut.append(&mut strip, &mut rest, sizes[id])?);
         }
         let edges = self
@@ -423,6 +431,7 @@ impl Draft {
 pub struct Built {
     pub mesh: Mesh,
     pub last_step_m: f32,
+    pub backend: String,
     pub selected: usize,
 }
 
@@ -462,7 +471,7 @@ impl Assembly {
             self.displace(&mut xyz, fields, |g| g.post);
             Ok((xyz, residual))
         };
-        let (mut xyz, last_step_m) = solve(&guides)?;
+        let (mut xyz, (last_step_m, backend)) = solve(&guides)?;
         if let Some(r) = region.filter(|r| r.fold_patch) {
             // The frozen boundary differs from the original full solve.
             // Subtract its response under the old guides, preserving sculpt
@@ -477,6 +486,7 @@ impl Assembly {
         Ok(Built {
             mesh,
             last_step_m,
+            backend,
             selected: active.iter().filter(|&&v| v).count(),
         })
     }

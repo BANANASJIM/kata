@@ -24,6 +24,8 @@ struct Site {
 #[derive(Serialize)]
 struct PanelReport {
     area_m2: f32,
+    fabric: super::fabric::Fabric,
+    mass_kg: f32,
     placement: fit::Strain,
     strain: fit::Strain,
     worst: Option<Site>,
@@ -170,11 +172,14 @@ impl Labels<'_> {
                     (q - p).perp_dot(r - p).abs() * 0.5
                 })
                 .sum();
+            let fabric = self.draft.panels[id].material(self.draft).expect("validated fabric");
             let worst = strain.face.map(|i| self.site(i));
             panels.insert(
                 id.clone(),
                 PanelReport {
                     area_m2,
+                    fabric,
+                    mass_kg: area_m2 * fabric.density,
                     placement,
                     strain,
                     worst,
