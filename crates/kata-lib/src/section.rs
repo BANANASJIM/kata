@@ -16,13 +16,13 @@ pub struct Plane {
 
 #[derive(Serialize)]
 pub struct Segment {
-    face: usize,
-    points: [Point; 2],
+    pub face: usize,
+    pub points: [Point; 2],
 }
 
 #[derive(Serialize)]
 pub struct Section {
-    segments: Vec<Segment>,
+    pub segments: Vec<Segment>,
     radii: Vec<Vec<f32>>,
 }
 

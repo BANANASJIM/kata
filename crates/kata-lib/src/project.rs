@@ -101,3 +101,14 @@ impl Projector {
         (hit, (b - a).cross(c - a).try_normalize())
     }
 }
+
+/// Closest point on a single face, including its boundary.
+#[must_use]
+pub fn triangle_weights(face: [glam::Vec3; 3], point: glam::Vec3) -> [f32; 3] {
+    let [a, b, c] = face.map(|p| Vector::from(p.to_array()));
+    parry3d::shape::Triangle::new(a, b, c)
+        .project_local_point_and_get_location(Vector::from(point.to_array()), false)
+        .1
+        .barycentric_coordinates()
+        .expect("non-solid triangle query")
+}

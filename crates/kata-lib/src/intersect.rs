@@ -97,3 +97,16 @@ fn crosses([from, to]: [Point; 2], [a, b, c]: [Point; 3]) -> bool {
     ];
     sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
 }
+
+impl Surface {
+    /// Candidate face pairs within a common motion envelope. Omit the other
+    /// surface for self-contact (return each unordered pair just once).
+    pub fn nearby<'a>(&'a self, other: Option<&'a Self>, radius: f32) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let bvh = self.0.bvh();
+        bvh.leaf_pairs(other.map_or(bvh, |s| s.0.bvh()), move |a, b| {
+            let (a, b) = (a.aabb(), b.aabb());
+            (a.mins - b.maxs).max(b.mins - a.maxs).max_element() <= radius
+        })
+        .filter(move |&(i, j)| other.is_some() || i < j)
+    }
+}

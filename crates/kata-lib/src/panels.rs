@@ -30,14 +30,14 @@ pub struct Band {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Boundary {
-    panel: SemanticPath,
-    edge: Side,
-    range: Option<[usize; 2]>,
+    pub panel: SemanticPath,
+    pub edge: Side,
+    pub range: Option<[usize; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Side {
+pub enum Side {
     Left,
     Right,
     Top,
@@ -46,9 +46,9 @@ enum Side {
 
 #[derive(Serialize)]
 pub struct Chart {
-    start: usize,
-    rows: usize,
-    columns: usize,
+    pub start: usize,
+    pub rows: usize,
+    pub columns: usize,
 }
 
 impl Chart {
@@ -69,7 +69,7 @@ impl Chart {
 
 pub type Layout = BTreeMap<SemanticPath, Chart>;
 
-fn boundary(layout: &Layout, edge: &Boundary) -> Result<Vec<usize>, String> {
+pub fn boundary(layout: &Layout, edge: &Boundary) -> Result<Vec<usize>, String> {
     let &Chart { start, rows, columns } = layout
         .get(&edge.panel)
         .ok_or_else(|| format!("no panel {}", edge.panel))?;
@@ -90,15 +90,28 @@ fn boundary(layout: &Layout, edge: &Boundary) -> Result<Vec<usize>, String> {
     Ok(result)
 }
 
-/// Average each equivalence class once, including junctions of three or more charts.
-fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result<(), String> {
-    let mut parent: Vec<_> = (0..points.len()).collect();
+/// Explicit stitch equivalence, even when unrelated sheets share a position.
+#[must_use]
+pub fn leaders(count: usize, pairs: impl IntoIterator<Item = (usize, usize)>) -> Vec<usize> {
+    let mut parent: Vec<_> = (0..count).collect();
     let root = |parent: &[usize], mut i: usize| {
         while parent[i] != i {
             i = parent[i];
         }
         i
     };
+    for (j, k) in pairs {
+        let (p, q) = (root(&parent, j), root(&parent, k));
+        parent[p.max(q)] = p.min(q);
+    }
+    for i in 0..count {
+        parent[i] = parent[parent[i]];
+    }
+    parent
+}
+
+fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result<(), String> {
+    let mut pairs = Vec::new();
     for (i, [a, b]) in seams.iter().enumerate() {
         let x = boundary(layout, a)?;
         let y = boundary(layout, b)?;
@@ -109,14 +122,11 @@ fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result
                 y.len()
             ));
         }
-        for (j, k) in x.into_iter().zip(y) {
-            let (p, q) = (root(&parent, j), root(&parent, k));
-            parent[p.max(q)] = p.min(q);
-        }
+        pairs.extend(x.into_iter().zip(y));
     }
+    let parent = leaders(points.len(), pairs);
     let mut sums = vec![(Vec3::ZERO, 0.0); points.len()];
     for (i, p) in points.iter().enumerate() {
-        parent[i] = parent[parent[i]];
         let (sum, n) = &mut sums[parent[i]];
         *sum += Vec3::from(*p);
         *n += 1.0;
