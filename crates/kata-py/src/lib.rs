@@ -1956,10 +1956,11 @@ fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 #[pyfunction]
 #[pyo3(signature = (kind=None, *, index=None))]
 fn resources<'py>(py: Python<'py>, kind: Option<&str>, index: Option<PathBuf>) -> PyResult<Bound<'py, PyAny>> {
-    to_python(
-        py,
-        &kata_ops::resources(kind, index.as_deref()).map_err(|e| kata_error(&e))?,
-    )
+    let kind = kind.map(str::to_owned);
+    let listed = py
+        .detach(move || kata_ops::resources(kind.as_deref(), index.as_deref()))
+        .map_err(|e| kata_error(&e))?;
+    to_python(py, &listed)
 }
 
 #[pyfunction]
