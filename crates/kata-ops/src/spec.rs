@@ -602,7 +602,8 @@ pub const OPS: &[OpSpec] = &[
             param("character", "the character, as loaded").of(CHARACTER_TY),
             param(
                 "poses",
-                "pose set {schema: 2, poses: [POSE]}, a JSON file in the CLI; POSE as in pose; None is default_poses",
+                "pose set {poses: [POSE], schema: 2 (optional)}, a JSON file in the CLI; POSE as in pose; None is \
+                 default_poses",
             )
             .of(Ty::Object("PoseSet"))
             .optional(),

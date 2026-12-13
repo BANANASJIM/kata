@@ -92,6 +92,12 @@ def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sa
     assert [d.split(":")[0] for d in mapped["defaults"]] == ["touch", "poses", "top"]
 
 
+def test_a_pose_set_may_leave_out_its_schema(sample_glb: Path) -> None:
+    character = crossed(sample_glb)
+    bare = kata.check(character, poses={"poses": POSES["poses"]})
+    assert bare == kata.check(character, poses=POSES)
+
+
 def test_wrong_shapes_say_where(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     with pytest.raises(ValueError, match="poses: unknown field `angle`"):

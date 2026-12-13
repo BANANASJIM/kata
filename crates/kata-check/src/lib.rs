@@ -13,8 +13,14 @@ pub const REPORT_SCHEMA: u32 = 3;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoseSet {
+    /// Left out, the schema this Kata reads.
+    #[serde(default = "poses_schema")]
     pub schema: u32,
     pub poses: Vec<Pose>,
+}
+
+const fn poses_schema() -> u32 {
+    POSES_SCHEMA
 }
 
 #[derive(Debug, thiserror::Error)]
