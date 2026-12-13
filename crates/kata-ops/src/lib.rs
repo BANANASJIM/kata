@@ -1,4 +1,5 @@
 mod conform;
+pub mod deform;
 pub mod face;
 mod modeling;
 mod primitives;
@@ -187,6 +188,12 @@ pub const OPS: &[OpSpec] = &[
     verify::VERIFY,
     conform::CONFORM,
     conform::DEFAULT_STANDARD,
+    deform::DEFORM,
+    deform::DISPLACE,
+    deform::CONTROL_SET,
+    deform::ATTACH,
+    deform::FOLLOW,
+    deform::CLEARANCE,
     op(
         "load",
         "Read a glTF, GLB, VRM, FBX or PMX file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a \

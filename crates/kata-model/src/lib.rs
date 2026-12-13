@@ -107,7 +107,19 @@ pub struct Relations {
     pub allowed_contacts: Vec<AllowedContact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rigid_attachments: Vec<RigidAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment {
+    pub part: SemanticPath,
+    pub surface: SemanticPath,
+}
+
+pub const ANCHOR: &str = "_ANCHOR";
+pub const OFFSET: &str = "_OFFSET";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

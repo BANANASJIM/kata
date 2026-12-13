@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use kata_lib::gltf;
 use kata_model::{
-    AllowedContact, Anchor, Attribute, Image, Mapping, Material, Mesh, Morph, MorphBind, PartTree, Relations,
+    AllowedContact, Anchor, Attachment, Attribute, Image, Mapping, Material, Mesh, Morph, MorphBind, PartTree, Relations,
     RigidAttachment, SemanticPath, Skeleton,
 };
 use serde_json::json;
@@ -196,6 +196,10 @@ fn relations() -> Relations {
             region: Some("scalp".into()),
             joint: "head".into(),
             tolerance: 0.001,
+        }],
+        attachments: vec![Attachment {
+            part: path("hair.bangs.L"),
+            surface: path("head.face"),
         }],
     }
 }

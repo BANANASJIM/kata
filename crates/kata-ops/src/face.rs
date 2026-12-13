@@ -259,6 +259,7 @@ fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f3
         measures
             .spans
             .iter()
+            .chain(&measures.widths)
             .map(|(name, &value)| (name.clone(), (vec![value], tolerance.length))),
     );
     out
@@ -299,25 +300,7 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Valu
             }
         }
     }
-    let moved: BTreeMap<String, Value> = edited
-        .parts
-        .iter()
-        .filter_map(|(path, mesh)| {
-            let steps: Vec<f32> = mesh
-                .positions
-                .iter()
-                .zip(tree.parts[path].positions.iter())
-                .map(|(&a, &b)| Vec3::from(a).distance(b.into()))
-                .filter(|&step| step > 0.0)
-                .collect();
-            (!steps.is_empty()).then(|| {
-                (
-                    path.to_string(),
-                    json!({"vertices": steps.len(), "max": steps.iter().copied().fold(0.0, f32::max)}),
-                )
-            })
-        })
-        .collect();
+    let moved = super::deform::moved(tree, &edited);
     let receipt = json!({
         "diff": diff(tree, &edited),
         "hints": rig.hints(edits),

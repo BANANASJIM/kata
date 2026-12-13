@@ -15,10 +15,12 @@ __all__ = [
     "Skeleton",
     "annotate",
     "append_chains",
+    "attach",
     "bake_rest_pose",
     "blend_weights",
     "boundary_loops",
     "check",
+    "clearance",
     "closest_points",
     "conform",
     "default_poses",
@@ -26,6 +28,9 @@ __all__ = [
     "default_standard",
     "default_thresholds",
     "default_video",
+    "deform",
+    "deform_controls",
+    "deform_displace",
     "diff",
     "evaluate",
     "export",
@@ -35,6 +40,7 @@ __all__ = [
     "face_edit",
     "face_measure",
     "face_sheet",
+    "follow",
     "garment_shell",
     "hair_cards",
     "intersecting_faces",
@@ -370,3 +376,29 @@ def face_compare(
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
 ) -> tuple[bytes | None, dict[str, Any]]: ...
+def deform_controls() -> dict[str, Any]: ...
+def deform(
+    character: Character,
+    field: Mapping[str, Any] | None = None,
+    controls: Mapping[str, float] | None = None,
+    displacements: Mapping[str, ArrayLike] | None = None,
+    transport: str | None = None,
+    body: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+) -> tuple[Character, dict[str, Any]]: ...
+def deform_displace(
+    character: Character,
+    points: ArrayLike,
+    field: Mapping[str, Any] | None = None,
+    controls: Mapping[str, float] | None = None,
+    path: str | None = None,
+    body: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+) -> _Floats: ...
+def attach(
+    character: Character, path: str, surface: str, region: str | None = None
+) -> tuple[Character, dict[str, Any]]: ...
+def follow(character: Character, path: str) -> tuple[Character, dict[str, Any]]: ...
+def clearance(
+    character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
+) -> tuple[Character, dict[str, Any]]: ...

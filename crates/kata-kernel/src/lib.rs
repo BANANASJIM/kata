@@ -1,4 +1,7 @@
+pub mod field;
 pub mod skeleton;
+pub mod spec;
+pub mod surface;
 pub mod weights;
 
 use std::collections::BTreeMap;

@@ -27,12 +27,13 @@
     "nose_size": {"help": "fraction the nose grows about a point 6 mm behind its tip", "unit": "ratio", "range": [-0.2, 0.3], "features": ["nose"], "scale": [1, 1, 1], "pivot": [0, 0, -0.006], "falloff": [0.8, 2.2], "shape": [1.5, 0.8, 1.5], "parts": ["body"], "changes": ["nose"]},
     "nose_height": {"help": "meters the nose moves up", "unit": "m", "range": [-0.003, 0.003], "features": ["nose"], "move": [0, 1, 0], "falloff": [0.8, 2.2], "shape": [1.5, 0.8, 1.5], "parts": ["body"], "changes": ["nose"]},
     "mouth_width": {"help": "fraction the mouth widens about its center", "unit": "ratio", "range": [-0.2, 0.25], "features": ["mouth"], "scale": [1, 0, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth"]},
-    "mouth_height": {"help": "meters the mouth moves up; the nose tip follows by about a tenth", "unit": "m", "range": [-0.003, 0.003], "features": ["mouth"], "move": [0, 1, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth", "nose"]},
-    "jaw_width": {"help": "fraction the sides of the jaw widen about the midline; the mouth and chin stay", "unit": "ratio", "range": [-0.08, 0.18], "features": ["jaw"], "scale": [1, 0, 0], "shape": [6, 3, 2], "parts": ["body"], "falloff": [1.0, 2.5], "changes": []},
-    "face_length": {"help": "meters the chin moves down; the mouth moves with it and the nose tip by a few hundredths", "unit": "m", "range": [-0.004, 0.008], "features": ["chin"], "move": [0, -1, 0], "shape": [6, 2, 5], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["mouth", "nose"]}
+    "mouth_height": {"help": "meters the mouth moves up; the nose tip follows by about a tenth", "unit": "m", "range": [-0.003, 0.003], "features": ["mouth"], "move": [0, 1, 0], "falloff": [1.2, 2.3], "shape": [1.2, 0.8, 1.5], "parts": ["body"], "changes": ["mouth", "nose", "jaw_width"]},
+    "jaw_width": {"help": "fraction the sides of the jaw widen about the midline; the mouth and chin stay", "unit": "ratio", "range": [-0.08, 0.18], "features": ["jaw"], "scale": [1, 0, 0], "shape": [6, 3, 2], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["jaw_width"]},
+    "face_length": {"help": "meters the chin moves down; the mouth moves with it and the nose tip by a few hundredths", "unit": "m", "range": [-0.004, 0.008], "features": ["chin"], "move": [0, -1, 0], "shape": [6, 2, 5], "parts": ["body"], "falloff": [1.0, 2.5], "changes": ["mouth", "nose", "jaw_width"]}
   },
   "measured": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R", "nose"],
   "spans": {"eye_gap": ["eye.L", "eye.R"]},
+  "widths": {"jaw_width": {"feature": "jaw", "region": "face", "band": 0.002}},
   "expressions": {
     "neutral": {},
     "half": {"eye.half": 1},

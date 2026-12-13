@@ -1,0 +1,382 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use glam::{Mat3, Mat4, Vec3};
+use kata_model::{Anchor, LEFT, Mesh, PartTree, SemanticPath, UP};
+use serde::{Deserialize, Serialize};
+
+use crate::Turn;
+use crate::field::{Axes, Field, FieldError, Rigid, Term, joint, mean};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Point {
+    Landmark(SemanticPath, String),
+    Region(SemanticPath, String),
+    Joint(String),
+    Point([f32; 3]),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Frame {
+    #[default]
+    World,
+    Joint(String),
+    Along(Along),
+    Axes([[f32; 3]; 3]),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Along {
+    pub from: Point,
+    pub to: Point,
+    #[serde(default = "up")]
+    pub up: [f32; 3],
+}
+
+const fn up() -> [f32; 3] {
+    UP
+}
+
+const fn left() -> [f32; 3] {
+    LEFT
+}
+
+const fn round() -> [f32; 3] {
+    [1.0; 3]
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Extent {
+    Meters(f32),
+    Between([Point; 2]),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TermSpec {
+    pub at: Point,
+    #[serde(default)]
+    pub frame: Frame,
+    #[serde(default)]
+    pub space: Option<Frame>,
+    pub extent: Extent,
+    #[serde(default = "round")]
+    pub shape: [f32; 3],
+    pub falloff: [f32; 2],
+    #[serde(default)]
+    pub pivot: [f32; 3],
+    #[serde(default, rename = "move")]
+    pub shift: [f32; 3],
+    #[serde(default)]
+    pub scale: [f32; 3],
+    #[serde(default)]
+    pub turn: Option<Turn>,
+    #[serde(default)]
+    pub parts: Option<Vec<SemanticPath>>,
+    #[serde(default)]
+    pub geodesic: Vec<SemanticPath>,
+    #[serde(default)]
+    pub mirror: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+impl TermSpec {
+    #[must_use]
+    pub fn times(&self, value: f32) -> Self {
+        Self {
+            shift: (Vec3::from(self.shift) * value).to_array(),
+            scale: (Vec3::from(self.scale) * value).to_array(),
+            turn: self.turn.map(|turn| Turn {
+                degrees: turn.degrees * value,
+                ..turn
+            }),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSpec {
+    #[serde(default)]
+    pub terms: Vec<TermSpec>,
+    #[serde(default)]
+    pub parts: Option<Vec<SemanticPath>>,
+    #[serde(default)]
+    pub joints: Option<Vec<String>>,
+    #[serde(default)]
+    pub rigid: Vec<Rigid>,
+    #[serde(default)]
+    pub changes: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    pub help: String,
+    pub unit: String,
+    pub range: [f64; 2],
+    pub terms: Vec<TermSpec>,
+    #[serde(default)]
+    pub changes: Vec<String>,
+}
+
+pub fn controls(
+    known: &BTreeMap<String, Control>,
+    values: &BTreeMap<String, f64>,
+) -> Result<(FieldSpec, Vec<String>), FieldError> {
+    let mut spec = FieldSpec::default();
+    let mut hints = Vec::new();
+    for (name, &value) in values {
+        let control = known.get(name).ok_or_else(|| {
+            let names: Vec<_> = known.keys().map(String::as_str).collect();
+            FieldError(format!("no control {name}; controls: {}", names.join(", ")))
+        })?;
+        let [low, high] = control.range;
+        if !(low..=high).contains(&value) {
+            hints.push(format!(
+                "{name}={value} is outside the typical range {low}..{high} {}",
+                control.unit
+            ));
+        }
+        if value == 0.0 {
+            continue;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let value = value as f32;
+        spec.terms.extend(control.terms.iter().map(|term| TermSpec {
+            group: Some(term.group.clone().unwrap_or_else(|| name.clone())),
+            ..term.times(value)
+        }));
+        spec.changes.extend(control.changes.iter().cloned());
+    }
+    Ok((spec, hints))
+}
+
+#[must_use]
+pub fn landmarks<'a>(mesh: &'a Mesh, name: &str) -> Vec<(&'a str, Anchor)> {
+    if let Some((key, anchor)) = mesh.landmarks.get_key_value(name) {
+        return vec![(key, *anchor)];
+    }
+    let prefix = format!("{name}.");
+    mesh.landmarks
+        .range(prefix.clone()..)
+        .take_while(|(key, _)| key.starts_with(&prefix))
+        .filter(|(key, _)| !key[prefix.len()..].contains('.'))
+        .map(|(key, anchor)| (key.as_str(), *anchor))
+        .collect()
+}
+
+#[must_use]
+pub fn point(mesh: &Mesh, positions: &[[f32; 3]], anchor: Anchor) -> Vec3 {
+    mesh.indices[anchor.face as usize]
+        .iter()
+        .zip(anchor.barycentric)
+        .map(|(&vertex, weight)| Vec3::from(positions[vertex as usize]) * weight)
+        .sum()
+}
+
+pub fn mark_points(mesh: &Mesh, positions: &[[f32; 3]], name: &str) -> Result<Vec<Vec3>, FieldError> {
+    let found = landmarks(mesh, name);
+    if found.is_empty() {
+        return Err(FieldError(format!(
+            "no landmark or correspondence {name}; give a landmark name or the prefix of numbered ones"
+        )));
+    }
+    Ok(found
+        .into_iter()
+        .map(|(_, anchor)| point(mesh, positions, anchor))
+        .collect())
+}
+
+fn part<'a>(tree: &'a PartTree, path: &SemanticPath) -> Result<&'a Mesh, FieldError> {
+    tree.parts.get(path).ok_or_else(|| {
+        let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
+        FieldError(format!("no part {path}; parts: {}", known.join(", ")))
+    })
+}
+
+pub fn region(tree: &PartTree, path: &SemanticPath, name: &str) -> Result<Vec<Vec3>, FieldError> {
+    let mesh = part(tree, path)?;
+    let faces = mesh.regions.get(name).ok_or_else(|| {
+        let known: Vec<_> = mesh.regions.keys().map(String::as_str).collect();
+        FieldError(format!("no region {name} on {path}; regions: {}", known.join(", ")))
+    })?;
+    let vertices: BTreeSet<u32> = faces.iter().flat_map(|&face| mesh.indices[face as usize]).collect();
+    Ok(vertices
+        .into_iter()
+        .map(|vertex| Vec3::from(mesh.positions[vertex as usize]))
+        .collect())
+}
+
+pub type Bones = BTreeMap<String, String>;
+
+fn named<'a>(bones: &'a Bones, name: &'a str) -> &'a str {
+    bones.get(name).map_or(name, String::as_str)
+}
+
+fn world(tree: &PartTree, bones: &Bones, name: &str) -> Result<Mat4, FieldError> {
+    let skeleton = tree
+        .skeleton
+        .as_ref()
+        .ok_or_else(|| FieldError(format!("joint {name} needs a skeleton")))?;
+    Ok(crate::worlds(skeleton)[joint(skeleton, named(bones, name))?])
+}
+
+pub fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
+    match at {
+        Point::Landmark(path, name) => {
+            let mesh = part(tree, path)?;
+            Ok(mean(mark_points(mesh, &mesh.positions, name)?.into_iter()))
+        }
+        Point::Region(path, name) => Ok(mean(region(tree, path, name)?.into_iter())),
+        Point::Joint(name) => Ok(world(tree, bones, name)?.w_axis.truncate()),
+        Point::Point(point) => Ok(Vec3::from(*point)),
+    }
+}
+
+pub fn axes(tree: &PartTree, bones: &Bones, frame: &Frame) -> Result<Axes, FieldError> {
+    match frame {
+        Frame::World => Ok(Axes::WORLD),
+        Frame::Joint(name) => {
+            let linear = Mat3::from_mat4(world(tree, bones, name)?);
+            Ok(Axes([linear.x_axis, linear.y_axis, linear.z_axis].map(Vec3::normalize)))
+        }
+        Frame::Along(along) => {
+            let lateral = locate(tree, bones, &along.to)? - locate(tree, bones, &along.from)?;
+            let up = Vec3::from(along.up);
+            if lateral.cross(up).length_squared() == 0.0 {
+                return Err(FieldError(
+                    "an along frame runs parallel to its up; give an up across it, like [0, 0, 1]".into(),
+                ));
+            }
+            Ok(Axes::along(lateral, up))
+        }
+        Frame::Axes(rows) => Ok(Axes(rows.map(Vec3::from))),
+    }
+}
+
+fn term(tree: &PartTree, bones: &Bones, spec: &TermSpec, group: usize) -> Result<Term, FieldError> {
+    let origin = locate(tree, bones, &spec.at)?;
+    let axes = axes(tree, bones, &spec.frame)?;
+    let space = spec
+        .space
+        .as_ref()
+        .map_or(Ok(axes), |space| self::axes(tree, bones, space))?;
+    let extent = match &spec.extent {
+        Extent::Meters(meters) => *meters,
+        Extent::Between([a, b]) => locate(tree, bones, a)?.distance(locate(tree, bones, b)?),
+    };
+    let turn = spec
+        .turn
+        .map(|turn| {
+            Vec3::from(turn.axis)
+                .try_normalize()
+                .map(|axis| Mat3::from_axis_angle(axis, turn.degrees.to_radians()))
+                .ok_or_else(|| FieldError("a turn needs a nonzero axis, like [0, 0, 1]".into()))
+        })
+        .transpose()?
+        .unwrap_or(Mat3::IDENTITY);
+    Ok(Term {
+        group,
+        axes,
+        space,
+        origin,
+        reach: Vec3::from(spec.shape) * extent,
+        falloff: spec.falloff,
+        pivot: origin + space.world(spec.pivot.into()),
+        shift: spec.shift.into(),
+        scale: Vec3::from(spec.scale) + Vec3::ONE,
+        turn,
+        parts: spec.parts.clone(),
+        geodesic: spec.geodesic.clone(),
+    })
+}
+
+pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, iterations: usize) -> Result<Field, FieldError> {
+    let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut terms = Vec::new();
+    for (index, term_spec) in spec.terms.iter().enumerate() {
+        let group = term_spec.group.as_deref().map_or(spec.terms.len() + index, |name| {
+            let next = groups.len();
+            *groups.entry(name).or_insert(next)
+        });
+        let made = term(tree, bones, term_spec, group).map_err(|error| FieldError(format!("term {index}: {error}")))?;
+        if term_spec.mirror {
+            terms.push(made.mirrored());
+        }
+        terms.push(made);
+    }
+    terms.sort_by_key(|term| term.group);
+    Ok(Field {
+        terms,
+        parts: spec.parts.clone(),
+        rigid: spec
+            .rigid
+            .iter()
+            .map(|group| Rigid {
+                joint: group.joint.as_ref().map(|name| named(bones, name).to_owned()),
+                ..group.clone()
+            })
+            .collect(),
+        joints: spec
+            .joints
+            .as_ref()
+            .map(|joints| joints.iter().map(|name| named(bones, name).to_owned()).collect()),
+        iterations,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    Span([Point; 2]),
+    Height(Point),
+    Width(Width),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Width {
+    pub region: (SemanticPath, String),
+    pub at: Point,
+    pub band: f32,
+    #[serde(default = "left")]
+    pub across: [f32; 3],
+}
+
+#[must_use]
+pub fn width(points: &[Vec3], at: Vec3, up: Vec3, across: Vec3, band: f32) -> Option<f32> {
+    let along: Vec<f32> = points
+        .iter()
+        .filter(|&&p| (p - at).dot(up).abs() < band)
+        .map(|&p| p.dot(across))
+        .collect();
+    (!along.is_empty()).then(|| {
+        along.iter().copied().fold(f32::NEG_INFINITY, f32::max) - along.iter().copied().fold(f32::INFINITY, f32::min)
+    })
+}
+
+pub fn measure(tree: &PartTree, bones: &Bones, measure: &Measure) -> Result<f32, FieldError> {
+    match measure {
+        Measure::Span([a, b]) => Ok(locate(tree, bones, a)?.distance(locate(tree, bones, b)?)),
+        Measure::Height(at) => Ok(locate(tree, bones, at)?.dot(Vec3::from(UP))),
+        Measure::Width(spec) => width(
+            &region(tree, &spec.region.0, &spec.region.1)?,
+            locate(tree, bones, &spec.at)?,
+            Vec3::from(UP),
+            Vec3::from(spec.across).normalize(),
+            spec.band,
+        )
+        .ok_or_else(|| {
+            FieldError(format!(
+                "no vertex of region {} lies within the band; widen band",
+                spec.region.1
+            ))
+        }),
+    }
+}

@@ -116,6 +116,42 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
+        words: "deform run",
+        ops: &["deform", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["field", "controls", "displacements", "transport", "body", "mapping"],
+    },
+    Verb {
+        words: "deform displace",
+        ops: &["deform_displace", "load"],
+        positional: &["file"],
+        flags: &["points", "field", "controls", "path", "body", "mapping", "format"],
+    },
+    Verb {
+        words: "deform controls",
+        ops: &["deform_controls"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "surface attach",
+        ops: &["attach", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "surface", "region"],
+    },
+    Verb {
+        words: "surface follow",
+        ops: &["follow", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path"],
+    },
+    Verb {
+        words: "surface clearance",
+        ops: &["clearance", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "surface", "clearance", "region"],
+    },
+    Verb {
         words: "parts list",
         ops: &["parts", "load"],
         positional: &["file"],
@@ -427,28 +463,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
                 .collect();
             Value::Array(records)
         }
-        "part get" => {
-            let tree = load(positional[0])?;
-            let path = flags
-                .get("path")
-                .ok_or_else(|| Failure::Usage("part get needs --path=PART".into()))?;
-            let fields = fields(kata_ops::part(&tree, path)?);
-            match flags.get("field") {
-                None => Value::Object(
-                    fields
-                        .iter()
-                        .map(|(name, value)| (name.clone(), shape(value)))
-                        .collect(),
-                ),
-                Some(field) => fields.get(field).cloned().ok_or_else(|| {
-                    let known: Vec<_> = fields.keys().map(String::as_str).collect();
-                    Failure::Usage(format!(
-                        "part {path} has no field {field}; fields: {}",
-                        known.join(", ")
-                    ))
-                })?,
-            }
-        }
+        "part get" => part_field(&load(positional[0])?, &flags)?,
         "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
             modeling(verb.words, &load(positional[0])?, &positional, &flags)?
         }
@@ -477,6 +492,11 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::from_json("default thresholds", kata_ops::THRESHOLDS)?,
         "face controls" => kata_ops::from_json("bundled face rig", kata_ops::face::RIG)?,
+        "deform controls" => kata_ops::from_json("bundled body controls", kata_ops::deform::BODY)?,
+        "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "surface attach" | "surface follow" | "surface clearance" => {
+            refit(verb.words, &load(positional[0])?, positional[1], &flags)?
+        }
         "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
             face(verb.words, &load(positional[0])?, &positional, &flags)?
         }
@@ -508,6 +528,32 @@ fn pipes_out(verb: &Verb, positional: &[&str], flags: &BTreeMap<&str, String>) -
         )));
     }
     Ok(piped)
+}
+
+fn part_field(tree: &PartTree, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let path = flags
+        .get("path")
+        .ok_or_else(|| Failure::Usage("part get needs --path=PART".into()))?;
+    let fields = fields(kata_ops::part(tree, path)?);
+    flags.get("field").map_or_else(
+        || {
+            Ok(Value::Object(
+                fields
+                    .iter()
+                    .map(|(name, value)| (name.clone(), shape(value)))
+                    .collect(),
+            ))
+        },
+        |field| {
+            fields.get(field).cloned().ok_or_else(|| {
+                let known: Vec<_> = fields.keys().map(String::as_str).collect();
+                Failure::Usage(format!(
+                    "part {path} has no field {field}; fields: {}",
+                    known.join(", ")
+                ))
+            })
+        },
+    )
 }
 
 fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -703,6 +749,57 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
             Ok(report)
         }
     }
+}
+
+fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let body = kata_ops::deform::body(read_json(flags, "body")?)?;
+    let field: Option<kata_ops::deform::FieldSpec> = read_json(flags, "field")?;
+    let controls: Option<BTreeMap<String, f64>> = read_json(flags, "controls")?;
+    let mapping: Option<kata_model::Mapping> = read_json(flags, "mapping")?;
+    let request = kata_ops::deform::Request {
+        field: field.as_ref(),
+        controls: controls.as_ref(),
+        mapping: mapping.as_ref(),
+        ..kata_ops::deform::Request::default()
+    };
+    if words == "deform displace" {
+        let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
+        let path = flags.get("path").map(String::as_str);
+        return Ok(json!(kata_ops::deform::displace(tree, &points, &request, path, &body)?));
+    }
+    let displacements: Option<kata_ops::deform::Displacements> = read_json(flags, "displacements")?;
+    let request = kata_ops::deform::Request {
+        displacements: displacements.as_ref(),
+        transport: flags
+            .get("transport")
+            .map(|name| kata_ops::from_json("--transport", &json!(name).to_string()))
+            .transpose()?,
+        ..request
+    };
+    let (edited, receipt) = kata_ops::deform::deform(tree, &request, &body)?;
+    emit(files[1], &kata_ops::glb(&edited)?)?;
+    Ok(receipt)
+}
+
+fn refit(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let flag = |name: &str| {
+        flags
+            .get(name)
+            .map(String::as_str)
+            .ok_or_else(|| Failure::Usage(format!("{words} needs --{name}=VALUE")))
+    };
+    let region = flags.get("region").map(String::as_str);
+    let (edited, receipt) = match words {
+        "surface attach" => kata_ops::deform::attach(tree, flag("path")?, flag("surface")?, region)?,
+        "surface follow" => kata_ops::deform::follow(tree, flag("path")?)?,
+        _ => {
+            let clearance = json_flag(flags, "clearance")?
+                .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;
+            kata_ops::deform::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
+        }
+    };
+    emit(out, &kata_ops::glb(&edited)?)?;
+    Ok(receipt)
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

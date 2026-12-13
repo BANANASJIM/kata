@@ -2,6 +2,7 @@ pub mod blend;
 
 use blend::{Blend, Sample};
 use glam::Vec3;
+use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
@@ -87,15 +88,21 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
     }
     let mut mesh = strip.finish();
     mesh.layer = Some(shell.layer);
+    let anchors: Vec<_> = mesh.positions.iter().map(|&p| surface.closest(p).anchor).collect();
+    let offsets: Vec<_> = anchors
+        .iter()
+        .zip(mesh.positions.iter())
+        .map(|(&anchor, &p)| offset(body, anchor, p.into()))
+        .collect();
+    mesh.attributes.extend(attachments(&anchors, &offsets));
     if body.weights.is_some() || shell.blend.is_some() {
         let stride = columns + usize::from(!shell.open);
         let mut joints = Vec::new();
         let mut weights = Vec::new();
         let mut dropped = Vec::new();
-        for (i, &point) in mesh.positions.iter().enumerate() {
+        for (i, (&point, &anchor)) in mesh.positions.iter().zip(&anchors).enumerate() {
             let mut influences = if body.weights.is_some() {
-                interpolate(body, surface.closest(point).anchor)
-                    .map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?
+                interpolate(body, anchor).map_err(|e| format!("vertex {i} from {}: {e}", shell.body))?
             } else {
                 Vec::new()
             };

@@ -167,7 +167,7 @@ png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"])
 
 - An edit moves, scales or turns each feature in its own frame: lateral from the first to the last point of its first mark (inner to outer corner for eyes, a line that runs back around the head), up, and forward. Everything within `falloff[0]` feature extents follows exactly; the motion fades smoothly to nothing at `falloff[1]`, and nothing beyond moves, bit for bit. Where one control's features overlap, such as both eyes at the bridge of the nose, their motions are averaged by weight and fade with the strongest falloff, so the bridge moves no more than the eyes. `kata.face_displace(base, edits, points)` tells where points would go before you edit.
 - Morph targets go through the same displacement as the rest shape, so points that met in an expression still meet: lids still close, lips still touch. Eyeballs (the rig's `rigid` groups) do not bend: each moves by one similarity fitted to the field, and its eye joint moves with it, so gaze turns stay clean. The receipt's `unclosed` lists closures an edit left open.
-- `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening is above the rig's `gap`.
+- `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), spans such as `eye_gap`, and widths such as `jaw_width` (a region's extent across a feature's band), in meters. `unclosed` lists closures whose opening is above the rig's `gap`.
 - `face_sheet` draws one row per expression and one column per edit and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
 
 ```sh
@@ -175,6 +175,25 @@ kata face edit base.glb edited.glb --edits=edits.json
 kata face measure edited.glb | jq .unclosed
 kata face sheet base.glb sheet.png --edits=variants.json --views='["front","three_quarter"]'
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
+```
+
+## Deform
+
+`kata.deform` reshapes the rest shape of any assembled character with the same mechanism as the face: a field of terms, each anchored at a joint, landmark, region or point, shaped in a frame (world, a joint's, or `along` a bone from one point to another), moving, scaling or turning, fading between two falloffs. Morph targets, rigid groups, joints and inverse binds follow. `controls` adds curated terms from `kata.deform_controls()` (knee height, thigh and shin length, shoulder, waist and hip width), written with humanoid bone names; pass `mapping={"bones": ...}` to use them on any rig.
+
+```python
+lowered, receipt = kata.deform(base, controls={"knee_height": -0.02}, mapping=mapping)
+print(receipt["measures"]["thigh.L"], receipt["surprises"], receipt["unclosed"])
+moved = kata.deform_displace(base, points, controls={"knee_height": -0.02}, mapping=mapping)
+```
+
+- `geodesic: ["body"]` on a term measures distance along that part's surface, so an edit to one finger does not reach the next. `mirror` adds the term's reflection across the midplane.
+- `displacements={"body": array}` applies your own per-vertex moves; `transport` says how morph targets follow (`surface`: by the closest rest-surface point, so a blink that lands on the lower lid stays on it; `vertex`: each target keeps its vertex's move). The receipt lists what it did not carry: joints, attached parts, morphs.
+- Garments, and hair cards given a `surface`, record per-vertex attachments. Small edits carry them by the field. For large edits, leave them out of `parts`, then `kata.follow`, `kata.clearance` and `kata.transfer_weights`, and `kata.check(..., baseline=before)`.
+
+```sh
+kata deform run base.glb out.glb --controls=controls.json --mapping=mapping.json
+kata surface follow out.glb followed.glb --path=legging.L
 ```
 
 License: GPL-3.0-or-later.

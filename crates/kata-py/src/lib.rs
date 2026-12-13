@@ -1070,6 +1070,149 @@ fn face_compare<'py>(
     Ok((png.map(|png| PyBytes::new(py, &png)), to_python(py, &report)?))
 }
 
+fn body_set(body: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::deform::Body> {
+    kata_ops::deform::body(body.map(|value| from_python(value, "body")).transpose()?).map_err(error)
+}
+
+struct DeformArgs {
+    field: Option<kata_ops::deform::FieldSpec>,
+    controls: Option<BTreeMap<String, f64>>,
+    body: kata_ops::deform::Body,
+    mapping: Option<kata_model::Mapping>,
+}
+
+impl DeformArgs {
+    fn new(
+        field: Option<&Bound<'_, PyAny>>,
+        controls: Option<&Bound<'_, PyAny>>,
+        body: Option<&Bound<'_, PyAny>>,
+        mapping: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            field: field.map(|value| from_python(value, "field")).transpose()?,
+            controls: controls.map(|value| from_python(value, "controls")).transpose()?,
+            body: body_set(body)?,
+            mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
+        })
+    }
+
+    fn request(&self) -> kata_ops::deform::Request<'_> {
+        kata_ops::deform::Request {
+            field: self.field.as_ref(),
+            controls: self.controls.as_ref(),
+            mapping: self.mapping.as_ref(),
+            ..kata_ops::deform::Request::default()
+        }
+    }
+}
+
+#[pyfunction]
+fn deform_controls(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::deform::BODY)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, field=None, controls=None, displacements=None, transport=None, body=None, mapping=None))]
+#[allow(clippy::too_many_arguments)]
+fn deform<'py>(
+    py: Python<'py>,
+    character: &Character,
+    field: Option<&Bound<'py, PyAny>>,
+    controls: Option<&Bound<'py, PyAny>>,
+    displacements: Option<&Bound<'py, PyAny>>,
+    transport: Option<&Bound<'py, PyAny>>,
+    body: Option<&Bound<'py, PyAny>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let args = DeformArgs::new(field, controls, body, mapping)?;
+    let displacements: Option<kata_ops::deform::Displacements> = displacements
+        .map(|value| {
+            entries(value)?
+                .into_iter()
+                .map(|(path, rows)| {
+                    let name = format!("displacements[{path}]");
+                    Ok((
+                        path,
+                        array::<f32>(&rows, &name, "float32", &[3])?.as_chunks().0.to_vec(),
+                    ))
+                })
+                .collect::<PyResult<_>>()
+        })
+        .transpose()?;
+    let transport = transport.map(|value| from_python(value, "transport")).transpose()?;
+    let request = kata_ops::deform::Request {
+        displacements: displacements.as_ref(),
+        transport,
+        ..args.request()
+    };
+    let (edited, receipt) = py
+        .detach(|| kata_ops::deform::deform(&character.0, &request, &args.body))
+        .map_err(error)?;
+    Ok((Character(edited), to_python(py, &receipt)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, points, field=None, controls=None, path=None, body=None, mapping=None))]
+#[allow(clippy::too_many_arguments)]
+fn deform_displace<'py>(
+    py: Python<'py>,
+    character: &Character,
+    points: &Bound<'py, PyAny>,
+    field: Option<&Bound<'py, PyAny>>,
+    controls: Option<&Bound<'py, PyAny>>,
+    path: Option<&str>,
+    body: Option<&Bound<'py, PyAny>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let args = DeformArgs::new(field, controls, body, mapping)?;
+    let points = array::<f32>(points, "points", "float32", &[3])?;
+    let request = args.request();
+    let moved = py
+        .detach(|| kata_ops::deform::displace(&character.0, points.as_chunks().0, &request, path, &args.body))
+        .map_err(error)?;
+    owned(py, moved.as_flattened(), &[moved.len(), 3])
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, path, surface, region=None))]
+fn attach<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    surface: &str,
+    region: Option<&str>,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let (edited, receipt) = py
+        .detach(|| kata_ops::deform::attach(&character.0, path, surface, region))
+        .map_err(error)?;
+    Ok((Character(edited), to_python(py, &receipt)?))
+}
+
+#[pyfunction]
+fn follow<'py>(py: Python<'py>, character: &Character, path: &str) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let (edited, receipt) = py
+        .detach(|| kata_ops::deform::follow(&character.0, path))
+        .map_err(error)?;
+    Ok((Character(edited), to_python(py, &receipt)?))
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, path, surface, clearance, region=None))]
+fn clearance<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    surface: &str,
+    clearance: &Bound<'py, PyAny>,
+    region: Option<&str>,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let clearance = from_python(clearance, "clearance")?;
+    let (edited, receipt) = py
+        .detach(|| kata_ops::deform::clearance(&character.0, path, surface, &clearance, region))
+        .map_err(error)?;
+    Ok((Character(edited), to_python(py, &receipt)?))
+}
+
 #[pyfunction]
 fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::video::VIDEO)
@@ -1501,6 +1644,12 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
     module.add_function(wrap_pyfunction!(face_compare, module)?)?;
+    module.add_function(wrap_pyfunction!(deform, module)?)?;
+    module.add_function(wrap_pyfunction!(deform_displace, module)?)?;
+    module.add_function(wrap_pyfunction!(deform_controls, module)?)?;
+    module.add_function(wrap_pyfunction!(attach, module)?)?;
+    module.add_function(wrap_pyfunction!(follow, module)?)?;
+    module.add_function(wrap_pyfunction!(clearance, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;

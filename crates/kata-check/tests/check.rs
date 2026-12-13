@@ -305,6 +305,7 @@ fn unusable_relations_are_listed_as_skipped() {
             joint: "hips".into(),
             tolerance: 0.001,
         }],
+        ..Relations::default()
     };
     let tree = with(
         &rig(),
