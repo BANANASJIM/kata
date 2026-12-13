@@ -62,6 +62,7 @@ pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Erro
         .collect();
     let mut pruned = rebind(tree, pruned, &into)?;
     pruned.skeleton = pruned.skeleton.filter(|skeleton| !skeleton.names.is_empty());
+    pruned.mapping.bones.retain(|_, joint| !moves.contains_key(joint));
     Ok((with_relations(pruned, &moves), moves))
 }
 
@@ -80,13 +81,16 @@ pub fn rename(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartT
         .iter()
         .map(|(from, to)| (from.clone(), Some(to.clone())))
         .collect();
-    Ok(with_relations(
-        PartTree {
-            skeleton: Some(renamed),
-            ..tree.clone()
-        },
-        &moves,
-    ))
+    let mut tree = PartTree {
+        skeleton: Some(renamed),
+        ..tree.clone()
+    };
+    for joint in tree.mapping.bones.values_mut() {
+        if let Some(to) = names.get(joint) {
+            joint.clone_from(to);
+        }
+    }
+    Ok(with_relations(tree, &moves))
 }
 
 pub fn retarget(
@@ -121,7 +125,13 @@ pub fn retarget(
         .zip(&into)
         .map(|(name, to)| (name.clone(), to.map(|to| target.names[to].clone())))
         .collect();
-    let retargeted = rebind(tree, target.clone(), &into)?;
+    let mut retargeted = rebind(tree, target.clone(), &into)?;
+    retargeted.mapping.bones = tree
+        .mapping
+        .bones
+        .iter()
+        .filter_map(|(name, joint)| Some((name.clone(), joints.get(joint)?.clone())))
+        .collect();
     Ok((with_relations(retargeted, &moves), moves))
 }
 

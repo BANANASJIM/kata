@@ -19,6 +19,7 @@ use std::io::Read;
 use std::path::Path;
 
 use bytemuck::Pod;
+pub use kata_annotate::Annotation;
 pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
@@ -129,9 +130,14 @@ struct Thresholds {
 
 const MAPPING: Param = param(
     "mapping",
-    "{bones: {humanoid bone: joint name}, expressions: {name: [{part, morph, weight}]}}; a JSON file for the CLI",
+    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}, names as \
+     default_standard() gives them; a JSON file for the CLI; None is the character's own mapping",
 );
 const CHARACTER: Param = param("character", "a character");
+const MAPPING_VALUE: Param = param(
+    "mapping",
+    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}",
+);
 const RELATIONS: Param = param(
     "relations",
     "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: JOINT, tolerance: meters}]}; \
@@ -140,9 +146,9 @@ const RELATIONS: Param = param(
 );
 const POSE: Param = param(
     "pose",
-    "{name, bones: {humanoid bone: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
+    "{name, bones: {Kata joint: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
      weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
-     bones and expressions resolve through mapping; TURN is {axis: [x, y, z], degrees}, about a model axis through \
+     bones (Kata standard joints) and expressions (Kata expressions) resolve through mapping; TURN is {axis: [x, y, z], degrees}, about a model axis through \
      the joint on top of the rest pose, the axis in the rest-pose model frame and carried by the turns of ancestor joints",
 );
 const TOUCH: Param = Param {
@@ -212,9 +218,78 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "without_part",
-        "Return a new character without this part",
+        "Return a new character without this part; expression binds to it go, and an expression left with no binds \
+         goes too",
         &[PATH],
-        &["<path>/*"],
+        &["<path>/*", "mapping/expressions.*"],
+    ),
+    op(
+        "mapping",
+        "The character's mapping: {bones: {Kata standard joint: joint}, expressions: {Kata expression: [{part, morph, \
+         weight}]}}; pose, check, render and export use it when given no mapping",
+        &[],
+        &[],
+    ),
+    op(
+        "with_mapping",
+        "Return a new character with this mapping; every joint and bound morph must exist",
+        &[MAPPING_VALUE],
+        &["mapping/*"],
+    ),
+    OpSpec {
+        footprint: Footprint {
+            changes: &[
+                "<part>/* (parts get standard semantic paths, regions and landmarks)",
+                "skeleton/* (a facing turn, then the standard rest pose)",
+                "mapping/*",
+                "relations/* (renamed parts)",
+                "standard",
+            ],
+            knock_on: &[
+                "positions, normals and morph deltas follow the facing turn and the rest pose as bake_rest_pose moves \
+                 them; unskinned parts turn with the facing, and follow the rest pose only through a rigid attachment",
+                "vertices no face uses are dropped; face numbers, regions and landmarks stay",
+            ],
+            side_effects: &["paths change, so scripts that named the source paths need the report's parts[].from"],
+        },
+        ..op(
+            "annotate",
+            "Describe a character in the Kata standard (default_standard()). Maps its joints to Kata joint names (the \
+             humanoid by the source's names, every other joint into a namespace like spring.hair or extra), names \
+             each part by role (body.skin, head.face, eye.L.iris, hair.front, cloth.skirt...) with regions and \
+             landmarks, finds expression controls and composes the compound expressions, turns a character that \
+             faces -Z to face +Z, and bakes the standard rest pose. Keeps what the character already has (a VRM's \
+             humanoid and expressions, standard paths, landmarks) as authored. Returns the character and a report: \
+             per joint, part, landmark and expression its status (authored | inferred | composed | missing), \
+             confidence and evidence; the source map used and the scores that chose it; whether it turned; the \
+             rest-pose turns; normalizations; losses",
+            &[
+                CHARACTER,
+                Param {
+                    default: Some("None"),
+                    ..param(
+                        "source",
+                        "the source map whose names to read (sources()): generic, vroid, mmd, mixamo; None picks the \
+                         one whose joint names match best",
+                    )
+                },
+                Param {
+                    default: Some("True"),
+                    ..param(
+                        "rest",
+                        "bake the standard rest pose (A-pose); False keeps the source's rest",
+                    )
+                },
+            ],
+            &[],
+        )
+    },
+    op(
+        "sources",
+        "The bundled source maps: per source (VRM 0.x, VRM 1.0, VRoid, MMD/PMX, Mixamo, generic) its names for Kata \
+         joints, parts, slots and expressions; annotate and load read them",
+        &[],
+        &[],
     ),
     op(
         "with_skeleton",
@@ -253,10 +328,12 @@ pub const OPS: &[OpSpec] = &[
                 "<part>/joints",
                 "<part>/weights",
                 "relations/rigid_attachments",
+                "mapping/bones",
             ],
             knock_on: &[
                 "kept joints keep their world transforms and inverse binds; skinned positions stay put where the \
                  skeleton sits in its bind pose (world times inverse bind is identity)",
+                "mapping entries of removed joints go",
             ],
             side_effects: &[
                 "bends between a removed joint and its kept ancestor are lost; its vertices follow the ancestor",
@@ -279,8 +356,8 @@ pub const OPS: &[OpSpec] = &[
     },
     OpSpec {
         footprint: Footprint {
-            changes: &["skeleton/names", "relations/rigid_attachments"],
-            knock_on: &[],
+            changes: &["skeleton/names", "relations/rigid_attachments", "mapping/bones"],
+            knock_on: &["the mapping follows the new names"],
             side_effects: &[],
         },
         ..op(
@@ -300,10 +377,12 @@ pub const OPS: &[OpSpec] = &[
                 "<part>/joints",
                 "<part>/weights",
                 "relations/rigid_attachments",
+                "mapping/bones",
             ],
             knock_on: &[
                 "skinned positions stay put where the target sits in its bind pose; elsewhere they follow the \
                  target's world times inverse bind",
+                "mapping entries follow joints that joints maps; the rest go",
             ],
             side_effects: &[],
         },
@@ -415,7 +494,10 @@ pub const OPS: &[OpSpec] = &[
                 "profile",
                 "a built-in profile name (vrm1) or the path of a profile JSON file",
             ),
-            MAPPING,
+            Param {
+                default: Some("None"),
+                ..MAPPING
+            },
             Param {
                 default: Some("None"),
                 ..param(
@@ -655,7 +737,7 @@ pub const OPS: &[OpSpec] = &[
     ),
     op(
         "default_poses",
-        "The bundled pose set check uses when given none; it names humanoid bones and VRM preset expressions",
+        "The bundled pose set check uses when given none; it names Kata standard joints and expressions",
         &[],
         &[],
     ),
@@ -837,9 +919,54 @@ fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(
 
 pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     part(tree, path)?;
+    let path = parse(path)?;
     let mut tree = tree.clone();
-    tree.parts.remove(&parse(path)?);
+    tree.parts.remove(&path);
+    tree.mapping.expressions.retain(|_, binds| {
+        let before = binds.len();
+        binds.retain(|bind| bind.part != path);
+        before == 0 || !binds.is_empty()
+    });
     Ok(tree)
+}
+
+pub fn with_mapping(tree: &PartTree, mapping: Mapping) -> Result<PartTree, Error> {
+    let joints = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names[..]);
+    if let Some((name, joint)) = mapping.bones.iter().find(|(_, joint)| !joints.contains(joint)) {
+        return Err(Error::Input(format!(
+            "mapping.bones.{name} names joint {joint}; joints: {}",
+            joints.join(", ")
+        )));
+    }
+    for (name, binds) in &mapping.expressions {
+        for bind in binds {
+            let mesh = part(tree, bind.part.as_str())?;
+            if !mesh.morphs.iter().any(|(morph, _)| *morph == bind.morph) {
+                let known: Vec<&str> = mesh.morphs.iter().map(|(morph, _)| morph.as_str()).collect();
+                return Err(Error::Input(format!(
+                    "mapping.expressions.{name} binds morph {} of part {}; morphs: {}",
+                    bind.morph,
+                    bind.part,
+                    known.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(PartTree {
+        mapping,
+        ..tree.clone()
+    })
+}
+
+pub fn annotate(tree: &PartTree, source: Option<&str>, rest: bool) -> Result<(PartTree, Annotation), Error> {
+    kata_annotate::annotate(tree, source, rest).map_err(|error| match error {
+        kata_annotate::Error::Input(message) | kata_annotate::Error::Data(message) => Error::Input(message),
+    })
+}
+
+#[must_use]
+pub fn sources() -> Value {
+    kata_model::source::raw_sources()
 }
 
 pub fn with_skeleton(
@@ -1001,7 +1128,12 @@ fn known<'a>(name: &str, kind: &str, known: impl Iterator<Item = &'a String>) ->
     Err(Error::Input(format!("no {kind} {name}; {kind}s: {}", known.join(", "))))
 }
 
-pub fn export(tree: &PartTree, profile: &str, mapping: &str, meta: Option<&str>) -> Result<(Vec<u8>, Manifest), Error> {
+pub fn export(
+    tree: &PartTree,
+    profile: &str,
+    mapping: Option<&str>,
+    meta: Option<&str>,
+) -> Result<(Vec<u8>, Manifest), Error> {
     let profile = match Profile::builtin(profile) {
         Some(profile) => profile,
         None => Profile::parse(&std::fs::read_to_string(profile).map_err(|_| {
@@ -1015,7 +1147,11 @@ pub fn export(tree: &PartTree, profile: &str, mapping: &str, meta: Option<&str>)
     Ok(kata_export::export(
         tree,
         &profile,
-        &serde_json::from_str::<Mapping>(mapping).map_err(invalid("mapping"))?,
+        &mapping
+            .map(serde_json::from_str::<Mapping>)
+            .transpose()
+            .map_err(invalid("mapping"))?
+            .unwrap_or_else(|| tree.mapping.clone()),
         &meta
             .map_or_else(|| Ok(Map::new()), serde_json::from_str)
             .map_err(invalid("meta"))?,
@@ -1043,7 +1179,7 @@ pub fn check(
     let mut report = kata_check::check(
         tree,
         poses.unwrap_or(&bundled),
-        mapping,
+        Some(mapping.unwrap_or(&tree.mapping)),
         relations.unwrap_or(&tree.relations),
         used,
         baseline,
@@ -1060,11 +1196,15 @@ pub fn check(
     if relations.is_none() {
         report.defaults.push("relations: the character's own".into());
     }
+    if mapping.is_none() {
+        report.defaults.push("mapping: the character's own".into());
+    }
     Ok(report)
 }
 
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
-    kata_kernel::pose(tree, pose, mapping).map_err(|error| Error::Input(error.to_string()))
+    kata_kernel::pose(tree, pose, Some(mapping.unwrap_or(&tree.mapping)))
+        .map_err(|error| Error::Input(error.to_string()))
 }
 
 pub fn bake_rest_pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
@@ -1137,7 +1277,12 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
     let tree = posed.as_ref().unwrap_or(tree);
     let positions = kata_kernel::evaluate(tree);
     if let kata_view::Target::Bone(bone) = &recipe.target {
-        let (min, max) = bone_bounds(tree, &positions, bone, overrides.mapping.as_ref())?;
+        let (min, max) = bone_bounds(
+            tree,
+            &positions,
+            bone,
+            Some(overrides.mapping.as_ref().unwrap_or(&tree.mapping)),
+        )?;
         recipe.target = kata_view::Target::Bounds { min, max };
     }
     let mut normals = kata_kernel::evaluate_normals(tree);
@@ -1461,6 +1606,19 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         for (field, value) in relations {
             fields.insert(format!("relations/{field}"), Cow::Owned(value.to_string().into_bytes()));
         }
+    }
+    if let Value::Object(mapping) = serde_json::to_value(&tree.mapping).expect("mappings serialize") {
+        for (section, entries) in mapping {
+            for (name, value) in entries.as_object().into_iter().flatten() {
+                fields.insert(
+                    format!("mapping/{section}.{name}"),
+                    Cow::Owned(value.to_string().into_bytes()),
+                );
+            }
+        }
+    }
+    if let Some(version) = tree.standard {
+        fields.insert("standard".into(), Cow::Owned(version.to_le_bytes().to_vec()));
     }
     if let Some(skeleton) = &tree.skeleton {
         let names = skeleton

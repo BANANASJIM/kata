@@ -3,7 +3,7 @@
 Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling, rig and skin, no animation.
 A Rust kernel with a Python API and a Unix CLI over the same ops (`kata.spec()` and `kata spec` list them).
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
-Materials (glTF PBR and MToon 1.0) and images are data in the character; `kata.export(character, "vrm1", mapping, meta)` and `kata model export` write VRM 1.0 and return what the file lost.
+Materials (glTF PBR and MToon 1.0) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 
@@ -23,6 +23,24 @@ edited.save("out.glb")
 kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
+
+## The Kata standard
+
+Kata describes every character in its own vocabulary, `kata.default_standard()` (`assets/standard.json`, versioned): joint names like `pelvis`, `upper_arm.L` and `finger.L.index.01` with secondary namespaces (`face.*`, `spring.hair.*`, `spring.cloth.*`, `twist.*`, `corrective.*`, `extra.*`), part roles with semantic paths (`body.skin`, `head.face`, `eye.L.iris`, `hair.front`, `cloth.skirt`, `accessory.neck`...), regions and landmarks per part type, expression controls (`eye.blink.L`, `mouth.aa`...) and compounds (`happy`...), the A-pose rest (arms 40 degrees down, legs 3 degrees out), and the geometry bands `conform` judges against.
+Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
+
+The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `check`, `render` and `export` use it when given none.
+Loading a VRM fills it from the file's humanoid and expressions and converts VRM 0.x MToon to MToon 1.0.
+`kata.annotate` fills the rest and normalizes: it maps joints by the source's names, names each part by role (name tokens, checked against which joints its vertices follow), adds regions and landmarks, finds and composes expressions, turns a character that faces -Z, and bakes the A-pose.
+Its report gives every joint, part, landmark and expression a status (authored, inferred, composed or missing) with confidence and evidence; `parts[].from` is the source path.
+
+```python
+normalized, report = kata.annotate(kata.load("avatar.vrm")[0])
+print(report["summary"]["parts"], report["facing"]["turned"])
+face = normalized.part("head.face").landmarks["eye.L.inner"]
+```
+
+`kata model annotate in.vrm out.glb` prints the report; `kata check standard` and `kata model sources` print the data.
 
 ## Hair and garment strips
 

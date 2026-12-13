@@ -580,6 +580,21 @@ impl Character {
         to_python(py, &self.0.relations)
     }
 
+    #[getter]
+    fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.mapping)
+    }
+
+    fn with_mapping(&self, mapping: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let mapping = from_python(mapping, "mapping")?;
+        kata_ops::with_mapping(&self.0, mapping).map(Self).map_err(error)
+    }
+
+    #[getter]
+    const fn standard(&self) -> Option<u32> {
+        self.0.standard
+    }
+
     fn save(&self, py: Python<'_>, file: PathBuf) -> PyResult<()> {
         py.detach(move || kata_ops::save(&self.0, &file)).map_err(error)
     }
@@ -647,18 +662,18 @@ fn diff(old: &Character, new: &Character) -> Diff {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, profile, mapping, meta=None))]
+#[pyo3(signature = (character, profile, mapping=None, meta=None))]
 fn export<'py>(
     py: Python<'py>,
     character: &Character,
     profile: &str,
-    mapping: &Bound<'py, PyAny>,
+    mapping: Option<&Bound<'py, PyAny>>,
     meta: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let mapping = dumps(mapping)?;
+    let mapping = mapping.map(dumps).transpose()?;
     let meta = meta.map(dumps).transpose()?;
     let (bytes, manifest) = py
-        .detach(|| kata_ops::export(&character.0, profile, &mapping, meta.as_deref()))
+        .detach(|| kata_ops::export(&character.0, profile, mapping.as_deref(), meta.as_deref()))
         .map_err(error)?;
     let manifest = serde_json::to_string(&manifest).expect("manifests serialize");
     Ok((PyBytes::new(py, &bytes), loads(py, &manifest)?))
@@ -1159,6 +1174,25 @@ fn intersecting_faces<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, source=None, rest=true))]
+fn annotate<'py>(
+    py: Python<'py>,
+    character: &Character,
+    source: Option<&str>,
+    rest: bool,
+) -> PyResult<(Character, Bound<'py, PyAny>)> {
+    let (tree, annotation) = py
+        .detach(|| kata_ops::annotate(&character.0, source, rest))
+        .map_err(error)?;
+    Ok((Character(tree), to_python(py, &annotation)?))
+}
+
+#[pyfunction]
+fn sources(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &kata_ops::sources())
+}
+
+#[pyfunction]
 fn part_path(name: &str) -> PyResult<String> {
     kata_ops::part_path(name).map(String::from).map_err(error)
 }
@@ -1488,6 +1522,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;
     module.add_function(wrap_pyfunction!(intersecting_faces, module)?)?;
     module.add_function(wrap_pyfunction!(part_path, module)?)?;
+    module.add_function(wrap_pyfunction!(annotate, module)?)?;
+    module.add_function(wrap_pyfunction!(sources, module)?)?;
     module.add_function(wrap_pyfunction!(prune_joints, module)?)?;
     module.add_function(wrap_pyfunction!(rename_joints, module)?)?;
     module.add_function(wrap_pyfunction!(retarget, module)?)?;

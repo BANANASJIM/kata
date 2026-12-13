@@ -1,0 +1,521 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use kata_model::source::{MToonV0, SourceMap, Unlit, source};
+use kata_model::standard::standard;
+use kata_model::{
+    AlphaMode, MToon, Mapping, Material, MorphBind, OutlineWidthMode, PartTree, Pbr, Report, SemanticPath, TextureRef,
+};
+use serde_json::{Value, json};
+
+pub const VRM0: &str = "VRM";
+pub const VRM1: &str = "VRMC_vrm";
+const CONSUMED: [&str; 3] = ["humanoid", "expressions", "blendShapeMaster"];
+
+pub struct Edge<'a> {
+    map: &'static SourceMap,
+    extension: &'a Value,
+    name: &'static str,
+}
+
+impl<'a> Edge<'a> {
+    #[must_use]
+    pub fn of(root: &'a Value) -> Option<Self> {
+        let extensions = root.get("extensions")?;
+        [(VRM1, "vrm1"), (VRM0, "vrm0")].into_iter().find_map(|(key, map)| {
+            Some(Self {
+                map: source(map)?,
+                extension: extensions.get(key)?,
+                name: key,
+            })
+        })
+    }
+
+    #[must_use]
+    pub fn materials(&self) -> Option<Migration<'a>> {
+        let rules = self.map.mtoon.as_ref()?;
+        let properties = self.extension.get("materialProperties")?.as_array()?;
+        Some(Migration {
+            rules,
+            queues: Queues::new(properties, rules),
+            properties,
+        })
+    }
+
+    pub fn semantics(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> Mapping {
+        let mapping = Mapping {
+            bones: self.bones(parts, report),
+            expressions: self.expressions(parts, tree, report),
+        };
+        let leftover: Vec<&str> = self
+            .extension
+            .as_object()
+            .into_iter()
+            .flat_map(|map| map.keys())
+            .map(String::as_str)
+            .filter(|key| !CONSUMED.contains(key) && *key != "materialProperties" && *key != "specVersion")
+            .collect();
+        if !leftover.is_empty() {
+            report.losses.push(format!(
+                "dropped {} {}: Kata keeps the humanoid, expressions and materials",
+                self.name,
+                leftover.join(", ")
+            ));
+        }
+        mapping
+    }
+
+    fn bones(&self, parts: &Parts, report: &mut Report) -> BTreeMap<String, String> {
+        let Some(human) = self.extension.pointer("/humanoid/humanBones") else {
+            return BTreeMap::new();
+        };
+        let entries: Vec<(String, Option<u64>)> = match human {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|item| Some((item.get("bone")?.as_str()?.to_owned(), item.get("node")?.as_u64())))
+                .collect(),
+            Value::Object(map) => map
+                .iter()
+                .map(|(bone, item)| (bone.clone(), item.get("node").and_then(Value::as_u64)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut bones = BTreeMap::new();
+        for (bone, node) in entries {
+            let Some(name) = self.map.humanoid.get(&bone) else {
+                report.losses.push(format!(
+                    "dropped {} humanoid bone {bone}: no Kata joint maps from it",
+                    self.name
+                ));
+                continue;
+            };
+            match node.and_then(|node| parts.joints.get(&node)) {
+                Some(joint) => {
+                    bones.insert(name.clone(), joint.clone());
+                }
+                None => report.losses.push(format!(
+                    "dropped {} humanoid bone {bone} ({name}): its node is not a skin joint",
+                    self.name
+                )),
+            }
+        }
+        bones
+    }
+
+    fn expressions(&self, parts: &Parts, tree: &PartTree, report: &mut Report) -> BTreeMap<String, Vec<MorphBind>> {
+        let unit = self.map.bind_weight_unit.unwrap_or(1.0);
+        let mut groups = Vec::new();
+        if let Some(sets) = self.extension.get("expressions").and_then(Value::as_object) {
+            for (kind, set) in sets {
+                for (name, value) in set.as_object().into_iter().flatten() {
+                    let preset = (kind == "preset").then_some(name.as_str());
+                    groups.push((name.clone(), preset, value, "morphTargetBinds", "node"));
+                }
+            }
+        }
+        for value in self
+            .extension
+            .pointer("/blendShapeMaster/blendShapeGroups")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = value.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let preset = value.get("presetName").and_then(Value::as_str);
+            groups.push((name, preset, value, "binds", "mesh"));
+        }
+        let mut expressions = BTreeMap::new();
+        for (name, preset, value, key, target) in groups {
+            let kata = self.expression_name(&name, preset);
+            let mut binds = Vec::new();
+            for bind in value.get(key).and_then(Value::as_array).into_iter().flatten() {
+                let (Some(at), Some(index)) = (
+                    bind.get(target).and_then(Value::as_u64),
+                    bind.get("index").and_then(Value::as_u64),
+                ) else {
+                    continue;
+                };
+                #[allow(clippy::cast_possible_truncation)]
+                let weight = bind.get("weight").and_then(Value::as_f64).unwrap_or_default() as f32 * unit;
+                let paths: Vec<&SemanticPath> = if target == "mesh" {
+                    parts.of_mesh(at).collect()
+                } else {
+                    parts.of_node(at).collect()
+                };
+                let before = binds.len();
+                for path in paths {
+                    let morph = usize::try_from(index)
+                        .ok()
+                        .and_then(|index| tree.parts.get(path)?.morphs.get(index));
+                    if let Some((morph, delta)) = morph
+                        && delta
+                            .positions
+                            .iter()
+                            .any(|offset| offset.iter().any(|&value| value != 0.0))
+                    {
+                        binds.push(MorphBind {
+                            part: path.clone(),
+                            morph: morph.clone(),
+                            weight,
+                        });
+                    }
+                }
+                if binds.len() == before {
+                    report.losses.push(format!(
+                        "{} expression {name}: bind to {target} {at} morph {index} moves no part; dropped",
+                        self.name
+                    ));
+                }
+            }
+            let flags: Vec<&str> = ["materialColorBinds", "textureTransformBinds", "materialValues"]
+                .into_iter()
+                .filter(|flag| {
+                    value
+                        .get(*flag)
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| !items.is_empty())
+                })
+                .chain(std::iter::once("isBinary").filter(|flag| value.get(*flag) == Some(&json!(true))))
+                .chain(
+                    ["overrideBlink", "overrideLookAt", "overrideMouth"]
+                        .into_iter()
+                        .filter(|flag| {
+                            value
+                                .get(*flag)
+                                .and_then(Value::as_str)
+                                .is_some_and(|mode| mode != "none")
+                        }),
+                )
+                .collect();
+            if !flags.is_empty() {
+                report.losses.push(format!(
+                    "{} expression {name} ({kata}): dropped {}; Kata expressions are morph binds",
+                    self.name,
+                    flags.join(", ")
+                ));
+            }
+            if !binds.is_empty() {
+                expressions.entry(kata).or_insert(binds);
+            }
+        }
+        expressions
+    }
+
+    fn expression_name(&self, name: &str, preset: Option<&str>) -> String {
+        if let Some(kata) = preset.and_then(|preset| self.map.presets.get(preset)) {
+            return kata.clone();
+        }
+        let standard = standard();
+        let lower = name.to_lowercase();
+        let known = standard
+            .expressions
+            .compounds
+            .keys()
+            .chain(standard.expressions.controls.values().flatten())
+            .find(|known| known.to_lowercase() == lower);
+        known.cloned().unwrap_or_else(|| {
+            let leaf = SemanticPath::from_name(name).map_or_else(|_| "unnamed".to_owned(), String::from);
+            self.map
+                .custom
+                .as_ref()
+                .map_or_else(|| leaf.clone(), |space| format!("{space}.{leaf}"))
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Parts {
+    pub nodes: BTreeMap<u64, Vec<SemanticPath>>,
+    pub meshes: BTreeMap<u64, BTreeSet<u64>>,
+    pub joints: BTreeMap<u64, String>,
+}
+
+impl Parts {
+    fn of_node(&self, node: u64) -> impl Iterator<Item = &SemanticPath> {
+        self.nodes.get(&node).into_iter().flatten()
+    }
+
+    fn of_mesh(&self, mesh: u64) -> impl Iterator<Item = &SemanticPath> {
+        self.meshes
+            .get(&mesh)
+            .into_iter()
+            .flatten()
+            .flat_map(|&node| self.of_node(node))
+    }
+}
+
+pub struct Migration<'a> {
+    rules: &'static MToonV0,
+    queues: Queues,
+    properties: &'a [Value],
+}
+
+struct Queues {
+    transparent: BTreeMap<i64, i32>,
+    zwrite: BTreeMap<i64, i32>,
+}
+
+impl Queues {
+    fn new(properties: &[Value], rules: &MToonV0) -> Self {
+        let mut transparent = BTreeSet::new();
+        let mut zwrite = BTreeSet::new();
+        for props in properties {
+            let props = Props { props, rules };
+            if let Some((queue, written)) = props.queue() {
+                if written {
+                    zwrite.insert(queue);
+                } else {
+                    transparent.insert(queue);
+                }
+            }
+        }
+        let offsets = |queues: BTreeSet<i64>, kind: &str, base: i64| {
+            let [low, high] = rules.queue_offsets[kind];
+            queues
+                .into_iter()
+                .enumerate()
+                .map(|(rank, queue)| {
+                    let rank = i64::try_from(rank).expect("queue counts fit i64") + base;
+                    let offset = i32::try_from(rank.clamp(i64::from(low), i64::from(high))).expect("clamped");
+                    (queue, offset)
+                })
+                .collect()
+        };
+        let count = i64::try_from(transparent.len()).expect("queue counts fit i64");
+        Self {
+            transparent: offsets(transparent, "transparent", 1 - count),
+            zwrite: offsets(zwrite, "transparent_zwrite", 0),
+        }
+    }
+}
+
+struct Props<'a> {
+    props: &'a Value,
+    rules: &'a MToonV0,
+}
+
+impl Props<'_> {
+    fn shader(&self) -> Option<&str> {
+        self.props.get("shader").and_then(Value::as_str)
+    }
+
+    fn unlit(&self) -> Option<Unlit> {
+        self.shader().and_then(|shader| self.rules.unlit.get(shader)).copied()
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn float(&self, name: &str) -> f32 {
+        let (key, default) = &self.rules.floats[name];
+        self.props
+            .pointer(&format!("/floatProperties/{key}"))
+            .and_then(Value::as_f64)
+            .map_or(*default, |value| value as f32)
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn vector(&self, name: &str) -> Option<[f32; 4]> {
+        let (key, _) = &self.rules.vectors[name];
+        let values = self.props.pointer(&format!("/vectorProperties/{key}"))?.as_array()?;
+        Some(std::array::from_fn(|axis| {
+            values
+                .get(axis)
+                .and_then(Value::as_f64)
+                .map_or(self.rules.vectors[name].1[axis], |value| value as f32)
+        }))
+    }
+
+    fn color(&self, name: &str) -> [f32; 4] {
+        self.vector(name).unwrap_or_else(|| self.rules.vectors[name].1)
+    }
+
+    fn is(&self, name: &str, value: f32) -> bool {
+        (self.float(name) - value).abs() < f32::EPSILON
+    }
+
+    fn keyword(&self, name: &str) -> Option<bool> {
+        let key = &self.rules.keywords[name];
+        self.props
+            .pointer(&format!("/keywordMap/{key}"))
+            .map(|value| value == &json!(true))
+    }
+
+    fn texture(&self, name: &str) -> Option<u64> {
+        let key = &self.rules.textures[name];
+        self.props.pointer(&format!("/textureProperties/{key}"))?.as_u64()
+    }
+
+    fn queue(&self) -> Option<(i64, bool)> {
+        let unlit = self.unlit();
+        let zwrite_shader = unlit == Some(Unlit::TransparentZwrite);
+        let transparent = self.keyword("blend").is_some() || unlit == Some(Unlit::Transparent) || zwrite_shader;
+        let written = self.is("zwrite", self.rules.zwrite_on) || zwrite_shader;
+        let queue = self.props.get("renderQueue").and_then(Value::as_i64)?;
+        transparent.then_some((queue, written))
+    }
+
+    fn transform(&self) -> Option<Value> {
+        let [x, y, sx, sy] = self.vector("main_transform")?;
+        Some(json!({"KHR_texture_transform": {"offset": [x, 1.0 - sy - y], "scale": [sx, sy]}}))
+    }
+}
+
+impl Migration<'_> {
+    pub fn material(
+        &self,
+        index: usize,
+        base: &Material,
+        image: &dyn Fn(u64) -> Option<String>,
+    ) -> Option<Result<Material, String>> {
+        let props = Props {
+            props: self.properties.get(index)?,
+            rules: self.rules,
+        };
+        let shader = props.shader()?;
+        let unlit = props.unlit();
+        if unlit.is_none() && shader != self.rules.shader {
+            return Some(Err(format!(
+                "VRM 0.x shader {shader} has no MToon 1.0 form; kept the glTF material"
+            )));
+        }
+        let texture = |name: &str, transformed: bool| -> Result<Option<TextureRef>, String> {
+            let Some(index) = props.texture(name) else {
+                return Ok(None);
+            };
+            let image = image(index).ok_or_else(|| format!("VRM 0.x texture {index} names no image Kata kept"))?;
+            Ok(Some(TextureRef {
+                image,
+                tex_coord: None,
+                scale: None,
+                strength: None,
+                extensions: if transformed { props.transform() } else { None },
+            }))
+        };
+        let queue = props.queue().map_or(0, |(queue, written)| {
+            let table = if written {
+                &self.queues.zwrite
+            } else {
+                &self.queues.transparent
+            };
+            table[&queue]
+        });
+        Some(unlit.map_or_else(
+            || self.mtoon(&props, queue, &texture, base),
+            |unlit| self.unlit(&props, unlit, queue, &texture, base),
+        ))
+    }
+
+    fn gamma(&self, value: f32) -> f32 {
+        value.powf(self.rules.gamma)
+    }
+
+    fn rgb(&self, color: [f32; 4]) -> [f32; 3] {
+        [self.gamma(color[0]), self.gamma(color[1]), self.gamma(color[2])]
+    }
+
+    fn unlit(
+        &self,
+        props: &Props,
+        unlit: Unlit,
+        queue: i32,
+        texture: &Texture,
+        base: &Material,
+    ) -> Result<Material, String> {
+        let color = props.color("base_color").map(|value| self.gamma(value));
+        let base_texture = texture("base", true)?;
+        Ok(Material {
+            pbr_metallic_roughness: Some(Pbr {
+                base_color_factor: Some(color),
+                base_color_texture: base_texture.clone(),
+                ..Pbr::default()
+            }),
+            alpha_mode: Some(match unlit {
+                Unlit::Opaque => AlphaMode::Opaque,
+                Unlit::Cutout => AlphaMode::Mask,
+                Unlit::Transparent | Unlit::TransparentZwrite => AlphaMode::Blend,
+            }),
+            alpha_cutoff: (unlit == Unlit::Cutout).then(|| props.float("cutoff")),
+            mtoon: Some(MToon {
+                transparent_with_z_write: Some(unlit == Unlit::TransparentZwrite),
+                render_queue_offset_number: Some(queue),
+                shade_color_factor: Some([color[0], color[1], color[2]]),
+                shade_multiply_texture: base_texture,
+                ..MToon::default()
+            }),
+            ..base.clone()
+        })
+    }
+
+    fn mtoon(&self, props: &Props, queue: i32, texture: &Texture, base: &Material) -> Result<Material, String> {
+        let transparent = props.keyword("blend") == Some(true);
+        let cutout = props.keyword("cutout") == Some(true);
+        let color = props.color("base_color");
+        let shift = props.float("shade_shift");
+        let toony = props.float("shade_toony");
+        let toony = (1.0 - toony).mul_add(0.5f32.mul_add(shift, 0.5), toony);
+        let gi = props.float("gi_intensity");
+        let matcap = texture("matcap", false)?;
+        let mixed = props.is("outline_color_mode", self.rules.outline_color_mixed);
+        Ok(Material {
+            pbr_metallic_roughness: Some(Pbr {
+                base_color_factor: Some([
+                    self.gamma(color[0]),
+                    self.gamma(color[1]),
+                    self.gamma(color[2]),
+                    color[3],
+                ]),
+                base_color_texture: texture("base", true)?,
+                ..Pbr::default()
+            }),
+            normal_texture: texture("normal", true)?.map(|normal| TextureRef {
+                scale: Some(props.float("normal_scale")),
+                ..normal
+            }),
+            emissive_texture: texture("emission", true)?,
+            emissive_factor: Some(self.rgb(props.color("emission_color"))),
+            alpha_mode: Some(if transparent {
+                AlphaMode::Blend
+            } else if cutout {
+                AlphaMode::Mask
+            } else {
+                AlphaMode::Opaque
+            }),
+            alpha_cutoff: cutout.then(|| props.float("cutoff")),
+            double_sided: Some(props.is("cull", self.rules.cull_off)),
+            mtoon: Some(MToon {
+                transparent_with_z_write: Some(transparent && props.is("zwrite", self.rules.zwrite_on)),
+                render_queue_offset_number: Some(queue),
+                shade_color_factor: Some(self.rgb(props.color("shade_color"))),
+                shade_multiply_texture: texture("shade", true)?,
+                shading_shift_factor: Some(-shift - (1.0 - toony)),
+                shading_shift_texture: None,
+                shading_toony_factor: Some(toony),
+                gi_equalization_factor: (gi != 0.0).then_some(1.0 - gi),
+                matcap_factor: matcap.as_ref().map(|_| [1.0; 3]),
+                matcap_texture: matcap,
+                parametric_rim_color_factor: Some(self.rgb(props.color("rim_color"))),
+                rim_multiply_texture: texture("rim", true)?,
+                rim_lighting_mix_factor: Some(props.float("rim_mix")),
+                parametric_rim_fresnel_power_factor: Some(props.float("rim_fresnel")),
+                parametric_rim_lift_factor: Some(props.float("rim_lift")),
+                outline_width_mode: Some(outline_mode(&self.rules.outline_modes, props.float("outline_mode"))),
+                outline_width_factor: Some(self.rules.outline_width_unit * props.float("outline_width")),
+                outline_width_multiply_texture: texture("outline_width", true)?,
+                outline_color_factor: Some(self.rgb(props.color("outline_color"))),
+                outline_lighting_mix_factor: Some(if mixed { props.float("outline_mix") } else { 0.0 }),
+                uv_animation_mask_texture: texture("uv_mask", true)?,
+                uv_animation_scroll_x_speed_factor: Some(props.float("scroll_x")),
+                uv_animation_scroll_y_speed_factor: Some(-props.float("scroll_y")),
+                uv_animation_rotation_speed_factor: Some(props.float("rotation")),
+            }),
+            ..base.clone()
+        })
+    }
+}
+
+type Texture<'a> = dyn Fn(&str, bool) -> Result<Option<TextureRef>, String> + 'a;
+
+fn outline_mode(modes: &[String], index: f32) -> OutlineWidthMode {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let name = modes.get(index as usize).or_else(|| modes.first());
+    name.and_then(|name| serde_json::from_value(json!(name)).ok())
+        .unwrap_or(OutlineWidthMode::None)
+}

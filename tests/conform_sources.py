@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import kata
-from tests.test_local import gltf_json, vrm_humanoid
+from tests.test_local import gltf_json
 
 EDGES = json.loads((Path(__file__).parent / "data" / "conform-edges.json").read_text())
 
@@ -128,11 +128,6 @@ def standard_mapping(bones: dict[str, str], springs: set[str], joints: list[str]
 
 def source_springs(source: Path) -> set[str]:
     return pmx_physics_bones(source) if source.suffix.lower() == ".pmx" else vrm_spring_nodes(gltf_json(source))
-
-
-def vrm_mapping(file: Path, character: kata.Character) -> dict[str, Any]:
-    assert character.skeleton is not None
-    return standard_mapping(vrm_humanoid(gltf_json(file)), source_springs(file), character.skeleton.names)
 
 
 def annotate(character: kata.Character) -> kata.Character:

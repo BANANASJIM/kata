@@ -12,6 +12,7 @@ LAYERS = {
     "kata-conform": 2,
     "kata-export": 2,
     "kata-rig": 2,
+    "kata-annotate": 2,
     "kata-ops": 3,
     "kata-py": 4,
     "kata-cli": 4,

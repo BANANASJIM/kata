@@ -1,0 +1,405 @@
+{
+  "name": "generic",
+  "normalize": {"strip": ["_\\d+$"], "extract": ["^avatar_.*?_mat_(.+)$"]},
+  "sides": {"L": ["l", "left", "lf"], "R": ["r", "right", "rt"]},
+  "joints": {
+    "pelvis": ["hips", "hip", "pelvis", "bip\\d*_pelvis"],
+    "spine": ["spine", "spine_?0?1", "bip\\d*_spine"],
+    "chest": ["chest", "spine_?0?2", "spine1", "bip\\d*_spine1"],
+    "upper_chest": ["upper_?chest", "spine_?0?3", "spine2", "bip\\d*_spine2"],
+    "neck": ["neck", "neck_?0?1", "bip\\d*_neck"],
+    "head": ["head", "bip\\d*_head"],
+    "jaw": ["jaw", "bip\\d*_jaw"],
+    "eye.{S}": ["eye_?{s}", "{s}_?eye", "eye_?bone_{s}_a01", "{s}_?eye_?ball", "eye_?ball_?{s}"],
+    "clavicle.{S}": ["{s}_?shoulder", "shoulder_?{s}", "{s}_?clavicle", "clavicle_?{s}", "bip\\d*_{s}_clavicle"],
+    "upper_arm.{S}": ["{s}_?upper_?arm", "upper_?arm_?{s}", "{s}_arm", "arm_{s}", "bip\\d*_{s}_upper_?arm"],
+    "forearm.{S}": [
+      "{s}_?fore_?arm",
+      "fore_?arm_?{s}",
+      "{s}_?lower_?arm",
+      "lower_?arm_?{s}",
+      "{s}_elbow",
+      "elbow_{s}",
+      "bip\\d*_{s}_forearm"
+    ],
+    "hand.{S}": ["{s}_?hand", "hand_?{s}", "{s}_wrist", "wrist_{s}", "bip\\d*_{s}_hand"],
+    "finger.{S}.thumb.01": [
+      "{s}_?(hand_?)?(thumb)_?(finger_?)?0?1",
+      "(thumb)_?(finger_?)?0?1_?{s}",
+      "{s}_?(thumb)_?proximal",
+      "bip\\d*_{s}_finger0"
+    ],
+    "finger.{S}.thumb.02": [
+      "{s}_?(hand_?)?(thumb)_?(finger_?)?0?2",
+      "(thumb)_?(finger_?)?0?2_?{s}",
+      "{s}_?(thumb)_?intermediate",
+      "bip\\d*_{s}_finger01"
+    ],
+    "finger.{S}.thumb.03": [
+      "{s}_?(hand_?)?(thumb)_?(finger_?)?0?3",
+      "(thumb)_?(finger_?)?0?3_?{s}",
+      "{s}_?(thumb)_?distal",
+      "bip\\d*_{s}_finger02"
+    ],
+    "finger.{S}.index.01": [
+      "{s}_?(hand_?)?(index)_?(finger_?)?0?1",
+      "(index)_?(finger_?)?0?1_?{s}",
+      "{s}_?(index)_?proximal",
+      "bip\\d*_{s}_finger1"
+    ],
+    "finger.{S}.index.02": [
+      "{s}_?(hand_?)?(index)_?(finger_?)?0?2",
+      "(index)_?(finger_?)?0?2_?{s}",
+      "{s}_?(index)_?intermediate",
+      "bip\\d*_{s}_finger11"
+    ],
+    "finger.{S}.index.03": [
+      "{s}_?(hand_?)?(index)_?(finger_?)?0?3",
+      "(index)_?(finger_?)?0?3_?{s}",
+      "{s}_?(index)_?distal",
+      "bip\\d*_{s}_finger12"
+    ],
+    "finger.{S}.middle.01": [
+      "{s}_?(hand_?)?(middle)_?(finger_?)?0?1",
+      "(middle)_?(finger_?)?0?1_?{s}",
+      "{s}_?(middle)_?proximal",
+      "bip\\d*_{s}_finger2"
+    ],
+    "finger.{S}.middle.02": [
+      "{s}_?(hand_?)?(middle)_?(finger_?)?0?2",
+      "(middle)_?(finger_?)?0?2_?{s}",
+      "{s}_?(middle)_?intermediate",
+      "bip\\d*_{s}_finger21"
+    ],
+    "finger.{S}.middle.03": [
+      "{s}_?(hand_?)?(middle)_?(finger_?)?0?3",
+      "(middle)_?(finger_?)?0?3_?{s}",
+      "{s}_?(middle)_?distal",
+      "bip\\d*_{s}_finger22"
+    ],
+    "finger.{S}.ring.01": [
+      "{s}_?(hand_?)?(ring)_?(finger_?)?0?1",
+      "(ring)_?(finger_?)?0?1_?{s}",
+      "{s}_?(ring)_?proximal",
+      "bip\\d*_{s}_finger3"
+    ],
+    "finger.{S}.ring.02": [
+      "{s}_?(hand_?)?(ring)_?(finger_?)?0?2",
+      "(ring)_?(finger_?)?0?2_?{s}",
+      "{s}_?(ring)_?intermediate",
+      "bip\\d*_{s}_finger31"
+    ],
+    "finger.{S}.ring.03": [
+      "{s}_?(hand_?)?(ring)_?(finger_?)?0?3",
+      "(ring)_?(finger_?)?0?3_?{s}",
+      "{s}_?(ring)_?distal",
+      "bip\\d*_{s}_finger32"
+    ],
+    "finger.{S}.little.01": [
+      "{s}_?(hand_?)?(little|pinky)_?(finger_?)?0?1",
+      "(little|pinky)_?(finger_?)?0?1_?{s}",
+      "{s}_?(little|pinky)_?proximal",
+      "bip\\d*_{s}_finger4"
+    ],
+    "finger.{S}.little.02": [
+      "{s}_?(hand_?)?(little|pinky)_?(finger_?)?0?2",
+      "(little|pinky)_?(finger_?)?0?2_?{s}",
+      "{s}_?(little|pinky)_?intermediate",
+      "bip\\d*_{s}_finger41"
+    ],
+    "finger.{S}.little.03": [
+      "{s}_?(hand_?)?(little|pinky)_?(finger_?)?0?3",
+      "(little|pinky)_?(finger_?)?0?3_?{s}",
+      "{s}_?(little|pinky)_?distal",
+      "bip\\d*_{s}_finger42"
+    ],
+    "thigh.{S}": [
+      "{s}_?up_?leg",
+      "{s}_?upper_?leg",
+      "upper_?leg_?{s}",
+      "{s}_?thigh",
+      "thigh_?{s}",
+      "{s}_leg",
+      "leg_{s}",
+      "bip\\d*_{s}_thigh"
+    ],
+    "shin.{S}": [
+      "{s}_?lower_?leg",
+      "lower_?leg_?{s}",
+      "{s}_?calf",
+      "calf_?{s}",
+      "{s}_?shin",
+      "shin_?{s}",
+      "{s}_knee",
+      "knee_{s}",
+      "bip\\d*_{s}_calf"
+    ],
+    "foot.{S}": ["{s}_?foot", "foot_?{s}", "{s}_ankle", "ankle_{s}", "bip\\d*_{s}_foot"],
+    "toes.{S}": ["{s}_?toes?", "toes?_?{s}", "{s}_?toe_?base", "toe_?base_?{s}", "ball_?{s}", "bip\\d*_{s}_toe0?"]
+  },
+  "secondary": [
+    {"namespace": "twist", "tokens": ["twist", "roll"]},
+    {"namespace": "corrective", "tokens": ["corrective", "adj", "adjust", "helper", "fix", "cancel"]},
+    {"namespace": "face.mouth", "tokens": ["tooth", "teeth", "tongue", "lip", "lips", "mouth", "beak", "jaw"]},
+    {"namespace": "face.brow", "tokens": ["brow", "brows", "eyebrow", "eyebrows"]},
+    {
+      "namespace": "face.eye",
+      "tokens": ["eye", "eyes", "eyelid", "lid", "eyelash", "lash", "double", "eyeline", "pupil", "iris"]
+    },
+    {"namespace": "face", "tokens": ["face", "cheek", "nose", "nasolabial", "chin", "forehead", "line"]},
+    {
+      "namespace": "spring.hair",
+      "tokens": ["hair", "bangs", "bang", "fringe", "ponytail", "braid", "twintail", "ahoge", "sidehair"],
+      "under": "head"
+    },
+    {"namespace": "spring.body", "tokens": ["bust", "breast", "boob", "belly", "mune"]},
+    {
+      "namespace": "extra.accessory",
+      "tokens": [
+        "bag",
+        "gadget",
+        "weapon",
+        "sword",
+        "shield",
+        "gun",
+        "prop",
+        "wing",
+        "wings",
+        "tail",
+        "animal",
+        "earring",
+        "hairpin",
+        "ornament",
+        "badge",
+        "pouch",
+        "bell"
+      ]
+    },
+    {
+      "namespace": "spring.cloth",
+      "tokens": [
+        "cloth",
+        "skirt",
+        "coat",
+        "cloak",
+        "cape",
+        "sleeve",
+        "dress",
+        "ribbon",
+        "jacket",
+        "hood",
+        "collar",
+        "tie",
+        "scarf",
+        "frill",
+        "apron",
+        "hem",
+        "string",
+        "strap",
+        "belt",
+        "bow",
+        "tassel",
+        "fur",
+        "armour",
+        "armor",
+        "shoulderpad",
+        "tops",
+        "bottoms",
+        "sec",
+        "suso",
+        "sode",
+        "eri"
+      ]
+    }
+  ],
+  "parts": [
+    {"role": "eye", "slot": "iris", "tokens": ["iris", "pupil", "irises"], "weight": 0.9},
+    {"role": "eye", "slot": "sclera", "tokens": ["sclera", "eyewhite", "eye+white"], "weight": 0.9},
+    {
+      "role": "eye",
+      "slot": "highlight",
+      "tokens": ["highlight", "hilight", "hl", "eyehighlight", "catchlight"],
+      "weight": 0.85
+    },
+    {"role": "eye", "slot": "lashes", "tokens": ["eyelash", "eyelashes", "lash", "lashes"], "weight": 0.9},
+    {"role": "eye", "slot": "line", "tokens": ["eyeline", "eyeliner", "eyelid", "double"], "weight": 0.85},
+    {"role": "eye", "tokens": ["eye", "eyes", "eyeball"], "weight": 0.7},
+    {"role": "brow", "tokens": ["brow", "brows", "eyebrow", "eyebrows"], "weight": 0.9},
+    {"role": "mouth", "slot": "teeth", "tokens": ["teeth", "tooth", "fang"], "weight": 0.9},
+    {"role": "mouth", "slot": "tongue", "tokens": ["tongue"], "weight": 0.9},
+    {
+      "role": "mouth",
+      "slot": "interior",
+      "tokens": ["mouthin", "oral", "mouthinner", "gum", "gums"],
+      "weight": 0.9
+    },
+    {"role": "mouth", "tokens": ["mouth"], "weight": 0.8},
+    {"role": "fx", "slot": "blush", "tokens": ["blush", "cheek_red", "facered"], "weight": 0.9},
+    {"role": "fx", "slot": "tear", "tokens": ["tear", "tears"], "weight": 0.85},
+    {"role": "fx", "slot": "sweat", "tokens": ["sweat"], "weight": 0.85},
+    {"role": "ear", "tokens": ["ear", "ears"], "weight": 0.8},
+    {"role": "head.scalp", "tokens": ["scalp"], "weight": 0.85},
+    {"role": "head.face", "tokens": ["face", "facial"], "weight": 0.75},
+    {"role": "head.face", "tokens": ["head"], "weight": 0.4},
+    {
+      "role": "accessory",
+      "slot": "hair",
+      "tokens": ["hairpin", "pin", "hairclip", "clip", "hairband", "ornament", "kanzashi", "flower"],
+      "weight": 0.8
+    },
+    {
+      "role": "accessory",
+      "slot": "head",
+      "tokens": ["hat", "cap", "helmet", "headband", "headphone", "headphones", "headset", "crown", "tiara", "hood"],
+      "weight": 0.8
+    },
+    {"role": "accessory", "slot": "ear", "tokens": ["earring", "earrings"], "weight": 0.85},
+    {
+      "role": "accessory",
+      "slot": "face",
+      "tokens": ["glasses", "mask", "eyepatch", "goggles"],
+      "weight": 0.85
+    },
+    {"role": "accessory", "slot": "neck", "tokens": ["necklace", "choker", "pendant", "scarf"], "weight": 0.8},
+    {"role": "accessory", "slot": "waist", "tokens": ["belt", "pouch"], "weight": 0.7},
+    {"role": "accessory", "slot": "back", "tokens": ["wing", "wings", "backpack", "bag"], "weight": 0.75},
+    {"role": "accessory", "slot": "hand", "tokens": ["bracelet", "ring", "watch", "gauntlet"], "weight": 0.7},
+    {"role": "accessory", "slot": "arm", "tokens": ["armband", "armlet"], "weight": 0.75},
+    {"role": "accessory", "slot": "leg", "tokens": ["garter"], "weight": 0.75},
+    {"role": "accessory", "slot": "tail", "tokens": ["tail"], "weight": 0.5},
+    {"role": "accessory", "tokens": ["robo", "robot", "mecha"], "weight": 0.6},
+    {
+      "role": "accessory",
+      "tokens": [
+        "accessory",
+        "accessories",
+        "acc",
+        "accessorie",
+        "badge",
+        "jewel",
+        "gem",
+        "weapon",
+        "sword",
+        "shield",
+        "gun",
+        "prop"
+      ],
+      "weight": 0.8
+    },
+    {
+      "role": "shoe",
+      "tokens": ["shoe", "shoes", "boot", "boots", "sneaker", "sneakers", "heels", "sandal", "sandals", "footwear"],
+      "weight": 0.85
+    },
+    {"role": "cloth", "slot": "skirt", "tokens": ["skirt", "skirtin"], "weight": 0.85},
+    {
+      "role": "cloth",
+      "slot": "socks",
+      "tokens": ["sock", "socks", "stocking", "stockings", "tights", "legwear", "kneesocks", "kneeso"],
+      "weight": 0.85
+    },
+    {"role": "cloth", "slot": "gloves", "tokens": ["glove", "gloves", "globe"], "weight": 0.85},
+    {"role": "cloth", "slot": "dress", "tokens": ["dress", "onepiece"], "weight": 0.8},
+    {
+      "role": "cloth",
+      "slot": "outer",
+      "tokens": ["coat", "jacket", "cloak", "cape", "hoodie", "parka", "outer"],
+      "weight": 0.8
+    },
+    {
+      "role": "cloth",
+      "slot": "top",
+      "tokens": ["top", "tops", "shirt", "blouse", "sweater", "vest", "bra"],
+      "weight": 0.8
+    },
+    {
+      "role": "cloth",
+      "slot": "bottom",
+      "tokens": ["bottom", "bottoms", "pants", "shorts", "trousers", "jeans"],
+      "weight": 0.8
+    },
+    {
+      "role": "cloth",
+      "slot": "underwear",
+      "tokens": ["underwear", "panties", "panty", "lingerie", "mizugi"],
+      "weight": 0.8
+    },
+    {"role": "cloth", "slot": "collar", "tokens": ["collar", "eri"], "weight": 0.8},
+    {"role": "cloth", "slot": "sleeve", "tokens": ["sleeve", "sleeves", "sode"], "weight": 0.8},
+    {
+      "role": "cloth",
+      "tokens": ["cloth", "clothes", "clothing", "outfit", "costume", "uniform", "armor", "armour", "wear", "huku"],
+      "weight": 0.65
+    },
+    {
+      "role": "hair",
+      "tokens": ["bangs", "fringe", "ponytail", "braid", "braids", "twintail", "twintails", "ahoge"],
+      "weight": 0.8
+    },
+    {"role": "hair", "tokens": ["hair", "hairs"], "weight": 0.6},
+    {"role": "body.skin", "tokens": ["skin", "bodyskin"], "weight": 0.7},
+    {"role": "body.skin", "tokens": ["body", "nude"], "weight": 0.55}
+  ],
+  "slots": {
+    "hair": {
+      "front": ["bangs", "bang", "fringe", "front", "forelock", "maegami"],
+      "back": ["back", "rear"],
+      "side": ["side", "sideburn", "sideburns"],
+      "tail": ["tail", "ponytail", "braid", "braids", "twintail", "twintails", "pigtail"],
+      "ahoge": ["ahoge"],
+      "cap": ["base", "cap"]
+    },
+    "cloth": {
+      "top": ["top", "tops", "shirt", "up", "upper"],
+      "bottom": ["bottom", "bottoms", "pants", "down", "lower"],
+      "outer": ["coat", "jacket", "outer"]
+    },
+    "accessory": {
+      "neck": ["neck"],
+      "head": ["head"],
+      "hair": ["hair"],
+      "ear": ["ear"],
+      "waist": ["waist", "hip"],
+      "back": ["back"],
+      "arm": ["arm"],
+      "hand": ["hand", "wrist"],
+      "leg": ["leg", "thigh"],
+      "chest": ["chest", "breast"],
+      "face": ["face"]
+    }
+  },
+  "expressions": {
+    "eye.blink": ["blink", "blink_both", "eye_?close", "eyes_?close[d]?", "close_?eyes"],
+    "eye.blink.L": ["blink_?{s}", "eye_?close_?{s}", "{s}_?blink"],
+    "eye.blink.R": ["blink_?{s}", "eye_?close_?{s}", "{s}_?blink"],
+    "eye.wink.L": ["wink_?{s}", "{s}_?wink"],
+    "eye.wink.R": ["wink_?{s}", "{s}_?wink"],
+    "eye.smile": ["eye_?smile", "eye_?happy", "eye_?joy"],
+    "eye.wide": ["eye_?wide", "eyes_?wide"],
+    "eye.angry": ["eye_?angry"],
+    "eye.sad": ["eye_?sad"],
+    "eye.look_up": ["look_?up", "eye_?look_?up"],
+    "eye.look_down": ["look_?down", "eye_?look_?down"],
+    "eye.look_left": ["look_?left", "eye_?look_?left"],
+    "eye.look_right": ["look_?right", "eye_?look_?right"],
+    "brow.up": ["brow_?up", "brows_?up", "brow_?raise"],
+    "brow.down": ["brow_?down", "brows_?down"],
+    "brow.angry": ["brow_?angry"],
+    "brow.sad": ["brow_?sad"],
+    "mouth.aa": ["aa", "a", "mouth_?a", "mouth_?aa", "v_?aa", "vrc_v_aa", "viseme_?aa"],
+    "mouth.ih": ["ih", "i", "mouth_?i", "mouth_?ih", "v_?ih", "vrc_v_ih", "viseme_?i"],
+    "mouth.ou": ["ou", "u", "mouth_?u", "mouth_?ou", "v_?ou", "vrc_v_ou", "viseme_?u"],
+    "mouth.ee": ["ee", "e", "mouth_?e", "mouth_?ee", "v_?e", "vrc_v_e", "viseme_?e"],
+    "mouth.oh": ["oh", "o", "mouth_?o", "mouth_?oh", "v_?oh", "vrc_v_oh", "viseme_?o"],
+    "mouth.smile": ["mouth_?smile", "smile"],
+    "mouth.frown": ["mouth_?frown", "frown"],
+    "happy": ["happy", "joy"],
+    "angry": ["angry"],
+    "sad": ["sad", "sorrow"],
+    "relaxed": ["relaxed", "fun"],
+    "surprised": ["surprised", "surprise"],
+    "neutral": ["neutral"],
+    "fx.blush": ["blush", "cheek_?red", "face_?red"],
+    "fx.tear": ["tear", "tears", "cry"]
+  }
+}

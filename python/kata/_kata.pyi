@@ -13,6 +13,7 @@ __all__ = [
     "Render",
     "Report",
     "Skeleton",
+    "annotate",
     "append_chains",
     "bake_rest_pose",
     "blend_weights",
@@ -49,6 +50,7 @@ __all__ = [
     "render",
     "render_video",
     "retarget",
+    "sources",
     "spec",
     "strip",
     "transfer_weights",
@@ -187,6 +189,11 @@ class Character:
     def with_relations(self, relations: Mapping[str, Any]) -> Character: ...
     @property
     def relations(self) -> dict[str, Any]: ...
+    @property
+    def mapping(self) -> dict[str, Any]: ...
+    def with_mapping(self, mapping: Mapping[str, Any]) -> Character: ...
+    @property
+    def standard(self) -> int | None: ...
     def save(self, file: str | PathLike[str]) -> None: ...
 
 @final
@@ -229,7 +236,7 @@ def verify(
 def export(
     character: Character,
     profile: str,
-    mapping: Mapping[str, Any],
+    mapping: Mapping[str, Any] | None = None,
     meta: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, list[dict[str, str]]]: ...
 def spec() -> dict[str, Any]: ...
@@ -297,6 +304,10 @@ def intersecting_faces(
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
 def part_path(name: str) -> str: ...
+def annotate(
+    character: Character, source: str | None = None, rest: bool = True
+) -> tuple[Character, dict[str, Any]]: ...
+def sources() -> dict[str, Any]: ...
 def prune_joints(character: Character, keep: list[str]) -> tuple[Character, dict[str, str | None]]: ...
 def rename_joints(character: Character, names: dict[str, str]) -> Character: ...
 def retarget(

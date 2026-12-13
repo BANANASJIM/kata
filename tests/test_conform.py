@@ -12,7 +12,7 @@ import pytest
 import kata
 from kata_base.build import build
 from kata_base.manifest import load, resolve
-from tests.conform_sources import annotate, source_springs, standard_mapping, vrm_mapping
+from tests.conform_sources import annotate, source_springs, standard_mapping
 
 DATA = Path(__file__).parent / "data"
 STANDARD = kata.default_standard()["geometry"]
@@ -439,8 +439,7 @@ BASE_GAPS = {"eye_white_width", "eye_white_height", "eye_white_gap", "jaw_width"
 def test_procedural_base_conforms_except_its_known_gaps() -> None:
     manifest = load(Path(__file__).parents[1] / "assets" / "kata_base" / "bases" / "anime_female.json")
     character = build(manifest, resolve(manifest, {}))
-    bones = manifest["humanoid"]["bones"].raw()
-    report = kata.conform(character, "female", mapping=standard_mapping(bones, set(), []))
+    report = kata.conform(character, "female", mapping={"bones": manifest["humanoid"]["bones"].raw()})
     statuses = {item["id"]: item["status"] for item in report["items"]}
     assert {key for key, status in statuses.items() if status != "pass"} == BASE_GAPS
 
@@ -500,7 +499,7 @@ def test_adapted_bases_agree_with_the_research_measurements() -> None:
 def test_raw_vroid_models_report_without_crashing() -> None:
     for file in sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")):
         character, _ = kata.load(file)
-        report = kata.conform(character, "female", mapping=vrm_mapping(file, character))
+        report = kata.conform(character, "female")
         well_formed(report, "female")
         table(file.stem, report)
         assert items(report)["skeleton.humanoid"]["status"] == "pass"

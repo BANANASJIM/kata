@@ -11,6 +11,7 @@ const BUILTIN: &[(&str, &str)] = &[("vrm1", include_str!("../profiles/vrm1.json"
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
+    pub source: String,
     pub spec_version: String,
     pub humanoid: Vec<Bone>,
     pub uniform_scale_tolerance: f32,

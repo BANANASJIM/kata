@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use kata_lib::gltf;
 use kata_model::{
-    AllowedContact, Anchor, Attribute, Image, Material, Mesh, Morph, PartTree, Relations, RigidAttachment,
-    SemanticPath, Skeleton,
+    AllowedContact, Anchor, Attribute, Image, Mapping, Material, Mesh, Morph, MorphBind, PartTree, Relations,
+    RigidAttachment, SemanticPath, Skeleton,
 };
 use serde_json::json;
 
@@ -166,6 +166,22 @@ fn skinned_character() -> PartTree {
         materials: materials(),
         images: images(),
         relations: relations(),
+        mapping: mapping(),
+        standard: Some(1),
+    }
+}
+
+fn mapping() -> Mapping {
+    Mapping {
+        bones: BTreeMap::from([("head".into(), "head".into())]),
+        expressions: BTreeMap::from([(
+            "eye.blink".into(),
+            vec![MorphBind {
+                part: path("head.face"),
+                morph: "blink".into(),
+                weight: 1.0,
+            }],
+        )]),
     }
 }
 

@@ -14,7 +14,7 @@ POSES = {
 }
 MAPPING = {
     "bones": {"head": "head", "neck": "spine"},
-    "expressions": {"blink": [{"part": "body", "morph": "blink", "weight": 1.0}]},
+    "expressions": {"eye.blink": [{"part": "body", "morph": "blink", "weight": 1.0}]},
 }
 RELATIONS = {
     "allowed_contacts": [{"a": "hair", "b": "hair"}],
@@ -68,9 +68,16 @@ def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sa
     names = [pose["name"] for pose in kata.default_poses()["poses"]]
     bare = kata.check(character)
     assert bare["coverage"]["poses"] == ["rest"]
-    assert [d.split(":")[0] for d in bare["defaults"]] == ["no mapping given", "touch", "poses", "relations"]
+    assert [d.split(":")[0] for d in bare["defaults"]] == ["touch", "poses", "relations", "mapping"]
     mapped = kata.check(character, mapping=MAPPING, relations={})
-    assert mapped["coverage"]["poses"] == ["rest", "head_turn_left", "head_turn_right", "head_down", "head_up", "blink"]
+    assert mapped["coverage"]["poses"] == [
+        "rest",
+        "head_turn_left",
+        "head_turn_right",
+        "head_down",
+        "head_up",
+        "eye.blink",
+    ]
     skipped = [skip["what"] for skip in mapped["coverage"]["skipped_poses"]]
     assert sorted(mapped["coverage"]["poses"] + skipped) == sorted(names)
     assert [d.split(":")[0] for d in mapped["defaults"]] == ["touch", "poses"]
@@ -178,7 +185,7 @@ def test_pose_takes_the_pose_set_shape_through_a_mapping(sample_glb: Path) -> No
     turn = bundled["head_down"]["bones"]
     by_joint = kata.pose(character, {"name": "nod", "joints": {"head": turn["head"], "spine": turn["neck"]}})
     assert kata.diff(by_bone, by_joint).changed == []
-    blinked = kata.pose(character, bundled["blink"], MAPPING)
+    blinked = kata.pose(character, bundled["eye.blink"], MAPPING)
     assert kata.diff(character, blinked).changed == ["body/positions"]
     with pytest.raises(ValueError, match="bone head"):
         kata.pose(character, bundled["head_down"])
@@ -186,7 +193,7 @@ def test_pose_takes_the_pose_set_shape_through_a_mapping(sample_glb: Path) -> No
 
 def test_bake_rest_pose_keeps_the_look_and_makes_it_the_rest(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
-    nod = {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}, "expressions": {"blink": 1.0}}
+    nod = {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}, "expressions": {"eye.blink": 1.0}}
     posed = kata.pose(character, nod, MAPPING)
     baked = kata.bake_rest_pose(character, nod, MAPPING)
     for path, positions in kata.evaluate(posed).items():
