@@ -28,16 +28,19 @@ from kata._eye_design import (
     standalone,
 )
 from kata._eye_paint import swatch
+from kata._orbit import Orbit, orbit
 
 __all__ = [
     "Contour",
     "Design",
     "Glint",
+    "Orbit",
     "build",
     "fit_front",
     "gaze",
     "generate",
     "measure",
+    "orbit",
     "projection",
     "socket_field",
     "visible_pixels",
@@ -140,7 +143,7 @@ class _Eye:
             # Ellipsoidal cap in the fitted plane. The anatomical aperture
             # clips a larger globe, independent of the aspect ratio of the lids.
             axes = np.maximum(np.max(np.abs(rim[:, :2]), axis=0) * 1.26, [0.6, 0.45])
-            for radius in np.linspace(1.09, 0.12, 9):
+            for radius in np.linspace(self.d.sclera_flare, 0.12, 9):
                 xy = rim[:, :2] * radius
                 rho2 = np.sum((xy / axes) ** 2, axis=1)
                 sag = np.sqrt(np.maximum(0, 1 - rho2))
@@ -233,23 +236,26 @@ class _Eye:
         tris = _strip(3, len(t))
         return _Patch(xyz, tris[:, ::-1] if lower else tris, uv, ids, smooth=np.tile(basis, (3, 1)))
 
-    def wing(self, ribbon: _Patch) -> _Patch:
+    def wing(self, ribbon: _Patch, *, lower: bool = False) -> _Patch:
         """Anchor each pair of roots to the curved liner, including during closure."""
         edge = ribbon.xyz.reshape(3, -1, 3)[1]
         t = ribbon.uv[: len(edge), 0]
-        size = self.d.wing
-        ids = self.o.upper
+        size = self.d.lower_wing if lower else self.d.wing
+        ids = ribbon.drivers
         basis = ribbon.smooth
         if basis is None:
             msg = "Wing needs a smooth upper edge"
             raise ValueError(msg)
         points: list[Array] = []
         weights, faces = [], []
-        for at, span, length, height in (
+        blades = (
             (0.958, 0.042, 1.23, 0.12),
             (0.888, 0.045, 1.32, 0.52),
             (0.753, 0.032, 0.91, 0.94),
-        ):
+        )
+        if lower:
+            blades = ((0.75, 0.039, 1.0, -0.35), (0.665, 0.031, 0.68, -0.4), (0.59, 0.023, 0.49, -0.51))
+        for at, span, length, height in blades:
             i, j = np.searchsorted(t, [at - span, at + span])
             j = min(j, len(edge) - 1)
             i = min(i, j - 1)
@@ -271,7 +277,11 @@ class _Eye:
             weights.pop()
             faces.pop()
         uv = np.tile([[0.82, 0.36], [0.88, 0.61]] * 4 + [[0.97, 0.5]], (3, 1))
-        return _Patch(self.drape(np.array(points)), np.array(faces), uv, ids, smooth=np.array(weights))
+        triangles = np.array(faces)
+        if lower:
+            uv[:, 1] *= 0.5
+            triangles = triangles[:, ::-1]
+        return _Patch(self.drape(np.array(points)), triangles, uv, ids, smooth=np.array(weights))
 
     def shadow(self) -> _Patch:
         """Bridge the two lid chains at matching arc fractions, following closure."""
@@ -303,6 +313,8 @@ class _Eye:
             joint[:, 2] = np.maximum(upper[:, -1, 2], bottom[:, -1, 2])
             upper[:, -1] = bottom[:, -1] = joint
             lashes.append(lower)
+            if self.d.lower_wing:
+                lashes.append(self.wing(lower, lower=True))
         if self.d.wing:
             lashes.append(self.wing(lashes[0]))
         result = {"lashes": lashes}

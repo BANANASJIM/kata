@@ -470,6 +470,40 @@ kata face sheet base.glb sheet.png --edits=variants.json --views='["front","thre
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
+### Static face, nose and orbital skin
+
+Start from an upright +Z head with a separate `head.face`, open eye rims, vertex labels on the eye and mouth boundaries, and a `nose.tip` landmark. Keep the input and a single frame for all variants. One unit E runs from the chin to the mean eye opening center. Depth is relative to the midline at eye height. Supply `face_shape.Frame(x, y, z, e)` in metres to override the automatic frame.
+
+```python
+from kata import eyes, face_shape, nose
+
+frame = face_shape.Frame.from_face(base.part("head.face"))
+form = face_shape.Form(cheek_depth=-0.012, jaw_drop=0.018)
+head = face_shape.shape(base, form, frame=frame)
+skin = head.part("head.face")
+for _ in range(2):
+    skin = face_shape.refine(skin, smooth=0.85)
+
+design = nose.Design(tip_y=0.66, projection=0.19, tip_radius=0.046, base_depth=0.09)
+print(design.profile([design.base_y, design.tip_y, 0.90]))
+skin = nose.build(skin, design, frame=frame)
+skin = eyes.orbit(skin, eyes.Orbit(outer_depth=0.03, bands=0))
+skin = face_shape.fair(skin, frame=frame)
+skin = eyes.orbit(skin, eyes.Orbit(bands=4, inset=0.02, roll=0.006))
+print(nose.measure(skin, frame=frame))
+skin = face_shape.shade(skin, frame=frame)
+head = eyes.build(
+    head.with_part("head.face", skin),
+    eyes.Design(sclera_flare=1.24, lower_wing=0.03),
+    groups=("ink", "optics", "socket"),
+)
+```
+
+- `shape` moves the face, scalp and brows together. Positive depth advances the skin. `refine` adds samples and rounds the eye openings while holding the scalp seam and mouth rim. Each pass can quadruple the triangle count. Use `kata.surface.subdivide(part, mask, smooth=0)` for linear splits where both edge endpoints are selected.
+- Judge the nose in profile first. Set the tip height and projection, then the bridge length, tip radius and tangent at the base (`base_slope`). Check oblique cuts for width. Higher `definition` concentrates the ridge and `wing` adds paired relief near the base. The patch blends into the existing cheeks and stays on the face mesh. Use `levels=0` to skip its extra local subdivision.
+- `Orbit` distances use each opening's width. Positive depth recedes into the socket. Move the surrounding skin with `bands=0`, even the transition with `fair`, then roll the rim inward once. The new bands belong to the face. Build the separate lid wall and eye layers on that final boundary. Use open, star-shaped rims and check for intersections from both sides.
+- Apply `shade` last for a broad shading normal field with adjustable nose and orbital detail. Inspect silhouettes and geometric normals separately. Rebuild from the original for absolute changes. Subdivision carries landmarks, regions, skin weights and morph deltas forward, but changes triangle IDs. Rebind external triangle attachments and check any expressions separately.
+
 ### Layered eyes
 
 Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. Map `head`, `eye.L` and `eye.R` and supply a blink on the face for closure. Use `--annotate` on a normalized base that still needs landmarks and mappings. Keep the input for revisions.

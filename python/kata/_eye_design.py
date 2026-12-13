@@ -92,9 +92,11 @@ class Design:
     lower_lift: float = 0.0
     brow_reveal: float = 0.0
     lash_reveal: float = 0.0
+    sclera_flare: float = 1.09
+    lower_wing: float = 0.0
 
     def __post_init__(self) -> None:
-        positive = {"iris_width", "iris_height", "pupil_width", "pupil_height", "lid_depth", "liner"}
+        positive = {"iris_width", "iris_height", "pupil_width", "pupil_height", "lid_depth", "liner", "sclera_flare"}
         for field in fields(self):
             if field.name in {"glints", "contour"}:
                 continue
