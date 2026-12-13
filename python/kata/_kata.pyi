@@ -354,17 +354,33 @@ def face_compare(
 ) -> tuple[bytes | None, dict[str, Any]]: ...
 def param_spec(template: str | PathLike[str], character: Character | None = None) -> dict[str, Any]: ...
 def param_generate(
-    template: str | PathLike[str], params: Mapping[str, float] | None = None, *, detail: bool = True
+    template: str | PathLike[str],
+    params: Mapping[str, float] | None = None,
+    *,
+    detail: bool = True,
+    poses: Sequence[Mapping[str, Any]] | None = None,
 ) -> Edit: ...
-def param_fit(character: Character, template: str | PathLike[str], *, detail: bool = True) -> Edit: ...
+def param_fit(
+    character: Character,
+    template: str | PathLike[str],
+    *,
+    detail: bool = True,
+    poses: Sequence[Mapping[str, Any]] | None = None,
+) -> Edit: ...
 def param_tune(
     character: Character,
     template: str | PathLike[str],
     params: Mapping[str, float] | None = None,
     *,
     delta: Mapping[str, float] | None = None,
+    poses: Sequence[Mapping[str, Any]] | None = None,
 ) -> Edit: ...
-def param_check(character: Character, template: str | PathLike[str]) -> dict[str, Any]: ...
+def param_check(
+    character: Character, template: str | PathLike[str], *, poses: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any]: ...
+def layer_check(
+    character: Character, layers: Mapping[str, str], *, poses: Sequence[Mapping[str, Any]] | None = None
+) -> dict[str, Any]: ...
 def anatomy_standard() -> dict[str, Any]: ...
 def anatomy(
     character: Character,

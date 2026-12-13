@@ -17,6 +17,18 @@ const DETAIL: Param = param("detail", "include the residual D when present")
     .of(Ty::Bool)
     .keyword()
     .or("True");
+const POSES: Param = param(
+    "poses",
+    "additional pose samples [{name, expressions, morphs, bones, joints}] as for pose, including in-betweens and combinations. The guard tests each after skinning. Unresolved poses are skipped and make a clean result unknown. None tests rest only. JSON file in the CLI",
+).of(Ty::List(&Ty::Object("Pose"))).keyword().optional();
+
+pub const LAYERS: OpSpec = op(
+    "layer_check",
+    "Check strict triangle crossings between different layer labels at rest and in additional poses. Returns status, pairs, missing parts, sampled and skipped poses, and crossings with part paths and face pairs",
+    &[CHARACTER, param("layers", "part path to layer label, a JSON file in the CLI").of(Ty::Map(&Ty::Str)), POSES],
+    &[],
+).returns(Ty::Object("EyeCheck")).errors(&["invalid_input"]);
+
 const READ: &[&str] = &["invalid_input", "io", "gltf"];
 const EDIT: &[&str] = &[
     "invalid_input",
@@ -38,7 +50,7 @@ const SHAPE: Footprint = Footprint {
         "preserves topology, rig, skin weights and expression position deltas. Joints stay in their rest frame",
     ],
     side_effects: &[
-        "eye check covers declared layer pairs at rest. Check expressions, clothing and other contacts separately",
+        "eye check covers declared layer pairs at rest and the supplied poses. Unsampled combinations can still cross",
     ],
 };
 
@@ -57,7 +69,7 @@ pub const GENERATE: OpSpec = op(
     "param_generate",
     "Generate a head or body from template defaults and absolute overrides. Apply P plus optional D in meters. \
      The receipt includes applied params, measures, range warnings and eye crossings",
-    &[TEMPLATE, PARAMS, DETAIL],
+    &[TEMPLATE, PARAMS, DETAIL, POSES],
     &[
         "<template parts>/*",
         "materials/*",
@@ -77,7 +89,7 @@ pub const FIT: OpSpec = op(
     "Fit P to the same named skin part of an aligned target. Uses vertex correspondence on matching indices, \
      robust closest-surface registration otherwise. Fill missing driver landmarks. Keep D by default or if removal \
      introduces eye crossings. Reports P error in meters, support per control, reconstruction error and eye checks",
-    &[CHARACTER, TEMPLATE, DETAIL],
+    &[CHARACTER, TEMPLATE, DETAIL, POSES],
     &[],
 )
 .footprint(SHAPE)
@@ -98,6 +110,7 @@ pub const TUNE: OpSpec = op(
             .unit("per control in param_spec")
             .optional()
             .keyword(),
+        POSES,
     ],
     &[],
 )
@@ -108,9 +121,9 @@ pub const TUNE: OpSpec = op(
 
 pub const CHECK: OpSpec = op(
     "param_check",
-    "Check each declared eye layer against the driver and every different layer at rest, with zero touch depth. \
+    "Check each declared eye layer against the driver and every different layer at rest and supplied poses, with zero touch depth. \
      Returns status (pass, fail, unknown), pairs tested, missing parts and crossing face pairs",
-    &[CHARACTER, TEMPLATE],
+    &[CHARACTER, TEMPLATE, POSES],
     &[],
 )
 .returns(Ty::Object("EyeCheck"))

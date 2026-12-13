@@ -132,6 +132,7 @@ pub const OPS: &[OpSpec] = &[
     shape::FIT,
     shape::TUNE,
     shape::CHECK,
+    shape::LAYERS,
     anatomy::DEFINITIONS,
     anatomy::EXTRACT,
     anatomy::OVERLAY,

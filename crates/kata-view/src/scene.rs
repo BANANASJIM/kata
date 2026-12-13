@@ -166,7 +166,7 @@ pub fn hides(pattern: &str, path: &SemanticPath) -> bool {
     matches_name(pattern, path.as_str())
 }
 
-pub(crate) fn matches_name(pattern: &str, text: &str) -> bool {
+pub fn matches_name(pattern: &str, text: &str) -> bool {
     text.match_indices('.')
         .map(|(at, _)| &text[..at])
         .chain([text])
