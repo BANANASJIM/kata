@@ -41,7 +41,7 @@ pub use kata_lib::mesh::Welded;
 use kata_lib::{gltf, import, intersect, mesh};
 use kata_model::{
     Column, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations, Report,
-    SemanticPath, Skeleton,
+    SemanticPath, Skeleton, registry,
 };
 pub use kata_rig::Moves;
 pub use kata_view::{Backend, Channel, Recipe, Render};
@@ -421,8 +421,14 @@ pub fn with_material(tree: &PartTree, name: &str, material: Material) -> Result<
             known.join(", ")
         )));
     }
+    if let Some(toon) = &material.toon {
+        registry()
+            .validate(toon)
+            .map_err(|message| Error::Input(format!("material {name}: {message}")))?;
+    }
     let mut tree = tree.clone();
-    tree.materials.insert(name.to_owned(), material);
+    tree.materials
+        .insert(name.to_owned(), material.with_core(&registry().core));
     Ok(tree)
 }
 

@@ -473,14 +473,18 @@ pub const OPS: &[OpSpec] = &[
             NAME,
             param(
                 "material",
-                "glTF PBR fields plus an mtoon object (VRMC_materials_mtoon 1.0); textures are {image: NAME}. Absent \
-                 fields take the format default: baseColorFactor [1,1,1,1], metallicFactor 1, roughnessFactor 1, \
-                 emissiveFactor [0,0,0], alphaMode OPAQUE, alphaCutoff 0.5, doubleSided false; MToon \
-                 transparentWithZWrite false, renderQueueOffsetNumber 0, shadeColorFactor [1,1,1], \
-                 shadingShiftFactor 0, shadingToonyFactor 0.9, giEqualizationFactor 0.9, matcapFactor [1,1,1], \
-                 parametricRimColorFactor [0,0,0], rimLightingMixFactor 1, parametricRimFresnelPowerFactor 5, \
-                 parametricRimLiftFactor 0, outlineWidthMode none, outlineWidthFactor 0, outlineColorFactor [0,0,0], \
-                 outlineLightingMixFactor 1, uvAnimation speeds 0",
+                "glTF PBR fields plus a toon object, the KATA_materials_toon extension: {class, channels: {NAME: {value, \
+                 baseTint, texture, component, scale, offset}}, ramp: {stops: [{at, color: CHANNEL}], interpolation: \
+                 linear | smooth | step}, outline: {mode: none | hull, width, unit: screen_ratio | world_mm}}. \
+                 Channel names, types, ranges, units, defaults and texture encodings are \
+                 default_standard()[\"materials\"]; your own channels start with studio.; a channel's value is its \
+                 constant, baseTint multiplies the base colour, a texture decodes as sample * scale + offset. \
+                 Textures are {image: NAME, texCoord, sampler: {magFilter, minFilter, wrapS, wrapT}}. A channel or \
+                 ramp the material leaves out takes its class's value, then the registry default (ramp stops -0.1 \
+                 shade, 0.1 base). A core field you leave out takes the initial value of a new material: \
+                 baseColorFactor [1,1,1,1], metallicFactor 0, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode \
+                 OPAQUE, alphaCutoff 0.5 (MASK only), doubleSided false. Also an mtoon object (VRMC_materials_mtoon \
+                 1.0), whose absent fields take the format defaults",
             )
             .of(Ty::Object("Material")),
         ],

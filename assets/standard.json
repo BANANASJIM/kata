@@ -898,6 +898,65 @@
       }
     }
   },
+  "materials": {
+    "version": "0.1",
+    "custom_prefix": "studio.",
+    "core": {
+      "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 1},
+      "emissiveFactor": [0, 0, 0],
+      "alphaMode": "OPAQUE",
+      "alphaCutoff": 0.5,
+      "doubleSided": false
+    },
+    "ramp": {
+      "stops": [{"at": -0.1, "color": "shade"}, {"at": 0.1, "color": "base"}],
+      "interpolation": "linear"
+    },
+    "classes": {
+      "skin": {"shade": {"baseTint": [0.853, 0.654, 0.693]}},
+      "face": {},
+      "eye": {},
+      "hair": {},
+      "cloth": {},
+      "leather": {},
+      "metal": {},
+      "stocking": {}
+    },
+    "channels": {
+      "base": {"semantic": "base colour and opacity; the colour texture decodes as sRGB", "type": "vec4", "default": [1, 1, 1, 1], "color_space": "srgb", "core": true},
+      "metallic_roughness": {"semantic": "glTF packed map: roughness in G, metallic in B, each multiplying its factor", "type": "vec3", "color_space": "linear", "core": true},
+      "normal": {"semantic": "tangent-space normal map", "type": "vec3", "color_space": "linear", "core": true},
+      "occlusion": {"semantic": "physical ambient occlusion in R", "type": "f32", "color_space": "linear", "core": true},
+      "emission": {"semantic": "emitted colour", "type": "vec3", "default": [0, 0, 0], "color_space": "srgb", "core": true},
+      "shade": {"semantic": "shadow colour: an independent colour, or base multiplied by baseTint; the texture multiplies the value", "type": "vec3", "default": [1, 1, 1], "color_space": "srgb"},
+      "shadow_bias": {"semantic": "added to N.L before the ramp; positive widens the lit area, negative the shadow", "type": "f32", "default": 0, "range": [-1, 1], "unit": "N.L", "color_space": "linear", "component": "r"},
+      "class_id": {"semantic": "discrete region that picks the ramp row and regional parameters; never interpolated", "type": "u32", "default": 0, "color_space": "linear", "sampling": "nearest", "component": "r"},
+      "face.threshold": {"semantic": "16-bit map of the normalized light angle at which each texel goes from lit to shadow", "type": "f32", "range": [0, 1], "color_space": "linear", "component": "r"},
+      "spec_mask": {"semantic": "strength of the specular highlight", "type": "f32", "default": 1, "range": [0, 1], "color_space": "linear", "component": "r"},
+      "spec_threshold": {"semantic": "step threshold of the specular highlight", "type": "f32", "default": 0.9, "range": [0, 1], "color_space": "linear", "component": "r"},
+      "hair_flow": {"semantic": "direction of the hair strands in UV space", "type": "vec2", "range": [-1, 1], "color_space": "linear"},
+      "hair_shift": {"semantic": "offset of the highlight band along the strands", "type": "f32", "default": 0, "range": [-1, 1], "color_space": "linear", "component": "r"},
+      "matcap": {"semantic": "colour looked up by the view-space normal; the value multiplies the texture", "type": "vec3", "default": [1, 1, 1], "color_space": "srgb"},
+      "matcap_mask": {"semantic": "how much of the matcap shows", "type": "f32", "default": 1, "range": [0, 1], "color_space": "linear", "component": "r"},
+      "rim.color": {"semantic": "Fresnel rim colour; the texture multiplies the value", "type": "vec3", "default": [0, 0, 0], "color_space": "srgb"},
+      "rim.lighting_mix": {"semantic": "how much the rim follows the light", "type": "f32", "default": 1, "range": [0, 1]},
+      "rim.fresnel_power": {"semantic": "falloff of the rim from the silhouette", "type": "f32", "default": 5},
+      "rim.lift": {"semantic": "raises the rim from the silhouette inward", "type": "f32", "default": 0, "range": [0, 1]},
+      "rim_mask": {"semantic": "local weight of the rim", "type": "f32", "default": 1, "range": [0, 1], "color_space": "linear", "component": "r"},
+      "emission_mask": {"semantic": "local weight of the emission", "type": "f32", "default": 1, "range": [0, 1], "color_space": "linear", "component": "r"},
+      "outline.width": {"semantic": "multiplier of the outline width, 0 turns it off", "type": "f32", "default": 1, "color_space": "linear", "component": "r"},
+      "outline.z_offset": {"semantic": "depth offset of the outline", "type": "f32", "default": 0, "color_space": "linear", "component": "r"},
+      "outline.color": {"semantic": "outline colour", "type": "vec3", "default": [0, 0, 0], "color_space": "srgb"},
+      "outline.lighting_mix": {"semantic": "how much the outline colour follows the light", "type": "f32", "default": 1, "range": [0, 1]},
+      "gi_equalization": {"semantic": "how far indirect light is flattened toward its average", "type": "f32", "default": 0.9, "range": [0, 1]},
+      "uv_animation.mask": {"semantic": "where the UV animation applies", "type": "f32", "default": 1, "range": [0, 1], "color_space": "linear", "component": "b"},
+      "uv_animation.scroll_x": {"semantic": "UV scroll speed along u", "type": "f32", "default": 0, "unit": "1/s"},
+      "uv_animation.scroll_y": {"semantic": "UV scroll speed along v", "type": "f32", "default": 0, "unit": "1/s"},
+      "uv_animation.rotation": {"semantic": "UV rotation speed", "type": "f32", "default": 0, "unit": "turns/s"},
+      "order.z_write": {"semantic": "a transparent material also writes depth", "type": "bool", "default": false},
+      "order.queue_offset": {"semantic": "draw order among transparent materials", "type": "i32", "default": 0, "range": [-9, 9]}
+    }
+  },
   "anatomy": {
     "schema": 1,
     "scale": "E is the head-local vertical distance from the chin bottom to the line through the centres of both eye openings; heights are t = (y - chin bottom) / E, so the eye line is t = 1; x is measured from the midline between the eyes and z from the chin bottom, both in E. Hair and hats do not change E",

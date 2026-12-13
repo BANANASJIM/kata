@@ -212,13 +212,7 @@ fn textured(alpha_mode: Option<AlphaMode>) -> (PartTree, BTreeMap<SemanticPath, 
         "m".into(),
         Material {
             pbr_metallic_roughness: Some(Pbr {
-                base_color_texture: Some(TextureRef {
-                    image: "t".into(),
-                    tex_coord: None,
-                    scale: None,
-                    strength: None,
-                    extensions: None,
-                }),
+                base_color_texture: Some(TextureRef::new("t".into())),
                 ..Pbr::default()
             }),
             alpha_mode,

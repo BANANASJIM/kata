@@ -1,8 +1,10 @@
 mod contract;
 mod material;
 mod path;
+mod registry;
 pub mod source;
 pub mod standard;
+mod toon;
 mod validate;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,8 +15,13 @@ use serde::{Deserialize, Serialize};
 pub use contract::{
     CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
 };
-pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
+pub use material::{
+    AlphaMode, IMAGE_MIME_TYPES, Image, MToon, MagFilter, Material, MinFilter, OutlineWidthMode, Pbr, Sampler,
+    TextureRef, Wrap,
+};
 pub use path::{PathError, SemanticPath, glob, within};
+pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
+pub use toon::{ChannelValue, Component, Interpolation, Outline, OutlineMode, OutlineUnit, Ramp, Stop, Toon};
 pub use validate::Field;
 
 pub type Column<T> = Arc<[T]>;
