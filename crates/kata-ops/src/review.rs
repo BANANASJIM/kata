@@ -63,7 +63,7 @@ const LAYERS: Param = param(
 .optional();
 const FEATURES: Param = param(
     "features",
-    "{feature: [part path or prefix patterns]}, patterns with * as in render's hide; None is the bundled features \
+    "{feature: [part or region name patterns]}, patterns with * as in render's hide; None is the bundled features \
      (face, brow.L/R, iris.L/R, sclera.L/R, lashes.L/R, mouth). Inline JSON in the CLI",
 )
 .of(Ty::Map(&Ty::List(&Ty::Str)))

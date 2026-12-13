@@ -148,22 +148,28 @@
         "brow.R"
       ],
       "iris.L": [
-        "eye.L.iris"
+        "eye.L.iris",
+        "eye.L.iris_*"
       ],
       "iris.R": [
-        "eye.R.iris"
+        "eye.R.iris",
+        "eye.R.iris_*"
       ],
       "sclera.L": [
-        "eye.L.sclera"
+        "eye.L.sclera",
+        "eye.L.sclera_*"
       ],
       "sclera.R": [
-        "eye.R.sclera"
+        "eye.R.sclera",
+        "eye.R.sclera_*"
       ],
       "lashes.L": [
-        "eye.L.lashes"
+        "eye.L.lashes",
+        "eye.L.lash_*"
       ],
       "lashes.R": [
-        "eye.R.lashes"
+        "eye.R.lashes",
+        "eye.R.lash_*"
       ],
       "mouth": [
         "mouth"

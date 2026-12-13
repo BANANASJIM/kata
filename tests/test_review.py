@@ -136,3 +136,22 @@ def test_a_real_head_shows_a_tenth_of_a_millimetre_nose_push_and_brow_lift_with_
     assert abs(brow_report["centroid_shift_mm"][0]) < 0.03
     zero = kata.review_metrics(reference, reference, views=views, features=groups, size=(512, 512), backend="cpu")
     assert zero["views"][0]["features"]["face"]["dz_abs_p95_mm"] == 0.0
+
+
+def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
+    split = head(0, 0)
+    left = brow(0)
+    points = np.vstack((left.positions, left.positions + [0.02, 0, 0]))
+    both = kata.Part(points, np.vstack((left.indices, left.indices + 4)), regions={"brow.L": [0, 1], "brow.R": [2, 3]})
+    combined = head(0, None).with_part("brow", both)
+    data = kata.review_metrics(combined, split, layers={"brows": ["brow"]}, **OPTIONS)
+    features = data["views"][0]["features"]
+    assert features["brow.L"]["iou"] == 1
+    assert features["brow.L"]["dz_abs_p95_mm"] == 0
+    assert features["brow.R"]["status"] == "unknown"
+    moved = points.copy()
+    moved[:4, 1] += 0.001
+    changed = combined.with_part("brow", both.replace(positions=moved))
+    _, overlay = kata.review_overlay(changed, combined, view=VIEW, size=(256, 256), backend="cpu")
+    assert overlay["features"]["brow.R"]["iou"] == 1
+    assert overlay["features"]["brow.L"]["iou"] < 1

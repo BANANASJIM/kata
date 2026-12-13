@@ -1,8 +1,8 @@
 {
   "part": "head.face",
   "features": {
-    "eye.L": {"marks": ["eye.L.upper", "eye.L.lower"], "iris": "eye.iris"},
-    "eye.R": {"marks": ["eye.R.upper", "eye.R.lower"], "iris": "eye.iris"},
+    "eye.L": {"marks": ["eye.L.upper", "eye.L.lower"], "iris": "eye.L.iris"},
+    "eye.R": {"marks": ["eye.R.upper", "eye.R.lower"], "iris": "eye.R.iris"},
     "mouth": {"marks": ["mouth.upper", "mouth.lower"]},
     "brow.L": {"regions": [["brow", "brow.L"]], "frame": "eye.L"},
     "brow.R": {"regions": [["brow", "brow.R"]], "frame": "eye.R"},

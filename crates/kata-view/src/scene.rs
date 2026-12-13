@@ -163,7 +163,10 @@ impl<'a> Scene<'a> {
 
 #[must_use]
 pub fn hides(pattern: &str, path: &SemanticPath) -> bool {
-    let text = path.as_str();
+    matches_name(pattern, path.as_str())
+}
+
+pub(crate) fn matches_name(pattern: &str, text: &str) -> bool {
     text.match_indices('.')
         .map(|(at, _)| &text[..at])
         .chain([text])
