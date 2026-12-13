@@ -186,6 +186,8 @@ print(dressed.part("dress.skirt").source["op"])
 
 [examples/hair.py](examples/hair.py) draws a short bob with crossing bangs and long waves with a side part. Run `pixi run python examples/hair.py .tmp/hair` for editable GLBs, color, clay, labeled regions and flow views. Add `--base bare.glb` for a mapped head with `head.scalp`, `head.face` and `eye.pair.iris`. The drawings and swatches are ordinary Python inputs. The `longer` example reuses the waves on the bob and saves a before/after comparison in `relayout.png`.
 
+The [whale maid example](examples/whale.md) fits a volume from registered views, expands variable-width `masses` to rails, then refines the curls and measures the panels. Run `pixi run python -m examples.whale .tmp/waves`.
+
 Start with named locks, a fan, or both. This example pins one tip while sweeping the rest of the fan, then adjusts the edge of a single lock.
 
 ```python

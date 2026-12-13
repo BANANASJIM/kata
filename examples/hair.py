@@ -37,6 +37,10 @@ def palette(*, rose: bool) -> bytes:
         panels.append(value * rgb)
     pixels = np.hstack(panels).clip(0, 255).astype("uint8")
 
+    return rgb_png(pixels)
+
+
+def rgb_png(pixels: np.ndarray) -> bytes:
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
 
@@ -290,11 +294,8 @@ def back(scalp: Style, *, rose: bool) -> Style:
     return locks
 
 
-def design(c: kata.Character, *, rose: bool) -> kata.Edit:
-    spec = frame(c)
-    scalp = spec["scalp"]
-    tint = "rose" if rose else "lagoon"
-    c = c.with_image(tint, palette(rose=rose), "image/png").with_material(
+def paint(c: kata.Character, tint: str, pixels: bytes, shadow: Vector) -> kata.Character:
+    return c.with_image(tint, pixels, "image/png").with_material(
         tint,
         {
             "doubleSided": True,
@@ -303,11 +304,18 @@ def design(c: kata.Character, *, rose: bool) -> kata.Edit:
                 "class": "hair",
                 "channels": {
                     "hair_flow": {"value": [0, 1]},
-                    "shade": {"baseTint": [0.42, 0.39, 0.62], "texture": {"image": tint}},
+                    "shade": {"baseTint": shadow, "texture": {"image": tint}},
                 },
             },
         },
     )
+
+
+def design(c: kata.Character, *, rose: bool) -> kata.Edit:
+    spec = frame(c)
+    scalp = spec["scalp"]
+    tint = "rose" if rose else "lagoon"
+    c = paint(c, tint, palette(rose=rose), [0.42, 0.39, 0.62])
     hem = [-1, -1.02, -1, -0.96, -0.94, -0.46, -0.135, 0.03, 0.11, -0.12, -0.53, -0.92, -1.03, -1.06, -1.09, -1.11]
     split = [
         -0.74,
