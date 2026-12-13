@@ -97,12 +97,15 @@ impl MToon {
             self.shading_toony_factor.unwrap_or(toony),
         );
         Some(Ramp {
+            rows: BTreeMap::new(),
             stops: vec![
                 Stop {
+                    cool: None,
                     at,
                     color: "shade".into(),
                 },
                 Stop {
+                    cool: None,
                     at: end,
                     color: "base".into(),
                 },

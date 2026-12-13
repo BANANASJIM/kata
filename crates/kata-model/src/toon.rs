@@ -45,6 +45,17 @@ pub struct Ramp {
     pub stops: Vec<Stop>,
     #[serde(default)]
     pub interpolation: Interpolation,
+    /// Sparse class IDs. An absent ID uses the top-level stops.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rows: BTreeMap<u32, RampRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RampRow {
+    pub stops: Vec<Stop>,
+    #[serde(default)]
+    pub interpolation: Interpolation,
 }
 
 /// A stop of a ramp: from `at` (in N.L plus bias) on, the colour of the named channel.
@@ -53,6 +64,8 @@ pub struct Ramp {
 pub struct Stop {
     pub at: f32,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cool: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

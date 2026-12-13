@@ -55,6 +55,9 @@ pub struct ChannelDef {
     pub component: Option<Component>,
     #[serde(default)]
     pub core: bool,
+    /// Optional spellings for u32 indices, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,7 +193,16 @@ impl Registry {
             };
             if let Some(value) = &channel.value {
                 let pointer = format!("/channels/{name}/value");
-                if !def.ty.fits(value) {
+                if let Some(choice) = value.as_str()
+                    && !def.choices.is_empty()
+                {
+                    if !def.choices.iter().any(|name| name == choice) {
+                        return Err(format!(
+                            "{pointer}: expected one of {}, got {value}",
+                            def.choices.join(", ")
+                        ));
+                    }
+                } else if !def.ty.fits(value) {
                     return Err(format!("{pointer}: expected {:?}, got {value}", def.ty));
                 }
                 if let Some([low, high]) = def.range {
@@ -214,26 +226,41 @@ impl Registry {
             }
         }
         if let Some(ramp) = &toon.ramp {
-            if ramp.stops.len() < 2 || ramp.stops.windows(2).any(|pair| pair[0].at > pair[1].at) {
-                return Err("/ramp/stops: expected at least two stops with `at` ascending".to_owned());
+            self.validate_stops(toon, &ramp.stops, "/ramp/stops")?;
+            for (id, row) in &ramp.rows {
+                self.validate_stops(toon, &row.stops, &format!("/ramp/rows/{id}/stops"))?;
             }
-            for (index, stop) in ramp.stops.iter().enumerate() {
-                let colour = stop.color == "base"
-                    || self
-                        .channels
-                        .get(&stop.color)
-                        .is_some_and(|def| matches!(def.ty, ChannelType::Vec3 | ChannelType::Vec4))
-                    || toon.channels.contains_key(&stop.color);
-                if !colour {
-                    let mut known = String::from("base");
-                    for (name, def) in &self.channels {
+        }
+        Ok(())
+    }
+
+    fn validate_stops(&self, toon: &Toon, stops: &[crate::Stop], path: &str) -> Result<(), String> {
+        if stops.len() < 2 || stops.windows(2).any(|pair| pair[0].at > pair[1].at) {
+            return Err(format!("{path}: expected at least two stops with `at` ascending"));
+        }
+        for (index, stop) in stops.iter().enumerate() {
+            for (field, name) in [("color", Some(&stop.color)), ("cool", stop.cool.as_ref())] {
+                let Some(name) = name else { continue };
+                if !self
+                    .channels
+                    .get(name)
+                    .is_some_and(|def| matches!(def.ty, ChannelType::Vec3 | ChannelType::Vec4))
+                    && !toon.channels.get(name).is_some_and(|ch| {
+                        ch.base_tint.is_some()
+                            || ch
+                                .value
+                                .as_ref()
+                                .is_some_and(|v| ChannelType::Vec3.fits(v) || ChannelType::Vec4.fits(v))
+                    })
+                {
+                    let mut known = String::new();
+                    for (key, def) in &self.channels {
                         if matches!(def.ty, ChannelType::Vec3 | ChannelType::Vec4) {
-                            write!(known, ", {name}").expect("writing to a string");
+                            write!(known, " {key}").expect("writing to a string");
                         }
                     }
                     return Err(format!(
-                        "/ramp/stops/{index}/color: {:?} is not a colour channel; colours: {known}",
-                        stop.color
+                        "{path}/{index}/{field}: {name:?} is not a colour channel; colours:{known}"
                     ));
                 }
             }

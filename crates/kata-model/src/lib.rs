@@ -20,7 +20,9 @@ pub use material::{
 };
 pub use path::{PathError, SemanticPath, glob, within};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
-pub use toon::{ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, Stop, Toon};
+pub use toon::{
+    ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, RampRow, Stop, Toon,
+};
 pub use validate::Field;
 
 pub type Column<T> = Arc<[T]>;
