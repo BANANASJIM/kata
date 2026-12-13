@@ -33,6 +33,7 @@ pub struct Settings {
     pub overlay: OverlayColors,
     pub relief: Relief,
     pub features: BTreeMap<String, Vec<String>>,
+    pub overlay_features: Vec<String>,
 }
 
 /// A colour of the signed scale at `at`, in units of the scale (-1 is the most behind, 1 the most in front).

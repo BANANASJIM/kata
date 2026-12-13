@@ -168,6 +168,17 @@
         "mouth"
       ]
     },
-    "expand": 1
+    "expand": 1,
+    "overlay_features": [
+      "brow.L",
+      "brow.R",
+      "iris.L",
+      "iris.R",
+      "sclera.L",
+      "sclera.R",
+      "lashes.L",
+      "lashes.R",
+      "mouth"
+    ]
   }
 }

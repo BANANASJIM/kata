@@ -1,4 +1,5 @@
 import json
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -101,3 +102,37 @@ def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any],
     done = cli("review", "run", fit, sheet, f"--reference={reference}", f"--views=[{view}]", *common)
     assert done.returncode == 0, done.stderr
     assert sheet.read_bytes().startswith(PNG_MAGIC)
+
+
+HEAD_GLB = os.environ.get("KATA_HEAD_GLB")
+
+
+@pytest.mark.local_resource
+def test_a_real_head_shows_a_tenth_of_a_millimetre_nose_push_and_brow_lift_with_sign_and_size() -> None:
+    reference, _ = kata.load(HEAD_GLB or "")
+    skin = reference.part("D.skin_0")
+    points = skin.positions.copy()
+    front = (np.abs(points[:, 0]) < 0.02) & (points[:, 1] > 0.04) & (points[:, 1] < 0.1)
+    peak = points[front][points[front][:, 2].argmax()]
+    near = np.linalg.norm(points - peak, axis=1)
+    points[:, 2] += 0.0001 * np.exp(-((near / 0.006) ** 2)) * (points[:, 2] > 0)
+    fit = reference.with_part("D.skin_0", skin.replace(positions=points))
+    name = next(
+        path for path in fit.parts() if path.startswith("D.brow_") and fit.part(path).positions[:, 0].mean() < 0
+    )
+    brow = fit.part(name)
+    lifted = brow.positions.copy()
+    lifted[:, 1] += 0.0001
+    fit = fit.with_part(name, brow.replace(positions=lifted))
+    views = [
+        {**VIEW, "target": {"part": "D.skin_0"}},
+        {**VIEW, "target": {"point": {"at": [*brow.positions[:, :2].mean(0), 0.0], "radius": 0.025}}},
+    ]
+    groups = {"face": ["D.skin_0"], "brow": [name]}
+    data = kata.review_metrics(fit, reference, views=views, features=groups, size=(1536, 1536), backend="cpu")
+    face, brow_report = data["views"][0]["features"]["face"], data["views"][1]["features"]["brow"]
+    assert 0.09 <= face["worst"]["dz_mm"] <= 0.1005
+    assert brow_report["centroid_shift_mm"][1] == pytest.approx(0.1, abs=0.03)
+    assert abs(brow_report["centroid_shift_mm"][0]) < 0.03
+    zero = kata.review_metrics(reference, reference, views=views, features=groups, size=(512, 512), backend="cpu")
+    assert zero["views"][0]["features"]["face"]["dz_abs_p95_mm"] == 0.0

@@ -234,6 +234,19 @@ fn features<'a>(request: &Request<'a>, bundle: &'a Bundle) -> &'a Groups {
     request.features.unwrap_or(&bundle.settings.features)
 }
 
+/// What the overlay draws: the features asked for, or the bundled ones that read as shapes (not the whole face).
+fn drawn(request: &Request, bundle: &Bundle) -> Groups {
+    request.features.cloned().unwrap_or_else(|| {
+        bundle
+            .settings
+            .features
+            .iter()
+            .filter(|(name, _)| bundle.settings.overlay_features.contains(name))
+            .map(|(name, patterns)| (name.clone(), patterns.clone()))
+            .collect()
+    })
+}
+
 fn feature_masks(shot: &Shot, patterns: &[String]) -> (Vec<bool>, Vec<bool>) {
     (
         kata_view::mask(&shot.target, patterns),
@@ -377,7 +390,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         };
         let shot = shoot(tree, reference, &label, &recipe, request, &bundle)?;
         tiles.push(tile(&shot.difference.picture(scale, &bundle.settings)));
-        let (target, fit) = union(&shot, groups);
+        let (target, fit) = union(&shot, &drawn(request, &bundle));
         tiles.push(tile(&kata_view::overlay(
             &target,
             &fit,
