@@ -58,8 +58,8 @@ ALBEDO = png([[(255, 200, 180, 255), (120, 160, 255, 255)], [(255, 255, 255, 255
 
 def scene() -> kata.Character:
     character = figure().with_image("albedo", ALBEDO, "image/png").with_material("skin", SKIN)
-    body = character.part("body").replace(material="skin")
-    return character.with_part("body", body).with_material("veil", VEIL).with_part("cloth.veil", VEIL_PART)
+    body = character.part("body.skin").replace(material="skin")
+    return character.with_part("body.skin", body).with_material("veil", VEIL).with_part("cloth.veil", VEIL_PART)
 
 
 def digest(render: kata.Render) -> str:
