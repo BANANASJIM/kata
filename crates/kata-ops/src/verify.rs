@@ -248,6 +248,11 @@ fn sites(measure: &Measure) -> Vec<String> {
     match measure {
         Measure::Span(points) | Measure::Tilt(points) => points.iter().flat_map(located).collect(),
         Measure::Height(at) => located(at),
+        Measure::Extent { part, region, .. } => vec![
+            region
+                .as_ref()
+                .map_or_else(|| format!("{part}/positions"), |r| format!("{part}/regions.{r}")),
+        ],
         Measure::Width(width) => {
             let surface = width.region.as_ref().map_or_else(
                 || format!("{}/positions", width.part),

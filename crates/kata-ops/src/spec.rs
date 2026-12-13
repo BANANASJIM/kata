@@ -136,6 +136,7 @@ pub const OPS: &[OpSpec] = &[
     anatomy::DEFINITIONS,
     anatomy::EXTRACT,
     anatomy::OVERLAY,
+    crate::ranges::RANGES,
     review::DEPTH_OP,
     review::OVERLAY_OP,
     review::METRICS_OP,

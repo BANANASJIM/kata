@@ -162,7 +162,7 @@ fn extremes(points: &[Vec3], axis: Vec3, steps: usize) -> (Vec3, Vec3) {
             Mat3::from_cols(d * d.x, d * d.y, d * d.z)
         })
         .sum();
-    let line = (0..steps).fold(axis, |line, _| (spread * line).normalize());
+    let line = (0..steps).fold(axis, |line, _| (spread * line).try_normalize().unwrap_or(line));
     let along = points.iter().map(|&p| (p - center).dot(line));
     let low = along.clone().fold(f32::INFINITY, f32::min);
     let high = along.fold(f32::NEG_INFINITY, f32::max);

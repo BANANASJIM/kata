@@ -352,7 +352,11 @@ fn surfaces<'a>(tree: &'a PartTree, geometry: &Geometry) -> BTreeMap<String, Vec
             if whole.get(path) == Some(&rule.kind.as_str()) {
                 continue;
             }
-            let found: Vec<&String> = rule.regions.iter().filter(|r| mesh.regions.contains_key(*r)).collect();
+            let found: Vec<&String> = mesh
+                .regions
+                .keys()
+                .filter(|r| rule.regions.contains(r) || globbed(&rule.paths, r))
+                .collect();
             if found.is_empty() {
                 continue;
             }

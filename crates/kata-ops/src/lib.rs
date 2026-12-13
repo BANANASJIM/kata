@@ -7,6 +7,7 @@ pub mod face;
 mod modeling;
 pub mod param;
 mod primitives;
+pub mod ranges;
 mod receipt;
 mod resources;
 pub mod review;
