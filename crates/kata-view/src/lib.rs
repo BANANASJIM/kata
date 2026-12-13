@@ -1,5 +1,6 @@
 mod bind;
 mod canvas;
+mod draw;
 mod gpu;
 mod highlight;
 mod image;
@@ -10,6 +11,9 @@ mod recipe;
 mod review;
 mod scene;
 mod sheet;
+pub mod threshold;
+mod vertices;
+pub use vertices::smooth_normals;
 
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -22,7 +26,7 @@ pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
 pub use pick::SurfaceHit;
 pub use program::{
-    ABI, ABI_SOURCE, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
+    ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };
 pub use recipe::{
     Aim, Backend, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options, OutlineScale,
@@ -207,25 +211,26 @@ pub fn render_through(
         camera: &camera,
         lit: &lit,
         head: light::head(&setup.frames, &camera),
+        outline: recipe.outline,
         program,
         size: [crop_width, crop_height],
     };
-    let drawn = gpu::draw(tree, &scene, &view, options)?;
+    let mut drawn = gpu::draw(tree, &scene, &view, options)?;
     let defaults = lit.fallbacks();
-    let background = options.shading.background.map(image::byte);
+    let [br, bg, bb] = options.shading.background.map(image::byte);
     let mut color: Vec<[u8; 4]> = drawn
         .linear
-        .iter()
-        .map(|&[r, g, b, _]| {
-            let [red, green, blue] = [r, g, b].map(|channel| image::byte(image::encode(channel)));
+        .iter_mut()
+        .map(|pixel| {
+            let [lr, lg, lb, coverage] = *pixel;
+            pixel[3] = 1.;
+            if coverage == 0. {
+                return [br, bg, bb, 255];
+            }
+            let [red, green, blue] = [lr, lg, lb].map(|channel| image::byte(image::encode(channel)));
             [red, green, blue, u8::MAX]
         })
         .collect();
-    for (color, id) in color.iter_mut().zip(&drawn.id) {
-        if id[0] == u32::MAX {
-            *color = [background[0], background[1], background[2], u8::MAX];
-        }
-    }
     let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
     let highlights = highlight::apply(
         &mut color,
@@ -235,7 +240,7 @@ pub fn render_through(
         recipe,
         options,
     )?;
-    let losses = scene.losses(tree);
+    let losses = scene.losses(tree, program);
     let coverage = scene.coverage(tree, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {

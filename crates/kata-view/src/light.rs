@@ -17,6 +17,7 @@ pub const LIGHTS: usize = 4;
 /// The lighting as drawn: where it came from and each light in world space.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Lit {
+    pub cool: f32,
     pub name: Option<String>,
     pub lights: Vec<LitLight>,
     pub ambient: Glow,
@@ -101,6 +102,7 @@ pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Cam
         })
         .collect();
     Ok(Lit {
+        cool: lighting.cool,
         name: name.cloned(),
         lights,
         ambient: lighting.ambient,

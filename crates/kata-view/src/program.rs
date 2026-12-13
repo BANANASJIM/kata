@@ -17,7 +17,7 @@ pub const ABI_SOURCE: &str = include_str!("../../../assets/shading/abi.wgsl");
 const HOST: &str = include_str!("host.wgsl");
 const GEOMETRY_PASS: &str = include_str!("geometry.wgsl");
 const COLOR_PASS: &str = include_str!("color.wgsl");
-const BUILTINS: [(&str, &str); 3] = [
+const BUILTINS: [(&str, &str); 4] = [
     (
         include_str!("../../../assets/shading/clay.json"),
         include_str!("../../../assets/shading/clay.wgsl"),
@@ -30,10 +30,26 @@ const BUILTINS: [(&str, &str); 3] = [
         include_str!("../../../assets/shading/toon.json"),
         include_str!("../../../assets/shading/toon.wgsl"),
     ),
+    (
+        include_str!("../../../assets/shading/hybrid.json"),
+        include_str!("../../../assets/shading/hybrid.wgsl"),
+    ),
 ];
 const SIGNATURE: [&str; 4] = ["Geometry", "Surface", "ShadingContext", "ShadeResult"];
 /// Host accessors of material data beyond the channels, and what each reads.
-const HOST_READS: [(&str, &str); 1] = [("ramp_bounds", "ramp")];
+const HOST_READS: [(&str, &str); 2] = [("ramp_bounds", "ramp"), ("regional_ramp", "regional_ramp")];
+pub const DEBUG: &[&str] = &[
+    "color",
+    "shadow",
+    "specular",
+    "matcap",
+    "rim",
+    "hair_band",
+    "eye",
+    "diffuse",
+    "outline",
+    "row",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +62,8 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Param>,
     pub passes: Vec<Pass>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
 }
 
 /// A material channel the program reads through `read_<name>(uv)`.
@@ -96,8 +114,6 @@ pub struct Program {
     pub manifest: Manifest,
     pub source: String,
     pub reads: Reads,
-    #[serde(skip)]
-    pub(crate) module: String,
 }
 
 /// A program as a value: the manifest and the WGSL; `reads` is worked out again and may be left out.
@@ -132,8 +148,8 @@ impl Program {
             Error::Manifest(format!("{pointer}: {}", error.inner()))
         })?;
         check(&manifest).map_err(|(pointer, message)| Error::Manifest(format!("{pointer}: {message}")))?;
-        let entry = &manifest.passes[0].entry;
-        let head = format!("{}\n{ABI_SOURCE}\n{}\n", host(), generated(&manifest));
+
+        let head = prelude(&manifest, None);
         let program = format!("{head}{source}\n");
         let at = Located {
             file: &manifest.source,
@@ -144,25 +160,28 @@ impl Program {
             let span = error.labels().next().map_or_else(Span::default, |(span, _)| span);
             at.error(&program, span, error.message())
         })?;
-        let shade = parsed
-            .functions
-            .iter()
-            .find(|(_, function)| function.name.as_deref() == Some(entry.as_str()))
-            .map(|(handle, _)| handle)
-            .ok_or_else(|| {
-                Error::Manifest(format!(
-                    "/passes/0/entry: {} defines no function {entry}",
-                    manifest.source
-                ))
-            })?;
-        if signature(&parsed, &parsed.functions[shade]) != SIGNATURE {
-            return Err(at.error(
-                &program,
-                parsed.functions.get_span(shade),
-                &format!("{entry} must be fn(Geometry, Surface, ShadingContext) -> ShadeResult"),
-            ));
+        for pass in &manifest.passes {
+            let entry = &pass.entry;
+            let shade = parsed
+                .functions
+                .iter()
+                .find(|(_, function)| function.name.as_deref() == Some(entry.as_str()))
+                .map(|(handle, _)| handle)
+                .ok_or_else(|| {
+                    Error::Manifest(format!(
+                        "/passes/0/entry: {} defines no function {entry}",
+                        manifest.source
+                    ))
+                })?;
+            if signature(&parsed, &parsed.functions[shade]) != SIGNATURE {
+                return Err(at.error(
+                    &program,
+                    parsed.functions.get_span(shade),
+                    &format!("{entry} must be fn(Geometry, Surface, ShadingContext) -> ShadeResult"),
+                ));
+            }
         }
-        let module = format!("{program}{}", COLOR_PASS.replace("ENTRY", entry));
+        let module = format!("{program}{}", fragments(&manifest));
         let parsed = naga::front::wgsl::parse_str(&module).map_err(|error| {
             let span = error.labels().next().map_or_else(Span::default, |(span, _)| span);
             at.error(&module, span, error.message())
@@ -176,19 +195,29 @@ impl Program {
             manifest,
             source: source.to_owned(),
             reads,
-            module,
         })
+    }
+
+    pub(crate) fn module(&self, active: &BTreeSet<String>) -> String {
+        format!(
+            "{}{}\n{}",
+            prelude(&self.manifest, Some(active)),
+            self.source,
+            fragments(&self.manifest)
+        )
+    }
+
+    pub(crate) fn pass(&self, id: &str) -> Option<&Pass> {
+        self.manifest.passes.iter().find(|pass| pass.id == id)
     }
 
     /// # Errors
     /// Names the built-in programs when `name` is none of them.
     pub fn builtin(name: &str) -> Result<Self, Error> {
-        let (manifest, source) = BUILTINS
-            .iter()
-            .map(|(manifest, source)| {
-                let manifest: Value = serde_json::from_str(manifest).expect("a bundled manifest is JSON");
-                (manifest, *source)
-            })
+        if let Some(key) = name.strip_prefix("debug.") {
+            return inspect(key);
+        }
+        let (manifest, source) = builtins()
             .find(|(manifest, _)| manifest["name"] == name)
             .ok_or_else(|| Error::Shading {
                 name: name.to_owned(),
@@ -197,7 +226,7 @@ impl Program {
                     .collect::<Vec<_>>()
                     .join(", "),
             })?;
-        Ok(Self::load(&manifest, source).expect("a bundled program is valid"))
+        Self::load(&manifest, source)
     }
 
     /// # Errors
@@ -224,12 +253,81 @@ impl Program {
 
 /// The built-in programs: each manifest and WGSL.
 pub fn builtins() -> impl Iterator<Item = (Value, &'static str)> {
-    BUILTINS.iter().map(|(manifest, source)| {
-        (
-            serde_json::from_str(manifest).expect("a bundled manifest is JSON"),
-            *source,
-        )
-    })
+    let list: Vec<(Value, &str)> = BUILTINS
+        .iter()
+        .map(|(m, s)| (serde_json::from_str(m).expect("bundled JSON"), *s))
+        .collect();
+    let (hybrid, source) = list.last().expect("hybrid");
+    let variants = [("cel", "cel"), ("pbr", "physical")].map(|(name, param)| {
+        let mut variant = hybrid.clone();
+        variant["name"] = name.into();
+        variant["params"][param]["default"] = true.into();
+        if name == "pbr" {
+            variant["passes"].as_array_mut().expect("passes").truncate(1);
+        }
+        (variant, *source)
+    });
+    list.into_iter().chain(variants)
+}
+
+fn prelude(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
+    format!("{}\n{ABI_SOURCE}\n{}\n", host(), generated(manifest, active))
+}
+
+fn fragments(manifest: &Manifest) -> String {
+    let hull = if manifest.passes.iter().any(|p| p.id == "hull") {
+        include_str!("hull.wgsl")
+    } else {
+        ""
+    };
+    std::iter::once(hull.to_owned())
+        .chain(manifest.passes.iter().map(|pass| {
+            COLOR_PASS
+                .replace("ENTRY", &pass.entry)
+                .replace("kata_color", &format!("kata_{}", pass.id))
+                .replace("IS_HULL", if pass.id == "hull" { "true" } else { "false" })
+                .replace("IS_SURFACE", if pass.id == "surface" { "true" } else { "false" })
+        }))
+        .collect()
+}
+
+/// A diagnostic is itself a program. Raw mode bypasses f16 rounding and blending.
+fn inspect(key: &str) -> Result<Program, Error> {
+    let (mut manifest, source) = builtins().find(|(m, _)| m["name"] == "hybrid").expect("hybrid");
+    manifest["name"] = format!("debug.{key}").into();
+    let outline = key == "outline";
+    manifest["raw"] = (!outline).into();
+    manifest["passes"]
+        .as_array_mut()
+        .expect("passes")
+        .truncate(if outline { 2 } else { 1 });
+    if let Some(index) = DEBUG.iter().position(|name| *name == key) {
+        manifest["params"]["debug"]["default"] = index.into();
+        return Program::load(&manifest, source);
+    }
+    let Some((input, definition)) = manifest["inputs"]
+        .as_object()
+        .and_then(|inputs| inputs.iter().find(|(_, v)| v["semantic"] == key))
+    else {
+        return Err(Error::Shading {
+            name: key.into(),
+            known: format!("{} or a hybrid input semantic", DEBUG.join(", ")),
+        });
+    };
+    let sample = format!("read_{input}(uv_{input}(g))");
+    let rgb = match definition["type"].as_str() {
+        Some("vec4" | "vec3") => format!("{sample}.rgb"),
+        Some("vec2") => format!("vec3<f32>({sample},0.0)"),
+        Some("bool") => format!("vec3<f32>(select(0.0,1.0,{sample}))"),
+        _ => format!("vec3<f32>(f32({sample}))"),
+    };
+    manifest["inputs"] = serde_json::json!({input:definition});
+    Program::load(
+        &manifest,
+        &format!(
+            "fn shade(g:Geometry,s:Surface,ctx:ShadingContext)->ShadeResult{{return ShadeResult({rgb},s.base.a);}}"
+        ),
+    )
 }
 
 /// The geometry pass, which no program changes.
@@ -306,10 +404,19 @@ fn check(manifest: &Manifest) -> Result<(), (String, String)> {
     if manifest.abi != ABI {
         return fail("/abi".into(), format!("expected {ABI}, got {:?}", manifest.abi));
     }
-    if manifest.passes.len() != 1 {
+    if manifest.passes.first().is_none_or(|p| p.id != "surface")
+        || manifest
+            .passes
+            .iter()
+            .skip(1)
+            .any(|p| !matches!(p.id.as_str(), "hull" | "cornea" | "reveal"))
+    {
         return fail(
             "/passes".into(),
-            format!("{ABI} runs one surface pass, got {}", manifest.passes.len()),
+            format!(
+                "{ABI} expects surface and optional hull and cornea passes, got {}",
+                manifest.passes.len()
+            ),
         );
     }
     let registry = registry();
@@ -423,12 +530,13 @@ fn literal(ty: ChannelType, value: &Value) -> String {
 }
 
 /// The input bindings with their accessors, and the params constant.
-fn generated(manifest: &Manifest) -> String {
+fn generated(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
     let count = manifest.inputs.len().max(1);
     let mut text = format!(
-        "struct KataInputs {{\n    values: array<vec4<f32>, {count}>,\n    decode: array<vec4<f32>, {count}>,\n}}\n\
+        "struct KataInputs {{\n    values: array<vec4<f32>, {count}>,\n    decode: array<vec4<f32>, {count}>,\n    uv: array<vec4<f32>, {count}>,\n    transform: array<vec4<f32>, {count}>,\n}}\n\
          @group(2) @binding(0) var<uniform> kata_inputs: KataInputs;\n"
     );
+    let mut slot = 0;
     for (index, (name, input)) in manifest.inputs.iter().enumerate() {
         let colour = Program::encoding(input).color_space == ColorSpace::Srgb;
         let pick = |swizzle: &str| format!("select(value{swizzle}, decoded{swizzle}, decode.x > 0.5)");
@@ -444,21 +552,40 @@ fn generated(manifest: &Manifest) -> String {
             ChannelType::I32 => format!("i32(round({scalar}))"),
             ChannelType::Bool => format!("{scalar} > 0.5"),
         };
-        let [texture, sampler] = [1, 2].map(|binding| binding + 2 * index);
-        write!(
+        let sample = if active.is_none_or(|set| set.contains(&input.semantic)) {
+            let [texture, sampler] = [1, 2].map(|b| b + slot * 2);
+            slot += 1;
+            writeln!(
+                text,
+                "@group(2) @binding({texture}) var kata_input_{index}: texture_2d<f32>;
+@group(2) @binding({sampler}) var kata_sampler_{index}: sampler;"
+            )
+            .expect("string");
+            format!(
+                "textureSampleLevel(kata_input_{index}, kata_sampler_{index}, kata_uv(uv, kata_inputs.uv[{index}], kata_inputs.transform[{index}]), 0.0)"
+            )
+        } else {
+            "vec4<f32>(1.0)".to_owned()
+        };
+        if let Some(def) = registry().channels.get(&input.semantic) {
+            for (id, choice) in def.choices.iter().enumerate() {
+                writeln!(text, "const {name}_{choice} = {id}u;").expect("string");
+            }
+        }
+        writeln!(
             text,
-            "@group(2) @binding({texture}) var kata_input_{index}: texture_2d<f32>;\n\
-             @group(2) @binding({sampler}) var kata_sampler_{index}: sampler;\n\
-             fn read_{name}(uv: vec2<f32>) -> {ty} {{\n\
-             \x20   let sample = textureSampleLevel(kata_input_{index}, kata_sampler_{index}, uv, 0.0);\n\
-             \x20   let value = kata_inputs.values[{index}];\n\
-             \x20   let decode = kata_inputs.decode[{index}];\n\
-             \x20   let decoded = sample * decode.y + decode.z;\n\
-             \x20   return {body};\n\
-             }}\n",
-            ty = wgsl(input.ty),
+            "fn has_{name}() -> bool {{ return kata_inputs.transform[{index}].w > 0.0; }}
+fn uv_{name}(g: Geometry) -> vec2<f32> {{ return select(g.uv0,g.uv1,kata_inputs.transform[{index}].z == 1.0); }}
+fn read_{name}(uv: vec2<f32>) -> {ty} {{
+    let sample = {sample};
+    let value = kata_inputs.values[{index}];
+    let decode = kata_inputs.decode[{index}];
+    let decoded = sample * decode.y + decode.z;
+    return {body};
+}}",
+            ty = wgsl(input.ty)
         )
-        .expect("writing to a string");
+        .expect("string");
     }
     if !manifest.params.is_empty() {
         let fields: Vec<String> = manifest
@@ -484,7 +611,6 @@ fn generated(manifest: &Manifest) -> String {
 
 /// What the entry reaches: generated accessors, host accessors, and `Surface` fields read anywhere it calls.
 fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
-    let entry = &manifest.passes[0].entry;
     let surface = module
         .types
         .iter()
@@ -494,7 +620,12 @@ fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
     let mut stack: Vec<Handle<Function>> = module
         .functions
         .iter()
-        .filter(|(_, function)| function.name.as_deref() == Some(entry.as_str()))
+        .filter(|(_, function)| {
+            manifest.passes.iter().any(|p| {
+                function.name.as_deref() == Some(&p.entry)
+                    || (p.id == "hull" && function.name.as_deref() == Some("extrude"))
+            })
+        })
         .map(|(handle, _)| handle)
         .collect();
     while let Some(function) = stack.pop() {
@@ -529,6 +660,9 @@ fn reads(module: &Module, info: &ModuleInfo, manifest: &Manifest) -> Reads {
                 reads.surface.extend(members[index as usize].name.clone());
             }
         }
+    }
+    if reads.material.contains("regional_ramp") {
+        reads.material.insert("ramp".into());
     }
     reads
 }

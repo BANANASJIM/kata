@@ -1967,6 +1967,64 @@ fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+#[pyo3(signature=(character,path,*,settings=None))]
+fn face_threshold<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    settings: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, Edit>> {
+    let options = from_python_opt(settings, "settings")?;
+    edited(
+        py,
+        py.detach(|| kata_ops::shading::face_threshold(&character.0, path, options))
+            .map_err(error)?,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature=(character,path,*,widths=None))]
+fn outline_normals<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    widths: Option<std::collections::BTreeMap<String, f32>>,
+) -> PyResult<Bound<'py, Edit>> {
+    edited(
+        py,
+        py.detach(|| kata_ops::shading::outline_normals(&character.0, path, widths))
+            .map_err(error)?,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature=(character,path,recipe,*,size=None,backend=None,mapping=None,settings=None))]
+#[allow(clippy::too_many_arguments)]
+fn light_sweep<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    recipe: &Bound<'py, PyAny>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    settings: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let recipe = recipe_value(recipe)?;
+    let request = kata_ops::Overrides {
+        size,
+        backend: backend_value(backend)?,
+        mapping: from_python_opt(mapping, "mapping")?,
+        ..Default::default()
+    };
+    let options = from_python_opt(settings, "settings")?;
+    let (png, report) = py
+        .detach(|| kata_ops::shading::light_sweep(&character.0, path, &recipe, request, options))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &report)?))
+}
+
+#[pyfunction]
 fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
 }
@@ -2675,6 +2733,9 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
     module.add_function(wrap_pyfunction!(default_shading, module)?)?;
+    module.add_function(wrap_pyfunction!(face_threshold, module)?)?;
+    module.add_function(wrap_pyfunction!(outline_normals, module)?)?;
+    module.add_function(wrap_pyfunction!(light_sweep, module)?)?;
     module.add_function(wrap_pyfunction!(load_shading, module)?)?;
     module.add_function(wrap_pyfunction!(default_video, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;

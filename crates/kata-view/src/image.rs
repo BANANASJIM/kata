@@ -44,9 +44,10 @@ impl Render {
             .iter()
             .enumerate()
             .flat_map(|(pixel, id)| {
-                let Ok(part) = usize::try_from(id[0]) else {
+                if id[0] < 0 && !matches!(channel, Channel::Color | Channel::Linear) {
                     return background;
-                };
+                }
+                let part = usize::try_from(id[0]).unwrap_or_default();
                 match channel {
                     Channel::Color | Channel::Linear => {
                         let [red, green, blue, _] = self.color[pixel];

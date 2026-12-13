@@ -5,7 +5,7 @@ struct KataGeometry {
 
 @fragment
 fn kata_geometry(in: KataVarying, @builtin(primitive_index) face: u32) -> KataGeometry {
-    if !kata_picked(kata_base(in.uv).a) {
+    if !kata_picked(kata_base(kata_base_uv(in)).a) {
         discard;
     }
     let near = kata_host.params.z;

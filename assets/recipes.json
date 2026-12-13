@@ -3,7 +3,7 @@
     "size": [1024, 1024],
     "backend": "auto",
     "shading": {
-      "program": "toon",
+      "program": "hybrid",
       "lighting": "studio",
       "base": [0.8, 0.8, 0.8],
       "background": [0.4, 0.4, 0.4],

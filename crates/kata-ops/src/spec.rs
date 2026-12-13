@@ -156,6 +156,9 @@ pub const OPS: &[OpSpec] = &[
     crate::turnaround::TURNAROUND_OP,
     shading::DEFAULT_SHADING,
     shading::LOAD_SHADING,
+    shading::FACE_THRESHOLD,
+    shading::OUTLINE_NORMALS,
+    shading::LIGHT_SWEEP,
     verify::VERIFY,
     triage::TRIAGE,
     conform::CONFORM,
@@ -745,7 +748,7 @@ pub const OPS: &[OpSpec] = &[
                 "lighting",
                 "a name from default_recipes()[\"options\"][\"lighting\"], or a value {lights: [{frame: head | body \
                  | camera, direction: [x, y, z] | {yaw, pitch} in degrees, color: linear RGB, intensity}], ambient: \
-                 {color, intensity}, rim: {color, intensity, power} (optional, a Fresnel rim), time, seed}; a light \
+                 {color, intensity}, rim: {color, intensity, power} (optional, a Fresnel rim), time, seed, cool (optional cool ramp mix)}; a light \
                  turns with its frame: head and body follow the joints default_recipes()[\"options\"][\"frames\"] \
                  names in the posed character, with right, up and forward its rest-pose +X, +Y and +Z; camera has \
                  right, up and forward toward the viewer; yaw turns toward right and pitch toward up; a missing \
@@ -758,7 +761,7 @@ pub const OPS: &[OpSpec] = &[
             .keyword(),
             param(
                 "shading",
-                "the shading program: a built-in name from default_shading() (toon, the bundled default: a two-tone \
+                "the shading program: a built-in name from default_shading() (hybrid, the default, cel, pbr, debug.<input semantic or effect>, toon: a two-tone \
                  ramp; clay: one matte colour for judging the surface; flat: the base colour unlit), or a program \
                  from load_shading; None keeps the recipe's, or the bundled one. The summary's program gives its \
                  name and reads, and coverage per material the data it leaves unread (losses) and the defaults its \

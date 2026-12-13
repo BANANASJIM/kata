@@ -11,6 +11,10 @@ struct Geometry {
     pixel: vec2<f32>,
     part: u32,
     face: u32,
+    uv1: vec2<f32>,
+    flow: vec2<f32>,
+    across: vec3<f32>,
+    base_uv: vec2<f32>,
 }
 
 struct Surface {
@@ -53,6 +57,10 @@ struct ShadingContext {
     head: Frame,
     time: f32,
     seed: u32,
+    cool: f32,
+    // top of the hair in world space and its estimated scalp radius
+    crown: vec4<f32>,
+    resolution: vec2<f32>,
 }
 
 struct ShadeResult {
@@ -64,4 +72,52 @@ struct ShadeResult {
 // The material's ramp: where the shade colour starts giving way to the base, and where the base is reached, in N.L.
 fn ramp_bounds() -> vec2<f32> {
     return kata_material.pbr.zw;
+}
+
+// Sample the base again, for displaced UVs. Texture transforms apply after displacement.
+fn read_base(uv: vec2<f32>) -> vec4<f32> { return kata_base(uv); }
+
+fn view_space(n: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(n,kata_host.right.xyz),dot(n,kata_host.up.xyz),-dot(n,kata_host.forward.xyz));
+}
+
+fn ramp_color(i: u32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec3<f32> {
+    let codes = kata_rows[i].yz;
+    var pair = array<vec3<f32>,2>(kata_rows[i+1].rgb,kata_rows[i+2].rgb);
+    for (var j = 0u; j < 2u; j++) {
+        switch u32(codes[j]) {
+            case 1u: { pair[j] = shade; }
+            case 2u: { pair[j] = base; }
+            case 3u: { pair[j] *= base; }
+            case 4u: { pair[j] = mid; }
+            default: {}
+        }
+    }
+    return mix(pair[0], pair[1], cool);
+}
+
+// Returns the colour and the normalized position along the row. Exact ties use the right stop.
+fn regional_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec4<f32> {
+    var row = kata_rows[1];
+    for (var i = 2u; i <= bitcast<u32>(kata_rows[0].x); i++) {
+        if bitcast<u32>(kata_rows[i].x) == id { row = kata_rows[i]; break; }
+    }
+    let first = bitcast<u32>(row.y);
+    let last = bitcast<u32>(row.z) - 1u;
+    var c = ramp_color(first, base, shade, mid, cool);
+    var weight = 0.0;
+    for (var j = 0u; j < last; j++) {
+        let i = first + 3u * j;
+        let a = kata_rows[i].x;
+        let b = kata_rows[i+3].x;
+        var t = step(b, x);
+        if b > a && row.w != 2.0 {
+            t = saturate((x-a)/(b-a));
+            if row.w == 1.0 { t = t*t*(3.0-2.0*t); }
+        }
+        c = mix(c, ramp_color(i+3, base, shade, mid, cool), t);
+        weight = (f32(j)+t)/f32(last);
+        if x < b { break; }
+    }
+    return vec4<f32>(c,weight);
 }

@@ -45,6 +45,8 @@ pub enum LightingChoice {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lighting {
+    #[serde(default)]
+    pub cool: f32,
     pub lights: Vec<Light>,
     pub ambient: Glow,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{Column, Interpolation, Mesh, OutlineMode, PartTree, SemanticPath, glob};
-use serde_json::Value;
+use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob};
 
 use crate::bind::{self, Coverage};
 use crate::program::Program;
@@ -121,7 +120,7 @@ impl<'a> Scene<'a> {
             .collect()
     }
 
-    pub fn losses(&self, tree: &PartTree) -> Vec<String> {
+    pub fn losses(&self, tree: &PartTree, program: &Program) -> Vec<String> {
         let materials: BTreeMap<_, _> = self
             .shown
             .iter()
@@ -130,28 +129,43 @@ impl<'a> Scene<'a> {
             .collect();
         let mut losses = BTreeSet::new();
         for (name, material) in materials {
-            let json = material.to_json();
             let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
             if material.double_sided != Some(true) {
                 note("double_sided false is ignored; every face is drawn two-sided");
             }
-            for (field, what) in IGNORED {
-                if active(&json, field) {
-                    note(&format!("{what} is not drawn"));
+            for (channel, texture) in material.bindings() {
+                if texture.tex_coord.is_some_and(|n| n > 1) {
+                    note(&format!("{channel}: only TEXCOORD_0 and TEXCOORD_1 are bound"));
+                }
+                if !matches!(channel, "base")
+                    && !program
+                        .reads
+                        .inputs
+                        .iter()
+                        .any(|key| program.manifest.inputs[key].semantic == channel)
+                {
+                    note(&format!("{channel} texture is not drawn"));
                 }
             }
             if let Some(toon) = &material.toon {
-                if toon
-                    .ramp
-                    .as_ref()
-                    .is_some_and(|ramp| ramp.stops.len() > 2 || ramp.interpolation != Interpolation::Linear)
+                if toon.class.as_deref() == Some("face")
+                    && !toon.channels.contains_key("face.threshold")
+                    && program.reads.inputs.contains("face_threshold")
+                {
+                    note("missing face.threshold, using the regional ramp");
+                }
+                if !program.reads.material.contains("regional_ramp")
+                    && toon.ramp.as_ref().is_some_and(|ramp| {
+                        ramp.stops.len() > 2 || ramp.interpolation != kata_model::Interpolation::Linear
+                    })
                 {
                     note("the ramp is drawn linearly between its first and last stops");
                 }
-                if toon
-                    .outline
-                    .as_ref()
-                    .is_some_and(|outline| outline.mode != OutlineMode::None)
+                if program.pass("hull").is_none()
+                    && toon
+                        .outline
+                        .as_ref()
+                        .is_some_and(|outline| outline.mode != OutlineMode::None)
                 {
                     note("the outline is not drawn");
                 }
@@ -171,28 +185,6 @@ pub fn matches_name(pattern: &str, text: &str) -> bool {
         .map(|(at, _)| &text[..at])
         .chain([text])
         .any(|prefix| glob(pattern, prefix))
-}
-
-const IGNORED: [(&str, &str); 4] = [
-    ("normalTexture", "the normal map"),
-    ("occlusionTexture", "the occlusion map"),
-    ("emissiveTexture", "the emission texture"),
-    (
-        "pbrMetallicRoughness.metallicRoughnessTexture",
-        "the metallic-roughness texture",
-    ),
-];
-
-fn active(json: &Value, field: &str) -> bool {
-    field
-        .split('.')
-        .try_fold(json, |value, key| value.get(key))
-        .is_some_and(|value| match value {
-            Value::Array(items) => items.iter().any(|item| item.as_f64() != Some(0.0)),
-            Value::String(mode) => mode != "none",
-            Value::Null => false,
-            _ => true,
-        })
 }
 
 fn vertex_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {

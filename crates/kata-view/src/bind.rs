@@ -1,6 +1,6 @@
 //! What a program's inputs take from each material, and what each material has that the program leaves unread.
 
-use kata_model::{Component, Material, Origin, TextureRef, Toon, registry};
+use kata_model::{Component, Interpolation, Material, Origin, Stop, TextureRef, Toon, registry};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -86,6 +86,7 @@ pub fn bind<'a>(input: &Input, material: Option<&'a Material>, base: [f32; 4]) -
             )
         },
     );
+    let def = registry().channels.get(&input.semantic);
     let mut values = [0.0; 4];
     let numbers = value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
     for (slot, number) in values.iter_mut().zip(&numbers) {
@@ -96,8 +97,25 @@ pub fn bind<'a>(input: &Input, material: Option<&'a Material>, base: [f32; 4]) -
             .unwrap_or_default() as f32;
         *slot = number;
     }
-    let def = registry().channels.get(&input.semantic);
-    let texture = material.and_then(|material| material.toon.as_ref()?.channels.get(&input.semantic)?.texture.as_ref());
+    if let Some(index) = def.and_then(|d| d.choices.iter().position(|name| Some(name.as_str()) == value.as_str())) {
+        values[0] = f32::from(u16::try_from(index).expect("registry choice"));
+    }
+    let texture = material.and_then(|m| match input.semantic.as_str() {
+        "emission" => m.emissive_texture.as_ref(),
+        "normal" => m.normal_texture.as_ref(),
+        "occlusion" => m.occlusion_texture.as_ref(),
+        "metallic_roughness" => m.pbr_metallic_roughness.as_ref()?.metallic_roughness_texture.as_ref(),
+        _ => m.toon.as_ref()?.channels.get(&input.semantic)?.texture.as_ref(),
+    });
+    let texture = texture.or_else(|| {
+        channel.as_ref()?.base_tint?;
+        material?.pbr_metallic_roughness.as_ref()?.base_color_texture.as_ref()
+    });
+    let source = if texture.is_some() && def.is_some_and(|d| d.core) {
+        Source::Material
+    } else {
+        source
+    };
     let component = channel
         .as_ref()
         .and_then(|channel| channel.component)
@@ -148,13 +166,31 @@ pub fn coverage(name: &str, material: &Material, program: &Program, fallback: [f
         }
     }
     if let Some(toon) = &material.toon {
-        let read = |semantic: &str| program.manifest.inputs.values().any(|input| input.semantic == semantic);
+        let read = |semantic: &str| {
+            reads
+                .inputs
+                .iter()
+                .any(|key| program.manifest.inputs[key].semantic == semantic)
+                || (reads.material.contains("regional_ramp")
+                    && toon
+                        .ramp
+                        .iter()
+                        .flat_map(|r| r.stops.iter().chain(r.rows.values().flat_map(|row| &row.stops)))
+                        .any(|stop| stop.color == semantic || stop.cool.as_deref() == Some(semantic)))
+                || (program.pass("hull").is_some() && semantic == "outline.size")
+                || (program.pass("cornea").is_some()
+                    && matches!(semantic, "stencil_bit" | "hair_occluder" | "eye.blend"))
+                || matches!(semantic, "order.queue_offset" | "order.z_write")
+        };
         for (channel, value) in &toon.channels {
             let default = registry().channels.get(channel).and_then(|def| def.default.as_ref());
             let set = value.texture.is_some() || value.base_tint.is_some() || value.value.as_ref() != default;
             if set && !read(channel) {
                 unread.push(channel.clone());
             }
+        }
+        if toon.outline.is_some() && program.pass("hull").is_none() {
+            unread.push("outline".into());
         }
         if toon.ramp.is_some() && !reads.material.contains("ramp") {
             unread.push("ramp".to_owned());
@@ -202,4 +238,52 @@ pub fn ramp(material: Option<&Material>) -> [f32; 2] {
     let toon = material.and_then(|material| material.toon.as_ref()).unwrap_or(&empty);
     let stops = &registry().ramp(toon).0.stops;
     [stops[0].at, stops[stops.len() - 1].at]
+}
+
+/// Pack sparse row headers followed by triples (position and sources, warm, cool).
+/// Source 0 is the constant, 1 the shaded texel, 2 the base texel, 3 a base tint, 4 the mid texel.
+pub fn rows(material: Option<&Material>) -> Vec<[f32; 4]> {
+    let empty = Toon::default();
+    let toon = material.and_then(|m| m.toon.as_ref()).unwrap_or(&empty);
+    let ramp = registry().ramp(toon).0;
+    let number = f32::from_bits;
+    let index = |n| number(u32::try_from(n).expect("buffer index fits"));
+    let mut data = vec![[0.; 4]; ramp.rows.len() + 2];
+    data[0][0] = index(ramp.rows.len() + 1);
+    let mut append = |slot: usize, id: u32, stops: &[Stop], mode: Interpolation| {
+        let interpolation = match mode {
+            Interpolation::Linear => 0.,
+            Interpolation::Smooth => 1.,
+            Interpolation::Step => 2.,
+        };
+        data[slot] = [number(id), index(data.len()), index(stops.len()), interpolation];
+        for stop in stops {
+            let color = |name: &str| match name {
+                "shade" => (1., [0.; 4]),
+                "base" => (2., [0.; 4]),
+                "mid" => (4., [0.; 4]),
+                _ => {
+                    let ch = registry().resolve(toon, name).map_or_default(|v| v.channel);
+                    if let Some([r, g, b]) = ch.base_tint {
+                        return (3., [r, g, b, 1.]);
+                    }
+                    let mut color = [0.; 4];
+                    if let Some(Value::Array(rgb)) = ch.value {
+                        for (v, component) in color.iter_mut().zip(rgb) {
+                            *v = serde_json::from_value(component).unwrap_or_default();
+                        }
+                    }
+                    (0., color)
+                }
+            };
+            let (a, warm) = color(&stop.color);
+            let (b, cool) = stop.cool.as_deref().map_or((a, warm), color);
+            data.extend([[stop.at, a, b, 0.], warm, cool]);
+        }
+    };
+    append(1, 0, &ramp.stops, ramp.interpolation);
+    for (i, (&id, row)) in ramp.rows.iter().enumerate() {
+        append(i + 2, id, &row.stops, row.interpolation);
+    }
+    data
 }

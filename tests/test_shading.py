@@ -65,14 +65,23 @@ def scene() -> kata.Character:
 def digest(render: kata.Render) -> str:
     hashed = hashlib.sha256()
     for name in ("color", "linear", "depth", "normal", "id"):
-        hashed.update(render.channels[name].tobytes())
+        pixels = render.channels[name]
+        if name == "color":
+            # The original preview overwrote even visible BLEND texels below the picking cutoff.
+            # Compare that historical projection. The linear channel still checks every pixel.
+            pixels = pixels.copy()
+            pixels[render.channels["id"][..., 0] < 0, :3] = 102
+        hashed.update(pixels.tobytes())
     return hashed.hexdigest()
 
 
 def test_the_bundled_recipes_render_as_before_the_light_rig_and_the_shading_abi() -> None:
     character = scene()
     found = {
-        name: digest(kata.render(character, recipe, size=(48, 48), backend="cpu")) for name, recipe in RECIPES.items()
+        name: digest(
+            kata.render(character, recipe, shading="clay" if name == "clay" else "toon", size=(48, 48), backend="cpu")
+        )
+        for name, recipe in RECIPES.items()
     }
     assert found == PINNED
 
@@ -120,13 +129,13 @@ def test_an_agent_program_from_a_file_runs_on_the_same_abi_as_the_built_ins() ->
     drawn = kata.render(character, "closeup", shading=rim, size=(32, 32), backend="cpu", channels=["linear"])
     toon = kata.render(character, "closeup", size=(32, 32), backend="cpu", channels=["linear"])
     assert drawn.summary["program"]["name"] == "studio.rim"
-    assert toon.summary["program"]["name"] == "toon"
+    assert toon.summary["program"]["name"] == "hybrid"
     assert drawn.channels["linear"].tobytes() != toon.channels["linear"].tobytes()
     shading = kata.default_shading()
     assert (shading["abi"], shading["default"], sorted(shading["programs"])) == (
         "kata.shading/1",
-        "toon",
-        ["clay", "flat", "toon"],
+        "hybrid",
+        ["cel", "clay", "flat", "hybrid", "pbr", "toon"],
     )
     for program in shading["programs"].values():
         assert kata.load_shading(program["manifest"], program["source"])["manifest"] == program["manifest"]
@@ -186,7 +195,7 @@ def test_coverage_lists_what_the_program_leaves_unread_and_the_defaults_it_takes
     character = scene().with_material(
         "skin", SKIN | {"toon": SKIN["toon"] | {"channels": {"shadow_bias": {"value": 0.2}}}}
     )
-    toon = kata.render(character, "front", size=(16, 16), backend="cpu", channels=["id"])
+    toon = kata.render(character, "front", shading="toon", size=(16, 16), backend="cpu", channels=["id"])
     skin = next(entry for entry in toon.summary["coverage"] if entry["material"] == "skin")
     assert {"semantic": "shadow_bias", "reason": "unread"} in skin["losses"]
     assert [(entry["semantic"], entry["source"]) for entry in skin["defaults"]] == [("shade", "class")]
@@ -197,8 +206,8 @@ def test_coverage_lists_what_the_program_leaves_unread_and_the_defaults_it_takes
     clay = kata.render(character, "front", shading="clay", size=(16, 16))
     skin = next(entry for entry in clay.summary["coverage"] if entry["material"] == "skin")
     assert [loss["semantic"] for loss in skin["losses"]] == ["shadow_bias", "ramp"]
-    with pytest.raises(ValueError, match="no shading program cel; built-in: clay, flat, toon"):
-        kata.render(character, "front", shading="cel", size=(16, 16))
+    with pytest.raises(ValueError, match="no shading program missing; built-in: clay, flat, toon"):
+        kata.render(character, "front", shading="missing", size=(16, 16))
 
 
 def test_the_cli_checks_a_program_and_renders_with_it(
@@ -206,7 +215,7 @@ def test_the_cli_checks_a_program_and_renders_with_it(
 ) -> None:
     checked = cli_json("view", "shading-check", EXAMPLES / "rim.json")
     assert checked["manifest"]["name"] == "studio.rim"
-    assert cli_json("view", "shading")["default"] == "toon"
+    assert cli_json("view", "shading")["default"] == "hybrid"
     out = tmp_path / "rim.png"
     summary = cli_json(
         "view", "render", sample_glb, out, "--recipe=front", f"--shading={EXAMPLES / 'rim.json'}", "--size=[16,16]"

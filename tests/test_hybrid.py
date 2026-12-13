@@ -1,0 +1,160 @@
+import struct
+import zlib
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+from tests.helpers import PNG_MAGIC
+from tests.test_shading import QUAD, png
+
+PLANE = QUAD.replace(uvs=[[0, 0], [1, 0], [0, 1], [1, 1]], material="surface")
+KEY: dict[str, Any] = {
+    "lights": [{"frame": "camera", "direction": [0, 0, 1], "color": [1, 1, 1], "intensity": 1}],
+    "ambient": {"color": [1, 1, 1], "intensity": 0},
+    "time": 0,
+    "seed": 0,
+}
+
+
+def sample(**toon: object) -> kata.Character:
+    return kata.Character().with_material("surface", {"toon": toon}).with_part("panel", PLANE)
+
+
+def draw(c: kata.Character, shader: str = "hybrid", lighting: dict[str, Any] = KEY) -> kata.Render:
+    return kata.render(c, "front", shading=shader, lighting=lighting, size=(48, 48), backend="cpu")
+
+
+def test_sparse_ramp_rows_use_integer_ids_and_interpolate_cool_colors(tmp_path: Path) -> None:
+    stops = [{"at": 0, "color": "shade"}, {"at": 1, "color": "base"}]
+    row = {"stops": [stops[0], {"at": 0.5, "color": "mid", "cool": "studio.cool"}, stops[1]], "interpolation": "smooth"}
+    toon = {
+        "channels": {
+            "class_id": {"texture": {"image": "id"}, "scale": 255},
+            "shadow_bias": {"value": -0.5},
+            "mid": {"value": [1, 0, 0]},
+            "studio.cool": {"value": [0, 0, 1]},
+            "shade": {"value": [0, 0, 0]},
+        },
+        "ramp": {"stops": stops, "rows": {"7": row}},
+    }
+    c = (
+        sample()
+        .with_image("id", png([[(0, 0, 0, 255), (7, 0, 0, 255)]]), "image/png")
+        .with_material("surface", {"toon": toon})
+    )
+    path = tmp_path / "rows.glb"
+    c.save(path)
+    loaded, _ = kata.load(path)
+    assert loaded.materials == c.materials
+    assert set(draw(loaded, "debug.row").channels["linear"][24, 3:-3, 0]) == {0, 7}
+    pixels = draw(loaded, lighting=KEY | {"cool": 0.25}).channels["linear"]
+    np.testing.assert_allclose(pixels[24, 10, :3], 0.5, atol=0.002)
+    np.testing.assert_allclose(pixels[24, 34, :3], [0.75, 0, 0.25], atol=0.002)
+
+
+def test_bias_and_zero_width_ramp() -> None:
+    stops = [{"at": 1, "color": color} for color in ("shade", "base")]
+    for bias, expected in [(-0.1, 0), (0, 1), (0.1, 1)]:
+        c = sample(ramp={"stops": stops}, channels={"shadow_bias": {"value": bias}, "shade": {"value": [0, 0, 0]}})
+        rgb = draw(c).channels["linear"][24, 24, :3]
+        np.testing.assert_allclose(rgb, expected, atol=0.002)
+
+
+def test_face_threshold_survives_sixteen_bit_sampling_and_raw_readback() -> None:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 2, 1, 16, 0, 0, 0, 0)
+    samples = [32768, 32769]
+    image = (
+        PNG_MAGIC
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(b"\0" + struct.pack(">HH", *samples)))
+        + chunk(b"IEND", b"")
+    )
+    texture = {"image": "map", "sampler": {"magFilter": "nearest", "minFilter": "nearest"}}
+    c = (
+        sample()
+        .with_image("map", image, "image/png")
+        .with_material("surface", {"toon": {"channels": {"face.threshold": {"texture": texture}}}})
+    )
+    data = draw(c, "debug.face.threshold").channels["linear"]
+    np.testing.assert_allclose(data[24, [10, 36], 0] * 65535, samples, atol=0.01)
+
+
+def test_face_chart_and_locked_light_sweep(tmp_path: Path) -> None:
+    c = sample()
+    edited = kata.face_threshold(c, "panel", settings={"resolution": 64, "nose_shadow": 0, "cheek": 0})
+    path = tmp_path / "face.glb"
+    edited.save(path)
+    loaded, _ = kata.load(path)
+    assert loaded.images == edited.images
+    assert "TEXCOORD_1" in loaded.part("panel").attributes
+    np.testing.assert_array_equal(loaded.part("panel").uvs, c.part("panel").uvs)
+    sheet, report = kata.light_sweep(loaded, "panel", "front", size=(48, 48), backend="cpu")
+    assert struct.unpack_from(">II", sheet, 16) == (7 * 48, 2 * 48)
+    curve = np.array([p["shadow"] for p in report["curve"]]).reshape(2, 7)
+    np.testing.assert_allclose(curve, curve[:, ::-1], atol=0.01)
+    assert np.all(np.diff(curve[:, 3:]) >= 0)
+    assert curve[0, -1] == pytest.approx(0.5, abs=0.01)
+
+
+def cylinder() -> kata.Character:
+    n = 64
+    ring = np.arange(n) * 2 * np.pi / n
+    positions = [[np.sin(a), y, np.cos(a)] for y in (-1, 1) for a in ring]
+    faces = [[i, (i + 1) % n, i + n] for i in range(n)] + [[(i + 1) % n, (i + 1) % n + n, i + n] for i in range(n)]
+    mesh = kata.Part(positions, faces, regions={"all": list(range(n * 2))}, material="surface")
+    return sample(outline={"mode": "hull", "width": 2 / 192}).with_part("panel", mesh)
+
+
+@pytest.mark.parametrize(("fov", "radius"), [(20, 2), (45, 2), (55, 4)])
+def test_hull_is_two_pixels_and_never_changes_geometry(fov: int, radius: int) -> None:
+    c = kata.outline_normals(cylinder(), "panel")
+    recipe = {
+        "base": "front",
+        "projection": {"perspective": {"fov": fov}},
+        "target": {"point": {"at": [0, 0, 0], "radius": radius}},
+    }
+
+    def image(model: kata.Character, shader: str) -> kata.Render:
+        return kata.render(model, recipe, shading=shader, size=(256, 192), backend="cpu")
+
+    r = image(c, "hybrid")
+    flat = image(c, "flat")
+    for semantic in ("normal", "depth", "id"):
+        np.testing.assert_array_equal(r.channels[semantic], flat.channels[semantic])
+
+    def outside(render: kata.Render) -> int:
+        mask = render.channels["id"][96, :, 0] == -1
+        return int(np.sum(mask & (render.channels["color"][96, :, 0] != 102)))
+
+    assert outside(r) == 4
+    assert outside(image(kata.outline_normals(c, "panel", widths={"all": 0}), "hybrid")) == 0
+
+
+def test_eye_layers_stencil_and_low_opacity_blend() -> None:
+    eye = sample(
+        channels={"eye.layer": {"value": "iris"}, "eye.see_through_hair": {"value": 1}, "eye.screen": {"value": 1}}
+    )
+    behind = draw(eye)
+    assert behind.channels["linear"][15, 17, 0] > 1
+    hair = {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1]}, "toon": {"class": "hair"}}
+    cover = eye.with_material("hair", hair).with_part(
+        "hair", PLANE.replace(positions=PLANE.positions + np.array([0, 0, 0.01]), material="hair")
+    )
+    assert draw(cover).channels["linear"][24, 24, 0] > 0.85
+    other = cover.with_material("hair", hair | {"toon": {"class": "hair", "channels": {"stencil_bit": {"value": 1}}}})
+    assert draw(other).channels["linear"][24, 24, 0] == 0
+    shadow = {
+        "alphaMode": "BLEND",
+        "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.25]},
+        "toon": {"class": "eye", "channels": {"eye.layer": {"value": "lid_shadow"}}},
+    }
+    layered = cover.with_material("hair", shadow)
+    r = draw(layered)
+    assert r.channels["linear"][24, 24, 0] == pytest.approx(0.75 * behind.channels["linear"][24, 24, 0], abs=0.002)
+    assert r.channels["id"][24, 24, 0] == 1

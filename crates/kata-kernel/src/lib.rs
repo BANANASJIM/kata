@@ -489,3 +489,23 @@ fn skinned(mesh: &Mesh, values: &[[f32; 3]], skinning: &[Mat4], apply: fn(&Mat4,
         })
         .collect()
 }
+
+/// Carry extra bind-space directions through the same skin as the mesh, leaving scalar and UV data alone.
+pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str]) {
+    let matrices = skinning(tree);
+    if matrices.is_empty() {
+        return;
+    }
+    let inverse = normal_matrices(&matrices);
+    for mesh in tree.parts.values_mut() {
+        for name in normals.iter().chain(tangents) {
+            let Some(attr) = mesh.attributes.get(*name).filter(|a| a.width == 3) else {
+                continue;
+            };
+            let transforms = if normals.contains(name) { &inverse } else { &matrices };
+            let (triples, _) = attr.values.as_chunks::<3>();
+            let values = skinned(mesh, triples, transforms, Mat4::transform_vector3);
+            mesh.attributes.get_mut(*name).expect("direction").values = values.as_flattened().into();
+        }
+    }
+}

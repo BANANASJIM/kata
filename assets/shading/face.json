@@ -1,0 +1,10 @@
+{
+  "resolution": 512,
+  "detail": 1,
+  "nose": "nose.tip",
+  "nose_height": 0.35,
+  "nose_radius": 0.045,
+  "nose_shadow": 0.14,
+  "cheek": 0.26,
+  "contours": [[0, -1.4], [30, -0.81], [60, -0.55], [90, 0], [120, 0.55], [150, 0.81], [180, 1.4]]
+}

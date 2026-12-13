@@ -808,6 +808,22 @@ pub fn view_through(
         };
     }
     let mut normals = kata_kernel::evaluate_normals(tree);
+    let mut shaded;
+    let tree = if tree.parts.values().any(|m| {
+        ["_HAIR_HIGHLIGHT", "_KATA_OUTLINE_NORMAL", "_KATA_SHADING_NORMAL"]
+            .iter()
+            .any(|n| m.attributes.contains_key(*n))
+    }) {
+        shaded = tree.clone();
+        kata_kernel::skin_directions(
+            &mut shaded,
+            &["_KATA_OUTLINE_NORMAL", "_KATA_SHADING_NORMAL"],
+            &["_HAIR_HIGHLIGHT"],
+        );
+        &shaded
+    } else {
+        tree
+    };
     let geometry = positions
         .into_iter()
         .map(|(path, positions)| {

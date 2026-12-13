@@ -1,13 +1,14 @@
 @fragment
 fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location(0) vec4<f32> {
-    let base = kata_base(in.uv);
-    if !kata_drawn(base.a) {
+    let base = kata_base(kata_base_uv(in));
+    if !kata_drawn(base.a) || (IS_HULL && in.width <= 0.0) {
         discard;
     }
     let normal = normalize(in.normal);
     let perspective = kata_host.params.y > 0.5;
     let view = select(kata_host.forward.xyz, normalize(in.world - kata_host.eye.xyz), perspective);
-    let facing = select(normal, -normal, dot(normal, view) > 0.0);
+    let art = normalize(in.art);
+    let facing = select(art, -art, dot(art, view) > 0.0);
     var ctx: ShadingContext;
     ctx.eye = kata_host.eye.xyz;
     ctx.view_dir = -view;
@@ -23,8 +24,11 @@ fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location
     ctx.head = Frame(kata_host.head[0].xyz, kata_host.head[1].xyz, kata_host.head[2].xyz);
     ctx.time = kata_host.clock.x;
     ctx.seed = u32(kata_host.clock.y);
+    ctx.cool = kata_host.clock.z;
+    ctx.crown = kata_host.crown;
+    ctx.resolution = kata_host.viewport.xy;
     let pbr = kata_material.pbr;
     let surface = Surface(base, facing, pbr.x, pbr.y, kata_material.emissive.rgb, kata_material.emissive.w > 0.5);
-    let result = ENTRY(Geometry(in.world, normal, in.uv, in.clip.xy, in.part, face), surface, ctx);
-    return vec4<f32>(result.color, select(1.0, result.alpha, u32(kata_material.alpha.x) == 2u));
+    let result = ENTRY(Geometry(in.world, normal, in.uv, in.clip.xy + kata_host.viewport.zw, in.part, face, in.uv1, in.flow, in.across, kata_base_uv(in)), surface, ctx);
+    return vec4<f32>(result.color, select(1.0, result.alpha, !IS_SURFACE || u32(kata_material.alpha.x) == 2u));
 }

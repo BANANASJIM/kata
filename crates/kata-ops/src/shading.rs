@@ -29,7 +29,7 @@ const MANIFEST: Param = param(
      name, source: the WGSL file name, used in diagnostics, inputs: {name: {semantic: a registry channel or your \
      own (studio.*), type: f32 | vec2 | vec3 | vec4 | u32 | i32 | bool, default (required where the registry has \
      none), range, and for your own channels colorSpace, component, sampling}}, params: {name: {type, default}}, \
-     passes: [{id, entry}]}; an input is read as read_<name>(uv), a param as params.<name>",
+     passes: [{id, entry}] starting with surface, optional hull (also defines extrude(uv0,uv1) returning width and depth offset), cornea and reveal. Read input with read_<name>(uv_<name>(g)), presence with has_<name>(), a param with params.<name>. raw uses float32 with no blending",
 )
 .of(Ty::Union(&[Ty::File, Ty::Object("Manifest")]));
 const SOURCE: Param = param(
@@ -68,6 +68,9 @@ pub fn default_shading() -> Result<Value, Error> {
     Ok(json!({
         "abi": ABI,
         "abi_source": ABI_SOURCE,
+        "debug":kata_view::DEBUG,
+        "face":settings(threshold::FACE,None)?,
+        "sweep":settings(SWEEP,None)?,
         "lights": LIGHTS,
         "default": bundle["options"]["shading"]["program"],
         "programs": programs,
@@ -88,4 +91,237 @@ pub fn load_file(manifest: &Path) -> Result<Program, Error> {
         None => String::new(),
     };
     Ok(Program::load(&value, &source)?)
+}
+
+use crate::spec::{CHARACTER, MAPPING, PATH};
+use crate::{Edit, Overrides, Receipt, input, part, view_through, with_image, with_material, with_part};
+use kata_model::{Attribute, ChannelValue, EDIT_TY, Image, PartTree, Sampler, TextureRef, Wrap};
+use kata_view::{Aim, LightingChoice, Recipe, Tile, threshold};
+
+const SWEEP: &str = include_str!("../../../assets/shading/sweep.json");
+const RECIPE: Param =
+    param("recipe", "fixed camera recipe name or value, as for render").of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]));
+const SIZE: Param = param("size", "tile width and height in pixels")
+    .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+    .optional()
+    .keyword();
+const BACKEND: Param = param("backend", "same Vulkan backend as render")
+    .of(Ty::Choice(&["auto", "cpu"]))
+    .optional()
+    .keyword();
+
+pub const FACE_THRESHOLD: OpSpec=op(
+    "face_threshold",
+    "Generate a linear 16-bit angular shadow map and bind a private face material. Keeps the original UV chart and other users of the material.",
+    &[CHARACTER,PATH,param("settings","Override default_shading()['face']. contours are [absolute yaw degrees, shadow edge in half widths from the nose]. nose is a landmark name, nose_height its fallback fraction from the bottom. nose_radius, nose_shadow and cheek shape the boundary. resolution is the PNG side in pixels.").of(Ty::Object("FaceThreshold")).optional().keyword()],
+    &["parts","images","materials"]
+).returns(EDIT_TY).errors(&["unknown_part","invalid_input","render","bundled_data"]);
+
+pub const OUTLINE_NORMALS:OpSpec=op("outline_normals","Bake angle-weighted normals across equal positions in one part. Optional region multipliers write _KATA_OUTLINE_WIDTH, smallest wins at shared vertices.",
+    &[CHARACTER,PATH,param("widths","region to width multiplier. None preserves existing widths").of(Ty::Map(&Ty::Float)).optional().keyword()],&["parts"]
+).returns(EDIT_TY).errors(&["unknown_part","invalid_input"]);
+
+pub const LIGHT_SWEEP:OpSpec=op("light_sweep","Return (PNG contact sheet, report) for a fixed camera with one row per pitch. The shadow fraction is mean hybrid shadow weight on visible pixels of path.",
+    &[CHARACTER,PATH,RECIPE,SIZE,BACKEND,MAPPING.optional().keyword(),param("settings","Override default_shading()['sweep'] with yaw and pitch lists in degrees, lighting rig name or value, size. The first light rotates.").of(Ty::Object("LightSweep")).optional().keyword()],
+    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["unknown_part","invalid_input","render","bundled_data","unknown_name"]);
+
+fn settings(data: &str, overrides: Option<Map<String, Value>>) -> Result<Value, Error> {
+    let mut result: Map<_, _> = bundled("shading", data)?;
+    result.extend(overrides.unwrap_or_default());
+    Ok(Value::Object(result))
+}
+
+pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String, Value>>) -> Result<Edit, Error> {
+    let mut mesh = part(tree, path)?.clone();
+    let options = settings(threshold::FACE, overrides)?;
+    let face: threshold::Face = crate::modeling::typed("settings", &options)?;
+    let (uv, png) = face.chart(&mesh)?;
+    let image_name = format!("{path}.threshold");
+    let name = format!("{path}.face");
+    let mut material = mesh
+        .material
+        .as_ref()
+        .and_then(|n| tree.materials.get(n))
+        .cloned()
+        .unwrap_or_default();
+    let toon = material.toon.get_or_insert_default();
+    let generated = toon
+        .channels
+        .get("face.threshold")
+        .and_then(|c| c.texture.as_ref())
+        .filter(|t| t.image == image_name);
+    let coord = generated
+        .and_then(|t| t.tex_coord)
+        .unwrap_or_else(|| u32::from(mesh.uvs.is_some()));
+    if coord == 0 {
+        mesh.uvs = Some(uv.into());
+    } else {
+        if mesh.attributes.contains_key("TEXCOORD_1") && generated.is_none() {
+            return Err(input(
+                "face chart needs one available UV set; both TEXCOORD_0 and TEXCOORD_1 are in use",
+            ));
+        }
+        mesh.attributes.insert(
+            "TEXCOORD_1".into(),
+            Attribute {
+                width: 2,
+                values: uv.into_flattened().into(),
+            },
+        );
+    }
+    let clamp = Some(Wrap::ClampToEdge);
+    let texture = TextureRef {
+        tex_coord: Some(coord),
+        sampler: Some(Sampler {
+            wrap_s: clamp,
+            wrap_t: clamp,
+            ..Sampler::default()
+        }),
+        ..TextureRef::new(image_name.clone())
+    };
+    toon.class = Some("face".into());
+    toon.channels.insert(
+        "face.detail".into(),
+        ChannelValue {
+            value: Some(json!(face.detail)),
+            ..ChannelValue::default()
+        },
+    );
+    toon.channels.insert(
+        "face.threshold".into(),
+        ChannelValue {
+            texture: Some(texture),
+            ..ChannelValue::default()
+        },
+    );
+    mesh.material = Some(name.clone());
+    let after = with_image(
+        tree,
+        &image_name,
+        Image {
+            mime_type: "image/png".into(),
+            data: png.into(),
+        },
+    )?;
+    let after = with_part(&with_material(&after, &name, material)?, path, mesh)?;
+    let mut receipt = Receipt::new(FACE_THRESHOLD.name, tree, &after);
+    receipt.extras.insert("settings".into(), options);
+    receipt.extras.insert(
+        "binding".into(),
+        json!({"image":image_name,"material":name,"texCoord":coord}),
+    );
+    Ok(receipt.into_edit(after))
+}
+
+pub fn outline_normals(
+    tree: &PartTree,
+    path: &str,
+    widths: Option<std::collections::BTreeMap<String, f32>>,
+) -> Result<Edit, Error> {
+    let mut mesh = part(tree, path)?.clone();
+    let normals = kata_view::smooth_normals(&mesh.positions, &mesh.indices);
+    mesh.attributes.insert(
+        "_KATA_OUTLINE_NORMAL".into(),
+        Attribute {
+            width: 3,
+            values: normals.as_flattened().into(),
+        },
+    );
+    if let Some(widths) = widths {
+        let mut values = vec![f32::INFINITY; mesh.positions.len()];
+        for (name, width) in widths {
+            let faces = mesh
+                .regions
+                .get(&name)
+                .ok_or_else(|| input(format!("no region {name} in {path}")))?;
+            for &i in faces.iter() {
+                for v in mesh.indices[i as usize] {
+                    values[v as usize] = values[v as usize].min(width);
+                }
+            }
+        }
+        for x in &mut values {
+            if x.is_infinite() {
+                *x = 1.;
+            }
+        }
+        mesh.attributes.insert(
+            "_KATA_OUTLINE_WIDTH".into(),
+            Attribute {
+                width: 1,
+                values: values.into(),
+            },
+        );
+    }
+    let after = with_part(tree, path, mesh)?;
+    Ok(Receipt::new(OUTLINE_NORMALS.name, tree, &after).into_edit(after))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sweep {
+    lighting: LightingChoice,
+    yaw: Vec<f32>,
+    pitch: Vec<f32>,
+    size: [u32; 2],
+}
+
+pub fn light_sweep(
+    tree: &PartTree,
+    path: &str,
+    recipe: &Recipe,
+    mut request: Overrides,
+    overrides: Option<Map<String, Value>>,
+) -> Result<(Vec<u8>, Value), Error> {
+    part(tree, path)?;
+    let sweep: Sweep = crate::modeling::typed("settings", &settings(SWEEP, overrides)?)?;
+    if sweep.yaw.is_empty() || sweep.pitch.is_empty() {
+        return Err(input("supply at least one yaw and pitch"));
+    }
+    let mut rig = match sweep.lighting {
+        LightingChoice::Given(rig) => rig,
+        LightingChoice::Named(name) => Box::new(
+            bundled::<crate::Bundle>("recipes", RECIPES)?
+                .options
+                .lighting
+                .remove(&name)
+                .ok_or_else(|| input(format!("unknown lighting rig {name}")))?,
+        ),
+    };
+    let mut camera = None;
+    request.size = request.size.or(Some(sweep.size));
+    let mut tiles = Vec::new();
+    let mut curve = Vec::new();
+    for &pitch in &sweep.pitch {
+        for &yaw in &sweep.yaw {
+            rig.lights
+                .first_mut()
+                .ok_or_else(|| input("lighting needs a key light"))?
+                .direction = Aim::Angles { yaw, pitch };
+            request.lighting = Some(LightingChoice::Given(rig.clone()));
+            let image = view_through(tree, recipe.clone(), &request, None, camera.as_ref())?;
+            let camera = camera.get_or_insert(image.camera);
+            tiles.push(Tile::new(image.size, &image.color));
+            let mut debug = recipe.clone();
+            debug.shading = Some("debug.shadow".into());
+            let weights = view_through(tree, debug, &request, None, Some(camera))?;
+            let mut sum = 0.;
+            let mut pixels = 0u32;
+            for (id, rgb) in weights.id.iter().zip(&weights.linear) {
+                if usize::try_from(id[0])
+                    .ok()
+                    .and_then(|i| weights.parts.get(i))
+                    .is_some_and(|p| p.as_str() == path)
+                {
+                    sum += f64::from(rgb[0]);
+                    pixels += 1;
+                }
+            }
+            curve.push(json!({"yaw":yaw,"pitch":pitch,"pixels":pixels,"shadow":(pixels!=0).then(||sum/f64::from(pixels)),"key":image.lit.lights[0]}));
+        }
+    }
+    Ok((
+        kata_view::sheet(&tiles, sweep.yaw.len(), 0)?,
+        json!({"path":path,"camera":camera,"curve":curve}),
+    ))
 }

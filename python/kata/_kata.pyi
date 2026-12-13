@@ -49,6 +49,7 @@ __all__ = [
     "face_rig",
     "face_sheet",
     "feature_recipe",
+    "face_threshold",
     "follow",
     "garment_drape",
     "garment_edit",
@@ -61,10 +62,12 @@ __all__ = [
     "intersecting_faces",
     "layer_bind",
     "layer_check",
+    "light_sweep",
     "limit_weights",
     "load",
     "load_shading",
     "merge_weights",
+    "outline_normals",
     "pack_weights",
     "param_check",
     "param_fit",
@@ -515,6 +518,18 @@ def review_turnaround(
 ) -> tuple[bytes, dict[str, Any]]: ...
 def default_shading() -> dict[str, Any]: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
+def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
+def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...
+def light_sweep(
+    character: Character,
+    path: str,
+    recipe: str | Mapping[str, Any],
+    *,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    settings: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,
     new: Character,
