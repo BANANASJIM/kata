@@ -18,7 +18,7 @@ use crate::{Edit, Error, closest_points, generation_receipt, input, modeling::st
 pub const BIND: OpSpec = op(
     "layer_bind",
     "Bind a UV strip along landmark curves or bind an existing mesh to a driver surface. Keeps material and layer. \
-     Replaces skin, morphs and expression binds on path. Rebuilds from the saved recipe on deform and param edits",
+     Replaces skin by default, morphs and expression binds on path. Rebuilds from the saved recipe on deform and param edits",
     &[CHARACTER, PATH, param("layer",
         "JSON object (file in CLI): {driver: PATH, rows: [{curve: landmark chain prefix, offsets: [[x,y,z],...], v}], \
          responses: {expression: [[dx,dy,dz],...]}}. At least two rows, one offset per mark or one for all. \
@@ -27,6 +27,7 @@ pub const BIND: OpSpec = op(
          at is normalized material arc length (scalar or per vertex). Keep existing offsets or give offsets or an origin \
          to place there. Optional seat: {axis: outward XYZ, clearance in m} slides the complete mesh as a unit to first contact \
          with the driver or its region on every bind. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
+         On existing geometry, keep_skin: true preserves authored joints and weights through all rebinds. \
          Optional morphs lists driver targets to inherit, default all. None replays part.source.params.layer")
         .of(Ty::Object("Layer")).unit("offsets and deltas in model-space m, v in UV units").optional()],
     &["<path>/*","mapping/expressions","<dependent layers>/*"],
@@ -58,6 +59,8 @@ struct Layer {
     seam: Option<Seam>,
     #[serde(skip_serializing_if = "Option::is_none")]
     seat: Option<kata_garment::seat::Seat>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_skin: bool,
     driver: SemanticPath,
     #[serde(default)]
     rows: Vec<Row>,
@@ -201,7 +204,8 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     let (mut mesh, anchors) = if layer.rows.is_empty() {
         surface(tree, path, &mut layer)?
     } else {
-        if layer.seat.is_some()
+        if layer.keep_skin
+            || layer.seat.is_some()
             || layer.seam.is_some()
             || !layer.anchors.is_empty()
             || !layer.offsets.is_empty()
@@ -218,7 +222,9 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     if layer.rows.is_empty() {
         mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
     }
-    bind_skin(&mut mesh, driver, &anchors, layer.seam.is_some())?;
+    if !layer.keep_skin {
+        bind_skin(&mut mesh, driver, &anchors, layer.seam.is_some())?;
+    }
     let inherit = |name: &String| layer.morphs.as_ref().is_none_or(|names| names.contains(name));
     if let Some(name) = layer
         .morphs

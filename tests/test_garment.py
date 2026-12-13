@@ -424,3 +424,23 @@ def test_shape_rest_changes_ease_without_changing_material() -> None:
     assert fitted.receipt["fit"]["panels"]["p"]["mass_kg"] == c.receipt["fit"]["panels"]["p"]["mass_kg"]
     with pytest.raises(ValueError, match="shape_rest"):
         kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"shape_rest": [1.1, 0]}}}})
+
+
+def test_trim_can_keep_its_own_skin_and_replay_seam_attachment(tmp_path: Path) -> None:
+    dress = kata.garment_drape(sample(), "dress", gathered())
+    pin = dress.part("hair.tail")
+    seam = {"id": "join", "at": [0, 0.15, 0.9, 1]}
+    bound = kata.layer_bind(dress, "hair.tail", {"driver": "dress", "seam": seam, "keep_skin": True})
+    path = tmp_path / "hand-weighted.glb"
+    bound.save(path)
+    replayed = kata.layer_bind(kata.load(path)[0], "hair.tail")
+    panels = gathered()["panels"]
+    for cut in panels.values():
+        for row in cut["rows"]:
+            for point in row:
+                point[2] += 0.02
+    patch = {"panels": panels}
+    moved = kata.garment_edit(replayed, "dress", {"patch": patch}).part("hair.tail")
+    np.testing.assert_array_equal(moved.joints, pin.joints)
+    np.testing.assert_array_equal(moved.weights, pin.weights)
+    np.testing.assert_allclose(moved.positions[:, 2], 0.02, atol=1e-6)
