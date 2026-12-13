@@ -158,6 +158,12 @@ const VERBS: &[Verb] = &[
         flags: &["pose", "mapping"],
     },
     Verb {
+        words: "model verify",
+        ops: &["verify", "load"],
+        positional: &["old", "new"],
+        flags: &["expect", "check", "format"],
+    },
+    Verb {
         words: "skeleton get",
         ops: &["skeleton", "load"],
         positional: &["file"],
@@ -238,16 +244,20 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
 ];
 
+const STDIO: &str = "-";
+
 const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, or rendering failed (no usable Vulkan adapter, or PNG encoding)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout";
+  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout
+  4  model verify: the expectation was not met; the verdict is on stdout";
 
 enum Failure {
     Usage(String),
     Ops(Error),
     Found(String),
+    Unmet(String),
 }
 
 impl From<Error> for Failure {
@@ -269,6 +279,7 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(output) => print(output, 0),
         Err(Failure::Found(output)) => print(output, 3),
+        Err(Failure::Unmet(output)) => print(output, 4),
         Err(Failure::Usage(message) | Failure::Ops(Error::Input(message))) => fail(2, "usage", message),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
@@ -276,18 +287,9 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<String, Failure> {
-    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
-        return Ok(help(args));
-    }
-    let verb = VERBS
-        .iter()
-        .find(|verb| {
-            verb.words
-                .split(' ')
-                .eq(args.iter().take(verb.words.split(' ').count()).map(String::as_str))
-        })
-        .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))?;
+type Split<'a> = (Vec<&'a str>, BTreeMap<&'a str, String>);
+
+fn split<'a>(verb: &Verb, args: &'a [String]) -> Result<Split<'a>, Failure> {
     let mut positional = Vec::new();
     let mut flags = BTreeMap::new();
     for arg in &args[verb.words.split(' ').count()..] {
@@ -308,6 +310,28 @@ fn run(args: &[String]) -> Result<String, Failure> {
     if positional.len() != verb.positional.len() {
         return Err(Failure::Usage(format!("{} takes {}", verb.words, usage(verb))));
     }
+    Ok((positional, flags))
+}
+
+fn run(args: &[String]) -> Result<String, Failure> {
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
+        return Ok(help(args));
+    }
+    let verb = VERBS
+        .iter()
+        .find(|verb| {
+            verb.words
+                .split(' ')
+                .eq(args.iter().take(verb.words.split(' ').count()).map(String::as_str))
+        })
+        .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))?;
+    let (positional, flags) = split(verb, args)?;
+    if matches!(verb.words, "model verify" | "model diff") && positional.iter().all(|file| *file == STDIO) {
+        return Err(Failure::Usage(format!(
+            "{} reads two files and stdin holds only one; give a path for one of them",
+            verb.words
+        )));
+    }
     let load = |file: &str| -> Result<PartTree, Failure> {
         let (tree, report) = kata_ops::load(Path::new(file))?;
         for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
@@ -317,6 +341,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         Ok(tree)
     };
+    let piped = pipes_out(verb, &positional, &flags)?;
     let format = flags.get("format").map_or("json", String::as_str);
     let data = match verb.words {
         "surface profile" | "surface strip" | "skin blend" | "skin merge" => primitives(verb.words, &flags)?,
@@ -355,10 +380,11 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "model convert" => {
             let (tree, report) = kata_ops::load(Path::new(positional[0]))?;
-            kata_ops::save(&tree, Path::new(positional[1]))?;
+            emit(positional[1], &kata_ops::glb(&tree)?)?;
             json!(report)
         }
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
+        "model verify" => return verify(&load(positional[0])?, &load(positional[1])?, &flags, format),
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::from_json("bundled recipes", kata_ops::RECIPES)?,
@@ -376,7 +402,32 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         _ => kata_ops::spec(),
     };
+    if piped {
+        eprintln!("{}", json!({"report": data}));
+        return Ok(String::new());
+    }
     render(&data, format)
+}
+
+fn pipes_out(verb: &Verb, positional: &[&str], flags: &BTreeMap<&str, String>) -> Result<bool, Failure> {
+    let piped = verb
+        .positional
+        .iter()
+        .position(|name| *name == "out")
+        .is_some_and(|at| positional[at] == STDIO);
+    if piped && flags.get("format").is_some_and(|format| format != "json") {
+        return Err(Failure::Usage(format!(
+            "{} with OUT - prints its report as JSON on stderr; --format must be json or omitted",
+            verb.words
+        )));
+    }
+    if piped && std::io::stdout().is_terminal() {
+        return Err(Failure::Usage(format!(
+            "{} would write GLB bytes to the terminal; pipe stdout into a file or another kata command",
+            verb.words
+        )));
+    }
+    Ok(piped)
 }
 
 fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -451,17 +502,40 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     } else {
         kata_ops::garment_shell(tree, path, &parameters(flag, &raw)?)?
     };
-    kata_ops::save(&edited, Path::new(files[1]))?;
+    emit(files[1], &kata_ops::glb(&edited)?)?;
     Ok(kata_ops::generation_receipt(tree, &edited, path, flag, &raw)?)
 }
 
+fn io_failure(file: &str) -> impl FnOnce(std::io::Error) -> Failure {
+    let file = file.to_owned();
+    move |source| Failure::Ops(Error::Io { file, source })
+}
+
 fn write(file: &str, bytes: &[u8]) -> Result<(), Failure> {
-    std::fs::write(file, bytes).map_err(|source| {
-        Failure::Ops(Error::Io {
-            file: file.to_owned(),
-            source,
-        })
-    })
+    std::fs::write(file, bytes).map_err(io_failure(file))
+}
+
+fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
+    if out == STDIO {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(bytes)
+            .and_then(|()| stdout.flush())
+            .map_err(io_failure(out))
+    } else {
+        write(out, bytes)
+    }
+}
+
+fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+    let expect = needed(flags, "expect", "model verify")?;
+    let verdict = kata_ops::verify(old, new, &expect, read_json(flags, "check")?.as_ref())?;
+    let output = render(&records(&verdict), format)?;
+    if verdict.met {
+        Ok(output)
+    } else {
+        Err(Failure::Unmet(output))
+    }
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -482,7 +556,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
     match words {
         "face edit" => {
             let (edited, receipt) = kata_ops::face::edit(tree, &edits()?, &rig)?;
-            kata_ops::save(&edited, Path::new(files[1]))?;
+            emit(files[1], &kata_ops::glb(&edited)?)?;
             Ok(receipt)
         }
         "face displace" => {
@@ -557,14 +631,10 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
             .get(name)
             .ok_or_else(|| Failure::Usage(format!("model export needs --{name}=VALUE")))
     };
-    let io = |file: &str| {
-        let file = file.to_owned();
-        move |source| Failure::Ops(Error::Io { file, source })
-    };
-    let read = |file: &String| std::fs::read_to_string(file).map_err(io(file));
+    let read = |file: &String| std::fs::read_to_string(file).map_err(io_failure(file));
     let meta = flags.get("meta").map(read).transpose()?;
     let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, &read(flag("mapping")?)?, meta.as_deref())?;
-    std::fs::write(out, bytes).map_err(io(out))?;
+    emit(out, &bytes)?;
     Ok(json!(manifest))
 }
 
@@ -576,7 +646,7 @@ fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>)
     } else {
         kata_ops::bake_rest_pose(tree, &pose, mapping.as_ref())?
     };
-    kata_ops::save(&posed, Path::new(out))?;
+    emit(out, &kata_ops::glb(&posed)?)?;
     Ok(json!(kata_ops::diff(tree, &posed)))
 }
 
@@ -611,12 +681,7 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
     };
     let render = kata_ops::view(tree, recipe, &overrides, read_json(flags, "pose")?.as_ref())?;
     let png = render.png(channel).map_err(Error::from)?;
-    std::fs::write(out, png).map_err(|source| {
-        Failure::Ops(Error::Io {
-            file: out.to_owned(),
-            source,
-        })
-    })?;
+    write(out, &png)?;
     Ok(json!(render.summary()))
 }
 
@@ -692,7 +757,7 @@ fn edit_skeleton(
             (edited, moved(&moves))
         }
     };
-    kata_ops::save(&edited, Path::new(out))?;
+    emit(out, &kata_ops::glb(&edited)?)?;
     Ok(data)
 }
 
@@ -885,6 +950,6 @@ fn help(args: &[String]) -> String {
         "kata <resource> <verb> [ARGS] [--name=value]...\n\
          stdout is data only (JSON; --format=jsonl|csv|tsv for lists); errors are one JSON object on stderr.\n\
          Loading also prints {{\"default\"}} and {{\"loss\"}} lines on stderr for defaults used and data not kept.\n\
-         FILE may be - for stdin. Nothing is kept between calls.\n\n{verbs}\n{EXIT_CODES}\n"
+         FILE may be - for stdin; an OUT that is a GLB may be - for stdout, which then holds only the bytes (an error on a terminal) and the JSON the verb would have printed goes to stderr as {{\"report\": ...}}, so verbs chain with pipes. Nothing is kept between calls.\n\n{verbs}\n{EXIT_CODES}\n"
     )
 }

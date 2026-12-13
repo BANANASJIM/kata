@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -242,3 +243,56 @@ def test_cli_edits_measures_and_draws_the_face(base: Base, tmp_path: Path, cargo
     assert (tmp_path / "sheet.png").read_bytes().startswith(b"\x89PNG")
     assert run("controls")["controls"].keys() == RIG["controls"].keys()
     assert call("edit", "base.glb", "x.glb").returncode == 2
+
+
+def test_cli_pipes_chain_verbs_like_files(base: Base, tmp_path: Path, cargo_metadata: dict[str, Any]) -> None:
+    _, character = base
+    character.save(tmp_path / "base.glb")
+    (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
+    (tmp_path / "pose.json").write_text(
+        json.dumps({"name": "look", "joints": {EYES[0]: {"axis": [0, 1, 0], "degrees": 5}}})
+    )
+    binary = str(Path(cargo_metadata["target_directory"]) / "debug" / "kata")
+    steps = [
+        ["model", "pose", "base.glb", "-", "--pose=pose.json"],
+        ["face", "edit", "-", "-", "--edits=edits.json"],
+        ["check", "run", "-"],
+    ]
+
+    def call(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run([binary, *args], capture_output=True, check=False, cwd=tmp_path)  # noqa: S603
+
+    def piped(count: int) -> tuple[bytes, list[bytes], int]:
+        procs: list[subprocess.Popen[bytes]] = []
+        for step in steps[:count]:
+            stdin = procs[-1].stdout if procs else None
+            procs.append(
+                subprocess.Popen(  # noqa: S603
+                    [binary, *step], stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=tmp_path
+                )
+            )
+        for upstream in procs[:-1]:
+            if upstream.stdout:
+                upstream.stdout.close()
+        out, last = procs[-1].communicate()
+        errors = [p.stderr.read() if p.stderr else b"" for p in procs[:-1]] + [last]
+        return out, errors, procs[-1].returncode
+
+    posed = call("model", "pose", "base.glb", "posed.glb", "--pose=pose.json")
+    edited = call("face", "edit", "posed.glb", "edited.glb", "--edits=edits.json")
+    checked = call("check", "run", "edited.glb")
+    glb, errors, _ = piped(2)
+    assert glb == (tmp_path / "edited.glb").read_bytes()
+    reports = [
+        json.loads(line)["report"] for error in errors for line in error.splitlines() if line.startswith(b'{"report"')
+    ]
+    assert reports == [json.loads(posed.stdout), json.loads(edited.stdout)]
+    report, _, code = piped(3)
+    assert (report, code) == (checked.stdout, checked.returncode)
+    terminal_master, terminal = os.openpty()
+    refused = subprocess.run(  # noqa: S603
+        [binary, *steps[0]], stdout=terminal, stderr=subprocess.PIPE, check=False, cwd=tmp_path
+    )
+    os.close(terminal_master)
+    os.close(terminal)
+    assert (refused.returncode, json.loads(refused.stderr)["code"]) == (2, "usage")

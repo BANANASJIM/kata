@@ -112,6 +112,14 @@ kata skin blend --joints=joints.json --weights=weights.json --limit=3
 kata skeleton append in.glb rigged.glb --parent=head --chains=chains.json
 ```
 
+An OUT that is a GLB may be `-`: the bytes go to stdout and the JSON the verb would have printed goes to stderr as one `{"report": …}` line, so verbs chain with pipes. Writing GLB to a terminal is an input error.
+
+```sh
+kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.json | kata check run -
+```
+
+`kata.verify(old, new, expect, check=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT]`) checks what a script did against what the agent wrote down: `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters), `problems.max` bounds the problem count of a check report you pass in. It returns `met`, `surprises`, `missing` and the problem count; the CLI exits 4 when not met.
+
 ## Face
 
 The base head carries its face vocabulary as data: landmarks, and correspondences such as `eye.L.upper.00`…`12` from the inner to the outer corner. `kata.face_controls()` (`kata face controls`) is the bundled face rig built on those names: features, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.
