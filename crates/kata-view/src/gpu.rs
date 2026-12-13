@@ -16,12 +16,12 @@ use crate::Error;
 use crate::recipe::{Backend, Camera, Lens, Options, Shading};
 use crate::scene::Scene;
 
-const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 pub const LIGHTS: usize = 4;
-const ATTACHMENT_BYTES: [u32; 3] = [8, 16, 16];
+const ATTACHMENT_BYTES: [u32; 3] = [8, 16, 8];
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Adapter {
@@ -114,8 +114,23 @@ fn draw_with(
     let device = &context.device;
     let layouts = Layouts::new(device);
     let module = module(device);
-    let geometry_pipeline = pipeline(device, &layouts, &module, "geometry_main", &[ID, SURFACE]);
-    let color_pipeline = pipeline(device, &layouts, &module, "color_main", &[LINEAR]);
+    let geometry_pipeline = pipeline(device, &layouts, &module, "geometry_main", &[ID, SURFACE], false);
+    let color_pipeline = pipeline(device, &layouts, &module, "color_main", &[LINEAR], false);
+    let blend_pipeline = pipeline(device, &layouts, &module, "color_main", &[LINEAR], true);
+    let blended: Vec<bool> = scene
+        .shown
+        .iter()
+        .map(|part| {
+            part.mesh
+                .material
+                .as_ref()
+                .and_then(|name| tree.materials.get(name))
+                .is_some_and(|material| material.alpha_mode == Some(AlphaMode::Blend))
+        })
+        .collect();
+    let everything: Vec<usize> = (0..blended.len()).collect();
+    let solid: Vec<usize> = everything.iter().copied().filter(|&part| !blended[part]).collect();
+    let layered = blend_order(scene, camera, &blended);
     let camera_group = camera_group(device, &layouts.camera, camera, &options.shading)?;
     let materials = material_groups(context, &layouts.material, tree, scene, options)?;
     let (vertices, indices, draws) = geometry(device, scene);
@@ -136,23 +151,21 @@ fn draw_with(
         .background
         .map(|channel| f64::from(crate::image::decode(channel)));
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let id_clear = wgpu::Color {
+        r: f64::from(u32::MAX),
+        g: f64::from(u32::MAX),
+        b: 0.0,
+        a: 0.0,
+    };
     let passes = [
         (
-            &geometry_pipeline,
-            vec![
-                (
-                    &id,
-                    wgpu::Color {
-                        r: f64::from(u32::MAX),
-                        g: f64::from(u32::MAX),
-                        b: 0.0,
-                        a: 0.0,
-                    },
-                ),
-                (&surface, wgpu::Color::TRANSPARENT),
-            ],
+            vec![(&geometry_pipeline, &everything)],
+            vec![(&id, id_clear), (&surface, wgpu::Color::TRANSPARENT)],
         ),
-        (&color_pipeline, vec![(&linear, wgpu::Color { r, g, b, a: 1.0 })]),
+        (
+            vec![(&color_pipeline, &solid), (&blend_pipeline, &layered)],
+            vec![(&linear, wgpu::Color { r, g, b, a: 1.0 })],
+        ),
     ];
     let scene_buffers = Buffers {
         vertices: &vertices,
@@ -161,9 +174,9 @@ fn draw_with(
         camera: &camera_group,
         materials: &materials,
     };
-    for (pipeline, targets) in passes {
+    for (steps, targets) in passes {
         let zbuffer = attachment(ZBUFFER).create_view(&wgpu::TextureViewDescriptor::default());
-        run_pass(&mut encoder, pipeline, &targets, &zbuffer, &scene_buffers);
+        run_pass(&mut encoder, &steps, &targets, &zbuffer, &scene_buffers);
     }
     let readbacks = ATTACHMENT_BYTES.map(|bytes| readback(device, width, height, bytes));
     for (texture, (buffer, row)) in textures.iter().zip(&readbacks) {
@@ -185,7 +198,10 @@ fn draw_with(
     Ok(Drawn {
         id: collect(device, id, size)?,
         surface: collect(device, surface, size)?,
-        linear: collect(device, linear, size)?,
+        linear: collect::<[u16; 4]>(device, linear, size)?
+            .into_iter()
+            .map(|texel| texel.map(|bits| half::f16::from_bits(bits).to_f32()))
+            .collect(),
         adapter: context.adapter.clone(),
     })
 }
@@ -200,7 +216,7 @@ struct Buffers<'a> {
 
 fn run_pass(
     encoder: &mut wgpu::CommandEncoder,
-    pipeline: &wgpu::RenderPipeline,
+    steps: &[(&wgpu::RenderPipeline, &Vec<usize>)],
     targets: &[(&wgpu::TextureView, wgpu::Color)],
     zbuffer: &wgpu::TextureView,
     buffers: &Buffers,
@@ -234,15 +250,32 @@ fn run_pass(
         occlusion_query_set: None,
         multiview_mask: None,
     });
-    pass.set_pipeline(pipeline);
     pass.set_bind_group(0, buffers.camera, &[]);
     pass.set_vertex_buffer(0, buffers.vertices.slice(..));
     pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
-    for (part, ((range, base_vertex), material)) in buffers.draws.iter().zip(buffers.materials).enumerate() {
-        let part = u32::try_from(part).expect("parts fit");
-        pass.set_bind_group(1, material, &[]);
-        pass.draw_indexed(range.clone(), *base_vertex, part..part + 1);
+    for (pipeline, parts) in steps {
+        pass.set_pipeline(pipeline);
+        for &part in *parts {
+            let (range, base_vertex) = &buffers.draws[part];
+            pass.set_bind_group(1, &buffers.materials[part], &[]);
+            let instance = u32::try_from(part).expect("parts fit");
+            pass.draw_indexed(range.clone(), *base_vertex, instance..instance + 1);
+        }
     }
+}
+
+/// The blended parts, far to near by the depth of the centre of their bounds. One order per part, not per
+/// triangle: layers that interleave or cross inside one part, or parts whose centres order the other way
+/// from their surfaces, composite wrongly.
+fn blend_order(scene: &Scene, camera: &Camera, blended: &[bool]) -> Vec<usize> {
+    let (eye, forward) = (Vec3::from(camera.eye), Vec3::from(camera.forward));
+    let depth = |part: usize| {
+        let [low, high] = kata_model::bounds(scene.shown[part].points.iter().copied());
+        ((Vec3::from(low) + Vec3::from(high)) * 0.5 - eye).dot(forward)
+    };
+    let mut order: Vec<usize> = (0..blended.len()).filter(|&part| blended[part]).collect();
+    order.sort_by(|&a, &b| depth(b).total_cmp(&depth(a)));
+    order
 }
 
 struct Layouts {
@@ -311,6 +344,7 @@ fn pipeline(
     module: &wgpu::ShaderModule,
     fragment: &str,
     formats: &[wgpu::TextureFormat],
+    blended: bool,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -322,7 +356,7 @@ fn pipeline(
         .map(|&format| {
             Some(wgpu::ColorTargetState {
                 format,
-                blend: None,
+                blend: blended.then_some(wgpu::BlendState::ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })
         })
@@ -349,7 +383,7 @@ fn pipeline(
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: ZBUFFER,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!blended),
             depth_compare: Some(wgpu::CompareFunction::Less),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),

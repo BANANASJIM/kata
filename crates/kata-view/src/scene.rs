@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{AlphaMode, Column, Mesh, OutlineMode, PartTree, SemanticPath, glob, registry};
+use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob, registry};
 use serde_json::Value;
 
 use crate::recipe::{Camera, Recipe, Shape, Target};
@@ -124,9 +124,6 @@ impl<'a> Scene<'a> {
         for (name, material) in materials {
             let json = material.to_json();
             let mut note = |what: &str| losses.insert(format!("material {name}: {what}"));
-            if material.alpha_mode == Some(AlphaMode::Blend) {
-                note("alpha BLEND is drawn as MASK with cutoff 0.5, not blended");
-            }
             if material.double_sided != Some(true) {
                 note("double_sided false is ignored; every face is drawn two-sided");
             }

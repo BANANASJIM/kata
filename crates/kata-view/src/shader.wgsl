@@ -66,9 +66,10 @@ fn picked(opacity: f32) -> bool {
     return select(select(true, opacity >= material.alpha.x, mode == 1u), opacity >= material.alpha.y, mode == 2u);
 }
 
-// Whether the colour pass draws a texel. Blending is composited here later; for now it draws what the geometry sees.
+// Whether the colour pass draws a texel: a mask by its cutoff, a blend whenever it has any opacity.
 fn drawn(opacity: f32) -> bool {
-    return picked(opacity);
+    let mode = u32(material.params.w);
+    return select(select(true, opacity >= material.alpha.x, mode == 1u), opacity > 0.0, mode == 2u);
 }
 
 @fragment
@@ -113,5 +114,5 @@ fn color_main(in: Varying) -> @location(0) vec4<f32> {
         let shade = material.shade.rgb * textureSampleLevel(shade_texture, shade_sampler, in.uv, 0.0).rgb;
         rgb = mix(shade, base.rgb, step);
     }
-    return vec4<f32>(rgb, 1.0);
+    return vec4<f32>(rgb, select(1.0, base.a, u32(material.params.w) == 2u));
 }

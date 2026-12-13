@@ -446,3 +446,52 @@ fn a_blend_texel_is_picked_by_the_configured_opacity_and_keeps_its_alpha_mode_as
     assert_eq!(blend("0.5"), [-1, -1]);
     assert_eq!(blend("0.2")[0], 0);
 }
+
+#[test]
+fn a_blend_layer_composites_with_its_alpha_over_what_lies_behind_while_the_geometry_pass_ignores_it() {
+    let mut tree = PartTree::default();
+    let mut positions = BTreeMap::new();
+    let layer = |z: f32, color: [f32; 4], mode: Option<AlphaMode>| {
+        let mesh = Mesh {
+            material: Some(format!("m{z}")),
+            ..quad(z)
+        };
+        let material = Material {
+            pbr_metallic_roughness: Some(Pbr {
+                base_color_factor: Some(color),
+                ..Pbr::default()
+            }),
+            alpha_mode: mode,
+            ..Material::default()
+        };
+        (mesh, material)
+    };
+    for (path, (mesh, material)) in [
+        ("back", layer(0.0, [1.0, 0.0, 0.0, 1.0], None)),
+        ("front", layer(0.1, [0.0, 0.0, 1.0, 0.3], Some(AlphaMode::Blend))),
+    ] {
+        positions.insert(
+            path.parse::<SemanticPath>().expect("path"),
+            Geometry {
+                positions: mesh.positions.clone(),
+                normals: None,
+            },
+        );
+        tree.materials
+            .insert(mesh.material.clone().expect("material"), material);
+        tree.parts.insert(path.parse().expect("path"), mesh);
+    }
+    let image = render(
+        &tree,
+        &positions,
+        &serde_json::from_str::<Recipe>(RECIPE).expect("recipe"),
+        &serde_json::from_str::<Options>(OPTIONS).expect("options"),
+    )
+    .expect("render");
+    let hit = 3 * 8 + 3;
+    assert_eq!(image.id[hit][0], 0, "the geometry pass sees only the opaque part");
+    let [red, green, blue, alpha] = image.linear[hit];
+    for (found, expected) in [(red, 0.7), (green, 0.0), (blue, 0.3), (alpha, 1.0)] {
+        assert!((found - expected).abs() < 2e-3, "{:?}", image.linear[hit]);
+    }
+}

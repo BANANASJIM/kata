@@ -857,6 +857,7 @@ dependencies = [
  "bytemuck",
  "font8x8",
  "glam 0.33.12",
+ "half",
  "image",
  "kata-model",
  "png",
