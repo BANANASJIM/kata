@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::{Anchor, Mapping, Mesh, PartTree, SemanticPath};
 
-use crate::{Aliases, Evidence, Geometry};
+use crate::{Evidence, Geometry};
 
 pub type Point = [f64; 3];
 pub type Got<T> = Result<T, Vec<String>>;
@@ -33,7 +33,8 @@ pub struct Subject<'a> {
     unresolved: BTreeMap<String, String>,
     world: Vec<Point>,
     owner: Vec<Option<String>>,
-    pub kinds: BTreeMap<String, Vec<Surface<'a>>>,
+    kinds: BTreeMap<String, Vec<Surface<'a>>>,
+    pub unlabelled: Vec<String>,
 }
 
 pub fn glob(pattern: &str, text: &str) -> bool {
@@ -47,6 +48,10 @@ pub fn glob(pattern: &str, text: &str) -> bool {
     })
 }
 
+fn globbed(patterns: &[String], text: &str) -> bool {
+    patterns.iter().any(|pattern| glob(pattern, text))
+}
+
 pub fn merge<A, B>(a: Got<A>, b: Got<B>) -> Got<(A, B)> {
     match (a, b) {
         (Ok(a), Ok(b)) => Ok((a, b)),
@@ -58,58 +63,36 @@ pub fn merge<A, B>(a: Got<A>, b: Got<B>) -> Got<(A, B)> {
     }
 }
 
-fn wide(point: [f32; 3]) -> Point {
-    point.map(f64::from)
-}
-
 fn sign(value: f64) -> f64 {
     if value < 0.0 { -1.0 } else { 1.0 }
 }
 
-fn role(mesh: &Mesh) -> Option<&str> {
-    mesh.source.as_ref()?.params.get("role")?.as_str()
-}
-
 type Resolved = (BTreeMap<String, (usize, String)>, BTreeMap<String, String>);
 
-fn resolve(tree: &PartTree, geometry: &Geometry, aliases: &Aliases, mapping: Option<&Mapping>) -> Resolved {
+fn wanted(geometry: &Geometry) -> BTreeSet<&String> {
     let method = &geometry.method;
-    let mut wanted: Vec<&String> = geometry
-        .joints
-        .humanoid
-        .iter()
-        .chain(&geometry.joints.fingers)
-        .collect();
-    let segments = &method.segments;
-    for list in [
-        &segments.ground,
-        &segments.foot,
-        &segments.hand,
-        &segments.torso,
-        &segments.hips,
-    ] {
-        wanted.extend(list.iter().filter(|name| !name.contains('*')));
-    }
-    wanted.extend(method.frame.left.iter().chain(method.frame.front.iter().flatten()));
-    wanted.push(&method.crown.joint);
-    let names: Vec<&str> = tree
-        .skeleton
-        .as_ref()
-        .map_or_default(|skeleton| skeleton.names.iter().map(String::as_str).collect());
+    geometry
+        .metrics
+        .values()
+        .flat_map(|metric| &metric.joints)
+        .chain(method.segments.values().flatten())
+        .chain(&method.ground)
+        .chain(&method.frame.left)
+        .chain(method.frame.front.iter().flatten())
+        .chain(std::iter::once(&method.crown.joint))
+        .filter(|name| !name.contains('*'))
+        .collect()
+}
+
+fn resolve(names: &[&str], geometry: &Geometry, mapping: Option<&Mapping>) -> Resolved {
     let mut joints = BTreeMap::new();
     let mut unresolved = BTreeMap::new();
-    for standard in wanted {
-        if joints.contains_key(standard) || unresolved.contains_key(standard) {
-            continue;
-        }
-        let keys: Vec<&str> = std::iter::once(standard.as_str())
-            .chain(aliases.joints.names.get(standard).map(String::as_str))
-            .collect();
-        let mapped = mapping.and_then(|mapping| keys.iter().find_map(|key| mapping.bones.get(*key)));
-        let found = mapped.map_or_else(
+    for standard in wanted(geometry) {
+        let found = mapping.and_then(|mapping| mapping.bones.get(standard)).map_or_else(
             || {
-                keys.iter()
-                    .find_map(|key| names.iter().position(|name| name == key))
+                names
+                    .iter()
+                    .position(|name| name == standard)
                     .ok_or_else(|| format!("joint {standard}"))
             },
             |joint| {
@@ -131,10 +114,32 @@ fn resolve(tree: &PartTree, geometry: &Geometry, aliases: &Aliases, mapping: Opt
     (joints, unresolved)
 }
 
+fn secondary(names: &[&str], patterns: &[String], mapping: Option<&Mapping>) -> BTreeSet<usize> {
+    let mapped = mapping.into_iter().flat_map(|mapping| {
+        mapping
+            .bones
+            .iter()
+            .filter(|(standard, _)| globbed(patterns, standard))
+            .filter_map(|(_, joint)| names.iter().position(|name| name == joint))
+    });
+    names
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| globbed(patterns, name))
+        .map(|(index, _)| index)
+        .chain(mapped)
+        .collect()
+}
+
 impl<'a> Subject<'a> {
-    pub fn new(tree: &'a PartTree, geometry: &'a Geometry, aliases: &Aliases, mapping: Option<&Mapping>) -> Self {
+    pub fn new(tree: &'a PartTree, geometry: &'a Geometry, mapping: Option<&Mapping>) -> Self {
         let method = &geometry.method;
-        let (joints, unresolved) = resolve(tree, geometry, aliases, mapping);
+        let names: Vec<&str> = tree
+            .skeleton
+            .as_ref()
+            .map_or_default(|skeleton| skeleton.names.iter().map(String::as_str).collect());
+        let (joints, unresolved) = resolve(&names, geometry, mapping);
+        let springs = secondary(&names, &method.secondary, mapping);
         let raw: Vec<Point> = tree.skeleton.as_ref().map_or_default(|skeleton| {
             kata_kernel::world_matrices(skeleton)
                 .iter()
@@ -163,12 +168,15 @@ impl<'a> Subject<'a> {
             .map_or_default(|skeleton| skeleton.parents.to_vec());
         let owner = (0..world.len())
             .map(|start| {
-                let mut at = i32::try_from(start).ok();
-                while let Some(index) = at.and_then(|i| usize::try_from(i).ok()) {
+                let mut at = Some(start);
+                while let Some(index) = at {
+                    if springs.contains(&index) {
+                        return None;
+                    }
                     if let Some(name) = by_index.get(&index) {
                         return Some((*name).clone());
                     }
-                    at = parents.get(index).copied();
+                    at = parents.get(index).and_then(|&parent| usize::try_from(parent).ok());
                 }
                 None
             })
@@ -177,7 +185,13 @@ impl<'a> Subject<'a> {
         let positions = tree
             .parts
             .keys()
-            .map(|path| (path, evaluated[path].iter().map(|&p| turn(wide(p))).collect()))
+            .map(|path| (path, evaluated[path].iter().map(|&p| turn(p.map(f64::from))).collect()))
+            .collect();
+        let unlabelled = tree
+            .parts
+            .keys()
+            .filter(|path| !globbed(&geometry.paths, path.as_str()))
+            .map(ToString::to_string)
             .collect();
         Self {
             tree,
@@ -188,7 +202,8 @@ impl<'a> Subject<'a> {
             unresolved,
             world,
             owner,
-            kinds: surfaces(tree, geometry, aliases),
+            kinds: surfaces(tree, geometry),
+            unlabelled,
         }
     }
 
@@ -200,14 +215,14 @@ impl<'a> Subject<'a> {
         self.joints.contains_key(name)
     }
 
-    pub fn joints<const N: usize>(&self, names: [&str; N], evidence: &mut Evidence) -> Got<[Point; N]> {
+    pub fn joint_list(&self, names: &[String], evidence: &mut Evidence) -> Got<Vec<Point>> {
         let mut missing = Vec::new();
-        let mut out = [[0.0; 3]; N];
-        for (slot, name) in out.iter_mut().zip(names) {
+        let mut out = Vec::new();
+        for name in names {
             match self.joints.get(name) {
                 Some((index, joint)) => {
-                    *slot = self.world[*index];
-                    evidence.joints.insert(name.to_owned(), joint.clone());
+                    out.push(self.world[*index]);
+                    evidence.joints.insert(name.clone(), joint.clone());
                 }
                 None => missing.push(
                     self.unresolved
@@ -220,18 +235,36 @@ impl<'a> Subject<'a> {
         if missing.is_empty() { Ok(out) } else { Err(missing) }
     }
 
+    pub fn joints<const N: usize>(&self, names: &[String], evidence: &mut Evidence) -> Got<[Point; N]> {
+        let points = self.joint_list(names, evidence)?;
+        points
+            .try_into()
+            .map_err(|_| vec![format!("{N} joints in the metric's joints, not {}", names.len())])
+    }
+
     pub fn joint(&self, name: &str, evidence: &mut Evidence) -> Got<Point> {
-        self.joints([name], evidence).map(|[point]| point)
+        self.joints::<1>(&[name.to_owned()], evidence).map(|[point]| point)
     }
 
     pub fn surfaces(&self, kind: &str) -> &[Surface<'a>] {
         self.kinds.get(kind).map_or(&[], Vec::as_slice)
     }
 
+    pub fn absent(&self, kind: &str) -> String {
+        if self.unlabelled.is_empty() {
+            format!("{kind} surface")
+        } else {
+            format!(
+                "{kind} surface: unlabelled or absent; parts outside the standard paths: {}",
+                self.unlabelled.join(", ")
+            )
+        }
+    }
+
     pub fn kind_points(&self, kind: &str, evidence: &mut Evidence) -> Got<Vec<Point>> {
         let surfaces = self.surfaces(kind);
         if surfaces.is_empty() {
-            return Err(vec![format!("{kind} surface")]);
+            return Err(vec![self.absent(kind)]);
         }
         let mut out = Vec::new();
         for surface in surfaces {
@@ -247,26 +280,17 @@ impl<'a> Subject<'a> {
         Ok(out)
     }
 
-    fn dominant(mesh: &Mesh, vertex: usize) -> Option<usize> {
+    pub fn owner_of(&self, mesh: &Mesh, vertex: usize) -> Option<&str> {
         let (joints, weights) = (mesh.joints.as_ref()?, mesh.weights.as_ref()?);
         let weights = weights[vertex];
         let slot = (0..weights.len()).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
-        (weights[slot] > 0.0).then(|| usize::from(joints[vertex][slot]))
+        if weights[slot] <= 0.0 {
+            return None;
+        }
+        self.owner.get(usize::from(joints[vertex][slot]))?.as_deref()
     }
 
-    pub fn segment_of(&self, mesh: &Mesh, vertex: usize) -> Option<&str> {
-        self.owner.get(Self::dominant(mesh, vertex)?)?.as_deref()
-    }
-
-    pub fn joint_of(&self, mesh: &Mesh, vertex: usize) -> Option<&str> {
-        let dominant = Self::dominant(mesh, vertex)?;
-        self.joints
-            .iter()
-            .find(|(_, (index, _))| *index == dominant)
-            .map(|(name, _)| name.as_str())
-    }
-
-    pub fn skinned(&self, segment: &[String], kind: Option<&str>, evidence: &mut Evidence) -> Vec<Point> {
+    pub fn owned(&self, owners: &[String], kind: Option<&str>, evidence: &mut Evidence) -> Vec<Point> {
         let paths: Vec<(&SemanticPath, Vec<usize>)> = kind.map_or_else(
             || {
                 self.tree
@@ -297,10 +321,7 @@ impl<'a> Subject<'a> {
             out.extend(
                 vertices
                     .into_iter()
-                    .filter(|&v| {
-                        self.segment_of(mesh, v)
-                            .is_some_and(|owner| segment.iter().any(|pattern| glob(pattern, owner)))
-                    })
+                    .filter(|&v| self.owner_of(mesh, v).is_some_and(|owner| globbed(owners, owner)))
                     .map(|v| points[v]),
             );
             if out.len() > before && !evidence.parts.contains(&path.to_string()) {
@@ -322,25 +343,11 @@ impl<'a> Subject<'a> {
     }
 }
 
-fn surfaces<'a>(tree: &'a PartTree, geometry: &Geometry, aliases: &Aliases) -> BTreeMap<String, Vec<Surface<'a>>> {
+fn surfaces<'a>(tree: &'a PartTree, geometry: &Geometry) -> BTreeMap<String, Vec<Surface<'a>>> {
     let mut kinds: BTreeMap<String, Vec<Surface<'a>>> = BTreeMap::new();
     let mut whole: BTreeMap<&SemanticPath, &str> = BTreeMap::new();
     for (path, mesh) in &tree.parts {
-        let lower = path.as_str().to_lowercase();
-        let named = |key: &Option<String>| {
-            key.as_ref().is_none_or(|key| {
-                aliases
-                    .parts
-                    .names
-                    .get(key)
-                    .is_some_and(|fragments| fragments.iter().any(|f| lower.contains(&f.to_lowercase())))
-            })
-        };
-        let rule = geometry.parts.iter().find(|rule| {
-            rule.paths.iter().any(|pattern| glob(pattern, path.as_str()))
-                || role(mesh).is_some_and(|role| rule.roles.iter().any(|r| r == role) && named(&rule.names))
-        });
-        if let Some(rule) = rule {
+        if let Some(rule) = geometry.parts.iter().find(|rule| globbed(&rule.paths, path.as_str())) {
             whole.insert(path, &rule.kind);
             kinds.entry(rule.kind.clone()).or_default().push(Surface {
                 path,

@@ -12,7 +12,7 @@ import pytest
 import kata
 from kata_base.build import build
 from kata_base.manifest import load, resolve
-from tests.test_local import gltf_json, vrm_humanoid
+from tests.conform_sources import annotate, source_springs, standard_mapping, vrm_mapping
 
 DATA = Path(__file__).parent / "data"
 STANDARD = kata.default_standard()["geometry"]
@@ -136,8 +136,15 @@ def proportions(*, turn: bool = False) -> kata.Character:
         np.round(np.arange(1.3, 1.5001, 0.01), 4),
         lambda x, _: 0.1 - 5 * x * x,
     )
-    mouth = [i for i, p in enumerate(face_pos) if math.isclose(p[1], 1.33) and abs(p[0]) < 0.025]
-    marks = {f"mouth.{lip}.{n:02d}": vertex(face_faces, v) for lip in ("upper", "lower") for n, v in enumerate(mouth)}
+    face_faces = [
+        f for f in face_faces if not all(abs(face_pos[v][0]) <= 0.02 and 1.32 <= face_pos[v][1] <= 1.34 for v in f)
+    ]
+    lips = {"upper": 1.34, "lower": 1.32}
+    marks = {
+        f"mouth.{lip}.{n:02d}": vertex(face_faces, v)
+        for lip, y in lips.items()
+        for n, v in enumerate(i for i, p in enumerate(face_pos) if math.isclose(p[1], y) and abs(p[0]) < 0.025)
+    }
     hair = [
         [-0.01, 1.54, 0.06],
         [0.01, 1.54, 0.06],
@@ -212,9 +219,7 @@ def test_proportions_measure_their_known_values() -> None:
         "leg_spread": 3.0,
     }
     assert {key: got[key] for key in expected} == pytest.approx(expected, rel=1e-5)
-    assert report["frame"]["evidence"]["notes"] == [
-        "crown: top of the hair skinned to head in the column above the face"
-    ]
+    assert report["frame"]["evidence"]["notes"] == ["crown: top of the hair owned by head in the column above the face"]
     shoulder = items(report)["shoulder_width"]
     assert shoulder["evidence"]["joints"] == {"upper_arm.L": "upper_arm.L", "upper_arm.R": "upper_arm.R"}
     assert shoulder["location"] == pytest.approx([0.0, 1.2, 0.0])
@@ -294,36 +299,55 @@ def test_topology_counts_loops_rings_and_triangles(*, socket: bool) -> None:
         "pass",
         "fail",
     ]
-    assert got["eye_rings"]["evidence"]["notes"] == ["ring vertex counts outward: [24, 24, 24, 24, 24, 0]"]
+    assert got["eye_rings"]["evidence"]["notes"] == [
+        "24 landmark vertices on a 24-vertex boundary loop; ring vertex counts outward: [24, 24, 24, 24, 24, 0]"
+    ]
 
 
-def roled(role: str) -> dict[str, Any]:
-    return {"op": "adapt", "params": {"role": role}}
+KINDS = ("eye_white", "iris", "brow", "lash", "mouth_interior")
+QUAD = [[0, 1.4, 0.1], [0.01, 1.4, 0.1], [0, 1.41, 0.1]]
 
 
-def test_parts_are_found_by_path_role_name_and_region() -> None:
-    quad = [[0, 1.4, 0.1], [0.01, 1.4, 0.1], [0, 1.41, 0.1]]
+def labelled(*extra: str) -> kata.Character:
     character = kata.Character()
-    for path, role in {"目白": "eye", "瞳光": "eye", "EyeExtra": "eye", "brow.L": None}.items():
-        character = character.with_part(path, kata.Part(quad, [[0, 1, 2]], source=roled(role) if role else None))
-    skin = kata.Part(quad, [[0, 1, 2]], source=roled("body"), regions={"mouth_interior": [0]})
-    character = character.with_part("skin", skin)
+    for path in ("eye.L.sclera", "eye.L.iris", "brow.L", *extra):
+        character = character.with_part(path, kata.Part(QUAD, [[0, 1, 2]]))
+    return character.with_part("body", kata.Part(QUAD, [[0, 1, 2]], regions={"mouth_interior": [0]}))
+
+
+def presence(character: kata.Character) -> dict[str, tuple[Any, ...]]:
     got = items(kata.conform(character, "female"))
-    found = {
+    return {
         key: (got[key]["value"], got[key]["status"], got[key]["evidence"].get("parts"))
         for key in got
         if key.startswith("part.")
     }
-    assert found == {
-        "part.eye_white": (1, "pass", ["目白"]),
-        "part.iris": (1, "pass", ["瞳光"]),
+
+
+def test_parts_are_found_by_standard_path_and_region() -> None:
+    assert presence(labelled()) == {
+        "part.eye_white": (1, "pass", ["eye.L.sclera"]),
+        "part.iris": (1, "pass", ["eye.L.iris"]),
         "part.brow": (1, "pass", ["brow.L"]),
         "part.lash": (0, "fail", None),
-        "part.mouth_interior": (1, "pass", ["skin:mouth_interior"]),
+        "part.mouth_interior": (1, "pass", ["body:mouth_interior"]),
     }
-    bare = items(kata.conform(kata.Character().with_part("thing", kata.Part(quad, [[0, 1, 2]])), "female"))
-    assert bare["part.lash"]["status"] == "unknown"
-    assert "part rules" in bare["part.lash"]["missing"][0]
+
+
+def test_an_edited_part_keeps_its_kind() -> None:
+    character = labelled()
+    sclera = character.part("eye.L.sclera")
+    moved = character.with_part("eye.L.sclera", sclera.replace(positions=np.add(sclera.positions, [0.0, 0.0, 0.001])))
+    assert presence(moved) == presence(character)
+
+
+def test_an_unlabelled_part_makes_a_missing_kind_unknown() -> None:
+    got = items(kata.conform(labelled("Lashes_mesh"), "female"))
+    assert (got["part.lash"]["status"], got["part.lash"]["value"]) == ("unknown", None)
+    assert got["part.lash"]["missing"] == [
+        "lash surface: unlabelled or absent; parts outside the standard paths: Lashes_mesh"
+    ]
+    assert got["part.eye_white"]["status"] == "pass"
 
 
 def test_unknown_names_what_is_missing_and_never_passes() -> None:
@@ -338,14 +362,14 @@ def test_unknown_names_what_is_missing_and_never_passes() -> None:
     assert got["skeleton.humanoid"]["value"] == pytest.approx(21 / 23)
     assert got["skeleton.humanoid"]["evidence"]["notes"] == ["absent: eye.L, toes.R"]
     assert got["skeleton.fingers"]["value"] == pytest.approx(29 / 30)
-    mapped = items(kata.conform(renamed, "female", mapping={"bones": {"leftEye": "EyeL", "rightToes": "ToesR"}}))
+    mapped = items(kata.conform(renamed, "female", mapping={"bones": {"eye.L": "EyeL", "toes.R": "ToesR"}}))
     assert mapped["eye_line"]["value"] == pytest.approx(0.5, rel=1e-5)
     assert mapped["eye_line"]["evidence"]["joints"]["eye.L"] == "EyeL"
     assert mapped["skeleton.humanoid"]["value"] == 1
     wrong = items(kata.conform(renamed, "female", mapping={"bones": {"eye.L": "nope"}}))
     assert wrong["eye_line"]["missing"] == ["joint eye.L: the mapping names nope, which the skeleton lacks"]
     empty = kata.conform(kata.Character(), "female")
-    counted = {"triangles", "skeleton.humanoid", "skeleton.fingers"}
+    counted = {"triangles", "skeleton.humanoid", "skeleton.fingers"} | {f"part.{kind}" for kind in KINDS}
     assert {item["status"] for item in empty["items"] if item["id"] not in counted} == {"unknown"}
     assert {items(empty)[key]["value"] for key in counted} == {0}
     assert empty["frame"]["missing"]
@@ -383,33 +407,50 @@ def test_cli_reports_items_and_exits_3_unless_everything_passes(tmp_path: Path, 
     assert json.loads(standard.stdout)["geometry"]["metrics"] == STANDARD["metrics"]
 
 
-EXPECTED_BASE_FAILURES = {
-    "eye_white_width": "the sclera mesh runs behind the lids; the base sized its eye opening to the eye-white band",
-    "eye_white_height": "same",
-    "eye_white_gap": "same",
-    "jaw_width": "0.482 H against the p25 0.484 band floor",
-    "leg_spread": "legs nearly straight (about 0.9 degrees)",
-}
+def test_crown_needs_hair_or_scalp() -> None:
+    character = proportions()
+    bald = character.without_part("hair.cap").without_part("hair.strand")
+    got = items(kata.conform(bald, "female"))
+    assert got["heads_tall"]["status"] == "unknown"
+    assert got["heads_tall"]["missing"] == ["hair or scalp surface (face alone may not reach the skull)"]
+    face = bald.part("head.face")
+    top = int(np.argmax(face.positions[:, 1]))
+    scalp = bald.with_part("head.face", face.replace(regions={"scalp": [vertex(face.indices.tolist(), top)[0]]}))
+    report = kata.conform(scalp, "female")
+    assert items(report)["heads_tall"]["status"] != "unknown"
+    assert "crown: no hair surface; scalp top over skull_fraction 0.89" in report["frame"]["evidence"]["notes"]
+
+
+def test_sparse_landmarks_still_find_the_whole_loop() -> None:
+    character = opening(24, 5, 28, 4, socket=False)
+    face = character.part("head.face")
+    kept = {name: anchor for name, anchor in face.landmarks.items() if name.endswith((".00", ".06", ".12"))}
+    got = items(kata.conform(character.with_part("head.face", face.replace(landmarks=kept)), "female"))
+    assert (got["eye_loop"]["value"], got["eye_rings"]["value"]) == (24, 5)
+    stray = dict(kept) | {"eye.L.upper.99": vertex(face.indices.tolist(), 24 * 6 + 3)}
+    got = items(kata.conform(character.with_part("head.face", face.replace(landmarks=stray)), "female"))
+    assert got["eye_loop"]["status"] == "unknown"
+    assert got["eye_loop"]["missing"][0].startswith("one closed boundary loop of head.face through every landmark")
+
+
+BASE_GAPS = {"eye_white_width", "eye_white_height", "eye_white_gap", "jaw_width", "leg_spread"}
 
 
 def test_procedural_base_conforms_except_its_known_gaps() -> None:
     manifest = load(Path(__file__).parents[1] / "assets" / "kata_base" / "bases" / "anime_female.json")
-    report = kata.conform(build(manifest, resolve(manifest, {})), "female")
-    print(json.dumps([[i["id"], i["value"], i["band"], i["status"]] for i in report["items"]]))  # noqa: T201
+    character = build(manifest, resolve(manifest, {}))
+    bones = manifest["humanoid"]["bones"].raw()
+    report = kata.conform(character, "female", mapping=standard_mapping(bones, set(), []))
     statuses = {item["id"]: item["status"] for item in report["items"]}
-    assert {key for key, status in statuses.items() if status != "pass"} == set(EXPECTED_BASE_FAILURES)
-    assert report["counts"]["unknown"] == 0
-
-
-def local_dir(name: str, fallback: str) -> Path:
-    return Path(os.environ.get(name) or Path(os.environ["KATA_LOCAL_VRM_DIR"]).parents[1] / fallback)
+    assert {key for key, status in statuses.items() if status != "pass"} == BASE_GAPS
 
 
 def table(name: str, report: dict[str, Any]) -> None:
     print(f"\n== {name} {report['counts']}")  # noqa: T201
     for item in report["items"]:
         value = "" if item["value"] is None else f"{item['value']:.4g}"
-        print(f"{item['id']:20} {value:>8} {item['band']!s:24} {item['status']:7} {'; '.join(item.get('missing', []))}")  # noqa: T201
+        missing = "; ".join(item.get("missing", []))
+        print(f"{item['id']:20} {value:>8} {item['band']!s:24} {item['status']:7} {missing}")  # noqa: T201
 
 
 def well_formed(report: dict[str, Any], profile: str) -> None:
@@ -421,39 +462,45 @@ def well_formed(report: dict[str, Any], profile: str) -> None:
         assert bool(item.get("missing")) == (item["status"] == "unknown"), item
 
 
+def adapted(stem: str) -> tuple[kata.Character, dict[str, Any]]:
+    mature = Path(os.environ["KATA_MATURE_DIR"])
+    source = json.loads((mature / "manifest.json").read_text())[stem]["source"]
+    character, _ = kata.load(mature / f"{stem}.glb")
+    assert character.skeleton is not None
+    bones = json.loads((mature / f"{stem}.mapping.json").read_text())["bones"]
+    springs = source_springs(Path(os.environ["KATA_ANIME_REFS"]) / source)
+    return annotate(character), standard_mapping(bones, springs, character.skeleton.names)
+
+
 @pytest.mark.local_resource
-def test_adapted_bases_conform_and_agree_with_the_research_measurements() -> None:
-    research = json.loads((DATA / "conform-research.json").read_text())["models"]
-    mature = local_dir("KATA_LOCAL_MATURE_DIR", "mature")
-    files = sorted(mature.glob("*.glb"))
-    assert {file.stem for file in files} >= set(research)
-    agreement = []
-    for file in files:
-        mapping_file = file.with_suffix(".mapping.json")
-        if not mapping_file.exists():
-            continue
-        character, _ = kata.load(file)
-        profile = "male" if research.get(file.stem, {}).get("sex") == "M" else "female"
-        report = kata.conform(character, profile, mapping=json.loads(mapping_file.read_text()))
+def test_adapted_bases_agree_with_the_research_measurements() -> None:
+    research = json.loads((DATA / "conform-research.json").read_text())
+    tolerance, deviations = research["tolerance"], research["deviations"]
+    unexpected = []
+    for stem, model in research["models"].items():
+        character, mapping = adapted(stem)
+        profile = "male" if model["sex"] == "M" else "female"
+        report = kata.conform(character, profile, mapping=mapping)
         well_formed(report, profile)
-        table(file.stem, report)
+        table(stem, report)
         got = items(report)
-        for key, theirs in research.get(file.stem, {"values": {}})["values"].items():
+        for key, theirs in model["values"].items():
             ours = got[key]["value"] if key in got else None
-            if ours is not None:
-                agreement.append((file.stem, key, ours, theirs, abs(ours - theirs) / abs(theirs)))
-    print("\n== agreement with research per_model (model, metric, ours, research, relative difference)")  # noqa: T201
-    for row in agreement:
-        print("{} {} {:.4f} {:.4f} {:.4f}".format(*row))  # noqa: T201
-    close = [row for row in agreement if row[4] <= 0.01]
-    assert len(close) / len(agreement) >= 0.9
+            if ours is None:
+                continue
+            allowed = 0 if got[key]["unit"] == "count" else tolerance * abs(theirs)
+            off = abs(ours - theirs) > allowed
+            print(f"{stem} {key} ours {ours:.4f} research {theirs:.4f}")  # noqa: T201
+            if off != (f"{stem}.{key}" in deviations):
+                unexpected.append((stem, key, ours, theirs))
+    assert unexpected == []
 
 
 @pytest.mark.local_resource
 def test_raw_vroid_models_report_without_crashing() -> None:
     for file in sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")):
         character, _ = kata.load(file)
-        report = kata.conform(character, "female", mapping={"bones": vrm_humanoid(gltf_json(file))})
+        report = kata.conform(character, "female", mapping=vrm_mapping(file, character))
         well_formed(report, "female")
         table(file.stem, report)
         assert items(report)["skeleton.humanoid"]["status"] == "pass"

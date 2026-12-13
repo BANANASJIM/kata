@@ -125,10 +125,10 @@ kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.jso
 
 `kata.conform(character, "female", mapping=None)` (`kata check conform FILE --profile=female [--mapping=FILE]`) measures a character against the geometry standard in `assets/standard.json` (`kata.default_standard()`, `kata check standard`). Each item reports `value`, `band`, `target`, `status` (`pass`, `fail` or `unknown`), the joints, parts and landmarks it used as `evidence`, and a model-space `location`. An item whose joint, part or landmark is missing is `unknown` and names what is missing in `missing`. The CLI exits 3 unless every item passes.
 
-- Standard joints such as `upper_arm.L` resolve through the mapping by standard name or by humanoid bone name (`leftUpperArm`, from `assets/aliases.json`), then by joint name.
-- Standard parts resolve by path (`eye.L.sclera`, `head.face`), by the `role` an adapter recorded in a part's source, or by region (`face`, `mouth_interior`).
-- Proportions are relative to the head height H, from the chin to the crown. The crown is the top of the hair skinned to `head`. A head without hair uses the skull top and the standard's skull fraction.
-- Loops and rings come from the `eye.L.upper.*`/`eye.L.lower.*` and `mouth.upper.*`/`mouth.lower.*` landmarks on the face surface.
+- Standard joints such as `upper_arm.L` resolve through the mapping by standard name, then by joint name. Joints named or mapped as `spring.*` own no vertices, so physics chains stay out of widths and the crown.
+- Standard parts resolve by semantic path (`eye.L.sclera`, `head.face`) or region (`face`, `mouth_interior`). While any part sits outside the standard paths, a part kind nobody carries is `unknown` (unlabelled or absent), not `fail`.
+- Proportions are relative to the head height H, from the chin to the crown. The crown is the top of the hair owned by `head`. A head without hair uses the scalp top and the standard's skull fraction; a face alone gives no crown.
+- The `eye.L.upper.*`/`eye.L.lower.*` and `mouth.upper.*`/`mouth.lower.*` landmarks locate the opening; its size and rings come from the face mesh's boundary loop through all of them.
 
 ## Face
 

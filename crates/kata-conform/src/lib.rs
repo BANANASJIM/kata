@@ -26,7 +26,7 @@ pub struct Standard {
 #[serde(deny_unknown_fields)]
 pub struct Geometry {
     pub status: String,
-    pub joints: Joints,
+    pub paths: Vec<String>,
     pub parts: Vec<PartRule>,
     pub method: Method,
     pub metrics: BTreeMap<String, Metric>,
@@ -37,21 +37,10 @@ pub struct Geometry {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Joints {
-    pub humanoid: Vec<String>,
-    pub fingers: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PartRule {
     pub kind: String,
     #[serde(default)]
     pub paths: Vec<String>,
-    #[serde(default)]
-    pub roles: Vec<String>,
-    #[serde(default)]
-    pub names: Option<String>,
     #[serde(default)]
     pub regions: Vec<String>,
 }
@@ -62,7 +51,9 @@ pub struct Method {
     pub frame: FrameRule,
     pub chin: Chin,
     pub crown: Crown,
-    pub segments: Segments,
+    pub secondary: Vec<String>,
+    pub ground: Vec<String>,
+    pub segments: BTreeMap<String, Vec<String>>,
     pub widths: Widths,
     pub jaw: Jaw,
     pub loops: Loops,
@@ -78,6 +69,7 @@ pub struct FrameRule {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chin {
+    pub kind: String,
     pub midline: f64,
     pub front_percentile: f64,
 }
@@ -86,20 +78,13 @@ pub struct Chin {
 #[serde(deny_unknown_fields)]
 pub struct Crown {
     pub joint: String,
+    pub hair: String,
+    pub scalp: String,
+    pub face: String,
     pub column_width: f64,
     pub column_depth: f64,
     pub front_percentile: f64,
     pub skull_fraction: f64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Segments {
-    pub ground: Vec<String>,
-    pub foot: Vec<String>,
-    pub hand: Vec<String>,
-    pub torso: Vec<String>,
-    pub hips: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,8 +114,6 @@ pub struct Jaw {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Loops {
-    pub eye: Vec<String>,
-    pub mouth: Vec<String>,
     pub ring_depth: usize,
     pub ring_tolerance: usize,
     pub interior_regions: Vec<String>,
@@ -142,6 +125,14 @@ pub struct Metric {
     pub family: String,
     pub unit: Unit,
     pub definition: String,
+    #[serde(default)]
+    pub joints: Vec<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub segment: Option<String>,
+    #[serde(default)]
+    pub landmarks: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,20 +170,6 @@ pub struct Band {
     pub source: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Aliases {
-    pub joints: Alias<BTreeMap<String, String>>,
-    pub parts: Alias<BTreeMap<String, Vec<String>>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Alias<T> {
-    pub source: String,
-    pub names: T,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -212,7 +189,7 @@ pub struct Counts {
 pub struct Report {
     pub schema: u32,
     pub profile: String,
-    pub status: String,
+    pub standard_status: String,
     pub counts: Counts,
     pub frame: Frame,
     pub items: Vec<Item>,
@@ -349,19 +326,18 @@ impl Standard {
 pub fn conform(
     tree: &PartTree,
     standard: &Standard,
-    aliases: &Aliases,
     profile: &str,
     mapping: Option<&Mapping>,
 ) -> Result<Report, Error> {
     let bands = standard.items(profile)?;
     let geometry = &standard.geometry;
-    let subject = subject::Subject::new(tree, geometry, aliases, mapping);
+    let subject = subject::Subject::new(tree, geometry, mapping);
     let frame = measure::frame(&subject);
     let mut counts = Counts::default();
     let mut items = Vec::new();
     for id in geometry.order.iter().filter(|id| bands.contains_key(*id)) {
         let (metric, band) = (&geometry.metrics[id], &bands[id]);
-        let measured = measure::metric(&subject, &frame, id)
+        let measured = measure::metric(&subject, &frame, id, metric)
             .ok_or_else(|| Error::Standard(format!("metric {id} has no measurement in this Kata")))?;
         let item = measure::judge(id, metric, band, measured, &frame, &subject)?;
         match item.status {
@@ -374,7 +350,7 @@ pub fn conform(
     Ok(Report {
         schema: REPORT_SCHEMA,
         profile: profile.into(),
-        status: geometry.status.clone(),
+        standard_status: geometry.status.clone(),
         counts,
         frame: frame.report(&subject),
         items,

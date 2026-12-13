@@ -1,5 +1,30 @@
 {
   "source": "research/2026-12-12-二游建模标准.json per_model, measured on the source PMX/VRM files before adaptation",
+  "tolerance": 0.005,
+  "deviations": {
+    "xiangling.heads_tall": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.eye_line": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.eye_white_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.eye_white_height": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.eye_white_gap": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.jaw_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.shoulder_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.hip_joint_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.chest_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.waist_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.hip_width": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.upper_arm": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.forearm": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.hand": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.foot": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "xiangling.mouth_line": "the adapted face has a front-midline vertex 2.6 mm below the research chin (its median cut excluded it), so H is 1% larger",
+    "belle.mouth_loop": "the adapter's mouth landmarks lie on a 32-vertex boundary loop; the research picked a 30-vertex one",
+    "Vita.eye_loop": "the adapter's eye landmarks lie on a 24-vertex boundary loop; the research picked a 38-vertex one nearer the eye joint",
+    "Sendagaya_Shino.eye_loop": "the adapter's eye landmarks lie on a 24-vertex boundary loop; the research picked a 38-vertex one nearer the eye joint",
+    "Vita.chest_width": "the adapter bakes the VRoid T-pose to the A-pose, which pulls the shoulder skin in; the raw T-pose file measures the research value exactly",
+    "Sendagaya_Shino.chest_width": "the adapter bakes the VRoid T-pose to the A-pose, which pulls the shoulder skin in; the raw T-pose file measures the research value exactly",
+    "Vivi.chest_width": "the adapter bakes the VRoid T-pose to the A-pose, which pulls the shoulder skin in; the raw T-pose file measures the research value exactly"
+  },
   "models": {
     "jingliu": {
       "id": "hsr_jingliu",

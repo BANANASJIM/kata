@@ -2,45 +2,41 @@
   "version": 1,
   "geometry": {
     "status": "proposal: medians and bands measured on 46 anime-game models (research/2026-12-12-二游建模标准); only the A-pose is accepted (decision 0002)",
-    "joints": {
-      "humanoid": [
-        "pelvis", "spine", "chest", "neck", "head", "eye.L", "clavicle.L", "upper_arm.L", "forearm.L", "hand.L",
-        "thigh.L", "shin.L", "foot.L", "toes.L", "eye.R", "clavicle.R", "upper_arm.R", "forearm.R", "hand.R",
-        "thigh.R", "shin.R", "foot.R", "toes.R"
-      ],
-      "fingers": [
-        "finger.L.thumb.01", "finger.L.thumb.02", "finger.L.thumb.03", "finger.L.index.01", "finger.L.index.02",
-        "finger.L.index.03", "finger.L.middle.01", "finger.L.middle.02", "finger.L.middle.03", "finger.L.ring.01",
-        "finger.L.ring.02", "finger.L.ring.03", "finger.L.little.01", "finger.L.little.02", "finger.L.little.03",
-        "finger.R.thumb.01", "finger.R.thumb.02", "finger.R.thumb.03", "finger.R.index.01", "finger.R.index.02",
-        "finger.R.index.03", "finger.R.middle.01", "finger.R.middle.02", "finger.R.middle.03", "finger.R.ring.01",
-        "finger.R.ring.02", "finger.R.ring.03", "finger.R.little.01", "finger.R.little.02", "finger.R.little.03"
-      ]
-    },
+    "paths": ["body", "body.*", "head.*", "eye.*", "brow.*", "mouth.*", "ear.*", "hair.*", "cloth.*", "shoe.*", "accessory.*"],
     "parts": [
-      {"kind": "eye_white", "paths": ["eye.*.sclera"], "roles": ["eye"], "names": "eye_white"},
-      {"kind": "iris", "paths": ["eye.*.iris", "eye.*.highlight"], "roles": ["eye"], "names": "iris"},
-      {"kind": "lash", "paths": ["eye.*.lashes"], "roles": ["lash"]},
-      {"kind": "brow", "paths": ["brow.*"], "roles": ["brow"]},
+      {"kind": "eye_white", "paths": ["eye.*.sclera", "eye.*.sclera.*"]},
+      {"kind": "iris", "paths": ["eye.*.iris", "eye.*.iris.*", "eye.*.highlight", "eye.*.highlight.*"]},
+      {"kind": "lash", "paths": ["eye.*.lashes", "eye.*.lashes.*"]},
+      {"kind": "brow", "paths": ["brow.*"]},
       {
         "kind": "mouth_interior",
-        "paths": ["mouth.interior", "mouth.teeth.*", "mouth.tongue"],
-        "roles": ["mouth"],
+        "paths": ["mouth.interior", "mouth.interior.*", "mouth.teeth.*", "mouth.tongue", "mouth.tongue.*"],
         "regions": ["mouth_interior"]
       },
-      {"kind": "face", "paths": ["head.face"], "roles": ["face"], "regions": ["face", "eyelid.L", "eyelid.R", "lips"]},
-      {"kind": "hair", "paths": ["hair.*"], "roles": ["hair"]},
-      {"kind": "skin", "paths": ["body.skin", "body"], "roles": ["body"]}
+      {"kind": "face", "paths": ["head.face", "head.face.*"], "regions": ["face", "eyelid.L", "eyelid.R", "lips"]},
+      {"kind": "scalp", "paths": ["head.scalp", "head.scalp.*"], "regions": ["scalp"]},
+      {"kind": "hair", "paths": ["hair.*"]},
+      {"kind": "skin", "paths": ["body.skin", "body.skin.*", "body"]}
     ],
     "method": {
       "frame": {
         "left": ["upper_arm.L", "upper_arm.R"],
         "front": [["foot.L", "toes.L"], ["foot.R", "toes.R"], ["head", "eye.L"]]
       },
-      "chin": {"midline": 0.12, "front_percentile": 50},
-      "crown": {"joint": "head", "column_width": 0.25, "column_depth": 0.3, "front_percentile": 99, "skull_fraction": 0.89},
+      "chin": {"kind": "face", "midline": 0.12, "front_percentile": 50},
+      "crown": {
+        "joint": "head",
+        "hair": "hair",
+        "scalp": "scalp",
+        "face": "face",
+        "column_width": 0.25,
+        "column_depth": 0.3,
+        "front_percentile": 99,
+        "skull_fraction": 0.89
+      },
+      "secondary": ["spring.*"],
+      "ground": ["foot.L", "foot.R", "toes.L", "toes.R"],
       "segments": {
-        "ground": ["foot.L", "foot.R", "toes.L", "toes.R"],
         "foot": ["foot.L", "toes.L"],
         "hand": ["hand.L", "finger.L.*"],
         "torso": ["pelvis", "spine", "chest", "upper_chest", "neck"],
@@ -60,110 +56,205 @@
         "hip_reach": 0.25
       },
       "jaw": {"level": 0.15, "band": 0.04, "min_points": 5},
-      "loops": {
-        "eye": ["eye.L.upper", "eye.L.lower"],
-        "mouth": ["mouth.upper", "mouth.lower"],
-        "ring_depth": 6,
-        "ring_tolerance": 1,
-        "interior_regions": ["eye_socket.L", "eye_socket.R", "mouth_interior"]
-      }
+      "loops": {"ring_depth": 6, "ring_tolerance": 1, "interior_regions": ["eye_socket.L", "eye_socket.R", "mouth_interior"]}
     },
     "metrics": {
       "stature": {
         "family": "proportion",
         "unit": "m",
-        "definition": "crown to the lowest vertex skinned to a foot or toe joint (shoe sole)"
+        "definition": "crown to the lowest vertex owned by a ground segment joint (shoe sole)"
       },
       "heads_tall": {
         "family": "proportion",
         "unit": "ratio",
         "definition": "stature over head height H; H runs from the chin to the crown"
       },
-      "eye_line": {"family": "proportion", "unit": "H", "definition": "mean height of the eye joints above the chin"},
+      "eye_line": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "mean height of the eye joints above the chin",
+        "joints": ["eye.L", "eye.R"]
+      },
       "mouth_line": {
         "family": "proportion",
         "unit": "H",
-        "definition": "height of the mouth opening loop's centroid above the chin"
+        "definition": "height of the mouth loop's centroid above the chin",
+        "kind": "face",
+        "landmarks": ["mouth.upper", "mouth.lower"]
       },
       "eye_white_width": {
         "family": "proportion",
         "unit": "H",
-        "definition": "horizontal extent of the eye white on the character's left"
+        "definition": "horizontal extent of the eye white on the character's left",
+        "kind": "eye_white"
       },
-      "eye_white_height": {"family": "proportion", "unit": "H", "definition": "vertical extent of the eye white on the character's left"},
+      "eye_white_height": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "vertical extent of the eye white on the character's left",
+        "kind": "eye_white"
+      },
       "eye_white_gap": {
         "family": "proportion",
         "unit": "H",
-        "definition": "twice the distance from the face midline to the inner edge of the left eye white"
+        "definition": "twice the distance from the face midline to the inner edge of the left eye white",
+        "kind": "eye_white"
       },
-      "jaw_width": {"family": "proportion", "unit": "H", "definition": "face width at jaw.level H above the chin"},
-      "shoulder_width": {"family": "proportion", "unit": "H", "definition": "horizontal distance between the upper-arm joints"},
-      "hip_joint_width": {"family": "proportion", "unit": "H", "definition": "horizontal distance between the thigh joints"},
+      "jaw_width": {"family": "proportion", "unit": "H", "definition": "face width at jaw.level H above the chin", "kind": "face"},
+      "shoulder_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "horizontal distance between the upper-arm joints",
+        "joints": ["upper_arm.L", "upper_arm.R"]
+      },
+      "hip_joint_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "horizontal distance between the thigh joints",
+        "joints": ["thigh.L", "thigh.R"]
+      },
       "chest_width": {
         "family": "proportion",
         "unit": "H",
-        "definition": "widest skin row in the upper part of the torso span (thigh joints to upper-arm joints)"
+        "definition": "widest skin row in the upper part of the torso span (thigh joints to upper-arm joints)",
+        "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
+        "kind": "skin",
+        "segment": "torso"
       },
-      "waist_width": {"family": "proportion", "unit": "H", "definition": "narrowest skin row in the middle of the torso span"},
-      "hip_width": {"family": "proportion", "unit": "H", "definition": "widest skin row around the thigh joints"},
-      "leg_length": {"family": "proportion", "unit": "S", "definition": "mean thigh-joint height above the sole"},
+      "waist_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "narrowest skin row in the middle of the torso span",
+        "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
+        "kind": "skin",
+        "segment": "torso"
+      },
+      "hip_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "widest skin row around the thigh joints",
+        "joints": ["upper_arm.L", "upper_arm.R", "thigh.L", "thigh.R"],
+        "kind": "skin",
+        "segment": "hips"
+      },
+      "leg_length": {
+        "family": "proportion",
+        "unit": "S",
+        "definition": "mean thigh-joint height above the sole",
+        "joints": ["thigh.L", "thigh.R"]
+      },
       "leg_over_torso": {
         "family": "proportion",
         "unit": "ratio",
-        "definition": "leg length over the height from the thigh joints to the neck joint"
+        "definition": "leg length over the height from the thigh joints to the neck joint",
+        "joints": ["thigh.L", "thigh.R", "neck"]
       },
       "thigh_over_shin": {
         "family": "proportion",
         "unit": "ratio",
-        "definition": "left thigh-to-shin joint distance over shin-to-foot joint distance"
+        "definition": "left thigh-to-shin joint distance over shin-to-foot joint distance",
+        "joints": ["thigh.L", "shin.L", "foot.L"]
       },
-      "upper_arm": {"family": "proportion", "unit": "H", "definition": "left upper-arm joint to forearm joint"},
-      "forearm": {"family": "proportion", "unit": "H", "definition": "left forearm joint to hand joint"},
+      "upper_arm": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "left upper-arm joint to forearm joint",
+        "joints": ["upper_arm.L", "forearm.L"]
+      },
+      "forearm": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "left forearm joint to hand joint",
+        "joints": ["forearm.L", "hand.L"]
+      },
       "hand": {
         "family": "proportion",
         "unit": "H",
-        "definition": "farthest vertex skinned to the left hand or its fingers, from the hand joint"
+        "definition": "farthest vertex skinned to the left hand or its fingers, from the hand joint",
+        "joints": ["hand.L"],
+        "segment": "hand"
       },
       "foot": {
         "family": "proportion",
         "unit": "H",
-        "definition": "front-to-back extent of vertices skinned to the left foot or toes, shoe included"
+        "definition": "front-to-back extent of vertices skinned to the left foot or toes, shoe included",
+        "segment": "foot"
       },
       "eye_loop": {
         "family": "topology",
         "unit": "count",
-        "definition": "vertices on the left eye opening loop (landmarks eye.L.upper.* and eye.L.lower.*)"
+        "definition": "vertices on the boundary loop of the face surface (interior regions left out) that passes through every landmark eye.L.upper.* and eye.L.lower.*",
+        "kind": "face",
+        "landmarks": ["eye.L.upper", "eye.L.lower"]
       },
       "eye_rings": {
         "family": "topology",
         "unit": "count",
-        "definition": "rings outward from the left eye loop whose vertex counts stay within loops.ring_tolerance of the first ring's"
+        "definition": "rings outward from the left eye loop whose vertex count stays within loops.ring_tolerance of the loop's",
+        "kind": "face",
+        "landmarks": ["eye.L.upper", "eye.L.lower"]
       },
       "mouth_loop": {
         "family": "topology",
         "unit": "count",
-        "definition": "vertices on the mouth opening loop (landmarks mouth.upper.* and mouth.lower.*)"
+        "definition": "vertices on the boundary loop of the face surface (interior regions left out) that passes through every landmark mouth.upper.* and mouth.lower.*",
+        "kind": "face",
+        "landmarks": ["mouth.upper", "mouth.lower"]
       },
       "mouth_rings": {
         "family": "topology",
         "unit": "count",
-        "definition": "rings outward from the mouth loop whose vertex counts stay within loops.ring_tolerance of the first ring's"
+        "definition": "rings outward from the mouth loop whose vertex count stays within loops.ring_tolerance of the loop's",
+        "kind": "face",
+        "landmarks": ["mouth.upper", "mouth.lower"]
       },
-      "face_triangles": {"family": "topology", "unit": "count", "definition": "triangles of the face surface"},
+      "face_triangles": {"family": "topology", "unit": "count", "definition": "triangles of the face surface", "kind": "face"},
       "triangles": {"family": "topology", "unit": "count", "definition": "triangles of every part"},
-      "part.eye_white": {"family": "parts", "unit": "count", "definition": "separate eye-white surfaces"},
-      "part.iris": {"family": "parts", "unit": "count", "definition": "separate iris or highlight surfaces"},
-      "part.brow": {"family": "parts", "unit": "count", "definition": "separate brow surfaces"},
-      "part.lash": {"family": "parts", "unit": "count", "definition": "separate lash or eyeline surfaces"},
-      "part.mouth_interior": {"family": "parts", "unit": "count", "definition": "separate mouth-interior surfaces (teeth, tongue, cavity)"},
+      "part.eye_white": {"family": "parts", "unit": "count", "definition": "separate eye-white surfaces", "kind": "eye_white"},
+      "part.iris": {"family": "parts", "unit": "count", "definition": "separate iris or highlight surfaces", "kind": "iris"},
+      "part.brow": {"family": "parts", "unit": "count", "definition": "separate brow surfaces", "kind": "brow"},
+      "part.lash": {"family": "parts", "unit": "count", "definition": "separate lash or eyeline surfaces", "kind": "lash"},
+      "part.mouth_interior": {
+        "family": "parts",
+        "unit": "count",
+        "definition": "separate mouth-interior surfaces (teeth, tongue, cavity)",
+        "kind": "mouth_interior"
+      },
       "arm_angle": {
         "family": "rest",
         "unit": "deg",
-        "definition": "left upper arm below horizontal, upper-arm joint to forearm joint"
+        "definition": "left upper arm below horizontal, upper-arm joint to forearm joint",
+        "joints": ["upper_arm.L", "forearm.L"]
       },
-      "leg_spread": {"family": "rest", "unit": "deg", "definition": "left thigh away from vertical, thigh joint to shin joint"},
-      "skeleton.humanoid": {"family": "skeleton", "unit": "fraction", "definition": "share of joints.humanoid the character has"},
-      "skeleton.fingers": {"family": "skeleton", "unit": "fraction", "definition": "share of joints.fingers the character has"}
+      "leg_spread": {
+        "family": "rest",
+        "unit": "deg",
+        "definition": "left thigh away from vertical, thigh joint to shin joint",
+        "joints": ["thigh.L", "shin.L"]
+      },
+      "skeleton.humanoid": {
+        "family": "skeleton",
+        "unit": "fraction",
+        "definition": "share of joints.humanoid the character has",
+        "joints": [
+          "pelvis", "spine", "chest", "neck", "head", "eye.L", "clavicle.L", "upper_arm.L", "forearm.L", "hand.L",
+          "thigh.L", "shin.L", "foot.L", "toes.L", "eye.R", "clavicle.R", "upper_arm.R", "forearm.R", "hand.R",
+          "thigh.R", "shin.R", "foot.R", "toes.R"
+        ]
+      },
+      "skeleton.fingers": {
+        "family": "skeleton",
+        "unit": "fraction",
+        "definition": "share of joints.fingers the character has",
+        "joints": [
+          "finger.L.thumb.01", "finger.L.thumb.02", "finger.L.thumb.03", "finger.L.index.01", "finger.L.index.02",
+          "finger.L.index.03", "finger.L.middle.01", "finger.L.middle.02", "finger.L.middle.03", "finger.L.ring.01",
+          "finger.L.ring.02", "finger.L.ring.03", "finger.L.little.01", "finger.L.little.02", "finger.L.little.03",
+          "finger.R.thumb.01", "finger.R.thumb.02", "finger.R.thumb.03", "finger.R.index.01", "finger.R.index.02",
+          "finger.R.index.03", "finger.R.middle.01", "finger.R.middle.02", "finger.R.middle.03", "finger.R.ring.01",
+          "finger.R.ring.02", "finger.R.ring.03", "finger.R.little.01", "finger.R.little.02", "finger.R.little.03"
+        ]
+      }
     },
     "profiles": {
       "female": {
@@ -235,12 +326,12 @@
           "arm_angle": {
             "target": 40,
             "band": [33, 44],
-            "source": "target decision 0002 (A-pose); band research/2026-12-12-二游建模标准 standard_proposal.rest_pose"
+            "source": "target decision 0002 (A-pose 40 deg); band research/2026-12-12-二游建模标准 standard_proposal.female.rest_pose 33-44, the min..max of mihoyo_F"
           },
           "leg_spread": {
             "target": 3,
             "band": [1.7, 3.1],
-            "source": "target decision 0002 (A-pose); band research/2026-12-12-二游建模标准 per_model mihoyo_F p25..p75"
+            "source": "target decision 0002 (each leg 3 deg out); band p25..p75 of rest_leg_spread_deg over research/2026-12-12-二游建模标准 per_model mihoyo_F members (groups has no summary for it)"
           },
           "skeleton.humanoid": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"},
           "skeleton.fingers": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"}
@@ -248,7 +339,7 @@
       },
       "male": {
         "inherits": "female",
-        "source": "research/2026-12-12-二游建模标准 standard_proposal.male and research/2026-12-12-二游建模标准 groups.mihoyo_M (n=4)",
+        "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M (n=4) for proportions; inherits from female the topology, parts, rest pose and skeleton items; drops the skin widths (no male skin data)",
         "items": {
           "stature": {
             "target": 1.6835,

@@ -5,7 +5,7 @@ mod primitives;
 mod verify;
 pub mod video;
 
-pub use conform::{ALIASES, STANDARD, conform};
+pub use conform::{STANDARD, conform};
 pub use kata_conform::{Item as ConformItem, Report as ConformReport};
 pub use modeling::{
     closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,

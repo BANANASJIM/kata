@@ -1,9 +1,8 @@
-use kata_conform::{Aliases, Report, Standard};
+use kata_conform::{Report, Standard};
 
-use super::{Error, Mapping, OpSpec, Param, PartTree, from_json, op, param};
+use super::{Error, Mapping, OpSpec, Param, PartTree, op, param};
 
 pub const STANDARD: &str = include_str!("../../../assets/standard.json");
-pub const ALIASES: &str = include_str!("../../../assets/aliases.json");
 
 pub const CONFORM: OpSpec = op(
     "conform",
@@ -13,8 +12,10 @@ pub const CONFORM: OpSpec = op(
      pose angles and skeleton coverage. Per item: id, family, unit, value, band [min, max] (null is open), target, \
      status pass | fail | unknown, evidence (standard joints with the joints they resolved to, parts, landmarks, \
      notes), location (a model-space point) and, when unknown, what is missing. Unknown never passes. Standard \
-     joints resolve through mapping (by standard name, or the humanoid bone name aliases list), then by joint name; \
-     standard parts by path, by the role an adapter recorded in a part's source, or by region (default_standard)",
+     joints resolve through mapping by standard name (like upper_arm.L), then by joint name; joints the standard's \
+     secondary patterns name (spring.*) own no vertices. Standard parts resolve by semantic path or region; a part \
+     kind no part carries is unknown while any part sits outside the standard paths, and fail otherwise \
+     (default_standard)",
     &[
         param("character", "a character"),
         param("profile", "a profile name from default_standard: female or male"),
@@ -22,7 +23,7 @@ pub const CONFORM: OpSpec = op(
             default: Some("None"),
             ..param(
                 "mapping",
-                "{bones: {standard joint or humanoid bone: joint name}, expressions: {...}}; a JSON file for the CLI",
+                "{bones: {standard joint name: joint name}, expressions: {...}}; a JSON file for the CLI",
             )
         },
     ],
@@ -39,6 +40,5 @@ pub const DEFAULT_STANDARD: OpSpec = op(
 
 pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<Report, Error> {
     let standard = Standard::parse(STANDARD).map_err(|e| Error::Input(format!("bundled standard: {e}")))?;
-    let aliases: Aliases = from_json("bundled aliases", ALIASES)?;
-    kata_conform::conform(tree, &standard, &aliases, profile, mapping).map_err(|e| Error::Input(e.to_string()))
+    kata_conform::conform(tree, &standard, profile, mapping).map_err(|e| Error::Input(e.to_string()))
 }
