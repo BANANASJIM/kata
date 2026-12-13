@@ -30,6 +30,11 @@ pub struct Recipe {
     pub lighting: Option<LightingChoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outline: Option<OutlineScale>,
+    /// Four coverage samples for colour. Picking and raw outputs always use pixel centres.
+    #[serde(default)]
+    pub msaa: bool,
+    #[serde(default)]
+    pub shadows: Shadows,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub present: Option<Present>,
 }
@@ -60,7 +65,7 @@ pub enum LightingChoice {
 }
 
 /// The character light rig: directional lights that follow a frame, a flat ambient and an optional Fresnel rim.
-/// Nothing casts shadows; shadow shapes come from the shading.
+/// The first light also defines the character shadow maps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lighting {
@@ -113,6 +118,25 @@ pub struct Rim {
     pub color: [f32; 3],
     pub intensity: f32,
     pub power: f32,
+}
+
+/// Key-light depth maps. The second follows the head to keep fringe shadows short.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Shadows {
+    /// Side in texels, zero disables both maps.
+    pub resolution: u16,
+    /// Fraction of the key direction in the blend from head forward to the key.
+    pub fringe_follow: f32,
+}
+
+impl Default for Shadows {
+    fn default() -> Self {
+        Self {
+            resolution: 2048,
+            fringe_follow: 0.38,
+        }
+    }
 }
 
 /// How a camera scales outline widths: `screen_ratio` keeps their pixel width over distance and field of view,

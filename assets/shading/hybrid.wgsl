@@ -6,8 +6,9 @@ fn unit(v: vec3<f32>) -> vec3<f32> {
 }
 
 fn transition(x: f32, width: f32) -> f32 {
-    if width <= 0.0 { return step(0.0,x); }
-    return smoothstep(-width,width,x);
+    let half_width = max(width,0.5*kata_host.clock.w*fwidth(x));
+    if half_width <= 0.0 { return step(0.0,x); }
+    return smoothstep(-half_width,half_width,x);
 }
 
 // Reconstruct both tangent directions, including mirrored islands. Degenerate UVs give zero.
@@ -181,9 +182,34 @@ fn extrude(uv: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
 
 fn ink(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     if params.mtoon && !has_outline() { discard; }
-    let color = select(params.outline_tint*s.base.rgb,read_outline_color(uv_outline_color(g)),has_outline_color());
+    let light = saturate(0.5 + 0.5 * dot(s.normal,ctx.lights[0].direction));
+    let fade = read_outline_lighten(uv_outline_lighten(g)) * light;
+    let tint = mix(params.outline_tint,vec3<f32>(1.0),fade);
+    let color = select(tint*s.base.rgb,read_outline_color(uv_outline_color(g)),has_outline_color());
     let lit = mix(vec3<f32>(1.0),ctx.lights[0].color*ctx.lights[0].intensity,read_outline_lighting_mix(g.uv0));
     return ShadeResult(select(color*lit,vec3<f32>(1.0),params.debug==8u),s.base.a);
+}
+
+// Charlie distribution with Neubelt visibility, integrated against one directional light.
+fn cloth_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
+    let nl = saturate(dot(n,l));
+    let nv = saturate(dot(n,v));
+    let nh = saturate(dot(n,unit(v+l)));
+    let power = 1.0/max(rough*rough,0.04);
+    let density = (power+2.0)*pow(saturate(1.0-nh*nh),0.5*power)/(2.0*PI);
+    return nl*density/max(4.0*(nl+nv-nl*nv),1e-5);
+}
+
+// Warm bleeding across the ramp/occlusion boundary and an independent thin-area
+// transmission mask. The chart supplies the boundary on a stylised face.
+fn scattering(g: Geometry, nl: f32, chart: bool, w: f32, occlusion: f32, back: f32) -> vec3<f32> {
+    let width = max(1e-5,read_skin_wrap(uv_skin_wrap(g)));
+    let band = 1.0-smoothstep(0.0,width,abs(nl));
+    let edge = select(band,4.0*w*(1.0-w),chart)*(1.0-occlusion);
+    let penumbra = 4.0*occlusion*(1.0-occlusion)*saturate(read_shadow_receive(uv_shadow_receive(g)));
+    let bleed = max(edge,penumbra)*read_skin_scatter(uv_skin_scatter(g));
+    let transmitted = back*back*read_skin_transmission(uv_skin_transmission(g));
+    return read_skin_warmth(uv_skin_warmth(g))*(bleed+transmitted);
 }
 
 fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
@@ -201,56 +227,102 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let mr = read_metallic_roughness(uv_metallic_roughness(g));
     let metal = mr.b*s.metallic;
     let rough = mr.g*s.roughness;
-    let base = s.base.rgb;
+    let physical = params.physical || (params.mtoon && !s.toon);
+    let hybrid = !physical && !params.cel && !params.mtoon;
+    let mask = select(0.0,saturate(read_skin_mask(uv_skin_mask(g))),hybrid);
+    let ratio = read_skin_tone(uv_skin_tone(g))/max(vec3<f32>(1e-5),read_skin_reference(uv_skin_reference(g)));
+    let tint = mix(vec3<f32>(1.0),ratio,mask);
+    let base = s.base.rgb*tint;
     let f0 = mix(vec3<f32>(0.04),base,metal);
-    let shadow = select(base*params.shade_tint, read_shade(uv_shade(g)),has_shade() || params.mtoon);
+    let shadow = select(base*params.shade_tint,read_shade(uv_shade(g))*tint,has_shade() || params.mtoon);
     let id = read_class_id(uv_class_id(g));
     let bias = read_shadow_bias(uv_shadow_bias(g));
     let key = ctx.lights[0];
-    let nl = dot(n,key.direction);
-    var ramp = regional_ramp(id,nl+bias,base,shadow,read_mid(uv_mid(g)),ctx.cool);
-    if params.face && has_face_threshold() {
+    let volume = select(0.0,read_hair_volume(uv_hair_volume(g)),hybrid);
+    let radial = unit(g.position-ctx.crown.xyz+ctx.crown.w*ctx.head.up);
+    let smooth_normal = mix(n,s.normal,select(0.0,read_smooth_diffuse(uv_smooth_diffuse(g)),hybrid));
+    let nl = dot(unit(mix(smooth_normal,radial,volume)),key.direction);
+    let footprint = kata_host.clock.w*fwidth(nl+bias);
+    var ramp = filtered_ramp(id,nl+bias,base,shadow,read_mid(uv_mid(g))*tint,ctx.cool,footprint);
+    let chart = params.face && has_face_threshold();
+    if chart {
         let w = face_weight(g,ctx.head,key.direction,bias);
         ramp = vec4<f32>(mix(shadow,base,w),w);
     } else if params.cel {
-        let w = step(dot(ramp_bounds(),vec2<f32>(0.5)),nl+bias);
+        let w = transition(nl+bias-dot(ramp_bounds(),vec2<f32>(0.5)),0.0);
         ramp = vec4<f32>(mix(shadow,base,w),w);
     }
+    // Blend toward a broad ramp on the crown. This groups thin locks even when
+    // the authored ramp has a very narrow transition.
+    let broad = smoothstep(-0.25,0.9,nl+bias);
+    ramp = mix(ramp,vec4<f32>(mix(shadow,base,broad),broad),volume);
+    let geometric = unit(cross(dpdy(g.position),dpdx(g.position)));
+    var projected = 0.0;
+    let receive = read_shadow_receive(uv_shadow_receive(g));
+    if hybrid && receive>0.0 {
+        projected = cast_shadow(g.position,geometric,read_shadow_fringe(uv_shadow_fringe(g)),
+            read_shadow_radius(uv_shadow_radius(g)),read_receiver_bias(uv_receiver_bias(g)));
+    }
+    // A painted contact can extend the projection without double-darkening a cel.
+    let paint = select(0.0,read_shadow_paint(uv_shadow_paint(g)),hybrid);
+    let occlusion = saturate(max(projected*receive,paint));
     let ambient = ctx.ambient*ao;
-    var diffuse = ramp.rgb*mix(key.color*key.intensity,vec3<f32>(1.0),saturate(ambient));
-    if params.face && has_face_threshold() && !params.physical {
+    let energy = key.color*key.intensity;
+    let light_tint = mix(energy,vec3<f32>(1.0),saturate(ambient));
+    var diffuse = mix(ramp.rgb,shadow,occlusion)*light_tint;
+    if chart && !physical {
         let q = uv_face_threshold(g);
         let center = 1.0-smoothstep(params.detail_width.x,params.detail_width.y,abs(q.x-read_face_mirror(uv)));
         let form = smoothstep(params.detail_slope.x,params.detail_slope.y,-dot(ctx.head.up,n));
         let chin = smoothstep(params.detail_chin.x,params.detail_chin.y,q.y);
         diffuse *= 1.0-read_face_detail(uv)*center*form*(1.0-chin)*params.detail_tint;
     }
+    let wrap = max(0.0,read_skin_wrap(uv_skin_wrap(g)));
+    let rounded = saturate((nl+wrap)/(1.0+wrap));
+    diffuse *= 1.0-mask*read_skin_form(uv_skin_form(g))*(1.0-rounded);
+    let back = saturate(-dot(v,key.direction))*saturate(-nl);
+    let scatter = mask*scattering(g,nl+bias,chart,ramp.a,projected,back)*base*energy;
+    diffuse += scatter;
     if ctx.light_count==0u { diffuse = base*ambient; }
     var spec = vec3<f32>(0.0);
     let hair = band(g,ctx,n,key.direction,tbn);
-    let physical = params.physical || (params.mtoon && !s.toon);
-    if physical { diffuse = base*ambient*(1.0-metal); }
+    let blend = select(select(0.0,saturate(read_pbr_mix(uv_pbr_mix(g))),hybrid),1.0,physical);
+    let gain = select(read_pbr_gain(uv_pbr_gain(g)),1.0,physical);
+    var lambert = base*ambient;
+    var reflection = vec3<f32>(0.0);
+    var sheen = vec3<f32>(0.0);
     for (var i = 0u; i<ctx.light_count; i++) {
         let light = ctx.lights[i];
-        let energy = light.color*light.intensity;
-        let direct = energy*max(0.0,dot(n,light.direction));
-        if physical {
-            diffuse += direct*base*((1.0-metal)/PI);
-        } else if i>0u {
-            diffuse += direct*base*params.ambient_lift;
+        let power = light.color*light.intensity*select(1.0,1.0-occlusion,i==0u);
+        let direct = power*max(0.0,dot(n,light.direction));
+        lambert += direct*base/PI;
+        if i>0u { diffuse += direct*base*params.ambient_lift; }
+        var microfacet = vec3<f32>(0.0);
+        if blend>0.0 || (model==specular_ggx && !params.cel) {
+            microfacet = ggx(n,v,light.direction,f0,rough)*power;
+            reflection += microfacet;
         }
-        if physical || (model==specular_ggx && !params.cel) {
-            spec += ggx(n,v,light.direction,f0,rough)*energy;
+        if hybrid && blend>0.0 {
+            sheen += cloth_lobe(n,v,light.direction,rough)*power;
+        }
+        if model==specular_ggx && !params.cel {
+            spec += microfacet;
         } else if model==specular_hair_band && i==0u && !params.cel {
-            spec += hair*energy*sqrt(base);
+            spec += hair*power*sqrt(base);
         } else if model==specular_step || (params.cel && model!=specular_none) {
-            spec += direct*step(read_spec_threshold(uv_spec_threshold(g)),dot(n,unit(v+light.direction)));
+            spec += direct*transition(dot(n,unit(v+light.direction))-read_spec_threshold(uv_spec_threshold(g)),0.0);
         }
     }
+    diffuse = mix(diffuse,lambert*(1.0-metal)*gain,blend);
+    sheen *= read_sheen(uv_sheen(g))*(1.0-metal)*gain*blend;
+    let spec_mask = read_spec_mask(uv_spec_mask(g));
+    let stylized = spec*read_spec_strength(uv)*read_spec_color(uv);
+    spec = mix(stylized,reflection*gain,blend);
     if !physical {
-        spec = min(spec*read_spec_strength(uv)*read_spec_color(uv)*read_spec_mask(uv_spec_mask(g)),vec3<f32>(params.spec_limit));
+        spec = min(spec*spec_mask,vec3<f32>(params.spec_limit));
+        sheen *= spec_mask;
     }
-    if !params.specular { spec = vec3<f32>(0.0); }
+    if !params.specular { spec = vec3<f32>(0.0); sheen = vec3<f32>(0.0); }
     var cap = vec3<f32>(0.0);
     if has_matcap() && params.matcap && !params.physical {
         cap = read_matcap(view_space(n).xy*vec2<f32>(0.5,-0.5)+0.5)*read_matcap_mask(uv_matcap_mask(g));
@@ -260,18 +332,20 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     if params.mtoon { rim = vec3<f32>(0.0); }
     let rim_light = mix(vec3<f32>(1.0),key.color*key.intensity,read_rim_lighting_mix(uv));
     rim += rim_light*read_rim_color(uv_rim_color(g))*pow(saturate(edge+read_rim_lift(uv)),read_rim_fresnel_power(uv));
-    rim *= read_rim_mask(uv_rim_mask(g));
+    let toward_key = smoothstep(-0.1,0.35,dot(n,key.direction-v*dot(v,key.direction)));
+    let directional = select(0.0,read_rim_directional(uv_rim_directional(g)),hybrid);
+    rim *= read_rim_mask(uv_rim_mask(g))*mix(1.0,toward_key,directional);
     if !params.rim || params.physical { rim = vec3<f32>(0.0); }
     let emission = s.emissive*read_emission(uv_emission(g))*read_emission_mask(uv_emission_mask(g));
     let is_eye = params.eyes && read_eye_layer(uv)!=eye_layer_none && !params.physical;
     if is_eye && !visible(uv) { discard; }
-    var result = ShadeResult(diffuse+spec+rim+emission+cap,s.base.a);
+    var result = ShadeResult(diffuse+spec+sheen+rim+emission+cap,s.base.a);
     if is_eye {
         result = eye(g,s,ctx,tbn,cap);
         result.color += emission;
     }
     switch params.debug {
-        case 1u: { result.color = vec3<f32>(1.0-ramp.w); }
+        case 1u: { result.color = vec3<f32>(1.0-ramp.w*(1.0-occlusion)); }
         case 2u: { result.color = spec; }
         case 3u: { result.color = cap; }
         case 4u: { result.color = rim; }
@@ -280,6 +354,10 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
         case 7u: { result.color = diffuse; }
         case 8u: { result.color = vec3<f32>(0.0); }
         case 9u: { result.color = vec3<f32>(f32(id)); }
+        case 10u: { result.color = vec3<f32>(occlusion); }
+        case 11u: { result.color = scatter; }
+        case 12u: { result.color = sheen; }
+        case 13u: { result.color = vec3<f32>(1.0-ramp.w); }
         default: {}
     }
     return result;

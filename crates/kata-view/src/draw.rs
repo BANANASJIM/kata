@@ -9,6 +9,7 @@ use wgpu::{BlendFactor, BlendState, CompareFunction, StencilFaceState, StencilOp
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mode {
     Geometry,
+    Shadow,
     Solid,
     Layer { blend: u32, write: bool },
     Hull,
@@ -19,6 +20,7 @@ pub enum Mode {
 impl Mode {
     pub const fn entry(self) -> &'static str {
         match self {
+            Self::Shadow => "kata_shadow",
             Self::Geometry => "kata_geometry",
             Self::Hull => "kata_hull",
             Self::Cornea => "kata_cornea",
@@ -29,7 +31,7 @@ impl Mode {
     pub const fn writes(self) -> bool {
         matches!(
             self,
-            Self::Geometry | Self::Solid | Self::Hull | Self::Layer { write: true, .. }
+            Self::Geometry | Self::Shadow | Self::Solid | Self::Hull | Self::Layer { write: true, .. }
         )
     }
     pub const fn depth(self) -> CompareFunction {
@@ -39,8 +41,8 @@ impl Mode {
             _ => CompareFunction::Less,
         }
     }
-    pub fn stencil(self) -> StencilState {
-        if self == Self::Geometry {
+    pub const fn stencil(self) -> StencilState {
+        if matches!(self, Self::Geometry | Self::Shadow) {
             return StencilState::default();
         }
         let mut face = StencilFaceState::IGNORE;
@@ -59,7 +61,7 @@ impl Mode {
     pub const fn blend(self) -> Option<BlendState> {
         let mut state = BlendState::ALPHA_BLENDING;
         match self {
-            Self::Geometry | Self::Solid => return None,
+            Self::Geometry | Self::Shadow | Self::Solid => return None,
             Self::Layer { blend: 1, .. } => state.color.src_factor = BlendFactor::Dst,
             Self::Layer { blend: 2, .. } | Self::Cornea => state.color.dst_factor = BlendFactor::One,
             _ => {}
@@ -74,7 +76,7 @@ pub struct Draw {
     pub reference: u32,
 }
 
-fn value(toon: Option<&Toon>, name: &str) -> Value {
+pub fn value(toon: Option<&Toon>, name: &str) -> Value {
     toon.and_then(|t| registry().resolve(t, name)?.channel.value)
         .unwrap_or_default()
 }
@@ -90,7 +92,7 @@ pub fn choice(toon: Option<&Toon>, name: &str) -> u32 {
         .unwrap_or_default()
 }
 
-fn hair(toon: Option<&Toon>) -> bool {
+pub fn hair(toon: Option<&Toon>) -> bool {
     value(toon, "hair_occluder") == true
 }
 
@@ -182,9 +184,10 @@ pub fn width(material: Option<&Material>, view: &View) -> [f32; 4] {
         .or_else(|| view.outline.map(|o| o.unit))
         .unwrap_or_default();
     let explicit = f32::from(u8::from(outline.is_some()));
+    let recess = serde_json::from_value::<f32>(value(toon, "outline.recess")).unwrap_or_default();
     match unit {
-        OutlineUnit::ScreenRatio => [width * view.camera.frame[1] as f32, 0., explicit, 0.],
-        OutlineUnit::WorldMm => [0., width / MM_PER_M, explicit, 0.],
+        OutlineUnit::ScreenRatio => [width * view.camera.frame[1] as f32, 0., explicit, recess],
+        OutlineUnit::WorldMm => [0., width / MM_PER_M, explicit, recess],
     }
 }
 

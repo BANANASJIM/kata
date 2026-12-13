@@ -102,6 +102,12 @@ fn ramp_color(i: u32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f
 
 // Returns the colour and the normalized position along the row. Exact ties use the right stop.
 fn regional_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32) -> vec4<f32> {
+    return filtered_ramp(id,x,base,shade,mid,cool,0.0);
+}
+
+// A fragment may pass the pixel footprint of its ramp coordinate to smooth
+// hard steps. Keep the ordinary accessor derivative-free for vertex programs.
+fn filtered_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f32>, cool: f32, footprint: f32) -> vec4<f32> {
     var row = kata_rows[1];
     for (var i = 2u; i <= bitcast<u32>(kata_rows[0].x); i++) {
         if bitcast<u32>(kata_rows[i].x) == id { row = kata_rows[i]; break; }
@@ -118,10 +124,45 @@ fn regional_ramp(id: u32, x: f32, base: vec3<f32>, shade: vec3<f32>, mid: vec3<f
         if b > a && row.w != 2.0 {
             t = saturate((x-a)/(b-a));
             if row.w == 1.0 { t = t*t*(3.0-2.0*t); }
+        } else if footprint > 0.0 {
+            t = saturate(0.5+(x-b)/footprint);
         }
         c = mix(c, ramp_color(i+3, base, shade, mid, cool), t);
-        weight = (f32(j)+t)/f32(last);
+        weight = mix(weight,f32(j+1u)/f32(last),t);
         if x < b { break; }
     }
     return vec4<f32>(c,weight);
+}
+
+// Projected occlusion in [0,1]. The key map contains all casters. The second
+// contains hair alone and follows the head. Radius and bias are in texels.
+struct KataShadow {
+    clip: mat4x4<f32>,
+    scale: vec4<f32>,
+}
+@group(3) @binding(0) var<uniform> kata_projections: array<KataShadow, 2>;
+@group(3) @binding(1) var kata_maps: texture_depth_2d_array;
+@group(3) @binding(2) var kata_compare: sampler_comparison;
+
+fn cast_shadow(p: vec3<f32>, normal: vec3<f32>, fringe: bool, radius: f32, bias: f32) -> f32 {
+    let layer = select(0,1,fringe);
+    let light = kata_projections[layer];
+    if light.scale.w == 0.0 { return 0.0; }
+    // Shift the receiver along its geometric normal to keep tilted surfaces
+    // from shadowing themselves across the filter footprint.
+    let away = (light.clip * vec4<f32>(normal,0.0)).z > 0.0;
+    let offset = select(normal,-normal,away) * light.scale.x * (radius + 1.0) * bias;
+    let q = light.clip * vec4<f32>(p + offset,1.0);
+    if any(abs(q.xy)>vec2<f32>(1.0)) || q.z<0.0 || q.z>1.0 { return 0.0; }
+    let uv = q.xy*vec2<f32>(0.5,-0.5)+0.5;
+    let depth = q.z - bias*light.scale.z*light.scale.y;
+    let step_uv = radius / vec2<f32>(textureDimensions(kata_maps));
+    var sum = 0.0;
+    for (var y = -1; y<=1; y++) {
+        for (var x = -1; x<=1; x++) {
+            let d = vec2<f32>(f32(x),f32(y))*step_uv;
+            sum += textureSampleCompareLevel(kata_maps,kata_compare,uv+d,layer,depth);
+        }
+    }
+    return saturate(1.0-sum/9.0);
 }

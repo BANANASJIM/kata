@@ -1,3 +1,5 @@
+mod shadows;
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -96,6 +98,8 @@ pub struct View<'a> {
     pub program: &'a Program,
     pub size: [u32; 2],
     pub outline: Option<crate::OutlineScale>,
+    pub shadows: crate::Shadows,
+    pub msaa: bool,
 }
 
 pub fn draw(tree: &PartTree, scene: &Scene, view: &View, options: &Options) -> Result<Drawn, Error> {
@@ -139,14 +143,16 @@ fn input_layout(
         .filter(|i| active.contains(&i.semantic))
         .count();
     let limits = device.limits();
-    if count + 1
+    let shadows = program.reads.material.contains("shadows");
+    let total = count + 1 + usize::from(shadows);
+    if total
         > limits
             .max_sampled_textures_per_shader_stage
             .min(limits.max_samplers_per_shader_stage) as usize
     {
-        return Err(Error::Pipeline(format!("{} textures exceed device limits", count + 1)));
+        return Err(Error::Pipeline(format!("{total} textures exceed device limits")));
     }
-    let layouts = Layouts::new(device, count);
+    let layouts = Layouts::new(device, count, shadows);
     Ok((active, layouts))
 }
 
@@ -169,14 +175,20 @@ fn draw_with(
     let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
     let commands = schedule(scene, camera, &materials, program);
     let format = if program.manifest.raw { SURFACE } else { LINEAR };
-    let pipelines = pipelines(device, &layouts, program, &active, &commands, format)?;
-    let camera_group = camera_group(device, &layouts.camera, view, crown(scene, &materials, view.head));
+    let samples = if view.msaa { 4 } else { 1 };
+    let pipelines = pipelines(device, &layouts, program, &active, &commands, format, samples)?;
+    let camera_group = camera_group(
+        device,
+        &layouts.camera,
+        view,
+        crown(scene, &materials, view.head),
+        camera.matrix(),
+    );
     let views = load_images(context, tree, scene, &materials, program, options, &active)?;
     let paths = scene.shown.iter().map(|part| part.path.as_str());
     let parts = paths.zip(materials.iter().copied());
     let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
     let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
-    let [width, height] = size;
     let attachment = |format| {
         device.create_texture(&texture_descriptor(
             size,
@@ -214,7 +226,8 @@ fn draw_with(
         ),
         (commands, vec![(&linear, wgpu::Color { r, g, b, a: 0.0 })], STENCIL),
     ];
-    let scene_buffers = Buffers {
+    let mut scene_buffers = Buffers {
+        shadows: None,
         vertices: &vertices,
         indices: &indices,
         draws: &draws,
@@ -222,10 +235,53 @@ fn draw_with(
         groups: &groups,
         pipelines: &pipelines,
     };
-    for (steps, targets, depth) in passes {
-        let zbuffer = attachment(depth).create_view(&wgpu::TextureViewDescriptor::default());
-        run_pass(&mut encoder, &steps, &targets, &zbuffer, &scene_buffers);
+    let maps = layouts
+        .shadows
+        .as_ref()
+        .map(|layout| shadows::Maps::new(device, layout, view, scene, &materials))
+        .transpose()?;
+    if let Some(maps) = &maps {
+        maps.draw(device, &layouts.camera, view, &mut encoder, &scene_buffers);
+        scene_buffers.shadows = Some(&maps.group);
     }
+    for (steps, targets, depth) in passes {
+        let multisample = depth == STENCIL && view.msaa;
+        let target = |format| attachment_view(device, size, format, if multisample { samples } else { 1 });
+        let aa = multisample.then(|| target(format));
+        run_pass(
+            &mut encoder,
+            &steps,
+            &targets,
+            &target(depth),
+            &scene_buffers,
+            aa.as_ref(),
+        );
+    }
+    read_images(context, encoder, &textures, size)
+}
+
+fn attachment_view(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::TextureView {
+    let mut desc = texture_descriptor(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    desc.sample_count = samples;
+    device
+        .create_texture(&desc)
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn read_images(
+    context: &Context,
+    mut encoder: wgpu::CommandEncoder,
+    textures: &[wgpu::Texture; 3],
+    size: [u32; 2],
+) -> Result<Drawn, Error> {
+    let [width, height] = size;
+    let device = &context.device;
+    let format = textures[2].format();
     let readbacks = [8, 16, if format == SURFACE { 16 } else { 8 }].map(|bytes| readback(device, width, height, bytes));
     for (texture, (buffer, row)) in textures.iter().zip(&readbacks) {
         encoder.copy_texture_to_buffer(
@@ -267,6 +323,7 @@ fn pipelines(
     active: &BTreeSet<String>,
     commands: &[Draw],
     format: wgpu::TextureFormat,
+    samples: u32,
 ) -> Result<BTreeMap<Mode, wgpu::RenderPipeline>, Error> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let geometry = pipeline(
@@ -275,19 +332,29 @@ fn pipelines(
         &module(device, &program::geometry_module()),
         &[ID, SURFACE],
         Mode::Geometry,
+        1,
     );
     let mut result = BTreeMap::from([(Mode::Geometry, geometry)]);
-    let shader = module(device, &program.module(active));
-    for command in commands {
-        result.entry(command.mode).or_insert_with(|| {
+    let mut groups = vec![&layouts.camera, &layouts.material, &layouts.inputs];
+    if let Some(layout) = &layouts.shadows {
+        groups.push(layout);
+        result.insert(
+            Mode::Shadow,
             pipeline(
                 device,
-                &[&layouts.camera, &layouts.material, &layouts.inputs],
-                &shader,
-                &[format],
-                command.mode,
-            )
-        });
+                &groups[..2],
+                &module(device, &program::geometry_module()),
+                &[],
+                Mode::Shadow,
+                1,
+            ),
+        );
+    }
+    let shader = module(device, &program.module(active));
+    for command in commands {
+        result
+            .entry(command.mode)
+            .or_insert_with(|| pipeline(device, &groups, &shader, &[format], command.mode, samples));
     }
     if let Some(error) = pollster::block_on(scope.pop()) {
         return Err(Error::Pipeline(format!("{}: {error}", program.manifest.name)));
@@ -301,6 +368,7 @@ struct Buffers<'a> {
     indices: &'a wgpu::Buffer,
     draws: &'a [(Range<u32>, i32)],
     camera: &'a wgpu::BindGroup,
+    shadows: Option<&'a wgpu::BindGroup>,
     /// Per part its material group and its program inputs group.
     groups: &'a [[wgpu::BindGroup; 2]],
 }
@@ -311,14 +379,15 @@ fn run_pass(
     targets: &[(&wgpu::TextureView, wgpu::Color)],
     zbuffer: &wgpu::TextureView,
     buffers: &Buffers,
+    aa: Option<&wgpu::TextureView>,
 ) {
     let attachments: Vec<_> = targets
         .iter()
         .map(|(view, clear)| {
             Some(wgpu::RenderPassColorAttachment {
-                view,
+                view: aa.unwrap_or(view),
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: aa.map(|_| *view),
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(*clear),
                     store: wgpu::StoreOp::Store,
@@ -333,7 +402,11 @@ fn run_pass(
             view: zbuffer,
             depth_ops: Some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(1.0),
-                store: wgpu::StoreOp::Discard,
+                store: if targets.is_empty() {
+                    wgpu::StoreOp::Store
+                } else {
+                    wgpu::StoreOp::Discard
+                },
             }),
             stencil_ops: (targets.len() == 1).then_some(wgpu::Operations {
                 load: wgpu::LoadOp::Clear(0),
@@ -345,6 +418,11 @@ fn run_pass(
         multiview_mask: None,
     });
     pass.set_bind_group(0, buffers.camera, &[]);
+    if targets.len() == 1
+        && let Some(group) = buffers.shadows
+    {
+        pass.set_bind_group(3, group, &[]);
+    }
     pass.set_vertex_buffer(0, buffers.vertices.slice(..));
     pass.set_index_buffer(buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
     for &Draw { part, mode, reference } in steps {
@@ -353,7 +431,7 @@ fn run_pass(
         let (range, base_vertex) = &buffers.draws[part];
         let [material, own] = &buffers.groups[part];
         pass.set_bind_group(1, material, &[]);
-        if mode != Mode::Geometry {
+        if !matches!(mode, Mode::Geometry | Mode::Shadow) {
             pass.set_bind_group(2, own, &[]);
         }
         let instance = u32::try_from(part).expect("parts fit");
@@ -365,10 +443,11 @@ struct Layouts {
     camera: wgpu::BindGroupLayout,
     material: wgpu::BindGroupLayout,
     inputs: wgpu::BindGroupLayout,
+    shadows: Option<wgpu::BindGroupLayout>,
 }
 
 impl Layouts {
-    fn new(device: &wgpu::Device, inputs: usize) -> Self {
+    fn new(device: &wgpu::Device, inputs: usize, shadows: bool) -> Self {
         let uniform = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -420,6 +499,7 @@ impl Layouts {
                 },
             ]),
             inputs: layout(&own),
+            shadows: shadows.then(|| shadows::layout(device)),
         }
     }
 }
@@ -437,6 +517,7 @@ fn pipeline(
     module: &wgpu::ShaderModule,
     formats: &[wgpu::TextureFormat],
     mode: Mode,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let layouts: Vec<_> = layouts.iter().copied().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -459,7 +540,7 @@ fn pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(if mode==Mode::Hull {"kata_extrude"}else{"kata_vertex"}),
+            entry_point: Some(if mode == Mode::Hull { "kata_extrude" } else { "kata_vertex" }),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -473,15 +554,18 @@ fn pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &targets,
         }),
-        primitive: wgpu::PrimitiveState{cull_mode:(mode==Mode::Hull).then_some(wgpu::Face::Front),..Default::default()},
+        primitive: wgpu::PrimitiveState {
+            cull_mode: (mode == Mode::Hull).then_some(wgpu::Face::Front),
+            ..Default::default()
+        },
         depth_stencil: Some(wgpu::DepthStencilState {
-            format: if mode==Mode::Geometry {ZBUFFER}else{STENCIL},
+            format: if matches!(mode, Mode::Geometry | Mode::Shadow) { ZBUFFER } else { STENCIL },
             depth_write_enabled: Some(mode.writes()),
             depth_compare: Some(mode.depth()),
             stencil: mode.stencil(),
             bias: wgpu::DepthBiasState::default(),
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         multiview_mask: None,
         cache: None,
     })
@@ -500,10 +584,11 @@ fn camera_group(
     layout: &wgpu::BindGroupLayout,
     view: &View,
     crown: [f32; 4],
+    matrix: glam::Mat4,
 ) -> wgpu::BindGroup {
     let View { camera, lit, head, .. } = *view;
     let perspective = matches!(camera.lens, Lens::Perspective { .. });
-    let mut values = camera.matrix().to_cols_array().to_vec();
+    let mut values = matrix.to_cols_array().to_vec();
     let mut vector = |[x, y, z]: [f32; 3], w: f32| values.extend([x, y, z, w]);
     vector(camera.eye, 0.0);
     vector(camera.forward, 0.0);
@@ -533,7 +618,7 @@ fn camera_group(
     #[allow(clippy::cast_precision_loss)]
     let seed = lit.seed as f32;
     values.extend([count, f32::from(u8::from(perspective)), camera.near, camera.far]);
-    values.extend([lit.time, seed, lit.cool, 0.0]);
+    values.extend([lit.time, seed, lit.cool, f32::from(u8::from(view.msaa))]);
     values.extend(axes);
     #[allow(clippy::cast_precision_loss)]
     values.extend([camera.frame[0], camera.frame[1], camera.window[0], camera.window[1]].map(|x| x as f32));

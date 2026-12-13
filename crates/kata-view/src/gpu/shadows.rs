@@ -1,0 +1,211 @@
+//! Directional depth maps for the key and a separate head-relative hair light.
+//! Fit to evaluated geometry, independent of the viewing window and its crop.
+use glam::{Mat4, Vec3};
+
+use super::{
+    Buffers, Draw, Error, Material, Mode, Scene, View, ZBUFFER, camera_group, run_pass, texture_descriptor, uniform,
+};
+use crate::draw::{hair, value};
+
+pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty,
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("character shadows"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+            ),
+            entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+        ],
+    })
+}
+
+struct Layer {
+    clip: Mat4,
+    // World metres per texel, reciprocal depth span, world filter bias, enabled.
+    scale: [f32; 4],
+    draws: Vec<Draw>,
+}
+
+impl Layer {
+    fn fit(scene: &Scene, materials: &[Option<&Material>], light: Vec3, fringe: bool, size: u16) -> Self {
+        let draws: Vec<_> = materials
+            .iter()
+            .enumerate()
+            .filter_map(|(part, material)| {
+                let t = material.and_then(|m| m.toon.as_ref());
+                (size > 0 && value(t, "shadow.cast") != false && (!fringe || hair(t))).then_some(Draw {
+                    part,
+                    mode: Mode::Shadow,
+                    reference: 0,
+                })
+            })
+            .collect();
+        if draws.is_empty() {
+            return Self {
+                clip: Mat4::IDENTITY,
+                scale: [0.; 4],
+                draws,
+            };
+        }
+        let x = if light.y.abs() > 0.99 {
+            Vec3::X
+        } else {
+            Vec3::Y.cross(light)
+        }
+        .reject_from_normalized(light)
+        .normalize();
+        let y = light.cross(x);
+        let axes = [x, y, -light];
+        let project = |p: &[f32; 3]| axes.map(|axis| axis.dot((*p).into()));
+        // Receivers may be behind the last caster. Keep the depth range common to both.
+        let [lo, hi] =
+            kata_model::bounds(scene.shown.iter().flat_map(|s| s.points.iter().map(project))).map(Vec3::from);
+        let mut center = (lo + hi) * 0.5;
+        let extent = if fringe {
+            let [a, b] = kata_model::bounds(
+                draws
+                    .iter()
+                    .flat_map(|d| scene.shown[d.part].points.iter().map(project)),
+            )
+            .map(Vec3::from);
+            center.x = f32::midpoint(a.x, b.x);
+            center.y = f32::midpoint(a.y, b.y);
+            (b - a).truncate().max_element()
+        } else {
+            (hi - lo).truncate().max_element()
+        };
+        let extent = extent.max(1e-4) * 1.02;
+        let depth = (hi.z - lo.z).max(extent * 0.01) * 1.02;
+        let texel = extent / f32::from(size);
+        let clip = Mat4::from_cols(
+            x.extend(-center.x) * (2. / extent),
+            y.extend(-center.y) * (2. / extent),
+            (-light).extend(depth.mul_add(0.5, -center.z)) / depth,
+            glam::Vec4::W,
+        )
+        .transpose();
+        Self {
+            clip,
+            scale: [texel, depth.recip(), texel * 0.75, 1.],
+            draws,
+        }
+    }
+}
+
+pub(super) struct Maps {
+    layers: [Layer; 2],
+    depth: wgpu::Texture,
+    pub group: wgpu::BindGroup,
+}
+
+impl Maps {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: &View,
+        scene: &Scene,
+        materials: &[Option<&Material>],
+    ) -> Result<Self, Error> {
+        let settings = view.shadows;
+        let mut size = settings.resolution;
+        if u32::from(size) > device.limits().max_texture_dimension_2d {
+            return Err(Error::Pipeline(format!(
+                "shadows.resolution {size} exceeds device limit {}",
+                device.limits().max_texture_dimension_2d
+            )));
+        }
+        let forward = Vec3::from(view.head[2]);
+        let key = view.lit.lights.first().map_or_else(
+            || {
+                size = 0;
+                forward
+            },
+            |l| Vec3::from(l.direction),
+        );
+        let fringe = forward
+            .lerp(key, settings.fringe_follow)
+            .try_normalize()
+            .unwrap_or(forward);
+        let layers = [
+            Layer::fit(scene, materials, key, false, size),
+            Layer::fit(scene, materials, fringe, true, size),
+        ];
+        let mut desc = texture_descriptor(
+            [u32::from(size.max(1)); 2],
+            ZBUFFER,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        desc.size.depth_or_array_layers = 2;
+        let depth = device.create_texture(&desc);
+        let maps = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let mut values = Vec::new();
+        for layer in &layers {
+            values.extend(layer.clip.to_cols_array());
+            values.extend(layer.scale);
+        }
+        let buffer = uniform(device, &values);
+        let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("character shadows"),
+            layout,
+            entries: &[
+                entry(0, buffer.as_entire_binding()),
+                entry(1, wgpu::BindingResource::TextureView(&maps)),
+                entry(2, wgpu::BindingResource::Sampler(&sampler)),
+            ],
+        });
+        Ok(Self { layers, depth, group })
+    }
+
+    pub fn draw(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: &View,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: &Buffers,
+    ) {
+        for (index, layer) in (0..).zip(&self.layers) {
+            if layer.draws.is_empty() {
+                continue;
+            }
+            let attachment = self.depth.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: index,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            let camera = camera_group(device, layout, view, [0.; 4], layer.clip);
+            let pass = Buffers {
+                camera: &camera,
+                ..*buffers
+            };
+            run_pass(encoder, &layer.draws, &[], &attachment, &pass, None);
+        }
+    }
+}

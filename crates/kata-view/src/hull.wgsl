@@ -11,7 +11,15 @@ fn kata_extrude(v: KataVertex) -> KataVarying {
     let axis = v.hull - kata_host.forward.xyz * dot(v.hull,kata_host.forward.xyz);
     let offset = axis * (width/max(length(axis), 1e-6));
     let dz = local.y + v.width_z.y;
-    out.clip = kata_host.view_proj * vec4<f32>(v.position + offset + dz * kata_host.forward.xyz,1.0);
+    let p = v.position + offset + dz * kata_host.forward.xyz;
+    out.clip = kata_host.view_proj * vec4<f32>(p,1.0);
+    // Move the depth alone. Moving along camera forward also narrows the
+    // silhouette at the edges of a wide perspective shot.
+    if style.w != 0.0 {
+        let bias = style.w * width * kata_host.forward.xyz;
+        let recessed = kata_host.view_proj * vec4<f32>(p+bias,1.0);
+        out.clip.z = recessed.z * out.clip.w / max(1e-6,recessed.w);
+    }
     out.width = width;
     return out;
 }

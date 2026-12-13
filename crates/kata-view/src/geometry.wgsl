@@ -18,3 +18,9 @@ fn kata_geometry(in: KataVarying, @builtin(primitive_index) face: u32) -> KataGe
     out.surface = vec4<f32>(normalize(in.normal), depth);
     return out;
 }
+
+// Reuse evaluated vertices, UV transforms and the geometry alpha test from the light.
+@fragment
+fn kata_shadow(in: KataVarying) {
+    if !kata_picked(kata_base(kata_base_uv(in)).a) { discard; }
+}

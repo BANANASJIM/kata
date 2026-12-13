@@ -30,7 +30,7 @@ pub use program::{
 };
 pub use recipe::{
     Aim, Backend, Bloom, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options,
-    OutlineScale, Present, Projection, Recipe, Rim, Shading, Shape, Site, Target,
+    OutlineScale, Present, Projection, Recipe, Rim, Shading, Shadows, Shape, Site, Target,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -221,19 +221,20 @@ pub fn render_through(
     };
     camera.far = scene.far(&camera);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
-    let named = if setup.program.is_some() {
-        None
+    let named;
+    let program = if let Some(program) = setup.program {
+        program
     } else {
-        Some(Program::builtin(
-            recipe.shading.as_ref().unwrap_or(&options.shading.program),
-        )?)
+        named = Program::builtin(recipe.shading.as_ref().unwrap_or(&options.shading.program))?;
+        &named
     };
-    let program = setup.program.or(named.as_ref()).expect("a program is given or named");
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
         head: light::head(&setup.frames, &camera),
         outline: recipe.outline,
+        shadows: recipe.shadows,
+        msaa: recipe.msaa && !program.manifest.raw,
         program,
         size: [crop_width, crop_height],
     };

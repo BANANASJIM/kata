@@ -42,8 +42,8 @@
     }
   },
   "recipes": {
-    "closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1, "lighting": "character", "outline": {"unit": "screen_ratio", "scale": 1}},
-    "gameplay": {"direction": [0.4, 0.35, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 45}}, "near": 0.01, "target": "whole", "margin": 2, "lighting": "character", "outline": {"unit": "screen_ratio", "scale": 1}},
+    "closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1, "lighting": "character", "msaa": true, "outline": {"unit": "screen_ratio", "scale": 1}},
+    "gameplay": {"direction": [0.4, 0.35, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 45}}, "near": 0.01, "target": "whole", "margin": 2, "lighting": "character", "msaa": true, "outline": {"unit": "screen_ratio", "scale": 1}},
     "front": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "back": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "left": {"direction": [1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},

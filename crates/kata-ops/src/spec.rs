@@ -782,7 +782,9 @@ pub const OPS: &[OpSpec] = &[
                  program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
                  under it], highlight: [check findings to colour by kind, with a legend], lighting: as the lighting \
                  argument, outline: {unit: screen_ratio | world_mm, scale}, how this camera will scale outline \
-                 widths, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
+                 widths, msaa: true for four colour samples and filtered steps (on in closeup and gameplay), \
+                 shadows: {resolution: texels per side, default 2048, set 0 to disable, fringe_follow: blend from head \
+                 forward toward key, default 0.38}, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
                  sigma in px, strength}}}, or {base: NAME, ...fields to change}; geometry \
                  nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
                  the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
@@ -861,7 +863,7 @@ pub const OPS: &[OpSpec] = &[
                  turns with its frame: head and body follow the joints default_recipes()[\"options\"][\"frames\"] \
                  names in the posed character, with right, up and forward its rest-pose +X, +Y and +Z; camera has \
                  right, up and forward toward the viewer; yaw turns toward right and pitch toward up; a missing \
-                 head falls back to body, then camera, and the summary's defaults say so; nothing casts shadows; \
+                 head falls back to body, then camera, and the summary's defaults say so; hybrid casts from the first light for shadow.receive materials; \
                  None keeps the recipe's, or the bundled one; the summary's lighting gives each light's world \
                  direction",
             )

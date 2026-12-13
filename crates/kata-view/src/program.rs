@@ -37,7 +37,12 @@ const BUILTINS: [(&str, &str); 4] = [
 ];
 const SIGNATURE: [&str; 4] = ["Geometry", "Surface", "ShadingContext", "ShadeResult"];
 /// Host accessors of material data beyond the channels, and what each reads.
-const HOST_READS: [(&str, &str); 2] = [("ramp_bounds", "ramp"), ("regional_ramp", "regional_ramp")];
+const HOST_READS: [(&str, &str); 4] = [
+    ("cast_shadow", "shadows"),
+    ("ramp_bounds", "ramp"),
+    ("regional_ramp", "regional_ramp"),
+    ("filtered_ramp", "regional_ramp"),
+];
 pub const DEBUG: &[&str] = &[
     "color",
     "shadow",
@@ -49,6 +54,10 @@ pub const DEBUG: &[&str] = &[
     "diffuse",
     "outline",
     "row",
+    "cast",
+    "scatter",
+    "fiber",
+    "ramp",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

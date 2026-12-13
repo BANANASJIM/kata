@@ -47,6 +47,57 @@ The registry at `kata.default_standard()["materials"]` lists all names, choices,
 - **Iris**. Choose `eye.parallax` from none, offset and pom. Supply linear `iris_height` for relief and `iris_mask` to bound the effect. Bind `matcap` on the iris for a corneal reflection. Use `eye.screen` for an additive screen reflection. Match `stencil_bit` (0–7) on each character's eye and hair parts and tune `eye.see_through_hair` with `eye.visibility_mask`. The reveal fades towards profile.
 - **Highlights**. A highlight mesh can use its own base texture, or bind RGBA `eye.highlight` directly on the iris. The texture accepts `extensions.KHR_texture_transform`. Set `eye.highlight_follow` to bone, light or half_vector. Use `eye.animation` (none, tremble, flash, sine) with `eye.amplitude`, `eye.frequency`, `eye.phase` and rig `time` in seconds. Give the eyes distinct phases or materials.
 
+## Light a character
+
+Set a class on each material you want to style. The face receives a short hair shadow and skin receives the main shadow. Both use the receiver's own shade colour. Hair casts into both maps. Cloth, leather and metal start with a mix of cel and metallic-roughness shading. Each example below uses the `style` helper above and an existing part path.
+
+```python
+# Sample a representative patch in unlit linear RGB, away from makeup.
+c = style(
+    c,
+    "head.face",
+    "face",
+    **{
+        "skin.reference": [1.0, 0.79, 0.67],
+        "skin.tone": [0.86, 0.52, 0.38],
+        "skin.scatter": 0.14,
+        "shadow.receive": 0.6,
+    },
+)
+c = style(
+    c,
+    "hair.sheets",
+    "hair",
+    **{
+        "hair.volume": 0.45,
+        "outline.recess": 3.0,
+        "outline.lighten": 0.24,
+    },
+)
+c = style(
+    c,
+    "coat.sleeve",
+    "cloth",
+    **{
+        "pbr_mix": 0.65,
+        "pbr_gain": 1.8,
+        "sheen": [0.24, 0.21, 0.28],
+    },
+)
+view = {"base": "closeup", "msaa": True, "shadows": {"resolution": 2048, "fringe_follow": 0.38}}
+for mode in ("hybrid", "debug.ramp", "debug.cast", "debug.scatter", "debug.fiber"):
+    frame = kata.render(c, view, shading=mode)
+    Path(f"{mode}.png").write_bytes(frame.png("color"))
+```
+
+- **Skin** uses the ratio of target to reference RGB to preserve local variation. Use a nonzero reference in each channel. Match the face, ears and body by sampling each source separately and giving them a shared target. Bind a linear red-channel `skin.mask` texture to keep the effect off other regions of an atlas. The mask controls tint, form and scattering. Class defaults for the ramp, lines and shadows still apply across the material. Flat and PBR previews keep the source colour.
+- **Scattering** approximates warm light around the terminator, face threshold and cast penumbra. `skin.form` adds soft diffuse shading, `skin.wrap` controls the angular band on ordinary skin and `skin.warmth` colours the contribution. Paint `skin.transmission` on thin regions such as ear tips for backlight. The shader has no thickness estimate or diffusion simulation.
+- **Clothing** uses glTF base colour, normal, metallic and roughness inputs. `pbr_mix` crossfades the ramp and stylized highlights into diffuse and GGX, with `pbr_gain` scaling the physical contribution. Use a texture to vary the mix across a garment. `sheen` adds a tinted Charlie fibre lobe on nonmetals, scaled by the mix and `spec_mask`. `smooth_diffuse` suppresses normal-map detail in the ramp. The physical branch keeps those details. Inspect the input with `debug.sheen` and the actual light with `debug.fiber`.
+- **Projection** uses the first directional light. Set `shadow.cast` per material, `shadow.receive` for strength and `shadow.fringe` to select the hair-only map. That map includes casters with `hair_occluder` and blends from head forward at `fringe_follow=0` to the key at 1. Set `shadows.resolution` to 0 to disable both maps. Alpha cutouts and translucent casters use the picking test. Set `shadow.radius` in texels and raise `shadow.bias` to reduce self-shadowing. Excess bias separates contacts. `shadow_bias` is the independent ramp offset.
+- **Paint** supplies a minimum occlusion through `shadow.paint`, even with the maps off. `debug.cast` shows the stronger of painted and received occlusion. `debug.ramp` isolates the ramp shadow and `debug.shadow` includes both. In custom WGSL, `cast_shadow(g.position, s.normal, false, 1.2, 1.0)` returns raw projected occlusion in [0, 1]. Use a geometric normal for bias on detailed surfaces. Pass true for the hair map.
+- **Line and light** controls include `outline.recess` to push the hull depth back in local line widths and `outline.lighten` to lighten automatic lines on lit edges. Explicit line colours take precedence. `hair.volume` blends the diffuse normals toward the shared crown and widens the ramp. `rim.directional` favours the key-facing edge.
+- **Sampling** uses four coverage samples and derivative filtering on hard shading transitions when `msaa` is true. The closeup and gameplay recipes enable it. Picking, depth, normals and raw diagnostic passes always sample pixel centres. Custom programs can call `filtered_ramp` with the usual `regional_ramp` arguments and a final pixel footprint such as `fwidth(x)`.
+
 ## Inspect and deliver
 
 ```python
