@@ -1,0 +1,58 @@
+{
+  "names": {
+    "accessory": "accessor|earring|headset|glasses|ribbon|backpack|bag|overlay|饰|耳环|耳机|发带|腰带|眼罩|表情|脸红|^包$|挂件|臂甲|^角$|^尾$|手环|腿环|^邦布$|robo_|armgear",
+    "mouth": "mouth|tooth|teeth|tongue|lip|口|牙|齿|舌",
+    "brow": "brow|眉",
+    "lash": "lash|eyeline|睫|二重",
+    "eye": "eye|iris|sclera|pupil|瞳|眼|目",
+    "hair": "hair|bangs|髪|髮|头发|^前?发$|辫",
+    "clothing": "cloth|dress|shirt|shoes|boots|glove|skirt|tops|bottoms|jacket|pants|coat|huku|体|裙|裤|套|衣|袖|鞋|靴|服|袜|背心|披肩|肩带|领子|^带$|^足$",
+    "face": "face|^head[._ ]body|脸|颜|顔|^面",
+    "body": "skin|^body_bake$|皮肤|肌|^首$"
+  },
+  "joints": {
+    "face": "face_head|head_mid|cheek",
+    "mouth": "tooth|tongue|lip",
+    "hair": "hair|bangs",
+    "clothing": "cloth|armour|cloak|sleeve|skirt",
+    "accessory": "gadget|bag|tail|prop_",
+    "eye": "eye"
+  },
+  "geometry": {
+    "face_width_in_eye_spans": [1.4, 6.5],
+    "face_height_in_eye_spans": [1.4, 7.5],
+    "min_skin_span": 0.25, "landmark_radius": 0.075
+  },
+  "regions": {
+    "scalp": "head",
+    "neck": "neck",
+    "torso": "spine|chest|upperChest",
+    "chest": "chest|upperChest",
+    "hips": "hips",
+    "arm": "Shoulder|UpperArm|LowerArm",
+    "hand": "Hand|Thumb.*|Index.*|Middle.*|Ring.*|Little.*",
+    "leg": "UpperLeg|LowerLeg",
+    "foot": "Foot|Toes",
+    "Thumb": "Thumb.*",
+    "Index": "Index.*",
+    "Middle": "Middle.*",
+    "Ring": "Ring.*",
+    "Little": "Little.*"
+  },
+  "landmarks": {
+    "shoulder": "UpperArm", "elbow": "LowerArm", "wrist": "Hand",
+    "knee": "LowerLeg", "ankle": "Foot", "toe": "Toes"
+  },
+  "loops": {
+    "eye_width": [0.10, 0.35],
+    "eye_height": [0.035, 0.25],
+    "eye_offset": 0.12,
+    "mouth_width": [0.06, 0.36],
+    "mouth_offset": [0.10, 0.50],
+    "hairline_min_width": 0.5,
+    "hairline_rise": 0.14,
+    "nose_width": 0.10,
+    "upper": {"side": "upper", "from": "inner"},
+    "lower": {"side": "lower", "from": "inner"}
+  }
+}

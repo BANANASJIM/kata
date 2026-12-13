@@ -1,0 +1,66 @@
+{
+  "center": {
+    "hips": ["J_Bip_C_Hips", "Bip001 Pelvis", "Pelvis", "腰", "グルーブ", "センター", "下半身"],
+    "spine": ["J_Bip_C_Spine", "Bip001 Spine", "上半身"],
+    "chest": ["J_Bip_C_Chest", "Bip001 Spine1", "Spine1", "上半身2"],
+    "upperChest": ["J_Bip_C_UpperChest", "Bip001 Spine2", "Spine2"],
+    "neck": ["J_Bip_C_Neck", "Bip001 Neck", "首"],
+    "head": ["J_Bip_C_Head", "Bip001 Head", "頭", "head 1"],
+    "jaw": ["J_Bip_C_Jaw", "あご"]
+  },
+  "sides": {
+    "left": {"s": "L", "jp": "左"},
+    "right": {"s": "R", "jp": "右"}
+  },
+  "paired": {
+    "Eye": ["J_Adj_{s}_FaceEye", "{jp}目", "Eye_{s}", "Eye.{s}", "{s}_Eye", "+EyeBone {s} A02"],
+    "Shoulder": ["{jp}肩", "Bip001 {s} Clavicle", "Clavicle.{s}", "Shoulder.{s}", "{s}_Clavicle"],
+    "UpperArm": ["{jp}腕", "Bip001 {s} UpperArm", "UpperArm.{s}", "{side} arm", "{s}_UpperArm"],
+    "LowerArm": ["{jp}ひじ", "{jp}肘", "Bip001 {s} Forearm", "LowerArm.{s}", "Forearm.{s}", "{side} elbow", "{s}_Forearm", "{side}Forearm"],
+    "Hand": ["{jp}手首", "Bip001 {s} Hand", "Hand.{s}", "{side} wrist", "{s}_Hand"],
+    "UpperLeg": ["{jp}足D", "{jp}足", "Bip001 {s} Thigh", "Thigh.{s}", "{side} leg", "{s}_Thigh", "{side}UpLeg"],
+    "LowerLeg": ["{jp}ひざD", "{jp}ひざ", "{jp}膝", "Bip001 {s} Calf", "Shin.{s}", "{side} knee", "{s}_Calf"],
+    "Foot": ["{jp}足首D", "{jp}足首", "Bip001 {s} Foot", "Foot.{s}", "{side} ankle", "{s}_Foot"],
+    "Toes": ["J_Bip_{s}_ToeBase", "{jp}足先EX", "{jp}つま先", "Bip001 {s} Toe0", "Toes.{s}", "Toe.{s}", "{side} toe"],
+    "ThumbMetacarpal": ["{jp}親指0", "J_Bip_{s}_Thumb1", "Thumb1.{s}", "Thumb0_{s}", "Thumb.01.{s}", "Bip001 {s} Finger0"],
+    "ThumbProximal": ["{jp}親指1", "J_Bip_{s}_Thumb2", "Thumb2.{s}", "Thumb1_{s}", "Thumb.02.{s}", "Bip001 {s} Finger01"],
+    "ThumbDistal": ["{jp}親指2", "J_Bip_{s}_Thumb3", "Thumb3.{s}", "Thumb2_{s}", "Thumb.03.{s}", "Bip001 {s} Finger02"],
+    "IndexProximal": ["{jp}人指1", "{jp}人差指1", "J_Bip_{s}_Index1", "Index1.{s}", "IndexFinger1_{s}", "f_index.01.{s}", "Bip001 {s} Finger1"],
+    "IndexIntermediate": ["{jp}人指2", "{jp}人差指2", "J_Bip_{s}_Index2", "Index2.{s}", "IndexFinger2_{s}", "f_index.02.{s}", "Bip001 {s} Finger11"],
+    "IndexDistal": ["{jp}人指3", "{jp}人差指3", "J_Bip_{s}_Index3", "Index3.{s}", "IndexFinger3_{s}", "f_index.03.{s}", "Bip001 {s} Finger12"],
+    "MiddleProximal": ["{jp}中指1", "J_Bip_{s}_Middle1", "Middle1.{s}", "MiddleFinger1_{s}", "f_middle.01.{s}", "Bip001 {s} Finger2"],
+    "MiddleIntermediate": ["{jp}中指2", "J_Bip_{s}_Middle2", "Middle2.{s}", "MiddleFinger2_{s}", "f_middle.02.{s}", "Bip001 {s} Finger21"],
+    "MiddleDistal": ["{jp}中指3", "J_Bip_{s}_Middle3", "Middle3.{s}", "MiddleFinger3_{s}", "f_middle.03.{s}", "Bip001 {s} Finger22"],
+    "RingProximal": ["{jp}薬指1", "J_Bip_{s}_Ring1", "Ring1.{s}", "RingFinger1_{s}", "f_ring.01.{s}", "Bip001 {s} Finger3"],
+    "RingIntermediate": ["{jp}薬指2", "J_Bip_{s}_Ring2", "Ring2.{s}", "RingFinger2_{s}", "f_ring.02.{s}", "Bip001 {s} Finger31"],
+    "RingDistal": ["{jp}薬指3", "J_Bip_{s}_Ring3", "Ring3.{s}", "RingFinger3_{s}", "f_ring.03.{s}", "Bip001 {s} Finger32"],
+    "LittleProximal": ["{jp}小指1", "J_Bip_{s}_Little1", "Little1.{s}", "LittleFinger1_{s}", "f_pinky.01.{s}", "Bip001 {s} Finger4"],
+    "LittleIntermediate": ["{jp}小指2", "J_Bip_{s}_Little2", "Little2.{s}", "LittleFinger2_{s}", "f_pinky.02.{s}", "Bip001 {s} Finger41"],
+    "LittleDistal": ["{jp}小指3", "J_Bip_{s}_Little3", "Little3.{s}", "LittleFinger3_{s}", "f_pinky.03.{s}", "Bip001 {s} Finger42"]
+  },
+  "arm_degrees": {"A": 40, "T": 0},
+  "vrm0_presets": {
+    "a": "aa", "i": "ih", "u": "ou", "e": "ee", "o": "oh", "blink_l": "blinkLeft", "blink_r": "blinkRight",
+    "joy": "happy", "fun": "relaxed", "sorrow": "sad",
+    "lookup": "lookUp", "lookdown": "lookDown", "lookleft": "lookLeft", "lookright": "lookRight"
+  },
+  "expressions": {
+    "aa": ["Fcl_MTH_A", "あ", "lip_a", "mouth.aa"],
+    "ih": ["Fcl_MTH_I", "い", "lip_i", "mouth.ih"],
+    "ou": ["Fcl_MTH_U", "う", "lip_u", "mouth.ou"],
+    "ee": ["Fcl_MTH_E", "え", "lip_e", "mouth.ee"],
+    "oh": ["Fcl_MTH_O", "お", "lip_o", "mouth.oh"],
+    "blink": ["Fcl_EYE_Close", "まばたき", "瞬き", "eye_close", "eye.blink"],
+    "blinkLeft": ["Fcl_EYE_Close_L", "ウィンク", "ウインク", "blink_L", "eye.wink.L"],
+    "blinkRight": ["Fcl_EYE_Close_R", "ウィンク右", "ウインク右", "blink_R", "eye.wink.R"],
+    "happy": ["Fcl_ALL_Joy", "笑い", "face_happy", "joy"],
+    "angry": ["Fcl_ALL_Angry", "怒り", "face_angry"],
+    "sad": ["Fcl_ALL_Sorrow", "困る", "face_sad", "sorrow"],
+    "relaxed": ["Fcl_ALL_Fun", "なごみ", "にこり", "face_relax", "fun"],
+    "surprised": ["Fcl_ALL_Surprised", "びっくり", "face_surprise"],
+    "lookUp": ["look_up"],
+    "lookDown": ["look_down"],
+    "lookLeft": ["look_left"],
+    "lookRight": ["look_right"]
+  }
+}

@@ -23,6 +23,10 @@ kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
 
+## Start with an existing anime model
+
+The [source mesh adapter](assets/kata_base/mature/README.md) in the asset tools takes a skinned character or a VRM. It keeps the source parts, rig and expressions, labels the surfaces and bakes an A or T rest pose. Save the character as a GLB alongside its humanoid and expression mapping. No reference models are bundled.
+
 ## Hair and garment strips
 
 The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.
