@@ -166,14 +166,15 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
     hair = run([*args, f"--group={tmp_path}/group.json"])
     assert hair.returncode == 0
     receipt = json.loads(hair.stdout)
-    assert "hair.new/source" in receipt["created"]
-    assert receipt["defaults"]["group"]["guides"]["outer"] == {
-        "thickness": 0,
-        "twist": 0,
-        "across": [1, 0, 0],
-        "sides": 8,
-    }
-    assert "sides" not in receipt["defaults"]["group"]["guides"]["inner"]
+    assert receipt == kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP).receipt.to_dict()
+    assert "hair.new/source" in receipt["diff"]["created"]
+    assert [line for line in receipt["defaults"] if line.startswith("group.guides.outer.")] == [
+        "group.guides.outer.thickness: 0.0",
+        "group.guides.outer.twist: 0.0",
+        "group.guides.outer.across: [1.0,0.0,0.0]",
+        "group.guides.outer.sides: 8",
+    ]
+    assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
     dress = run(
         [
             binary,
@@ -187,9 +188,9 @@ def test_cli_and_python_agree(sample_glb: Path, tmp_path: Path, cargo_metadata: 
     )
     assert dress.returncode == 0
     receipt = json.loads(dress.stdout)
-    assert "dress/layer" in receipt["created"]
-    assert receipt["defaults"]["shell"] == {"region": None, "blend": None}
-    assert receipt["losses"] == {"unweighted": 0, "dropped": 0}
+    assert "dress/layer" in receipt["diff"]["created"]
+    assert receipt["defaults"] == ["shell.region: null", "shell.blend: null"]
+    assert (receipt["losses"], receipt["skin"]) == ([], {"unweighted": 0, "dropped": 0.0})
     expected = kata.garment_shell(kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP), "dress", SHELL)
     assert unchanged(kata.diff(expected, kata.load(tmp_path / "both.glb")[0]))
     for words, query in [(["surface", "closest"], kata.closest_points), (["skin", "transfer"], kata.transfer_weights)]:
@@ -269,7 +270,12 @@ def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cargo_metadata: di
         ]
     )
     assert result.returncode == 0
-    assert json.loads(result.stdout)["losses"] == {"unweighted": 4, "dropped": 4}
+    receipt = json.loads(result.stdout)
+    assert receipt["skin"] == {"unweighted": 4, "dropped": 4.0}
+    assert receipt["losses"] == [
+        "panel: 4 vertices found no weight on the body",
+        "panel: weight 4 beyond four joints dropped (per vertex in _DROPPED_WEIGHT)",
+    ]
 
 
 def test_joint_blend_across_a_span_and_writable_samples() -> None:
@@ -321,8 +327,7 @@ def test_building_blocks_and_provenance() -> None:
     original = new.part("locks")
     assert original.source is not None
     guide = original.source["params"]["group"]["guides"]["s"]
-    spec = next(op for op in kata.spec()["ops"] if op["name"] == "hair_cards")
-    defaults = spec["params"][-1]["defaults"]["guides"]["*"]
+    defaults = kata.spec("hair_cards")["input_schema"]["properties"]["group"]["defaults"]["guides"]["*"]
     assert defaults.items() <= guide.items()
     agent = {"op": "agent", "params": {}}
     assert original.replace(positions=original.positions + 1).source == agent

@@ -159,7 +159,7 @@ def test_cli_model_pose_writes_the_posed_character(
         check=False,
         cwd=tmp_path,
     )
-    assert (done.returncode, json.loads(done.stdout)["changed"]) == (0, ["skeleton/rotations"])
+    assert (done.returncode, json.loads(done.stdout)["diff"]["changed"]) == (0, ["skeleton/rotations"])
     posed, _ = kata.load(tmp_path / "posed.glb")
     expected = kata.pose(kata.load(sample_glb)[0], json.loads((tmp_path / "nod.json").read_text()))
     assert kata.diff(expected, posed).changed == []

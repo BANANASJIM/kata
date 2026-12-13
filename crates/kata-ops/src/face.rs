@@ -3,12 +3,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::Vec3;
 use kata_face::{Measures, Tolerance};
 use kata_kernel::Pose;
-use kata_model::{MorphBind, PartTree, SemanticPath};
+use kata_model::{EDIT_TY, JSON_TY, MorphBind, POINTS_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Render, Target, Tile};
 use serde_json::{Value, json};
 
 use super::modeling::stamp;
-use super::{CHARACTER, Error, Footprint, OpSpec, Overrides, Param, diff, from_json, param, parse, view};
+use super::receipt::{Edit, Receipt};
+use super::{CHARACTER, Error, Footprint, OpSpec, Overrides, Param, param, parse, view};
 
 pub use kata_face::{Edits, Expression, Rig};
 
@@ -16,44 +17,43 @@ pub const RIG: &str = include_str!("../../../assets/face.json");
 
 const EDITS: Param = param(
     "edits",
-    "{control: value}, a JSON file in the CLI; controls, units, typical ranges and the measures each one moves are in \
-     face_controls; values outside the typical range are hinted, not refused; 0 leaves a control out",
-);
-const FACE_RIG: Param = Param {
-    default: Some("None"),
-    ..param(
-        "rig",
-        "the face rig: features built from landmarks, correspondences and parts of the character, the controls that \
-         move them, and the measures and readback settings; a JSON file in the CLI; None is face_controls",
-    )
-};
-const EXPRESSIONS: Param = Param {
-    default: Some("None"),
-    ..param(
-        "expressions",
-        "{name: {expression or morph: weight}}, a JSON file in the CLI; names resolve through the character mapping, then as morphs on every part that has them; None is the \
-         rig's expressions",
-    )
-};
-const VIEWS: Param = Param {
-    default: Some("None"),
-    ..param(
-        "views",
-        "recipe names or values; every view frames the rig's framing features of the unedited, neutral character, so \
-         all cells share one camera; inline JSON in the CLI, like '[\"front\"]'; None is the rig's sheet views",
-    )
-};
-const SIZE: Param = Param {
-    default: Some("None"),
-    ..param(
-        "size",
-        "[width, height] of one image, inline JSON in the CLI; None is the rig's sheet size",
-    )
-};
-const BACKEND: Param = Param {
-    default: Some("None"),
-    ..param("backend", "auto or cpu, as for render; None keeps the bundled one")
-};
+    "{control: value}, a JSON file in the CLI; controls, units, typical ranges and the measures each one moves are \
+     in face_controls; values outside the typical range are hinted, not refused; 0 leaves a control out",
+)
+.of(Ty::Map(&Ty::Float))
+.unit("per control, as face_controls lists");
+const FACE_RIG: Param = param(
+    "rig",
+    "the face rig: features built from landmarks, correspondences and parts of the character, the controls that move \
+     them, and the measures and readback settings; a JSON file in the CLI; None is face_controls",
+)
+.of(Ty::Object("FaceRig"))
+.optional();
+const EXPRESSIONS: Param = param(
+    "expressions",
+    "{name: {expression or morph: weight}}, a JSON file in the CLI; names resolve through the character mapping, \
+     then as morphs on every part that has them; None is the rig's expressions",
+)
+.of(Ty::Map(&Ty::Map(&Ty::Float)))
+.unit("expression or morph weight")
+.optional();
+const VIEWS: Param = param(
+    "views",
+    "recipe names or values; every view frames the rig's framing features of the unedited, neutral character, so all \
+     cells share one camera; inline JSON in the CLI, like '[\"front\"]'; None is the rig's sheet views",
+)
+.of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
+.optional();
+const SIZE: Param = param(
+    "size",
+    "[width, height] of one image, inline JSON in the CLI; None is the rig's sheet size",
+)
+.of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+.unit("px")
+.optional();
+const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps the bundled one")
+    .of(Ty::Choice(&["auto", "cpu"]))
+    .optional();
 
 pub const CONTROLS: OpSpec = super::op(
     "face_controls",
@@ -61,41 +61,47 @@ pub const CONTROLS: OpSpec = super::op(
      typical range, falloff and the measures each moves, measured features, expressions and closures",
     &[],
     &[],
-);
+)
+.returns(JSON_TY)
+.errors(&["bundled_data"]);
 
-pub const EDIT: OpSpec = OpSpec {
-    name: "face_edit",
-    summary: "Fine-tune the face: each control moves, scales or turns its features in their own frame (lateral from \
-              first to last point of the first mark, up, their cross product), fully inside falloff[0] extents of the feature and \
-              fading smoothly to nothing at falloff[1]. Morph targets go through the same displacement, so points that \
-              met in an expression still meet. Also returns a receipt: diff, hints, moved vertices per part, measures \
-              before and after, folds (sampling and applied factor), surprises (measures that changed though no edited control declares them) and unclosed \
-              (closures left open, as face_measure reports them)",
-    params: &[CHARACTER, EDITS, FACE_RIG],
-    footprint: Footprint {
-        changes: &[
-            "<rig parts>/positions",
-            "<rig parts>/normals",
-            "<rig parts>/morphs",
-            "<rig parts>/source",
-            "skeleton/translations",
-            "skeleton/inverse_binds",
-            "skeleton/bind_reference",
-        ],
-        knock_on: &[
-            "morph deltas become displaced target minus displaced rest, so blink closes and lips meet as before",
-            "the rig's rigid groups (eyeballs) and their joints move by one similarity (turn, uniform scale, \
-             shift) fitted to the field over the group, so they keep their shape and turn about their joint; inverse binds follow so the rest pose holds",
-            "authored normals turn with local surface orientation",
-        ],
-        side_effects: &[
-            "per unit, see each control's help and changes in face_controls; local: nothing beyond falloff[1] \
-             extents moves, bit for bit",
-            "folds reports sampled orientation and any reduction of the edit; the receipt lists closures left open \
-             (unclosed); check finds crossings",
-        ],
-    },
-};
+pub const EDIT: OpSpec = OpSpec::new(
+    "face_edit",
+    "Fine-tune the face: each control moves, scales or turns its features in their own frame (lateral from first to \
+     last point of the first mark, up, their cross product), fully inside falloff[0] extents of the feature and \
+     fading smoothly to nothing at falloff[1]. Morph targets go through the same displacement, so points that met in \
+     an expression still meet. Also returns a receipt: diff, hints, moved vertices per part, measures before and \
+     after, folds (sampling and applied factor), surprises (measures that changed though no edited control declares \
+     them) and unclosed (closures left open, as face_measure reports them)",
+    &[CHARACTER, EDITS, FACE_RIG],
+)
+.footprint(Footprint {
+    changes: &[
+        "<rig parts>/positions",
+        "<rig parts>/normals",
+        "<rig parts>/morphs",
+        "<rig parts>/source",
+        "skeleton/translations",
+        "skeleton/inverse_binds",
+        "skeleton/bind_reference",
+    ],
+    knock_on: &[
+        "morph deltas become displaced target minus displaced rest, so blink closes and lips meet as before",
+        "the rig's rigid groups (eyeballs) and their joints move by one similarity (turn, uniform scale, shift) \
+         fitted to the field over the group, so they keep their shape and turn about their joint; inverse binds \
+         follow so the rest pose holds",
+        "authored normals turn with local surface orientation",
+    ],
+    side_effects: &[
+        "per unit, see each control's help and changes in face_controls; local: nothing beyond falloff[1] extents \
+         moves, bit for bit",
+        "folds reports sampled orientation and any reduction of the edit; the receipt lists closures left open \
+         (unclosed); check finds crossings",
+    ],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"])
+.examples(&["edit = kata.face_edit(character, {\"jaw_width\": -0.04})\nprint(edit.receipt.summary())"]);
 
 pub const DISPLACE: OpSpec = super::op(
     "face_displace",
@@ -103,18 +109,21 @@ pub const DISPLACE: OpSpec = super::op(
     &[
         CHARACTER,
         EDITS,
-        param("points", "points (N, 3), a JSON file in the CLI"),
-        Param {
-            default: Some("None"),
-            ..param(
-                "path",
-                "the part whose field applies (controls can be limited to parts); None is the rig's part",
-            )
-        },
+        param("points", "points (N, 3), a JSON file in the CLI")
+            .of(POINTS_TY)
+            .unit("m"),
+        param(
+            "path",
+            "the part whose field applies (controls can be limited to parts); None is the rig's part",
+        )
+        .of(Ty::Str)
+        .optional(),
         FACE_RIG,
     ],
     &[],
-);
+)
+.returns(POINTS_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
 pub const MEASURE: OpSpec = super::op(
     "face_measure",
@@ -124,7 +133,9 @@ pub const MEASURE: OpSpec = super::op(
      meters, world space after skinning. unclosed lists closures whose opening is above the rig's gap",
     &[CHARACTER, EXPRESSIONS, FACE_RIG],
     &[],
-);
+)
+.returns(JSON_TY)
+.errors(&["invalid_input", "unknown_name", "bundled_data"]);
 
 pub const SHEET: OpSpec = super::op(
     "face_sheet",
@@ -133,33 +144,35 @@ pub const SHEET: OpSpec = super::op(
      iris pixels and the visible fraction of each iris, and the face measures of that cell",
     &[
         CHARACTER,
-        Param {
-            default: Some("None"),
-            ..param(
-                "edits",
-                "list of {control: value}, one column group each; a JSON file in the CLI; None is one column \
-                 without edits",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "rows",
-                "expression names from the rig, inline JSON in the CLI; None is the rig's sheet rows",
-            )
-        },
-        VIEWS,
-        SIZE,
-        BACKEND,
-        FACE_RIG,
+        param(
+            "edits",
+            "list of {control: value}, one column group each; a JSON file in the CLI; None is one column without \
+             edits",
+        )
+        .of(Ty::List(&Ty::Map(&Ty::Float)))
+        .unit("per control, as face_controls lists")
+        .optional(),
+        param(
+            "rows",
+            "expression names from the rig, inline JSON in the CLI; None is the rig's sheet rows",
+        )
+        .of(Ty::List(&Ty::Str))
+        .optional()
+        .keyword(),
+        VIEWS.keyword(),
+        SIZE.keyword(),
+        BACKEND.keyword(),
+        FACE_RIG.keyword(),
     ],
     &[],
-);
+)
+.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
+.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
 pub const COMPARE: OpSpec = super::op(
     "face_compare",
-    "Compare the face with a reference: given reference pixel positions for landmark names, fit scale and shift \
-     (no rotation, so tilt differences stay visible) onto the rendered landmarks and report per landmark the offset in \
+    "Compare the face with a reference: given reference pixel positions for landmark names, fit scale and shift (no \
+     rotation, so tilt differences stay visible) onto the rendered landmarks and report per landmark the offset in \
      render pixels and meters at its depth, and the RMS. With a reference image, also a side-by-side PNG: the render \
      with its marks and the mapped reference marks, then the reference with its marks",
     &[
@@ -167,38 +180,42 @@ pub const COMPARE: OpSpec = super::op(
         param(
             "reference",
             "{landmark name: [x, y]} in reference image pixels, at least two; a JSON file in the CLI",
-        ),
-        Param {
-            default: Some("None"),
-            ..param(
-                "view",
-                "a recipe name or value (inline JSON in the CLI); None is the rig's first sheet view",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "expression",
-                "an expression name from the rig; None is the rig's first sheet row",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param("image", "the reference image (PNG or JPEG bytes; a file in the CLI)")
-        },
-        SIZE,
-        BACKEND,
-        FACE_RIG,
+        )
+        .of(Ty::Map(&Ty::Tuple(&[Ty::Float, Ty::Float])))
+        .unit("px"),
+        param(
+            "view",
+            "a recipe name or value (inline JSON in the CLI); None is the rig's first sheet view",
+        )
+        .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+        .optional()
+        .keyword(),
+        param(
+            "expression",
+            "an expression name from the rig; None is the rig's first sheet row",
+        )
+        .of(Ty::Str)
+        .optional()
+        .keyword(),
+        param("image", "the reference image (PNG or JPEG bytes; a file in the CLI)")
+            .of(Ty::Bytes)
+            .optional()
+            .keyword(),
+        SIZE.keyword(),
+        BACKEND.keyword(),
+        FACE_RIG.keyword(),
     ],
     &[],
-);
+)
+.returns(Ty::Tuple(&[Ty::Union(&[Ty::Bytes, Ty::Nothing]), JSON_TY]))
+.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
 fn face<T>(result: Result<T, kata_face::Error>) -> Result<T, Error> {
     result.map_err(|error| Error::Input(error.to_string()))
 }
 
 pub fn rig(rig: Option<Rig>) -> Result<Rig, Error> {
-    rig.map_or_else(|| from_json("bundled face rig", RIG), Ok)
+    rig.map_or_else(|| super::bundled("bundled face rig", RIG), Ok)
 }
 
 pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<Pose, Error> {
@@ -235,10 +252,11 @@ pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<P
 fn named<'a>(rig: &'a Rig, name: &str) -> Result<&'a Expression, Error> {
     rig.expressions.get(name).ok_or_else(|| {
         let known: Vec<_> = rig.expressions.keys().map(String::as_str).collect();
-        Error::Input(format!(
+        let message = format!(
             "no expression {name} in the face rig; expressions: {}",
             known.join(", ")
-        ))
+        );
+        Error::unknown("unknown_name", name, known, message)
     })
 }
 
@@ -272,7 +290,7 @@ fn values(measures: &Measures, tolerance: Tolerance) -> BTreeMap<String, (Vec<f3
     out
 }
 
-pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Value), Error> {
+pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<Edit, Error> {
     let (mut edited, folds) = face(kata_face::edit_with_report(tree, rig, edits))?;
     for (path, mesh) in &mut edited.parts {
         let before = &tree.parts[path];
@@ -292,13 +310,13 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Valu
         .filter_map(|(name, _)| rig.controls.get(name))
         .flat_map(|control| &control.changes)
         .collect();
-    let mut changes = BTreeMap::new();
+    let mut receipt = Receipt::new(EDIT.name, tree, &edited);
     let mut surprises = Vec::new();
     for (name, (was, tolerance)) in &old {
         let now = &new[name].0;
         let moved = was.iter().zip(now).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
         if moved > *tolerance {
-            changes.insert(name.clone(), json!([was, now]));
+            receipt.measures.insert(name.clone(), json!([was, now]));
             if !declared
                 .iter()
                 .any(|d| name == *d || name.strip_prefix(d.as_str()).is_some_and(|rest| rest.starts_with('.')))
@@ -307,17 +325,33 @@ pub fn edit(tree: &PartTree, edits: &Edits, rig: &Rig) -> Result<(PartTree, Valu
             }
         }
     }
+    let hints = rig.hints(edits);
+    let unclosed = unclosed(&edited, rig)?;
+    receipt.warnings.extend(hints.iter().cloned());
+    receipt.warnings.extend(
+        surprises
+            .iter()
+            .map(|name| format!("measure {name} moved though no edited control declares it")),
+    );
+    receipt
+        .warnings
+        .extend(unclosed.as_array().into_iter().flatten().map(|open| {
+            format!(
+                "closure {} of {} left open: {}",
+                open["feature"].as_str().unwrap_or_default(),
+                open["expression"].as_str().unwrap_or_default(),
+                open["opening"]
+            )
+        }));
+    receipt.warnings.extend(super::receipt::folded(&folds));
     let moved = super::deform::moved(tree, &edited)?;
-    let receipt = json!({
-        "diff": diff(tree, &edited),
-        "folds": folds,
-        "hints": rig.hints(edits),
-        "moved": moved,
-        "measures": changes,
-        "surprises": surprises,
-        "unclosed": unclosed(&edited, rig)?,
-    });
-    Ok((edited, receipt))
+    let receipt = receipt
+        .with("folds", folds)
+        .with("hints", hints)
+        .with("moved", moved)
+        .with("surprises", surprises)
+        .with("unclosed", unclosed);
+    Ok(receipt.into_edit(edited))
 }
 
 pub fn displace(

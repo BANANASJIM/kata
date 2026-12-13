@@ -1,30 +1,56 @@
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
-use super::{CheckReport, Error, OpSpec, PartTree, diff, op, param};
+use kata_kernel::spec::{Measure, Point, measure};
+use kata_model::{CHARACTER_TY, Ty};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::deform::Body;
+use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint, op, param};
 
 pub const VERIFY: OpSpec = op(
     "verify",
-    "Check an agent's written expectation against what a script did: the diff old to new, matched with globs. \
-     A glob is a field path (like face.eye.L/positions) where * stands for any run of characters, / and . included, \
-     and every other character stands for itself. Every key of expect is optional and a missing key makes no claim: \
-     may_change lists globs and any changed path matching none is a surprise, with its kind (created, changed or removed), except paths a \
-     must_change glob matches, which are always allowed; must_change lists globs and any that matches no changed \
-     path is missing (one matching path meets a glob); problems.max bounds the problem count of check, which is read from the \
-     given report and not run here. Changed means created, changed or removed",
+    "Check an agent's written expectation against what a script did, one result per claim: pass, fail or unknown, \
+     with where it was decided. Every key of expect is optional and a missing key makes no claim; met is true only \
+     when every claim passes, so a claim nothing covers is unknown and not met. A glob is a field path (like \
+     face.eye.L/positions) where * stands for any run of characters, / and . included, and every other character \
+     stands for itself. may_change lists globs and any changed path matching none is a surprise, with its kind \
+     (created, changed or removed), except paths a must_change glob matches, which are always allowed; must_change \
+     lists globs and any that matches no changed path is missing (one matching path meets a glob); problems.max \
+     bounds the problem count of check, read from the given report of new and not run here: unknown without a \
+     report, or when the report skipped poses and the count is within max; a report of another character is refused; \
+     measures bound a measure of new (min, max) or its change from old (max_change), a measure being a name from the \
+     body set or a measure value as deform_controls defines them; unknown where it cannot be measured. Changed means \
+     created, changed or removed",
     &[
-        param("old", "a character"),
-        param("new", "a character"),
+        param("old", "a character").of(CHARACTER_TY),
+        param("new", "a character").of(CHARACTER_TY),
         param(
             "expect",
-            "{may_change: [glob], must_change: [glob], problems: {max: int}}, every key optional",
-        ),
-        super::Param {
-            default: Some("None"),
-            ..param("check", "a check report of new; required when expect has problems")
-        },
+            "{may_change: [glob], must_change: [glob], problems: {max: int}, measures: [{measure: NAME or MEASURE, \
+             min, max, max_change}]}, every key optional; a JSON file in the CLI",
+        )
+        .of(Ty::Object("Expect"))
+        .unit("measure bounds in meters"),
+        param("check", "a check report of new; needed for a problems claim to pass")
+            .of(Ty::Object("CheckReport"))
+            .optional(),
+        param(
+            "body",
+            "the body set whose measures names resolve in; a JSON file in the CLI; None is deform_controls",
+        )
+        .of(Ty::Object("BodySet"))
+        .optional(),
     ],
     &[],
-);
+)
+.returns(Ty::Object("Verdict"))
+.errors(&["invalid_input", "unknown_measure", "report_mismatch", "bundled_data"])
+.examples(&[
+    "verdict = kata.verify(before, after, {\"must_change\": [\"body/positions\"], \"measures\": [{\"measure\": \
+     \"waist_width\", \"max_change\": 0.02}]}, kata.check(after))\nprint(verdict[\"summary\"])",
+]);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +58,29 @@ pub struct Expect {
     may_change: Option<Vec<String>>,
     must_change: Option<Vec<String>>,
     problems: Option<ProblemClaim>,
+    measures: Option<Vec<MeasureClaim>>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProblemClaim {
     max: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MeasureRef {
+    Name(String),
+    Value(Measure),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasureClaim {
+    measure: MeasureRef,
+    min: Option<f32>,
+    max: Option<f32>,
+    max_change: Option<f32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -52,13 +95,35 @@ pub struct Surprise {
     pub kind: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Fail,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Outcome {
+    pub claim: String,
+    pub status: Status,
+    /// Where the claim was decided: field paths, poses, landmarks or joints.
+    pub location: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Verdict {
     pub met: bool,
+    pub results: Vec<Outcome>,
     pub claims: Vec<&'static str>,
     pub surprises: Vec<Surprise>,
     pub missing: Vec<String>,
     pub problems: Option<ProblemCount>,
+    pub summary: String,
 }
 
 fn matches(glob: &str, path: &str) -> bool {
@@ -76,7 +141,198 @@ fn any_match(globs: &[String], path: &str) -> bool {
     globs.iter().any(|glob| matches(glob, path))
 }
 
-pub fn verify(old: &PartTree, new: &PartTree, expect: &Expect, check: Option<&CheckReport>) -> Result<Verdict, Error> {
+const fn decided(fails: bool) -> Status {
+    if fails { Status::Fail } else { Status::Pass }
+}
+
+const fn outcome(claim: String, status: Status, location: Vec<String>) -> Outcome {
+    Outcome {
+        claim,
+        status,
+        location,
+        actual: None,
+        reason: None,
+    }
+}
+
+fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree) -> Result<Outcome, Error> {
+    let name = format!("problems.max {}", claim.max);
+    let Some(report) = check else {
+        return Ok(Outcome {
+            reason: Some("no check report of new was given; pass check(new)".into()),
+            ..outcome(name, Status::Unknown, Vec::new())
+        });
+    };
+    let actual = fingerprint(new);
+    match &report.inputs.character {
+        Some(checked) if *checked != actual => {
+            return Err(Error::Problem(Box::new(Problem {
+                code: "report_mismatch",
+                message: format!("the check report is of character {checked}, not of new ({actual})"),
+                target: Some("check".into()),
+                expected: Some(json!(actual)),
+                actual: Some(json!(checked)),
+                suggestion: Some("run check on new and pass that report".into()),
+            })));
+        }
+        Some(_) => {}
+        None => {
+            return Ok(Outcome {
+                reason: Some("the report names no character; run check(new) again".into()),
+                ..outcome(name, Status::Unknown, Vec::new())
+            });
+        }
+    }
+    let over = report.problems > claim.max;
+    let skipped = &report.coverage.skipped_poses;
+    let (status, location, reason) = if over || skipped.is_empty() {
+        let sites: BTreeSet<String> = report
+            .findings
+            .iter()
+            .filter(|finding| over && kata_check::PROBLEMS.contains(&finding.kind))
+            .map(|finding| format!("{}: {} x {}", finding.pose, finding.a.path, finding.b.path))
+            .collect();
+        (decided(over), sites.into_iter().collect(), None)
+    } else {
+        let reason = format!(
+            "check skipped {} poses ({}), so problems there are not counted",
+            skipped.len(),
+            skipped[0].reason
+        );
+        (
+            Status::Unknown,
+            skipped.iter().map(|skip| skip.what.clone()).collect(),
+            Some(reason),
+        )
+    };
+    Ok(Outcome {
+        actual: Some(json!(report.problems)),
+        reason,
+        ..outcome(name, status, location)
+    })
+}
+
+fn sites(measure: &Measure) -> Vec<String> {
+    let point = |point: &Point| match point {
+        Point::Landmark(path, name) => Some(format!("{path}/landmarks.{name}")),
+        Point::Region(path, name) => Some(format!("{path}/regions.{name}")),
+        Point::Joint(name) => Some(format!("skeleton/{name}")),
+        Point::Point(_) => None,
+    };
+    match measure {
+        Measure::Span(points) => points.iter().filter_map(point).collect(),
+        Measure::Height(at) => point(at).into_iter().collect(),
+        Measure::Width(width) => {
+            let region = format!("{}/regions.{}", width.region.0, width.region.1);
+            let at = point(&width.at).filter(|at| *at != region);
+            std::iter::once(region).chain(at).collect()
+        }
+    }
+}
+
+/// Decimal places of measured values in a summary.
+const DIGITS: usize = 4;
+
+fn brief(value: &Value) -> String {
+    match value {
+        Value::Number(number) => number
+            .as_f64()
+            .filter(|_| number.is_f64())
+            .map_or_else(|| number.to_string(), |x| format!("{x:.DIGITS$}")),
+        Value::Array(items) => format!("[{}]", items.iter().map(brief).collect::<Vec<_>>().join(", ")),
+        other => other.to_string(),
+    }
+}
+
+fn measured(claim: &MeasureClaim, body: &Body, old: &PartTree, new: &PartTree) -> Result<Outcome, Error> {
+    let (label, spec) = match &claim.measure {
+        MeasureRef::Name(name) => {
+            let spec = body.measures.get(name).ok_or_else(|| {
+                let known: Vec<&str> = body.measures.keys().map(String::as_str).collect();
+                let message = format!("no measure {name} in the body set; measures: {}", known.join(", "));
+                Error::unknown("unknown_measure", name, known, message)
+            })?;
+            (name.clone(), spec)
+        }
+        MeasureRef::Value(spec) => (json!(spec).to_string(), spec),
+    };
+    if claim.min.is_none() && claim.max.is_none() && claim.max_change.is_none() {
+        return Err(Error::Input(format!(
+            "expect.measures {label}: give min, max or max_change"
+        )));
+    }
+    let mut name = format!("measure {label}");
+    if claim.min.is_some() || claim.max.is_some() {
+        let bound = |value: Option<f32>| value.map_or_else(|| "..".to_owned(), |value| value.to_string());
+        let _ = write!(name, " in [{}, {}]", bound(claim.min), bound(claim.max));
+    }
+    if let Some(change) = claim.max_change {
+        let _ = write!(name, " change <= {change}");
+    }
+    let location = sites(spec);
+    let unknown = |why: String| Outcome {
+        reason: Some(why),
+        ..outcome(name.clone(), Status::Unknown, location.clone())
+    };
+    let now = match measure(new, &new.mapping.bones, spec) {
+        Ok(now) => now,
+        Err(error) => return Ok(unknown(format!("new: {}", error.0))),
+    };
+    let was = match claim
+        .max_change
+        .map(|_| measure(old, &old.mapping.bones, spec))
+        .transpose()
+    {
+        Ok(was) => was,
+        Err(error) => return Ok(unknown(format!("old: {}", error.0))),
+    };
+    let outside = claim.min.is_some_and(|min| now < min) || claim.max.is_some_and(|max| now > max);
+    let moved = claim
+        .max_change
+        .zip(was)
+        .is_some_and(|(limit, was)| (now - was).abs() > limit);
+    Ok(Outcome {
+        actual: Some(was.map_or_else(|| json!(now), |was| json!([was, now]))),
+        ..outcome(name, decided(outside || moved), location)
+    })
+}
+
+fn summary(met: bool, results: &[Outcome]) -> String {
+    let count = |status| results.iter().filter(|result| result.status == status).count();
+    let mut out = format!(
+        "verify: {} ({} pass, {} fail, {} unknown)",
+        if met { "met" } else { "not met" },
+        count(Status::Pass),
+        count(Status::Fail),
+        count(Status::Unknown)
+    );
+    for result in results.iter().filter(|result| result.status != Status::Pass) {
+        let status = if result.status == Status::Fail {
+            "fail"
+        } else {
+            "unknown"
+        };
+        let _ = write!(out, "\n  {status} {}", result.claim);
+        if let Some(actual) = &result.actual {
+            let _ = write!(out, " = {}", brief(actual));
+        }
+        if !result.location.is_empty() {
+            let _ = write!(out, " at {}", result.location.join(", "));
+        }
+        if let Some(reason) = &result.reason {
+            let _ = write!(out, ": {reason}");
+        }
+    }
+    out
+}
+
+pub fn verify(
+    old: &PartTree,
+    new: &PartTree,
+    expect: &Expect,
+    check: Option<&CheckReport>,
+    body: &Body,
+) -> Result<Verdict, Error> {
     let difference = diff(old, new);
     let changed: Vec<(&String, &'static str)> = [
         (&difference.created, "created"),
@@ -87,45 +343,59 @@ pub fn verify(old: &PartTree, new: &PartTree, expect: &Expect, check: Option<&Ch
     .flat_map(|(paths, kind)| paths.iter().map(move |path| (path, kind)))
     .collect();
     let required = expect.must_change.as_deref().unwrap_or_default();
+    let mut results = Vec::new();
     let surprises = expect.may_change.as_ref().map_or_else(Vec::new, |allowed| {
-        changed
+        let surprises: Vec<Surprise> = changed
             .iter()
             .filter(|(path, _)| !any_match(allowed, path) && !any_match(required, path))
             .map(|(path, kind)| Surprise {
                 path: (*path).clone(),
                 kind,
             })
-            .collect()
+            .collect();
+        results.push(outcome(
+            format!("may_change {}", allowed.join(", ")),
+            decided(!surprises.is_empty()),
+            surprises.iter().map(|surprise| surprise.path.clone()).collect(),
+        ));
+        surprises
     });
-    let missing = expect.must_change.as_ref().map_or_else(Vec::new, |required| {
-        required
+    let mut missing = Vec::new();
+    for glob in required {
+        let hits: Vec<String> = changed
             .iter()
-            .filter(|glob| !changed.iter().any(|(path, _)| matches(glob, path)))
-            .cloned()
-            .collect()
+            .filter(|(path, _)| matches(glob, path))
+            .map(|(path, _)| (*path).clone())
+            .collect();
+        if hits.is_empty() {
+            missing.push(glob.clone());
+        }
+        results.push(outcome(format!("must_change {glob}"), decided(hits.is_empty()), hits));
+    }
+    if let Some(claim) = &expect.problems {
+        results.push(problems(claim, check, new)?);
+    }
+    let problems = expect.problems.as_ref().zip(check).map(|(claim, report)| ProblemCount {
+        count: report.problems,
+        max: claim.max,
     });
-    let problems = expect
-        .problems
-        .as_ref()
-        .map(|claim| {
-            check
-                .map(|report| ProblemCount {
-                    count: report.problems,
-                    max: claim.max,
-                })
-                .ok_or_else(|| Error::Input("expect.problems needs a check report of new".into()))
-        })
-        .transpose()?;
+    for claim in expect.measures.iter().flatten() {
+        results.push(measured(claim, body, old, new)?);
+    }
     let claims = [
         ("may_change", expect.may_change.is_some()),
         ("must_change", expect.must_change.is_some()),
         ("problems", expect.problems.is_some()),
+        ("measures", expect.measures.is_some()),
     ]
     .into_iter()
     .filter_map(|(name, made)| made.then_some(name))
     .collect();
+    let met = results.iter().all(|result| result.status == Status::Pass);
     Ok(Verdict {
-        met: surprises.is_empty() && missing.is_empty() && problems.as_ref().is_none_or(|p| p.count <= p.max),
+        met,
+        summary: summary(met, &results),
+        results,
         claims,
         surprises,
         missing,

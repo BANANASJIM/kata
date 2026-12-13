@@ -6,6 +6,9 @@ from typing import Any
 import pytest
 
 import kata
+from kata_base.build import build
+from kata_base.manifest import load, resolve
+from tests.test_base import ANIME
 from tests.test_check import POSES, crossed
 
 NOD = {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}}
@@ -16,13 +19,19 @@ def test_verify_met_lists_the_claims_made(sample_glb: Path) -> None:
     new = kata.pose(old, NOD)
     expect = {"may_change": ["skeleton/*"], "must_change": ["skeleton/rotations"], "problems": {"max": 0}}
     verdict = kata.verify(old, new, expect, kata.check(new, poses=POSES))
-    assert verdict == {
+    assert {key: verdict[key] for key in ("met", "claims", "surprises", "missing", "problems")} == {
         "met": True,
         "claims": ["may_change", "must_change", "problems"],
         "surprises": [],
         "missing": [],
         "problems": {"count": 0, "max": 0},
     }
+    assert [(r["claim"], r["status"], r["location"]) for r in verdict["results"]] == [
+        ("may_change skeleton/*", "pass", []),
+        ("must_change skeleton/rotations", "pass", ["skeleton/rotations"]),
+        ("problems.max 0", "pass", []),
+    ]
+    assert verdict["summary"] == "verify: met (3 pass, 0 fail, 0 unknown)"
     assert kata.verify(old, new, {})["claims"] == []
     assert kata.verify(old, new, {})["met"]
 
@@ -77,7 +86,8 @@ def test_verify_compares_the_check_report_with_the_claimed_max(sample_glb: Path)
         ({"may_chnage": []}, "expect: unknown field `may_chnage`"),
         ({"problems": {}}, "expect: missing field `max`"),
         ({"problems": {"max": -1}}, "expect: invalid value: integer `-1`"),
-        ({"problems": {"max": 0}}, "expect.problems needs a check report of new"),
+        ({"measures": [{"measure": "waist_width"}]}, "expect.measures waist_width: give min, max or max_change"),
+        ({"measures": [{"measure": "waist", "max": 1}]}, "no measure waist in the body set; measures: hip_width"),
     ],
 )
 def test_verify_rejects_malformed_expect(sample_glb: Path, expect: dict[str, Any], message: str) -> None:
@@ -105,7 +115,8 @@ def test_cli_verify_exits_4_when_not_met(sample_glb: Path, tmp_path: Path, cargo
     (tmp_path / "report.json").write_text(json.dumps(kata.check(kata.load(tmp_path / "new.glb")[0], poses=POSES)))
     over = run({"problems": {"max": 0}}, "--check=report.json")
     assert (over.returncode, json.loads(over.stdout)["problems"]["max"]) == (4, 0)
-    assert run({"problems": {"max": 0}}).returncode == 2
+    unknown = run({"problems": {"max": 0}})
+    assert (unknown.returncode, json.loads(unknown.stdout)["results"][0]["status"]) == (4, "unknown")
 
 
 def test_cli_refuses_two_stdins_and_formatted_pipes(
@@ -123,3 +134,50 @@ def test_cli_refuses_two_stdins_and_formatted_pipes(
         assert b"stdin holds only one" in done.stderr
     done = run("model", "convert", str(sample_glb), "-", "--format=csv")
     assert (done.returncode, done.stdout) == (2, b"")
+
+
+def test_a_problems_claim_is_unknown_without_a_report_or_with_skipped_poses(sample_glb: Path) -> None:
+    old, _ = kata.load(sample_glb)
+    new = kata.pose(old, NOD).value
+    (bare,) = kata.verify(old, new, {"problems": {"max": 0}})["results"]
+    assert (bare["status"], bare["reason"]) == ("unknown", "no check report of new was given; pass check(new)")
+    report = kata.check(new)
+    assert report["coverage"]["skipped_poses"]
+    verdict = kata.verify(old, new, {"problems": {"max": 0}}, report)
+    (skipped,) = verdict["results"]
+    assert (verdict["met"], skipped["status"]) == (False, "unknown")
+    assert skipped["location"] == [skip["what"] for skip in report["coverage"]["skipped_poses"]]
+    assert verdict["summary"].startswith("verify: not met (0 pass, 0 fail, 1 unknown)\n  unknown problems.max 0 = 0")
+
+
+def test_verify_refuses_a_report_of_another_character(sample_glb: Path) -> None:
+    old, _ = kata.load(sample_glb)
+    with pytest.raises(kata.KataError, match="the check report is of character") as caught:
+        kata.verify(old, crossed(sample_glb), {"problems": {"max": 0}}, kata.check(old, poses=POSES))
+    assert (caught.value.code, caught.value.target) == ("report_mismatch", "check")
+    stale = kata.check(old, poses=POSES)
+    del stale["inputs"]["character"]
+    (result,) = kata.verify(old, old, {"problems": {"max": 0}}, stale)["results"]
+    assert result["status"] == "unknown"
+
+
+def test_measure_claims_bound_a_value_or_its_change() -> None:
+    manifest = load(ANIME)
+    old = build(manifest, resolve(manifest, {}))
+    new = kata.deform(old, controls={"waist_width": 0.5}).value
+    was = kata.verify(old, old, {"measures": [{"measure": "waist_width", "min": 0}]})["results"][0]["actual"]
+    expect = {
+        "measures": [
+            {"measure": "waist_width", "max_change": 0.0},
+            {"measure": "waist_width", "min": 0, "max": 10},
+            {"measure": {"height": {"joint": "head"}}, "min": 0},
+            {"measure": {"height": {"joint": "nope"}}, "min": 0},
+        ]
+    }
+    results = kata.verify(old, new, expect)["results"]
+    assert [r["status"] for r in results] == ["fail", "pass", "pass", "unknown"]
+    assert results[0]["actual"][0] == was
+    assert results[0]["location"]
+    assert all("/" in site for site in results[0]["location"])
+    assert results[2]["location"] == ["skeleton/head"]
+    assert "nope" in results[3]["reason"]

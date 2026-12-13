@@ -58,12 +58,13 @@ def bound(character: kata.Character) -> kata.Character:
 def test_prune_and_retarget_keep_the_bind_pose() -> None:
     character = bound(sample())
     rest = kata.evaluate(character)
-    pruned, moves = kata.prune_joints(character, ["hips", "spine"])
-    assert moves == {"head": "spine"}
+    pruned, receipt = kata.prune_joints(character, ["hips", "spine"])
+    assert receipt["moves"] == {"head": "spine"}
     assert skeleton(pruned).names == ["hips", "spine"]
     assert all(np.allclose(kata.evaluate(pruned)[path], points) for path, points in rest.items())
-    retargeted, moves = kata.retarget(character, skeleton(pruned))
-    assert moves == {"hips": "hips", "spine": "spine", "head": "spine"}
+    retargeted, receipt = kata.retarget(character, skeleton(pruned))
+    assert receipt["moves"] == {"hips": "hips", "spine": "spine", "head": "spine"}
+    assert receipt.defaults == ["joints: joints with equal names"]
     assert kata.diff(pruned, retargeted).changed == []
     with pytest.raises(ValueError, match="carry weight"):
         kata.prune_joints(character, [])
@@ -112,13 +113,12 @@ def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, cargo_metadata
         ("head", "spine"),
     ]
     (tmp_path / "keep.json").write_text(json.dumps(["hips", "spine"]))
-    assert run("skeleton", "prune", str(sample_glb), "pruned.glb", "--keep=keep.json") == [
-        {"joint": "head", "to": "spine"}
-    ]
+    assert run("skeleton", "prune", str(sample_glb), "pruned.glb", "--keep=keep.json")["moves"] == {"head": "spine"}
     (tmp_path / "names.json").write_text(json.dumps({"spine": "Spine-1"}))
-    assert run("skeleton", "rename", "pruned.glb", "renamed.glb", "--names=names.json")["changed"] == ["skeleton/names"]
-    moves = run("skeleton", "retarget", str(sample_glb), "retargeted.glb", "--skeleton=pruned.glb")
-    assert {"joint": "head", "to": "spine"} in moves
+    renamed = run("skeleton", "rename", "pruned.glb", "renamed.glb", "--names=names.json")
+    assert renamed["diff"]["changed"] == ["skeleton/names"]
+    retargeted = run("skeleton", "retarget", str(sample_glb), "retargeted.glb", "--skeleton=pruned.glb")
+    assert retargeted["moves"]["head"] == "spine"
     assert skeleton(kata.load(tmp_path / "retargeted.glb")[0]).names == ["hips", "spine"]
 
 
@@ -130,7 +130,8 @@ def test_export_sums_a_joint_named_in_two_slots(tmp_path: Path) -> None:
     twice = character.with_part(
         "head.face", face.replace(joints=[[head, head, 0, 0]] * 4, weights=[[0.5, 0.5, 0, 0]] * 4)
     )
-    vrm, manifest = kata.export(twice, "vrm1", {"bones": BONES}, META)
+    vrm, receipt = kata.export(twice, "vrm1", {"bones": BONES}, META)
+    manifest = receipt["manifest"]
     assert {
         "kind": "converted",
         "subject": "part head.face",
@@ -144,9 +145,11 @@ def test_export_sums_a_joint_named_in_two_slots(tmp_path: Path) -> None:
 def test_export_says_when_the_character_faces_minus_z() -> None:
     character = humanoid()
     facing = "the character faces -Z: thigh.L lies at -X of thigh.R"
-    _, manifest = kata.export(character, "vrm1", {"bones": BONES}, META)
+    _, receipt = kata.export(character, "vrm1", {"bones": BONES}, META)
+    manifest = receipt["manifest"]
     assert not [entry for entry in manifest if entry["note"].startswith(facing)]
     bones = skeleton(character)
     turned = character.with_skeleton(bones.replace(translations=bones.translations * [-1, 1, -1]))
-    _, manifest = kata.export(turned, "vrm1", {"bones": BONES}, META)
+    _, receipt = kata.export(turned, "vrm1", {"bones": BONES}, META)
+    manifest = receipt["manifest"]
     assert [entry["kind"] for entry in manifest if entry["note"].startswith(facing)] == ["suspect"]

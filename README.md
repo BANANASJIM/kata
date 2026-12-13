@@ -1,7 +1,8 @@
 # Kata
 
 Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling, rig and skin, no animation.
-A Rust kernel with a Python API and a Unix CLI over the same ops (`kata.spec()` and `kata spec` list them).
+A Rust kernel with a Python API and a Unix CLI over the same ops: `kata.spec()` (`kata spec`) lists them one line each, and `kata.spec("deform")` (`kata spec --name=deform`) gives one op's contract: signature, input and output schema with units and defaults, footprint, error codes and examples. Docstrings, `kata/_kata.pyi` (`pixi run stubs`) and CLI help come from that contract.
+Every op that changes a character returns an `Edit`: the new character (it passes wherever a `Character` does; `edit.value` is the character alone) with `edit.receipt`, one shape for every op: `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR and MToon 1.0) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
@@ -137,7 +138,7 @@ An OUT that is a GLB may be `-`: the bytes go to stdout and the JSON the verb wo
 kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.json | kata check run -
 ```
 
-`kata.verify(old, new, expect, check=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT]`) checks what a script did against what the agent wrote down: `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters), `problems.max` bounds the problem count of a check report you pass in. It returns `met`, `surprises`, `missing` and the problem count; the CLI exits 4 when not met.
+`kata.verify(old, new, expect, check=None, body=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT] [--body=FILE]`) checks what a script did against what the agent wrote down, one result per claim: `pass`, `fail` or `unknown`, with the location that decided it. `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters); `problems.max` bounds the problem count of a check report of `new` you pass in, and is unknown without one or when that report skipped poses; a report of another character is refused (`report_mismatch`); `measures` bounds a measure of the body set (or an inline measure) by `min`, `max` or `max_change` from `old`, unknown where it cannot be measured. `met` is true only when every claim passes; `summary` lists the rest. The CLI exits 4 when not met.
 
 ## Geometry standard
 

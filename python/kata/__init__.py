@@ -1,8 +1,12 @@
+from kata._contract import document, ops
 from kata._kata import (
     Character,
     Diff,
+    Edit,
+    KataError,
     Morph,
     Part,
+    Receipt,
     Render,
     Report,
     Skeleton,
@@ -65,8 +69,11 @@ from kata._kata import (
 __all__ = [
     "Character",
     "Diff",
+    "Edit",
+    "KataError",
     "Morph",
     "Part",
+    "Receipt",
     "Render",
     "Report",
     "Skeleton",
@@ -125,3 +132,5 @@ __all__ = [
     "weld",
     "world_matrices",
 ]
+
+document(globals(), ops())

@@ -1,62 +1,100 @@
 use kata_kernel::weights::{self, Weights};
 use kata_lib::strip::{Profile, Strip};
 
+use kata_model::{EDIT_TY, Ty};
+
 use super::{CHARACTER, Error, LIMIT, Mesh, OpSpec, PartTree, Skin, op, param};
 
 pub const PROFILE: OpSpec = op(
     "profile",
     "Expand a scalar or check a sampled profile, returning one value per point.",
     &[
-        param("value", "a scalar or array (JSON file in the CLI)"),
-        param("count", "number of points"),
+        param("value", "a scalar or array (JSON file in the CLI)")
+            .of(Ty::Union(&[Ty::Float, Ty::Array("float32", &["N"])]))
+            .unit("the profile's own unit"),
+        param("count", "number of points").of(Ty::Int).unit("points"),
     ],
     &[],
-);
+)
+.returns(Ty::Array("float32", &["N"]))
+.errors(&["invalid_input"]);
 
 pub const STRIP: OpSpec = op(
     "strip",
     "Build a Part with UVs and normals. Repeat each row's first point at its end for a closed seam.",
     &[
-        param("rows", "points (R, C, 3), a JSON file in the CLI"),
-        param("v", "one V coordinate per row, a JSON file in the CLI"),
+        param("rows", "points (R, C, 3), a JSON file in the CLI")
+            .of(Ty::Array("float32", &["R", "C", "3"]))
+            .unit("m"),
+        param("v", "one V coordinate per row, a JSON file in the CLI")
+            .of(Ty::Array("float32", &["R"]))
+            .unit(
+                "texture \
+                                                                                                              V",
+            ),
     ],
     &[],
-);
+)
+.returns(Ty::Value("Part"))
+.errors(&["invalid_input"]);
 
 pub const APPEND: OpSpec = op(
     "append_chains",
     "Return a character with chains under a shared parent. Joint axes inherit the parent bind frame.",
     &[
         CHARACTER,
-        param("parent", "joint name"),
+        param("parent", "joint name").of(Ty::Str),
         param(
             "chains",
             "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI",
-        ),
+        )
+        .of(Ty::List(&Ty::List(&Ty::Tuple(&[
+            Ty::Str,
+            Ty::Array("float32", &["3"]),
+        ]))))
+        .unit("m"),
     ],
     &["skeleton/*"],
-);
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input"]);
 
 pub const MERGE: OpSpec = op(
     "merge_weights",
     "Sum repeated joints in encounter order, preserving total weight and padding to four slots.",
     &[
-        param("joints", "joint indices (N, 4)"),
-        param("weights", "weights (N, 4)"),
+        param("joints", "joint indices (N, 4)")
+            .of(Ty::Array("uint16", &["N", "4"]))
+            .unit("joint index"),
+        param("weights", "weights (N, 4)")
+            .of(Ty::Array("float32", &["N", "4"]))
+            .unit("weight"),
     ],
     &[],
-);
+)
+.returns(Ty::Tuple(&[
+    Ty::Array("uint16", &["N", "4"]),
+    Ty::Array("float32", &["N", "4"]),
+]))
+.errors(&["invalid_input"]);
 
 pub const BLEND: OpSpec = op(
     "blend_weights",
-    "Merge, limit and normalize arbitrary-length rows. Return joints, weights and dropped mass (1 for an unweighted row).",
+    "Merge, limit and normalize arbitrary-length rows. Return joints, weights and dropped mass (1 for an unweighted \
+     row).",
     &[
-        param("joints", "joint indices per vertex"),
-        param("weights", "weights in matching rows"),
+        param("joints", "joint indices per vertex")
+            .of(Ty::Array("uint16", &["N", "K"]))
+            .unit("joint index"),
+        param("weights", "weights in matching rows")
+            .of(Ty::Array("float32", &["N", "K"]))
+            .unit("weight"),
         LIMIT,
     ],
     &[],
-);
+)
+.returns(Ty::Map(&Ty::Array("any", &["N", "4"])))
+.errors(&["invalid_input"]);
 
 pub fn profile(value: &Profile, count: usize) -> Result<Vec<f32>, Error> {
     value.values("value", count).map_err(Error::Input)

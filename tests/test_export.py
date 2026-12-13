@@ -143,7 +143,8 @@ def test_material_errors_say_what_is_valid(call: Callable[[kata.Character], obje
 def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
     character = humanoid()
     expressions = {"eye.blink": [{"part": "head.face", "morph": "blink", "weight": 1.0}]}
-    data, manifest = kata.export(character, "vrm1", {"bones": BONES, "expressions": expressions}, META)
+    data, receipt = kata.export(character, "vrm1", {"bones": BONES, "expressions": expressions}, META)
+    manifest = receipt["manifest"]
     vrm = tmp_path / "out.vrm"
     vrm.write_bytes(data)
     validate(vrm)
@@ -272,7 +273,8 @@ def test_export_type_checks_meta(meta: dict[str, Any], message: str) -> None:
 
 def test_manifest_reports_defaults_and_suspect_weights() -> None:
     expressions = {"eye.blink": [{"part": "head.face", "morph": "blink", "weight": 2.0}]}
-    _, manifest = kata.export(humanoid(), "vrm1", {"bones": BONES, "expressions": expressions}, META)
+    _, receipt = kata.export(humanoid(), "vrm1", {"bones": BONES, "expressions": expressions}, META)
+    manifest = receipt["manifest"]
     by_subject = {entry["subject"]: entry for entry in manifest}
     assert by_subject["not written"]["note"].startswith("springBone, lookAt, firstPerson")
     assert by_subject["expression eye.blink"]["kind"] == "suspect"
@@ -295,7 +297,8 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
     }
     start = humanoid() if facing == "+Z" else kata.bake_rest_pose(humanoid(), TURN_AROUND, mapping)
     a_pose = kata.bake_rest_pose(start, down, mapping)
-    data, manifest = kata.export(a_pose, "vrm1", mapping, META)
+    data, receipt = kata.export(a_pose, "vrm1", mapping, META)
+    manifest = receipt["manifest"]
     (rest,) = [entry for entry in manifest if entry["subject"] == "rest pose"]
     assert rest["kind"] == "converted"
     assert "upper_arm.L 40.0, upper_arm.R 40.0;" in rest["note"]
@@ -311,7 +314,7 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
         reach = worlds[names.index(f"LowerArm.{side}")][:3, 3] - worlds[names.index(f"UpperArm.{side}")][:3, 3]
         assert np.allclose(reach / np.linalg.norm(reach), [sign, 0, 0], atol=1e-5)
     assert np.allclose(kata.evaluate(back)["head.face"], kata.evaluate(start)["head.face"], atol=1e-6)
-    assert all(entry["subject"] != "rest pose" for entry in kata.export(start, "vrm1", mapping, META)[1])
+    assert all(entry["subject"] != "rest pose" for entry in kata.export(start, "vrm1", mapping, META)[1]["manifest"])
 
 
 @pytest.mark.parametrize(("across", "expected"), [([0, 0, 0.02], []), ([0, 0.02, 0], ["suspect"])])
@@ -321,6 +324,7 @@ def test_vrm_export_flags_a_palm_off_the_t_pose(across: list[float], expected: l
         "finger.L.little.01": ("Little.L", "hand.L", [0.08 - across[0], -across[1], -across[2]]),
     }
     bones = {**BONES, **{bone: joint for bone, (joint, _, _) in hand.items()}}
-    _, manifest = kata.export(humanoid({**JOINTS, **hand}), "vrm1", {"bones": bones}, META)
+    _, receipt = kata.export(humanoid({**JOINTS, **hand}), "vrm1", {"bones": bones}, META)
+    manifest = receipt["manifest"]
     palms = [entry["kind"] for entry in manifest if entry["subject"] == "rest pose left palm (toward -Y)"]
     assert palms == expected

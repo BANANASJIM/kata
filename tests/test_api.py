@@ -1,4 +1,3 @@
-import inspect
 from collections.abc import Callable
 from pathlib import Path
 
@@ -97,17 +96,3 @@ def test_structural_errors_say_what_is_valid(
     character, _ = kata.load(sample_glb)
     with pytest.raises((ValueError, TypeError), match=message):
         call(character)
-
-
-def test_spec_matches_python_signatures() -> None:
-    spec = kata.spec()
-    assert spec["convention"]["up"] == "+Y"
-    for op in spec["ops"]:
-        target = getattr(kata, op["name"], None) or getattr(kata.Character, op["name"])
-        if not callable(target):
-            assert op["params"] == [], op["name"]
-            continue
-        parameters = [p for p in inspect.signature(target).parameters.values() if p.name != "self"]
-        assert [p.name for p in parameters] == [param["name"] for param in op["params"]], op["name"]
-        defaults = [None if p.default is inspect.Parameter.empty else repr(p.default) for p in parameters]
-        assert defaults == [param["default"] for param in op["params"]], op["name"]

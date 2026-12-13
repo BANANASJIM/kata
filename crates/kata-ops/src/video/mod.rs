@@ -13,7 +13,7 @@ use serde_json::Value;
 
 pub use sequence::Sequence;
 
-use crate::{Backend, Error, Overrides, Recipe, from_json, recipe, view};
+use crate::{Backend, Error, Overrides, Recipe, recipe, view};
 use encode::{Build, Encoder, Settings};
 use sequence::{Bundled, Frame, PoseDefaults, Resolved, SweepDefaults, Turntable};
 
@@ -389,7 +389,7 @@ fn draw(
 }
 
 pub fn render_video(cells: &[Cell], sequence: &Sequence, options: &Options, out: &Path) -> Result<Summary, Error> {
-    let bundled: Defaults = from_json("bundled video", VIDEO)?;
+    let bundled: Defaults = super::bundled("bundled video", VIDEO)?;
     let mut defaults = Vec::new();
     let plan = plan(cells, sequence, options, &bundled, out, &mut defaults)?;
     let framing = fixed_framing(cells, &plan, options, &bundled.overlay)?;

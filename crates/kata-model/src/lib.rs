@@ -1,3 +1,4 @@
+mod contract;
 mod material;
 mod path;
 pub mod source;
@@ -8,6 +9,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use contract::{
+    CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
+};
 pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
 pub use path::{PathError, SemanticPath, glob};
 
@@ -223,38 +227,4 @@ pub struct KataFile {
     pub mapping: Mapping,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standard: Option<u32>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct OpSpec {
-    pub name: &'static str,
-    pub summary: &'static str,
-    pub params: &'static [Param],
-    pub footprint: Footprint,
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct Footprint {
-    pub changes: &'static [&'static str],
-    pub knock_on: &'static [&'static str],
-    pub side_effects: &'static [&'static str],
-}
-
-#[derive(Debug, Serialize)]
-pub struct Param {
-    pub name: &'static str,
-    pub help: &'static str,
-    pub default: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub defaults: Option<Defaults>,
-    pub per_unit: Option<&'static str>,
-}
-
-#[derive(Debug)]
-pub struct Defaults(pub fn() -> serde_json::Value);
-
-impl Serialize for Defaults {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        (self.0)().serialize(serializer)
-    }
 }

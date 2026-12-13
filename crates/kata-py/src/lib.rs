@@ -5,16 +5,39 @@ use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+pyo3::create_exception!(
+    kata,
+    KataError,
+    PyValueError,
+    "A call Kata could not carry out as given: code, target, expected, actual and suggestion say why and what to try."
+);
+
+fn raised(py: Python<'_>, problem: &kata_ops::Problem) -> PyResult<PyErr> {
+    let raised = PyErr::new::<KataError, _>(problem.message.clone());
+    let value = raised.value(py);
+    value.setattr("code", problem.code)?;
+    value.setattr("target", problem.target.as_deref())?;
+    value.setattr(
+        "expected",
+        problem.expected.as_ref().map(|e| to_python(py, e)).transpose()?,
+    )?;
+    value.setattr("actual", problem.actual.as_ref().map(|a| to_python(py, a)).transpose()?)?;
+    value.setattr("suggestion", problem.suggestion.as_deref())?;
+    Ok(raised)
+}
+
 fn error(error: Error) -> PyErr {
     match error {
-        Error::Input(message) => PyValueError::new_err(message),
+        Error::Input(_) | Error::Problem(_) => {
+            Python::attach(|py| raised(py, &error.problem()).unwrap_or_else(|failed| failed))
+        }
         error @ Error::Gltf(_) => PyValueError::new_err(error.to_string()),
         error @ Error::Io { .. } => PyOSError::new_err(error.to_string()),
-        Error::Render(message) => PyRuntimeError::new_err(message),
+        Error::Render(message) | Error::Bundled(message) => PyRuntimeError::new_err(message),
     }
 }
 
@@ -479,7 +502,7 @@ impl Skeleton {
     }
 }
 
-#[pyclass(frozen, module = "kata")]
+#[pyclass(frozen, subclass, module = "kata")]
 struct Character(PartTree);
 
 #[pymethods]
@@ -636,6 +659,164 @@ impl Diff {
     }
 }
 
+/// What one op did to a character: diff, defaults, losses, warnings, measures and the op's own details.
+#[pyclass(frozen, module = "kata")]
+struct Receipt(kata_ops::Receipt);
+
+#[pymethods]
+impl Receipt {
+    #[getter]
+    const fn op(&self) -> &str {
+        self.0.op
+    }
+
+    #[getter]
+    fn diff(&self) -> Diff {
+        Diff::from(self.0.diff.clone())
+    }
+
+    #[getter]
+    fn defaults(&self) -> Vec<String> {
+        self.0.defaults.clone()
+    }
+
+    #[getter]
+    fn losses(&self) -> Vec<String> {
+        self.0.losses.clone()
+    }
+
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.0.warnings.clone()
+    }
+
+    #[getter]
+    fn measures<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.measures)
+    }
+
+    #[getter]
+    fn extras<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0.extras)
+    }
+
+    /// A few lines to read at a glance; the fields hold the rest.
+    fn summary(&self) -> String {
+        self.0.summary()
+    }
+
+    /// Every field as one dict, extras at the top level, as the CLI prints it.
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &self.0)
+    }
+
+    fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_dict(py)?.call_method0("keys")
+    }
+
+    #[pyo3(signature = (key, default=None))]
+    fn get<'py>(&self, py: Python<'py>, key: &str, default: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+        let fallback = default.unwrap_or_else(|| py.None().into_bound(py));
+        self.to_dict(py)?.call_method1("get", (key, fallback))
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+        let dict = self.to_dict(py)?;
+        if dict.contains(key)? {
+            return dict.get_item(key);
+        }
+        let keys: Vec<String> = dict
+            .call_method0("keys")?
+            .try_iter()?
+            .map(|key| key?.extract())
+            .collect::<PyResult<_>>()?;
+        Err(PyKeyError::new_err(format!(
+            "receipt has no {key}; keys: {}",
+            keys.join(", ")
+        )))
+    }
+
+    fn __contains__(&self, py: Python<'_>, key: &str) -> PyResult<bool> {
+        self.to_dict(py)?.contains(key)
+    }
+
+    fn __str__(&self) -> String {
+        self.0.summary()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Receipt(op={:?}, warnings={})", self.0.op, self.0.warnings.len())
+    }
+}
+
+/// A new character and the receipt of the op that made it. It is the character itself, so it passes wherever a
+/// Character does; value is that character alone; `value, receipt = edit` unpacks it.
+/// value and receipt.
+const EDIT_FIELDS: usize = 2;
+
+#[pyclass(frozen, extends = Character, module = "kata")]
+struct Edit {
+    receipt: Py<Receipt>,
+}
+
+#[pymethods]
+impl Edit {
+    #[getter]
+    fn value(slf: &Bound<'_, Self>) -> Character {
+        Character(slf.as_super().get().0.clone())
+    }
+
+    #[getter]
+    fn receipt(&self, py: Python<'_>) -> Py<Receipt> {
+        self.receipt.clone_ref(py)
+    }
+
+    const fn __len__(_slf: &Bound<'_, Self>) -> usize {
+        EDIT_FIELDS
+    }
+
+    fn __getitem__<'py>(slf: &Bound<'py, Self>, index: isize) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        match index {
+            0 | -2 => Ok(Bound::new(py, Self::value(slf))?.into_any()),
+            1 | -1 => Ok(slf.get().receipt.bind(py).clone().into_any()),
+            _ => Err(PyIndexError::new_err("an edit holds value (0) and receipt (1)")),
+        }
+    }
+
+    fn __iter__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        let pair = (Self::__getitem__(slf, 0)?, Self::__getitem__(slf, 1)?);
+        pair.into_pyobject(slf.py())?.into_any().try_iter().map(Bound::into_any)
+    }
+
+    fn __repr__(slf: &Bound<'_, Self>) -> String {
+        let tree = &slf.as_super().get().0;
+        format!(
+            "Edit(op={:?}, parts={})",
+            slf.get().receipt.get().0.op,
+            tree.parts.len()
+        )
+    }
+}
+
+fn edited(py: Python<'_>, edit: kata_ops::Edit) -> PyResult<Bound<'_, Edit>> {
+    let receipt = Py::new(py, Receipt(edit.receipt))?;
+    Bound::new(
+        py,
+        PyClassInitializer::from(Character(edit.value)).add_subclass(Edit { receipt }),
+    )
+}
+
+impl From<kata_model::Diff> for Diff {
+    fn from(diff: kata_model::Diff) -> Self {
+        Self {
+            created: diff.created,
+            changed: diff.changed,
+            removed: diff.removed,
+        }
+    }
+}
+
 #[pyfunction]
 #[pyo3(signature = (file, *, mmd_unit_meters=None))]
 fn load(py: Python<'_>, file: PathBuf, mmd_unit_meters: Option<f32>) -> PyResult<(Character, Report)> {
@@ -654,12 +835,7 @@ fn load(py: Python<'_>, file: PathBuf, mmd_unit_meters: Option<f32>) -> PyResult
 
 #[pyfunction]
 fn diff(old: &Character, new: &Character) -> Diff {
-    let diff = kata_ops::diff(&old.0, &new.0);
-    Diff {
-        created: diff.created,
-        changed: diff.changed,
-        removed: diff.removed,
-    }
+    Diff::from(kata_ops::diff(&old.0, &new.0))
 }
 
 #[pyfunction]
@@ -670,14 +846,13 @@ fn export<'py>(
     profile: &str,
     mapping: Option<&Bound<'py, PyAny>>,
     meta: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+) -> PyResult<(Bound<'py, PyBytes>, Receipt)> {
     let mapping = mapping.map(dumps).transpose()?;
     let meta = meta.map(dumps).transpose()?;
-    let (bytes, manifest) = py
-        .detach(|| kata_ops::export(&character.0, profile, mapping.as_deref(), meta.as_deref()))
+    let (bytes, receipt) = py
+        .detach(|| kata_ops::edits::export(&character.0, profile, mapping.as_deref(), meta.as_deref()))
         .map_err(error)?;
-    let manifest = serde_json::to_string(&manifest).expect("manifests serialize");
-    Ok((PyBytes::new(py, &bytes), loads(py, &manifest)?))
+    Ok((PyBytes::new(py, &bytes), Receipt(receipt)))
 }
 
 fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
@@ -736,18 +911,20 @@ fn check<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old, new, expect, check=None))]
+#[pyo3(signature = (old, new, expect, check=None, body=None))]
 fn verify<'py>(
     py: Python<'py>,
     old: &Character,
     new: &Character,
     expect: &Bound<'py, PyAny>,
     check: Option<&Bound<'py, PyAny>>,
+    body: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expect: kata_ops::Expect = from_python(expect, "expect")?;
     let check: Option<kata_ops::CheckReport> = check.map(|value| from_python(value, "check")).transpose()?;
+    let body = body_set(body)?;
     let verdict = py
-        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref()))
+        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &body))
         .map_err(error)?;
     to_python(py, &verdict)
 }
@@ -962,13 +1139,13 @@ fn face_edit<'py>(
     character: &Character,
     edits: &Bound<'py, PyAny>,
     rig: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
+) -> PyResult<Bound<'py, Edit>> {
     let edits: kata_ops::face::Edits = from_python(edits, "edits")?;
     let rig = face_rig(rig)?;
-    let (edited, receipt) = py
+    let edit = py
         .detach(|| kata_ops::face::edit(&character.0, &edits, &rig))
         .map_err(error)?;
-    Ok((Character(edited), to_python(py, &receipt)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1181,7 +1358,7 @@ fn deform<'py>(
     transport: Option<&Bound<'py, PyAny>>,
     body: Option<&Bound<'py, PyAny>>,
     mapping: Option<&Bound<'py, PyAny>>,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
+) -> PyResult<Bound<'py, Edit>> {
     let args = DeformArgs::new(field, controls, body, mapping)?;
     let displacements: Option<kata_ops::deform::Displacements> = displacements
         .map(|value| {
@@ -1203,10 +1380,10 @@ fn deform<'py>(
         transport,
         ..args.request()
     };
-    let (edited, receipt) = py
+    let edit = py
         .detach(|| kata_ops::deform::deform(&character.0, &request, &args.body))
         .map_err(error)?;
-    Ok((Character(edited), to_python(py, &receipt)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1239,24 +1416,19 @@ fn attach<'py>(
     path: &str,
     surface: &str,
     region: Option<&str>,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
-    let (edited, receipt) = py
+) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
         .detach(|| kata_ops::deform::attach(&character.0, path, surface, region))
         .map_err(error)?;
-    Ok((Character(edited), to_python(py, &receipt)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
-fn follow<'py>(
-    py: Python<'py>,
-    character: &Character,
-    path: &str,
-    was: &Character,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
-    let (edited, receipt) = py
+fn follow<'py>(py: Python<'py>, character: &Character, path: &str, was: &Character) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
         .detach(|| kata_ops::deform::follow(&character.0, path, &was.0))
         .map_err(error)?;
-    Ok((Character(edited), to_python(py, &receipt)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1268,12 +1440,12 @@ fn clearance<'py>(
     surface: &str,
     clearance: &Bound<'py, PyAny>,
     region: Option<&str>,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
+) -> PyResult<Bound<'py, Edit>> {
     let clearance = from_python(clearance, "clearance")?;
-    let (edited, receipt) = py
+    let edit = py
         .detach(|| kata_ops::deform::clearance(&character.0, path, surface, &clearance, region))
         .map_err(error)?;
-    Ok((Character(edited), to_python(py, &receipt)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1286,43 +1458,41 @@ fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::RECIPES)
 }
 
-type PoseOp =
-    fn(&kata_model::PartTree, &kata_ops::Pose, Option<&kata_model::Mapping>) -> Result<kata_model::PartTree, Error>;
+type PoseOp = fn(&kata_model::PartTree, &kata_ops::Pose, Option<&kata_model::Mapping>) -> Result<kata_ops::Edit, Error>;
 
-fn posed(
-    py: Python<'_>,
+fn posed<'py>(
+    py: Python<'py>,
     op: PoseOp,
     character: &Character,
     pose: &Bound<'_, PyAny>,
     mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Character> {
+) -> PyResult<Bound<'py, Edit>> {
     let pose: kata_ops::Pose = from_python(pose, "pose")?;
     let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
-    py.detach(|| op(&character.0, &pose, mapping.as_ref()))
-        .map(Character)
-        .map_err(error)
+    let edit = py.detach(|| op(&character.0, &pose, mapping.as_ref())).map_err(error)?;
+    edited(py, edit)
 }
 
 #[pyfunction]
 #[pyo3(signature = (character, pose, mapping=None))]
-fn pose(
-    py: Python<'_>,
+fn pose<'py>(
+    py: Python<'py>,
     character: &Character,
     pose: &Bound<'_, PyAny>,
     mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Character> {
-    posed(py, kata_ops::pose, character, pose, mapping)
+) -> PyResult<Bound<'py, Edit>> {
+    posed(py, kata_ops::edits::pose, character, pose, mapping)
 }
 
 #[pyfunction]
 #[pyo3(signature = (character, pose, mapping=None))]
-fn bake_rest_pose(
-    py: Python<'_>,
+fn bake_rest_pose<'py>(
+    py: Python<'py>,
     character: &Character,
     pose: &Bound<'_, PyAny>,
     mapping: Option<&Bound<'_, PyAny>>,
-) -> PyResult<Character> {
-    posed(py, kata_ops::bake_rest_pose, character, pose, mapping)
+) -> PyResult<Bound<'py, Edit>> {
+    posed(py, kata_ops::edits::bake_rest_pose, character, pose, mapping)
 }
 
 #[pyfunction]
@@ -1386,11 +1556,11 @@ fn annotate<'py>(
     character: &Character,
     source: Option<&str>,
     rest: bool,
-) -> PyResult<(Character, Bound<'py, PyAny>)> {
-    let (tree, annotation) = py
-        .detach(|| kata_ops::annotate(&character.0, source, rest))
+) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
+        .detach(|| kata_ops::edits::annotate(&character.0, source, rest))
         .map_err(error)?;
-    Ok((Character(tree), to_python(py, &annotation)?))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1404,40 +1574,51 @@ fn part_path(name: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn prune_joints(py: Python<'_>, character: &Character, keep: Vec<String>) -> PyResult<(Character, kata_ops::Moves)> {
-    let (tree, moves) = py
-        .detach(move || kata_ops::prune_joints(&character.0, &keep))
+fn prune_joints<'py>(py: Python<'py>, character: &Character, keep: Vec<String>) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
+        .detach(move || kata_ops::edits::prune_joints(&character.0, &keep))
         .map_err(error)?;
-    Ok((Character(tree), moves))
+    edited(py, edit)
 }
 
 #[pyfunction]
-fn rename_joints(py: Python<'_>, character: &Character, names: BTreeMap<String, String>) -> PyResult<Character> {
-    py.detach(move || kata_ops::rename_joints(&character.0, &names))
-        .map(Character)
-        .map_err(error)
+fn rename_joints<'py>(
+    py: Python<'py>,
+    character: &Character,
+    names: BTreeMap<String, String>,
+) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
+        .detach(move || kata_ops::edits::rename_joints(&character.0, &names))
+        .map_err(error)?;
+    edited(py, edit)
 }
 
 #[pyfunction]
-fn hair_cards(py: Python<'_>, character: &Character, path: &str, group: &Bound<'_, PyAny>) -> PyResult<Character> {
-    let group = from_python(group, "group")?;
-    py.detach(|| kata_ops::hair_cards(&character.0, path, &group))
-        .map(Character)
-        .map_err(error)
+fn hair_cards<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    group: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let group: serde_json::Value = from_python(group, "group")?;
+    let edit = py
+        .detach(|| kata_ops::hair_cards(&character.0, path, &group))
+        .map_err(error)?;
+    edited(py, edit)
 }
 
 #[pyfunction]
 #[pyo3(signature = (character, skeleton, joints=None))]
-fn retarget(
-    py: Python<'_>,
+fn retarget<'py>(
+    py: Python<'py>,
     character: &Character,
     skeleton: &Skeleton,
     joints: Option<BTreeMap<String, String>>,
-) -> PyResult<(Character, kata_ops::Moves)> {
-    let (tree, moves) = py
-        .detach(move || kata_ops::retarget(&character.0, &skeleton.0, joints.as_ref()))
+) -> PyResult<Bound<'py, Edit>> {
+    let edit = py
+        .detach(move || kata_ops::edits::retarget(&character.0, &skeleton.0, joints.as_ref()))
         .map_err(error)?;
-    Ok((Character(tree), moves))
+    edited(py, edit)
 }
 
 #[pyfunction]
@@ -1518,11 +1699,17 @@ fn pack_weights<'py>(
 }
 
 #[pyfunction]
-fn garment_shell(py: Python<'_>, character: &Character, path: &str, shell: &Bound<'_, PyAny>) -> PyResult<Character> {
-    let shell = from_python(shell, "shell")?;
-    py.detach(|| kata_ops::garment_shell(&character.0, path, &shell))
-        .map(Character)
-        .map_err(error)
+fn garment_shell<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    shell: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
+    let shell: serde_json::Value = from_python(shell, "shell")?;
+    let edit = py
+        .detach(|| kata_ops::garment_shell(&character.0, path, &shell))
+        .map_err(error)?;
+    edited(py, edit)
 }
 
 fn matrix<T: Element + Copy, const N: usize>(
@@ -1614,11 +1801,17 @@ fn strip(rows: &Bound<'_, PyAny>, v: &Bound<'_, PyAny>) -> PyResult<Part> {
 }
 
 #[pyfunction]
-fn append_chains(character: &Character, parent: &str, chains: &Bound<'_, PyAny>) -> PyResult<Character> {
+fn append_chains<'py>(
+    py: Python<'py>,
+    character: &Character,
+    parent: &str,
+    chains: &Bound<'_, PyAny>,
+) -> PyResult<Bound<'py, Edit>> {
     let chains: Vec<_> = from_python(chains, "chains")?;
-    kata_ops::append_chains(&character.0, parent, &chains)
-        .map(Character)
-        .map_err(error)
+    edited(
+        py,
+        kata_ops::edits::append_chains(&character.0, parent, &chains).map_err(error)?,
+    )
 }
 
 #[pyfunction]
@@ -1679,8 +1872,9 @@ fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
-fn spec(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    to_python(py, &kata_ops::spec())
+#[pyo3(signature = (name=None))]
+fn spec<'py>(py: Python<'py>, name: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
+    to_python(py, &kata_ops::spec(name).map_err(error)?)
 }
 
 #[pymodule]
@@ -1692,6 +1886,14 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Skeleton>()?;
     module.add_class::<Report>()?;
     module.add_class::<Diff>()?;
+    module.add_class::<Receipt>()?;
+    module.add_class::<Edit>()?;
+    let kata_error = module.py().get_type::<KataError>();
+    kata_error.setattr("code", "invalid_input")?;
+    for unset in ["target", "expected", "actual", "suggestion"] {
+        kata_error.setattr(unset, module.py().None())?;
+    }
+    module.add("KataError", kata_error)?;
     module.add_function(wrap_pyfunction!(append_chains, module)?)?;
     module.add_function(wrap_pyfunction!(blend_weights, module)?)?;
     module.add_function(wrap_pyfunction!(merge_weights, module)?)?;

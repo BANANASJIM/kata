@@ -340,7 +340,8 @@ def test_anime_params_regenerate_with_the_same_topology(anime: tuple[Data, kata.
 def test_anime_base_exports_a_valid_vrm_with_all_presets(anime: tuple[Data, kata.Character], tmp_path: Path) -> None:
     manifest, character = anime
     mapped = character.mapping
-    vrm, notes = kata.export(character, "vrm1", meta=manifest["export"]["meta"].raw())
+    vrm, receipt = kata.export(character, "vrm1", meta=manifest["export"]["meta"].raw())
+    notes = receipt["manifest"]
     path = tmp_path / "base.vrm"
     path.write_bytes(vrm)
     issues = validate(path)["issues"]

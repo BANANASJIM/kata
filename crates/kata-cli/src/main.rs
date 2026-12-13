@@ -233,7 +233,7 @@ const VERBS: &[Verb] = &[
         words: "model verify",
         ops: &["verify", "load"],
         positional: &["old", "new"],
-        flags: &["expect", "check", "format"],
+        flags: &["expect", "check", "body", "format"],
     },
     Verb {
         words: "skeleton get",
@@ -319,9 +319,9 @@ const VERBS: &[Verb] = &[
     },
     Verb {
         words: "spec",
-        ops: &[],
+        ops: &["spec"],
         positional: &[],
-        flags: &[],
+        flags: &["name"],
     },
 ];
 
@@ -375,15 +375,24 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::from(code),
         Err(_) => ExitCode::from(1),
     };
-    let fail = |code, reason, message: String| {
+    let fail = |code, reason: &str, message: String| {
         eprintln!("{}", json!({"code": reason, "message": message}));
+        ExitCode::from(code)
+    };
+    let structured = |code, reason: &str, error: &Error| {
+        let mut problem = json!(error.problem());
+        problem["error"] = problem["code"].take();
+        problem["code"] = json!(reason);
+        eprintln!("{problem}");
         ExitCode::from(code)
     };
     match run(&args) {
         Ok(output) => print(output, 0),
         Err(Failure::Found(output)) => print(output, 3),
         Err(Failure::Unmet(output)) => print(output, 4),
-        Err(Failure::Usage(message) | Failure::Ops(Error::Input(message))) => fail(2, "usage", message),
+        Err(Failure::Usage(message)) => fail(2, "usage", message),
+        Err(Failure::Ops(error @ (Error::Input(_) | Error::Problem(_)))) => structured(2, "usage", &error),
+        Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
         Err(Failure::Ops(error @ Error::Render(_))) => fail(1, "render", error.to_string()),
@@ -529,7 +538,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "anatomy standard" => kata_ops::anatomy::bundled()?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
-        _ => kata_ops::spec(),
+        "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
+        other => return Err(Failure::Usage(format!("{other} has no handler; this is a bug in kata"))),
     };
     if piped {
         eprintln!("{}", json!({"report": data}));
@@ -629,10 +639,6 @@ fn records(rows: &impl serde::Serialize) -> Value {
     serde_json::from_str(&json).expect("records parse")
 }
 
-fn parameters<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Failure> {
-    T::deserialize(raw).map_err(|e| Failure::Usage(format!("--{flag}: {e}")))
-}
-
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let path = flags
         .get("path")
@@ -651,14 +657,12 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         }
     };
     let raw: Value = needed(flags, flag, verb)?;
-
-    let edited = if flag == "group" {
-        kata_ops::hair_cards(tree, path, &parameters(flag, &raw)?)?
+    let edit = if flag == "group" {
+        kata_ops::hair_cards(tree, path, &raw)?
     } else {
-        kata_ops::garment_shell(tree, path, &parameters(flag, &raw)?)?
+        kata_ops::garment_shell(tree, path, &raw)?
     };
-    emit(files[1], &kata_ops::glb(&edited)?)?;
-    Ok(kata_ops::generation_receipt(tree, &edited, path, flag, &raw)?)
+    written(files[1], &edit)
 }
 
 fn io_failure(file: &str) -> impl FnOnce(std::io::Error) -> Failure {
@@ -684,7 +688,8 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
-    let verdict = kata_ops::verify(old, new, &expect, read_json(flags, "check")?.as_ref())?;
+    let body = kata_ops::deform::body(read_json(flags, "body")?)?;
+    let verdict = kata_ops::verify(old, new, &expect, read_json(flags, "check")?.as_ref(), &body)?;
     let output = render(&records(&verdict), format)?;
     if verdict.met {
         Ok(output)
@@ -745,11 +750,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
         }
     };
     match words {
-        "face edit" => {
-            let (edited, receipt) = kata_ops::face::edit(tree, &edits()?, &rig)?;
-            emit(files[1], &kata_ops::glb(&edited)?)?;
-            Ok(receipt)
-        }
+        "face edit" => written(files[1], &kata_ops::face::edit(tree, &edits()?, &rig)?),
         "face displace" => {
             let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
             let path = flags.get("path").map(String::as_str);
@@ -841,9 +842,12 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
             .transpose()?,
         ..request
     };
-    let (edited, receipt) = kata_ops::deform::deform(tree, &request, &body)?;
-    emit(files[1], &kata_ops::glb(&edited)?)?;
-    Ok(receipt)
+    written(files[1], &kata_ops::deform::deform(tree, &request, &body)?)
+}
+
+fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {
+    emit(out, &kata_ops::glb(&edit.value)?)?;
+    Ok(json!(edit.receipt))
 }
 
 fn refit(
@@ -860,7 +864,7 @@ fn refit(
             .ok_or_else(|| Failure::Usage(format!("{words} needs --{name}=VALUE")))
     };
     let region = flags.get("region").map(String::as_str);
-    let (edited, receipt) = match words {
+    let edit = match words {
         "surface attach" => kata_ops::deform::attach(tree, flag("path")?, flag("surface")?, region)?,
         "surface follow" => kata_ops::deform::follow(tree, flag("path")?, &load(flag("was")?)?)?,
         _ => {
@@ -869,8 +873,7 @@ fn refit(
             kata_ops::deform::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
         }
     };
-    emit(out, &kata_ops::glb(&edited)?)?;
-    Ok(receipt)
+    written(out, &edit)
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -882,9 +885,12 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let read = |file: &String| std::fs::read_to_string(file).map_err(io_failure(file));
     let meta = flags.get("meta").map(read).transpose()?;
     let mapping = flags.get("mapping").map(read).transpose()?;
-    let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
+    let (bytes, receipt) = kata_ops::edits::export(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
     emit(out, &bytes)?;
-    Ok(json!(manifest))
+    if flags.get("format").is_some_and(|format| format != "json") {
+        return Ok(receipt.extras["manifest"].clone());
+    }
+    Ok(json!(receipt))
 }
 
 fn standardize(
@@ -898,21 +904,21 @@ fn standardize(
     }
     let out = positional[1];
     let rest = json_flag::<bool>(flags, "rest")?.unwrap_or(true);
-    let (annotated, report) = kata_ops::annotate(tree, flags.get("source").map(String::as_str), rest)?;
-    emit(out, &kata_ops::glb(&annotated)?)?;
-    Ok(json!(report))
+    written(
+        out,
+        &kata_ops::edits::annotate(tree, flags.get("source").map(String::as_str), rest)?,
+    )
 }
 
 fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let pose = needed(flags, "pose", words)?;
     let mapping = read_json(flags, "mapping")?;
     let posed = if words == "model pose" {
-        kata_ops::pose(tree, &pose, mapping.as_ref())?
+        kata_ops::edits::pose(tree, &pose, mapping.as_ref())?
     } else {
-        kata_ops::bake_rest_pose(tree, &pose, mapping.as_ref())?
+        kata_ops::edits::bake_rest_pose(tree, &pose, mapping.as_ref())?
     };
-    emit(out, &kata_ops::glb(&posed)?)?;
-    Ok(json!(kata_ops::diff(tree, &posed)))
+    written(out, &posed)
 }
 
 fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -1084,24 +1090,15 @@ fn edit_skeleton(
     flags: &BTreeMap<&str, String>,
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
-    let (edited, data) = match words {
-        "skeleton prune" => {
-            let keep: Vec<String> = needed(flags, "keep", words)?;
-            let (edited, moves) = kata_ops::prune_joints(tree, &keep)?;
-            (edited, moved(&moves))
-        }
-        "skeleton rename" | "skeleton append" => {
-            let edited = if words == "skeleton rename" {
-                kata_ops::rename_joints(tree, &needed(flags, "names", words)?)?
-            } else {
-                let parent = flags
-                    .get("parent")
-                    .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
-                let chains: Vec<_> = needed(flags, "chains", words)?;
-                kata_ops::append_chains(tree, parent, &chains)?
-            };
-            let diff = json!(kata_ops::diff(tree, &edited));
-            (edited, diff)
+    let edit = match words {
+        "skeleton prune" => kata_ops::edits::prune_joints(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
+        "skeleton rename" => kata_ops::edits::rename_joints(tree, &needed(flags, "names", words)?)?,
+        "skeleton append" => {
+            let parent = flags
+                .get("parent")
+                .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
+            let chains: Vec<_> = needed(flags, "chains", words)?;
+            kata_ops::edits::append_chains(tree, parent, &chains)?
         }
         _ => {
             let target = flags
@@ -1110,23 +1107,22 @@ fn edit_skeleton(
             let skeleton = load(target)?.skeleton.ok_or_else(|| {
                 Failure::Usage(format!("--skeleton={target} has no skeleton; give a GLB with a skin"))
             })?;
-            let (edited, moves) = kata_ops::retarget(tree, &skeleton, read_json(flags, "joints")?.as_ref())?;
-            (edited, moved(&moves))
+            kata_ops::edits::retarget(tree, &skeleton, read_json(flags, "joints")?.as_ref())?
         }
     };
-    emit(out, &kata_ops::glb(&edited)?)?;
-    Ok(data)
+    let moves = edit.receipt.extras.get("moves").cloned();
+    let receipt = written(out, &edit)?;
+    match moves {
+        Some(Value::Object(moves)) if flags.get("format").is_some_and(|format| format != "json") => Ok(moves
+            .into_iter()
+            .map(|(joint, to)| json!({"joint": joint, "to": to}))
+            .collect()),
+        _ => Ok(receipt),
+    }
 }
 
 fn needed<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str, verb: &str) -> Result<T, Failure> {
     read_json(flags, flag)?.ok_or_else(|| Failure::Usage(format!("{verb} needs --{flag}=FILE")))
-}
-
-fn moved(moves: &kata_ops::Moves) -> Value {
-    moves
-        .iter()
-        .map(|(from, to)| json!({"joint": from, "to": to}))
-        .collect()
 }
 
 fn skeleton(tree: &PartTree) -> Value {
@@ -1273,9 +1269,11 @@ fn param_help(verb: &Verb, name: &str) -> String {
         .flat_map(|op| op.params)
         .find(|param| param.name == name)
         .map(|param| {
+            let unit = param.unit.map_or_else(String::new, |unit| format!("; {unit}"));
+            let help = format!("({}{unit}) {}", param.ty, param.help);
             param.defaults.as_ref().map_or_else(
-                || param.help.to_owned(),
-                |defaults| format!("{} Defaults: {}", param.help, json!(defaults)),
+                || help.clone(),
+                |defaults| format!("{help} Defaults: {}", json!(defaults)),
             )
         });
     from_ops.unwrap_or_else(|| {
@@ -1328,4 +1326,57 @@ fn help(args: &[String]) -> String {
          Loading also prints {{\"default\"}} and {{\"loss\"}} lines on stderr for defaults used and data not kept.\n\
          FILE may be - for stdin; an OUT that is a GLB may be - for stdout, which then holds only the bytes (an error on a terminal) and the JSON the verb would have printed goes to stderr as {{\"report\": ...}}, so verbs chain with pipes. Nothing is kept between calls.\n\n{verbs}\n{EXIT_CODES}\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CLI_PARAMS, FILE_ARGS, OPS, VERBS, flags_of, import_flags};
+
+    fn cli_only(name: &str) -> bool {
+        CLI_PARAMS.iter().any(|(param, _)| *param == name)
+    }
+
+    #[test]
+    fn every_verb_names_ops_and_flags_from_the_contract() {
+        let mut gaps = Vec::new();
+        for verb in VERBS {
+            let ops: Vec<_> = OPS.iter().filter(|op| verb.ops.contains(&op.name)).collect();
+            if ops.len() != verb.ops.len() {
+                gaps.push(format!(
+                    "kata {} names ops {:?} the contract lacks",
+                    verb.words, verb.ops
+                ));
+            }
+            for flag in flags_of(verb) {
+                let declared = ops.iter().flat_map(|op| op.params).any(|param| param.name == flag);
+                if !declared && !cli_only(flag) && !import_flags(verb).contains(&flag) {
+                    gaps.push(format!("kata {} --{flag} is in no op's contract", verb.words));
+                }
+            }
+        }
+        assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+    }
+
+    #[test]
+    fn every_parameter_of_a_verbs_op_reaches_the_command_line() {
+        let mut gaps = Vec::new();
+        for verb in VERBS {
+            let Some(op) = OPS.iter().find(|op| verb.ops.first() == Some(&op.name)) else {
+                continue;
+            };
+            let flags = flags_of(verb);
+            let reads = verb.positional.iter().any(|name| FILE_ARGS.contains(name));
+            for param in op.params {
+                let reached = flags.contains(&param.name)
+                    || verb.positional.contains(&param.name)
+                    || (param.name == "character" && reads)
+                    || (param.name == "channels" && flags.contains(&"channel"))
+                    || (param.name == "out" && verb.positional.contains(&"mp4"));
+                if !reached {
+                    gaps.push(format!("{}.{} has no flag in kata {}", op.name, param.name, verb.words));
+                }
+            }
+        }
+        assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+    }
 }

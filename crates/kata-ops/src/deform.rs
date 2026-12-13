@@ -9,12 +9,13 @@ use kata_kernel::surface;
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_lib::strip::Profile;
-use kata_model::{Mapping, Mesh, PartTree, SemanticPath};
+use kata_model::{CHARACTER_TY, EDIT_TY, JSON_TY, Mapping, Mesh, POINTS_TY, PartTree, SemanticPath, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::modeling::{attached, stamp};
-use super::{CHARACTER, Error, Footprint, MAPPING, OpSpec, PATH, Param, diff, from_json, param, parse, part};
+use super::receipt::{Edit, Receipt};
+use super::{CHARACTER, Error, Footprint, MAPPING, OpSpec, PATH, Param, diff, param, parse, part};
 
 pub const BODY: &str = include_str!("../../../assets/body.json");
 
@@ -55,132 +56,127 @@ pub struct Request<'a> {
     pub mapping: Option<&'a Mapping>,
 }
 
-const FIELD: Param = Param {
-    default: Some("None"),
-    ..param(
-        "field",
-        "{terms: [TERM], parts: [PATH] (None: every part), joints: [JOINT] (None: every joint), rigid: [{joint, \
-         parts}] (omitted uses rigid attachments grouped by joint), changes: [intended measures]}, a JSON file in the CLI. TERM is {at: POINT, frame: \
-         world | {joint: JOINT} | {along: {from: POINT, to: POINT, up}} | {axes: [x, y, z]}, space: a frame for the motion (None: \
-         frame), extent: meters | [POINT, POINT], shape: [x, y, z] (multiplies extent per frame axis), falloff: [full, \
-         none] in reaches, pivot: [x, y, z] in space from at, move: [x, y, z] meters in space, scale: [x, y, z] \
-         fractions about pivot, turn: {axis in space, degrees} about pivot, parts: [PATH], geodesic: [PATH], mirror: bool, group: NAME}. POINT is \
-         {landmark: [PATH, NAME]} (a numbered prefix averages), {region: [PATH, NAME]} (mean of its vertices), {joint: \
-         JOINT} or {point: [x, y, z]}. An along frame uses the direction from the first point to the second, \
-         orthogonalized up and their cross product. Explicit axes must be orthonormal and right-handed. \
-         Joint names resolve through the mapping, then by literal name. A group blends terms smoothly by weight. Groups add. Mirror reflects a term across the midplane. \
-         Geodesic uses triangle chords from the nearest referenced vertex or the anchor region on each listed part. \
-         Unreachable components get zero weight",
-    )
-};
-const CONTROLS: Param = Param {
-    default: Some("None"),
-    ..param(
-        "controls",
-        "{control: value} from the body set (deform_controls), a JSON file in the CLI; each adds its terms times the \
-         value to the field and declares its changes; values outside the typical range are hinted",
-    )
-};
-const BODY_SET: Param = Param {
-    default: Some("None"),
-    ..param(
-        "body",
-        "the control set: {folds, gap, tolerance, controls, measures}, a JSON file in the CLI; None is \
-         deform_controls",
-    )
-};
-const REGION: Param = Param {
-    default: Some("None"),
-    ..param("region", "a face region of surface; None uses every face")
-};
-const SURFACE: Param = param("surface", "the part to attach to, like body");
+const FIELD: Param = param(
+    "field",
+    "{terms: [TERM], parts: [PATH] (None: every part), joints: [JOINT] (None: every joint), rigid: [{joint, parts}] \
+     (omitted uses rigid attachments grouped by joint), changes: [intended measures]}, a JSON file in the CLI. TERM \
+     is {at: POINT, frame: world | {joint: JOINT} | {along: {from: POINT, to: POINT, up}} | {axes: [x, y, z]}, \
+     space: a frame for the motion (None: frame), extent: meters | [POINT, POINT], shape: [x, y, z] (multiplies \
+     extent per frame axis), falloff: [full, none] in reaches, pivot: [x, y, z] in space from at, move: [x, y, z] \
+     meters in space, scale: [x, y, z] fractions about pivot, turn: {axis in space, degrees} about pivot, parts: \
+     [PATH], geodesic: [PATH], mirror: bool, group: NAME}. POINT is {landmark: [PATH, NAME]} (a numbered prefix \
+     averages), {region: [PATH, NAME]} (mean of its vertices), {joint: JOINT} or {point: [x, y, z]}. An along frame \
+     uses the direction from the first point to the second, orthogonalized up and their cross product. Explicit axes \
+     must be orthonormal and right-handed. Joint names resolve through the mapping, then by literal name. A group \
+     blends terms smoothly by weight. Groups add. Mirror reflects a term across the midplane. Geodesic uses triangle \
+     chords from the nearest referenced vertex or the anchor region on each listed part. Unreachable components get \
+     zero weight",
+)
+.of(Ty::Object("FieldSpec"))
+.unit("meters; turns in degrees")
+.optional();
+const CONTROLS: Param = param(
+    "controls",
+    "{control: value} from the body set (deform_controls), a JSON file in the CLI; each adds its terms times the \
+     value to the field and declares its changes; values outside the typical range are hinted",
+)
+.of(Ty::Map(&Ty::Float))
+.unit("per control, as deform_controls lists")
+.optional();
+const BODY_SET: Param = param(
+    "body",
+    "the control set: {folds, gap, tolerance, controls, measures}, a JSON file in the CLI; None is deform_controls",
+)
+.of(Ty::Object("BodySet"))
+.optional();
+const REGION: Param = param("region", "a face region of surface; None uses every face")
+    .of(Ty::Str)
+    .optional();
+const SURFACE: Param = param("surface", "the part to attach to, like body").of(Ty::Str);
 
-pub const DEFORM: OpSpec = OpSpec {
-    name: "deform",
-    summary: "Reshape the rest shape of an assembled character with a field (and controls) or per-vertex displacements. \
-              Each term moves, scales or turns points about its pivot in its frame, fully within falloff[0] reaches \
-              of at and fading smoothly to nothing at falloff[1], where reach is extent times shape. Morph targets go \
-              through the same field, rigid groups move by one fitted similarity, joints move with nearby skin and \
-              inverse binds follow. Returns the character and a receipt: diff, hints, defaults, moved vertices per \
-              part, bound (largest move), joints (world moves), joint_skin_mismatch (distance in meters above tolerance), \
-              unreachable (fraction of referenced rows per geodesic term), folds (sampled minimum determinant, inverted \
-              and collapsed triangle counts, applied factor and backtracks), measures (before, after) of the body set, unmeasured, \
-              undeclared_measures (measures moved though not declared in changes), unclosed (points that met a surface within gap in \
-              a morph target and moved more than gap away from it) and, with displacements, transport (what the policy did not carry)",
-    params: &[
+pub const DEFORM: OpSpec = OpSpec::new(
+    "deform",
+    "Reshape the rest shape of an assembled character with a field (and controls) or per-vertex displacements. Each \
+     term moves, scales or turns points about its pivot in its frame, fully within falloff[0] reaches of at and \
+     fading smoothly to nothing at falloff[1], where reach is extent times shape. Morph targets go through the same \
+     field, rigid groups move by one fitted similarity, joints move with nearby skin and inverse binds follow. \
+     Returns the character and a receipt: diff, hints, defaults, moved vertices per part, bound (largest move), \
+     joints (world moves), joint_skin_mismatch (distance in meters above tolerance), unreachable (fraction of \
+     referenced rows per geodesic term), folds (sampled minimum determinant, inverted and collapsed triangle counts, \
+     applied factor and backtracks), measures (before, after) of the body set, unmeasured, undeclared_measures \
+     (measures moved though not declared in changes), unclosed (points that met a surface within gap in a morph \
+     target and moved more than gap away from it) and, with displacements, transport (what the policy did not carry)",
+    &[
         CHARACTER,
         FIELD,
         CONTROLS,
-        Param {
-            default: Some("None"),
-            ..param(
-                "displacements",
-                "{path: (N, 3)} meters per vertex, a JSON file in the CLI; applied after the field",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "transport",
-                "how displacements reach morph targets: surface (a target takes the displacement at its closest \
-                 point on the part's rest surface, so a blink that lands on the lower lid stays on it) or vertex (a \
-                 target keeps its vertex's displacement); None is surface",
-            )
-        },
+        param(
+            "displacements",
+            "{path: (N, 3)} meters per vertex, a JSON file in the CLI; applied after the field",
+        )
+        .of(Ty::Map(&POINTS_TY))
+        .unit("m")
+        .optional(),
+        param(
+            "transport",
+            "how displacements reach morph targets: surface (a target takes the displacement at its closest point on \
+             the part's rest surface, so a blink that lands on the lower lid stays on it) or vertex (a target keeps \
+             its vertex's displacement); None is surface",
+        )
+        .of(Ty::Choice(&["surface", "vertex"]))
+        .optional(),
         BODY_SET,
-        Param {
-            default: Some("None"),
-            ..MAPPING
-        },
+        MAPPING.optional(),
     ],
-    footprint: Footprint {
-        changes: &[
-            "<covered parts>/positions",
-            "<covered parts>/normals",
-            "<covered parts>/morphs",
-            "<covered parts>/source",
-            "skeleton/translations",
-            "skeleton/inverse_binds",
-            "skeleton/bind_reference",
-        ],
-        knock_on: &[
-            "morph deltas store displaced target minus displaced rest. Check intermediate blends separately",
-            "joints follow nearby skinned vertices under the same masks and geodesic weights. Rigid group joints \
-             follow the fitted similarity. Inverse binds retain the original rest transform",
-            "hair and garments in parts follow by the same field; for large edits leave them out, then follow, \
-             clearance and transfer_weights",
-            "displacements move only their parts: joints, rigid groups and attached parts are not carried and are \
-             listed under transport",
-        ],
-        side_effects: &[
-            "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",
-            "backtracks the edit if a sampled fold is found. Use check for intersections",
-        ],
-    },
-};
+)
+.footprint(Footprint {
+    changes: &[
+        "<covered parts>/positions",
+        "<covered parts>/normals",
+        "<covered parts>/morphs",
+        "<covered parts>/source",
+        "skeleton/translations",
+        "skeleton/inverse_binds",
+        "skeleton/bind_reference",
+    ],
+    knock_on: &[
+        "morph deltas store displaced target minus displaced rest. Check intermediate blends separately",
+        "joints follow nearby skinned vertices under the same masks and geodesic weights. Rigid group joints follow \
+         the fitted similarity. Inverse binds retain the original rest transform",
+        "hair and garments in parts follow by the same field; for large edits leave them out, then follow, clearance \
+         and transfer_weights",
+        "displacements move only their parts: joints, rigid groups and attached parts are not carried and are listed \
+         under transport",
+    ],
+    side_effects: &[
+        "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",
+        "backtracks the edit if a sampled fold is found. Use check for intersections",
+    ],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"])
+.examples(&["edit = kata.deform(character, controls={\"waist_width\": -0.02})\nprint(edit.receipt.summary())"]);
 
 pub const DISPLACE: OpSpec = super::op(
     "deform_displace",
-    "Where these points would go under deform with this field and controls; with path, that part's masks, rigid group \
-     and geodesic distance (interpolated on the rest surface) apply, so the part's own positions come back as deform \
-     would move them; None applies every term",
+    "Where these points would go under deform with this field and controls; with path, that part's masks, rigid \
+     group and geodesic distance (interpolated on the rest surface) apply, so the part's own positions come back as \
+     deform would move them; None applies every term",
     &[
         CHARACTER,
-        param("points", "points (N, 3), a JSON file in the CLI"),
+        param("points", "points (N, 3), a JSON file in the CLI")
+            .of(POINTS_TY)
+            .unit("m"),
         FIELD,
         CONTROLS,
-        Param {
-            default: Some("None"),
-            ..PATH
-        },
+        PATH.optional(),
         BODY_SET,
-        Param {
-            default: Some("None"),
-            ..MAPPING
-        },
+        MAPPING.optional(),
     ],
     &[],
-);
+)
+.returns(POINTS_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
 pub const CONTROL_SET: OpSpec = super::op(
     "deform_controls",
@@ -189,73 +185,80 @@ pub const CONTROL_SET: OpSpec = super::op(
      unclosed, tolerance for measures and joint motion, folds for sampling and backtracking",
     &[],
     &[],
-);
+)
+.returns(JSON_TY)
+.errors(&["bundled_data"]);
 
-pub const ATTACH: OpSpec = OpSpec {
-    footprint: Footprint {
-        changes: &[
-            "<path>/attributes._ANCHOR",
-            "<path>/attributes._OFFSET",
-            "relations/attachments",
-        ],
-        knock_on: &[],
-        side_effects: &["replaces the part's earlier anchors, including a hair guide's shared root anchor"],
-    },
-    ..super::op(
-        "attach",
-        "Attach every vertex of a part to its closest point on a surface part: _ANCHOR (face, barycentric) and \
-         _OFFSET (the offset in that face's frame: first edge, across, normal) per vertex, and an attachment \
-         relation, so follow can put it back after the surface changes",
-        &[CHARACTER, PATH, SURFACE, REGION],
-        &[],
-    )
-};
+pub const ATTACH: OpSpec = super::op(
+    "attach",
+    "Attach every vertex of a part to its closest point on a surface part: _ANCHOR (face, barycentric) and _OFFSET \
+     (the offset in that face's frame: first edge, across, normal) per vertex, and an attachment relation, so follow \
+     can put it back after the surface changes",
+    &[CHARACTER, PATH, SURFACE, REGION],
+    &[],
+)
+.footprint(Footprint {
+    changes: &[
+        "<path>/attributes._ANCHOR",
+        "<path>/attributes._OFFSET",
+        "relations/attachments",
+    ],
+    knock_on: &[],
+    side_effects: &["replaces the part's earlier anchors, including a hair guide's shared root anchor"],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"]);
 
-pub const FOLLOW: OpSpec = OpSpec {
-    footprint: Footprint {
-        changes: &["<path>/positions", "<path>/normals", "<path>/source"],
-        knock_on: &["morph deltas stay as they are"],
-        side_effects: &[
-            "joints are not moved, a hair chain's included; deform moves them with the field",
-            "points keep their offsets, so a surface that bulges toward them can still reach them; run clearance",
-            "offsets rotate with the face and keep their length under stretch",
-        ],
-    },
-    ..super::op(
-        "follow",
-        "Add the change in anchor position and rotated offset since was to each attached vertex. Unchanged faces give exactly zero motion. Returns the character and a receipt with diff and moved",
-        &[
-            CHARACTER,
-            PATH,
-            param(
-                "was",
-                "the character before the surface changed, with the same attached faces",
-            ),
-        ],
-        &[],
-    )
-};
+pub const FOLLOW: OpSpec = super::op(
+    "follow",
+    "Add the change in anchor position and rotated offset since was to each attached vertex. Unchanged faces give \
+     exactly zero motion. Returns the character and a receipt with diff and moved",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "was",
+            "the character before the surface changed, with the same attached faces",
+        )
+        .of(CHARACTER_TY),
+    ],
+    &[],
+)
+.footprint(Footprint {
+    changes: &["<path>/positions", "<path>/normals", "<path>/source"],
+    knock_on: &["morph deltas stay as they are"],
+    side_effects: &[
+        "joints are not moved, a hair chain's included; deform moves them with the field",
+        "points keep their offsets, so a surface that bulges toward them can still reach them; run clearance",
+        "offsets rotate with the face and keep their length under stretch",
+    ],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"]);
 
-pub const CLEARANCE: OpSpec = OpSpec {
-    footprint: Footprint {
-        changes: &["<path>/positions", "<path>/normals", "<path>/source"],
-        knock_on: &["attachments keep their old offsets; attach again to record the new ones"],
-        side_effects: &["only pushes out; points already clear stay bit for bit"],
-    },
-    ..super::op(
-        "clearance",
-        "Push vertices of a part that are nearer than clearance to a surface part out to clearance from it, along \
-         the line from their closest point (out of a closed surface when inside it; along the face normal on open regions or at contact). Returns the character and a receipt: diff and moved",
-        &[
-            CHARACTER,
-            PATH,
-            SURFACE,
-            param("clearance", "meters: one number or one per vertex"),
-            REGION,
-        ],
-        &[],
-    )
-};
+pub const CLEARANCE: OpSpec = super::op(
+    "clearance",
+    "Push vertices of a part that are nearer than clearance to a surface part out to clearance from it, along the \
+     line from their closest point (out of a closed surface when inside it; along the face normal on open regions or \
+     at contact). Returns the character and a receipt: diff and moved",
+    &[
+        CHARACTER,
+        PATH,
+        SURFACE,
+        param("clearance", "meters: one number or one per vertex")
+            .of(Ty::Union(&[Ty::Float, Ty::Array("float32", &["N"])]))
+            .unit("m"),
+        REGION,
+    ],
+    &[],
+)
+.footprint(Footprint {
+    changes: &["<path>/positions", "<path>/normals", "<path>/source"],
+    knock_on: &["attachments keep their old offsets; attach again to record the new ones"],
+    side_effects: &["only pushes out; points already clear stay bit for bit"],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"]);
 
 fn input(error: impl std::fmt::Display) -> Error {
     Error::Input(error.to_string())
@@ -265,7 +268,7 @@ pub fn body(body: Option<Body>) -> Result<Body, Error> {
     if let Some(body) = body {
         return Ok(body);
     }
-    let mut bundled: Body = from_json("bundled body controls", BODY)?;
+    let mut bundled: Body = super::bundled("bundled body controls", BODY)?;
     bundled.bundled = true;
     Ok(bundled)
 }
@@ -284,7 +287,7 @@ fn spec(request: &Request, body: &Body) -> Result<(FieldSpec, Vec<String>), Erro
     Ok((spec, hints))
 }
 
-pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<(PartTree, Value), Error> {
+pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<Edit, Error> {
     let (spec, hints) = spec(request, body)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
     let field = resolve(tree, &spec, bones, body.tolerance).map_err(input)?;
@@ -336,15 +339,39 @@ pub fn deform(tree: &PartTree, request: &Request, body: &Body) -> Result<(PartTr
         }
     }
     let mut receipt = receipt(tree, &edited, body, bones, &spec.changes)?;
-    receipt["folds"] = json!(folds);
-    receipt["unreachable"] = json!(info.unreachable);
-    receipt["joint_skin_mismatch"] = json!(info.joint_skin_mismatch);
-    receipt["hints"] = json!(hints);
-    receipt["defaults"] = json!(defaults);
-    if let Some(transport) = transport {
-        receipt["transport"] = transport;
+    receipt.defaults = defaults;
+    receipt.warnings.splice(0..0, hints.iter().cloned());
+    receipt.warnings.extend(super::receipt::folded(&folds));
+    if !info.joint_skin_mismatch.is_empty() {
+        receipt.warnings.push(format!(
+            "joints that left their skin by more than tolerance: {} (see joint_skin_mismatch)",
+            json!(info.joint_skin_mismatch)
+        ));
     }
-    Ok((edited, receipt))
+    if let Some(transport) = &transport {
+        let carried = ["joints", "followers", "morphs"]
+            .into_iter()
+            .filter(|key| {
+                transport[key].as_array().is_some_and(|v| !v.is_empty())
+                    || transport[key].as_object().is_some_and(|v| !v.is_empty())
+            })
+            .collect::<Vec<_>>();
+        if !carried.is_empty() {
+            receipt.warnings.push(format!(
+                "displacements did not carry {}; see transport",
+                carried.join(", ")
+            ));
+        }
+    }
+    let mut receipt = receipt
+        .with("folds", folds)
+        .with("unreachable", info.unreachable)
+        .with("joint_skin_mismatch", info.joint_skin_mismatch)
+        .with("hints", hints);
+    if let Some(transport) = transport {
+        receipt = receipt.with("transport", transport);
+    }
+    Ok(receipt.into_edit(edited))
 }
 
 fn displace_parts(
@@ -502,7 +529,13 @@ fn unclosed(tree: &PartTree, edited: &PartTree, gap: f32) -> Vec<Value> {
     found
 }
 
-fn receipt(tree: &PartTree, edited: &PartTree, body: &Body, bones: &Bones, changes: &[String]) -> Result<Value, Error> {
+fn receipt(
+    tree: &PartTree,
+    edited: &PartTree,
+    body: &Body,
+    bones: &Bones,
+    changes: &[String],
+) -> Result<Receipt, Error> {
     let moved = moved(tree, edited)?;
     let bound = moved
         .values()
@@ -522,17 +555,41 @@ fn receipt(tree: &PartTree, edited: &PartTree, body: &Body, bones: &Bones, chang
             }
         }
     }
-    let undeclared_measures: Vec<&String> = measures.keys().filter(|name| !changes.contains(name)).collect();
-    Ok(json!({
-        "diff": diff(tree, edited),
-        "moved": moved,
-        "bound": bound,
-        "joints": joints(tree, edited,body.tolerance),
-        "measures": measures,
-        "unmeasured": unmeasured,
-        "undeclared_measures": undeclared_measures,
-        "unclosed": unclosed(tree, edited, body.gap),
-    }))
+    let undeclared_measures: Vec<String> = measures
+        .keys()
+        .filter(|name| !changes.contains(name))
+        .cloned()
+        .collect();
+    let unclosed = unclosed(tree, edited, body.gap);
+    let mut receipt = Receipt::new(DEFORM.name, tree, edited);
+    receipt.warnings.extend(
+        undeclared_measures
+            .iter()
+            .map(|name| format!("measure {name} moved though no control declares it")),
+    );
+    receipt.warnings.extend(unclosed.iter().map(|open| {
+        format!(
+            "{} {} opened {} of {} contacts, up to {} m",
+            open["part"].as_str().unwrap_or_default(),
+            open["morph"].as_str().unwrap_or_default(),
+            open["opened"],
+            open["contacts"],
+            open["opening"]
+        )
+    }));
+    receipt.warnings.extend(
+        unmeasured
+            .iter()
+            .map(|(name, why)| format!("measure {name} not measured: {}", why.as_str().unwrap_or_default())),
+    );
+    receipt.measures = measures;
+    Ok(receipt
+        .with("moved", moved)
+        .with("bound", bound)
+        .with("joints", joints(tree, edited, body.tolerance))
+        .with("unmeasured", unmeasured)
+        .with("undeclared_measures", undeclared_measures)
+        .with("unclosed", unclosed))
 }
 
 pub fn displace(
@@ -553,9 +610,9 @@ fn stamped(
     tree: &PartTree,
     path: &SemanticPath,
     mut mesh: Mesh,
-    op: &str,
+    op: &'static str,
     params: Value,
-) -> Result<(PartTree, Value), Error> {
+) -> Result<Edit, Error> {
     let before = &tree.parts[path];
     let on = before.source.as_ref().map(|source| json!(source));
     let mut params = params;
@@ -563,11 +620,11 @@ fn stamped(
     stamp(&mut mesh, op, params);
     let mut edited = tree.clone();
     edited.parts.insert(path.clone(), mesh);
-    let receipt = json!({"diff": diff(tree, &edited), "moved": moved(tree, &edited)?});
-    Ok((edited, receipt))
+    let receipt = Receipt::new(op, tree, &edited).with("moved", moved(tree, &edited)?);
+    Ok(receipt.into_edit(edited))
 }
 
-pub fn attach(tree: &PartTree, path: &str, surface: &str, region: Option<&str>) -> Result<(PartTree, Value), Error> {
+pub fn attach(tree: &PartTree, path: &str, surface: &str, region: Option<&str>) -> Result<Edit, Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let target = part(tree, surface)?;
@@ -584,11 +641,14 @@ pub fn attach(tree: &PartTree, path: &str, surface: &str, region: Option<&str>) 
         .attributes
         .extend(surface::attachments(&anchors, &offsets));
     let params = json!({"surface": surface, "region": region});
-    let (edited, receipt) = stamped(tree, &key, attached_mesh, ATTACH.name, params)?;
-    Ok((attached(edited, &key, Some(&parse(surface)?)), receipt))
+    let edit = stamped(tree, &key, attached_mesh, ATTACH.name, params)?;
+    let value = attached(edit.value, &key, Some(&parse(surface)?));
+    let mut receipt = edit.receipt;
+    receipt.diff = diff(tree, &value);
+    Ok(receipt.into_edit(value))
 }
 
-pub fn follow(tree: &PartTree, path: &str, was: &PartTree) -> Result<(PartTree, Value), Error> {
+pub fn follow(tree: &PartTree, path: &str, was: &PartTree) -> Result<Edit, Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let attachment = tree
@@ -607,7 +667,9 @@ pub fn follow(tree: &PartTree, path: &str, was: &PartTree) -> Result<(PartTree, 
         .collect::<Result<_, _>>()
         .map_err(input)?;
     let Some(followed) = carry(mesh, &|vertex, _| shifts[vertex]) else {
-        return Ok((tree.clone(), json!({"diff": diff(tree, tree), "moved": {}})));
+        return Ok(Receipt::new(FOLLOW.name, tree, tree)
+            .with("moved", json!({}))
+            .into_edit(tree.clone()));
     };
     let params = json!({"surface": attachment.surface});
     stamped(tree, &key, followed, FOLLOW.name, params)
@@ -619,7 +681,7 @@ pub fn clearance(
     surface: &str,
     clearance: &Profile,
     region: Option<&str>,
-) -> Result<(PartTree, Value), Error> {
+) -> Result<Edit, Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let target = part(tree, surface)?;
@@ -646,7 +708,9 @@ pub fn clearance(
         .collect::<Result<_, String>>()
         .map_err(input)?;
     let Some(cleared) = carry(mesh, &|vertex, _| shifts[vertex]) else {
-        return Ok((tree.clone(), json!({"diff": diff(tree, tree), "moved": {}})));
+        return Ok(Receipt::new(CLEARANCE.name, tree, tree)
+            .with("moved", json!({}))
+            .into_edit(tree.clone()));
     };
     let params = json!({"surface": surface, "clearance": clearance, "region": region});
     stamped(tree, &key, cleared, CLEARANCE.name, params)

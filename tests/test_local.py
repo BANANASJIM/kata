@@ -34,7 +34,8 @@ def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path
     toon = {"shadeColorFactor": [0.8, 0.6, 0.6], "outlineWidthMode": "worldCoordinates", "outlineWidthFactor": 0.002}
     character = character.with_material(skin, {**character.materials[skin], "mtoon": toon})
     mapping = json.loads((data / "perlica-mapping.json").read_text())
-    vrm, manifest = kata.export(character, "vrm1", mapping, json.loads((data / "perlica-meta.json").read_text()))
+    vrm, receipt = kata.export(character, "vrm1", mapping, json.loads((data / "perlica-meta.json").read_text()))
+    manifest = receipt["manifest"]
     print(json.dumps(manifest, indent=1))  # noqa: T201
     file = tmp_path / "perlica.vrm"
     file.write_bytes(vrm)
@@ -86,7 +87,8 @@ def test_local_vrm_loads_round_trips_and_exports(file: Path, tmp_path: Path) -> 
     root = gltf_json(file)
     humanoid = root["extensions"].get("VRMC_vrm", root["extensions"].get("VRM"))["humanoid"]["humanBones"]
     assert len(character.mapping["bones"]) == len(humanoid)
-    vrm, manifest = kata.export(character, "vrm1", meta={"name": file.stem, "authors": ["tests"]})
+    vrm, receipt = kata.export(character, "vrm1", meta={"name": file.stem, "authors": ["tests"]})
+    manifest = receipt["manifest"]
     faces_back = any(entry["note"].startswith("the character faces -Z") for entry in manifest)
     assert faces_back == ("VRM" in root["extensions"]), "VRM 0.x files face -Z"
     (tmp_path / "out.vrm").write_bytes(vrm)

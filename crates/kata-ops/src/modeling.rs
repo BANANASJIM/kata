@@ -1,101 +1,124 @@
 use kata_kernel::weights::{Weights, transfer};
 use kata_lib::project::{Projection, Projector};
-use kata_model::{Attachment, Defaults, SemanticPath, Source};
+use kata_model::{Attachment, CHARACTER_TY, EDIT_TY, FACES_TY, POINTS_TY, SemanticPath, Source, Ty};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use super::receipt::{Edit, Receipt};
 use super::{CHARACTER, Error, Footprint, Mesh, OpSpec, PATH, Param, PartTree, insert_part, op, param, parse, part};
 
-const SURFACE: &[Param] = &[
-    CHARACTER,
-    PATH,
-    param("points", "query points (N, 3), a JSON file in the CLI"),
-    Param {
-        default: Some("None"),
-        ..param("region", "optional named face region in path; None uses all triangles")
-    },
-];
+const POINTS: Param = param("points", "query points (N, 3), a JSON file in the CLI")
+    .of(POINTS_TY)
+    .unit("m");
+const REGION: Param = param("region", "optional named face region in path; None uses all triangles")
+    .of(Ty::Str)
+    .optional();
+const SKIN: Ty = Ty::Map(&Ty::Array("any", &["N"]));
 
 pub const CLOSEST: OpSpec = op(
     "closest_points",
-    "Closest point, original face, barycentric coordinates, distance and signed_distance for each query. \
-    Negative inside a closed outward-wound surface, NaN (JSON null) for open or invalid topology. \
-    Python also accepts (positions, faces, points) arrays.",
-    SURFACE,
+    "Closest point, original face, barycentric coordinates, distance and signed_distance for each query. Negative \
+     inside a closed outward-wound surface, NaN (JSON null) for open or invalid topology. Python also accepts \
+     (positions, faces, points) arrays.",
+    &[
+        CHARACTER
+            .of(Ty::Union(&[CHARACTER_TY, POINTS_TY]))
+            .unit("m, when positions are given"),
+        PATH.of(Ty::Union(&[Ty::Str, FACES_TY]))
+            .unit("vertex index, when faces are given"),
+        POINTS,
+        REGION,
+    ],
     &[],
-);
+)
+.returns(SKIN)
+.errors(&["invalid_input", "unknown_part"]);
 
 pub const TRANSFER: OpSpec = op(
     "transfer_weights",
-    "Closest-face barycentric skin per query: joints, normalized weights and dropped mass before normalization. \
-    Zero rows stay zero with dropped=1. Duplicate joints sum before retaining the four strongest (ties by joint index).",
-    SURFACE,
+    "Closest-face barycentric skin per query: joints, normalized weights and dropped mass before normalization. Zero \
+     rows stay zero with dropped=1. Duplicate joints sum before retaining the four strongest (ties by joint index).",
+    &[CHARACTER, PATH, POINTS, REGION],
     &[],
-);
+)
+.returns(SKIN)
+.errors(&["invalid_input", "unknown_part"]);
 
-pub const HAIR: OpSpec = OpSpec {
-    name: "hair_cards",
-    summary: "Return a character with one UV strip mesh, a region per guide and optional named chains. V follows arc length.",
-    params: &[
+pub const HAIR: OpSpec = OpSpec::new(
+    "hair_cards",
+    "Return a character with one UV strip mesh, a region per guide and optional named chains. V follows arc length.",
+    &[
         CHARACTER,
         PATH,
-        Param {
-            defaults: Some(Defaults(group_defaults)),
-            per_unit: Some("width and thickness are full diameters in meters; twist is degrees around the guide"),
-            ..param(
-                "group",
-                "JSON object (file in CLI): {head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
-        width, thickness, twist, across (perpendicular fallback), sides for thick sections}}, \
-        chains: {NAME: {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. \
-        Profiles are numbers or one value per point. Each chain follows its first guide in equal arc intervals. \
-        Unlisted guides follow head. With surface, every vertex of a guide is attached to the surface point closest \
-        to the guide's first point, for follow.",
-            )
-        },
+        param(
+            "group",
+            "JSON object (file in CLI): {head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
+             width, thickness, twist, across (perpendicular fallback), sides for thick sections}}, chains: {NAME: \
+             {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. Profiles are \
+             numbers or one value per point. Each chain follows its first guide in equal arc intervals. Unlisted \
+             guides follow head. With surface, every vertex of a guide is attached to the surface point closest to \
+             the guide's first point, for follow.",
+        )
+        .of(Ty::Object("HairGroup"))
+        .defaults(group_defaults)
+        .unit("width and thickness are full diameters in meters; twist is degrees around the guide"),
     ],
-    footprint: Footprint {
-        changes: &["<path>/*", "skeleton/*"],
-        knock_on: &[
-            "appends <path>.<chain>.<joint> under head; weights progress from head to the last joint",
-            "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an \
-             attachment relation to the surface part",
-        ],
-        side_effects: &["nonzero thickness switches two columns to sides+1; strips may cross each other or the body"],
-    },
-};
+)
+.footprint(Footprint {
+    changes: &["<path>/*", "skeleton/*"],
+    knock_on: &[
+        "appends <path>.<chain>.<joint> under head; weights progress from head to the last joint",
+        "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an attachment \
+         relation to the surface part",
+    ],
+    side_effects: &["nonzero thickness switches two columns to sides+1; strips may cross each other or the body"],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&[
+    "edit = kata.hair_cards(character, \"hair.lock\", {\"head\": \"head\", \"guides\": {\"lock\": {\"points\": [[0, \
+     1.7, 0.07], [0.01, 1.56, 0.11]], \"width\": 0.03}}})",
+]);
 
-pub const GARMENT: OpSpec = OpSpec {
-    name: "garment_shell",
-    summary: "Loft a UV shell with uncapped ends. Transfer skin from the body if present. V runs from first to last row.",
-    params: &[
+pub const GARMENT: OpSpec = OpSpec::new(
+    "garment_shell",
+    "Loft a UV shell with uncapped ends. Transfer skin from the body if present. V runs from first to last row.",
+    &[
         CHARACTER,
         PATH,
-        Param {
-            defaults: Some(Defaults(shell_defaults)),
-            per_unit: Some("clearance in meters is a minimum at control points; higher layers are outer"),
-            ..param(
-                "shell",
-                "JSON object (file in CLI): {body: PATH, region, layer: integer, open, optional blend, \
-        rows: [{points: [[x,y,z],...], clearance: number or one per point},...]}. Use matching rows, \
-        no repeated seam point. Row direction cross column direction faces outward. Open cuts the seam. \
-        Blend {target, amount} mixes closest skin toward a joint name or {from, to, amount} of two targets. \
-        Each amount is a number, one value per input point in row order, or {ramps: [{axis: x|y|z, start, end}, ...]}. \
-        Ramps multiply, each rising from 0 to 1 over the specified fitted position interval in meters. Amounts clamp to [0,1].",
-            )
-        },
+        param(
+            "shell",
+            "JSON object (file in CLI): {body: PATH, region, layer: integer, open, optional blend, rows: [{points: \
+             [[x,y,z],...], clearance: number or one per point},...]}. Use matching rows, no repeated seam point. \
+             Row direction cross column direction faces outward. Open cuts the seam. Blend {target, amount} mixes \
+             closest skin toward a joint name or {from, to, amount} of two targets. Each amount is a number, one \
+             value per input point in row order, or {ramps: [{axis: x|y|z, start, end}, ...]}. Ramps multiply, each \
+             rising from 0 to 1 over the specified fitted position interval in meters. Amounts clamp to [0,1].",
+        )
+        .of(Ty::Object("GarmentShell"))
+        .defaults(shell_defaults)
+        .unit("clearance in meters is a minimum at control points; higher layers are outer"),
     ],
-    footprint: Footprint {
-        changes: &["<path>/*"],
-        knock_on: &[
-            "skin uses the closest triangle in body/region and records mass beyond four joints in _DROPPED_WEIGHT (1 on unweighted rows)",
-            "each vertex is attached to its closest body/region point: _ANCHOR (face, barycentric) and _OFFSET (in the \
-             face's frame), plus an attachment relation to body, for follow",
-        ],
-        side_effects: &[
-            "open regions have unsigned distance; authored side determines offset. Check faces, concavities and poses for crossings. Layer order is metadata.",
-        ],
-    },
-};
+)
+.footprint(Footprint {
+    changes: &["<path>/*"],
+    knock_on: &[
+        "skin uses the closest triangle in body/region and records mass beyond four joints in _DROPPED_WEIGHT (1 on \
+         unweighted rows)",
+        "each vertex is attached to its closest body/region point: _ANCHOR (face, barycentric) and _OFFSET (in the \
+         face's frame), plus an attachment relation to body, for follow",
+    ],
+    side_effects: &[
+        "open regions have unsigned distance; authored side determines offset. Check faces, concavities and poses \
+         for crossings. Layer order is metadata.",
+    ],
+})
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&[
+    "edit = kata.garment_shell(character, \"cloth.collar\", {\"body\": \"body\", \"layer\": 1, \"rows\": \
+     rows})\nprint(edit.receipt.losses)",
+]);
 
 fn projector(mesh: &Mesh, path: &str, region: Option<&str>) -> Result<Projector, Error> {
     Projector::new(mesh, region).map_err(|e| Error::Input(format!("{path}: {e}")))
@@ -137,7 +160,23 @@ pub fn transfer_weights(
         .collect()
 }
 
-pub fn hair_cards(tree: &PartTree, path: &str, group: &kata_hair::Group) -> Result<PartTree, Error> {
+fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
+    T::deserialize(raw).map_err(|e| Error::Input(format!("{flag}: {e}")))
+}
+
+/// Hair cards from guides, with a receipt of the defaults the group took.
+pub fn hair_cards(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let edited = cards(tree, path, &typed("group", raw)?)?;
+    Ok(generation_receipt(HAIR.name, tree, &edited, path, "group", raw)?.into_edit(edited))
+}
+
+/// A lofted shell, with a receipt of the defaults it took and the skin it lost.
+pub fn garment_shell(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let edited = shell(tree, path, &typed("shell", raw)?)?;
+    Ok(generation_receipt(GARMENT.name, tree, &edited, path, "shell", raw)?.into_edit(edited))
+}
+
+fn cards(tree: &PartTree, path: &str, group: &kata_hair::Group) -> Result<PartTree, Error> {
     let path = parse(path)?;
     let surface = group
         .surface
@@ -165,7 +204,7 @@ pub fn attached(mut tree: PartTree, path: &SemanticPath, surface: Option<&Semant
     tree
 }
 
-pub fn garment_shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<PartTree, Error> {
+fn shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<PartTree, Error> {
     let body = part(tree, shell.body.as_str())?;
     let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
     let mesh = kata_garment::loft(body, names, shell).map_err(|e| Error::Input(format!("{path}: {e}")))?;
@@ -200,19 +239,20 @@ pub fn mark_edited(mesh: &mut Mesh) {
 }
 
 pub fn generation_receipt(
+    op: &'static str,
     tree: &PartTree,
     edited: &PartTree,
     path: &str,
     flag: &str,
     raw: &Value,
-) -> Result<Value, Error> {
-    let mut receipt = json!(super::diff(tree, edited));
+) -> Result<Receipt, Error> {
+    let mut receipt = Receipt::new(op, tree, edited);
     let mesh = part(edited, path)?;
     let source = mesh
         .source
         .as_ref()
         .ok_or_else(|| Error::Input(format!("{path} has no source")))?;
-    receipt["defaults"][flag] = defaults_used(raw, &source.params[flag]);
+    flatten(flag, &defaults_used(raw, &source.params[flag]), &mut receipt.defaults);
     if let Some(loss) = mesh.attributes.get(kata_garment::DROPPED_WEIGHT) {
         let unweighted = mesh
             .weights
@@ -220,9 +260,32 @@ pub fn generation_receipt(
             .flat_map(|w| w.iter())
             .filter(|row| row.iter().all(|&w| w == 0.0))
             .count();
-        receipt["losses"] = json!({"unweighted":unweighted,"dropped":loss.values.iter().sum::<f32>()});
+        let dropped = loss.values.iter().sum::<f32>();
+        if unweighted > 0 {
+            receipt
+                .losses
+                .push(format!("{path}: {unweighted} vertices found no weight on the body"));
+        }
+        if dropped > 0.0 {
+            receipt.losses.push(format!(
+                "{path}: weight {dropped} beyond four joints dropped (per vertex in {})",
+                kata_garment::DROPPED_WEIGHT
+            ));
+        }
+        receipt = receipt.with("skin", json!({"unweighted": unweighted, "dropped": dropped}));
     }
     Ok(receipt)
+}
+
+fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, item) in map {
+                flatten(&format!("{prefix}.{key}"), item, out);
+            }
+        }
+        leaf => out.push(format!("{prefix}: {leaf}")),
+    }
 }
 
 fn defaults_used(input: &Value, resolved: &Value) -> Value {

@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{DMat3, DVec3};
 
 use kata_anatomy::{Found, Report};
-use kata_model::{PartTree, SemanticPath};
+use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Target, Tile};
 use serde_json::{Value, json};
 
-use super::{CHARACTER, Error, OpSpec, Overrides, Param, from_json, param, parse, view};
+use super::{CHARACTER, Error, OpSpec, Overrides, Param, param, parse, view};
 
 pub use kata_anatomy::{Hints, Standard};
 
@@ -17,94 +17,93 @@ struct Bundle {
 }
 
 pub fn bundled() -> Result<Value, Error> {
-    Ok(from_json::<Bundle>("bundled standard", super::STANDARD)?.anatomy)
+    Ok(super::bundled::<Bundle>("bundled standard", super::STANDARD)?.anatomy)
 }
 
-const STANDARD_PARAM: Param = Param {
-    default: Some("None"),
-    ..param(
-        "standard",
-        "the Kata standard or its anatomy section, with structures, landmarks, curves, sections, volumes and metrics, \
-         rules, windows and bands. Supply a JSON file in the CLI. None uses anatomy_standard",
-    )
-};
+const STANDARD_PARAM: Param = param(
+    "standard",
+    "the Kata standard or its anatomy section, with structures, landmarks, curves, sections, volumes and metrics, \
+     rules, windows and bands. Supply a JSON file in the CLI. None uses anatomy_standard",
+)
+.optional()
+.of(Ty::Object("AnatomyStandard"));
 
 pub const DEFINITIONS: OpSpec = super::op(
     "anatomy_standard",
-    "The anatomy section of default_standard. Per target: structures (cranium, brow, orbit, cheek, jaw, chin, nose, muzzle, \
-     mouth, ear...) listing their landmarks, curves, sections, volumes and metrics; how each landmark is found; \
-     metric definitions in E (chin bottom to the eye line); pooled P10/P50/P90 bands from 57 game characters, which \
-     metrics are common structure, and per-game distributions",
+    "The anatomy section of default_standard. Per target: structures (cranium, brow, orbit, cheek, jaw, chin, nose, \
+     muzzle, mouth, ear...) listing their landmarks, curves, sections, volumes and metrics; how each landmark is \
+     found; metric definitions in E (chin bottom to the eye line); pooled P10/P50/P90 bands from 57 game characters, \
+     which metrics are common structure, and per-game distributions",
     &[],
     &[],
-);
+)
+.returns(JSON_TY)
+.errors(&["bundled_data"]);
 
 pub const EXTRACT: OpSpec = super::op(
     "anatomy",
-    "Read a character's anatomy using complete eye loops mirrored about the face centre and checked for closure \
-     on each side using the character's expression mapping, or ordered landmarks. The chin bottom and eyes set E. Return surface anchors (part, face, \
-     barycentric) with world position and position in E, curves (openings, midline profile, 45 degree cheek lines, \
-     front contours), horizontal sections, and metrics in E with confidence, evidence and where each sits in the \
-     pooled band. Anything without evidence is {unknown: reason}. Uses unskinned positions and reports axes in world space",
+    "Read a character's anatomy using complete eye loops mirrored about the face centre and checked for closure on \
+     each side using the character's expression mapping, or ordered landmarks. The chin bottom and eyes set E. \
+     Return surface anchors (part, face, barycentric) with world position and position in E, curves (openings, \
+     midline profile, 45 degree cheek lines, front contours), horizontal sections, and metrics in E with confidence, \
+     evidence and where each sits in the pooled band. Anything without evidence is {unknown: reason}. Uses unskinned \
+     positions and reports axes in world space",
     &[
         CHARACTER,
-        Param {
-            default: Some("'head'"),
-            ..param("target", "a target of the standard")
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "parts",
-                "the part paths to read, like the face of the head; inline JSON in the CLI; None uses each target path \
-                 or its descendants if the exact part is absent",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "hints",
-                "Optional hints include eyes {L, R} and mouth, each outline a list of landmark names in loop order \
-                 or a prefix for sorted landmarks (upper and lower run from the same corner). Use chin for a chin-bottom \
-                 landmark, turn=true for -Z faces, pitch for degrees about +X, blink and open for Kata expressions or source morph names. \
-                 Supply a JSON file in the CLI",
-            )
-        },
+        param("target", "a target of the standard").of(Ty::Str).or("'head'"),
+        param(
+            "parts",
+            "the part paths to read, like the face of the head; inline JSON in the CLI; None uses each target path \
+             or its descendants if the exact part is absent",
+        )
+        .of(Ty::List(&Ty::Str))
+        .optional(),
+        param(
+            "hints",
+            "Optional hints include eyes {L, R} and mouth, each outline a list of landmark names in loop order or a \
+             prefix for sorted landmarks (upper and lower run from the same corner). Use chin for a chin-bottom \
+             landmark, turn=true for -Z faces, pitch for degrees about +X, blink and open for Kata expressions or \
+             source morph names. Supply a JSON file in the CLI",
+        )
+        .of(Ty::Object("AnatomyHints"))
+        .optional(),
         STANDARD_PARAM,
     ],
     &[],
-);
+)
+.returns(Ty::Object("AnatomyReport"))
+.errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
 pub const OVERLAY: OpSpec = super::op(
     "anatomy_overlay",
     "Draw an anatomy report over renders: one image per view in a row, every view framing the report's points, \
-     curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what \
-     was drawn or skipped as unknown",
+     curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what was \
+     drawn or skipped as unknown",
     &[
         CHARACTER,
-        param("report", "what anatomy returned; a JSON file in the CLI"),
-        Param {
-            default: Some("None"),
-            ..param(
-                "views",
-                "recipe names or values; inline JSON in the CLI; None is the standard's overlay views",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param(
-                "size",
-                "[width, height] of one view, inline JSON in the CLI; None is the standard's overlay size",
-            )
-        },
-        Param {
-            default: Some("None"),
-            ..param("backend", "auto or cpu, as for render; None keeps the bundled one")
-        },
+        param("report", "what anatomy returned; a JSON file in the CLI").of(Ty::Object("AnatomyReport")),
+        param(
+            "views",
+            "recipe names or values; inline JSON in the CLI; None is the standard's overlay views",
+        )
+        .of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
+        .optional(),
+        param(
+            "size",
+            "[width, height] of one view, inline JSON in the CLI; None is the standard's overlay size",
+        )
+        .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+        .unit("px")
+        .optional(),
+        param("backend", "auto or cpu, as for render; None keeps the bundled one")
+            .of(Ty::Choice(&["auto", "cpu"]))
+            .optional(),
         STANDARD_PARAM,
     ],
     &[],
-);
+)
+.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
+.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
 #[allow(clippy::cast_possible_truncation)]
 fn single(p: [f64; 3]) -> [f32; 3] {

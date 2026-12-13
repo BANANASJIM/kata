@@ -51,6 +51,9 @@ pub struct Inputs {
     pub relations: String,
     #[serde(default)]
     pub touch: f32,
+    /// The fingerprint of the character checked; reports from before it carry none.
+    #[serde(default)]
+    pub character: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -262,6 +265,7 @@ pub fn check(
         mapping: mapping.map(digest),
         relations: digest(relations),
         touch,
+        character: None,
     };
     let delta = baseline.map(|baseline| delta(&findings, &coverage, &inputs, baseline));
     Ok(Report {
@@ -333,10 +337,17 @@ fn states(tree: &PartTree, spec: &Pose, mapping: Option<&Mapping>) -> Result<(Po
 }
 
 fn digest(value: &impl Serialize) -> String {
-    let bytes = serde_json::to_vec(value).expect("inputs serialize");
-    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
+    fingerprint([serde_json::to_vec(value).expect("inputs serialize").as_slice()])
+}
+
+/// FNV-1a over the bytes of every chunk, as 16 hex digits.
+pub fn fingerprint<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let hash = chunks
+        .into_iter()
+        .flatten()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     format!("{hash:016x}")
 }
 
@@ -581,7 +592,7 @@ fn delta(findings: &[Finding], coverage: &Coverage, inputs: &Inputs, baseline: &
     }
 }
 
-const PROBLEMS: &[Kind] = &[Kind::Intersection, Kind::Detached];
+pub const PROBLEMS: &[Kind] = &[Kind::Intersection, Kind::Detached];
 
 fn moved(changes: &[Change], kinds: &[Kind], up: bool) -> usize {
     changes
