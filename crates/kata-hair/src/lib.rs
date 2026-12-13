@@ -5,6 +5,7 @@ use glam::{Quat, Vec3};
 use kata_kernel::skeleton::append_chains;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, pack_row};
+use kata_lib::panels::sheet_normals;
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
 use kata_model::{Attribute, Column, Mesh, SemanticPath, Skeleton};
@@ -282,12 +283,17 @@ pub fn cards(
                 .map_err(|e| format!("{e}"))?,
         );
     }
+    let (normals, _) = sheet_normals(&cards.strip.positions, &cards.strip.indices);
     let mut mesh = Mesh {
+        positions: cards.strip.positions.into(),
+        indices: cards.strip.indices.into(),
+        normals: Some(normals.into()),
+        uvs: Some(cards.strip.uvs.into()),
         regions,
         material: group.material.clone(),
         joints: head.map(|_| cards.joints.into()),
         weights: head.map(|_| cards.weights.into()),
-        ..cards.strip.finish()
+        ..Mesh::default()
     };
     mesh.attributes.insert(
         "_HAIR_FLOW".into(),

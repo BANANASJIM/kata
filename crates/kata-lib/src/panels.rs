@@ -213,6 +213,21 @@ impl Panel {
     }
 }
 
+/// Collapsing a row to a point leaves UV copies with no incident face.
+/// Give them the normal of a used copy, including after refitting.
+#[must_use]
+pub fn sheet_normals(positions: &[Point], faces: &[[u32; 3]]) -> (Vec<Point>, Vec<u32>) {
+    let mut normals = vertex_normals(positions, faces).to_vec();
+    let twin = position_remap(positions);
+    for &i in faces.as_flattened() {
+        normals[twin[i as usize] as usize] = normals[i as usize];
+    }
+    for (i, &j) in twin.iter().enumerate() {
+        normals[i] = normals[j as usize];
+    }
+    (normals, twin)
+}
+
 pub fn sheets(
     panels: &BTreeMap<SemanticPath, Panel>,
     seams: &[[Boundary; 2]],
@@ -258,14 +273,7 @@ pub fn sheets(
             }
         }
     }
-    let mut normals = vertex_normals(&strip.positions, &strip.indices).to_vec();
-    let twin = position_remap(&strip.positions);
-    for &i in strip.indices.as_flattened() {
-        normals[twin[i as usize] as usize] = normals[i as usize];
-    }
-    for (i, &j) in twin.iter().enumerate() {
-        normals[i] = normals[j as usize];
-    }
+    let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
     if thickness != 0.0 {
         if thickness < 0.0 {
             return Err("give nonnegative thickness".into());

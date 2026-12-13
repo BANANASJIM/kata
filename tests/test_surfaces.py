@@ -38,6 +38,8 @@ def test_swept_sheet_curvature_taper_and_flow() -> None:
     result = kata.hair_cards(sample(), "hair.sheet", {"head": "head", "guides": {"front": guide}})
     sheet = result.part("hair.sheet")
     assert len(sheet.indices) == 6
+    assert sheet.normals is not None
+    np.testing.assert_allclose(np.linalg.norm(sheet.normals, axis=1), 1, atol=1e-6)
     np.testing.assert_allclose(sheet.positions[:3], [[-0.2, 1, 0], [-0.04, 1, 0.05], [0.2, 1, -0.01]])
     np.testing.assert_array_equal(sheet.attributes["_HAIR_FLOW"], [[0, 1]] * 9)
 

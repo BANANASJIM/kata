@@ -2,7 +2,7 @@ use glam::Vec3;
 use kata_garment::Pattern;
 use kata_garment::fit::{self, Collider, Contact, Solve};
 use kata_kernel::{Pose, surface};
-use kata_lib::mesh::vertex_normals;
+use kata_lib::panels::sheet_normals;
 use kata_lib::section::section;
 use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
 use serde::{Deserialize, Serialize};
@@ -287,7 +287,7 @@ pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
             weight: 1.0,
         });
     } else if max_move > 0.0 {
-        mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
+        mesh.normals = Some(sheet_normals(&mesh.positions, &mesh.indices).0.into());
         update_offsets(tree, path, &mut mesh)?;
     }
     if mesh != *rest {
