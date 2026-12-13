@@ -1,6 +1,57 @@
 {
   "name": "kata",
   "version": 1,
+  "parametric": {
+    "format": "Kata GLB with one driver part whose source.op is param_template",
+    "columns": {
+      "positions": "P at the control defaults, in m",
+      "param.<name>": "POSITION morph in m per unit on the driver and each participating follower",
+      "param.D": "optional fixed residual POSITION morph in m"
+    },
+    "source_params": {
+      "type": "object",
+      "required": ["kind", "controls", "steps", "radius_m"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["head", "body"]},
+        "controls": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["unit", "kind", "region", "default", "range", "penalty_m"],
+            "additionalProperties": false,
+            "properties": {
+              "unit": {"type": "string", "minLength": 1, "description": "Control unit, e.g. E (chin to eye line), coefficient, m or deg"},
+              "kind": {"type": "string", "minLength": 1, "description": "Basis semantics, e.g. section, mass, relief, alignment or position"},
+              "region": {"type": "string", "minLength": 1, "description": "Anatomical region affected"},
+              "default": {"type": "number", "description": "Absolute value at the template rest shape"},
+              "range": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}, "description": "Suggested low and high, typically fitted P10 and P90"},
+              "penalty_m": {"type": "number", "exclusiveMinimum": 0, "description": "L2 fit penalty in m per unit away from default"}
+            }
+          }
+        },
+        "steps": {"type": "integer", "minimum": 1, "description": "Iterations for closest-surface fitting"},
+        "radius_m": {"type": "number", "exclusiveMinimum": 0, "description": "Distance giving half weight in closest-surface fitting"},
+        "measures": {"type": "object", "description": "Named deform span, height or width measures in m"},
+        "eye_layers": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Part path to layer name. Skin is the driver"}
+      }
+    },
+    "semantics": {
+      "head": {
+        "orbit.spacing": "interorbital spacing", "eye.width": "eye aperture width", "eye.height": "eye aperture height",
+        "eye.tilt_deg": "canthus inclination", "mouth.width": "oral aperture width", "nose.drop": "eye line to nasal tip",
+        "nose.relief_over_root": "tip depth relative to the nasal root",
+        "jaw.width": "lateral mandibular contour", "cheek.width": "malar width", "chin.projection": "sagittal chin position",
+        "nose.height": "nasal tip elevation", "nose.projection": "nasal relief", "eye.opening": "lid separation",
+        "eye.half_width": "canthus spread", "mouth.half_width": "lip corner spread"
+      },
+      "body": {
+        "clavicle": "collarbone relief", "ASIS": "anterior superior iliac spine relief", "patella": "kneecap relief",
+        "deltoid": "shoulder mass", "biceps": "anterior upper arm mass", "gastrocnemius": "calf mass"
+      }
+    }
+  },
   "skeleton": {
     "joints": [
       {"name": "pelvis", "parent": null, "class": "body"},

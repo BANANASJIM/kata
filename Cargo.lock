@@ -807,12 +807,25 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "kata-param",
  "kata-rig",
  "kata-view",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "kata-param"
+version = "0.1.0"
+dependencies = [
+ "glam 0.33.12",
+ "kata-kernel",
+ "kata-lib",
+ "kata-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

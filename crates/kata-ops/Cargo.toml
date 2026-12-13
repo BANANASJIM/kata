@@ -11,6 +11,7 @@ categories.workspace = true
 
 [dependencies]
 kata-model.workspace = true
+kata-param.workspace = true
 kata-annotate.workspace = true
 kata-lib.workspace = true
 kata-export.workspace = true

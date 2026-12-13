@@ -1,5 +1,6 @@
 pub mod field;
 pub mod fold;
+pub mod least_squares;
 pub mod skeleton;
 pub mod spec;
 pub mod surface;
