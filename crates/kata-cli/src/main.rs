@@ -194,6 +194,18 @@ const VERBS: &[Verb] = &[
         flags: &["poses", "mapping", "relations", "touch", "baseline", "format"],
     },
     Verb {
+        words: "check conform",
+        ops: &["conform", "load"],
+        positional: &["file"],
+        flags: &["profile", "mapping", "format"],
+    },
+    Verb {
+        words: "check standard",
+        ops: &["default_standard"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
         words: "check poses",
         ops: &["default_poses"],
         positional: &[],
@@ -259,7 +271,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
     (
         "format",
-        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check run: its findings)",
+        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check run: its findings; check conform: its items)",
     ),
 ];
 
@@ -269,7 +281,7 @@ const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, or rendering failed (no usable Vulkan adapter, or PNG encoding)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout
+  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; check conform judged an item fail or unknown; the report is on stdout
   4  model verify: the expectation was not met; the verdict is on stdout";
 
 enum Failure {
@@ -440,6 +452,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
+        "check conform" => return conform(&load(positional[0])?, &flags, format),
+        "check standard" => kata_ops::from_json("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::from_json("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::from_json("default thresholds", kata_ops::THRESHOLDS)?,
         "face controls" => kata_ops::from_json("bundled face rig", kata_ops::face::RIG)?,
@@ -989,6 +1003,24 @@ fn shape(value: &Value) -> Value {
             _ => json!([rows.len()]),
         },
         _ => json!([]),
+    }
+}
+
+fn conform(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+    let profile = flags
+        .get("profile")
+        .ok_or_else(|| Failure::Usage("check conform needs --profile=NAME (check standard lists them)".into()))?;
+    let report = kata_ops::conform(tree, profile, read_json(flags, "mapping")?.as_ref())?;
+    let data = if format == "json" {
+        records(&report)
+    } else {
+        records(&report.items.iter().map(kata_ops::ConformItem::row).collect::<Vec<_>>())
+    };
+    let output = render(&data, format)?;
+    if report.counts.fail + report.counts.unknown > 0 {
+        Err(Failure::Found(output))
+    } else {
+        Ok(output)
     }
 }
 

@@ -121,6 +121,15 @@ kata model pose in.glb - --pose=look.json | kata face edit - - --edits=edits.jso
 
 `kata.verify(old, new, expect, check=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT]`) checks what a script did against what the agent wrote down: `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters), `problems.max` bounds the problem count of a check report you pass in. It returns `met`, `surprises`, `missing` and the problem count; the CLI exits 4 when not met.
 
+## Geometry standard
+
+`kata.conform(character, "female", mapping=None)` (`kata check conform FILE --profile=female [--mapping=FILE]`) measures a character against the geometry standard in `assets/standard.json` (`kata.default_standard()`, `kata check standard`). Each item reports `value`, `band`, `target`, `status` (`pass`, `fail` or `unknown`), the joints, parts and landmarks it used as `evidence`, and a model-space `location`. An item whose joint, part or landmark is missing is `unknown` and names what is missing in `missing`. The CLI exits 3 unless every item passes.
+
+- Standard joints such as `upper_arm.L` resolve through the mapping by standard name, then by joint name. Joints named or mapped as `spring.*` own no vertices, so physics chains stay out of widths and the crown.
+- Standard parts resolve by semantic path (`eye.L.sclera`, `head.face`) or region (`face`, `mouth_interior`). While any part sits outside the standard paths, a part kind nobody carries is `unknown` (unlabelled or absent), not `fail`.
+- Proportions are relative to the head height H, from the chin to the crown. The crown is the top of the hair owned by `head`. A head without hair uses the scalp top and the standard's skull fraction; a face alone gives no crown.
+- The `eye.L.upper.*`/`eye.L.lower.*` and `mouth.upper.*`/`mouth.lower.*` landmarks locate the opening; its size and rings come from the face mesh's boundary loop through all of them.
+
 ## Face
 
 The base head carries its face vocabulary as data: landmarks, and correspondences such as `eye.L.upper.00`…`12` from the inner to the outer corner. `kata.face_controls()` (`kata face controls`) is the bundled face rig built on those names: features, controls with unit, typical range, falloff and the measures each one moves, the expressions to read back and which of them must close. Pass your own rig to any face call to tune it or to use other names.

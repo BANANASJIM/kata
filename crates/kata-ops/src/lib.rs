@@ -1,9 +1,12 @@
+mod conform;
 pub mod face;
 mod modeling;
 mod primitives;
 mod verify;
 pub mod video;
 
+pub use conform::{STANDARD, conform};
+pub use kata_conform::{Item as ConformItem, Report as ConformReport};
 pub use modeling::{
     closest_points, garment_shell, generation_receipt, hair_cards, mark_edited, project_points, transfer_weights,
 };
@@ -176,6 +179,8 @@ pub const OPS: &[OpSpec] = &[
     face::SHEET,
     face::COMPARE,
     verify::VERIFY,
+    conform::CONFORM,
+    conform::DEFAULT_STANDARD,
     op(
         "load",
         "Read a glTF, GLB, VRM, FBX or PMX file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a \
