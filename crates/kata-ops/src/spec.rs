@@ -1,4 +1,6 @@
-use kata_model::{CHARACTER_TY, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty};
+use kata_model::{
+    CHARACTER_TY, EDIT_TY, FACES_TY, Footprint, IMAGE_MIME_TYPES, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
+};
 use serde_json::{Map, Value, json};
 
 use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, primitives, verify};
@@ -16,15 +18,31 @@ pub(crate) const fn op(
     OpSpec::new(name, summary, params).changes(changes)
 }
 
+macro_rules! mapping_shape {
+    () => {
+        "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}"
+    };
+}
+
+macro_rules! formats {
+    () => {
+        "glTF, GLB, VRM, FBX or PMX"
+    };
+}
+
 pub(crate) const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading").of(Ty::File);
 pub(crate) const SOURCE: Param = param(
     "file",
-    "a glTF, GLB, VRM, FBX or PMX 2.0/2.1 file, told apart by its content; - is stdin",
+    concat!(
+        "a ",
+        formats!(),
+        " file (PMX 2.0/2.1), told apart by its content; - is stdin"
+    ),
 )
 .of(Ty::File);
 pub(crate) const MMD_UNIT: Param = param(
     "mmd_unit_meters",
-    "meters per MMD unit when the file is PMX; None uses 0.08, and the report says so",
+    "meters per MMD unit when the file is PMX; None uses the importer's default, and the report says so",
 )
 .of(Ty::Float)
 .unit("m per MMD unit")
@@ -34,16 +52,14 @@ pub(crate) const NAME: Param = param("name", "name of the material or image").of
 
 pub(crate) const MAPPING: Param = param(
     "mapping",
-    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}, names as \
-     default_standard() gives them; a JSON file for the CLI; None is the character's own mapping",
+    concat!(
+        mapping_shape!(),
+        ", names as default_standard() gives them; a JSON file for the CLI; None is the character's own mapping"
+    ),
 )
 .of(Ty::Object("Mapping"));
 pub(crate) const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
-pub(crate) const MAPPING_VALUE: Param = param(
-    "mapping",
-    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}",
-)
-.of(Ty::Object("Mapping"));
+pub(crate) const MAPPING_VALUE: Param = param("mapping", mapping_shape!()).of(Ty::Object("Mapping"));
 pub(crate) const RELATIONS: Param = param(
     "relations",
     "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: \
@@ -119,8 +135,12 @@ pub const OPS: &[OpSpec] = &[
     deform::CLEARANCE,
     op(
         "load",
-        "Read a glTF, GLB, VRM, FBX or PMX file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a \
-         report of defaults used and of what the file had that Kata does not keep",
+        concat!(
+            "Read a ",
+            formats!(),
+            " file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a report of defaults used and of \
+             what the file had that Kata does not keep"
+        ),
         &[SOURCE, MMD_UNIT],
         &[],
     )
@@ -174,8 +194,11 @@ pub const OPS: &[OpSpec] = &[
     .method(),
     op(
         "mapping",
-        "The character's mapping: {bones: {Kata standard joint: joint}, expressions: {Kata expression: [{part, \
-         morph, weight}]}}; pose, check, deform, render and export use it when given no mapping",
+        concat!(
+            "The character's mapping: ",
+            mapping_shape!(),
+            "; pose, check, deform, render and export use it when given no mapping"
+        ),
         &[],
         &[],
     )
@@ -476,7 +499,7 @@ pub const OPS: &[OpSpec] = &[
         &[
             NAME,
             param("data", "encoded PNG or JPEG bytes").of(Ty::Bytes),
-            param("mime_type", "image/png or image/jpeg").of(Ty::Choice(&["image/png", "image/jpeg"])),
+            param("mime_type", "MIME type of the encoded bytes").of(Ty::Choice(&IMAGE_MIME_TYPES)),
         ],
         &["images/<name>/*"],
     )
@@ -904,4 +927,15 @@ pub fn spec(name: Option<&str>) -> Result<Value, Error> {
             let message = format!("no op {name}; spec() lists them: {}", known.join(", "));
             Error::unknown("unknown_name", name, known, message)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::INFLUENCES;
+
+    #[test]
+    fn the_limit_default_is_the_influence_cap() {
+        assert_eq!(LIMIT.default, Some(INFLUENCES.to_string().as_str()));
+    }
 }

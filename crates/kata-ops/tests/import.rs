@@ -9,7 +9,7 @@ use kata_model::{PartTree, Report, SemanticPath};
 use kata_ops::{Error, Pose};
 
 const TOLERANCE: f32 = 1e-4;
-const MMD_UNIT: f32 = 0.08;
+const MMD_UNIT: f32 = kata_ops::MMD_UNIT_METERS;
 
 fn path(text: &str) -> SemanticPath {
     text.parse().expect(text)
@@ -302,7 +302,10 @@ mod pmx {
             assert_near(face.normals.as_ref().expect("normals")[0], [0.0, 0.0, 1.0]);
             assert_eq!(face.material.as_deref(), Some("顔"));
             assert_eq!(tree.parts[&path("顔_1")].material.as_deref(), Some("顔.1"));
-            assert!(noted(&report.defaults, "1 MMD unit = 0.08 m"), "{report:?}");
+            assert!(
+                noted(&report.defaults, &format!("1 MMD unit = {MMD_UNIT} m")),
+                "{report:?}"
+            );
             assert!(noted(&report.defaults, r#"two materials are named "顔""#));
             assert!(noted(&report.defaults, "converted 1 TGA textures to PNG"));
             for loss in [
