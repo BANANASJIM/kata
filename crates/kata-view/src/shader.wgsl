@@ -4,7 +4,7 @@ struct Camera {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     forward: vec4<f32>,
-    light: vec4<f32>,
+    lights: array<vec4<f32>, LIGHTS>,
     params: vec4<f32>,
 }
 
@@ -54,15 +54,23 @@ fn vertex_main(vertex: Vertex) -> Varying {
 
 @fragment
 fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
-    let base = material.base * textureSampleLevel(base_texture, texture_sampler, in.uv, 0.0);
+    let sampled = textureSampleLevel(base_texture, texture_sampler, in.uv, 0.0);
+    let base = vec4<f32>(select(material.base.rgb * sampled.rgb, material.base.rgb, material.params.w > 0.5), material.base.a * sampled.a);
     if base.a < material.params.z {
         discard;
     }
     let normal = normalize(in.normal);
     let view = select(camera.forward.xyz, normalize(in.world - camera.eye.xyz), camera.params.y > 0.5);
     let facing = select(normal, -normal, dot(normal, view) > 0.0);
-    let lit = dot(facing, camera.light.xyz);
-    var rgb = base.rgb * mix(camera.params.x, 1.0, max(lit, 0.0));
+    var lit = 0.0;
+    var lit_front = 0.0;
+    for (var slot = 0u; slot < LIGHTS; slot++) {
+        let light = camera.lights[slot];
+        let along = dot(facing, light.xyz) * light.w;
+        lit += along;
+        lit_front += max(along, 0.0);
+    }
+    var rgb = base.rgb * mix(camera.params.x, 1.0, min(lit_front, 1.0));
     if material.shade.w > 0.5 {
         let low = material.params.y - 1.0;
         let high = 1.0 - material.params.y;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
-pub use path::{PathError, SemanticPath};
+pub use path::{PathError, SemanticPath, glob};
 
 pub type Column<T> = Arc<[T]>;
 

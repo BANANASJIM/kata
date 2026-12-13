@@ -947,9 +947,11 @@ fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe
         .get("recipe")
         .map(|name| {
             if name.trim_start().starts_with('{') {
-                Ok(kata_ops::from_json("--recipe", name)?)
+                Ok(kata_ops::recipe_value(kata_ops::from_json("--recipe", name)?)?)
             } else if Path::new(name).is_file() {
-                Ok(read_json(flags, "recipe")?.expect("the flag is set"))
+                Ok(kata_ops::recipe_value(
+                    read_json(flags, "recipe")?.expect("the flag is set"),
+                )?)
             } else {
                 Ok(kata_ops::recipe(name)?)
             }
@@ -999,7 +1001,7 @@ fn video(
             let recipe = recipe
                 .map(|recipe| match recipe.as_str() {
                     Some(name) => Ok(kata_ops::recipe(name)?),
-                    None => kata_ops::from_json("variant recipe", &recipe.to_string()),
+                    None => kata_ops::recipe_value(recipe.clone()),
                 })
                 .transpose()?;
             Ok((label, load(file)?, recipe))

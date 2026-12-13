@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{AlphaMode, Column, Mesh, PartTree, SemanticPath};
+use kata_model::{AlphaMode, Column, Mesh, PartTree, SemanticPath, glob};
 use serde_json::Value;
 
 use crate::recipe::{Camera, Recipe, Shape, Target};
@@ -9,7 +9,9 @@ use crate::{Error, Geometry};
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
+    pub hidden: Vec<SemanticPath>,
     pub shape: Shape,
+    pub clay: bool,
 }
 
 pub struct Shown<'a> {
@@ -57,10 +59,33 @@ impl<'a> Scene<'a> {
                 )
             }
         };
+        let known = || {
+            tree.parts
+                .keys()
+                .map(SemanticPath::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if let Some(pattern) = recipe
+            .hide
+            .iter()
+            .find(|pattern| !tree.parts.keys().any(|path| hides(pattern, path)))
+        {
+            return Err(Error::Hide {
+                pattern: pattern.clone(),
+                known: known(),
+            });
+        }
+        let hidden: Vec<SemanticPath> = tree
+            .parts
+            .keys()
+            .filter(|path| recipe.hide.iter().any(|pattern| hides(pattern, path)))
+            .cloned()
+            .collect();
         let shown = tree
             .parts
             .iter()
-            .filter(|(path, _)| !recipe.isolate || within(path))
+            .filter(|(path, _)| (!recipe.isolate || within(path)) && !hidden.contains(path))
             .map(|(path, mesh)| {
                 let posed = &geometry[path];
                 Shown {
@@ -74,7 +99,12 @@ impl<'a> Scene<'a> {
                 }
             })
             .collect();
-        Ok(Self { shown, shape })
+        Ok(Self {
+            shown,
+            hidden,
+            shape,
+            clay: recipe.clay,
+        })
     }
 
     pub fn far(&self, camera: &Camera) -> f32 {
@@ -112,6 +142,14 @@ impl<'a> Scene<'a> {
         }
         losses.into_iter().collect()
     }
+}
+
+fn hides(pattern: &str, path: &SemanticPath) -> bool {
+    let text = path.as_str();
+    text.match_indices('.')
+        .map(|(at, _)| &text[..at])
+        .chain([text])
+        .any(|prefix| glob(pattern, prefix))
 }
 
 const IGNORED: [(&str, &str); 10] = [

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use glam::camera::rh::proj::directx::{orthographic, perspective};
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3, Vec4};
 use kata_model::SemanticPath;
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, Overlay};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +19,27 @@ pub struct Recipe {
     pub margin: f32,
     #[serde(default)]
     pub isolate: bool,
+    #[serde(default)]
+    pub clay: bool,
+    #[serde(default)]
+    pub hide: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub highlight: Vec<Mark>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Site {
+    pub path: String,
+    #[serde(default)]
+    pub faces: Vec<[u32; 2]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    pub kind: String,
+    pub a: Site,
+    #[serde(default)]
+    pub b: Site,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,11 +70,27 @@ pub enum Backend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shading {
-    pub light: [f32; 3],
+    pub lights: Vec<Light>,
     pub ambient: f32,
     pub base: [f32; 3],
+    pub clay: [f32; 3],
     pub background: [f32; 3],
     pub toon: Toon,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Light {
+    pub direction: [f32; 3],
+    pub intensity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Highlight {
+    pub colors: BTreeMap<String, [f32; 3]>,
+    pub strength: f32,
+    pub legend: Overlay,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -71,6 +110,7 @@ pub struct Options {
     #[serde(default)]
     pub backend: Backend,
     pub shading: Shading,
+    pub highlight: Highlight,
 }
 
 #[derive(Clone, Copy, Debug)]

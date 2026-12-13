@@ -578,9 +578,11 @@ pub const OPS: &[OpSpec] = &[
                 "recipe",
                 "a name from default_recipes, or a recipe value {direction: camera position seen from the target, up, \
                  projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
-                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME}, margin, isolate}; geometry nearer \
-                 than near is clipped; a bone resolves through mapping or as a joint name to the bounds of the \
-                 vertices mainly skinned to that joint",
+                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME}, margin, isolate, clay: true draws \
+                 neutral shading with no textures or toon, hide: [PATH or glob like hair.* to leave out, with \
+                 everything under it], highlight: [check findings to colour by kind, with a legend]}, or {base: \
+                 NAME, ...fields to change}; geometry nearer than near is clipped; a bone resolves through \
+                 mapping or as a joint name to the bounds of the vertices mainly skinned to that joint",
             ),
             Param {
                 default: Some("None"),
@@ -1260,6 +1262,20 @@ pub fn recipe(name: &str) -> Result<Recipe, Error> {
             known.join(", ")
         ))
     })
+}
+
+pub fn recipe_value(mut value: serde_json::Value) -> Result<Recipe, Error> {
+    let Some(base) = value.as_object_mut().and_then(|fields| fields.remove("base")) else {
+        return from_json("recipe", &value.to_string());
+    };
+    let name = base
+        .as_str()
+        .ok_or_else(|| Error::Input("a recipe base is the name of a bundled recipe".into()))?;
+    let mut merged = serde_json::to_value(recipe(name)?).expect("a recipe serializes");
+    if let (Some(into), serde_json::Value::Object(fields)) = (merged.as_object_mut(), value) {
+        into.extend(fields);
+    }
+    from_json("recipe", &merged.to_string())
 }
 
 pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {

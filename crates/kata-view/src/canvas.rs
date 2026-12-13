@@ -6,8 +6,9 @@ use crate::Error;
 use crate::image::byte;
 
 const GLYPH: usize = 8;
+const LEAD: usize = 2;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Overlay {
     pub scale: usize,
@@ -41,6 +42,43 @@ impl Canvas {
         Self {
             size,
             rgb: background.map(byte).repeat(size[0] * size[1]),
+        }
+    }
+
+    #[must_use]
+    pub fn legend(rows: &[(String, [u8; 3])], overlay: &Overlay) -> Self {
+        let swatch = GLYPH * overlay.scale;
+        let width = rows
+            .iter()
+            .map(|(text, _)| (text.chars().count() + LEAD) * GLYPH * overlay.scale + 2 * overlay.padding)
+            .max()
+            .unwrap_or(0);
+        let row = overlay.height();
+        let mut canvas = Self::new(
+            [
+                u32::try_from(width).expect("a legend fits"),
+                u32::try_from(row * rows.len()).expect("a legend fits"),
+            ],
+            [0.0; 3],
+        );
+        let clip = [0, 0, canvas.size[0], canvas.size[1]];
+        for (index, (text, color)) in rows.iter().enumerate() {
+            let top = index * row;
+            canvas.fill([0, top], [width, row], overlay.backdrop, clip);
+            canvas.text(&format!("{}{text}", " ".repeat(LEAD)), [0, top], overlay, clip);
+            canvas.fill([overlay.padding, top + overlay.padding], [swatch, swatch], *color, clip);
+        }
+        canvas
+    }
+
+    pub fn blit_into(&self, color: &mut [[u8; 4]], size: [u32; 2], at: [usize; 2]) {
+        let frame = size.map(|side| side as usize);
+        for y in at[1]..(at[1] + self.size[1]).min(frame[1]) {
+            for x in at[0]..(at[0] + self.size[0]).min(frame[0]) {
+                let start = ((y - at[1]) * self.size[0] + x - at[0]) * 3;
+                let [red, green, blue] = [0, 1, 2].map(|channel| self.rgb[start + channel]);
+                color[y * frame[0] + x] = [red, green, blue, u8::MAX];
+            }
         }
     }
 

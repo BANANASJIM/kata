@@ -99,6 +99,18 @@ impl fmt::Display for SemanticPath {
     }
 }
 
+#[must_use]
+pub fn glob(pattern: &str, text: &str) -> bool {
+    let Some((head, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    text.strip_prefix(head).is_some_and(|tail| {
+        (0..=tail.len())
+            .filter(|&at| tail.is_char_boundary(at))
+            .any(|at| glob(rest, &tail[at..]))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::SemanticPath;

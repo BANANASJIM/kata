@@ -18,6 +18,7 @@ const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const TEXTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+pub const LIGHTS: usize = 4;
 const ATTACHMENT_BYTES: [u32; 3] = [4, 8, 16];
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,7 +112,7 @@ fn draw_with(
     let device = &context.device;
     let layouts = Layouts::new(device);
     let pipeline = pipeline(device, &layouts);
-    let camera_group = camera_group(device, &layouts.camera, camera, &options.shading);
+    let camera_group = camera_group(device, &layouts.camera, camera, &options.shading)?;
     let materials = material_groups(context, &layouts.material, tree, scene, options)?;
     let (vertices, indices, draws) = geometry(device, scene);
     let [width, height] = size;
@@ -251,7 +252,11 @@ impl Layouts {
 fn pipeline(device: &wgpu::Device, layouts: &Layouts) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
-        source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(
+            include_str!("shader.wgsl")
+                .replace("LIGHTS", &LIGHTS.to_string())
+                .into(),
+        ),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -311,14 +316,25 @@ fn camera_group(
     layout: &wgpu::BindGroupLayout,
     camera: &Camera,
     shading: &Shading,
-) -> wgpu::BindGroup {
+) -> Result<wgpu::BindGroup, Error> {
+    if shading.lights.len() > LIGHTS {
+        return Err(Error::Lights {
+            count: shading.lights.len(),
+            max: LIGHTS,
+        });
+    }
     let perspective = matches!(camera.lens, Lens::Perspective { .. });
     let [right, up, back] = [camera.right, camera.up, camera.forward.map(|value| -value)].map(Vec3::from);
-    let [x, y, z] = shading.light;
-    let light = (right * x + up * y + back * z).normalize();
     let mut values = camera.matrix().to_cols_array().to_vec();
-    for vector in [camera.eye, camera.forward, light.to_array()] {
+    for vector in [camera.eye, camera.forward] {
         values.extend([vector[0], vector[1], vector[2], 0.0]);
+    }
+    for slot in 0..LIGHTS {
+        values.extend(shading.lights.get(slot).map_or([0.0; 4], |light| {
+            let [x, y, z] = light.direction;
+            let [x, y, z] = (right * x + up * y + back * z).normalize().to_array();
+            [x, y, z, light.intensity]
+        }));
     }
     values.extend([
         shading.ambient,
@@ -327,14 +343,14 @@ fn camera_group(
         camera.far,
     ]);
     let buffer = uniform(device, &values);
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
+    Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: buffer.as_entire_binding(),
         }],
-    })
+    }))
 }
 
 fn base_texture(material: &Material) -> Option<&TextureRef> {
@@ -345,13 +361,14 @@ fn shade_texture(material: &Material) -> Option<&TextureRef> {
     material.mtoon.as_ref()?.shade_multiply_texture.as_ref()
 }
 
-fn material_values(material: Option<&Material>, options: &Options) -> [f32; 12] {
+fn material_values(material: Option<&Material>, options: &Options, clay: bool) -> [f32; 12] {
     let shading = &options.shading;
     let pbr = material.and_then(|material| material.pbr_metallic_roughness.as_ref());
     let [r, g, b, a] =
         pbr.and_then(|pbr| pbr.base_color_factor)
             .unwrap_or([shading.base[0], shading.base[1], shading.base[2], 1.0]);
-    let toon = material.and_then(|material| material.mtoon.as_ref());
+    let [r, g, b] = if clay { shading.clay } else { [r, g, b] };
+    let toon = material.and_then(|material| material.mtoon.as_ref()).filter(|_| !clay);
     let [sr, sg, sb] = toon
         .and_then(|toon| toon.shade_color_factor)
         .unwrap_or(shading.toon.shade);
@@ -374,7 +391,7 @@ fn material_values(material: Option<&Material>, options: &Options) -> [f32; 12] 
         toon.and_then(|toon| toon.shading_toony_factor)
             .unwrap_or(shading.toon.toony),
         cutoff,
-        0.0,
+        f32::from(u8::from(clay)),
     ]
 }
 
@@ -439,7 +456,7 @@ fn material_groups(
     Ok(materials
         .iter()
         .map(|material| {
-            let values = uniform(device, &material_values(*material, options));
+            let values = uniform(device, &material_values(*material, options, scene.clay));
             let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,

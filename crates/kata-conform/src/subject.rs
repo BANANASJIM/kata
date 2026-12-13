@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_model::{Anchor, Mapping, Mesh, PartTree, SemanticPath};
+use kata_model::{Anchor, Mapping, Mesh, PartTree, SemanticPath, glob};
 
 use crate::{Evidence, Geometry};
 
@@ -35,17 +35,6 @@ pub struct Subject<'a> {
     owner: Vec<Option<String>>,
     kinds: BTreeMap<String, Vec<Surface<'a>>>,
     pub unlabelled: Vec<String>,
-}
-
-pub fn glob(pattern: &str, text: &str) -> bool {
-    let Some((head, rest)) = pattern.split_once('*') else {
-        return pattern == text;
-    };
-    text.strip_prefix(head).is_some_and(|tail| {
-        (0..=tail.len())
-            .filter(|&at| tail.is_char_boundary(at))
-            .any(|at| glob(rest, &tail[at..]))
-    })
 }
 
 fn globbed(patterns: &[String], text: &str) -> bool {

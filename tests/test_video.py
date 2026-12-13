@@ -295,3 +295,17 @@ def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(
     assert "not -" in refused.stderr
     bundled = subprocess.run([binary, "view", "video-defaults"], capture_output=True, check=True, text=True)  # noqa: S603
     assert json.loads(bundled.stdout) == kata.default_video()
+
+
+def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_path: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    out = tmp_path / "side.png"
+    summary = kata.render_video(
+        [("toon", character, "front"), ("clay", character, {"base": "front", "clay": True})],
+        {"still": {}},
+        out,
+        backend="cpu",
+        size=SIZE,
+    )
+    assert [cell["recipe"]["clay"] for cell in summary["cells"]] == [False, True]
+    assert out.read_bytes().startswith(PNG)

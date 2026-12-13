@@ -935,7 +935,7 @@ fn render_video<'py>(
 
 fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
     value.extract::<String>().map_or_else(
-        |_| from_python(value, "recipe"),
+        |_| kata_ops::recipe_value(from_python(value, "recipe")?).map_err(error),
         |name| kata_ops::recipe(&name).map_err(error),
     )
 }

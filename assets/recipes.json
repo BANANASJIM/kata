@@ -3,11 +3,26 @@
     "size": [1024, 1024],
     "backend": "auto",
     "shading": {
-      "light": [-0.4, 0.6, 0.7],
+      "lights": [
+        {"direction": [-0.4, 0.6, 0.7], "intensity": 0.75},
+        {"direction": [0.7, 0.1, 0.6], "intensity": 0.35},
+        {"direction": [0.2, 0.6, -0.8], "intensity": 0.3}
+      ],
       "ambient": 0.35,
       "base": [0.8, 0.8, 0.8],
-      "background": [0.9, 0.9, 0.9],
+      "clay": [0.62, 0.62, 0.62],
+      "background": [0.5, 0.5, 0.5],
       "toon": {"shade": [1, 1, 1], "shift": 0.0, "toony": 0.9}
+    },
+    "highlight": {
+      "colors": {
+        "intersection": [0.95, 0.15, 0.15],
+        "contact": [0.95, 0.55, 0.1],
+        "touch": [0.95, 0.85, 0.1],
+        "detached": [0.2, 0.5, 0.95]
+      },
+      "strength": 0.85,
+      "legend": {"scale": 2, "margin": 6, "padding": 2, "color": [20, 20, 20], "backdrop": [245, 245, 245]}
     }
   },
   "recipes": {
@@ -17,6 +32,14 @@
     "right": {"direction": [-1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "three_quarter": {"direction": [0.6, 0.2, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": "whole", "margin": 0.05},
     "face_closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone": "head"}, "margin": 0.1},
-    "detail": {"direction": [0.5, 0.3, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": "whole", "margin": 0.25}
+    "detail": {"direction": [0.5, 0.3, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": "whole", "margin": 0.25},
+    "yaw_p30": {"direction": [0.5, 0, 0.866025], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_n30": {"direction": [-0.5, 0, 0.866025], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_p45": {"direction": [0.707107, 0, 0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_n45": {"direction": [-0.707107, 0, 0.707107], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_p60": {"direction": [0.866025, 0, 0.5], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "yaw_n60": {"direction": [-0.866025, 0, 0.5], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "pitch_p20": {"direction": [0, 0.34202, 0.939693], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
+    "pitch_n20": {"direction": [0, -0.34202, 0.939693], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05}
   }
 }

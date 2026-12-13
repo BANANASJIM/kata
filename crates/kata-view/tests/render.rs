@@ -10,8 +10,13 @@ const RECIPE: &str = r#"{
 const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
-        "light": [0, 0, 1], "ambient": 0.2, "base": [0.5, 0.5, 0.5], "background": [0, 0, 0],
+        "lights": [{"direction": [0, 0, 1], "intensity": 1.0}], "ambient": 0.2, "base": [0.5, 0.5, 0.5],
+        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5],
         "toon": {"shade": [1, 1, 1], "shift": 0.0, "toony": 0.9}
+    },
+    "highlight": {
+        "colors": {"intersection": [1, 0, 0]}, "strength": 1.0,
+        "legend": {"scale": 1, "margin": 0, "padding": 0, "color": [0, 0, 0], "backdrop": [255, 255, 255]}
     }
 }"#;
 
@@ -246,4 +251,122 @@ fn a_masked_texel_leaves_the_pixel_empty() {
     let image = draw_textured(Some(AlphaMode::Mask));
     assert!(image.id[3 * 8][0] >= 0);
     assert_eq!(image.id[3 * 8 + 7], [-1, -1]);
+}
+
+fn with(recipe: &str, field: &str) -> String {
+    recipe.replace(r#""margin""#, &format!(r#"{field}, "margin""#))
+}
+
+#[test]
+fn the_background_is_the_configured_grey_and_a_second_light_brightens_a_face() {
+    let image = draw(&[("quad", quad(0.0))], RECIPE, OPTIONS);
+    assert_eq!(image.color[0][..3], [128; 3]);
+    let lit = image.color[3 * 8 + 3];
+    let lights = |lights: &str| {
+        let options = OPTIONS.replace(r#"{"direction": [0, 0, 1], "intensity": 1.0}"#, lights);
+        draw(&[("quad", quad(0.0))], RECIPE, &options).color[3 * 8 + 3]
+    };
+    let one = r#"{"direction": [0, 0, 1], "intensity": 0.2}"#;
+    let key = lights(one);
+    let split = lights(&format!("{one}, {one}"));
+    assert!(split[0] > key[0] && lit[0] > split[0], "{key:?} {split:?} {lit:?}");
+}
+
+#[test]
+fn more_lights_than_the_renderer_holds_is_refused() {
+    let (tree, positions) = scene(&[("quad", quad(0.0))]);
+    let light = r#"{"direction": [0, 0, 1], "intensity": 0.1}"#;
+    let options = OPTIONS.replace(r#"{"direction": [0, 0, 1], "intensity": 1.0}"#, &[light; 5].join(", "));
+    let message = render(
+        &tree,
+        &positions,
+        &serde_json::from_str(RECIPE).expect("recipe"),
+        &serde_json::from_str(&options).expect("options"),
+    )
+    .expect_err("five lights")
+    .to_string();
+    assert!(message.contains("5 lights"), "{message}");
+}
+
+#[test]
+fn clay_ignores_the_material_and_matches_an_untextured_part_of_the_clay_colour() {
+    let (tree, positions) = textured(None);
+    let draw_clay = |options: &str| {
+        render(
+            &tree,
+            &positions,
+            &serde_json::from_str(&with(RECIPE, r#""clay": true"#)).expect("recipe"),
+            &serde_json::from_str(options).expect("options"),
+        )
+        .expect("render")
+    };
+    let clay = draw_clay(OPTIONS);
+    assert_eq!(clay.color[3 * 8], clay.color[3 * 8 + 7]);
+    let plain = draw(
+        &[("quad", quad(0.0))],
+        RECIPE,
+        &OPTIONS.replace(r#""base": [0.5, 0.5, 0.5]"#, r#""base": [0.25, 0.25, 0.25]"#),
+    );
+    assert_eq!(clay.color[3 * 8], plain.color[3 * 8]);
+}
+
+#[test]
+fn hiding_by_glob_leaves_the_parts_out_and_a_glob_matching_nothing_is_refused() {
+    let parts = [
+        ("hair.bangs", quad(0.0)),
+        ("hair.tail", quad(0.2)),
+        ("face", quad(-0.2)),
+    ];
+    let image = draw(&parts, &with(RECIPE, r#""hide": ["hair.*"]"#), OPTIONS);
+    assert_eq!(
+        image.parts.iter().map(SemanticPath::as_str).collect::<Vec<_>>(),
+        ["face"]
+    );
+    assert_eq!(image.hidden.len(), 2);
+    assert_eq!(image.pixels, [32]);
+    let all = draw(&parts, &with(RECIPE, r#""hide": ["hair"]"#), OPTIONS);
+    assert_eq!(all.parts.len(), 1);
+    let (tree, positions) = scene(&parts);
+    let message = render(
+        &tree,
+        &positions,
+        &serde_json::from_str(&with(RECIPE, r#""hide": ["coat*"]"#)).expect("recipe"),
+        &serde_json::from_str(OPTIONS).expect("options"),
+    )
+    .expect_err("no coat")
+    .to_string();
+    assert!(message.contains("coat") && message.contains("hair.bangs"), "{message}");
+}
+
+#[test]
+fn a_highlighted_face_is_coloured_counted_and_listed_in_a_legend() {
+    let mark = r#""highlight": [{"kind": "intersection", "a": {"path": "quad", "faces": [[0, 0]]}}]"#;
+    let image = draw(&[("quad", quad(0.0))], &with(RECIPE, mark), OPTIONS);
+    let plain = draw(&[("quad", quad(0.0))], RECIPE, OPTIONS);
+    let face_pixels = image.id.iter().filter(|id| **id == [0, 0]).count();
+    assert!(face_pixels > 0);
+    assert_eq!(image.highlights.len(), 1);
+    assert_eq!((image.highlights[0].findings, image.highlights[0].faces), (1, 1));
+    assert_eq!(image.highlights[0].pixels, face_pixels);
+    let coloured = image
+        .color
+        .iter()
+        .zip(&image.id)
+        .filter(|(color, id)| **id == [0, 0] && color[..3] == [255, 0, 0])
+        .count();
+    assert!(
+        coloured >= face_pixels - image.size[0] as usize,
+        "{coloured} of {face_pixels}"
+    );
+    assert_eq!(plain.color[0][..3], [128; 3]);
+    assert_eq!(image.color[0][3], u8::MAX);
+    let message = render(
+        &scene(&[("quad", quad(0.0))]).0,
+        &scene(&[("quad", quad(0.0))]).1,
+        &serde_json::from_str(&with(RECIPE, &mark.replace("intersection", "gap"))).expect("recipe"),
+        &serde_json::from_str(OPTIONS).expect("options"),
+    )
+    .expect_err("no colour for gap")
+    .to_string();
+    assert!(message.contains("intersection"), "{message}");
 }

@@ -222,3 +222,42 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
             print(backend, name, f"{seconds * 1000:.0f}ms", hit, "px", render.summary["adapter"]["name"], top)  # noqa: T201
             assert hit > 0
     print(render.summary["losses"])  # noqa: T201
+
+
+def test_review_angles_are_bundled_recipes_that_turn_the_view(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    recipes = kata.default_recipes()["recipes"]
+    angles = [name for name in recipes if name.startswith(("yaw_", "pitch_"))]
+    assert sorted(angles) == sorted(
+        [f"yaw_{side}{degrees}" for side in "pn" for degrees in (30, 45, 60)] + ["pitch_p20", "pitch_n20"]
+    )
+    images = [draw(character, name, channels=["depth"]).channels["depth"] for name in ["front", *angles]]
+    assert len({image.tobytes() for image in images}) == len(images)
+
+
+def test_a_recipe_can_name_its_base_and_change_fields(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    framed = draw(character, {"base": "yaw_p30", "margin": 0.5})
+    assert framed.summary["recipe"]["margin"] == 0.5
+    assert framed.summary["recipe"]["direction"] == kata.default_recipes()["recipes"]["yaw_p30"]["direction"]
+    with pytest.raises(ValueError, match="no recipe nope"):
+        draw(character, {"base": "nope"})
+
+
+def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: Path) -> None:
+    character = crossed(sample_glb)
+    toon = draw(character, "front", channels=["color"])
+    clay = draw(character, {"base": "front", "clay": True}, channels=["color"])
+    assert clay.summary["recipe"]["clay"] is True
+    assert toon.channels["color"][..., :3].tobytes() != clay.channels["color"][..., :3].tobytes()
+    assert clay.channels["color"][0, 0, :3].tolist() == [128, 128, 128]
+    hidden = draw(character, {"base": "front", "hide": ["hair.*"]})
+    assert hidden.parts == ["body"]
+    assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]
+    findings = [f for f in kata.check(character)["findings"] if f["kind"] == "intersection"]
+    marked = draw(character, {"base": "front", "highlight": findings})
+    assert marked.summary["highlights"][0]["kind"] == "intersection"
+    assert marked.summary["highlights"][0]["pixels"] > 0
+    assert "highlight" not in marked.summary["recipe"]
+    with pytest.raises(ValueError, match="colour"):
+        draw(character, {"base": "front", "highlight": [{**findings[0], "kind": "gap"}]})

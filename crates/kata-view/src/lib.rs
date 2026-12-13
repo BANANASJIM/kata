@@ -1,5 +1,6 @@
 mod canvas;
 mod gpu;
+mod highlight;
 mod image;
 mod recipe;
 mod scene;
@@ -12,9 +13,12 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use gpu::Adapter;
-pub use recipe::{Backend, Camera, Lens, Options, Projection, Recipe, Shading, Shape, Target, Toon};
+pub use recipe::{
+    Backend, Camera, Highlight, Lens, Light, Mark, Options, Projection, Recipe, Shading, Shape, Site, Target, Toon,
+};
 
 pub use canvas::{Canvas, Overlay};
+pub use highlight::Tally;
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
@@ -23,6 +27,12 @@ use scene::Scene;
 pub enum Error {
     #[error("target {target:?} matches no part; parts: {known}")]
     Target { target: String, known: String },
+    #[error("hide {pattern:?} matches no part; * matches any text; parts: {known}")]
+    Hide { pattern: String, known: String },
+    #[error("highlight kind {kind:?} has no colour; options.highlight.colors names: {known}")]
+    Highlight { kind: String, known: String },
+    #[error("{count} lights are more than the renderer holds, {max}")]
+    Lights { count: usize, max: usize },
     #[error("target bone {0} was not resolved to bounds; the caller resolves bones through the skeleton")]
     Unresolved(String),
     #[error(
@@ -89,6 +99,8 @@ pub struct Render {
     pub options: Options,
     pub adapter: Adapter,
     pub parts: Vec<SemanticPath>,
+    pub hidden: Vec<SemanticPath>,
+    pub highlights: Vec<Tally>,
     pub pixels: Vec<usize>,
     pub losses: Vec<String>,
     pub defaults: Vec<String>,
@@ -114,7 +126,23 @@ pub fn render(
     let scene = Scene::new(tree, geometry, recipe)?;
     let mut camera = Camera::fit(recipe, scene.shape, options.size, window)?;
     camera.far = scene.far(&camera);
-    let drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
+    let mut drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
+    let background = options.shading.background.map(image::byte);
+    for (color, id) in drawn.color.iter_mut().zip(&drawn.id) {
+        if id[0] == u32::MAX {
+            *color = [background[0], background[1], background[2], u8::MAX];
+        }
+    }
+    let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
+    let highlights = highlight::apply(
+        &mut drawn.color,
+        &drawn.id,
+        [crop_width, crop_height],
+        &parts,
+        recipe,
+        options,
+    )?;
+    let losses = scene.losses(tree);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
@@ -126,9 +154,11 @@ pub fn render(
         recipe: recipe.clone(),
         options: options.clone(),
         adapter: drawn.adapter,
-        parts: scene.shown.iter().map(|part| part.path.clone()).collect(),
+        parts,
+        hidden: scene.hidden,
+        highlights,
         pixels,
-        losses: scene.losses(tree),
+        losses,
         defaults: Vec::new(),
         color: drawn.color,
         depth: drawn
@@ -154,6 +184,8 @@ pub struct Summary<'a> {
     pub options: &'a Options,
     pub camera: &'a Camera,
     pub parts: Vec<PartPixels<'a>>,
+    pub hidden: &'a [SemanticPath],
+    pub highlights: &'a [Tally],
     pub defaults: &'a [String],
     pub losses: &'a [String],
 }
@@ -179,6 +211,8 @@ impl Render {
                 .zip(&self.pixels)
                 .map(|(path, &pixels)| PartPixels { path, pixels })
                 .collect(),
+            hidden: &self.hidden,
+            highlights: &self.highlights,
             defaults: &self.defaults,
             losses: &self.losses,
         }
