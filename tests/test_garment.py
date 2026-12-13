@@ -387,3 +387,14 @@ def test_ruffle_preserves_unevenly_spaced_stitch_points() -> None:
     np.testing.assert_allclose(root, rows[0])
     assert hem[4, 0] == pytest.approx(x[4])
     assert np.linalg.norm(np.diff(hem, axis=0), axis=1).sum() == pytest.approx(0.26)
+
+
+def test_trim_inherits_the_surface_it_lands_on() -> None:
+    face = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+    points = np.array(face + [[x, y, 1] for x, y, _ in face])
+    movement = kata.Morph([[0, 0, 0]] * 3 + [[0, 1, 0]] * 3)
+    driver = kata.Part(points, [[0, 1, 2], [3, 4, 5]], morphs={"raise": movement})
+    trim = kata.Part(face, [[0, 1, 2]])
+    c = kata.Character().with_part("fold", driver).with_part("pin", trim)
+    bound = kata.layer_bind(c, "pin", {"driver": "fold", "seat": {"axis": [0, 0, 1]}})
+    np.testing.assert_allclose(bound.part("pin").morphs["raise"].positions, [[0, 1, 0]] * 3)

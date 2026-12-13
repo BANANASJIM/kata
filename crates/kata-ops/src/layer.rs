@@ -106,6 +106,7 @@ fn strip_on(driver: &Mesh, rows: &[Row]) -> Result<(Mesh, Vec<Anchor>), Error> {
 fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(Mesh, Vec<Anchor>), Error> {
     let mut mesh = part(tree, path.as_str())?.clone();
     let driver = &tree.parts[&layer.driver];
+    let mut seat = layer.seat.as_ref();
     if let Some(seam) = &layer.seam {
         let draft: kata_garment::drape::Draft =
             crate::modeling::typed("driver.pattern", crate::garment::source(driver)?)?;
@@ -125,6 +126,15 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
                 .collect();
         }
     } else if layer.anchors.is_empty() {
+        // Pick skin and morph donors on the seated side of a folded sheet.
+        // A saved bind instead reconstructs its anchors and offsets first.
+        if layer.offsets.is_empty()
+            && let Some(initial) = seat.take()
+        {
+            initial
+                .apply(&mut mesh, driver, layer.region.as_deref())
+                .map_err(input)?;
+        }
         layer.anchors = closest_points(tree, layer.driver.as_str(), &mesh.positions, layer.region.as_deref())?
             .into_iter()
             .map(|p| p.anchor)
@@ -145,7 +155,7 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
         let offsets = expanded(&layer.offsets, mesh.positions.len())?;
         mesh.positions = feet.zip(offsets).map(|(p, d)| (p + Vec3::from(d)).to_array()).collect();
     }
-    if let Some(seat) = &layer.seat {
+    if let Some(seat) = seat {
         seat.apply(&mut mesh, driver, layer.region.as_deref()).map_err(input)?;
     }
     Ok((mesh, layer.anchors.clone()))

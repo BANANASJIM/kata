@@ -267,14 +267,17 @@ Try a 32 cm cotton strip folded into a 20 cm waistband. Examine the unrelaxed se
 ```python
 strip = {
     "rows": [[[x, y, 0] for x in (-0.1, 0.1)] for y in (0.2, 0.1)],
-    "rest": [0.32, 0.1], "resolution": [21, 81],
-    "fabric": "cotton", "grain": 0,
+    "rest": [0.32, 0.1],
+    "resolution": [21, 81],
+    "fabric": "cotton",
+    "grain": 0,
     "pleat": {"kind": "knife", "count": 4, "stitch": 0.03, "spacing": 0.0016},
 }
 pattern = {
     "panels": {"strip": strip},
     "interfaces": {"waist": {"edges": [{"panel": "strip", "edge": "top"}]}},
-    "pins": ["waist"], "solve": {"steps": 0},
+    "pins": ["waist"],
+    "solve": {"steps": 0},
 }
 cut = kata.garment_drape(kata.Character(), "skirt", pattern)
 print(cut.receipt["construction"]["strip"])
