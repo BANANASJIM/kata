@@ -45,7 +45,7 @@ pub const DRAPE: OpSpec = op(
              {warp,weft,shear,bend:[warp,weft],density,friction,thickness}. grain rotates warp from material +Y. \
              shape_rest: [top,bottom] blends squared rest edge lengths from flat (0) to placed (1). \
              Panel pleat: {kind (knife, box, accordion, gather, ruffle), count, spacing (return layer gap, defaults to fabric thickness), \
-             stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0)}. Cut extra row length, use a multiple of count intervals. \
+             heading (ruffle transition length in m), stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0)}. Cut extra row length, specify intervals or divide them evenly. \
              Fabric thickness adds contact radii, independent of mesh thickness. solve: {backend (auto, cpu or gpu), steps (0 for \
              placement), iterations, dt, damping (velocity retained), gravity, density, stretch, shear, bend, guide \
              (placement spring), relaxation, contact (offset stiffness), stitch (tack stiffness), smooth (post passes on simulated displacement), \

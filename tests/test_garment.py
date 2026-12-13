@@ -444,3 +444,19 @@ def test_trim_can_keep_its_own_skin_and_replay_seam_attachment(tmp_path: Path) -
     np.testing.assert_array_equal(moved.joints, pin.joints)
     np.testing.assert_array_equal(moved.weights, pin.weights)
     np.testing.assert_allclose(moved.positions[:, 2], 0.02, atol=1e-6)
+
+
+def test_ruffle_heading_merges_small_gathers_without_moving_the_stitch_line() -> None:
+    pleat = {"kind": "ruffle", "count": 1, "heading": 0.04}
+    cut = {**panel(), "rest": [0.34, 0.1], "resolution": [41, 49], "pleat": pleat}
+    c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 0}})
+    strip = c.part("dress").positions.reshape(41, 49, 3)
+    np.testing.assert_allclose(strip[0, :, 2], 0)
+
+    def extrema(row: int) -> int:
+        return int(np.count_nonzero(np.diff(np.sign(np.diff(strip[row, :, 2])))))
+
+    assert extrema(1) > extrema(-1) == 1
+    assert np.linalg.norm(np.diff(strip[-1], axis=0), axis=1).sum() == pytest.approx(0.34)
+    with pytest.raises(ValueError, match="heading"):
+        kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"heading": -0.1}}}}})

@@ -23,6 +23,8 @@ pub(super) struct Pleat {
     #[serde(default)]
     pub press: f32,
     #[serde(default)]
+    heading: f32,
+    #[serde(default)]
     stitch: f32,
     spacing: Option<f32>,
     #[serde(default)]
@@ -92,7 +94,7 @@ fn knife(pitch: f32, length: f32, gap: f32) -> Result<Vec<Vec2>, String> {
 }
 
 impl Pleat {
-    fn section(&self, pitch: f32, length: f32, spacing: f32, steps: u16) -> Result<Section, String> {
+    fn section(&self, pitch: f32, length: f32, spacing: f32, steps: u16, fine: f32) -> Result<Section, String> {
         let mut ridges = vec![];
         let mut ties = vec![[0, usize::from(steps)]];
         let points = match self.kind {
@@ -133,15 +135,28 @@ impl Pleat {
                 // Integrate unit tangents of a strip with equal material
                 // intervals. Solve the angle, never stretch a sine-height mesh.
                 let n = f32::from(steps);
-                let slopes: Vec<_> = (0..steps / 2)
+                let mut slopes: Vec<_> = (0..steps / 2)
                     .map(|j| {
                         if sharp {
                             1.
                         } else {
-                            (std::f32::consts::TAU * (f32::from(j) + 0.5) / n).sin()
+                            // Blend tangent fields, then solve the angle against
+                            // the same material arc. Three small gathers near
+                            // the seam merge into one broad flute at the edge.
+                            let phase = std::f32::consts::TAU * (f32::from(j) + 0.5) / n;
+                            fine.mul_add((3. * phase).sin() - phase.sin(), phase.sin())
                         }
                     })
                     .collect();
+                if fine > 0. {
+                    if steps < 8 {
+                        return Err("a ruffle heading needs at least eight intervals per repeat".into());
+                    }
+                    let peak = slopes.iter().map(|v| v.abs()).fold(0., f32::max);
+                    for slope in &mut slopes {
+                        *slope /= peak;
+                    }
+                }
                 let (mut low, mut high) = (0_f32, std::f32::consts::FRAC_PI_2 * 1.5);
                 if sharp {
                     high = std::f32::consts::FRAC_PI_2;
@@ -179,6 +194,9 @@ impl Pleat {
         rest: &mut [Vec2],
         thickness: f32,
     ) -> Result<Construction, String> {
+        if self.heading < 0. || (self.heading > 0. && !matches!(self.kind, Style::Ruffle)) {
+            return Err("heading is a nonnegative transition length for ruffles".into());
+        }
         let count = usize::from(self.count);
         let cols = c.columns;
         if c.rows < 2
@@ -228,13 +246,16 @@ impl Pleat {
                 if available < pitch * (1. - 0.00001) {
                     return Err(format!("row {row}: cut more material than the placement width"));
                 }
-                let release = if matches!(self.kind, Style::Ruffle) {
-                    strip.uvs[start][1]
+                let course = strip.uvs[start][1];
+                let (release, fine) = if self.heading > 0. {
+                    (course.sqrt(), (1. - down / self.heading).max(0.) * (1. - course))
+                } else if matches!(self.kind, Style::Ruffle) {
+                    (course, 0.)
                 } else {
-                    1.
+                    (1., 0.)
                 };
                 let length = (available - pitch).mul_add(release, pitch);
-                let section = self.section(pitch, length, spacing, steps)?;
+                let section = self.section(pitch, length, spacing, steps, fine)?;
                 let distances = arc(&section.points, Vec2::length);
                 let base = start + first;
                 let ridge = usize::from(repeat) * section.ridges.len();
