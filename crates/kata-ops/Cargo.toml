@@ -18,6 +18,7 @@ kata-garment.workspace = true
 kata-face.workspace = true
 glam.workspace = true
 kata-check.workspace = true
+kata-conform.workspace = true
 kata-kernel.workspace = true
 kata-view.workspace = true
 kata-rig.workspace = true

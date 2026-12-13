@@ -1414,6 +1414,26 @@ fn default_poses(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+fn default_standard(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    loads(py, kata_ops::STANDARD)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, profile, *, mapping=None))]
+fn conform<'py>(
+    py: Python<'py>,
+    character: &Character,
+    profile: &str,
+    mapping: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
+    let report = py
+        .detach(|| kata_ops::conform(&character.0, profile, mapping.as_ref()))
+        .map_err(error)?;
+    to_python(py, &report)
+}
+
+#[pyfunction]
 fn default_thresholds(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::THRESHOLDS)
 }
@@ -1456,6 +1476,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(check, module)?)?;
     module.add_function(wrap_pyfunction!(default_poses, module)?)?;
     module.add_function(wrap_pyfunction!(default_thresholds, module)?)?;
+    module.add_function(wrap_pyfunction!(default_standard, module)?)?;
+    module.add_function(wrap_pyfunction!(conform, module)?)?;
     module.add_function(wrap_pyfunction!(pose, module)?)?;
     module.add_function(wrap_pyfunction!(bake_rest_pose, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;

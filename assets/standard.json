@@ -1,0 +1,345 @@
+{
+  "version": 1,
+  "geometry": {
+    "status": "proposal: medians and bands measured on 46 anime-game models (research/2026-12-12-二游建模标准); only the A-pose is accepted (decision 0002)",
+    "joints": {
+      "humanoid": [
+        "pelvis", "spine", "chest", "neck", "head", "eye.L", "clavicle.L", "upper_arm.L", "forearm.L", "hand.L",
+        "thigh.L", "shin.L", "foot.L", "toes.L", "eye.R", "clavicle.R", "upper_arm.R", "forearm.R", "hand.R",
+        "thigh.R", "shin.R", "foot.R", "toes.R"
+      ],
+      "fingers": [
+        "finger.L.thumb.01", "finger.L.thumb.02", "finger.L.thumb.03", "finger.L.index.01", "finger.L.index.02",
+        "finger.L.index.03", "finger.L.middle.01", "finger.L.middle.02", "finger.L.middle.03", "finger.L.ring.01",
+        "finger.L.ring.02", "finger.L.ring.03", "finger.L.little.01", "finger.L.little.02", "finger.L.little.03",
+        "finger.R.thumb.01", "finger.R.thumb.02", "finger.R.thumb.03", "finger.R.index.01", "finger.R.index.02",
+        "finger.R.index.03", "finger.R.middle.01", "finger.R.middle.02", "finger.R.middle.03", "finger.R.ring.01",
+        "finger.R.ring.02", "finger.R.ring.03", "finger.R.little.01", "finger.R.little.02", "finger.R.little.03"
+      ]
+    },
+    "parts": [
+      {"kind": "eye_white", "paths": ["eye.*.sclera"], "roles": ["eye"], "names": "eye_white"},
+      {"kind": "iris", "paths": ["eye.*.iris", "eye.*.highlight"], "roles": ["eye"], "names": "iris"},
+      {"kind": "lash", "paths": ["eye.*.lashes"], "roles": ["lash"]},
+      {"kind": "brow", "paths": ["brow.*"], "roles": ["brow"]},
+      {
+        "kind": "mouth_interior",
+        "paths": ["mouth.interior", "mouth.teeth.*", "mouth.tongue"],
+        "roles": ["mouth"],
+        "regions": ["mouth_interior"]
+      },
+      {"kind": "face", "paths": ["head.face"], "roles": ["face"], "regions": ["face", "eyelid.L", "eyelid.R", "lips"]},
+      {"kind": "hair", "paths": ["hair.*"], "roles": ["hair"]},
+      {"kind": "skin", "paths": ["body.skin", "body"], "roles": ["body"]}
+    ],
+    "method": {
+      "frame": {
+        "left": ["upper_arm.L", "upper_arm.R"],
+        "front": [["foot.L", "toes.L"], ["foot.R", "toes.R"], ["head", "eye.L"]]
+      },
+      "chin": {"midline": 0.12, "front_percentile": 50},
+      "crown": {"joint": "head", "column_width": 0.25, "column_depth": 0.3, "front_percentile": 99, "skull_fraction": 0.89},
+      "segments": {
+        "ground": ["foot.L", "foot.R", "toes.L", "toes.R"],
+        "foot": ["foot.L", "toes.L"],
+        "hand": ["hand.L", "finger.L.*"],
+        "torso": ["pelvis", "spine", "chest", "upper_chest", "neck"],
+        "hips": ["pelvis", "spine", "chest", "upper_chest", "thigh.L", "thigh.R"]
+      },
+      "widths": {
+        "rows": 60,
+        "from": 0.05,
+        "to": 0.98,
+        "band": 0.03,
+        "percentile": 98,
+        "min_points": 5,
+        "min_vertices": 50,
+        "chest_above": 0.55,
+        "waist_between": [0.15, 0.75],
+        "hip_rows": 40,
+        "hip_reach": 0.25
+      },
+      "jaw": {"level": 0.15, "band": 0.04, "min_points": 5},
+      "loops": {
+        "eye": ["eye.L.upper", "eye.L.lower"],
+        "mouth": ["mouth.upper", "mouth.lower"],
+        "ring_depth": 6,
+        "ring_tolerance": 1,
+        "interior_regions": ["eye_socket.L", "eye_socket.R", "mouth_interior"]
+      }
+    },
+    "metrics": {
+      "stature": {
+        "family": "proportion",
+        "unit": "m",
+        "definition": "crown to the lowest vertex skinned to a foot or toe joint (shoe sole)"
+      },
+      "heads_tall": {
+        "family": "proportion",
+        "unit": "ratio",
+        "definition": "stature over head height H; H runs from the chin to the crown"
+      },
+      "eye_line": {"family": "proportion", "unit": "H", "definition": "mean height of the eye joints above the chin"},
+      "mouth_line": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "height of the mouth opening loop's centroid above the chin"
+      },
+      "eye_white_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "horizontal extent of the eye white on the character's left"
+      },
+      "eye_white_height": {"family": "proportion", "unit": "H", "definition": "vertical extent of the eye white on the character's left"},
+      "eye_white_gap": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "twice the distance from the face midline to the inner edge of the left eye white"
+      },
+      "jaw_width": {"family": "proportion", "unit": "H", "definition": "face width at jaw.level H above the chin"},
+      "shoulder_width": {"family": "proportion", "unit": "H", "definition": "horizontal distance between the upper-arm joints"},
+      "hip_joint_width": {"family": "proportion", "unit": "H", "definition": "horizontal distance between the thigh joints"},
+      "chest_width": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "widest skin row in the upper part of the torso span (thigh joints to upper-arm joints)"
+      },
+      "waist_width": {"family": "proportion", "unit": "H", "definition": "narrowest skin row in the middle of the torso span"},
+      "hip_width": {"family": "proportion", "unit": "H", "definition": "widest skin row around the thigh joints"},
+      "leg_length": {"family": "proportion", "unit": "S", "definition": "mean thigh-joint height above the sole"},
+      "leg_over_torso": {
+        "family": "proportion",
+        "unit": "ratio",
+        "definition": "leg length over the height from the thigh joints to the neck joint"
+      },
+      "thigh_over_shin": {
+        "family": "proportion",
+        "unit": "ratio",
+        "definition": "left thigh-to-shin joint distance over shin-to-foot joint distance"
+      },
+      "upper_arm": {"family": "proportion", "unit": "H", "definition": "left upper-arm joint to forearm joint"},
+      "forearm": {"family": "proportion", "unit": "H", "definition": "left forearm joint to hand joint"},
+      "hand": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "farthest vertex skinned to the left hand or its fingers, from the hand joint"
+      },
+      "foot": {
+        "family": "proportion",
+        "unit": "H",
+        "definition": "front-to-back extent of vertices skinned to the left foot or toes, shoe included"
+      },
+      "eye_loop": {
+        "family": "topology",
+        "unit": "count",
+        "definition": "vertices on the left eye opening loop (landmarks eye.L.upper.* and eye.L.lower.*)"
+      },
+      "eye_rings": {
+        "family": "topology",
+        "unit": "count",
+        "definition": "rings outward from the left eye loop whose vertex counts stay within loops.ring_tolerance of the first ring's"
+      },
+      "mouth_loop": {
+        "family": "topology",
+        "unit": "count",
+        "definition": "vertices on the mouth opening loop (landmarks mouth.upper.* and mouth.lower.*)"
+      },
+      "mouth_rings": {
+        "family": "topology",
+        "unit": "count",
+        "definition": "rings outward from the mouth loop whose vertex counts stay within loops.ring_tolerance of the first ring's"
+      },
+      "face_triangles": {"family": "topology", "unit": "count", "definition": "triangles of the face surface"},
+      "triangles": {"family": "topology", "unit": "count", "definition": "triangles of every part"},
+      "part.eye_white": {"family": "parts", "unit": "count", "definition": "separate eye-white surfaces"},
+      "part.iris": {"family": "parts", "unit": "count", "definition": "separate iris or highlight surfaces"},
+      "part.brow": {"family": "parts", "unit": "count", "definition": "separate brow surfaces"},
+      "part.lash": {"family": "parts", "unit": "count", "definition": "separate lash or eyeline surfaces"},
+      "part.mouth_interior": {"family": "parts", "unit": "count", "definition": "separate mouth-interior surfaces (teeth, tongue, cavity)"},
+      "arm_angle": {
+        "family": "rest",
+        "unit": "deg",
+        "definition": "left upper arm below horizontal, upper-arm joint to forearm joint"
+      },
+      "leg_spread": {"family": "rest", "unit": "deg", "definition": "left thigh away from vertical, thigh joint to shin joint"},
+      "skeleton.humanoid": {"family": "skeleton", "unit": "fraction", "definition": "share of joints.humanoid the character has"},
+      "skeleton.fingers": {"family": "skeleton", "unit": "fraction", "definition": "share of joints.fingers the character has"}
+    },
+    "profiles": {
+      "female": {
+        "source": "research/2026-12-12-二游建模标准 standard_proposal.female (mihoyo_F medians, n=25)",
+        "items": {
+          "stature": {
+            "target": 1.53,
+            "band": [1.41, 1.584],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "heads_tall": {"target": 6.7, "band": [6.4, 7.0], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_line": {"target": 0.33, "band": [0.32, 0.36], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "mouth_line": {"target": 0.11, "band": [0.1, 0.125], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_white_width": {"target": 0.19, "band": [0.18, 0.22], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_white_height": {"target": 0.165, "band": [0.125, 0.185], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_white_gap": {"target": 0.14, "band": [0.12, 0.18], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "jaw_width": {
+            "target": 0.5,
+            "band": [0.4839, 0.5273],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "shoulder_width": {"target": 0.82, "band": [0.78, 0.86], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "hip_joint_width": {"target": 0.68, "band": [0.59, 0.7], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "chest_width": {
+            "target": 0.78,
+            "band": [0.7383, 0.841],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "waist_width": {
+            "target": 0.55,
+            "band": [0.4824, 0.7069],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "hip_width": {
+            "target": 1.19,
+            "band": [1.1381, 1.2777],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "leg_length": {"target": 0.565, "band": [0.56, 0.59], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "leg_over_torso": {"target": 2.28, "band": [2.1, 2.47], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "thigh_over_shin": {"target": 0.94, "band": [0.93, 0.96], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "upper_arm": {
+            "target": 0.93,
+            "band": [0.8682, 0.983],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "forearm": {
+            "target": 0.81,
+            "band": [0.7402, 0.8697],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "hand": {
+            "target": 0.61,
+            "band": [0.5631, 0.6797],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_F p25..p75 (the proposal gives a target only)"
+          },
+          "foot": {"target": 0.89, "band": [0.71, 0.92], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_loop": {"target": 24, "band": [22, 25], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "eye_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "mouth_loop": {"target": 26, "band": [24, 30], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "mouth_rings": {"target": 4, "band": [4, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "face_triangles": {"target": 1730, "band": [1645, 2152], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "triangles": {"target": 30093, "band": [18655, 55075], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "part.eye_white": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "part.iris": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "part.brow": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "part.lash": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "part.mouth_interior": {"target": 1, "band": [1, null], "source": "research/2026-12-12-二游建模标准 standard_proposal"},
+          "arm_angle": {
+            "target": 40,
+            "band": [33, 44],
+            "source": "target decision 0002 (A-pose); band research/2026-12-12-二游建模标准 standard_proposal.rest_pose"
+          },
+          "leg_spread": {
+            "target": 3,
+            "band": [1.7, 3.1],
+            "source": "target decision 0002 (A-pose); band research/2026-12-12-二游建模标准 per_model mihoyo_F p25..p75"
+          },
+          "skeleton.humanoid": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"},
+          "skeleton.fingers": {"target": 1, "band": [1, 1], "source": "research/2026-12-12-二游建模标准 standard_proposal.skeleton"}
+        }
+      },
+      "male": {
+        "inherits": "female",
+        "source": "research/2026-12-12-二游建模标准 standard_proposal.male and research/2026-12-12-二游建模标准 groups.mihoyo_M (n=4)",
+        "items": {
+          "stature": {
+            "target": 1.6835,
+            "band": [1.6072, 1.74],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "heads_tall": {
+            "target": 7.0,
+            "band": [6.9727, 7.166],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "eye_line": {
+            "target": 0.37,
+            "band": [0.3577, 0.3787],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "mouth_line": {
+            "target": 0.1265,
+            "band": [0.1252, 0.1283],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "eye_white_width": {
+            "target": 0.1815,
+            "band": [0.1729, 0.1925],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "eye_white_height": {
+            "target": 0.1512,
+            "band": [0.1133, 0.1804],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "eye_white_gap": {
+            "target": 0.0996,
+            "band": [0.0934, 0.1094],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "jaw_width": {
+            "target": 0.43,
+            "band": [0.4124, 0.432],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "shoulder_width": {
+            "target": 1.26,
+            "band": [1.2249, 1.2912],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "hip_joint_width": {
+            "target": 0.611,
+            "band": [0.5689, 0.6471],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "chest_width": null,
+          "waist_width": null,
+          "hip_width": null,
+          "leg_length": {
+            "target": 0.55,
+            "band": [0.5352, 0.5617],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "leg_over_torso": {
+            "target": 2.0279,
+            "band": [1.8349, 2.1618],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "thigh_over_shin": {
+            "target": 1.1131,
+            "band": [1.0115, 1.2011],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "upper_arm": {
+            "target": 0.8895,
+            "band": [0.8722, 0.9259],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "forearm": {
+            "target": 0.8845,
+            "band": [0.8809, 0.8905],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "hand": {
+            "target": 0.753,
+            "band": [0.7371, 0.7653],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          },
+          "foot": {
+            "target": 1.0229,
+            "band": [0.9606, 1.1059],
+            "source": "research/2026-12-12-二游建模标准 groups.mihoyo_M median, p25..p75 (n=4, reference only)"
+          }
+        }
+      }
+    }
+  }
+}
