@@ -113,7 +113,7 @@ def test_expression_constraints_survive_param_history_and_report_bad_samples(tmp
     tuned = kata.param_tune(bound, file, {"width": 1})
     report = kata.expression_check(tuned, {"bad": {"nonexistent": 1}})
     assert report["moved_m"]["turn"][DRIVER] == pytest.approx(1.2 * tuned.part(DRIVER).positions[1, 0])
-    assert report["reversed"]["turn"][DRIVER] == [0]
+    assert report["reversed"]["turn"][DRIVER] == [[0, 1]]
     assert "still" in report["stationary"]
     assert "bad" in report["missing"]
     with pytest.raises(kata.KataError, match="cycle"):
@@ -169,3 +169,30 @@ def test_corrective_uses_transported_native_delta_and_replay_preserves_mixes() -
     corrected = kata.pose(edited, {"name": "corrected", "expressions": {"blink": 1}})
     delta = mark(corrected.value, CURVE + ".04") - mark(half.value, CURVE + ".04")
     np.testing.assert_allclose(delta, [0, 0, 0.0002], atol=2e-7)
+
+
+def test_nearest_projects_onto_a_segment_and_area_pass_corrects_an_inversion() -> None:
+    mesh = kata.Part(
+        [[0, 0, 0], [1, 0, 0], [0.25, 1, 0]],
+        [[0, 1, 2]],
+        landmarks={"edge.0": (0, (1, 0, 0)), "edge.1": (0, (0, 1, 0)), "tip": (0, (0, 0, 1))},
+        morphs={"rise": kata.Morph([[0, 0, 0.3]] * 3)},
+    )
+    ch = kata.Character().with_part(DRIVER, mesh)
+    onto = {"toward": "edge", "nearest": True, "amount": 1}
+    bad = {"offsets": [[0, 0, 0], [0, 0, 0], [0, -1.2, 0]]}
+    rotate = {"offsets": [[0, 0, 0], [-2, 0, 0], [-0.5, -2, 0]]}
+    controls = {
+        "turn": rotate,
+        "contact": {"curves": {"tip": onto, "edge": {}}, "basis": {"rise": 1}},
+        "bad": bad,
+        "fix": {**bad, "min_area_ratio": 0.1},
+    }
+    ch = kata.expression_bind(ch, DRIVER, {"iterations": 6, "controls": controls}).value
+    target = kata.pose(ch, {"name": "touch", "expressions": {"contact": 1}}).part(DRIVER)
+    np.testing.assert_allclose(target.positions[2], [0.25, 0, 0.3])
+    assert kata.expression_check(ch)["reversed"] == {
+        "bad": {DRIVER: [[0, 1]]},
+        "contact": {DRIVER: [[0, 1]]},
+        "turn": {DRIVER: [[0, 0.5]]},
+    }

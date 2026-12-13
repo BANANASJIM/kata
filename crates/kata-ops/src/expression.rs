@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_kernel::{
-    curves::{Graph, Target},
+    curves::{Graph, Target, reversals},
     field::morph_target,
 };
 use kata_model::{EDIT_TY, JSON_TY, Mesh, MorphBind, OpSpec, PartTree, Ty, standard::standard};
@@ -18,11 +18,13 @@ pub const BIND: OpSpec = op(
     "Bake a part's semantic expression profile to named morph targets. Keep original targets, replace the binding on \
      this part per authored control and flatten optional mixes. Param and deform edits solve the curves again",
     &[CHARACTER,PATH,param("profile",
-        "JSON object (file in CLI) {iterations, controls: {expression: {curves: {chain: {toward, amount, offsets}}, \
-         regions: {region: {move, scale}}, basis: {native morph: weight}, offsets}}, \
+        "JSON object (file in CLI) {iterations, controls: {expression: {curves: {chain: {toward, amount, nearest, offsets}}, \
+         regions: {region: {move, scale}}, basis: {native morph: weight}, min_area_ratio, offsets}}, \
          mixes: {expression: {control: weight}}}. Curve offsets are \
          linearly interpolated by mark index, toward blends to another chain. Scale is additive about the region mean. \
-         Control offsets are one per vertex. Basis adds transported native targets to the solution. \
+         Control offsets are one per vertex. Basis starts from transported native targets. Nearest projects \
+         onto the posed chain instead of matching indices. Optional min_area_ratio iteratively corrects signed \
+         projected area along the blend from rest. Inspect reversed and residual_m for unresolved constraints. \
          Keys update the saved profile by name. None replays it")
          .of(Ty::Object("ExpressionProfile")).unit("move and offsets in m, scale and amount in ratios").optional()],
     &["<path>/morphs","<path>/source","mapping/expressions","<dependent layers>/*"],
@@ -33,7 +35,8 @@ pub const CHECK: OpSpec = op(
     "expression_check",
     "Audit the standard controls, compounds and additional mapped expressions. Report missing and stationary \
      controls, absent or unmoving ingredients in standard recipes, peak motion in meters per part and faces \
-     whose normal turns at least 90 degrees from rest. Supply additional intermediate or combined expressions by name",
+     with nonpositive projected area anywhere along the blend, as [face, weight at minimum]. Supply additional \
+     combined expressions by name",
     &[
         CHARACTER,
         param(
@@ -174,22 +177,6 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     Ok(receipt.into_edit(value))
 }
 
-fn reversed(before: &Mesh, after: &Mesh) -> Vec<usize> {
-    before
-        .indices
-        .iter()
-        .enumerate()
-        .filter_map(|(id, face)| {
-            let normal = |mesh: &Mesh| {
-                let [a, b, c] = face.map(|i| Vec3::from(mesh.positions[i as usize]).as_dvec3());
-                (b - a).cross(c - a)
-            };
-            let n = normal(before);
-            (n.length_squared() > 0.0 && n.dot(normal(after)) <= 0.0).then_some(id)
-        })
-        .collect()
-}
-
 #[must_use]
 pub fn check(tree: &PartTree, expressions: Option<Mixes>) -> Value {
     let library = &standard().expressions;
@@ -224,7 +211,7 @@ pub fn check(tree: &PartTree, expressions: Option<Mixes>) -> Value {
                     .fold(0., f32::max);
                 if peak > 0. {
                     parts.insert(path.clone(), peak);
-                    let ids = reversed(&tree.parts[path], mesh);
+                    let ids = reversals(&tree.parts[path], mesh);
                     if !ids.is_empty() {
                         faces.insert(path.clone(), ids);
                     }
