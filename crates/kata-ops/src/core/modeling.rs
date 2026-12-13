@@ -272,6 +272,8 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     let owned = [
         ("positions", old.positions == mesh.positions),
         ("indices", old.indices == mesh.indices),
+        ("polygon_sizes", old.polygon_sizes == mesh.polygon_sizes),
+        ("point_ids", old.point_ids == mesh.point_ids),
         ("normals", old.normals == mesh.normals),
         ("uvs", old.uvs == mesh.uvs),
         ("joints", old.joints == mesh.joints),

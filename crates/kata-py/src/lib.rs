@@ -125,6 +125,12 @@ fn optional<T: Element + Copy, const N: usize>(
     (!value.is_none()).then(|| column(value, name, dtype)).transpose()
 }
 
+fn ids(value: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Column<u32>>> {
+    (!value.is_none())
+        .then(|| Ok(array(value, name, "uint32", &[])?.into()))
+        .transpose()
+}
+
 fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
     if value.is_none() {
         return Ok(Vec::new());
@@ -136,9 +142,11 @@ fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, P
         .collect()
 }
 
-const PART_FIELDS: [&str; 13] = [
+const PART_FIELDS: [&str; 15] = [
     "positions",
     "indices",
+    "polygon_sizes",
+    "point_ids",
     "normals",
     "uvs",
     "joints",
@@ -156,6 +164,8 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
     match field {
         "positions" => mesh.positions = column(value, field, "float32")?,
         "indices" => mesh.indices = column(value, field, "uint32")?,
+        "polygon_sizes" => mesh.polygon_sizes = ids(value, field)?,
+        "point_ids" => mesh.point_ids = ids(value, field)?,
         "normals" => mesh.normals = optional(value, field, "float32")?,
         "uvs" => mesh.uvs = optional(value, field, "float32")?,
         "joints" => mesh.joints = optional(value, field, "uint16")?,
@@ -221,11 +231,13 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
+    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
         indices: &Bound<'_, PyAny>,
+        polygon_sizes: Option<&Bound<'_, PyAny>>,
+        point_ids: Option<&Bound<'_, PyAny>>,
         normals: Option<&Bound<'_, PyAny>>,
         uvs: Option<&Bound<'_, PyAny>>,
         joints: Option<&Bound<'_, PyAny>>,
@@ -243,6 +255,8 @@ impl Part {
         let values = [
             Some(positions),
             Some(indices),
+            polygon_sizes,
+            point_ids,
             normals,
             uvs,
             joints,
@@ -285,6 +299,29 @@ impl Part {
     #[getter]
     fn indices<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
         rows(slf.as_any(), &slf.get().0.indices)
+    }
+
+    #[getter]
+    fn polygon_sizes<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let sizes = slf.get().0.polygon_sizes.as_ref();
+        sizes.map(|c| view(slf.as_any(), c, &[c.len()])).transpose()
+    }
+
+    #[getter]
+    fn point_ids<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let ids = slf.get().0.point_ids.as_ref();
+        ids.map(|c| view(slf.as_any(), c, &[c.len()])).transpose()
+    }
+
+    #[getter]
+    fn polygon_corners<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let corners: Vec<u32> = self
+            .0
+            .polygons()
+            .into_iter()
+            .flat_map(|polygon| polygon.corners)
+            .collect();
+        owned(py, &corners, &[corners.len()])
     }
 
     #[getter]

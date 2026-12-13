@@ -38,6 +38,10 @@ pub fn compact(mesh: &Mesh) -> Option<Mesh> {
             .weights
             .as_ref()
             .map(|weights| kept.iter().map(|&vertex| weights[vertex]).collect()),
+        point_ids: mesh
+            .point_ids
+            .as_ref()
+            .map(|ids| kept.iter().map(|&vertex| ids[vertex]).collect()),
         attributes: mesh
             .attributes
             .iter()

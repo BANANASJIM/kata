@@ -13,6 +13,8 @@ pub enum Field<'a> {
     Weights(&'a [[f32; 4]]),
     Attribute(&'a Attribute),
     Faces(&'a [u32]),
+    Sizes(&'a [u32]),
+    Ids(&'a [u32]),
     Anchor(&'a Anchor),
     Layer(i32),
     Material(&'a str),
@@ -29,7 +31,7 @@ impl Field<'_> {
             Field::Joints(rows) => json!(rows),
             Field::Weights(rows) => json!(rows),
             Field::Attribute(attribute) => json!(attribute.values.chunks(attribute.width).collect::<Vec<_>>()),
-            Field::Faces(faces) => json!(faces),
+            Field::Faces(rows) | Field::Sizes(rows) | Field::Ids(rows) => json!(rows),
             Field::Anchor(anchor) => json!(anchor),
             Field::Layer(layer) => json!(layer),
             Field::Material(name) => json!(name),
@@ -44,6 +46,7 @@ impl Field<'_> {
             Field::Uvs(rows) => Some(rows.len()),
             Field::Joints(rows) => Some(rows.len()),
             Field::Weights(rows) => Some(rows.len()),
+            Field::Ids(rows) => Some(rows.len()),
             Field::Attribute(attribute) => Some(attribute.values.len() / attribute.width.max(1)),
             _ => None,
         }
@@ -59,6 +62,12 @@ impl Mesh {
             ("indices".to_owned(), Field::Indices(&self.indices)),
         ];
         let mut put = |name: String, field| fields.push((name, field));
+        if let Some(c) = &self.polygon_sizes {
+            put("polygon_sizes".into(), Field::Sizes(c));
+        }
+        if let Some(c) = &self.point_ids {
+            put("point_ids".into(), Field::Ids(c));
+        }
         if let Some(c) = &self.normals {
             put("normals".into(), Field::Points(c));
         }
@@ -123,6 +132,9 @@ impl Mesh {
                 ));
             }
         }
+        if let Some(sizes) = &self.polygon_sizes {
+            self.validate_polygons(sizes)?;
+        }
         for (name, region) in &self.regions {
             if let Some(&face) = region.iter().find(|&&face| face as usize >= faces) {
                 return Err(format!(
@@ -137,6 +149,40 @@ impl Mesh {
                     anchor.face
                 ));
             }
+        }
+        Ok(())
+    }
+}
+
+impl Mesh {
+    fn validate_polygons(&self, sizes: &[u32]) -> Result<(), String> {
+        let faces = self.indices.len();
+        if let Some((polygon, size)) = sizes.iter().enumerate().find(|&(_, &size)| size < 3) {
+            return Err(format!(
+                "polygon_sizes[{polygon}] is {size}; a polygon has at least 3 corners"
+            ));
+        }
+        let covered: usize = sizes.iter().map(|&size| size as usize - 2).sum();
+        if covered != faces {
+            return Err(format!(
+                "polygon_sizes covers {covered} triangles (n - 2 per polygon); indices has {faces}; give                  polygon_sizes=None to drop the polygons"
+            ));
+        }
+        let mut start = 0;
+        for (polygon, &size) in sizes.iter().enumerate() {
+            let fan = &self.indices[start..start + size as usize - 2];
+            if let Some((offset, pair)) = fan
+                .windows(2)
+                .enumerate()
+                .find(|(_, pair)| pair[1][0] != fan[0][0] || pair[1][1] != pair[0][2])
+            {
+                let triangle = start + offset + 1;
+                return Err(format!(
+                    "polygon {polygon} fans from corner {}: triangle {triangle} must start [{}, {}]; got {:?}",
+                    fan[0][0], fan[0][0], pair[0][2], pair[1]
+                ));
+            }
+            start += fan.len();
         }
         Ok(())
     }
@@ -224,6 +270,47 @@ mod tests {
         assert_eq!(
             mesh.validate().expect_err("uvs is too long"),
             "uvs has 3 rows; positions has 2, so it needs 2"
+        );
+    }
+
+    fn pentagon(indices: &[[u32; 3]], sizes: &[u32]) -> Mesh {
+        Mesh {
+            positions: [[0.0; 3]; 6].into(),
+            indices: indices.into(),
+            polygon_sizes: Some(sizes.into()),
+            ..Mesh::default()
+        }
+    }
+
+    #[test]
+    fn polygons_are_fans_of_consecutive_triangles() {
+        let mesh = pentagon(&[[0, 1, 2], [0, 2, 3], [0, 3, 4], [4, 3, 5]], &[5, 3]);
+        assert_eq!(mesh.validate(), Ok(()));
+        let corners: Vec<_> = mesh.polygons().into_iter().map(|polygon| polygon.corners).collect();
+        assert_eq!(corners, [vec![0, 1, 2, 3, 4], vec![4, 3, 5]]);
+        assert_eq!(mesh.polygons()[1].triangles, 3..4);
+        let triangles = Mesh {
+            polygon_sizes: None,
+            ..mesh
+        };
+        assert_eq!(triangles.polygons().len(), 4);
+    }
+
+    #[test]
+    fn a_broken_fan_or_count_is_named() {
+        assert_eq!(
+            pentagon(&[[0, 1, 2], [0, 3, 4]], &[4]).validate(),
+            Err("polygon 0 fans from corner 0: triangle 1 must start [0, 2]; got [0, 3, 4]".into())
+        );
+        assert!(
+            pentagon(&[[0, 1, 2]], &[4])
+                .validate()
+                .is_err_and(|error| error.contains("covers 2 triangles"))
+        );
+        assert!(
+            pentagon(&[[0, 1, 2]], &[2, 3])
+                .validate()
+                .is_err_and(|error| error.starts_with("polygon_sizes[0] is 2"))
         );
     }
 }

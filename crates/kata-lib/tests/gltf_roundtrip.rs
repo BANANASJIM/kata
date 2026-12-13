@@ -204,6 +204,21 @@ fn skinned_morphed_mesh_round_trips_bit_identically() {
 }
 
 #[test]
+fn a_polygon_cage_round_trips_bit_identically() {
+    let mut tree = skinned_character();
+    let face = tree.parts.get_mut(&path("head.face")).expect("face");
+    face.indices = [[0, 1, 3], [0, 3, 2]].into();
+    face.polygon_sizes = Some([4].into());
+    face.point_ids = Some([3, 0, 1, 2].into());
+    face.validate().expect("valid cage");
+    let bytes = gltf::write(&tree).expect("write");
+    let (back, report) = gltf::read(&bytes, None).expect("read");
+    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
+    assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
+    assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
+}
+
+#[test]
 fn dangling_material_names_the_part_and_fix() {
     let mut tree = skinned_character();
     tree.materials.remove("skin");

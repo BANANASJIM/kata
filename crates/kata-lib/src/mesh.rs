@@ -48,6 +48,7 @@ pub fn weld(mesh: &Mesh) -> (Mesh, Column<u32>, Welded) {
     let uvs = mesh.uvs.as_ref().map(|c| by.gather("uvs", c));
     let joints = mesh.joints.as_ref().map(|c| by.gather("joints", c));
     let weights = mesh.weights.as_ref().map(|c| by.gather("weights", c));
+    let point_ids = mesh.point_ids.as_ref().map(|c| by.gather("point_ids", c));
     let morphs = mesh
         .morphs
         .iter()
@@ -92,6 +93,7 @@ pub fn weld(mesh: &Mesh) -> (Mesh, Column<u32>, Welded) {
         uvs,
         joints,
         weights,
+        point_ids,
         attributes,
         morphs,
         ..mesh.clone()
@@ -124,6 +126,12 @@ trait Bits {
 impl<T: Pod, const N: usize> Bits for [T; N] {
     fn bits(&self) -> &[u8] {
         bytemuck::cast_slice(self)
+    }
+}
+
+impl Bits for u32 {
+    fn bits(&self) -> &[u8] {
+        bytemuck::bytes_of(self)
     }
 }
 

@@ -200,7 +200,8 @@ pub fn vrm(
         &mut manifest,
         Kind::Dropped,
         "node extras",
-        "Kata paths, regions, landmarks, layers and sources live in node extras; node names keep the part paths",
+        "Kata paths, regions, landmarks, polygons, point ids, layers and sources live in node extras; node names keep \
+         the part paths",
     );
     mtoon::write(materials, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
@@ -638,7 +639,7 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
             .cloned()
             .collect();
         mesh.attributes.retain(|name, _| !custom.contains(name));
-        let notes: Vec<String> = [
+        let mut notes: Vec<String> = [
             ("attributes", custom),
             ("regions", regions.into_keys().collect()),
             ("landmarks", landmarks.into_keys().collect()),
@@ -647,6 +648,17 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         .filter(|(_, names)| !names.is_empty())
         .map(|(what, names)| format!("{what}: {}", names.join(", ")))
         .collect();
+        if let Some(sizes) = mesh.polygon_sizes.take() {
+            let wider = sizes.iter().filter(|&&size| size > 3).count();
+            notes.push(format!(
+                "polygon_sizes: {} polygons ({wider} with over 3 corners) written as their {} triangles",
+                sizes.len(),
+                mesh.indices.len()
+            ));
+        }
+        if mesh.point_ids.take().is_some() {
+            notes.push("point_ids (which vertices are seam copies of one point)".into());
+        }
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
         }

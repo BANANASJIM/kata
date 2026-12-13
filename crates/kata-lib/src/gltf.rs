@@ -143,6 +143,8 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 part.source.clone_from(&kata.source);
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
+                part.polygon_sizes.clone_from(&kata.polygon_sizes);
+                part.point_ids.clone_from(&kata.point_ids);
             }
             tree.parts.insert(path, part);
         }
@@ -1149,6 +1151,8 @@ fn node_extras(path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
             layer: mesh.layer,
             regions: mesh.regions.clone(),
             landmarks: mesh.landmarks.clone(),
+            polygon_sizes: mesh.polygon_sizes.clone(),
+            point_ids: mesh.point_ids.clone(),
         }),
     })?)
 }

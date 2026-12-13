@@ -48,6 +48,10 @@ pub fn bounds(points: impl IntoIterator<Item = [f32; 3]>) -> [[f32; 3]; 2] {
 pub struct Mesh {
     pub positions: Column<[f32; 3]>,
     pub indices: Column<[u32; 3]>,
+    /// Corners of each polygon; polygon `i` is the next `n - 2` triangles, fanned from its first corner.
+    pub polygon_sizes: Option<Column<u32>>,
+    /// The point each vertex is a copy of; copies split at seams share one.
+    pub point_ids: Option<Column<u32>>,
     pub normals: Option<Column<[f32; 3]>>,
     pub uvs: Option<Column<[f32; 2]>>,
     pub joints: Option<Column<[u16; 4]>>,
@@ -236,6 +240,10 @@ pub struct KataExtras {
     pub regions: BTreeMap<String, Column<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub landmarks: BTreeMap<String, Anchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polygon_sizes: Option<Column<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point_ids: Option<Column<u32>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -270,7 +278,39 @@ impl Skeleton {
     }
 }
 
+/// One polygon: its triangles in `indices` and its corners in winding order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Polygon {
+    pub triangles: std::ops::Range<usize>,
+    pub corners: Vec<u32>,
+}
+
 impl Mesh {
+    /// Every polygon in order; each triangle is its own polygon when `polygon_sizes` is absent.
+    #[must_use]
+    pub fn polygons(&self) -> Vec<Polygon> {
+        let mut start = 0;
+        let sizes = self
+            .polygon_sizes
+            .as_deref()
+            .map_or_else(|| std::iter::repeat_n(3, self.indices.len()).collect(), <[u32]>::to_vec);
+        sizes
+            .into_iter()
+            .map(|size| {
+                let triangles = start..start + (size as usize).saturating_sub(2);
+                start = triangles.end;
+                let fan = &self.indices[triangles.clone()];
+                let corners = fan
+                    .first()
+                    .into_iter()
+                    .flat_map(|first| first.iter().copied())
+                    .chain(fan.iter().skip(1).map(|triangle| triangle[2]))
+                    .collect();
+                Polygon { triangles, corners }
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn face_vertices(&self, faces: &[u32]) -> BTreeSet<u32> {
         faces.iter().flat_map(|&face| self.indices[face as usize]).collect()
