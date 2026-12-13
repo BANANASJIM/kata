@@ -62,3 +62,23 @@ fn vertex_normals_are_smooth_across_uv_seams() {
     assert!((normals[0][2] - 1.0).abs() < TOLERANCE, "{normals:?}");
     assert!(normals[1][2] < 1.0 - TOLERANCE, "{normals:?}");
 }
+
+#[test]
+fn boundaries_ignore_triangle_order_and_recover_inconsistent_winding() {
+    let mesh = seamed(0.0);
+    for faces in [[[4, 5, 3], [0, 1, 2]], [[0, 1, 2], [4, 3, 5]]] {
+        assert_eq!(boundary_loops(&mesh.positions, &faces), [vec![0, 1, 3, 2]]);
+    }
+}
+
+#[test]
+fn boundaries_reject_branches_and_open_chains() {
+    let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., -1., 0.], [2., 1., 0.]];
+    // Two rims share a vertex. Neither is a simple boundary component.
+    assert_eq!(boundary_loops(&points, &[[0, 1, 2], [0, 3, 4]]), Vec::<Vec<u32>>::new());
+    // Three surfaces meet along the same edge.
+    assert_eq!(
+        boundary_loops(&points, &[[0, 1, 2], [1, 0, 3], [0, 1, 4]]),
+        Vec::<Vec<u32>>::new()
+    );
+}

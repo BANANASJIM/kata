@@ -1041,6 +1041,63 @@ fn face_sheet<'py>(
     Ok((PyBytes::new(py, &png), to_python(py, &cells)?))
 }
 
+fn anatomy_standard_value(standard: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::anatomy::Standard> {
+    kata_ops::anatomy::standard(standard.map(|value| from_python(value, "standard")).transpose()?).map_err(error)
+}
+
+#[pyfunction]
+fn anatomy_standard(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &kata_ops::anatomy::bundled().map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, target="head", parts=None, hints=None, standard=None))]
+fn anatomy<'py>(
+    py: Python<'py>,
+    character: &Character,
+    target: &str,
+    parts: Option<Vec<String>>,
+    hints: Option<&Bound<'py, PyAny>>,
+    standard: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let hints: kata_ops::anatomy::Hints = hints
+        .map(|value| from_python(value, "hints"))
+        .transpose()?
+        .unwrap_or_default();
+    let standard = anatomy_standard_value(standard)?;
+    let report = py
+        .detach(|| kata_ops::anatomy::extract(&character.0, target, parts, &hints, &standard))
+        .map_err(error)?;
+    to_python(py, &report)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, report, views=None, size=None, backend=None, standard=None))]
+fn anatomy_overlay<'py>(
+    py: Python<'py>,
+    character: &Character,
+    report: &Bound<'py, PyAny>,
+    views: Option<Vec<Bound<'py, PyAny>>>,
+    size: Option<[u32; 2]>,
+    backend: Option<&str>,
+    standard: Option<&Bound<'py, PyAny>>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
+    let report = from_python(report, "report")?;
+    let views = views
+        .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
+        .transpose()?;
+    let request = kata_ops::anatomy::Overlay {
+        views: views.as_deref(),
+        size,
+        backend: backend_value(backend)?,
+    };
+    let standard = anatomy_standard_value(standard)?;
+    let (png, data) = py
+        .detach(|| kata_ops::anatomy::overlay(&character.0, &report, &request, &standard))
+        .map_err(error)?;
+    Ok((PyBytes::new(py, &png), to_python(py, &data)?))
+}
+
 #[pyfunction]
 #[pyo3(signature = (character, reference, *, view=None, expression=None, image=None, size=None, backend=None, rig=None))]
 #[allow(clippy::too_many_arguments)]
@@ -1656,6 +1713,9 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(attach, module)?)?;
     module.add_function(wrap_pyfunction!(follow, module)?)?;
     module.add_function(wrap_pyfunction!(clearance, module)?)?;
+    module.add_function(wrap_pyfunction!(anatomy, module)?)?;
+    module.add_function(wrap_pyfunction!(anatomy_standard, module)?)?;
+    module.add_function(wrap_pyfunction!(anatomy_overlay, module)?)?;
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(load, module)?)?;
     module.add_function(wrap_pyfunction!(diff, module)?)?;
