@@ -1,3 +1,5 @@
+pub mod paint;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat3, Vec3};

@@ -263,17 +263,24 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             });
     }
     mesh.validate().map_err(input)?;
-    stamp_layer(&mut mesh, path, &layer);
+    stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
     tree.parts.insert(path.clone(), mesh);
     Ok(())
 }
 
-fn stamp_layer(mesh: &mut Mesh, path: &SemanticPath, layer: &Layer) {
+// A surface rebind keeps the rest UVs and their editable paint alongside the material.
+fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
     let mut params = json!({"path":path,"layer":layer});
     if layer.rows.is_empty()
         && let Ok(pattern) = crate::garment::source(mesh)
     {
         params["on"] = json!({"op":crate::garment::DRAPE.name,"params":{"path":path,"pattern":pattern}});
+    }
+    if let Some(paint) = old
+        .and_then(|m| m.source.as_ref()?.params.get("paint"))
+        .filter(|p| p.is_object())
+    {
+        params["paint"] = paint.clone();
     }
     stamp(mesh, BIND.name, params);
 }
@@ -326,7 +333,7 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     if !value.parts.contains_key(&key) && layer.rows.is_empty() {
         return Err(input(format!("give rows to generate {path}")));
     }
-    stamp_layer(&mut placeholder, &key, &layer);
+    stamp_layer(&mut placeholder, tree.parts.get(&key), &key, &layer);
     value.parts.insert(key.clone(), placeholder);
     refresh(&mut value)?;
     let mut receipt = generation_receipt(BIND.name, tree, &value, path, "layer", raw)?;

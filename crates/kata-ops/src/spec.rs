@@ -132,6 +132,7 @@ pub const OPS: &[OpSpec] = &[
     crate::layer::BIND,
     crate::expression::BIND,
     crate::expression::CHECK,
+    crate::features::RECIPE,
     face::FACE,
     face::MEASURE,
     face::SHEET,

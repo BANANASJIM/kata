@@ -143,6 +143,12 @@ const VERBS: &[Verb] = &[
         flags: &["expressions"],
     },
     Verb {
+        words: "feature recipe",
+        ops: &["feature_recipe", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["recipe", "guide"],
+    },
+    Verb {
         words: "face rig",
         ops: &["face_rig"],
         positional: &[],
@@ -864,6 +870,7 @@ const MODELING: &[&str] = &[
     "garment drape",
     "garment edit",
     "garment review",
+    "feature recipe",
     "layer bind",
     "expression bind",
     "hair layout",
@@ -875,6 +882,11 @@ const MODELING: &[&str] = &[
 ];
 
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    if verb == "feature recipe" {
+        let recipe = needed(flags, "recipe", verb)?;
+        let guide = json_flag(flags, "guide")?.unwrap_or_default();
+        return written(files[1], &kata_ops::features::apply(tree, &recipe, &guide)?);
+    }
     let path = flags
         .get("path")
         .ok_or_else(|| Failure::Usage(format!("{verb} needs --path=PART")))?;

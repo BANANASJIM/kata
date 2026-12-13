@@ -1243,6 +1243,22 @@ fn expression_check<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, recipe, *, guide=None))]
+fn feature_recipe<'py>(
+    py: Python<'py>,
+    character: &Character,
+    recipe: &Bound<'_, PyAny>,
+    guide: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Bound<'py, Edit>> {
+    let recipe = from_python(recipe, "recipe")?;
+    let guide = from_python_opt(guide, "guide")?.unwrap_or_default();
+    let edit = py
+        .detach(|| kata_ops::features::apply(&character.0, &recipe, &guide))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
 fn face_rig(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::face::RIG)
 }
@@ -2505,6 +2521,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(range_guide, module)?)?;
     module.add_function(wrap_pyfunction!(expression_bind, module)?)?;
     module.add_function(wrap_pyfunction!(expression_check, module)?)?;
+    module.add_function(wrap_pyfunction!(feature_recipe, module)?)?;
     module.add_function(wrap_pyfunction!(face_rig, module)?)?;
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;

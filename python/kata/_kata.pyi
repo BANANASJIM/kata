@@ -48,6 +48,7 @@ __all__ = [
     "face_measure",
     "face_rig",
     "face_sheet",
+    "feature_recipe",
     "follow",
     "garment_drape",
     "garment_edit",
@@ -357,6 +358,9 @@ def expression_bind(character: Character, path: str, profile: Mapping[str, Any] 
 def expression_check(
     character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
 ) -> dict[str, Any]: ...
+def feature_recipe(
+    character: Character, recipe: Mapping[str, Any], *, guide: Mapping[str, Any] | None = None
+) -> Edit: ...
 def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,
