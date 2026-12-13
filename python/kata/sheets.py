@@ -150,12 +150,16 @@ def brief(  # noqa: PLR0913
     *,
     marks: Mapping[str, XYZ] | None = None,
     correction: str = "",
+    head_only: bool = False,
 ) -> str:
     """For a left-to-right strip of equal panels. Image numbers are part of the contract."""
     if not views or len(views) != len(set(views)):
         msg = "Expected one or more distinct views"
         raise ValueError(msg)
-    points = scaffold(t) | dict(marks or {})
+    points = scaffold(t)
+    if head_only:
+        points = {k: points[k] for k in ("crown", "eyes", "mouth", "chin", "neck")}
+    points.update(marks or {})
     width, height = frame.size
     rows = [
         f"{name} {v:.1f}"
@@ -173,7 +177,11 @@ def brief(  # noqa: PLR0913
         "Inputs — Image 1 fixes geometry, pose, axes, crop and scale. Image 2 sets identity, dress and palette only.",
         task,
         "Design — " + design,
-        f"Layout — {len(views)} equal {width}x{height} px panels in one row, left to right: "
+        (
+            f"Layout — One {width}x{height} px panel: "
+            if len(views) == 1
+            else f"Layout — {len(views)} equal {width}x{height} px panels in one row, left to right: "
+        )
         + ", ".join(_ANGLES[v] for v in views)
         + ".",
         (
@@ -184,27 +192,40 @@ def brief(  # noqa: PLR0913
             f"Scale — {frame.px_per_m:.2f} px/m. S = main hair cap to shoe sole, {t['heads_tall']:g} heads. "
             f"H = cap to chin, {h:.1f} px, exclude ornaments and flyaways. Eyes {t['eye_line']:g} H above chin."
         ),
-        (
-            f"Pose — neutral closed mouth, eyes straight ahead. Arms {t['arm_angle']:g}° below horizontal, "
-            f"legs {t['leg_spread']:g}° out each. In profile the arms overlap and shorten in projection. "
-            "Keep elbow, wrist and fingertip heights. Never lower the hand."
-        ),
-        (
-            f"Shoulder joint span {t['shoulder_width']:g} H, hand {t['hand']:g} H, shoe depth {t['foot']:g} H. "
-            f"Hip-sole {t['leg_length']:g} S, leg/trunk {t['leg_over_torso']:g}, thigh/shin {t['thigh_over_shin']:g}."
-        ),
-        (
-            "Finish — fine ink, flat cel fills, one shadow, white field. Show seams, overlap order and attachments. "
-            "No dramatic lighting, cast shadows, text, guides, borders, extra views or redesign."
-        ),
     ]
-    if any(v != "top" for v in views):
-        lines.insert(-1, "Elevation rows in pixels from top, even where occluded — " + ", ".join(rows) + ".")
-    if "top" in views:
-        plan = [f"{name} ({x:.1f},{y:.1f})" for name, p in (marks or {}).items() for x, y in [frame.project("top", p)]]
-        lines.insert(
-            -1, "Plan uses X right and Z down, same px/m. Respect depth occlusion, no fanning out. " + " ".join(plan)
+    if head_only:
+        lines.append(
+            "Head and complete hair only. Keep the same upright neck, neutral closed mouth and forward gaze. "
+            "Keep tips and accessories in place even where the body would occlude them. No shoulders or torso."
         )
+    else:
+        lines.extend(
+            [
+                (
+                    f"Pose — neutral closed mouth, eyes straight ahead. Arms {t['arm_angle']:g}° below horizontal, "
+                    f"legs {t['leg_spread']:g}° out each. In profile the arms overlap and shorten in projection. "
+                    "Keep elbow, wrist and fingertip heights. Never lower the hand."
+                ),
+                (
+                    f"Shoulder joint span {t['shoulder_width']:g} H, hand {t['hand']:g} H, shoe depth {t['foot']:g} H. "
+                    f"Hip-sole {t['leg_length']:g} S, leg/torso {t['leg_over_torso']:g}, "
+                    f"thigh/shin {t['thigh_over_shin']:g}."
+                ),
+            ]
+        )
+    if any(v != "top" for v in views):
+        lines.append("Elevation rows in pixels from top, even where occluded — " + ", ".join(rows) + ".")
+    if "top" in views:
+        lines.append("Plan uses X right and Z down, same px/m. Respect depth occlusion, no fanning out.")
+    if marks:
+        lines.append("Projected anchors in panel-local px from top left. Keep occluded points hidden.")
+        for view in views:
+            pairs = [f"{k} ({x:.1f},{y:.1f})" for k, p in marks.items() for x, y in [frame.project(view, p)]]
+            lines.append(f"{view} — " + ", ".join(pairs))
+    lines.append(
+        "Finish — fine ink, flat cel fills, one shadow, white field. Show seams, overlap order and attachments. "
+        "No dramatic lighting, cast shadows, text, guides, borders, extra views or redesign."
+    )
     return "\n".join(lines)
 
 
@@ -351,3 +372,27 @@ def register(source: Mapping[str, XY], destination: Mapping[str, XY]) -> Registr
         raise ValueError(msg)
     x, y = q - scale * p
     return Registration(scale, (float(x), float(y)))
+
+
+def reconstruct(front: Drawing, side: Drawing) -> dict[str, XYZ]:
+    """Infer shared anchors from two elevations for a held-out plan, rear or oblique check.
+
+    Match the same visible physical point, not a silhouette extremum. Height
+    is the mean of the two observations. Include both drawings in compare
+    to see their height disagreement.
+    """
+    if front.view != "front" or side.view != "side":
+        msg = "Expected front and left profile"
+        raise ValueError(msg)
+
+    def offsets(d: Drawing, key: str) -> XY:
+        u, v = d.pixels[key]
+        f = d.frame
+        return (u - f.size[0] / 2) / f.px_per_m, f.center[1] + (f.size[1] / 2 - v) / f.px_per_m
+
+    marks = {}
+    for key in sorted(front.pixels.keys() & side.pixels.keys()):
+        dx, yf = offsets(front, key)
+        neg_dz, ys = offsets(side, key)
+        marks[key] = (front.frame.center[0] + dx, (yf + ys) / 2, side.frame.center[2] - neg_dz)
+    return marks

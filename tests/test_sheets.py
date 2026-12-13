@@ -100,3 +100,26 @@ def test_repair_preserves_aspect_and_exposes_nonuniform_errors() -> None:
         sheets.register(anchors, {"heel": (0, 0)})
     with pytest.raises(ValueError, match="mirrored"):
         sheets.register(anchors, {"heel": (0, 0), "crown": (0, 100)})
+
+
+def test_head_uses_the_same_pose_without_requesting_a_body() -> None:
+    f = sheets.Frame((704, 1024), (0, 1.25, 0), 1000)
+    text = sheets.brief(f, ["back45"], sheets.targets(), "Curly hair", marks={"pin": (0.1, 1.4, 0)}, head_only=True)
+    assert "135°" in text
+    assert "pin (281.3,362.0)" in text
+    assert "wrist" not in text
+    assert "shoe depth" not in text
+
+
+def test_predict_plan_from_independently_cropped_elevations() -> None:
+    front = sheets.Frame((400, 800), (0.1, 1.4, -0.1), 1000)
+    side = sheets.Frame((320, 640), (0, 1.3, 0.03), 500)
+    a = sheets.Drawing("front", front, {"pin": (250, 400), "eye.R": (50, 420)})
+    b = sheets.Drawing("side", side, {"pin": (200, 260)})
+    marks = sheets.reconstruct(a, b)
+    assert list(marks) == ["pin"]
+    assert marks["pin"] == pytest.approx((0.15, 1.41, -0.05))
+    assert front.project("top", marks["pin"]) == pytest.approx((250, 450))
+    assert sheets.compare({"a": a, "b": b}, marks, tolerance_m=0.01)["pin"]["height_spread_m"] == pytest.approx(0.02)
+    with pytest.raises(ValueError, match="profile"):
+        sheets.reconstruct(b, a)
