@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::deform::{ControlSet, SET_PARAM};
 use super::receipt::DIGITS;
-use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint};
+use super::{CheckReport, Error, OpSpec, PartTree, diff, fingerprint};
 use crate::spec::{op, param};
 
 pub const VERIFY: OpSpec = op(
@@ -20,11 +20,11 @@ pub const VERIFY: OpSpec = op(
      (created, changed or removed), except paths a must_change glob matches, which are always allowed; must_change \
      lists globs and any that matches no changed path is missing (one matching path meets a glob); problems.max \
      bounds the problem count of check, read from the given report of new and not run here: unknown without a \
-     report, or when the report skipped poses and the count is within max; a report of another character is refused; \
-     measures bound a measure of new (min, max) or its change from old (max_change), a measure being a name from the \
-     control set or a measure value as deform_controls defines them; unknown where it cannot be measured. Changed means \
-     created, changed or removed. Locations and the summary list the first few places (the bundled top, \
-     default_thresholds) and count the rest unless detail",
+     report, one of another character, or when the report skipped poses and the count is within max; measures bound \
+     a measure of new (min, max) or its change from old (max_change), a measure being a name from the control set or \
+     a measure value as deform_controls defines them, and with no bound only report it; unknown where it cannot be \
+     measured. Changed means created, changed or removed. Locations and the summary list the first few places (the \
+     bundled top, default_thresholds) and count the rest unless detail",
     &[
         param("old", "a character").of(CHARACTER_TY),
         param("new", "a character").of(CHARACTER_TY),
@@ -47,7 +47,7 @@ pub const VERIFY: OpSpec = op(
     &[],
 )
 .returns(Ty::Object("Verdict"))
-.errors(&["invalid_input", "unknown_measure", "report_mismatch", "bundled_data"])
+.errors(&["invalid_input", "unknown_measure", "bundled_data"])
 .examples(&[
     "verdict = kata.verify(before, after, {\"must_change\": [\"body.skin/positions\"], \"measures\": [{\"measure\": \
      \"waist_width\", \"max_change\": 0.02}]}, kata.check(after))\nprint(verdict[\"summary\"])",
@@ -156,34 +156,30 @@ fn counted(mut places: Vec<String>, limit: usize, total: usize) -> Vec<String> {
     places
 }
 
-fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree, limit: usize) -> Result<Outcome, Error> {
+/// The outcome of a problems claim, and the count it was decided on when the report is of new.
+fn problems(
+    claim: &ProblemClaim,
+    check: Option<&CheckReport>,
+    new: &PartTree,
+    limit: usize,
+) -> (Outcome, Option<ProblemCount>) {
     let name = format!("problems.max {}", claim.max);
-    let Some(report) = check else {
-        return Ok(Outcome {
-            reason: Some("no check report of new was given; pass check(new)".into()),
-            ..outcome(name, Status::Unknown, Vec::new())
-        });
-    };
     let actual = fingerprint(new);
-    match &report.inputs.character {
-        Some(checked) if *checked != actual => {
-            return Err(Error::Problem(Box::new(Problem {
-                code: "report_mismatch",
-                message: format!("the check report is of character {checked}, not of new ({actual})"),
-                target: Some("check".into()),
-                expected: Some(json!(actual)),
-                actual: Some(json!(checked)),
-                suggestion: Some("run check on new and pass that report".into()),
-            })));
-        }
-        Some(_) => {}
-        None => {
-            return Ok(Outcome {
-                reason: Some("the report names no character; run check(new) again".into()),
-                ..outcome(name, Status::Unknown, Vec::new())
-            });
-        }
-    }
+    let unusable = match check.map(|report| report.inputs.character.as_ref()) {
+        None => Some("no check report of new was given; pass check(new)".to_owned()),
+        Some(None) => Some("the report names no character; run check(new) again".to_owned()),
+        Some(Some(checked)) if *checked != actual => Some(format!(
+            "the report is of character {checked}, not of new ({actual}); pass check(new)"
+        )),
+        Some(Some(_)) => None,
+    };
+    let (Some(report), None) = (check, &unusable) else {
+        let unknown = Outcome {
+            reason: unusable,
+            ..outcome(name, Status::Unknown, Vec::new())
+        };
+        return (unknown, None);
+    };
     let over = report.problems > claim.max;
     let coverage = &report.coverage;
     let skipped: Vec<&kata_check::Skip> = coverage
@@ -228,11 +224,16 @@ fn problems(claim: &ProblemClaim, check: Option<&CheckReport>, new: &PartTree, l
             Some(reason),
         )
     };
-    Ok(Outcome {
+    let count = ProblemCount {
+        count: report.problems,
+        max: claim.max,
+    };
+    let result = Outcome {
         actual: Some(json!(report.problems)),
         reason,
         ..outcome(name, status, location)
-    })
+    };
+    (result, Some(count))
 }
 
 fn sites(measure: &Measure) -> Vec<String> {
@@ -292,11 +293,6 @@ fn measured(claim: &MeasureClaim, set: &ControlSet, old: &PartTree, new: &PartTr
     {
         return Err(Error::Input(format!(
             "expect.measures {label}: min {min} is above max {max}"
-        )));
-    }
-    if claim.min.is_none() && claim.max.is_none() && claim.max_change.is_none() {
-        return Err(Error::Input(format!(
-            "expect.measures {label}: give min, max or max_change"
         )));
     }
     let mut name = format!("measure {label}");
@@ -422,12 +418,10 @@ pub fn verify(
             counted(hits.clone(), limit, hits.len()),
         ));
     }
-    if let Some(claim) = &expect.problems {
-        results.push(problems(claim, check, new, limit)?);
-    }
-    let problems = expect.problems.as_ref().zip(check).map(|(claim, report)| ProblemCount {
-        count: report.problems,
-        max: claim.max,
+    let problem_count = expect.problems.as_ref().and_then(|claim| {
+        let (result, count) = problems(claim, check, new, limit);
+        results.push(result);
+        count
     });
     for claim in expect.measures.iter().flatten() {
         results.push(measured(claim, set, old, new)?);
@@ -449,6 +443,6 @@ pub fn verify(
         claims,
         surprises,
         missing,
-        problems,
+        problems: problem_count,
     })
 }

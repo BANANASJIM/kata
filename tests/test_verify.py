@@ -85,7 +85,6 @@ def test_verify_compares_the_check_report_with_the_claimed_max(sample_glb: Path)
         ({"may_chnage": []}, "expect: unknown field `may_chnage`"),
         ({"problems": {}}, "expect: missing field `max`"),
         ({"problems": {"max": -1}}, "expect: invalid value: integer `-1`"),
-        ({"measures": [{"measure": "waist_width"}]}, "expect.measures waist_width: give min, max or max_change"),
         ({"measures": [{"measure": "waist", "max": 1}]}, "no measure waist in the control set; measures: brow.L.level"),
     ],
 )
@@ -150,11 +149,12 @@ def test_a_problems_claim_is_unknown_without_a_report_or_with_skipped_poses(samp
     assert verdict["summary"].startswith("verify: not met (0 pass, 0 fail, 1 unknown)\n  unknown problems.max 0 = 0")
 
 
-def test_verify_refuses_a_report_of_another_character(sample_glb: Path) -> None:
+def test_a_report_of_another_character_leaves_the_problems_claim_unknown(sample_glb: Path) -> None:
     old, _ = kata.load(sample_glb)
-    with pytest.raises(kata.KataError, match="the check report is of character") as caught:
-        kata.verify(old, crossed(sample_glb), {"problems": {"max": 0}}, kata.check(old, poses=POSES))
-    assert (caught.value.code, caught.value.target) == ("report_mismatch", "check")
+    verdict = kata.verify(old, crossed(sample_glb), {"problems": {"max": 0}}, kata.check(old, poses=POSES))
+    (result,) = verdict["results"]
+    assert (verdict["met"], verdict["problems"], result["status"]) == (False, None, "unknown")
+    assert result["reason"].startswith("the report is of character")
     stale = kata.check(old, poses=POSES)
     del stale["inputs"]["character"]
     (result,) = kata.verify(old, old, {"problems": {"max": 0}}, stale)["results"]
@@ -171,10 +171,12 @@ def test_measure_claims_bound_a_value_or_its_change() -> None:
             {"measure": "waist_width", "min": 0, "max": 10},
             {"measure": {"height": {"joint": "head"}}, "min": 0},
             {"measure": {"height": {"joint": "nope"}}, "min": 0},
+            {"measure": "waist_width"},
         ]
     }
     results = kata.verify(old, new, expect)["results"]
-    assert [r["status"] for r in results] == ["fail", "pass", "pass", "unknown"]
+    assert [r["status"] for r in results] == ["fail", "pass", "pass", "unknown", "pass"]
+    assert results[4]["actual"] == results[1]["actual"]
     assert results[0]["actual"][0] == was
     assert results[0]["location"]
     assert all("/" in site for site in results[0]["location"])

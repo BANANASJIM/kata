@@ -111,10 +111,6 @@ pub const ERRORS: &[(&str, &str)] = &[
         "refused while something still refers to it; remove or replace the user first",
     ),
     (
-        "report_mismatch",
-        "a check report of another character than the one given",
-    ),
-    (
         "bundled_data",
         "a bundled asset failed to parse; a bug in Kata, not in the call",
     ),
