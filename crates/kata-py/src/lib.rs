@@ -1036,7 +1036,7 @@ impl Render {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None))]
+#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None, lighting=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
@@ -1052,6 +1052,7 @@ fn render(
     backend: Option<&str>,
     mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
+    lighting: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
     let recipe = recipe_value(recipe)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
@@ -1064,6 +1065,7 @@ fn render(
         crop,
         backend: backend_value(backend)?,
         mapping: from_python_opt(mapping, "mapping")?,
+        lighting: from_python_opt(lighting, "lighting")?,
     };
     let inner = py
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))

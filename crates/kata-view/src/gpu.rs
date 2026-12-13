@@ -13,14 +13,14 @@ use serde::Serialize;
 use wgpu::util::{BufferInitDescriptor, DeviceExt, TextureDataOrder};
 
 use crate::Error;
-use crate::recipe::{Backend, Camera, Lens, Options, Shading};
+use crate::light::{LIGHTS, Lit};
+use crate::recipe::{Backend, Camera, Lens, Options};
 use crate::scene::Scene;
 
 const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-pub const LIGHTS: usize = 4;
 const ATTACHMENT_BYTES: [u32; 3] = [8, 16, 8];
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,15 +80,15 @@ fn context(backend: Backend) -> Result<Context, Error> {
 
 static CONTEXTS: Mutex<BTreeMap<Backend, Context>> = Mutex::new(BTreeMap::new());
 
-pub fn draw(
-    tree: &PartTree,
-    scene: &Scene,
-    camera: &Camera,
-    options: &Options,
-    size: [u32; 2],
-) -> Result<Drawn, Error> {
+pub struct View<'a> {
+    pub camera: &'a Camera,
+    pub lit: &'a Lit,
+    pub size: [u32; 2],
+}
+
+pub fn draw(tree: &PartTree, scene: &Scene, view: &View, options: &Options) -> Result<Drawn, Error> {
     with_context(options.backend, |context| {
-        draw_with(context, tree, scene, camera, options, size)
+        draw_with(context, tree, scene, view, options)
     })
 }
 
@@ -107,10 +107,10 @@ fn draw_with(
     context: &Context,
     tree: &PartTree,
     scene: &Scene,
-    camera: &Camera,
+    view: &View,
     options: &Options,
-    size: [u32; 2],
 ) -> Result<Drawn, Error> {
+    let View { camera, lit, size } = *view;
     let device = &context.device;
     let layouts = Layouts::new(device);
     let module = module(device);
@@ -131,7 +131,7 @@ fn draw_with(
     let everything: Vec<usize> = (0..blended.len()).collect();
     let solid: Vec<usize> = everything.iter().copied().filter(|&part| !blended[part]).collect();
     let layered = blend_order(scene, camera, &blended);
-    let camera_group = camera_group(device, &layouts.camera, camera, &options.shading)?;
+    let camera_group = camera_group(device, &layouts.camera, camera, lit);
     let materials = material_groups(context, &layouts.material, tree, scene, options)?;
     let (vertices, indices, draws) = geometry(device, scene);
     let [width, height] = size;
@@ -402,46 +402,38 @@ fn uniform(device: &wgpu::Device, values: &[f32]) -> wgpu::Buffer {
     })
 }
 
-fn camera_group(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    camera: &Camera,
-    shading: &Shading,
-) -> Result<wgpu::BindGroup, Error> {
-    if shading.lights.len() > LIGHTS {
-        return Err(Error::Lights {
-            count: shading.lights.len(),
-            max: LIGHTS,
-        });
-    }
+fn camera_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, camera: &Camera, lit: &Lit) -> wgpu::BindGroup {
     let perspective = matches!(camera.lens, Lens::Perspective { .. });
-    let [right, up, back] = [camera.right, camera.up, camera.forward.map(|value| -value)].map(Vec3::from);
     let mut values = camera.matrix().to_cols_array().to_vec();
     for vector in [camera.eye, camera.forward] {
         values.extend([vector[0], vector[1], vector[2], 0.0]);
     }
     for slot in 0..LIGHTS {
-        values.extend(shading.lights.get(slot).map_or([0.0; 4], |light| {
+        values.extend(lit.lights.get(slot).map_or([0.0; 4], |light| {
             let [x, y, z] = light.direction;
-            let [x, y, z] = (right * x + up * y + back * z).normalize().to_array();
             [x, y, z, light.intensity]
         }));
     }
-    values.extend([
-        shading.ambient,
-        f32::from(u8::from(perspective)),
-        camera.near,
-        camera.far,
-    ]);
+    for slot in 0..LIGHTS {
+        let [r, g, b] = lit.lights.get(slot).map_or([0.0; 3], |light| light.color);
+        values.extend([r, g, b, 0.0]);
+    }
+    let ambient = lit.ambient.color.map(|channel| channel * lit.ambient.intensity);
+    values.extend([ambient[0], ambient[1], ambient[2], 0.0]);
+    values.extend(lit.rim.map_or([0.0, 0.0, 0.0, 1.0], |rim| {
+        let [r, g, b] = rim.color.map(|channel| channel * rim.intensity);
+        [r, g, b, rim.power]
+    }));
+    values.extend([0.0, f32::from(u8::from(perspective)), camera.near, camera.far]);
     let buffer = uniform(device, &values);
-    Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
             resource: buffer.as_entire_binding(),
         }],
-    }))
+    })
 }
 
 fn base_texture(material: &Material) -> Option<&TextureRef> {

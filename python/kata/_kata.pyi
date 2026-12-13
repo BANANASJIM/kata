@@ -509,6 +509,7 @@ def render(
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
     channels: Sequence[str] | None = None,
+    lighting: str | Mapping[str, Any] | None = None,
 ) -> Render: ...
 def render_video(
     character: Character

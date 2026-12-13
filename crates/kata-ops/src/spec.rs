@@ -642,9 +642,12 @@ pub const OPS: &[OpSpec] = &[
                  {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round \
                  the bone, so every angle has the same magnification}, margin, isolate, clay: true draws neutral \
                  shading with no textures or toon, hide: [PATH or glob like hair.* to leave out, with everything \
-                 under it], highlight: [check findings to colour by kind, with a legend]}, or {base: NAME, ...fields \
-                 to change}; geometry nearer than near is clipped; a bone resolves through mapping or as a joint \
-                 name to the bounds of the vertices mainly skinned to that joint",
+                 under it], highlight: [check findings to colour by kind, with a legend], lighting: as the lighting \
+                 argument, outline: {unit: screen_ratio | world_mm, scale}, how this camera will scale outline \
+                 widths (kept for the outline pass, not drawn yet)}, or {base: NAME, ...fields to change}; geometry \
+                 nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
+                 the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
+                 judging a character, lit by the character lighting",
             )
             .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")])),
             param("pose", "a pose to apply first, as for pose")
@@ -709,6 +712,21 @@ pub const OPS: &[OpSpec] = &[
                  the CLI writes one PNG, chosen with --channel",
             )
             .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "normal", "id"])))
+            .optional()
+            .keyword(),
+            param(
+                "lighting",
+                "a name from default_recipes()[\"options\"][\"lighting\"], or a value {lights: [{frame: head | body \
+                 | camera, direction: [x, y, z] | {yaw, pitch} in degrees, color: linear RGB, intensity}], ambient: \
+                 {color, intensity}, rim: {color, intensity, power} (optional, a Fresnel rim), time, seed}; a light \
+                 turns with its frame: head and body follow the joints default_recipes()[\"options\"][\"frames\"] \
+                 names in the posed character, with right, up and forward its rest-pose +X, +Y and +Z; camera has \
+                 right, up and forward toward the viewer; yaw turns toward right and pitch toward up; a missing \
+                 head falls back to body, then camera, and the summary's defaults say so; nothing casts shadows; \
+                 None keeps the recipe's, or the bundled one; the summary's lighting gives each light's world \
+                 direction",
+            )
+            .of(Ty::Union(&[Ty::Str, Ty::Object("Lighting")]))
             .optional()
             .keyword(),
         ],
@@ -828,7 +846,7 @@ pub const OPS: &[OpSpec] = &[
     .errors(&["bundled_data"]),
     op(
         "default_recipes",
-        "The bundled camera recipes and render options (size, backend, shading) that render uses",
+        "The bundled camera recipes and render options (size, backend, shading, lighting, frames) that render uses",
         &[],
         &[],
     )

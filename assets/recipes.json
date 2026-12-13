@@ -3,17 +3,32 @@
     "size": [1024, 1024],
     "backend": "auto",
     "shading": {
-      "lights": [
-        {"direction": [-0.4, 0.6, 0.7], "intensity": 0.85},
-        {"direction": [0.7, 0.1, 0.6], "intensity": 0.25},
-        {"direction": [0.2, 0.6, -0.8], "intensity": 0.35}
-      ],
-      "ambient": 0.35,
+      "lighting": "studio",
       "base": [0.8, 0.8, 0.8],
       "clay": [0.62, 0.62, 0.62],
       "background": [0.4, 0.4, 0.4],
       "blend_pick": 0.5
     },
+    "lighting": {
+      "studio": {
+        "lights": [
+          {"frame": "camera", "direction": [-0.4, 0.6, 0.7], "color": [1, 1, 1], "intensity": 0.85},
+          {"frame": "camera", "direction": [0.7, 0.1, 0.6], "color": [1, 1, 1], "intensity": 0.25},
+          {"frame": "camera", "direction": [0.2, 0.6, -0.8], "color": [1, 1, 1], "intensity": 0.35}
+        ],
+        "ambient": {"color": [1, 1, 1], "intensity": 0.35},
+        "time": 0,
+        "seed": 0
+      },
+      "character": {
+        "lights": [{"frame": "head", "direction": {"yaw": 30, "pitch": 40}, "color": [1, 1, 1], "intensity": 1}],
+        "ambient": {"color": [1, 1, 1], "intensity": 0.15},
+        "rim": {"color": [1, 1, 1], "intensity": 0.15, "power": 4},
+        "time": 0,
+        "seed": 0
+      }
+    },
+    "frames": {"head": "head", "body": "pelvis"},
     "highlight": {
       "colors": {
         "intersection": [0.95, 0.15, 0.15],
@@ -27,6 +42,8 @@
     }
   },
   "recipes": {
+    "closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1, "lighting": "character", "outline": {"unit": "screen_ratio", "scale": 1}},
+    "gameplay": {"direction": [0.4, 0.35, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 45}}, "near": 0.01, "target": "whole", "margin": 2, "lighting": "character", "outline": {"unit": "screen_ratio", "scale": 1}},
     "front": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "back": {"direction": [0, 0, -1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},
     "left": {"direction": [1, 0, 0], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05},

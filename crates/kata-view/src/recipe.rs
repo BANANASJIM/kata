@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::camera::rh::proj::directx::{orthographic, perspective};
 use glam::camera::rh::view::look_to_mat4;
 use glam::{Mat4, Vec3, Vec4};
-use kata_model::SemanticPath;
+use kata_model::{OutlineUnit, SemanticPath};
 use serde::{Deserialize, Serialize};
 
 use crate::{Error, Overlay};
@@ -25,6 +25,81 @@ pub struct Recipe {
     pub hide: Vec<String>,
     #[serde(default, skip_serializing)]
     pub highlight: Vec<Mark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<LightingChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<OutlineScale>,
+}
+
+/// A lighting by its name in `options.lighting`, or given in full.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LightingChoice {
+    Named(String),
+    Given(Lighting),
+}
+
+/// The character light rig: directional lights that follow a frame, a flat ambient and an optional Fresnel rim.
+/// Nothing casts shadows; shadow shapes come from the shading.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lighting {
+    pub lights: Vec<Light>,
+    pub ambient: Glow,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rim: Option<Rim>,
+    pub time: f32,
+    pub seed: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Light {
+    pub frame: Frame,
+    pub direction: Aim,
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+/// Toward the light in a frame's (right, up, forward) axes, as a vector or as yaw toward right and pitch toward up.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Aim {
+    Vector([f32; 3]),
+    Angles { yaw: f32, pitch: f32 },
+}
+
+/// What a light turns with: the head joint, the body joint, or the camera, whose forward points at the viewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Frame {
+    Head,
+    Body,
+    Camera,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Glow {
+    pub color: [f32; 3],
+    pub intensity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rim {
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub power: f32,
+}
+
+/// How a camera scales outline widths: `screen_ratio` keeps their pixel width over distance and field of view,
+/// `world_mm` keeps their size on the model. Kept for the outline pass.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineScale {
+    pub unit: OutlineUnit,
+    pub scale: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,20 +146,13 @@ pub enum Backend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shading {
-    pub lights: Vec<Light>,
-    pub ambient: f32,
+    /// The lighting a recipe that names none uses.
+    pub lighting: String,
     pub base: [f32; 3],
     pub clay: [f32; 3],
     pub background: [f32; 3],
     /// Opacity a BLEND texel needs for the geometry pass (ID, normal, depth) to see it.
     pub blend_pick: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Light {
-    pub direction: [f32; 3],
-    pub intensity: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -105,6 +173,9 @@ pub struct Options {
     #[serde(default)]
     pub backend: Backend,
     pub shading: Shading,
+    pub lighting: BTreeMap<String, Lighting>,
+    /// The joint, by Kata standard name, that each frame follows.
+    pub frames: BTreeMap<Frame, String>,
     pub highlight: Highlight,
 }
 

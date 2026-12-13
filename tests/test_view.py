@@ -125,7 +125,7 @@ def test_bad_inputs_say_what_to_do(sample_glb: Path) -> None:
             "front",
             at=(0, 0, 0),
         )
-    with pytest.raises(ValueError, match="no recipe nope; bundled: back, detail"):
+    with pytest.raises(ValueError, match="no recipe nope; bundled: back, closeup, detail"):
         draw(
             character,
             "nope",
@@ -191,9 +191,11 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
         "--size=[32,32]",
         "--part=hair",
         "--backend=cpu",
+        "--lighting=character",
     )
     assert out.read_bytes().startswith(PNG_MAGIC)
     assert summary["size"] == [32, 32]
+    assert (summary["lighting"]["name"], summary["lighting"]["lights"][0]["frame"]) == ("character", "head")
     assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
     assert summary["adapter"]["kind"] == "Cpu"
     header = out.read_bytes()

@@ -382,6 +382,7 @@ const VERBS: &[Verb] = &[
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
+            "lighting",
         ],
     },
     Verb {
@@ -1122,6 +1123,7 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         crop: json_flag(flags, "crop")?,
         backend: named(flags, "backend")?,
         mapping: json_flag(flags, "mapping")?,
+        lighting: name_or_json(flags, "lighting")?,
     };
     let channel = flags
         .get("channel")
@@ -1311,6 +1313,17 @@ fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe
         kata_ops::recipe(text)?
     };
     Ok(Some(recipe))
+}
+
+/// A name, or a value inline or in a file.
+fn name_or_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    match flags.get(flag) {
+        Some(text) if !inline(text) && !Path::new(text).is_file() => Ok(Some(kata_ops::from_json(
+            &format!("--{flag}"),
+            &json!(text).to_string(),
+        )?)),
+        _ => json_flag(flags, flag),
+    }
 }
 
 /// Inline when it looks like JSON (an object, array, string or scalar), else a file.

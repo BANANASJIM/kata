@@ -657,6 +657,7 @@ pub struct Overrides {
     pub crop: Option<[u32; 4]>,
     pub backend: Option<Backend>,
     pub mapping: Option<Mapping>,
+    pub lighting: Option<kata_view::LightingChoice>,
 }
 
 #[derive(serde::Deserialize)]
@@ -710,7 +711,10 @@ pub fn view_through(
     camera: Option<&kata_view::Camera>,
 ) -> Result<Render, Error> {
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
-    let mut defaults = vec!["shading: the bundled light, ambient, base and background".to_owned()];
+    let mut defaults = vec!["shading: the bundled base and background".to_owned()];
+    if recipe.lighting.is_none() && overrides.lighting.is_none() {
+        defaults.push(format!("lighting: {} (bundled)", options.shading.lighting));
+    }
     if overrides.size.is_none() {
         defaults.push(format!("size: {:?} (bundled)", options.size));
     }
@@ -721,6 +725,7 @@ pub fn view_through(
     options.crop = overrides.crop.or(options.crop);
     options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
+    recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
     recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
         (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
         (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
@@ -766,9 +771,33 @@ pub fn view_through(
             (path, kata_view::Geometry { positions, normals })
         })
         .collect();
-    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, camera)?;
+    let mapping = overrides.mapping.as_ref().unwrap_or(&tree.mapping);
+    let setup = kata_view::Setup {
+        camera,
+        frames: frames(tree, &options.frames, mapping),
+    };
+    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
+    defaults.append(&mut render.defaults);
     render.defaults = defaults;
     Ok(render)
+}
+
+/// The posed world axes of each frame's joint: its rest model axes carried by the joint's skinning.
+fn frames(tree: &PartTree, joints: &BTreeMap<kata_view::Frame, String>, mapping: &Mapping) -> kata_view::Frames {
+    let Some(skeleton) = &tree.skeleton else {
+        return kata_view::Frames::new();
+    };
+    let worlds = kata_kernel::world_matrices(skeleton);
+    joints
+        .iter()
+        .filter_map(|(frame, bone)| {
+            let joint = mapping.bones.get(bone).map_or(bone.as_str(), String::as_str);
+            let index = skeleton.names.iter().position(|name| name == joint)?;
+            let skinning = kata_kernel::matrix(&worlds[index]) * kata_kernel::matrix(&skeleton.inverse_binds[index]);
+            let axis = |axis: glam::Vec3| skinning.transform_vector3(axis).normalize().to_array();
+            Some((*frame, [axis(glam::Vec3::X), axis(glam::Vec3::Y), axis(glam::Vec3::Z)]))
+        })
+        .collect()
 }
 
 fn bone_bounds(

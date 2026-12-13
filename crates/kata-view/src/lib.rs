@@ -2,6 +2,7 @@ mod canvas;
 mod gpu;
 mod highlight;
 mod image;
+mod light;
 mod recipe;
 mod review;
 mod scene;
@@ -14,8 +15,10 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use gpu::Adapter;
+pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
 pub use recipe::{
-    Backend, Camera, Highlight, Lens, Light, Mark, Options, Projection, Recipe, Shading, Shape, Site, Target,
+    Aim, Backend, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options, OutlineScale,
+    Projection, Recipe, Rim, Shading, Shape, Site, Target,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -36,6 +39,8 @@ pub enum Error {
     Highlight { kind: String, known: String },
     #[error("{count} lights are more than the renderer holds, {max}")]
     Lights { count: usize, max: usize },
+    #[error("no lighting {name}; options.lighting names: {known}; or give a lighting value")]
+    Lighting { name: String, known: String },
     #[error("target bone {0} was not resolved to bounds; the caller resolves bones through the skeleton")]
     Unresolved(String),
     #[error(
@@ -110,6 +115,7 @@ pub struct Render {
     pub parts: Vec<SemanticPath>,
     pub hidden: Vec<SemanticPath>,
     pub highlights: Vec<Tally>,
+    pub lit: Lit,
     pub pixels: Vec<usize>,
     pub losses: Vec<String>,
     pub defaults: Vec<String>,
@@ -126,16 +132,24 @@ pub fn render(
     recipe: &Recipe,
     options: &Options,
 ) -> Result<Render, Error> {
-    render_through(tree, geometry, recipe, options, None)
+    render_through(tree, geometry, recipe, options, &Setup::default())
 }
 
-/// Like [`render`], but from `camera` when given, so two renders compare pixel for pixel; its far plane follows the scene.
+/// What the caller resolves beyond the recipe.
+#[derive(Clone, Debug, Default)]
+pub struct Setup<'a> {
+    /// Draw from this camera, so two renders compare pixel for pixel; its far plane follows the scene.
+    pub camera: Option<&'a Camera>,
+    pub frames: Frames,
+}
+
+/// Like [`render`], with what [`Setup`] gives.
 pub fn render_through(
     tree: &PartTree,
     geometry: &BTreeMap<SemanticPath, Geometry>,
     recipe: &Recipe,
     options: &Options,
-    camera: Option<&Camera>,
+    setup: &Setup,
 ) -> Result<Render, Error> {
     let [width, height] = options.size;
     let window = options.crop.unwrap_or([0, 0, width, height]);
@@ -145,12 +159,31 @@ pub fn render_through(
         return Err(Error::Window(options.size, options.crop));
     }
     let scene = Scene::new(tree, geometry, recipe)?;
-    let mut camera = match camera {
+    let mut camera = match setup.camera {
         Some(camera) => *camera,
         None => Camera::fit(recipe, scene.shape, options.size, window)?,
     };
     camera.far = scene.far(&camera);
-    let drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
+    let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
+    let view = gpu::View {
+        camera: &camera,
+        lit: &lit,
+        size: [crop_width, crop_height],
+    };
+    let drawn = gpu::draw(tree, &scene, &view, options)?;
+    let defaults = lit
+        .lights
+        .iter()
+        .enumerate()
+        .filter(|(_, light)| light.frame != light.asked)
+        .map(|(index, light)| {
+            format!(
+                "lighting.lights[{index}].frame: {}, as the character has no {} joint",
+                serde_json::json!(light.frame),
+                serde_json::json!(light.asked)
+            )
+        })
+        .collect();
     let background = options.shading.background.map(image::byte);
     let mut color: Vec<[u8; 4]> = drawn
         .linear
@@ -189,9 +222,10 @@ pub fn render_through(
         parts,
         hidden: scene.hidden,
         highlights,
+        lit,
         pixels,
         losses,
-        defaults: Vec::new(),
+        defaults,
         color,
         linear: drawn.linear,
         depth: drawn
@@ -219,6 +253,7 @@ pub struct Summary<'a> {
     pub parts: Vec<PartPixels<'a>>,
     pub hidden: &'a [SemanticPath],
     pub highlights: &'a [Tally],
+    pub lighting: &'a Lit,
     pub defaults: &'a [String],
     pub losses: &'a [String],
 }
@@ -246,6 +281,7 @@ impl Render {
                 .collect(),
             hidden: &self.hidden,
             highlights: &self.highlights,
+            lighting: &self.lit,
             defaults: &self.defaults,
             losses: &self.losses,
         }

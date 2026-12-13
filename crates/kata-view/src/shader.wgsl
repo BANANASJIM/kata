@@ -4,7 +4,12 @@ struct Camera {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     forward: vec4<f32>,
+    // world direction toward each light and its intensity; its colour; ambient colour; rim colour and power;
+    // perspective flag, near and far
     lights: array<vec4<f32>, LIGHTS>,
+    colors: array<vec4<f32>, LIGHTS>,
+    ambient: vec4<f32>,
+    rim: vec4<f32>,
     params: vec4<f32>,
 }
 
@@ -99,20 +104,23 @@ fn color_main(in: Varying) -> @location(0) vec4<f32> {
     let view = select(camera.forward.xyz, normalize(in.world - camera.eye.xyz), camera.params.y > 0.5);
     let facing = select(normal, -normal, dot(normal, view) > 0.0);
     var lit = 0.0;
-    var lit_front = 0.0;
+    var lit_front = vec3<f32>(0.0);
     for (var slot = 0u; slot < LIGHTS; slot++) {
         let light = camera.lights[slot];
         let along = dot(facing, light.xyz) * light.w;
         lit += along;
-        lit_front += max(along, 0.0);
+        lit_front += max(along, 0.0) * camera.colors[slot].rgb;
     }
-    var rgb = base.rgb * mix(camera.params.x, 1.0, min(lit_front, 1.0));
+    var rgb = base.rgb * mix(camera.ambient.rgb, vec3<f32>(1.0), min(lit_front, vec3<f32>(1.0)));
     if material.shade.w > 0.5 {
         let start = material.params.x;
         let end = material.params.y;
         let step = select(clamp((lit - start) / (end - start), 0.0, 1.0), select(0.0, 1.0, lit >= start), end <= start);
         let shade = material.shade.rgb * textureSampleLevel(shade_texture, shade_sampler, in.uv, 0.0).rgb;
         rgb = mix(shade, base.rgb, step);
+    }
+    if material.params.z < 0.5 {
+        rgb += camera.rim.rgb * pow(1.0 - clamp(dot(facing, -view), 0.0, 1.0), camera.rim.w);
     }
     return vec4<f32>(rgb, select(1.0, base.a, u32(material.params.w) == 2u));
 }
