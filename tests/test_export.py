@@ -15,24 +15,24 @@ PNG = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8D
 TOOLS = Path(__file__).parent.parent / "tools"
 
 JOINTS = {
-    "hips": ("Hips", None, [0.0, 1.0, 0.0]),
-    "spine": ("Spine", "hips", [0.0, 0.2, 0.0]),
-    "upperChest": ("UpperChest", "spine", [0.0, 0.1, 0.0]),
+    "pelvis": ("Hips", None, [0.0, 1.0, 0.0]),
+    "spine": ("Spine", "pelvis", [0.0, 0.2, 0.0]),
+    "upper_chest": ("UpperChest", "spine", [0.0, 0.1, 0.0]),
     "head": ("Head", "spine", [0.0, 0.5, 0.0]),
-    "leftUpperArm": ("UpperArm.L", "spine", [0.2, 0.4, 0.0]),
-    "leftLowerArm": ("LowerArm.L", "leftUpperArm", [0.3, 0.0, 0.0]),
-    "leftHand": ("Hand.L", "leftLowerArm", [0.3, 0.0, 0.0]),
-    "rightUpperArm": ("UpperArm.R", "spine", [-0.2, 0.4, 0.0]),
-    "rightLowerArm": ("LowerArm.R", "rightUpperArm", [-0.3, 0.0, 0.0]),
-    "rightHand": ("Hand.R", "rightLowerArm", [-0.3, 0.0, 0.0]),
-    "leftUpperLeg": ("Thigh.L", "hips", [0.1, -0.05, 0.0]),
-    "leftLowerLeg": ("Shin.L", "leftUpperLeg", [0.0, -0.45, 0.0]),
-    "leftFoot": ("Foot.L", "leftLowerLeg", [0.0, -0.45, 0.0]),
-    "rightUpperLeg": ("Thigh.R", "hips", [-0.1, -0.05, 0.0]),
-    "rightLowerLeg": ("Shin.R", "rightUpperLeg", [0.0, -0.45, 0.0]),
-    "rightFoot": ("Foot.R", "rightLowerLeg", [0.0, -0.45, 0.0]),
+    "upper_arm.L": ("UpperArm.L", "spine", [0.2, 0.4, 0.0]),
+    "forearm.L": ("LowerArm.L", "upper_arm.L", [0.3, 0.0, 0.0]),
+    "hand.L": ("Hand.L", "forearm.L", [0.3, 0.0, 0.0]),
+    "upper_arm.R": ("UpperArm.R", "spine", [-0.2, 0.4, 0.0]),
+    "forearm.R": ("LowerArm.R", "upper_arm.R", [-0.3, 0.0, 0.0]),
+    "hand.R": ("Hand.R", "forearm.R", [-0.3, 0.0, 0.0]),
+    "thigh.L": ("Thigh.L", "pelvis", [0.1, -0.05, 0.0]),
+    "shin.L": ("Shin.L", "thigh.L", [0.0, -0.45, 0.0]),
+    "foot.L": ("Foot.L", "shin.L", [0.0, -0.45, 0.0]),
+    "thigh.R": ("Thigh.R", "pelvis", [-0.1, -0.05, 0.0]),
+    "shin.R": ("Shin.R", "thigh.R", [0.0, -0.45, 0.0]),
+    "foot.R": ("Foot.R", "shin.R", [0.0, -0.45, 0.0]),
 }
-BONES = {bone: joint for bone, (joint, _, _) in JOINTS.items() if bone != "upperChest"}
+BONES = {bone: joint for bone, (joint, _, _) in JOINTS.items() if bone != "upper_chest"}
 META = {"name": "Synthetic", "authors": ["tests"]}
 
 MATERIAL = {
@@ -142,7 +142,7 @@ def test_material_errors_say_what_is_valid(call: Callable[[kata.Character], obje
 
 def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
     character = humanoid()
-    expressions = {"blink": [{"part": "head.face", "morph": "blink", "weight": 1.0}]}
+    expressions = {"eye.blink": [{"part": "head.face", "morph": "blink", "weight": 1.0}]}
     data, manifest = kata.export(character, "vrm1", {"bones": BONES, "expressions": expressions}, META)
     vrm = tmp_path / "out.vrm"
     vrm.write_bytes(data)
@@ -159,14 +159,18 @@ def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
         "attributes: _face_source; regions: scalp"
     ]
     back, report = kata.load(vrm)
-    assert 'dropped extensions ["VRMC_vrm"]' in report.losses
+    assert back.mapping == {"bones": BONES, "expressions": expressions}
+    assert [loss for loss in report.losses if "VRMC_vrm" in loss] == [
+        "dropped VRMC_vrm meta: Kata keeps the humanoid, expressions and materials"
+    ]
     assert back.materials["skin"]["mtoon"]["outlineWidthMode"] == "worldCoordinates"
 
 
 def test_export_names_missing_bones_and_fixes() -> None:
-    bones = {bone: joint for bone, joint in BONES.items() if bone not in {"hips", "leftHand"}}
+    bones = {bone: joint for bone, joint in BONES.items() if bone not in {"pelvis", "hand.L"}}
     with pytest.raises(
-        ValueError, match=r"missing required vrm1 humanoid bones: hips, leftHand; .*joints: Hips, Spine"
+        ValueError,
+        match=r"missing required vrm1 humanoid bones: pelvis \(hips\), hand.L \(leftHand\); .*joints: Hips, Spine",
     ):
         kata.export(humanoid(), "vrm1", {"bones": bones}, META)
 
@@ -174,18 +178,17 @@ def test_export_names_missing_bones_and_fixes() -> None:
 @pytest.mark.parametrize(
     ("mapping", "meta", "message"),
     [
-        ({"bones": {**BONES, "tail": "Head"}}, META, "unknown vrm1 humanoid bones: tail; bones: hips, spine"),
-        ({"bones": {**BONES, "chest": "Chest"}}, META, "joints the skeleton does not have: Chest"),
+        ({"bones": {**BONES, "chest": "Chest"}}, META, "joints the skeleton does not have: chest -> Chest"),
         ({"bones": {**BONES, "chest": "Spine"}}, META, "joint Spine is mapped to chest and spine"),
-        ({"bones": {**BONES, "upperChest": "UpperChest"}}, META, "upperChest needs its parent chest"),
+        ({"bones": {**BONES, "upper_chest": "UpperChest"}}, META, r"upper_chest \(upperChest\) needs its parent chest"),
         ({"bones": BONES}, {"name": "x"}, "meta needs authors"),
         (
-            {"bones": BONES, "expressions": {"aa": [{"part": "head.face", "morph": "x", "weight": 1}]}},
+            {"bones": BONES, "expressions": {"mouth.aa": [{"part": "head.face", "morph": "x", "weight": 1}]}},
             META,
             "morphs: blink",
         ),
         (
-            {"bones": BONES, "expressions": {"aa": [{"part": "face", "morph": "x", "weight": 1}]}},
+            {"bones": BONES, "expressions": {"mouth.aa": [{"part": "face", "morph": "x", "weight": 1}]}},
             META,
             "parts: head.face",
         ),
@@ -205,7 +208,7 @@ def test_profile_is_data(tmp_path: Path) -> None:
         bone["required"] |= bone["name"] == "chest"
     custom = tmp_path / "strict.json"
     custom.write_text(json.dumps(profile))
-    with pytest.raises(ValueError, match="missing required vrm1 humanoid bones: chest"):
+    with pytest.raises(ValueError, match=r"missing required vrm1 humanoid bones: chest \(chest\)"):
         kata.export(humanoid(), str(custom), {"bones": BONES}, META)
 
 
@@ -242,8 +245,8 @@ def with_skeleton_change(character: kata.Character, **changes: object) -> kata.C
 
 def test_export_checks_hierarchy_and_scale_against_the_skeleton() -> None:
     character = humanoid()
-    swapped = {**BONES, "leftHand": "Hand.R", "rightHand": "Hand.L"}
-    with pytest.raises(ValueError, match=r"humanoid bone leftHand .* must be below leftLowerArm"):
+    swapped = {**BONES, "hand.L": "Hand.R", "hand.R": "Hand.L"}
+    with pytest.raises(ValueError, match=r"humanoid bone hand.L \(leftHand\) .* must be below forearm.L"):
         kata.export(character, "vrm1", {"bones": swapped}, META)
     skeleton = character.skeleton
     assert skeleton is not None
@@ -268,16 +271,16 @@ def test_export_type_checks_meta(meta: dict[str, Any], message: str) -> None:
 
 
 def test_manifest_reports_defaults_and_suspect_weights() -> None:
-    expressions = {"blink": [{"part": "head.face", "morph": "blink", "weight": 2.0}]}
+    expressions = {"eye.blink": [{"part": "head.face", "morph": "blink", "weight": 2.0}]}
     _, manifest = kata.export(humanoid(), "vrm1", {"bones": BONES, "expressions": expressions}, META)
     by_subject = {entry["subject"]: entry for entry in manifest}
     assert by_subject["not written"]["note"].startswith("springBone, lookAt, firstPerson")
-    assert by_subject["expression blink"]["kind"] == "suspect"
+    assert by_subject["expression eye.blink"]["kind"] == "suspect"
     assert "pbrMetallicRoughness.metallicFactor" in by_subject["material skin"]["note"]
     assert "mtoon.shadingToonyFactor" in by_subject["material skin"]["note"]
 
 
-TURN_AROUND = {"name": "turn", "bones": {"hips": {"axis": [0, 1, 0], "degrees": 180}}}
+TURN_AROUND = {"name": "turn", "bones": {"pelvis": {"axis": [0, 1, 0], "degrees": 180}}}
 
 
 @pytest.mark.parametrize(("facing", "x"), [("+Z", 1), ("-Z", -1)])
@@ -286,8 +289,8 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
     down = {
         "name": "a_pose",
         "bones": {
-            "leftUpperArm": {"axis": [0, 0, 1], "degrees": -40},
-            "rightUpperArm": {"axis": [0, 0, 1], "degrees": 40},
+            "upper_arm.L": {"axis": [0, 0, 1], "degrees": -40},
+            "upper_arm.R": {"axis": [0, 0, 1], "degrees": 40},
         },
     }
     start = humanoid() if facing == "+Z" else kata.bake_rest_pose(humanoid(), TURN_AROUND, mapping)
@@ -295,8 +298,8 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
     data, manifest = kata.export(a_pose, "vrm1", mapping, META)
     (rest,) = [entry for entry in manifest if entry["subject"] == "rest pose"]
     assert rest["kind"] == "converted"
-    assert "leftUpperArm 40.0, rightUpperArm 40.0;" in rest["note"]
-    assert rest["note"].endswith("not aimed, as the mapping names no bone they point toward: leftHand, rightHand")
+    assert "upper_arm.L 40.0, upper_arm.R 40.0;" in rest["note"]
+    assert rest["note"].endswith("not aimed, as the mapping names no bone they point toward: hand.L, hand.R")
     vrm = tmp_path / "out.vrm"
     vrm.write_bytes(data)
     validate(vrm)
@@ -314,8 +317,8 @@ def test_vrm_export_turns_an_a_pose_rest_to_the_t_pose_and_says_so(tmp_path: Pat
 @pytest.mark.parametrize(("across", "expected"), [([0, 0, 0.02], []), ([0, 0.02, 0], ["suspect"])])
 def test_vrm_export_flags_a_palm_off_the_t_pose(across: list[float], expected: list[str]) -> None:
     hand = {
-        "leftIndexProximal": ("Index.L", "leftHand", [0.08 + across[0], across[1], across[2]]),
-        "leftLittleProximal": ("Little.L", "leftHand", [0.08 - across[0], -across[1], -across[2]]),
+        "finger.L.index.01": ("Index.L", "hand.L", [0.08 + across[0], across[1], across[2]]),
+        "finger.L.little.01": ("Little.L", "hand.L", [0.08 - across[0], -across[1], -across[2]]),
     }
     bones = {**BONES, **{bone: joint for bone, (joint, _, _) in hand.items()}}
     _, manifest = kata.export(humanoid({**JOINTS, **hand}), "vrm1", {"bones": bones}, META)

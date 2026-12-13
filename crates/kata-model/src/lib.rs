@@ -1,5 +1,7 @@
 mod material;
 mod path;
+pub mod source;
+pub mod standard;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -70,14 +72,24 @@ pub struct PartTree {
     pub materials: BTreeMap<String, Material>,
     pub images: BTreeMap<String, Image>,
     pub relations: Relations,
+    pub mapping: Mapping,
+    pub standard: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Mapping {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bones: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub expressions: BTreeMap<String, Vec<MorphBind>>,
+}
+
+impl Mapping {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bones.is_empty() && self.expressions.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,7 +162,8 @@ pub const CONVENTION: Convention = Convention {
     matrix: "row-major, acting on column vectors (m @ v)",
     part_paths: "dot-separated segments of letters, digits and _, like hair.bangs.L; load derives them from glTF node \
                  names (part_path shows how) and reports each one that differs",
-    joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are",
+    joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are; the character's \
+                  mapping names them in the Kata standard (default_standard())",
 };
 
 pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];
@@ -190,6 +203,10 @@ pub struct KataFile {
     pub schema: u32,
     #[serde(default)]
     pub relations: Relations,
+    #[serde(default, skip_serializing_if = "Mapping::is_empty")]
+    pub mapping: Mapping,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standard: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]

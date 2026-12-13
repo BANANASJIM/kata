@@ -6,6 +6,8 @@ use glam::Vec3;
 use kata_kernel::weights::merged;
 use kata_kernel::{Aimed, aim, bake, world_matrices};
 use kata_lib::gltf;
+use kata_model::source::{SourceMap, source, sources};
+use kata_model::standard::standard;
 use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -59,7 +61,7 @@ pub fn export(
     meta: &Map<String, Value>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
-    let humanoid = humanoid(tree, profile, mapping)?;
+    let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
     let meta = meta_with_defaults(profile, meta, &mut manifest)?;
     let joints = tree.skeleton.as_ref().map_or(0, |skeleton| skeleton.names.len());
     entry(
@@ -89,9 +91,11 @@ pub fn export(
             "skeleton",
             format!(
                 "the character faces -Z: {} lies at -X of {}, as in VRM 0.x files; {} expects it to face +Z \
-                 and Kata does not turn it, so viewers show it from behind; rest-pose directions are mirrored to \
-                 match",
-                profile.facing.left, profile.facing.right, profile.name
+                 and export does not turn it (annotate does), so viewers show it from behind; rest-pose directions \
+                 are mirrored to match",
+                kata(profile, &profile.facing.left),
+                kata(profile, &profile.facing.right),
+                profile.name
             ),
         );
     }
@@ -182,7 +186,7 @@ fn rest(
         .iter()
         .zip(&results)
         .filter_map(|(aim, result)| match result {
-            Aimed::Turned(degrees) => Some(format!("{} {degrees:.1}", aim.bone)),
+            Aimed::Turned(degrees) => Some(format!("{} {degrees:.1}", kata(profile, &aim.bone))),
             _ => None,
         })
         .collect();
@@ -190,9 +194,9 @@ fn rest(
         .iter()
         .zip(&results)
         .filter(|(_, result)| **result == Aimed::Degenerate)
-        .map(|(aim, _)| aim.bone.as_str())
+        .map(|(aim, _)| kata(profile, &aim.bone))
         .collect();
-    let unmapped: Vec<&str> = unmapped.iter().map(|aim| aim.bone.as_str()).collect();
+    let unmapped: Vec<&str> = unmapped.iter().map(|aim| kata(profile, &aim.bone)).collect();
     let mut notes = Vec::new();
     if !turned.is_empty() {
         notes.push(format!(
@@ -244,7 +248,12 @@ fn rest(
                 format!("rest pose {}", plane.name),
                 format!(
                     "the plane through {} is {degrees:.1} degrees off the {} {}; Kata does not roll bones to fix it",
-                    plane.bones.join(", "),
+                    plane
+                        .bones
+                        .iter()
+                        .map(|bone| kata(profile, bone))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     profile.name,
                     rest.name
                 ),
@@ -260,30 +269,68 @@ fn rest(
     })
 }
 
-fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTreeMap<String, usize>, Error> {
+fn edge(profile: &Profile) -> Result<&'static SourceMap, Error> {
+    source(&profile.source).ok_or_else(|| {
+        let known: Vec<&str> = sources().iter().map(|map| map.name.as_str()).collect();
+        Error::Input(format!(
+            "profile {} names source map {}; source maps: {}",
+            profile.name,
+            profile.source,
+            known.join(", ")
+        ))
+    })
+}
+
+fn kata<'a>(profile: &Profile, bone: &'a str) -> &'a str {
+    source(&profile.source)
+        .and_then(|edge| edge.humanoid.get(bone))
+        .map_or(bone, String::as_str)
+}
+
+fn named(profile: &Profile, bone: &str) -> String {
+    format!("{} ({bone})", kata(profile, bone))
+}
+
+fn humanoid(
+    tree: &PartTree,
+    profile: &Profile,
+    mapping: &Mapping,
+    manifest: &mut Manifest,
+) -> Result<BTreeMap<String, usize>, Error> {
+    let edge = edge(profile)?;
     let skeleton = tree.skeleton.as_ref();
     let joints: Vec<&str> =
         skeleton.map_or_else(Vec::new, |skeleton| skeleton.names.iter().map(String::as_str).collect());
-    let known: Vec<&str> = profile.humanoid.iter().map(|bone| bone.name.as_str()).collect();
+    let standard = standard();
     let unknown: Vec<&str> = mapping
         .bones
         .keys()
         .map(String::as_str)
-        .filter(|bone| !known.contains(bone))
+        .filter(|name| standard.joint(name).is_none() && standard.namespace(name).is_none())
         .collect();
     if !unknown.is_empty() {
-        return invalid(format!(
-            "unknown {} humanoid bones: {}; bones: {}",
-            profile.name,
-            unknown.join(", "),
-            known.join(", ")
-        ));
+        entry(
+            manifest,
+            Kind::Suspect,
+            "mapping",
+            format!(
+                "not Kata standard joint names, so not exported as humanoid bones: {}",
+                unknown.join(", ")
+            ),
+        );
     }
-    let missing: Vec<&str> = mapping
-        .bones
-        .values()
-        .map(String::as_str)
-        .filter(|joint| !joints.contains(joint))
+    let mapped: BTreeMap<&str, &str> = profile
+        .humanoid
+        .iter()
+        .filter_map(|bone| {
+            let joint = mapping.bones.get(edge.humanoid.get(&bone.name)?)?;
+            Some((bone.name.as_str(), joint.as_str()))
+        })
+        .collect();
+    let missing: Vec<String> = mapped
+        .iter()
+        .filter(|(_, joint)| !joints.contains(joint))
+        .map(|(bone, joint)| format!("{} -> {joint}", kata(profile, bone)))
         .collect();
     if !missing.is_empty() {
         return invalid(format!(
@@ -293,8 +340,8 @@ fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTr
         ));
     }
     let mut by_joint: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (bone, joint) in &mapping.bones {
-        by_joint.entry(joint).or_default().push(bone);
+    for (bone, joint) in &mapped {
+        by_joint.entry(joint).or_default().push(kata(profile, bone));
     }
     if let Some((joint, bones)) = by_joint.iter().find(|(_, bones)| bones.len() > 1) {
         return invalid(format!(
@@ -302,16 +349,16 @@ fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTr
             bones.join(" and ")
         ));
     }
-    let absent = |bone: &str| !mapping.bones.contains_key(bone);
-    let required: Vec<&str> = profile
+    let absent = |bone: &str| !mapped.contains_key(bone);
+    let required: Vec<String> = profile
         .humanoid
         .iter()
         .filter(|bone| bone.required && absent(&bone.name))
-        .map(|bone| bone.name.as_str())
+        .map(|bone| named(profile, &bone.name))
         .collect();
     if !required.is_empty() {
         return invalid(format!(
-            "missing required {} humanoid bones: {}; map each to a joint in mapping.bones (joints: {})",
+            "missing required {} humanoid bones: {}; map each Kata joint to a joint in mapping.bones (joints: {})",
             profile.name,
             required.join(", "),
             joints.join(", ")
@@ -321,14 +368,17 @@ fn humanoid(tree: &PartTree, profile: &Profile, mapping: &Mapping) -> Result<BTr
         let parent = bone.parent.as_deref()?;
         (bone.requires_parent && !absent(&bone.name) && absent(parent)).then_some((&bone.name, parent))
     }) {
-        return invalid(format!("humanoid bone {bone} needs its parent {parent} mapped too"));
+        return invalid(format!(
+            "humanoid bone {} needs its parent {} mapped too",
+            named(profile, bone),
+            named(profile, parent)
+        ));
     }
-    let index: BTreeMap<String, usize> = mapping
-        .bones
+    let index: BTreeMap<String, usize> = mapped
         .iter()
         .map(|(bone, joint)| {
             (
-                bone.clone(),
+                (*bone).to_owned(),
                 joints
                     .iter()
                     .position(|name| name == joint)
@@ -354,9 +404,12 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
             .fold(0.0_f32, |spread, axis| spread.max((axis - scale[0]).abs()));
         if scale[0] <= 0.0 || spread > profile.uniform_scale_tolerance * scale[0] {
             return invalid(format!(
-                "joint {} of humanoid bone {bone} has scale {:?}; humanoid bones need a positive uniform scale \
+                "joint {} of humanoid bone {} has scale {:?}; humanoid bones need a positive uniform scale \
                  (axes within {} of each other, relative)",
-                joints[joint], scales[joint], profile.uniform_scale_tolerance
+                joints[joint],
+                named(profile, bone),
+                scales[joint],
+                profile.uniform_scale_tolerance
             ));
         }
         let mut above = by_name[bone.as_str()].parent.as_deref();
@@ -370,8 +423,11 @@ fn check_hierarchy(tree: &PartTree, profile: &Profile, index: &BTreeMap<String, 
         .any(|up| up == index[ancestor]);
         if !below {
             return invalid(format!(
-                "humanoid bone {bone} (joint {}) must be below {ancestor} (joint {}) in the skeleton",
-                joints[joint], joints[index[ancestor]]
+                "humanoid bone {} (joint {}) must be below {} (joint {}) in the skeleton",
+                named(profile, bone),
+                joints[joint],
+                kata(profile, ancestor),
+                joints[index[ancestor]]
             ));
         }
     }
@@ -488,6 +544,7 @@ fn expressions(
     mapping: &Mapping,
     manifest: &mut Manifest,
 ) -> Result<(Value, usize), Error> {
+    let edge = edge(profile)?;
     let mut preset = Map::new();
     let mut custom = Map::new();
     let mut binds = 0;
@@ -526,12 +583,23 @@ fn expressions(
             targets.push(json!({"node": part_nodes[&bind.part], "index": index, "weight": bind.weight}));
         }
         binds += targets.len();
-        let group = if profile.expressions.preset.contains(name) {
-            &mut preset
+        let vrm = edge
+            .presets
+            .iter()
+            .find(|(vrm, kata)| *kata == name && profile.expressions.preset.contains(vrm))
+            .map(|(vrm, _)| vrm.clone());
+        let custom_name = edge
+            .custom
+            .as_ref()
+            .and_then(|space| name.strip_prefix(space.as_str())?.strip_prefix('.'))
+            .unwrap_or(name);
+        let (group, key) = vrm.map_or_else(|| (&mut custom, custom_name.to_owned()), |vrm| (&mut preset, vrm));
+        let expression = if targets.is_empty() {
+            json!({})
         } else {
-            &mut custom
+            json!({"morphTargetBinds": targets})
         };
-        group.insert(name.clone(), json!({"morphTargetBinds": targets}));
+        group.insert(key, expression);
     }
     Ok((json!({"preset": preset, "custom": custom}), binds))
 }

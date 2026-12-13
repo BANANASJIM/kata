@@ -1,5 +1,6 @@
 {
   "name": "vrm1",
+  "source": "vrm1",
   "specVersion": "1.0",
   "uniformScaleTolerance": 0.00001,
   "humanoid": [

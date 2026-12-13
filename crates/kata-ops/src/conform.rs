@@ -23,7 +23,8 @@ pub const CONFORM: OpSpec = op(
             default: Some("None"),
             ..param(
                 "mapping",
-                "{bones: {standard joint name: joint name}, expressions: {...}}; a JSON file for the CLI",
+                "{bones: {standard joint name: joint name}, expressions: {...}}; a JSON file for the CLI; None is the \
+                 character's own mapping",
             )
         },
     ],
@@ -40,5 +41,6 @@ pub const DEFAULT_STANDARD: OpSpec = op(
 
 pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<Report, Error> {
     let standard = Standard::parse(STANDARD).map_err(|e| Error::Input(format!("bundled standard: {e}")))?;
-    kata_conform::conform(tree, &standard, profile, mapping).map_err(|e| Error::Input(e.to_string()))
+    kata_conform::conform(tree, &standard, profile, Some(mapping.unwrap_or(&tree.mapping)))
+        .map_err(|e| Error::Input(e.to_string()))
 }

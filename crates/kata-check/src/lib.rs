@@ -254,7 +254,7 @@ pub fn check(
     coverage.relations = used;
     let defaults = mapping
         .is_none()
-        .then(|| "no mapping given: poses that name humanoid bones or expressions are skipped".to_owned())
+        .then(|| "no mapping given: poses that name standard joints or expressions are skipped".to_owned())
         .into_iter()
         .collect();
     let inputs = Inputs {

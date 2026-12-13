@@ -140,6 +140,24 @@ const VERBS: &[Verb] = &[
         flags: &["profile", "mapping", "meta", "format"],
     },
     Verb {
+        words: "model annotate",
+        ops: &["annotate", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["source", "rest", "format"],
+    },
+    Verb {
+        words: "model mapping",
+        ops: &["mapping", "load"],
+        positional: &["file"],
+        flags: &[],
+    },
+    Verb {
+        words: "model sources",
+        ops: &["sources"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
         words: "model diff",
         ops: &["diff"],
         positional: &["old", "new"],
@@ -440,6 +458,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
             json!(report)
         }
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
+        "model annotate" | "model mapping" => standardize(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "model sources" => kata_ops::sources(),
         "model verify" => return verify(&load(positional[0])?, &load(positional[1])?, &flags, format),
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
@@ -693,9 +713,26 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     };
     let read = |file: &String| std::fs::read_to_string(file).map_err(io_failure(file));
     let meta = flags.get("meta").map(read).transpose()?;
-    let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, &read(flag("mapping")?)?, meta.as_deref())?;
+    let mapping = flags.get("mapping").map(read).transpose()?;
+    let (bytes, manifest) = kata_ops::export(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
     emit(out, &bytes)?;
     Ok(json!(manifest))
+}
+
+fn standardize(
+    words: &str,
+    tree: &PartTree,
+    positional: &[&str],
+    flags: &BTreeMap<&str, String>,
+) -> Result<Value, Failure> {
+    if words == "model mapping" {
+        return Ok(json!(tree.mapping));
+    }
+    let out = positional[1];
+    let rest = json_flag::<bool>(flags, "rest")?.unwrap_or(true);
+    let (annotated, report) = kata_ops::annotate(tree, flags.get("source").map(String::as_str), rest)?;
+    emit(out, &kata_ops::glb(&annotated)?)?;
+    Ok(json!(report))
 }
 
 fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

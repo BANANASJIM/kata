@@ -6,3 +6,4 @@ pub mod mesh;
 mod pmx;
 pub mod project;
 pub mod strip;
+pub mod vrm;

@@ -56,7 +56,8 @@ def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path
     print(json.dumps({**report, "humanoid": len(report["humanoid"])}))  # noqa: T201
     assert report["result"] == ["FINISHED"]
     assert (report["armatures"], report["bones"], report["mtoon"]) == (1, 79, 1)
-    assert report["humanoid"] == mapping["bones"]
+    names = {kata_name: bone for bone, kata_name in kata.sources()["vrm1"]["humanoid"].items()}
+    assert report["humanoid"] == {names[bone]: joint for bone, joint in mapping["bones"].items()}
 
 
 def gltf_json(file: Path) -> dict[str, Any]:
@@ -64,22 +65,6 @@ def gltf_json(file: Path) -> dict[str, Any]:
     (length,) = struct.unpack_from("<I", data, 12)
     root: dict[str, Any] = json.loads(data[20 : 20 + length])
     return root
-
-
-def vrm_humanoid(root: dict[str, Any]) -> dict[str, str]:
-    nodes = root["nodes"]
-    extensions = root["extensions"]
-    if "VRMC_vrm" in extensions:
-        bones = extensions["VRMC_vrm"]["humanoid"]["humanBones"]
-        return {bone: nodes[entry["node"]]["name"] for bone, entry in bones.items()}
-    renamed = {"ThumbProximal": "ThumbMetacarpal", "ThumbIntermediate": "ThumbProximal"}
-    mapping = {}
-    for entry in extensions["VRM"]["humanoid"]["humanBones"]:
-        bone = entry["bone"]
-        for old, new in renamed.items():
-            bone = bone.replace(old, new)
-        mapping[bone] = nodes[entry["node"]]["name"]
-    return mapping
 
 
 VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []
@@ -99,9 +84,9 @@ def test_local_vrm_loads_round_trips_and_exports(file: Path, tmp_path: Path) -> 
     again.save(second)
     assert first.read_bytes() == second.read_bytes()
     root = gltf_json(file)
-    vrm, manifest = kata.export(
-        character, "vrm1", {"bones": vrm_humanoid(root)}, {"name": file.stem, "authors": ["tests"]}
-    )
+    humanoid = root["extensions"].get("VRMC_vrm", root["extensions"].get("VRM"))["humanoid"]["humanBones"]
+    assert len(character.mapping["bones"]) == len(humanoid)
+    vrm, manifest = kata.export(character, "vrm1", meta={"name": file.stem, "authors": ["tests"]})
     faces_back = any(entry["note"].startswith("the character faces -Z") for entry in manifest)
     assert faces_back == ("VRM" in root["extensions"]), "VRM 0.x files face -Z"
     (tmp_path / "out.vrm").write_bytes(vrm)

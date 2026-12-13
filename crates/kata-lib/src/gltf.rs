@@ -12,11 +12,13 @@ use gltf::json::validation::Checked;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
-    Attribute, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Material, Mesh, Morph, PartTree,
-    PathError, Relations, Report, SemanticPath, Skeleton,
+    Attribute, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Mapping, Material, Mesh, Morph,
+    PartTree, PathError, Relations, Report, SemanticPath, Skeleton,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::vrm;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -52,7 +54,10 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     let buffers = gltf::import_buffers(&document, base, blob)?;
     let data = |buffer: gltf::Buffer| Some(&*buffers[buffer.index()]);
     let mut report = Report::default();
-    let library = read_library(bytes, &document, &buffers, &mut report)?;
+    let json = Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |glb| glb.json);
+    let root: Value = serde_json::from_slice(&json)?;
+    let edge = vrm::Edge::of(&root);
+    let library = read_library(&root, edge.as_ref(), &document, &buffers, &mut report)?;
     report
         .losses
         .extend(dropped_document_parts(&document, &library.kept_extensions));
@@ -60,12 +65,20 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     let Skins {
         skeleton,
         nodes: joints,
+        named,
         remaps,
     } = read_skins(&document, data, &mut report)?;
+    let mut parts = vrm::Parts {
+        joints: named,
+        ..vrm::Parts::default()
+    };
 
+    let file = file_extras(&document, &mut report)?;
     let mut tree = PartTree {
         skeleton,
-        relations: file_relations(&document, &mut report)?,
+        relations: file.relations,
+        mapping: file.mapping,
+        standard: file.standard,
         materials: library.materials,
         images: library.images,
         ..PartTree::default()
@@ -93,27 +106,13 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 .push(format!("dropped the transform of unskinned node {}", label(&node)));
         }
         let mesh_extras = target_names(mesh.extras(), &format!("mesh {:?}", mesh.name()), &mut report)?;
-        let base = if let Some(kata) = &extras {
-            kata.path.clone()
-        } else {
-            let name = node.name().map_or_else(
-                || {
-                    let name = mesh
-                        .name()
-                        .map_or_else(|| format!("node{}", node.index()), str::to_owned);
-                    report
-                        .defaults
-                        .push(format!("node {} has no name; named its part {name:?}", node.index()));
-                    name
-                },
-                str::to_owned,
-            );
-            part_path(&name, &mut report)
-                .map_err(|error| Error::Unsupported(format!("node {}: {error}", label(&node))))?
-        };
+        let base = node_path(&node, &mesh, extras.as_ref(), &mut report)?;
         let primitives: Vec<_> = mesh.primitives().collect();
+        let (node_index, mesh_index) = (node.index() as u64, mesh.index() as u64);
+        parts.meshes.entry(mesh_index).or_default().insert(node_index);
         for primitive in &primitives {
             let path = primitive_path(&base, primitive, primitives.len(), &tree, &mut report)?;
+            parts.nodes.entry(node_index).or_default().push(path.clone());
             if primitive.mode() != Mode::Triangles {
                 report.losses.push(format!(
                     "dropped part {path}: mode {:?}, Kata reads triangles",
@@ -148,7 +147,34 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             tree.parts.insert(path, part);
         }
     }
+    if let Some(edge) = edge {
+        tree.mapping = edge.semantics(&parts, &tree, &mut report);
+    }
     Ok((tree, report))
+}
+
+fn node_path(
+    node: &Node,
+    mesh: &gltf::Mesh,
+    extras: Option<&KataExtras>,
+    report: &mut Report,
+) -> Result<SemanticPath, Error> {
+    if let Some(kata) = extras {
+        return Ok(kata.path.clone());
+    }
+    let name = node.name().map_or_else(
+        || {
+            let name = mesh
+                .name()
+                .map_or_else(|| format!("node{}", node.index()), str::to_owned);
+            report
+                .defaults
+                .push(format!("node {} has no name; named its part {name:?}", node.index()));
+            name
+        },
+        str::to_owned,
+    );
+    part_path(&name, report).map_err(|error| Error::Unsupported(format!("node {}: {error}", label(node))))
 }
 
 fn primitive_path(
@@ -219,6 +245,7 @@ pub fn part_path(name: &str, report: &mut Report) -> Result<SemanticPath, PathEr
 struct Skins {
     skeleton: Option<Skeleton>,
     nodes: BTreeSet<usize>,
+    named: BTreeMap<u64, String>,
     remaps: Vec<Vec<u16>>,
 }
 
@@ -238,10 +265,17 @@ fn read_skins<'s>(
         return Ok(Skins {
             skeleton: None,
             nodes: BTreeSet::new(),
+            named: BTreeMap::new(),
             remaps,
         });
     }
     let (parents, trs) = rest_pose(document, &joints, report)?;
+    let by_node = joints
+        .iter()
+        .zip(&names)
+        .filter(|(joint, _)| joint.rebinds.is_none())
+        .map(|(joint, name)| (joint.node.index() as u64, name.clone()))
+        .collect();
     let skeleton = Skeleton {
         names: names.into(),
         parents: parents
@@ -256,6 +290,7 @@ fn read_skins<'s>(
     Ok(Skins {
         skeleton: Some(skeleton),
         nodes: joints.iter().map(|joint| joint.node.index()).collect(),
+        named: by_node,
         remaps,
     })
 }
@@ -461,37 +496,13 @@ fn clean(value: &mut Value, dropped: &dyn Fn(&Value) -> bool, lost: &mut BTreeSe
 }
 
 fn read_library(
-    bytes: &[u8],
+    root: &Value,
+    edge: Option<&vrm::Edge>,
     document: &Document,
     buffers: &[gltf::buffer::Data],
     report: &mut Report,
 ) -> Result<Library, Error> {
-    let json = Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |glb| glb.json);
-    let root: Value = serde_json::from_slice(&json)?;
-    let mut images = BTreeMap::new();
-    let mut taken = Vec::new();
-    let mut image_names: Vec<Option<String>> = Vec::new();
-    for image in document.images() {
-        let name = name_of(image.name(), "image", image.index(), &taken, report);
-        let Source::View { view, mime_type } = image.source() else {
-            report.losses.push(format!(
-                "dropped image {name:?}: stored by uri; Kata reads images embedded in a GLB"
-            ));
-            image_names.push(None);
-            continue;
-        };
-        let start = view.offset();
-        let data = &buffers[view.buffer().index()][start..start + view.length()];
-        images.insert(
-            name.clone(),
-            Image {
-                mime_type: mime_type.into(),
-                data: data.into(),
-            },
-        );
-        taken.push(name.clone());
-        image_names.push(Some(name));
-    }
+    let (images, image_names) = read_images(document, buffers, report);
     let texture_names: Vec<Option<&String>> = document
         .textures()
         .map(|texture| image_names[texture.source().index()].as_ref())
@@ -505,6 +516,8 @@ fn read_library(
     let mut materials = BTreeMap::new();
     let mut names = Vec::new();
     let mut kept_extensions = BTreeSet::new();
+    let migration = edge.and_then(vrm::Edge::materials);
+    let mut migrated = Vec::new();
     for (index, mut value) in root
         .get("materials")
         .and_then(Value::as_array)
@@ -554,11 +567,20 @@ fn read_library(
                     ))
                 })
         })?;
-        let material: Material =
+        let mut material: Material =
             serde_json::from_value(value).map_err(|error| Error::Unsupported(format!("material {name:?}: {error}")))?;
+        if let Some(migration) = &migration {
+            migrate(migration, index, &mut material, &texture_names, report).then(|| migrated.push(name.clone()));
+        }
         kept_extensions.extend(extension_names(&material));
         materials.insert(name.clone(), material);
         names.push(name);
+    }
+    if !migrated.is_empty() {
+        report.defaults.push(format!(
+            "VRM 0.x material properties of {} converted to MToon 1.0 as three-vrm's V0 compat plugin does",
+            migrated.join(", ")
+        ));
     }
     Ok(Library {
         materials,
@@ -566,6 +588,61 @@ fn read_library(
         names,
         kept_extensions,
     })
+}
+
+type Images = (BTreeMap<String, Image>, Vec<Option<String>>);
+
+fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut Report) -> Images {
+    let mut images = BTreeMap::new();
+    let mut taken = Vec::new();
+    let mut image_names: Vec<Option<String>> = Vec::new();
+    for image in document.images() {
+        let name = name_of(image.name(), "image", image.index(), &taken, report);
+        let Source::View { view, mime_type } = image.source() else {
+            report.losses.push(format!(
+                "dropped image {name:?}: stored by uri; Kata reads images embedded in a GLB"
+            ));
+            image_names.push(None);
+            continue;
+        };
+        let start = view.offset();
+        let data = &buffers[view.buffer().index()][start..start + view.length()];
+        images.insert(
+            name.clone(),
+            Image {
+                mime_type: mime_type.into(),
+                data: data.into(),
+            },
+        );
+        taken.push(name.clone());
+        image_names.push(Some(name));
+    }
+    (images, image_names)
+}
+
+fn migrate(
+    migration: &vrm::Migration,
+    index: usize,
+    material: &mut Material,
+    textures: &[Option<&String>],
+    report: &mut Report,
+) -> bool {
+    let image = |texture: u64| {
+        usize::try_from(texture)
+            .ok()
+            .and_then(|texture| textures.get(texture).copied().flatten().cloned())
+    };
+    match migration.material(index, material, &image) {
+        Some(Ok(converted)) => {
+            *material = converted;
+            true
+        }
+        Some(Err(reason)) => {
+            report.losses.push(reason);
+            false
+        }
+        None => false,
+    }
 }
 
 fn extension_names(material: &Material) -> impl Iterator<Item = String> {
@@ -718,9 +795,15 @@ fn kata_extras(raw: &gltf::json::Extras) -> Result<Option<KataExtras>, Error> {
     Ok(parse_extras::<Extras>(raw)?.kata)
 }
 
-fn file_relations(document: &Document, report: &mut Report) -> Result<Relations, Error> {
+fn file_extras(document: &Document, report: &mut Report) -> Result<KataFile, Error> {
+    let none = || KataFile {
+        schema: EXTRAS_SCHEMA,
+        relations: Relations::default(),
+        mapping: Mapping::default(),
+        standard: None,
+    };
     let Some(raw) = &document.as_json().extras else {
-        return Ok(Relations::default());
+        return Ok(none());
     };
     let mut keys = serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())?;
     let kata = keys
@@ -730,7 +813,7 @@ fn file_relations(document: &Document, report: &mut Report) -> Result<Relations,
     if !keys.is_empty() {
         report.losses.push("dropped file extras other than kata".into());
     }
-    Ok(kata.map_or_default(|kata| kata.relations))
+    Ok(kata.unwrap_or_else(none))
 }
 
 fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<String> {
@@ -747,7 +830,7 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
     let extensions: Vec<_> = root
         .extensions_used
         .iter()
-        .filter(|name| *name != MTOON && !kept.contains(*name))
+        .filter(|name| ![MTOON, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name))
         .collect();
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));
@@ -920,11 +1003,13 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
             root[key] = Value::Array(items);
         }
     }
-    if tree.relations != Relations::default() {
+    if tree.relations != Relations::default() || !tree.mapping.is_empty() || tree.standard.is_some() {
         root["extras"] = serde_json::to_value(FileExtras {
             kata: Some(KataFile {
                 schema: EXTRAS_SCHEMA,
                 relations: tree.relations.clone(),
+                mapping: tree.mapping.clone(),
+                standard: tree.standard,
             }),
         })?;
     }
