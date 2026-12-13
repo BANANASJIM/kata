@@ -1047,7 +1047,7 @@ fn anatomy_standard_value(standard: Option<&Bound<'_, PyAny>>) -> PyResult<kata_
 
 #[pyfunction]
 fn anatomy_standard(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    loads(py, kata_ops::anatomy::STANDARD)
+    to_python(py, &kata_ops::anatomy::bundled().map_err(error)?)
 }
 
 #[pyfunction]

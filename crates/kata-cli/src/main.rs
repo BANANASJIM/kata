@@ -440,18 +440,22 @@ fn split<'a>(verb: &Verb, args: &'a [String]) -> Result<Split<'a>, Failure> {
     Ok((positional, flags))
 }
 
-fn run(args: &[String]) -> Result<String, Failure> {
-    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
-        return Ok(help(args));
-    }
-    let verb = VERBS
+fn command(args: &[String]) -> Result<&'static Verb, Failure> {
+    VERBS
         .iter()
         .find(|verb| {
             verb.words
                 .split(' ')
                 .eq(args.iter().take(verb.words.split(' ').count()).map(String::as_str))
         })
-        .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))?;
+        .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))
+}
+
+fn run(args: &[String]) -> Result<String, Failure> {
+    if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
+        return Ok(help(args));
+    }
+    let verb = command(args)?;
     let (positional, flags) = split(verb, args)?;
     if matches!(verb.words, "model verify" | "model diff") && positional.iter().all(|file| *file == STDIO) {
         return Err(Failure::Usage(format!(
@@ -523,7 +527,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "face edit" | "face displace" | "face measure" | "face sheet" | "face compare" => {
             face(verb.words, &load(positional[0])?, &positional, &flags)?
         }
-        "anatomy standard" => kata_ops::from_json("bundled anatomy standard", kata_ops::anatomy::STANDARD)?,
+        "anatomy standard" => kata_ops::anatomy::bundled()?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         _ => kata_ops::spec(),
     };

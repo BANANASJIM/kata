@@ -97,9 +97,14 @@ def face(*, open_holes: bool = True, morphs: bool = True, marks: bool = False) -
                 tri = int(np.flatnonzero((faces == vertex).any(1))[0])
                 a, b, c = (float(corner == vertex) for corner in faces[tri])
                 landmarks[f"eye.{side}.{n:02d}"] = (tri, (a, b, c))
-    shapes = {"blink": kata.Morph(blink * SCALE), "open": kata.Morph(opened * SCALE)} if morphs else {}
+    shapes = {"eye.blink": kata.Morph(blink * SCALE), "mouth.aa": kata.Morph(opened * SCALE)} if morphs else {}
     part = kata.Part(ORIGIN + points * SCALE, faces, morphs=shapes, landmarks=landmarks)
-    return kata.Character().with_part("head.face", part)
+    expressions = {name: [bind(name)] for name in shapes}
+    return kata.Character().with_part("head.face", part).with_mapping({"expressions": expressions})
+
+
+def bind(morph: str, weight: float = 1.0, part: str = "head.face") -> dict[str, Any]:
+    return {"part": part, "morph": morph, "weight": weight}
 
 
 def support(t: Any) -> Any:  # noqa: ANN401
@@ -155,14 +160,50 @@ def test_eyes_are_confirmed_by_a_closing_morph_and_decoys_lose() -> None:
     report = kata.anatomy(face())
     assert report["scale"]["eye_confidence"] == "confirmed"
     assert report["scale"]["confidence"] == "geometric"
-    assert any("morph blink closes both" in line for line in report["scale"]["evidence"])
+    assert any("control eye.blink closes both" in line for line in report["scale"]["evidence"])
     assert report["curves"]["mouth"]["confidence"] == "confirmed"
     assert report["landmarks"]["mouth.L"]["confidence"] == "geometric"
     bare = kata.anatomy(face(morphs=False))
     assert bare["scale"]["confidence"] == bare["metrics"]["head.eye_width"]["confidence"] == "geometric"
     assert values(bare) == pytest.approx(expected(), abs=TOLERANCE)
-    missing = kata.anatomy(face(), hints={"blink": "wink"})
-    assert "morph wink" in missing["scale"]["unknown"]
+    missing = kata.anatomy(face(), hints={"blink": "eye.wink.R"})
+    assert "control eye.wink.R" in missing["scale"]["unknown"]
+
+
+def test_mapped_controls_apply_their_weights_and_ignore_unrelated_morphs(tmp_path: Path) -> None:
+    part = face().part("head.face")
+    lid = part.morphs["eye.blink"]
+    shapes = {"lid_a": lid, "lid_b": lid, "jaw": part.morphs["mouth.aa"]}
+    character = kata.Character().with_part("head.face", part.replace(morphs=shapes))
+    expressions = {
+        "eye.blink": [bind("lid_a", 0.45), bind("lid_b", 0.45)],
+        "mouth.aa": [bind("jaw", 0.25)],
+        "eye.smile": [bind("lid_a")],
+    }
+    mapped = character.with_mapping({"expressions": expressions})
+    mapped.save(tmp_path / "mapped.glb")
+    loaded, _ = kata.load(tmp_path / "mapped.glb")
+    report = kata.anatomy(loaded)
+    assert "eye.blink closes both to 0.100 and 0.100" in report["scale"]["evidence"][1]
+    assert report["curves"]["mouth"]["confidence"] == "geometric"
+    assert kata.anatomy(loaded, hints={"open": "jaw"})["curves"]["mouth"]["confidence"] == "confirmed"
+    expressions["eye.blink"] = [bind("lid_a", 0.45)]
+    weak = character.with_mapping({"expressions": expressions})
+    assert "each eye" in kata.anatomy(weak)["scale"]["unknown"]
+    assert kata.anatomy(weak, hints={"blink": "lid_b"})["scale"]["eye_confidence"] == "confirmed"
+
+
+def test_expression_binds_are_scoped_to_the_selected_parts() -> None:
+    part = face().part("head.face")
+    character = kata.Character().with_part("head.face", part).with_part("head.face.2", part)
+    character = character.with_mapping({"expressions": {"eye.blink": [bind("eye.blink", part="head.face.2")]}})
+    report = kata.anatomy(character)
+    assert report["parts"] == ["head.face"]
+    assert report["scale"]["eye_confidence"] == "geometric"
+    missing = kata.anatomy(character, hints={"blink": "eye.blink"})
+    assert "eye.blink" in missing["scale"]["unknown"]
+    assert kata.anatomy(character, parts=["head.face.2"])["scale"]["eye_confidence"] == "confirmed"
+    assert kata.anatomy(character.without_part("head.face"))["parts"] == ["head.face.2"]
 
 
 def test_missing_evidence_is_unknown_with_the_reason_and_hints_supply_it() -> None:
@@ -201,6 +242,11 @@ def test_bad_inputs_say_what_is_valid() -> None:
 
 
 def test_standard_names_resolve_and_bands_cover_the_head_metrics() -> None:
+    standard = kata.default_standard()
+    assert standard["anatomy"] == STANDARD
+    controls = standard["expressions"]["controls"]
+    assert set(HEAD["openings"]["closing_expressions"]) <= set(controls["eye"])
+    assert set(HEAD["openings"]["opening_expressions"]) <= set(controls["mouth"])
     kinds = ("landmarks", "curves", "sections", "volumes", "metrics")
     for name, structure in HEAD["structures"].items():
         for kind in kinds:
@@ -259,7 +305,9 @@ def test_cli_reads_and_draws_like_python(tmp_path: Path, cargo_metadata: dict[st
         return json.loads(done.stdout)
 
     report = run("extract", "face.glb", '--parts=["head.face"]')
-    assert report == kata.anatomy(character)
+    assert report == kata.anatomy(character, standard=kata.default_standard())
+    (tmp_path / "standard.json").write_text(json.dumps(kata.default_standard()))
+    assert run("extract", "face.glb", "--standard=standard.json") == report
     (tmp_path / "report.json").write_text(json.dumps(report))
     drawn = run(
         "overlay",
@@ -281,23 +329,29 @@ MATURE = Path(os.environ["KATA_MATURE_DIR"]) if "KATA_MATURE_DIR" in os.environ 
 @pytest.mark.local_resource
 @pytest.mark.parametrize("name", [name for name in ASTRA["bases"] if name != "procedural"])
 def test_adapted_bases_agree_with_the_prototype(name: str) -> None:
-    assert MATURE, "set KATA_MATURE_DIR to the folder of the adapted bases and their mappings"
-    character, _ = kata.load(MATURE / f"{name}.glb")
+    assert MATURE, "set KATA_MATURE_DIR to the folder of the adapted bases"
+    character = annotated(MATURE / f"{name}.glb")
     expect = ASTRA["bases"][name]
-    part = expect["call"]["parts"][0]
-    mapping = json.loads((MATURE / f"{name}.mapping.json").read_text())
-    blink = next(bind["morph"] for bind in mapping["expressions"]["blink"] if bind["part"] == part)
-    report = kata.anatomy(character, parts=[part], hints={"blink": blink})
+    report = kata.anatomy(character)
+    assert report["parts"] == ["head.face"]
+    assert any(name in report["scale"]["evidence"][1] for name in HEAD["openings"]["closing_expressions"])
     assert report["scale"]["eye_confidence"] == "confirmed"
     assert report["scale"]["confidence"] == "geometric"
     check(report, expect)
     for key in ("eye.L", "eye.R", "mouth"):
-        check_loop(character.part(part), report["curves"][key])
+        check_loop(character.part("head.face"), report["curves"][key])
     profile = report["curves"]["profile"]["points"]
     assert report["landmarks"]["nose.tip"]["position"] in [point["position"] for point in profile]
     assert [
         n for group in ("landmarks", "curves", "sections") for n, v in report[group].items() if "unknown" in v
     ] == []
+
+
+def annotated(path: Path) -> kata.Character:
+    raw, _ = kata.load(path)
+    character, _ = kata.annotate(raw, rest=False)
+    assert "eye.blink" in character.mapping["expressions"]
+    return character
 
 
 def read(part: kata.Part, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
@@ -323,11 +377,11 @@ def check_loop(part: kata.Part, curve: dict[str, Any]) -> None:
 @pytest.mark.local_resource
 def test_lingsha_welded_rims_match_the_research_width_in_any_triangle_order() -> None:
     root = Path(os.environ["KATA_ANIME_REFS"])
-    character, _ = kata.load(next((root / "hsr").rglob("*灵砂*.pmx")))
-    part = character.part("颜")
+    character = annotated(next((root / "hsr").rglob("*灵砂*.pmx")))
+    part = character.part("head.face")
     for faces in (part.indices, np.random.default_rng(17).permutation(part.indices)):
         mesh = part.replace(indices=faces)
-        report = kata.anatomy(character.with_part("颜", mesh), parts=["颜"], hints={"blink": "まばたき"})
+        report = kata.anatomy(character.with_part("head.face", mesh), hints={"blink": "eye.blink"})
         assert report["scale"]["eye_confidence"] == "confirmed"
         assert report["metrics"]["head.eye_width"]["value"] == pytest.approx(0.48244, abs=TOLERANCE)
         for side in "LR":
@@ -342,6 +396,7 @@ def test_lingsha_welded_rims_match_the_research_width_in_any_triangle_order() ->
 @pytest.mark.parametrize("name", ["fem_vroid", "masc_vroid"])
 def test_reversed_vroid_needs_a_turn(name: str) -> None:
     character, _ = kata.load(Path(os.environ["KATA_LOCAL_VRM_DIR"]) / f"{name}.vrm")
+    assert "eye.blink" in character.mapping["expressions"]
     parts = ["Face.N00_000_00_Face_00_SKIN_Instance"]
     report = kata.anatomy(character, parts=parts)
     assert "turn it to +Z" in report["scale"]["unknown"]
@@ -356,9 +411,11 @@ def test_reversed_vroid_needs_a_turn(name: str) -> None:
 @pytest.mark.parametrize("degrees", [-10, 10])
 def test_belle_moved_and_pitched(degrees: int) -> None:
     assert MATURE
-    character, _ = kata.load(MATURE / "belle.glb")
-    raw = character.part("颜")
-    part = kata.Part(raw.positions, raw.indices, morphs={"blink": raw.morphs["まばたき"]})
+    character = annotated(MATURE / "belle.glb")
+    raw = character.part("head.face")
+    binds = character.mapping["expressions"]["eye.blink"]
+    source = next(b["morph"] for b in binds if b["part"] == "head.face")
+    part = kata.Part(raw.positions, raw.indices, morphs={"eye.blink": raw.morphs[source]})
     moved = part.replace(positions=part.positions + np.array([0.005, 0.0, 0.0]))
     check(read(moved), ASTRA["bases"]["belle"])
     pivot = np.array(read(part)["scale"]["origin"])
@@ -367,7 +424,7 @@ def test_belle_moved_and_pitched(degrees: int) -> None:
     rotation = np.array([[1, 0, 0], [0, co, -si], [0, si, co]])
     pitched = part.replace(
         positions=pivot + (part.positions - pivot) @ rotation.T,
-        morphs={"blink": kata.Morph(part.morphs["blink"].positions @ rotation.T)},
+        morphs={"eye.blink": kata.Morph(part.morphs["eye.blink"].positions @ rotation.T)},
     )
     assert "pitch" in read(pitched)["scale"]["unknown"]
     corrected = read(pitched, hints={"pitch": degrees})
@@ -387,33 +444,38 @@ def test_large_pair_beats_a_better_closing_decoy() -> None:
     for box in holes(mirror=True)[2:4]:
         ring = rim(box, u, t)
         sniff[ring, 1] = box[2] - t[ring]
-    blink = part.morphs["blink"].positions * 0.9
+    blink = part.morphs["eye.blink"].positions * 0.9
     # Allow even nostril-sized holes through the shape filter to exercise ranking.
     standard = copy.deepcopy(STANDARD)
     standard["targets"]["head"]["openings"]["width_fraction"][0] = 0.01
     report = read(
-        part.replace(morphs={"blink": kata.Morph(blink), "sniff": kata.Morph(sniff * SCALE)}), standard=standard
+        part.replace(morphs={"eye.blink": kata.Morph(blink), "sniff": kata.Morph(sniff * SCALE)}), standard=standard
     )
     assert report["scale"]["e"] == pytest.approx(SCALE, abs=SCALE * TOLERANCE)
     assert report["scale"]["eye_confidence"] == "confirmed"
-    assert "morph blink" in report["scale"]["evidence"][1]
+    assert "control eye.blink" in report["scale"]["evidence"][1]
     bare = read(part.replace(morphs={}), standard=standard)
     assert "eyes=" in bare["scale"]["unknown"]
 
 
 def test_independent_winks_and_singular_fit() -> None:
     part = face().part("head.face")
-    left = part.morphs["blink"].positions.copy()
+    left = part.morphs["eye.blink"].positions.copy()
     right = left.copy()
     x = part.positions[:, 0]
     left[x < 0] = 0
     right[x > 0] = 0
-    one = part.replace(morphs={"wink.L": kata.Morph(left)})
+    one = part.replace(morphs={"eye.wink.L": kata.Morph(left)})
     assert "each eye" in read(one)["scale"]["unknown"]
-    both = one.replace(morphs={**one.morphs, "wink.R": kata.Morph(right)})
-    report = read(both)
+    both = one.replace(morphs={**one.morphs, "eye.wink.R": kata.Morph(right)})
+    mapped = (
+        kata.Character()
+        .with_part("head.face", both)
+        .with_mapping({"expressions": {name: [bind(name)] for name in both.morphs}})
+    )
+    report = kata.anatomy(mapped)
     assert report["scale"]["eye_confidence"] == "confirmed"
-    assert "wink.L and wink.R" in report["scale"]["evidence"][1]
+    assert "eye.wink.L and eye.wink.R" in report["scale"]["evidence"][1]
     left[x < 0, 0] = -x[x < 0]
     bad = read(part.replace(morphs={"collapse": kata.Morph(left)}))
     assert "each eye" in bad["scale"]["unknown"]
@@ -516,12 +578,13 @@ def test_invalid_samples_and_empty_metrics_are_unknown(step: float) -> None:
 
 def test_rest_geometry_and_overlay_ignore_joint_pose() -> None:
     part = face().part("head.face")
-    skeleton = kata.Skeleton(["head"], [-1], [[0, 0, 0]], [[0, 0, 0, 1]], [[1, 1, 1]], [np.eye(4)])
+    skeleton = kata.Skeleton(["skull"], [-1], [[0, 0, 0]], [[0, 0, 0, 1]], [[1, 1, 1]], [np.eye(4)])
     skinned = part.replace(
         joints=np.zeros((len(part.positions), 4), dtype=np.uint16), weights=[[1, 0, 0, 0]] * len(part.positions)
     )
     character = kata.Character().with_skeleton(skeleton).with_part("head.face", skinned)
-    posed = kata.pose(character, {"name": "nod", "joints": {"head": {"axis": [1, 0, 0], "degrees": 20}}})
+    character = character.with_mapping({"bones": {"head": "skull"}})
+    posed = kata.pose(character, {"name": "nod", "bones": {"head": {"axis": [1, 0, 0], "degrees": 20}}})
     report = kata.anatomy(character)
     assert report == kata.anatomy(posed)
     original, _ = kata.anatomy_overlay(character, report, views=["front"], size=(64, 64), backend="cpu")

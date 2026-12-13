@@ -3,9 +3,6 @@
   "tolerance": {"E_mm": 0.01, "E": 0.0001, "ratio": 0.0001, "t": 1e-09},
   "bases": {
     "belle": {
-      "call": {
-        "parts": ["颜"]
-      },
       "E_mm": 76.571,
       "metrics": {
         "head.eye_width": 0.428563,
@@ -25,9 +22,6 @@
       }
     },
     "wise": {
-      "call": {
-        "parts": ["颜"]
-      },
       "E_mm": 93.8755,
       "metrics": {
         "head.eye_width": 0.330617,
@@ -47,9 +41,6 @@
       }
     },
     "xiangling": {
-      "call": {
-        "parts": ["面1"]
-      },
       "E_mm": 82.1051,
       "metrics": {
         "head.eye_width": 0.452021,
@@ -69,9 +60,6 @@
       }
     },
     "jingliu": {
-      "call": {
-        "parts": ["脸"]
-      },
       "E_mm": 78.4261,
       "metrics": {
         "head.eye_width": 0.470087,
@@ -91,9 +79,6 @@
       }
     },
     "Vita": {
-      "call": {
-        "parts": ["Face.F00_000_00_Face_00_SKIN"]
-      },
       "E_mm": 91.3695,
       "metrics": {
         "head.eye_width": 0.449757,
@@ -113,9 +98,6 @@
       }
     },
     "Sendagaya_Shino": {
-      "call": {
-        "parts": ["Face.F00_000_00_Face_00_SKIN"]
-      },
       "E_mm": 92.0148,
       "metrics": {
         "head.eye_width": 0.400221,
@@ -135,9 +117,6 @@
       }
     },
     "Vivi": {
-      "call": {
-        "parts": ["Face.F00_000_00_Face_00_SKIN"]
-      },
       "E_mm": 79.7817,
       "metrics": {
         "head.eye_width": 0.440968,

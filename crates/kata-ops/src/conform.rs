@@ -33,8 +33,8 @@ pub const CONFORM: OpSpec = op(
 
 pub const DEFAULT_STANDARD: OpSpec = op(
     "default_standard",
-    "The bundled standard: the geometry section's joints, part rules, measuring method, metric definitions and the \
-     per-profile targets, bands and their sources that conform uses",
+    "The bundled Kata standard with joints, part rules, expression controls, inference rules, geometry profiles \
+     for conform and the anatomy definitions, measurement rules and reference bands for anatomy",
     &[],
     &[],
 );

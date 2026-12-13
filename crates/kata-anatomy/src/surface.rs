@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::{DMat3, DVec3};
 use kata_model::{Anchor, PartTree, SemanticPath};
 
-use crate::{Error, Positions};
+use crate::{Error, Hints, Openings, Positions};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
@@ -18,21 +18,31 @@ pub struct Surface {
     pub at: Vec<DVec3>,
     pub tris: Vec<[usize; 3]>,
     pub origin: Vec<(usize, u32)>,
-    pub morphs: BTreeMap<String, Vec<DVec3>>,
+    pub controls: BTreeMap<String, Vec<DVec3>>,
+    pub mapped: bool,
     pub landmarks: BTreeMap<String, Hit>,
     remap: Vec<u32>,
     corner: Vec<Option<(usize, usize)>>,
 }
 
 impl Surface {
-    pub fn new(tree: &PartTree, positions: &Positions, parts: &[SemanticPath]) -> Result<Self, Error> {
+    pub fn new(
+        tree: &PartTree,
+        positions: &Positions,
+        parts: &[SemanticPath],
+        rules: &Openings,
+        hints: &Hints,
+    ) -> Result<Self, Error> {
+        let expressions = &tree.mapping.expressions;
+        let requested = |name: &String| hints.blink.as_ref() == Some(name) || hints.open.as_ref() == Some(name);
         let mut surface = Self {
             parts: parts.to_vec(),
             world: Vec::new(),
             at: Vec::new(),
             tris: Vec::new(),
             origin: Vec::new(),
-            morphs: BTreeMap::new(),
+            controls: BTreeMap::new(),
+            mapped: !expressions.is_empty(),
             landmarks: BTreeMap::new(),
             remap: Vec::new(),
             corner: Vec::new(),
@@ -47,10 +57,38 @@ impl Surface {
             surface
                 .world
                 .extend(column.iter().map(|&p| DVec3::from(p.map(f64::from))));
+            // An expression can combine several morphs. Each bind applies only
+            // to its own part, even if another part has a morph of the same name.
+            let mut add = |name: &String, morph: &kata_model::Morph, weight: f32| {
+                let deltas = surface.controls.entry(name.clone()).or_default();
+                deltas.resize(surface.world.len(), DVec3::ZERO);
+                for (delta, &d) in deltas[offset..].iter_mut().zip(morph.positions.iter()) {
+                    *delta += DVec3::from(d.map(f64::from)) * f64::from(weight);
+                }
+            };
+            for (name, binds) in expressions {
+                if !rules.closing_expressions.contains(name)
+                    && !rules.opening_expressions.contains(name)
+                    && !requested(name)
+                {
+                    continue;
+                }
+                for bind in binds.iter().filter(|bind| bind.part == *path) {
+                    let (_, morph) = mesh.morphs.iter().find(|(key, _)| *key == bind.morph).ok_or_else(|| {
+                        Error(format!(
+                            "expression {name} needs missing morph {} on {path}",
+                            bind.morph
+                        ))
+                    })?;
+                    add(name, morph, bind.weight);
+                }
+            }
+            // A raw import can be inspected before annotation. Once mapped,
+            // use source morphs only when the caller explicitly selects one.
             for (name, morph) in &mesh.morphs {
-                let deltas = surface.morphs.entry(name.clone()).or_default();
-                deltas.resize(offset, DVec3::ZERO);
-                deltas.extend(morph.positions.iter().map(|&d| DVec3::from(d.map(f64::from))));
+                if !surface.mapped || (requested(name) && !expressions.contains_key(name)) {
+                    add(name, morph, 1.0);
+                }
             }
             surface
                 .tris
@@ -67,7 +105,7 @@ impl Surface {
             return Err(Error("face positions must be finite".into()));
         }
         let count = surface.world.len();
-        for deltas in surface.morphs.values_mut() {
+        for deltas in surface.controls.values_mut() {
             deltas.resize(count, DVec3::ZERO);
         }
         surface.remap = kata_lib::mesh::position_remap(&surface.single());
@@ -95,7 +133,7 @@ impl Surface {
         for hit in self.landmarks.values_mut() {
             hit.p = transform * (hit.p - origin);
         }
-        for d in self.morphs.values_mut().flatten() {
+        for d in self.controls.values_mut().flatten() {
             *d = transform * *d;
         }
     }

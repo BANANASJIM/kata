@@ -110,11 +110,11 @@ fn blink<'a>(surface: &Surface, eye: &Candidate, shapes: &[(&'a String, &[DVec3]
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-fn morphs<'a>(surface: &'a Surface, hint: Option<&'a String>) -> Vec<(&'a String, &'a [DVec3])> {
+fn controls<'a>(surface: &'a Surface, names: &[String], hint: Option<&String>) -> Vec<(&'a String, &'a [DVec3])> {
     surface
-        .morphs
+        .controls
         .iter()
-        .filter(|(name, _)| hint.is_none_or(|hint| hint == *name))
+        .filter(|(name, _)| hint.map_or_else(|| !surface.mapped || names.contains(name), |hint| hint == *name))
         .map(|(name, deltas)| (name, deltas.as_slice()))
         .collect()
 }
@@ -226,12 +226,12 @@ pub fn eyes(surface: &Surface, rules: &Openings, hints: &Hints) -> Result<[Openi
     if let Some(eyes) = &hints.eyes {
         return Ok([hinted(surface, &eyes.left)?, hinted(surface, &eyes.right)?]);
     }
-    let shapes = morphs(surface, hints.blink.as_ref());
+    let shapes = controls(surface, &rules.closing_expressions, hints.blink.as_ref());
     if let Some(name) = &hints.blink
         && shapes.is_empty()
     {
         return Err(format!(
-            "the blink hint names morph {name}, which none of {} has",
+            "the blink hint names control {name}, which none of {} has",
             names(surface)
         ));
     }
@@ -281,9 +281,9 @@ pub fn eyes(surface: &Surface, rules: &Openings, hints: &Hints) -> Result<[Openi
             return Err(format!("ambiguous equal-area closing pairs; {remedy}"));
         }
         let how = if lm == rm {
-            format!("morph {lm} closes both")
+            format!("control {lm} closes both")
         } else {
-            format!("morphs {lm} and {rm} close the left and right eyes")
+            format!("controls {lm} and {rm} close the left and right eyes")
         };
         evidence.push(format!(
             "{how} to {l:.3} and {r:.3} of their residual heights (limit {}), largest confirmed pair",
@@ -291,11 +291,11 @@ pub fn eyes(surface: &Surface, rules: &Openings, hints: &Hints) -> Result<[Openi
         ));
         Confidence::Confirmed
     } else if pairs.len() == 1 && shapes.is_empty() {
-        evidence.push("one eye-shaped mirrored pair, no morph to confirm it".to_owned());
+        evidence.push("one eye-shaped mirrored pair, no closing control to confirm it".to_owned());
         Confidence::Geometric
     } else {
         return Err(format!(
-            "no unambiguous pair with a valid closing morph on each eye; {remedy}"
+            "no unambiguous pair with a valid closing control on each eye; {remedy}"
         ));
     };
     Ok([
@@ -308,12 +308,12 @@ pub fn mouth(surface: &Surface, rules: &Openings, hints: &Hints) -> Result<Openi
     if let Some(prefix) = &hints.mouth {
         return hinted(surface, prefix);
     }
-    let shapes = morphs(surface, hints.open.as_ref());
+    let shapes = controls(surface, &rules.opening_expressions, hints.open.as_ref());
     if let Some(name) = &hints.open
         && shapes.is_empty()
     {
         return Err(format!(
-            "the open hint names missing morph {name}; check the selected parts"
+            "the open hint names missing control {name}; check the selected parts"
         ));
     }
     let best = candidates(surface, rules)
@@ -349,13 +349,13 @@ pub fn mouth(surface: &Surface, rules: &Openings, hints: &Hints) -> Result<Openi
     let confidence = match opened {
         Some((ratio, name)) if ratio >= rules.opens => {
             evidence.push(format!(
-                "morph {name} opens it to {ratio:.1} times its height (at least {})",
+                "control {name} opens it to {ratio:.1} times its height (at least {})",
                 rules.opens
             ));
             Confidence::Confirmed
         }
         _ => {
-            evidence.push("no morph opens it".to_owned());
+            evidence.push("no opening control meets the height threshold".to_owned());
             Confidence::Geometric
         }
     };

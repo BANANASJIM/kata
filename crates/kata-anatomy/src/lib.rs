@@ -47,6 +47,8 @@ pub struct Target {
 pub struct Openings {
     pub eyes: [String; 2],
     pub mouth: String,
+    pub closing_expressions: Vec<String>,
+    pub opening_expressions: Vec<String>,
     pub width_fraction: [f64; 2],
     pub aspect: [f64; 2],
     pub min_vertices: usize,
@@ -441,7 +443,13 @@ pub fn parts(
     let found: Vec<SemanticPath> = tree
         .parts
         .keys()
-        .filter(|path| spec.parts.iter().any(|prefix| path.is_within(prefix)))
+        // Annotation numbers additional parts of the same role. They can be
+        // overlays with their own boundaries, so prefer the primary surface.
+        .filter(|path| {
+            spec.parts
+                .iter()
+                .any(|prefix| *path == prefix || (!tree.parts.contains_key(prefix) && path.is_within(prefix)))
+        })
         .cloned()
         .collect();
     if found.is_empty() {
@@ -477,7 +485,7 @@ pub fn extract(
     if left == right || spec.openings.eyes.contains(&spec.openings.mouth) {
         return Err(Error("the eye and mouth opening names must be distinct".into()));
     }
-    let surface = Surface::new(tree, positions, parts)?;
+    let surface = Surface::new(tree, positions, parts, &spec.openings, hints)?;
     let mut reader = Reader::new(surface, spec, hints);
     let landmarks = spec
         .landmarks
