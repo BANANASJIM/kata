@@ -382,7 +382,7 @@ print(receipt["folds"], receipt["joint_skin_mismatch"])
 
 ### Attached garments and hair
 
-The field carries included parts. For an explicit refit, edit the body alone, then call `kata.follow(lowered, "legging.L", was=base)`. It adds the change in anchor placement, preserving later edits and keeping unchanged faces bitwise local. Offsets rotate with the attachment face and retain their length under stretch. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check` with the original baseline.
+The field carries included parts. For an explicit refit, edit the body alone, then call `kata.follow(lowered, "legging.L", was=base)`. It adds the change in anchor placement, preserving later edits and keeping unchanged faces bitwise local. Offsets rotate with the attachment face and retain their length under stretch. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check(refit, baseline=original)` (the earlier character is a valid baseline; no `top=0` needed).
 
 ```sh
 # field.json contains {"parts":["body.skin"]}. controls.json contains {"knee_height":-0.02}.

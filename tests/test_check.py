@@ -39,7 +39,7 @@ def test_issues_group_findings_and_findings_are_opt_in(sample_glb: Path) -> None
     assert all("faces" not in issue["a"] for issue in report["issues"])
     brief = kata.check(character, poses=POSES, top=1)
     assert (len(brief["issues"]), brief["omitted"]) == (1, len(report["issues"]) - 1)
-    with pytest.raises(ValueError, match="top 0"):
+    with pytest.raises(ValueError, match="baseline character itself"):
         kata.check(character, poses=POSES, baseline=brief)
     assert kata.check(character, poses=POSES, detail=True)["findings"]
 
@@ -71,6 +71,17 @@ def test_check_locates_pairs_detachments_and_deltas(sample_glb: Path) -> None:
     later = kata.check(character.without_part("hair.tail"), poses=POSES, baseline=report)
     assert (later["delta"]["decreased"], later["delta"]["increased"]) == (1, 0)
     assert kata.check(character, poses=POSES, relations={})["problems"] == 4
+
+
+def test_a_character_is_a_baseline_with_the_default_top(sample_glb: Path) -> None:
+    character = crossed(sample_glb).with_relations(RELATIONS)
+    fewer = character.without_part("hair.tail")
+    full = kata.check(fewer, poses=POSES, baseline=kata.check(character, poses=POSES, top=0))
+    by_character = kata.check(fewer, poses=POSES, baseline=character)
+    assert by_character["delta"] == full["delta"]
+    assert (by_character["delta"]["decreased"], by_character["delta"]["increased"]) == (1, 0)
+    same = kata.check(character, poses=POSES, baseline=character)
+    assert (same["delta"]["changes"], same["delta"]["changed_inputs"]) == ([], [])
 
 
 def test_default_poses_resolve_through_the_mapping_and_say_what_was_defaulted(sample_glb: Path) -> None:
@@ -122,6 +133,9 @@ def test_cli_check_prints_the_report_and_exits_3_on_problems(
     report = json.loads(first.stdout)
     assert report == kata.check(kata.load(tmp_path / "crossed.glb")[0], poses=POSES)
     table = run("check", "run", "crossed.glb", "--poses=poses.json", "--baseline=base.json", "--format=csv")
+    by_model = json.loads(run("check", "run", "crossed.glb", "--poses=poses.json", "--baseline=crossed.glb").stdout)
+    assert by_model["delta"]["changes"] == []
+    assert by_model["delta"]["changed_inputs"] == []
     assert table.returncode == 0, "nothing rose against the baseline"
     lines = table.stdout.splitlines()
     assert lines[0].split(",")[:4] == ["kind", "a", "a_regions", "a_joints"]

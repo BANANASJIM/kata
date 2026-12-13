@@ -355,7 +355,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
             morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
     poses = kata.default_poses()["poses"]
     poses += [{"name": f"morph.{name}", "morphs": binds} for name, binds in sorted(morphs.items())]
-    baseline = kata.check(character, poses={"schema": 2, "poses": poses}, top=0)
+    baseline = kata.check(character, poses={"schema": 2, "poses": poses})
     assert "squat_120" in baseline["coverage"]["poses"]
     knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
     assert knee.mapping == character.mapping
@@ -386,7 +386,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
         )
     ]
     assert carried
-    report = kata.check(knee, poses={"schema": 2, "poses": poses}, baseline=baseline)
+    report = kata.check(knee, poses={"schema": 2, "poses": poses}, baseline=character)
     creases = gate(report, moved, poses, skin)
     print(file.stem, baseline["problems"], report["problems"], "flexion contacts", creases)  # noqa: T201
 

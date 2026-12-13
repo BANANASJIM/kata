@@ -562,7 +562,7 @@ def check(
     mapping: Mapping[str, Any] | None = None,
     relations: Mapping[str, Any] | None = None,
     touch: float | None = None,
-    baseline: Mapping[str, Any] | None = None,
+    baseline: Character | Mapping[str, Any] | None = None,
     *,
     top: int | None = None,
     detail: bool = False,

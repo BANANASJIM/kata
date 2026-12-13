@@ -599,8 +599,8 @@ pub const OPS: &[OpSpec] = &[
          touch apart, as touch; rigid attachments that drift past their tolerance (detached). totals count \
          findings and issues per kind. The first top issues are listed and omitted counts the rest; findings holds \
          every finding with its faces only with detail. Also coverage, including joints no pose turned; the \
-         defaults it used; its inputs; and, given a baseline report of the same schema that lists all its issues \
-         (top 0), per issue what rose or fell. Expression poses fold morphs in like any pose. problems counts \
+         defaults it used; its inputs; and, given a baseline (the earlier character, or its report of the same schema listing all its \
+         issues, top 0), per issue what rose or fell. Expression poses fold morphs in like any pose. problems counts \
          intersection and detached findings. triage ranks issues by what shows",
         &[
             param("character", "the character, as loaded").of(CHARACTER_TY),
@@ -621,9 +621,11 @@ pub const OPS: &[OpSpec] = &[
             TOUCH,
             param(
                 "baseline",
-                "an earlier check report to compare against, a JSON file in the CLI; it must list all its issues",
+                "the earlier character to compare against (checked here with the same poses, mapping, relations and touch), \
+                 or an earlier check report that lists all its issues; in the CLI a model file, or a report as a .json \
+                 file or inline JSON",
             )
-            .of(Ty::Object("CheckReport"))
+            .of(Ty::Union(&[CHARACTER_TY, Ty::Object("CheckReport")]))
             .optional(),
             param(
                 "top",

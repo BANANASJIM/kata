@@ -114,23 +114,22 @@ def test_baseline_delta_flags_a_rise_hidden_by_a_fall(perlica: kata.Character) -
 
 def test_epaulet_base_bound_to_the_ribbon_detaches_and_rebinding_fixes_it(perlica: kata.Character) -> None:
     assert "Ribbon.L" in kata.check(perlica, mapping=MAPPING)["coverage"]["unturned_joints"]
-    shipped = kata.check(perlica, poses=poses(*ARMS), top=0, detail=True)
+    shipped = kata.check(perlica, poses=poses(*ARMS), detail=True)
     detached = [f for f in shipped["findings"] if f["kind"] == "detached"]
     print([(f["pose"], f["count"], round(f["size"] * 1000, 1), f["a"]["joints"]) for f in detached])  # noqa: T201
     assert {f["pose"] for f in detached} == {"t_pose", "raise"}
     assert all(f["a"]["regions"] == ["epaulet_base"] and f["a"]["joints"] == ["Ribbon.L"] for f in detached)
-    fixed = kata.check(rebind(perlica, "UpperArm.L"), poses=poses(*ARMS), baseline=shipped, detail=True)
+    fixed = kata.check(rebind(perlica, "UpperArm.L"), poses=poses(*ARMS), baseline=perlica, detail=True)
     assert [f for f in fixed["findings"] if f["kind"] == "detached"] == []
     assert fixed["delta"]["decreased"] >= len({(f["a"]["path"], f["b"]["path"]) for f in detached})
 
 
 def test_seeded_faults_are_localized_and_flagged_against_the_baseline(perlica: kata.Character) -> None:
     clean = rebind(perlica, "UpperArm.L")
-    baseline = kata.check(clean, poses=poses(*ARMS), top=0)
     epaulet = clean.part("07_Coat_Epaulet.L")
     sunk = clean.with_part("07_Coat_Epaulet.L", epaulet.replace(positions=epaulet.positions - [0, 0, 0.03]))
     wrong = rebind(sunk, "Clavicle.R")
-    report = kata.check(wrong, poses=poses(*ARMS), baseline=baseline, detail=True)
+    report = kata.check(wrong, poses=poses(*ARMS), baseline=clean, detail=True)
     rose = {(c["kind"], c["a"], c["b"]) for c in report["delta"]["changes"] if c["after"] > c["before"]}
     print(sorted(rose))  # noqa: T201
     assert all("07_Coat_Epaulet.L" in pair or "07_Coat_Ribbon" in pair for pair in rose)

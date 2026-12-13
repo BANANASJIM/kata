@@ -32,13 +32,13 @@ pub enum Error {
     #[error("{0}")]
     Turn(PoseError),
     #[error(
-        "the baseline report is schema {0}; this Kata compares schema {REPORT_SCHEMA}: check the baseline character \
-         again without a baseline and compare against that report"
+        "the baseline report is schema {0}; this Kata compares schema {REPORT_SCHEMA}: pass the baseline character \
+         itself (baseline=character, or --baseline=model file) to compare against it"
     )]
     BaselineSchema(u32),
     #[error(
-        "the baseline report lists only part of its issues ({0} left out): check the baseline character again \
-         with top 0 and compare against that report"
+        "the baseline report lists only part of its issues ({0} left out): pass the baseline character itself \
+         (baseline=character, or --baseline=model file) to compare against it, or a report made with top 0"
     )]
     BaselineOmits(usize),
 }

@@ -508,7 +508,7 @@ fn a_baseline_of_another_schema_is_refused_with_what_to_do() {
         ..run(&rig(), &rest(), &Relations::default(), None)
     };
     let error = check(&rig(), &rest(), None, &Relations::default(), &limits(0.0), Some(&old)).expect_err("old schema");
-    assert!(error.to_string().contains("without a baseline"), "{error}");
+    assert!(error.to_string().contains("baseline character itself"), "{error}");
 }
 
 #[test]

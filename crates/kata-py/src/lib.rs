@@ -928,7 +928,14 @@ fn check<'py>(
     let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
     let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
     let relations: Option<kata_model::Relations> = from_python_opt(relations, "relations")?;
-    let baseline: Option<kata_ops::CheckReport> = from_python_opt(baseline, "baseline")?;
+    let earlier = baseline.and_then(|value| value.cast::<Character>().ok());
+    let report: Option<kata_ops::CheckReport> = match earlier {
+        Some(_) => None,
+        None => from_python_opt(baseline, "baseline")?,
+    };
+    let baseline = earlier
+        .map(|character| kata_ops::Baseline::Character(&character.get().0))
+        .or_else(|| report.as_ref().map(kata_ops::Baseline::Report));
     let report = py
         .detach(|| {
             kata_ops::check(
@@ -937,7 +944,7 @@ fn check<'py>(
                 mapping.as_ref(),
                 relations.as_ref(),
                 touch,
-                baseline.as_ref(),
+                baseline,
                 kata_ops::Show { top, detail },
             )
         })

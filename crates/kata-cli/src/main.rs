@@ -726,7 +726,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
-        "check run" => return check(&load(positional[0])?, &flags, format),
+        "check run" => return check(&load(positional[0])?, &flags, format, &load),
         "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
         "check layers" => kata_ops::param::layer_check(
@@ -1437,14 +1437,34 @@ fn video(
     )?))
 }
 
-fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+fn check(
+    tree: &PartTree,
+    flags: &BTreeMap<&str, String>,
+    format: &str,
+    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
+) -> Result<String, Failure> {
+    let given = flags.get("baseline").map(String::as_str);
+    let (earlier, earlier_report) = if given.is_some_and(|text| {
+        inline(text)
+            || Path::new(text)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    }) {
+        (None, json_flag(flags, "baseline")?)
+    } else {
+        (given.map(load).transpose()?, None)
+    };
+    let baseline = earlier
+        .as_ref()
+        .map(kata_ops::Baseline::Character)
+        .or_else(|| earlier_report.as_ref().map(kata_ops::Baseline::Report));
     let report = kata_ops::check(
         tree,
         json_flag(flags, "poses")?.as_ref(),
         json_flag(flags, "mapping")?.as_ref(),
         json_flag(flags, "relations")?.as_ref(),
         json_flag(flags, "touch")?,
-        json_flag(flags, "baseline")?.as_ref(),
+        baseline,
         kata_ops::Show {
             top: json_flag(flags, "top")?,
             detail: json_flag(flags, "detail")?.unwrap_or_default(),

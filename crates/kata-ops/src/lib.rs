@@ -573,28 +573,48 @@ pub fn with_relations(tree: &PartTree, relations: Relations) -> PartTree {
     }
 }
 
+/// What a check compares against: an earlier report that lists all its issues, or the earlier character itself,
+/// which is checked here with the same poses, mapping, relations and touch.
+#[derive(Clone, Copy, Debug)]
+pub enum Baseline<'a> {
+    Report(&'a CheckReport),
+    Character(&'a PartTree),
+}
+
 pub fn check(
     tree: &PartTree,
     poses: Option<&PoseSet>,
     mapping: Option<&Mapping>,
     relations: Option<&Relations>,
     touch: Option<f32>,
-    baseline: Option<&CheckReport>,
+    baseline: Option<Baseline>,
     show: Show,
 ) -> Result<CheckReport, Error> {
     let bundled: PoseSet = bundled("bundled poses", DEFAULT_POSES)?;
     let bundle = thresholds()?;
     let limits = limits(touch, &bundle);
-    let mut report = kata_check::check(
-        tree,
-        poses.unwrap_or(&bundled),
-        Some(mapping.unwrap_or(&tree.mapping)),
-        relations.unwrap_or(&tree.relations),
-        &limits,
-        baseline,
-    )
-    .map_err(input)?;
-    report.inputs.character = Some(fingerprint(tree));
+    let run = |tree: &PartTree, baseline: Option<&CheckReport>| {
+        let mut report = kata_check::check(
+            tree,
+            poses.unwrap_or(&bundled),
+            Some(mapping.unwrap_or(&tree.mapping)),
+            relations.unwrap_or(&tree.relations),
+            &limits,
+            baseline,
+        )
+        .map_err(input)?;
+        report.inputs.character = Some(fingerprint(tree));
+        Ok::<_, Error>(report)
+    };
+    let earlier = match baseline {
+        Some(Baseline::Character(earlier)) => Some(run(earlier, None)?),
+        _ => None,
+    };
+    let given = match baseline {
+        Some(Baseline::Report(report)) => Some(report),
+        _ => earlier.as_ref(),
+    };
+    let mut report = run(tree, given)?;
     if touch.is_none() {
         report
             .defaults
