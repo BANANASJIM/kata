@@ -76,6 +76,8 @@ pub struct Shading {
     pub base: [f32; 3],
     pub clay: [f32; 3],
     pub background: [f32; 3],
+    /// Opacity a BLEND texel needs for the geometry pass (ID, normal, depth) to see it.
+    pub blend_pick: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

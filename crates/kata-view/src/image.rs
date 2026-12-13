@@ -24,6 +24,7 @@ impl Render {
                 png::BitDepth::Eight,
                 self.color.as_flattened().to_vec(),
             ),
+            Channel::Linear => return Err(Error::NoPng(Channel::Linear.name())),
             Channel::Normal => (png::ColorType::Rgba, png::BitDepth::Eight, self.normal_bytes()),
             Channel::Id => (png::ColorType::Rgba, png::BitDepth::Sixteen, self.id_bytes()),
             Channel::Depth => (
@@ -47,7 +48,7 @@ impl Render {
                     return background;
                 };
                 match channel {
-                    Channel::Color => {
+                    Channel::Color | Channel::Linear => {
                         let [red, green, blue, _] = self.color[pixel];
                         [red, green, blue]
                     }
@@ -111,4 +112,26 @@ fn quantize(value: f32) -> u16 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn byte(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The sRGB code value of a linear intensity, in 0..=1.
+#[must_use]
+pub fn encode(linear: f32) -> f32 {
+    let linear = linear.clamp(0.0, 1.0);
+    if linear <= 0.003_130_8 {
+        12.92 * linear
+    } else {
+        1.055f32.mul_add(linear.powf(1.0 / 2.4), -0.055)
+    }
+}
+
+/// The linear intensity of an sRGB code value, in 0..=1.
+#[must_use]
+pub fn decode(code: f32) -> f32 {
+    let code = code.clamp(0.0, 1.0);
+    if code <= 0.040_45 {
+        code / 12.92
+    } else {
+        ((code + 0.055) / 1.055).powf(2.4)
+    }
 }

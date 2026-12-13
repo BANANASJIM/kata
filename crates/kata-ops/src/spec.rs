@@ -678,10 +678,11 @@ pub const OPS: &[OpSpec] = &[
             MAPPING.optional().keyword(),
             param(
                 "channels",
-                "which of color, depth, normal, id to return in Python, None for all four; the CLI writes one PNG, \
-                 chosen with --channel",
+                "which of color, linear, depth, normal, id to return in Python, None for all five; color is the \
+                 8-bit sRGB preview of linear, the float32 linear RGBA the lights give, before any tone mapping; \
+                 the CLI writes one PNG, chosen with --channel",
             )
-            .of(Ty::List(&Ty::Choice(&["color", "depth", "normal", "id"])))
+            .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "normal", "id"])))
             .optional()
             .keyword(),
         ],

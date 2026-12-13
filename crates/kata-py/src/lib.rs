@@ -1040,6 +1040,7 @@ fn render(
     for name in wanted {
         let array = match name.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))? {
             kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
+            kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
             kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
             kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,

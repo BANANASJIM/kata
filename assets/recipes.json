@@ -11,7 +11,8 @@
       "ambient": 0.35,
       "base": [0.8, 0.8, 0.8],
       "clay": [0.62, 0.62, 0.62],
-      "background": [0.4, 0.4, 0.4]
+      "background": [0.4, 0.4, 0.4],
+      "blend_pick": 0.5
     },
     "highlight": {
       "colors": {

@@ -11,7 +11,7 @@ const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
         "lights": [{"direction": [0, 0, 1], "intensity": 1.0}], "ambient": 0.2, "base": [0.5, 0.5, 0.5],
-        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5]
+        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5], "blend_pick": 0.5
     },
     "highlight": {
         "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
@@ -392,4 +392,57 @@ fn a_highlighted_face_is_coloured_counted_and_listed_in_a_legend() {
     .expect_err("no colour for gap")
     .to_string();
     assert!(message.contains("intersection"), "{message}");
+}
+
+#[test]
+fn the_linear_channel_holds_the_unencoded_light_and_the_colour_channel_is_its_srgb_preview() {
+    let clay = with(RECIPE, r#""clay": true"#);
+    let image = draw(&[("quad", quad(0.0))], &clay, OPTIONS);
+    for (channel, expected) in image.linear[3 * 8 + 3].iter().zip([0.25, 0.25, 0.25, 1.0]) {
+        assert!((channel - expected).abs() < 1e-6, "{:?}", image.linear[3 * 8 + 3]);
+    }
+    let background = image.linear[0][0];
+    assert!((background - 0.214_041).abs() < 1e-4, "{background}");
+    let encoded = image.color[3 * 8 + 3][0];
+    assert!((i32::from(encoded) - 137).abs() <= 1, "{encoded}");
+}
+
+#[test]
+fn shading_never_changes_what_the_geometry_pass_sees() {
+    let clay = draw(
+        &[("a", quad(0.0)), ("b", quad(0.3))],
+        &with(RECIPE, r#""clay": true"#),
+        OPTIONS,
+    );
+    let lit = draw(
+        &[("a", quad(0.0)), ("b", quad(0.3))],
+        RECIPE,
+        &OPTIONS.replace(r#""ambient": 0.2"#, r#""ambient": 0.9"#),
+    );
+    assert_eq!(clay.id, lit.id);
+    assert_eq!(clay.normal, lit.normal);
+    assert_eq!(clay.depth, lit.depth);
+    assert_ne!(clay.linear, lit.linear);
+}
+
+#[test]
+fn a_blend_texel_is_picked_by_the_configured_opacity_and_keeps_its_alpha_mode_as_data() {
+    let blend = |pick: &str| {
+        let (mut tree, positions) = textured(Some(AlphaMode::Blend));
+        let material = tree.materials.get_mut("m").expect("material");
+        if let Some(pbr) = material.pbr_metallic_roughness.as_mut() {
+            pbr.base_color_factor = Some([1.0, 1.0, 1.0, 0.4]);
+        }
+        let options = OPTIONS.replace(r#""blend_pick": 0.5"#, &format!(r#""blend_pick": {pick}"#));
+        render(
+            &tree,
+            &positions,
+            &serde_json::from_str::<Recipe>(RECIPE).expect("recipe"),
+            &serde_json::from_str::<Options>(&options).expect("options"),
+        )
+        .expect("render")
+        .id[3 * 8]
+    };
+    assert_eq!(blend("0.5"), [-1, -1]);
+    assert_eq!(blend("0.2")[0], 0);
 }

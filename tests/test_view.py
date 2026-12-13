@@ -10,7 +10,10 @@ import pytest
 import kata
 from tests.helpers import PNG_MAGIC, crossed, data
 
-CHANNELS = {"color": (4, np.uint8), "depth": (None, np.float32), "normal": (3, np.float32), "id": (2, np.int32)}
+CHANNELS = {
+    "color": (4, np.uint8),
+    "linear": (4, np.float32),
+    "depth": (None, np.float32), "normal": (3, np.float32), "id": (2, np.int32)}
 
 
 def draw(character: kata.Character, recipe: str | Mapping[str, Any], **kwargs: Any) -> kata.Render:  # noqa: ANN401
@@ -37,6 +40,11 @@ def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) 
     assert render.summary["defaults"]
     assert np.isfinite(render.channels["depth"][hit]).all()
     assert render.png("color").startswith(PNG_MAGIC)
+    linear = render.channels["linear"]
+    assert np.isfinite(linear).all()
+    assert linear[..., 3].min() == 1.0
+    with pytest.raises(ValueError, match="channel linear holds unbounded floats"):
+        render.png("linear")
 
 
 def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
@@ -49,7 +57,8 @@ def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
         for _ in range(2)
     )
     for name in CHANNELS:
-        assert first.png(name) == second.png(name)
+        if name != "linear":
+            assert first.png(name) == second.png(name)
         assert np.array_equal(first.channels[name], second.channels[name], equal_nan=True)
 
 

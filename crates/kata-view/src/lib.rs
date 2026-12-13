@@ -45,6 +45,8 @@ pub enum Error {
     Channel(String),
     #[error("{0}")]
     Png(#[from] ::png::EncodingError),
+    #[error("channel {0} holds unbounded floats and has no PNG; read it as an array, or write color")]
+    NoPng(&'static str),
     #[error("{0}")]
     Gpu(String),
     #[error("image: {0}")]
@@ -54,18 +56,20 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
     Color,
+    Linear,
     Depth,
     Normal,
     Id,
 }
 
 impl Channel {
-    pub const ALL: [Self; 4] = [Self::Color, Self::Depth, Self::Normal, Self::Id];
+    pub const ALL: [Self; 5] = [Self::Color, Self::Linear, Self::Depth, Self::Normal, Self::Id];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Color => "color",
+            Self::Linear => "linear",
             Self::Depth => "depth",
             Self::Normal => "normal",
             Self::Id => "id",
@@ -105,6 +109,7 @@ pub struct Render {
     pub losses: Vec<String>,
     pub defaults: Vec<String>,
     pub color: Vec<[u8; 4]>,
+    pub linear: Vec<[f32; 4]>,
     pub depth: Vec<f32>,
     pub normal: Vec<[f32; 3]>,
     pub id: Vec<[i32; 2]>,
@@ -126,16 +131,24 @@ pub fn render(
     let scene = Scene::new(tree, geometry, recipe)?;
     let mut camera = Camera::fit(recipe, scene.shape, options.size, window)?;
     camera.far = scene.far(&camera);
-    let mut drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
+    let drawn = gpu::draw(tree, &scene, &camera, options, [crop_width, crop_height])?;
     let background = options.shading.background.map(image::byte);
-    for (color, id) in drawn.color.iter_mut().zip(&drawn.id) {
+    let mut color: Vec<[u8; 4]> = drawn
+        .linear
+        .iter()
+        .map(|&[r, g, b, _]| {
+            let [red, green, blue] = [r, g, b].map(|channel| image::byte(image::encode(channel)));
+            [red, green, blue, u8::MAX]
+        })
+        .collect();
+    for (color, id) in color.iter_mut().zip(&drawn.id) {
         if id[0] == u32::MAX {
             *color = [background[0], background[1], background[2], u8::MAX];
         }
     }
     let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
     let highlights = highlight::apply(
-        &mut drawn.color,
+        &mut color,
         &drawn.id,
         [crop_width, crop_height],
         &parts,
@@ -160,7 +173,8 @@ pub fn render(
         pixels,
         losses,
         defaults: Vec::new(),
-        color: drawn.color,
+        color,
+        linear: drawn.linear,
         depth: drawn
             .surface
             .iter()

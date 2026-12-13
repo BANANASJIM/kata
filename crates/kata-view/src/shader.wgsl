@@ -8,10 +8,13 @@ struct Camera {
     params: vec4<f32>,
 }
 
+// base colour and opacity; shade colour and the toon flag; ramp start, ramp end, clay flag and alpha mode
+// (0 opaque, 1 mask, 2 blend); mask cutoff and the opacity a blend texel needs to be picked.
 struct Material {
     base: vec4<f32>,
     shade: vec4<f32>,
     params: vec4<f32>,
+    alpha: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -36,10 +39,9 @@ struct Varying {
     @location(3) @interpolate(flat) part: u32,
 }
 
-struct Output {
-    @location(0) color: vec4<f32>,
-    @location(1) id: vec2<u32>,
-    @location(2) surface: vec4<f32>,
+struct Geometry {
+    @location(0) id: vec2<u32>,
+    @location(1) surface: vec4<f32>,
 }
 
 @vertex
@@ -53,11 +55,43 @@ fn vertex_main(vertex: Vertex) -> Varying {
     return out;
 }
 
-@fragment
-fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
+fn base_color(in: Varying) -> vec4<f32> {
     let sampled = textureSampleLevel(base_texture, base_sampler, in.uv, 0.0);
-    let base = vec4<f32>(select(material.base.rgb * sampled.rgb, material.base.rgb, material.params.w > 0.5), material.base.a * sampled.a);
-    if base.a < material.params.z {
+    return vec4<f32>(select(material.base.rgb * sampled.rgb, material.base.rgb, material.params.z > 0.5), material.base.a * sampled.a);
+}
+
+// Whether the geometry pass sees a texel: a mask by its cutoff, a blend by the pick opacity.
+fn picked(opacity: f32) -> bool {
+    let mode = u32(material.params.w);
+    return select(select(true, opacity >= material.alpha.x, mode == 1u), opacity >= material.alpha.y, mode == 2u);
+}
+
+// Whether the colour pass draws a texel. Blending is composited here later; for now it draws what the geometry sees.
+fn drawn(opacity: f32) -> bool {
+    return picked(opacity);
+}
+
+@fragment
+fn geometry_main(in: Varying, @builtin(primitive_index) face: u32) -> Geometry {
+    if !picked(base_color(in).a) {
+        discard;
+    }
+    let normal = normalize(in.normal);
+    let near = camera.params.z;
+    let far = camera.params.w;
+    let span = far - near;
+    let z = clamp(in.clip.z, 0.0, 1.0);
+    let depth = select(near + z * span, near * far / (far - z * span), camera.params.y > 0.5);
+    var out: Geometry;
+    out.id = vec2<u32>(in.part, face);
+    out.surface = vec4<f32>(normal, depth);
+    return out;
+}
+
+@fragment
+fn color_main(in: Varying) -> @location(0) vec4<f32> {
+    let base = base_color(in);
+    if !drawn(base.a) {
         discard;
     }
     let normal = normalize(in.normal);
@@ -79,14 +113,5 @@ fn fragment_main(in: Varying, @builtin(primitive_index) face: u32) -> Output {
         let shade = material.shade.rgb * textureSampleLevel(shade_texture, shade_sampler, in.uv, 0.0).rgb;
         rgb = mix(shade, base.rgb, step);
     }
-    var out: Output;
-    out.color = vec4<f32>(rgb, 1.0);
-    out.id = vec2<u32>(in.part, face);
-    let near = camera.params.z;
-    let far = camera.params.w;
-    let span = far - near;
-    let z = clamp(in.clip.z, 0.0, 1.0);
-    let depth = select(near + z * span, near * far / (far - z * span), camera.params.y > 0.5);
-    out.surface = vec4<f32>(normal, depth);
-    return out;
+    return vec4<f32>(rgb, 1.0);
 }

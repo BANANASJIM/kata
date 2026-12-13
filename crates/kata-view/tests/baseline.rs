@@ -13,7 +13,7 @@ const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
         "lights": [{"direction": [0, 0, 1], "intensity": 1.0}], "ambient": 0.2, "base": [0.5, 0.5, 0.5],
-        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5]
+        "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5], "blend_pick": 0.5
     },
     "highlight": {
         "colors": {"intersection": [1, 0, 0]}, "strength": 1.0, "min_width": 2,
