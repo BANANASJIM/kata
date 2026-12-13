@@ -109,6 +109,32 @@ Use `aim_arms` for directions with unspecified roll, such as a pose inferred fro
 
 The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
 
+## Before modeling from a turnaround
+
+Use [the sheet example](examples/sheets.py) with a **fitted** local rest model. Pick the age, game style and body type first. `from kata import sheets` exposes the Python helpers. `sheets.targets("female")` starts at the commercial sample median (6.7 heads). Change the design intentionally, e.g. `heads_tall=6.4` or `7.0`. Age is an art direction input, never inferred from the drawing. Sample bands, measured by `sheets.measure`, stay independent of these choices.
+
+1. Check the mapped base with `kata.conform`. Refit it to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform` or a local template and measure again. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
+2. Save a local `design.json` like the one below. Use wearer-relative sides. Put actual fitted joints or custom attachments in `marks` in metres. Reuse the same points across pages. Check that all six clay PNGs fit the canvas. Widen the common frame if a tip clips.
+3. Send each guide as image 1, an identity reference as image 2 and the matching text to image generation. Approve the front first. Use that approved design for subsequent views. Archive raw sizes, prompts and inputs. Use a head-only model in its original world coordinates with `"head_only": true` and an explicit head frame for the hair sheet. Take detail crops from approved views and record the magnification.
+4. Map actual outputs back to the guide canvas. For translation and uniform scale use `sheets.register(source, destination)` on two or more shared pixel anchors. Apply that transform to the whole panel and reserve different points for validation. Record independent picks as [x, y] from the top left in `observed.json`. Omit occluded joints. Use centreline rows for crown (main hair cap excluding headwear and flyaways), chin, eyes and sole. Use `heel` and `toe` in profile. Only compare a 3D point when the same physical point is visible.
+5. Review `audit.json` for out-of-band ratios, unknowns, cross-view height spread and projection residuals. The example flags errors over 0.06 head heights, an editable production tolerance. A point matching the projection can still disagree with another view. For legacy sheets without a model use `sheets.reconstruct(front, side)` on registered `Drawing` objects, then `sheets.compare` against held-out oblique, back and top drawings. The top view uses X right and Z down.
+6. Regenerate a failed panel with `sheets.brief(frame, ["side"], t, design, marks=marks, correction="the fin tip position")`, attaching the failed output as image 3. Recheck all anchors including ones that previously passed. Keep unresolved areas out of the fitting evidence. Review the anonymous images in a fresh independent session before accepting a design.
+
+```json
+{
+  "design": "Adult courier. Short navy jacket, white boots. One silver pin on her left collar.",
+  "targets": {"stature": 1.53, "heads_tall": 6.7},
+  "marks": {"pin": [0.048, 1.20, 0.075]},
+  "frame": {"size": [960, 1200], "center": [0, 0.765, 0], "px_per_m": 600}
+}
+```
+
+```sh
+pixi run python examples/sheets.py prepare fitted.glb design.json out/sheet
+# After drawing and marking the PNGs, e.g. "front": {"crown": [480, 141], "chin": [480, 279], "sole": [480, 1059]}
+pixi run python examples/sheets.py audit out/sheet
+```
+
 ## Hair sheets and garment panels
 
 The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.
