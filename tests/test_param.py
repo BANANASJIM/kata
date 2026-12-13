@@ -299,3 +299,27 @@ def test_param_and_deform_compose_in_either_order(tmp_path: Path) -> None:
     source = again.part("body.skin").source
     assert source is not None
     assert source["params"]["on"]["params"]["on"] == skin.source
+
+
+def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path: Path) -> None:
+    file = template(tmp_path, "head")
+    tree = kata.load(file)[0]
+    iris = tree.part("eye.iris")
+    tree.with_part(
+        "eye.iris",
+        iris.replace(morphs={**iris.morphs, "gaze": kata.Morph([[0, 0, -0.08], [0, 0, 0], [0, 0, 0]])}),
+    ).save(file)
+    poses = [{"name": str(w), "morphs": [{"part": "eye.iris", "morph": "gaze", "weight": w}]} for w in (0.5, 1)]
+    head = kata.param_generate(file)
+    unsafe = kata.param_tune(head, file, {"depth": 0.04})
+    assert kata.param_check(unsafe, file)["status"] == "pass"
+    report = kata.param_check(unsafe, file, poses=poses)
+    assert report["sampled"] == ["0.5", "1"]
+    assert [c["pose"] for c in report["crossings"]] == ["1"]
+    tuned = kata.param_tune(head, file, {"depth": 0.04}, poses=poses)
+    assert tuned.receipt.losses
+    assert 0 < tuned.receipt["params"]["depth"] < 0.04
+    layers = {"head.face": "face", "eye.iris": "iris"}
+    assert kata.layer_check(tuned, layers, poses=poses)["status"] == "pass"
+    unknown = kata.layer_check(tuned, layers, poses=[{"name": "gaze", "expressions": {"absent": 1}}])
+    assert unknown["skipped"] and unknown["status"] == "unknown"

@@ -104,6 +104,12 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
+        words: "check layers",
+        ops: &["layer_check", "load"],
+        positional: &["file"],
+        flags: &["layers", "poses"],
+    },
+    Verb {
         words: "param spec",
         ops: &["param_spec", "load"],
         positional: &["template"],
@@ -113,25 +119,25 @@ const VERBS: &[Verb] = &[
         words: "param generate",
         ops: &["param_generate", "save"],
         positional: &["template", "out"],
-        flags: &["params", "detail"],
+        flags: &["params", "detail", "poses"],
     },
     Verb {
         words: "param fit",
         ops: &["param_fit", "load", "save"],
         positional: &["template", "file", "out"],
-        flags: &["detail"],
+        flags: &["detail", "poses"],
     },
     Verb {
         words: "param tune",
         ops: &["param_tune", "load", "save"],
         positional: &["template", "file", "out"],
-        flags: &["params", "delta"],
+        flags: &["params", "delta", "poses"],
     },
     Verb {
         words: "param check",
         ops: &["param_check", "load"],
         positional: &["template", "file"],
-        flags: &[],
+        flags: &["poses"],
     },
     Verb {
         words: "deform run",
@@ -602,6 +608,11 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
+        "check layers" => kata_ops::param::layer_check(
+            &load(positional[0])?,
+            &needed(&flags, "layers", verb.words)?,
+            &json_flag::<Vec<_>>(&flags, "poses")?.unwrap_or_default(),
+        ),
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
@@ -788,18 +799,20 @@ fn param(
     load: &impl Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let template = Path::new(positional[0]);
+    let poses: Vec<_> = json_flag(flags, "poses")?.unwrap_or_default();
     Ok(match verb {
         "param spec" => kata_ops::param::spec(
             template,
             flags.get("character").map(|file| load(file)).transpose()?.as_ref(),
         )?,
-        "param check" => kata_ops::param::check(&load(positional[1])?, template)?,
+        "param check" => kata_ops::param::check(&load(positional[1])?, template, &poses)?,
         "param generate" => written(
             positional[1],
             &kata_ops::param::generate(
                 template,
                 &json_flag(flags, "params")?.unwrap_or_default(),
                 json_flag(flags, "detail")?.unwrap_or(true),
+                &poses,
             )?,
         )?,
         "param fit" => written(
@@ -808,6 +821,7 @@ fn param(
                 &load(positional[1])?,
                 template,
                 json_flag(flags, "detail")?.unwrap_or(true),
+                &poses,
             )?,
         )?,
         "param tune" => written(
@@ -817,6 +831,7 @@ fn param(
                 template,
                 &json_flag(flags, "params")?.unwrap_or_default(),
                 &json_flag(flags, "delta")?.unwrap_or_default(),
+                &poses,
             )?,
         )?,
         _ => unreachable!("param verb"),

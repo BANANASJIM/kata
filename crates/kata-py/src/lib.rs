@@ -1521,56 +1521,89 @@ fn param_spec<'py>(py: Python<'py>, template: PathBuf, character: Option<&Charac
     to_python(py, &spec)
 }
 
+fn pose_samples(poses: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<kata_ops::Pose>> {
+    Ok(from_python_opt(poses, "poses")?.unwrap_or_default())
+}
+
 #[pyfunction]
-#[pyo3(signature = (template, params=None, *, detail=true))]
+#[pyo3(signature = (character, layers, *, poses=None))]
+fn layer_check<'py>(
+    py: Python<'py>,
+    character: &Character,
+    layers: &Bound<'py, PyAny>,
+    poses: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let layers = from_python(layers, "layers")?;
+    let poses = pose_samples(poses)?;
+    to_python(
+        py,
+        &py.detach(|| kata_ops::param::layer_check(&character.0, &layers, &poses)),
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (template, params=None, *, detail=true, poses=None))]
 fn param_generate<'py>(
     py: Python<'py>,
     template: PathBuf,
     params: Option<&Bound<'py, PyAny>>,
     detail: bool,
+    poses: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, Edit>> {
+    let poses = pose_samples(poses)?;
     let params = from_python_opt(params, "params")?.unwrap_or_default();
     let edit = py
-        .detach(move || kata_ops::param::generate(&template, &params, detail))
+        .detach(move || kata_ops::param::generate(&template, &params, detail, &poses))
         .map_err(|e| kata_error(&e))?;
     edited(py, edit)
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, template, *, detail=true))]
+#[pyo3(signature = (character, template, *, detail=true, poses=None))]
 fn param_fit<'py>(
     py: Python<'py>,
     character: &Character,
     template: PathBuf,
     detail: bool,
+    poses: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, Edit>> {
+    let poses = pose_samples(poses)?;
     let edit = py
-        .detach(move || kata_ops::param::fit(&character.0, &template, detail))
+        .detach(move || kata_ops::param::fit(&character.0, &template, detail, &poses))
         .map_err(|e| kata_error(&e))?;
     edited(py, edit)
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, template, params=None, *, delta=None))]
+#[pyo3(signature = (character, template, params=None, *, delta=None, poses=None))]
 fn param_tune<'py>(
     py: Python<'py>,
     character: &Character,
     template: PathBuf,
     params: Option<&Bound<'py, PyAny>>,
     delta: Option<&Bound<'py, PyAny>>,
+    poses: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, Edit>> {
+    let poses = pose_samples(poses)?;
     let params = from_python_opt(params, "params")?.unwrap_or_default();
     let delta = from_python_opt(delta, "delta")?.unwrap_or_default();
     let edit = py
-        .detach(move || kata_ops::param::tune(&character.0, &template, &params, &delta))
+        .detach(move || kata_ops::param::tune(&character.0, &template, &params, &delta, &poses))
         .map_err(|e| kata_error(&e))?;
     edited(py, edit)
 }
 
 #[pyfunction]
-fn param_check<'py>(py: Python<'py>, character: &Character, template: PathBuf) -> PyResult<Bound<'py, PyAny>> {
+#[pyo3(signature = (character, template, *, poses=None))]
+fn param_check<'py>(
+    py: Python<'py>,
+    character: &Character,
+    template: PathBuf,
+    poses: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let poses = pose_samples(poses)?;
     let check = py
-        .detach(move || kata_ops::param::check(&character.0, &template))
+        .detach(move || kata_ops::param::check(&character.0, &template, &poses))
         .map_err(|e| kata_error(&e))?;
     to_python(py, &check)
 }
@@ -2147,6 +2180,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;
     module.add_function(wrap_pyfunction!(face_compare, module)?)?;
+    module.add_function(wrap_pyfunction!(layer_check, module)?)?;
     module.add_function(wrap_pyfunction!(param_check, module)?)?;
     module.add_function(wrap_pyfunction!(param_fit, module)?)?;
     module.add_function(wrap_pyfunction!(param_generate, module)?)?;

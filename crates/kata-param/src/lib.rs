@@ -9,7 +9,7 @@ use kata_kernel::spec::{Measure, point};
 use kata_model::{Anchor, Column, Mesh, PartTree, SemanticPath};
 use serde::{Deserialize, Serialize};
 
-pub use eyes::EyeCheck;
+pub use eyes::{EyeCheck, check_layers};
 pub use fit::Fit;
 
 pub type Transfer = BTreeMap<SemanticPath, Vec<Anchor>>;

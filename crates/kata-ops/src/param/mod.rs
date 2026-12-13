@@ -2,7 +2,7 @@ mod spec;
 
 use std::path::Path;
 
-use kata_kernel::spec::measure;
+use kata_kernel::{Pose, spec::measure};
 use kata_model::{PartTree, bounds};
 use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Edit, Error, Receipt, deform, fingerprint, input, load, modeling::stamp, part};
 pub use kata_param::Params;
-pub use spec::{CHECK, FIT, GENERATE, SPEC, TUNE};
+pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
 
 #[derive(Serialize, Deserialize)]
 struct State {
@@ -89,6 +89,7 @@ impl Asset {
         mut state: State,
         params: &Params,
         delta: &Params,
+        poses: &[Pose],
     ) -> Result<Edit, Error> {
         let mut requested = state.params.clone();
         for name in params.keys().chain(delta.keys()) {
@@ -106,8 +107,9 @@ impl Asset {
             *requested.get_mut(name).expect("known control") += d;
         }
         let mut result = self.apply(tree, &state, &requested)?;
-        let mut eyes = self.template.eyes(&result);
+        let mut eyes = self.template.eyes(&result, poses);
         let mut applied = requested.clone();
+        let mut rejected = None;
         if !eyes.crossings.is_empty() {
             let policy = deform::control_set(None)?.folds;
             let mut factor = 1.0;
@@ -123,10 +125,11 @@ impl Asset {
                     .map(|(key, &start)| (key.clone(), f64::mul_add(factor, requested[key] - start, start)))
                     .collect();
                 let candidate = self.apply(tree, &state, &values)?;
-                let check = self.template.eyes(&candidate);
+                let check = self.template.eyes(&candidate, poses);
                 if check.crossings.is_empty() {
                     applied = values;
                     result = candidate;
+                    rejected = Some(eye_report(&eyes));
                     eyes = check;
                     break;
                 }
@@ -139,7 +142,10 @@ impl Asset {
             edit.receipt
                 .losses
                 .push("shortened the requested change to avoid eye crossings".into());
-            edit.receipt = edit.receipt.with("requested", requested);
+            edit.receipt = edit
+                .receipt
+                .with("requested", requested)
+                .with("rejected_eyes", rejected);
         }
         if tree.is_none() {
             edit.receipt.defaults = applied
@@ -236,7 +242,7 @@ pub fn spec(file: &Path, tree: Option<&PartTree>) -> Result<Value, Error> {
     Ok(out)
 }
 
-pub fn generate(file: &Path, params: &Params, detail: bool) -> Result<Edit, Error> {
+pub fn generate(file: &Path, params: &Params, detail: bool, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     let state = State {
         template: asset.id.clone(),
@@ -245,16 +251,16 @@ pub fn generate(file: &Path, params: &Params, detail: bool) -> Result<Edit, Erro
         transfer: Transfer::new(),
         on: None,
     };
-    asset.change(None, state, params, &Params::new())
+    asset.change(None, state, params, &Params::new(), poses)
 }
 
-pub fn tune(tree: &PartTree, file: &Path, params: &Params, delta: &Params) -> Result<Edit, Error> {
+pub fn tune(tree: &PartTree, file: &Path, params: &Params, delta: &Params, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     let state = asset.state(tree)?;
-    asset.change(Some(tree), state, params, delta)
+    asset.change(Some(tree), state, params, delta, poses)
 }
 
-pub fn fit(tree: &PartTree, file: &Path, detail: bool) -> Result<Edit, Error> {
+pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     part(tree, asset.template.driver.as_str())?;
     let fitted = asset.template.fit(tree, detail).map_err(input)?;
@@ -265,10 +271,10 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool) -> Result<Edit, Error> {
         json!("vertex")
     };
     let mut value = fitted.value;
-    let mut eyes = asset.template.eyes(&value);
+    let mut eyes = asset.template.eyes(&value, poses);
     let mut kept = detail;
     if !detail && !eyes.crossings.is_empty() {
-        let original = asset.template.eyes(tree);
+        let original = asset.template.eyes(tree, poses);
         if original.crossings.is_empty() {
             report["rejected_eyes"] = eye_report(&eyes);
             let driver = &asset.template.driver;
@@ -310,6 +316,13 @@ fn eye_report(check: &EyeCheck) -> Value {
     report
 }
 
-pub fn check(tree: &PartTree, file: &Path) -> Result<Value, Error> {
-    Ok(eye_report(&Asset::read(file)?.template.eyes(tree)))
+pub fn check(tree: &PartTree, file: &Path, poses: &[Pose]) -> Result<Value, Error> {
+    Ok(eye_report(&Asset::read(file)?.template.eyes(tree, poses)))
+}
+
+pub type Layers = std::collections::BTreeMap<kata_model::SemanticPath, String>;
+
+#[must_use]
+pub fn layer_check(tree: &PartTree, layers: &Layers, poses: &[Pose]) -> Value {
+    eye_report(&kata_param::check_layers(tree, layers, None, poses))
 }
