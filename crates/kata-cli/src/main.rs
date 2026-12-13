@@ -635,8 +635,7 @@ fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failu
 }
 
 fn records(rows: &impl serde::Serialize) -> Value {
-    let json = serde_json::to_string(rows).expect("records serialize");
-    serde_json::from_str(&json).expect("records parse")
+    serde_json::to_value(rows).expect("records serialize")
 }
 
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -688,8 +687,8 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
-    let body = kata_ops::deform::body(read_json(flags, "body")?)?;
-    let verdict = kata_ops::verify(old, new, &expect, read_json(flags, "check")?.as_ref(), &body)?;
+    let body = kata_ops::deform::body(json_flag(flags, "body")?)?;
+    let verdict = kata_ops::verify(old, new, &expect, json_flag(flags, "check")?.as_ref(), &body)?;
     let output = render(&records(&verdict), format)?;
     if verdict.met {
         Ok(output)
@@ -699,11 +698,11 @@ fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let standard = kata_ops::anatomy::standard(read_json(flags, "standard")?)?;
+    let standard = kata_ops::anatomy::standard(json_flag(flags, "standard")?)?;
     if words == "anatomy extract" {
         let parts: Option<Vec<String>> = json_flag(flags, "parts")?;
         let target = flags.get("target").map_or("head", String::as_str);
-        let hints = read_json(flags, "hints")?.unwrap_or_default();
+        let hints = json_flag(flags, "hints")?.unwrap_or_default();
         return Ok(json!(kata_ops::anatomy::extract(
             tree, target, parts, &hints, &standard
         )?));
@@ -714,20 +713,14 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         .map(|views| {
             views
                 .iter()
-                .map(|view| {
-                    view.as_str()
-                        .map_or_else(|| kata_ops::from_json("--views", &view.to_string()), kata_ops::recipe)
-                })
+                .map(|view| kata_ops::recipe_arg(view.clone()))
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
     let request = kata_ops::anatomy::Overlay {
         views: views.as_deref(),
         size: json_flag(flags, "size")?,
-        backend: flags
-            .get("backend")
-            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
-            .transpose()?,
+        backend: named(flags, "backend")?,
     };
     let (png, data) = kata_ops::anatomy::overlay(tree, &report, &request, &standard)?;
     write(files[1], &png)?;
@@ -735,15 +728,12 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let rig = kata_ops::face::rig(read_json(flags, "rig")?)?;
+    let rig = kata_ops::face::rig(json_flag(flags, "rig")?)?;
     let edits = || needed::<kata_ops::face::Edits>(flags, "edits", words);
     let size = json_flag(flags, "size")?;
-    let backend = flags
-        .get("backend")
-        .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
-        .transpose()?;
+    let backend = named(flags, "backend")?;
     let recipe = |text: &str| {
-        if text.trim_start().starts_with('{') {
+        if inline(text) {
             kata_ops::from_json("--view", text)
         } else {
             kata_ops::recipe(text)
@@ -758,7 +748,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
         }
         "face measure" => Ok(kata_ops::face::measure(
             tree,
-            read_json(flags, "expressions")?.as_ref(),
+            json_flag(flags, "expressions")?.as_ref(),
             &rig,
         )?),
         "face sheet" => {
@@ -771,7 +761,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .transpose()?;
-            let edits: Vec<kata_ops::face::Edits> = read_json(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
+            let edits: Vec<kata_ops::face::Edits> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
             let request = kata_ops::face::Sheet {
                 edits: &edits,
                 rows: json_flag(flags, "rows")?,
@@ -818,10 +808,10 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
 }
 
 fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let body = kata_ops::deform::body(read_json(flags, "body")?)?;
-    let field: Option<kata_ops::deform::FieldSpec> = read_json(flags, "field")?;
-    let controls: Option<BTreeMap<String, f64>> = read_json(flags, "controls")?;
-    let mapping: Option<kata_model::Mapping> = read_json(flags, "mapping")?;
+    let body = kata_ops::deform::body(json_flag(flags, "body")?)?;
+    let field: Option<kata_ops::deform::FieldSpec> = json_flag(flags, "field")?;
+    let controls: Option<BTreeMap<String, f64>> = json_flag(flags, "controls")?;
+    let mapping: Option<kata_model::Mapping> = json_flag(flags, "mapping")?;
     let request = kata_ops::deform::Request {
         field: field.as_ref(),
         controls: controls.as_ref(),
@@ -833,13 +823,10 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
         let path = flags.get("path").map(String::as_str);
         return Ok(json!(kata_ops::deform::displace(tree, &points, &request, path, &body)?));
     }
-    let displacements: Option<kata_ops::deform::Displacements> = read_json(flags, "displacements")?;
+    let displacements: Option<kata_ops::deform::Displacements> = json_flag(flags, "displacements")?;
     let request = kata_ops::deform::Request {
         displacements: displacements.as_ref(),
-        transport: flags
-            .get("transport")
-            .map(|name| kata_ops::from_json("--transport", &json!(name).to_string()))
-            .transpose()?,
+        transport: named(flags, "transport")?,
         ..request
     };
     written(files[1], &kata_ops::deform::deform(tree, &request, &body)?)
@@ -912,7 +899,7 @@ fn standardize(
 
 fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let pose = needed(flags, "pose", words)?;
-    let mapping = read_json(flags, "mapping")?;
+    let mapping = json_flag(flags, "mapping")?;
     let posed = if words == "model pose" {
         kata_ops::edits::pose(tree, &pose, mapping.as_ref())?
     } else {
@@ -929,11 +916,8 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         isolate: json_flag(flags, "isolate")?,
         size: json_flag(flags, "size")?,
         crop: json_flag(flags, "crop")?,
-        backend: flags
-            .get("backend")
-            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
-            .transpose()?,
-        mapping: read_json(flags, "mapping")?,
+        backend: named(flags, "backend")?,
+        mapping: json_flag(flags, "mapping")?,
     };
     let channel = flags
         .get("channel")
@@ -942,36 +926,10 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         .map_err(|error| Failure::Usage(error.to_string()))?;
     let recipe = recipe_flag(flags)?
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
-    let render = kata_ops::view(tree, recipe, &overrides, read_json(flags, "pose")?.as_ref())?;
+    let render = kata_ops::view(tree, recipe, &overrides, json_flag(flags, "pose")?.as_ref())?;
     let png = render.png(channel).map_err(Error::from)?;
     write(out, &png)?;
     Ok(json!(render.summary()))
-}
-
-fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe>, Failure> {
-    flags
-        .get("recipe")
-        .map(|name| {
-            if name.trim_start().starts_with('{') {
-                Ok(kata_ops::recipe_value(kata_ops::from_json("--recipe", name)?)?)
-            } else if Path::new(name).is_file() {
-                Ok(kata_ops::recipe_value(
-                    read_json(flags, "recipe")?.expect("the flag is set"),
-                )?)
-            } else {
-                Ok(kata_ops::recipe(name)?)
-            }
-        })
-        .transpose()
-}
-
-fn json_arg<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
-    match flags.get(flag) {
-        Some(text) if text.trim_start().starts_with(['{', '[']) => {
-            Ok(Some(kata_ops::from_json(&format!("--{flag}"), text)?))
-        }
-        _ => read_json(flags, flag),
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -993,7 +951,7 @@ fn video(
             "view video writes a file; give a path for MP4, not -".into(),
         ));
     }
-    let variants: Vec<Variant> = json_arg(flags, "variants")?.unwrap_or_default();
+    let variants: Vec<Variant> = json_flag(flags, "variants")?.unwrap_or_default();
     let stem = Path::new(positional[0])
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -1004,12 +962,7 @@ fn video(
                 .map(|variant| (variant.label.clone(), variant.file.as_str(), variant.recipe.as_ref())),
         )
         .map(|(label, file, recipe)| {
-            let recipe = recipe
-                .map(|recipe| match recipe.as_str() {
-                    Some(name) => Ok(kata_ops::recipe(name)?),
-                    None => kata_ops::recipe_value(recipe.clone()),
-                })
-                .transpose()?;
+            let recipe = recipe.map(|recipe| kata_ops::recipe_arg(recipe.clone())).transpose()?;
             Ok((label, load(file)?, recipe))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -1021,17 +974,14 @@ fn video(
             recipe: recipe.clone(),
         })
         .collect();
-    let sequence: kata_ops::video::Sequence = json_arg(flags, "sequence")?
+    let sequence: kata_ops::video::Sequence = json_flag(flags, "sequence")?
         .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?;
     let options = kata_ops::video::Options {
         recipe: recipe_flag(flags)?,
         fps: json_flag(flags, "fps")?,
         size: json_flag(flags, "size")?,
-        backend: flags
-            .get("backend")
-            .map(|name| kata_ops::from_json("--backend", &json!(name).to_string()))
-            .transpose()?,
-        mapping: read_json(flags, "mapping")?,
+        backend: named(flags, "backend")?,
+        mapping: json_flag(flags, "mapping")?,
         channel: flags
             .get("channel")
             .map(|name| name.parse::<kata_ops::Channel>())
@@ -1048,21 +998,14 @@ fn video(
     )?))
 }
 
-fn json_flag<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
-    flags
-        .get(flag)
-        .map(|text| Ok(kata_ops::from_json(&format!("--{flag}"), text)?))
-        .transpose()
-}
-
 fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let report = kata_ops::check(
         tree,
-        read_json(flags, "poses")?.as_ref(),
-        read_json(flags, "mapping")?.as_ref(),
-        read_json(flags, "relations")?.as_ref(),
+        json_flag(flags, "poses")?.as_ref(),
+        json_flag(flags, "mapping")?.as_ref(),
+        json_flag(flags, "relations")?.as_ref(),
         json_flag(flags, "touch")?,
-        read_json(flags, "baseline")?.as_ref(),
+        json_flag(flags, "baseline")?.as_ref(),
     )?;
     let data = if format == "json" {
         records(&report)
@@ -1107,7 +1050,7 @@ fn edit_skeleton(
             let skeleton = load(target)?.skeleton.ok_or_else(|| {
                 Failure::Usage(format!("--skeleton={target} has no skeleton; give a GLB with a skin"))
             })?;
-            kata_ops::edits::retarget(tree, &skeleton, read_json(flags, "joints")?.as_ref())?
+            kata_ops::edits::retarget(tree, &skeleton, json_flag(flags, "joints")?.as_ref())?
         }
     };
     let moves = edit.receipt.extras.get("moves").cloned();
@@ -1121,8 +1064,44 @@ fn edit_skeleton(
     }
 }
 
+fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe>, Failure> {
+    let Some(text) = flags.get("recipe") else {
+        return Ok(None);
+    };
+    let recipe = if inline(text) || Path::new(text).is_file() {
+        kata_ops::recipe_arg(json_flag(flags, "recipe")?.expect("the flag is set"))?
+    } else {
+        kata_ops::recipe(text)?
+    };
+    Ok(Some(recipe))
+}
+
+/// Inline when it looks like JSON (an object, array, string or scalar), else a file.
+fn inline(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).is_ok() || text.trim_start().starts_with(['{', '['])
+}
+
+fn json_flag<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    let Some(text) = flags.get(flag) else { return Ok(None) };
+    if inline(text) {
+        return Ok(Some(kata_ops::from_json(&format!("--{flag}"), text)?));
+    }
+    let content = std::fs::read_to_string(text).map_err(|source| Error::Io {
+        file: text.clone(),
+        source,
+    })?;
+    Ok(Some(kata_ops::from_json(&format!("--{flag}={text}"), &content)?))
+}
+
+fn named<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
+    flags
+        .get(flag)
+        .map(|name| Ok(kata_ops::from_name(&format!("--{flag}"), name)?))
+        .transpose()
+}
+
 fn needed<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str, verb: &str) -> Result<T, Failure> {
-    read_json(flags, flag)?.ok_or_else(|| Failure::Usage(format!("{verb} needs --{flag}=FILE")))
+    json_flag(flags, flag)?.ok_or_else(|| Failure::Usage(format!("{verb} needs --{flag}=FILE")))
 }
 
 fn skeleton(tree: &PartTree) -> Value {
@@ -1141,15 +1120,6 @@ fn skeleton(tree: &PartTree) -> Value {
             })
         })
         .collect()
-}
-
-fn read_json<T: DeserializeOwned>(flags: &BTreeMap<&str, String>, flag: &str) -> Result<Option<T>, Failure> {
-    let Some(file) = flags.get(flag) else { return Ok(None) };
-    let text = std::fs::read_to_string(file).map_err(|source| Error::Io {
-        file: file.clone(),
-        source,
-    })?;
-    Ok(Some(kata_ops::from_json(&format!("--{flag}={file}"), &text)?))
 }
 
 fn summary(path: &str, mesh: &Mesh) -> Value {
@@ -1183,7 +1153,7 @@ fn conform(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Res
     let profile = flags
         .get("profile")
         .ok_or_else(|| Failure::Usage("check conform needs --profile=NAME (check standard lists them)".into()))?;
-    let report = kata_ops::conform(tree, profile, read_json(flags, "mapping")?.as_ref())?;
+    let report = kata_ops::conform(tree, profile, json_flag(flags, "mapping")?.as_ref())?;
     let data = if format == "json" {
         records(&report)
     } else {

@@ -635,6 +635,14 @@ pub fn recipe_value(mut value: serde_json::Value) -> Result<Recipe, Error> {
     from_json("recipe", &merged.to_string())
 }
 
+/// A recipe given as the name of a bundled one or as a value (which may name a `base`).
+pub fn recipe_arg(value: Value) -> Result<Recipe, Error> {
+    match value.as_str() {
+        Some(name) => recipe(name),
+        None => recipe_value(value),
+    }
+}
+
 pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
     let mut defaults = vec!["shading: the bundled light, ambient, base and background".to_owned()];
@@ -758,6 +766,11 @@ pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Opt
 
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
     serde_json::from_str(text).map_err(|error| Error::Input(format!("{what}: {error}")))
+}
+
+/// An enum variant given by its name, like a backend.
+pub fn from_name<T: DeserializeOwned>(what: &str, name: &str) -> Result<T, Error> {
+    from_json(what, &json!(name).to_string())
 }
 
 /// Parse a bundled asset; a failure is Kata's, not the caller's.

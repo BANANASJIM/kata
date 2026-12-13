@@ -164,12 +164,7 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
                 .into_iter()
                 .map(|(name, item)| {
                     let item = numpy.call_method1("asarray", (item,))?;
-                    let width = item
-                        .getattr("shape")?
-                        .extract::<Vec<usize>>()?
-                        .get(1)
-                        .copied()
-                        .unwrap_or_default();
+                    let width = columns(&item)?.unwrap_or_default();
                     let values = array(&item, &format!("attributes[{name:?}]"), "float32", &[width])?;
                     Ok((
                         name,
@@ -895,6 +890,17 @@ fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("loads", (text,))
 }
 
+fn columns(array: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    Ok(array.getattr("shape")?.extract::<Vec<usize>>()?.get(1).copied())
+}
+
+fn from_python_opt<T: serde::de::DeserializeOwned>(
+    value: Option<&Bound<'_, PyAny>>,
+    what: &str,
+) -> PyResult<Option<T>> {
+    value.map(|value| from_python(value, what)).transpose()
+}
+
 fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
     kata_ops::from_json(what, &dumps(value)?).map_err(error)
 }
@@ -914,11 +920,10 @@ fn check<'py>(
     touch: Option<f32>,
     baseline: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let poses: Option<kata_ops::PoseSet> = poses.map(|value| from_python(value, "poses")).transpose()?;
-    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
-    let relations: Option<kata_model::Relations> =
-        relations.map(|value| from_python(value, "relations")).transpose()?;
-    let baseline: Option<kata_ops::CheckReport> = baseline.map(|value| from_python(value, "baseline")).transpose()?;
+    let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
+    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
+    let relations: Option<kata_model::Relations> = from_python_opt(relations, "relations")?;
+    let baseline: Option<kata_ops::CheckReport> = from_python_opt(baseline, "baseline")?;
     let report = py
         .detach(|| {
             kata_ops::check(
@@ -945,7 +950,7 @@ fn verify<'py>(
     body: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expect: kata_ops::Expect = from_python(expect, "expect")?;
-    let check: Option<kata_ops::CheckReport> = check.map(|value| from_python(value, "check")).transpose()?;
+    let check: Option<kata_ops::CheckReport> = from_python_opt(check, "check")?;
     let body = body_set(body)?;
     let verdict = py
         .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &body))
@@ -1013,7 +1018,7 @@ fn render(
     channels: Option<Vec<String>>,
 ) -> PyResult<Render> {
     let recipe = recipe_value(recipe)?;
-    let pose: Option<kata_ops::Pose> = pose.map(|value| from_python(value, "pose")).transpose()?;
+    let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
     let overrides = kata_ops::Overrides {
         part,
         at,
@@ -1022,7 +1027,7 @@ fn render(
         size,
         crop,
         backend: backend_value(backend)?,
-        mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
+        mapping: from_python_opt(mapping, "mapping")?,
     };
     let inner = py
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
@@ -1121,7 +1126,7 @@ fn render_video<'py>(
         fps,
         size,
         backend: backend_value(backend)?,
-        mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
+        mapping: from_python_opt(mapping, "mapping")?,
         channel: channel
             .map(|name| name.parse::<kata_ops::Channel>().map_err(|e| error(e.into())))
             .transpose()?,
@@ -1135,20 +1140,17 @@ fn render_video<'py>(
 }
 
 fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
-    value.extract::<String>().map_or_else(
-        |_| kata_ops::recipe_value(from_python(value, "recipe")?).map_err(error),
-        |name| kata_ops::recipe(&name).map_err(error),
-    )
+    kata_ops::recipe_arg(from_python(value, "recipe")?).map_err(error)
 }
 
 fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
-    name.map(|name| kata_ops::from_json("backend", &serde_json::json!(name).to_string()))
+    name.map(|name| kata_ops::from_name("backend", name))
         .transpose()
         .map_err(error)
 }
 
 fn face_rig(rig: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::face::Rig> {
-    kata_ops::face::rig(rig.map(|value| from_python(value, "rig")).transpose()?).map_err(error)
+    kata_ops::face::rig(from_python_opt(rig, "rig")?).map_err(error)
 }
 
 #[pyfunction]
@@ -1200,7 +1202,7 @@ fn face_measure<'py>(
     rig: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expressions: Option<BTreeMap<String, kata_ops::face::Expression>> =
-        expressions.map(|value| from_python(value, "expressions")).transpose()?;
+        from_python_opt(expressions, "expressions")?;
     let rig = face_rig(rig)?;
     let report = py
         .detach(|| kata_ops::face::measure(&character.0, expressions.as_ref(), &rig))
@@ -1221,10 +1223,7 @@ fn face_sheet<'py>(
     backend: Option<&str>,
     rig: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
-    let edits: Vec<kata_ops::face::Edits> = edits
-        .map(|value| from_python(value, "edits"))
-        .transpose()?
-        .unwrap_or_else(|| vec![BTreeMap::new()]);
+    let edits: Vec<kata_ops::face::Edits> = from_python_opt(edits, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
     let views = views
         .map(|views| views.iter().map(recipe_value).collect::<PyResult<Vec<_>>>())
         .transpose()?;
@@ -1243,7 +1242,7 @@ fn face_sheet<'py>(
 }
 
 fn anatomy_standard_value(standard: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::anatomy::Standard> {
-    kata_ops::anatomy::standard(standard.map(|value| from_python(value, "standard")).transpose()?).map_err(error)
+    kata_ops::anatomy::standard(from_python_opt(standard, "standard")?).map_err(error)
 }
 
 #[pyfunction]
@@ -1261,10 +1260,7 @@ fn anatomy<'py>(
     hints: Option<&Bound<'py, PyAny>>,
     standard: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let hints: kata_ops::anatomy::Hints = hints
-        .map(|value| from_python(value, "hints"))
-        .transpose()?
-        .unwrap_or_default();
+    let hints: kata_ops::anatomy::Hints = from_python_opt(hints, "hints")?.unwrap_or_default();
     let standard = anatomy_standard_value(standard)?;
     let report = py
         .detach(|| kata_ops::anatomy::extract(&character.0, target, parts, &hints, &standard))
@@ -1330,7 +1326,7 @@ fn face_compare<'py>(
 }
 
 fn body_set(body: Option<&Bound<'_, PyAny>>) -> PyResult<kata_ops::deform::Body> {
-    kata_ops::deform::body(body.map(|value| from_python(value, "body")).transpose()?).map_err(error)
+    kata_ops::deform::body(from_python_opt(body, "body")?).map_err(error)
 }
 
 struct DeformArgs {
@@ -1348,10 +1344,10 @@ impl DeformArgs {
         mapping: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         Ok(Self {
-            field: field.map(|value| from_python(value, "field")).transpose()?,
-            controls: controls.map(|value| from_python(value, "controls")).transpose()?,
+            field: from_python_opt(field, "field")?,
+            controls: from_python_opt(controls, "controls")?,
             body: body_set(body)?,
-            mapping: mapping.map(|value| from_python(value, "mapping")).transpose()?,
+            mapping: from_python_opt(mapping, "mapping")?,
         })
     }
 
@@ -1398,7 +1394,7 @@ fn deform<'py>(
                 .collect::<PyResult<_>>()
         })
         .transpose()?;
-    let transport = transport.map(|value| from_python(value, "transport")).transpose()?;
+    let transport = from_python_opt(transport, "transport")?;
     let request = kata_ops::deform::Request {
         displacements: displacements.as_ref(),
         transport,
@@ -1492,7 +1488,7 @@ fn posed<'py>(
     mapping: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Bound<'py, Edit>> {
     let pose: kata_ops::Pose = from_python(pose, "pose")?;
-    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
+    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
     let edit = py.detach(|| op(&character.0, &pose, mapping.as_ref())).map_err(error)?;
     edited(py, edit)
 }
@@ -1711,11 +1707,7 @@ fn pack_weights<'py>(
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
     let numpy = py.import("numpy")?;
     let dense = numpy.call_method1("asarray", (dense,))?;
-    let width = dense
-        .getattr("shape")?
-        .extract::<Vec<usize>>()?
-        .get(1)
-        .copied()
+    let width = columns(&dense)?
         .filter(|&width| width > 0)
         .ok_or_else(|| PyValueError::new_err("dense needs shape (N, J) with J >= 1, one column per joint"))?;
     let values = array::<f32>(&dense, "dense", "float32", &[width])?;
@@ -1883,7 +1875,7 @@ fn conform<'py>(
     profile: &str,
     mapping: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let mapping: Option<kata_model::Mapping> = mapping.map(|value| from_python(value, "mapping")).transpose()?;
+    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
     let report = py
         .detach(|| kata_ops::conform(&character.0, profile, mapping.as_ref()))
         .map_err(error)?;
