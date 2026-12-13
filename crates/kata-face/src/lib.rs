@@ -210,14 +210,19 @@ pub fn resolve(rig: &Rig, tree: &PartTree, positions: &Positions) -> Result<BTre
     Ok(resolved)
 }
 
-fn polyline_distance(p: Vec3, line: &[Vec3]) -> f32 {
+// How far a point of the upper mark sits above the lower mark where the
+// lower one spans it across the feature; lids that overlap give no gap.
+fn gap(point: Vec3, line: &[Vec3], [across, up, _]: [Vec3; 3]) -> f32 {
+    let at = point.dot(across);
     line.windows(2)
-        .map(|edge| {
-            let (a, b) = (edge[0], edge[1]);
-            let t = (p - a).dot(b - a) / (b - a).length_squared().max(f32::MIN_POSITIVE);
-            p.distance(a + (b - a) * t.clamp(0.0, 1.0))
+        .filter_map(|edge| {
+            let (start, end) = (edge[0].dot(across), edge[1].dot(across));
+            let t = (at - start) / (end - start);
+            (0.0..=1.0)
+                .contains(&t)
+                .then(|| (point - edge[0].lerp(edge[1], t)).dot(up))
         })
-        .fold(f32::INFINITY, f32::min)
+        .fold(f32::NEG_INFINITY, f32::max)
 }
 
 pub fn measure(rig: &Rig, tree: &PartTree, positions: &Positions) -> Result<Measures, Error> {
@@ -236,7 +241,7 @@ pub fn measure(rig: &Rig, tree: &PartTree, positions: &Positions) -> Result<Meas
             [upper, lower, ..] if upper.len() > 2 => Some(
                 upper[1..upper.len() - 1]
                     .iter()
-                    .map(|&p| polyline_distance(p, lower))
+                    .map(|&p| gap(p, lower, frame.axes.0))
                     .fold(0.0, f32::max),
             ),
             _ => None,

@@ -56,12 +56,17 @@ fn positions(tree: &PartTree, lift: f32) -> Positions {
 }
 
 #[test]
-fn the_opening_is_the_upper_mark_s_distance_from_the_lower_and_closes_to_zero() {
+fn the_opening_is_how_far_the_upper_mark_rises_above_the_lower_and_overlap_closes_it() {
     let (rig, tree) = (rig(), slit());
     let open = measure(&rig, &tree, &positions(&tree, 0.0)).expect("measures").features["slit"].clone();
     assert!((open.width - 2.0).abs() < 1e-6);
-    assert!((open.opening.expect("an opening") - 2.0 / 5f32.sqrt()).abs() < 1e-6);
+    assert!((open.opening.expect("an opening") - 1.0).abs() < 1e-6);
     assert!(open.tilt.abs() < 1e-6);
-    let shut = measure(&rig, &tree, &positions(&tree, 1.0)).expect("measures").features["slit"].clone();
-    assert!(shut.opening.expect("an opening").abs() < 1e-6);
+    for lift in [1.0, 1.2] {
+        let shut = measure(&rig, &tree, &positions(&tree, lift))
+            .expect("measures")
+            .features["slit"]
+            .clone();
+        assert!(shut.opening.expect("an opening").abs() < 1e-6);
+    }
 }
