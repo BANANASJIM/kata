@@ -9,6 +9,7 @@ import kata
 ref, report = kata.load("character.glb")
 c = kata.face_threshold(ref, "head.face")
 
+
 def style(c, path, role, **values):
     part = c.part(path)
     mat = c.materials[part.material] if part.material else {}
@@ -18,6 +19,7 @@ def style(c, path, role, **values):
     channels.update({name: {"value": value} for name, value in values.items()})
     name = path + ".look"
     return c.with_material(name, mat).with_part(path, part.replace(material=name))
+
 
 c = style(c, "hair.sheets", "hair", hair_width=0.055)
 c = style(c, "eye.L.iris", "eye", **{"eye.layer": "iris", "eye.parallax": "offset"})
