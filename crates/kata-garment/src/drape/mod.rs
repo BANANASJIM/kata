@@ -61,6 +61,8 @@ pub struct Cut {
     pleat: Option<pleat::Pleat>,
     #[serde(default)]
     grain: f32,
+    #[serde(default)]
+    shape_rest: [f32; 2],
     rows: Vec<Vec<Point>>,
     resolution: Option<[u16; 2]>,
     uv: Option<[f32; 4]>,
@@ -139,6 +141,9 @@ fn sample<const N: usize>(grid: &[Vec<[f32; N]>], [y, x]: [u16; 2], [rows, cols]
 
 impl Cut {
     fn dimensions(&self) -> Result<[u16; 2], String> {
+        if self.shape_rest.iter().any(|a| !(0.0..=1.).contains(a)) {
+            return Err("shape_rest needs top and bottom weights in 0..1".into());
+        }
         let dims = self.resolution.unwrap_or(size(&self.rows)?);
         if dims.iter().any(|&n| n < 2) || self.guide.is_some_and(|s| s < 0.0) {
             return Err("resolution needs at least two rows and columns, guide must be nonnegative".into());

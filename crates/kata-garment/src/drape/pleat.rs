@@ -19,6 +19,10 @@ pub(super) struct Pleat {
     kind: Style,
     count: u16,
     #[serde(default)]
+    intervals: Vec<u16>,
+    #[serde(default)]
+    pub press: f32,
+    #[serde(default)]
     stitch: f32,
     spacing: Option<f32>,
     #[serde(default)]
@@ -179,15 +183,21 @@ impl Pleat {
         let cols = c.columns;
         if c.rows < 2
             || count == 0
-            || !(cols - 1).is_multiple_of(count)
+            || self.press < 0.
+            || if self.intervals.is_empty() {
+                !(cols - 1).is_multiple_of(count)
+            } else {
+                self.intervals.len() != count
+                    || self.intervals.iter().map(|&n| usize::from(n)).sum::<usize>() != cols - 1
+            }
             || self.stitch < 0.
             || !(0.0..=1.).contains(&self.memory)
         {
             return Err(
-                "pleat needs a grid, positive count dividing column intervals, stitch >= 0 and memory in 0..1".into(),
+                "pleat needs a grid, positive count dividing column intervals or an intervals list of that length summing to columns - 1, nonnegative press and stitch and memory in 0..1".into(),
             );
         }
-        let steps = u16::try_from((cols - 1) / count).expect("grid column count");
+        let uniform = u16::try_from((cols - 1) / count).expect("grid column count");
         let spacing = self.spacing.unwrap_or(thickness);
         let mut construction = Construction::default();
         let initial: Vec<_> = strip.positions[c.start..c.start + c.rows * cols]
@@ -209,8 +219,9 @@ impl Pleat {
             if [&flat, &placed].iter().any(|v| v.windows(2).any(|p| p[0] >= p[1])) {
                 return Err(format!("zero width interval in pleat row {row}"));
             }
+            let mut first = 0;
             for repeat in 0..self.count {
-                let first = usize::from(repeat) * usize::from(steps);
+                let steps = self.intervals.get(usize::from(repeat)).copied().unwrap_or(uniform);
                 let last = first + usize::from(steps);
                 let pitch = placed[last] - placed[first];
                 let available = flat[last] - flat[first];
@@ -239,12 +250,9 @@ impl Pleat {
                         .extend(section.ties.iter().map(|pair| pair.map(|v| v + base)));
                 }
                 for (k, &p) in section.points.iter().enumerate() {
-                    let fraction = |t: f32| (f32::from(repeat) + t) / f32::from(self.count);
-                    let u = fraction(distances[k] / distances[usize::from(steps)]);
-                    let (left, alpha) = segment(
-                        &flat,
-                        (distances[k] / distances[usize::from(steps)]).mul_add(available, flat[first]) / flat[cols - 1],
-                    );
+                    let u =
+                        (distances[k] / distances[usize::from(steps)]).mul_add(available, flat[first]) / flat[cols - 1];
+                    let (left, alpha) = segment(&flat, u);
                     rest[base + k] = cloth[left].lerp(cloth[left + 1], alpha);
                     strip.uvs[base + k][0] = u;
                     let (j, mix) = segment(&placed, (placed[first] + p.x) / placed[cols - 1]);
@@ -259,6 +267,7 @@ impl Pleat {
                     let height = if self.reverse { -p.y } else { p.y };
                     strip.positions[base + k] = (guide[j].lerp(guide[j + 1], mix) + height * normal).to_array();
                 }
+                first = last;
             }
         }
         Ok(construction)

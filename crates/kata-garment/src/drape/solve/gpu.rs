@@ -149,9 +149,16 @@ impl Solver {
         for (i, limit) in limits.iter().enumerate() {
             let start = index(frame.len());
             frame.extend(limit.planes.iter().map(|p| p.normal.extend(p.offset).to_array()));
+            let end = index(frame.len());
+            frame.extend(
+                limit
+                    .presses
+                    .iter()
+                    .map(|&(normal, offset)| normal.extend(offset).to_array()),
+            );
             frame[3 * i] = x[i].extend(limit.radius).to_array();
             frame[3 * i + 1] = load[i].extend(cloth.relaxation).to_array();
-            frame[3 * i + 2] = [start, index(frame.len()), cloth.contact, 0.];
+            frame[3 * i + 2] = [start, end, cloth.contact, index(frame.len())];
         }
         let dynamic = self.context.upload(&frame, Usage::empty())?;
         let layout = pipeline.get_bind_group_layout(0);

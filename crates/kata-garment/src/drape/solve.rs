@@ -1,6 +1,7 @@
 //! Implicit Euler vertex block descent. Alternate traversal for symmetry,
 //! project compressed springs' negative transverse Hessian eigenvalues to zero.
 mod gpu;
+mod press;
 use super::{
     Assembly, Collider, Draft, Vec3,
     contact::{self, Limit, Obstacle},
@@ -158,6 +159,10 @@ impl Node {
                 hessian += outer(plane.normal, cloth.contact);
             }
         }
+        for &(normal, offset) in &limit.presses {
+            rhs += normal * (offset - normal.dot(p - old));
+            hessian += outer(normal, 1.);
+        }
         hessian += Mat3::IDENTITY * diag;
         let step = hessian.inverse() * rhs;
         old + (p - old + step * cloth.relaxation).clamp_length_max(limit.radius)
@@ -193,6 +198,17 @@ fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
 }
 
 impl Assembly {
+    // Interpolate squared lengths in the two metrics. Keep density, UV,
+    // sewing ease and reported strain in the original material space.
+    fn rest_length(&self, cut: &super::Cut, i: usize, j: usize, gather: f32) -> f32 {
+        let flat = self.rest[i].distance_squared(self.rest[j]) / gather.powi(2);
+        let [top, bottom] = cut.shape_rest;
+        let t = self.strip.uvs[i][1].midpoint(self.strip.uvs[j][1]);
+        let alpha = (bottom - top).mul_add(t, top);
+        let placed = Vec3::from(self.strip.positions[i]).distance_squared(self.strip.positions[j].into());
+        placed.mul_add(alpha, flat * (1. - alpha)).sqrt()
+    }
+
     fn triangle_nodes(
         &self,
         nodes: &mut [Node],
@@ -236,7 +252,7 @@ impl Assembly {
                     let target = normal * (-2. * height * across * (1. - across) * (angle * 0.5).sin());
                     curvature(nodes, ids, weights, target, bend);
                 } else {
-                    let length = edge.length() / gathered.get(&key).copied().unwrap_or(1.);
+                    let length = self.rest_length(cut, i, j, gathered.get(&key).copied().unwrap_or(1.));
                     let axial = cut.stiffness(edge, [fabric.warp, fabric.weft]);
                     let bias = cut.stiffness(edge, [1., 0.]);
                     let stiffness = (fabric.shear - axial).mul_add(4. * bias * (1. - bias), axial);
@@ -266,10 +282,11 @@ impl Assembly {
         let cloth = &draft.solve;
         let mut nodes: Vec<_> = (0..self.rest.len()).map(|_| Node::default()).collect();
         let gathered = self.gathered(draft);
-        let length = |i: usize, j: usize| self.rest[i].distance(self.rest[j]);
+
         for (id, chart) in &self.layout {
             let cols = chart.columns;
             let cut = &draft.panels[id];
+            let length = |i, j| self.rest_length(cut, i, j, 1.);
             let fabric = cut.material(draft)?;
             let stretch = |i: usize, j: usize| cut.stiffness(self.rest[i] - self.rest[j], [fabric.warp, fabric.weft]);
             let guide = cut.guide.unwrap_or(cloth.guide);
@@ -300,7 +317,7 @@ impl Assembly {
                 let below = i != bottom;
                 let right = col + 1 < cols;
                 let mut link = |a: usize, b: usize, k: f32| {
-                    let rest = length(a, b) / gathered.get(&(a.min(b), a.max(b))).copied().unwrap_or(1.);
+                    let rest = self.rest_length(cut, a, b, gathered.get(&(a.min(b), a.max(b))).copied().unwrap_or(1.));
                     let (u, v) = (self.leader[a], self.leader[b]);
                     nodes[u].links.push((v, rest, k));
                     nodes[v].links.push((u, rest, k));
@@ -346,6 +363,7 @@ impl Assembly {
                     let mut target = normal * (-2. * scale * (0.5 * angle).sin());
                     if stride == 1
                         && let Some(pleat) = &cut.pleat
+                        && pleat.press == 0.
                     {
                         let turn = (point(i - 1) - point(i)) * w[0] + (point(i + 1) - point(i)) * w[2];
                         target += pleat.memory * turn;
@@ -368,6 +386,7 @@ impl Assembly {
     ) -> Result<(f32, String), String> {
         let s = &draft.solve;
         let nodes = self.nodes(draft, guides)?;
+        let creases = press::build(self, draft);
         let props: Vec<_> = nodes.iter().map(|n| n.surface).collect();
         let mut free = active.to_vec();
         for (i, &j) in self.leader.iter().enumerate() {
@@ -391,7 +410,10 @@ impl Assembly {
         }
         for _ in 0..s.steps {
             let old = x.to_vec();
-            let limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
+            let mut limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
+            for hinge in &creases {
+                hinge.linearize(x, &mut limits, &free);
+            }
             for &i in &moving {
                 let inertia = x[i] + velocity[i] * s.damping + gravity;
                 load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide + nodes[i].bias;

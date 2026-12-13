@@ -47,6 +47,11 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
             H += outer(plane.xyz,contact.z);
         }
     }
+    for (var j = bitcast<u32>(contact.y); j < bitcast<u32>(contact.w); j++) {
+        let press = frame[j];
+        rhs += press.xyz * (press.w - dot(press.xyz,p-old.xyz));
+        H += outer(press.xyz,1.);
+    }
     H[0][0]+=diag;
     H[1][1]+=diag;
     H[2][2]+=diag;

@@ -398,3 +398,29 @@ def test_trim_inherits_the_surface_it_lands_on() -> None:
     c = kata.Character().with_part("fold", driver).with_part("pin", trim)
     bound = kata.layer_bind(c, "pin", {"driver": "fold", "seat": {"axis": [0, 0, 1]}})
     np.testing.assert_allclose(bound.part("pin").morphs["raise"].positions, [[0, 1, 0]] * 3)
+
+
+def test_uneven_pressed_pleats_follow_the_material_on_both_backends() -> None:
+    pleat = {"kind": "accordion", "count": 3, "intervals": [8, 12, 20], "press": 0.0001}
+    cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "pleat": pleat}
+    pattern = {"panels": {"p": cut}, "solve": {"steps": 4, "backend": "cpu"}}
+    c = kata.garment_drape(sample(), "dress", pattern)
+    creases = c.receipt["construction"]["p"]["creases"]
+    assert [line[0] for line in creases] == [4, 14, 30]
+    device = kata.garment_edit(c, "dress", {"patch": {"solve": {"backend": "gpu"}}})
+    np.testing.assert_allclose(device.part("dress").positions, c.part("dress").positions, atol=1e-5)
+    released = kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"memory": 0}}}}})
+    assert np.max(abs(c.part("dress").positions - released.part("dress").positions)) > 1e-5
+    with pytest.raises(ValueError, match="intervals"):
+        kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"intervals": [8, 12, 18]}}}}})
+
+
+def test_shape_rest_changes_ease_without_changing_material() -> None:
+    cut = {**panel(), "rest": [0.25, 0.1], "resolution": [11, 21]}
+    c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 5}})
+    fitted = kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"shape_rest": [1, 0]}}}})
+    top, bottom = fitted.part("dress").positions.reshape(11, 21, 3)[[0, -1]]
+    assert np.ptp(top[:, 0]) < np.ptp(bottom[:, 0])
+    assert fitted.receipt["fit"]["panels"]["p"]["mass_kg"] == c.receipt["fit"]["panels"]["p"]["mass_kg"]
+    with pytest.raises(ValueError, match="shape_rest"):
+        kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"shape_rest": [1.1, 0]}}}})

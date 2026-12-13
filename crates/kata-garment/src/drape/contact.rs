@@ -97,6 +97,7 @@ pub(super) struct Plane {
 pub(super) struct Limit {
     pub radius: f32,
     pub planes: Vec<Plane>,
+    pub presses: Vec<(Vec3, f32)>,
 }
 
 impl Limit {
@@ -144,7 +145,13 @@ pub(super) fn limits(
     let enabled = cloth.self_gap.is_some() || !fixed.is_empty();
     let search = props.iter().map(|p| 2. * p.radius).fold(0., f32::max) + cloth.search;
     let radius = if enabled { SHARE * search } else { f32::INFINITY };
-    let mut limits: Vec<_> = (0..x.len()).map(|_| Limit { radius, planes: vec![] }).collect();
+    let mut limits: Vec<_> = (0..x.len())
+        .map(|_| Limit {
+            radius,
+            planes: vec![],
+            presses: vec![],
+        })
+        .collect();
     if !enabled {
         return limits;
     }
@@ -226,7 +233,7 @@ mod tests {
     fn roundoff_keeps_the_witness_but_never_increases_the_step_bound() {
         let flat = [Vec3::ZERO, Vec3::X, Vec3::Y];
         let mut near = flat.map(|v| v + 0.001 * Vec3::Z);
-        near[1].z -= f32::EPSILON * 0.25;
+        near[1].z = f32::EPSILON.mul_add(-0.25, near[1].z);
         let hit = closest(flat, near);
         assert_eq!(hit.weights, [basis(0); 2]);
         assert!(hit.distance <= near[1].z);
