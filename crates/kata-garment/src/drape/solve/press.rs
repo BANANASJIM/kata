@@ -3,9 +3,9 @@
 use super::{Assembly, Draft, Limit, Vec3};
 
 pub(super) struct Hinge {
-    ids: [usize; 4],
-    rest: f32,
-    weight: f32,
+    pub(super) ids: [usize; 4],
+    pub(super) rest: f32,
+    pub(super) weight: f32,
 }
 
 fn measure([a, b, c, d]: [Vec3; 4]) -> Option<(f32, [Vec3; 4])> {

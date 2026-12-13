@@ -10,11 +10,11 @@ use kata_lib::{
 type Triangle = [Vec3; 3];
 
 #[derive(Clone, Copy)]
-struct Closest {
-    distance: f32,
-    margin: f32,
-    gap: Vec3,
-    weights: [[f32; 3]; 2],
+pub(super) struct Closest {
+    pub distance: f32,
+    pub margin: f32,
+    pub gap: Vec3,
+    pub weights: [[f32; 3]; 2],
 }
 
 const fn basis(i: usize) -> [f32; 3] {
@@ -25,7 +25,7 @@ const fn basis(i: usize) -> [f32; 3] {
 
 // For disjoint faces the minimum is a vertex/triangle or an interior
 // edge/edge pair. Parallel edges are covered by the vertex queries.
-fn closest(a: Triangle, b: Triangle, shared: Option<[[usize; 3]; 2]>) -> Closest {
+pub(super) fn closest(a: Triangle, b: Triangle, shared: Option<[[usize; 3]; 2]>) -> Closest {
     let tolerance = a.into_iter().chain(b).map(|p| p.abs().max_element()).fold(0., f32::max) * f32::EPSILON;
     let mut best = Closest {
         margin: tolerance,
@@ -103,6 +103,7 @@ pub(super) struct SurfaceProps {
 }
 
 pub(super) struct Plane {
+    order: [u32; 2],
     pub normal: Vec3,
     pub offset: f32,
     friction: f32,
@@ -175,7 +176,7 @@ pub(super) fn limits(
         return limits;
     };
     let face = |i: u32| a.strip.indices[i as usize].map(|v| a.leader[v as usize]);
-    let mut pair = |ids: [usize; 3], other: Option<[usize; 3]>, q: Triangle, gap: f32| {
+    let mut pair = |order: [u32; 2], ids: [usize; 3], other: Option<[usize; 3]>, q: Triangle, gap: f32| {
         if !ids.iter().any(|&i| free[i]) && !other.is_some_and(|tri| tri.iter().any(|&i| free[i])) {
             return;
         }
@@ -224,6 +225,7 @@ pub(super) fn limits(
                     if bound > 0. && w > 0. && gap > dist {
                         let peer = if side == 0 { other } else { Some(ids) };
                         limits[i].planes.push(Plane {
+                            order,
                             normal: if side == 0 { normal * w } else { -normal * w },
                             offset: gap - dist,
                             friction,
@@ -237,17 +239,25 @@ pub(super) fn limits(
     if let Some(gap) = cloth.self_gap {
         for (i, j) in bvh.nearby(None, search) {
             let (p, q) = (face(i), face(j));
-            pair(p, Some(q), q.map(|v| x[v]), gap);
+            pair([i, j], p, Some(q), q.map(|v| x[v]), gap);
         }
     }
     for (c, o) in colliders.iter().zip(fixed) {
         for (i, j) in bvh.nearby(Some(&o.bvh), search) {
             pair(
+                [u32::MAX, 0],
                 face(i),
                 None,
                 o.faces[j as usize].map(|v| c.mesh.positions[v as usize].into()),
                 c.rule.clearance,
             );
+        }
+    }
+    // Match device scatter order. Sort just the active planes per vertex,
+    // keeping directed contacts in their original order after self contacts.
+    if cloth.self_gap.is_some() {
+        for limit in &mut limits {
+            limit.planes.sort_by_key(|p| p.order);
         }
     }
     limits

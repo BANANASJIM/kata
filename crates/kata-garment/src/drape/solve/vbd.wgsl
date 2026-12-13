@@ -1,9 +1,4 @@
 // One colour per dispatch. No two invocations share a stretch or bend term.
-@group(0) @binding(0) var<storage, read_write> x: array<vec4f>;
-@group(0) @binding(1) var<storage, read> terms: array<vec4f>;
-@group(0) @binding(2) var<storage, read> frame: array<vec4f>;
-@group(0) @binding(3) var<storage, read> jobs: array<u32>;
-
 fn outer(n: vec3f, k: f32) -> mat3x3f {
     let v = n*k;
     return mat3x3f(n*v.x,n*v.y,n*v.z);
@@ -16,11 +11,9 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
     let p = x[i].xyz;
     let topology = terms[i];
     let range = bitcast<vec3u>(topology.xyz);
-    let old = frame[3u*i];
-    let load = frame[3u*i+1u];
-    let contact = frame[3u*i+2u];
+    let old = v[i].old;
     var diag = topology.w;
-    var rhs = load.xyz - diag*p;
+    var rhs = v[i].load - diag*p;
     var H = mat3x3f();
     for (var j = range.x; j < range.y; j++) {
         let link = terms[j];
@@ -39,18 +32,17 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
         let bend = terms[j];
         rhs -= bend.y*x[bitcast<u32>(bend.x)].xyz;
     }
-    for (var j = bitcast<u32>(contact.x); j < bitcast<u32>(contact.y); j++) {
-        let plane = frame[j];
-        let gap = plane.w - dot(plane.xyz,p-old.xyz);
-        if (gap > 0.) {
-            rhs += plane.xyz*(contact.z*gap);
-            H += outer(plane.xyz,contact.z);
+    var j = atomicLoad(&heads[i].first);
+    while (j!=NONE) {
+        let plane = planes[j];
+        let gap = plane.offset-dot(plane.normal,p-old);
+        let hinge = plane.friction<0.;
+        if (hinge || gap>0.) {
+            let k = select(s.stiffness,1.,hinge);
+            rhs += plane.normal*(k*gap);
+            H += outer(plane.normal,k);
         }
-    }
-    for (var j = bitcast<u32>(contact.y); j < bitcast<u32>(contact.w); j++) {
-        let press = frame[j];
-        rhs += press.xyz * (press.w - dot(press.xyz,p-old.xyz));
-        H += outer(press.xyz,1.);
+        j = plane.next;
     }
     H[0][0]+=diag;
     H[1][1]+=diag;
@@ -58,7 +50,6 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
     // H is symmetric positive definite, solve H * step = rhs by cofactors.
     let cof = mat3x3f(cross(H[1],H[2]),cross(H[2],H[0]),cross(H[0],H[1]));
     let step = (cof*rhs)/dot(H[0],cof[0]);
-    var d = p-old.xyz + step*load.w;
-    if (length(d)>old.w) { d = normalize(d)*old.w; }
-    x[i] = vec4f(old.xyz+d,0.);
+    let d = cap(p-old+step*s.relaxation,bound(i));
+    x[i] = vec4f(old+d,0.);
 }

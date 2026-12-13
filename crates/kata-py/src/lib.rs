@@ -2461,6 +2461,33 @@ fn retarget<'py>(
 }
 
 #[pyfunction]
+fn cloth_motion<'py>(
+    py: Python<'py>,
+    positions: &Bound<'py, PyAny>,
+    faces: &Bound<'py, PyAny>,
+    body_positions: &Bound<'py, PyAny>,
+    body_faces: &Bound<'py, PyAny>,
+    settings: &Bound<'py, PyAny>,
+) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyAny>)> {
+    let (x, f) = triangles(positions, faces, "cloth")?;
+    let track = py.import("numpy")?.call_method1("asarray", (body_positions,))?;
+    let shape = track.getattr("shape")?.extract::<Vec<usize>>()?;
+    let &[_, vertices, 3] = shape.as_slice() else {
+        return Err(PyValueError::new_err("body_positions needs shape (T, B, 3)"));
+    };
+    let points = array::<f32>(&track, "body_positions", "float32", &[vertices, 3])?;
+    let body = column(body_faces, "body_faces", "uint32")?;
+    let options = from_python(settings, "settings")?;
+    let (cache, report) = py
+        .detach(|| kata_ops::garment::cloth_motion((&x, &f), (points.as_chunks().0, &body), vertices, &options))
+        .map_err(error)?;
+    Ok((
+        owned(py, cache.as_flattened(), &[cache.len() / x.len(), x.len(), 3])?,
+        to_python(py, &report)?,
+    ))
+}
+
+#[pyfunction]
 fn vertex_normals<'py>(
     py: Python<'py>,
     positions: &Bound<'py, PyAny>,
@@ -2876,6 +2903,7 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(prune_joints, module)?)?;
     module.add_function(wrap_pyfunction!(rename_joints, module)?)?;
     module.add_function(wrap_pyfunction!(retarget, module)?)?;
+    module.add_function(wrap_pyfunction!(cloth_motion, module)?)?;
     module.add_function(wrap_pyfunction!(vertex_normals, module)?)?;
     module.add_function(wrap_pyfunction!(weld, module)?)?;
     module.add_function(wrap_pyfunction!(boundary_loops, module)?)?;

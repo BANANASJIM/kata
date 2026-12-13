@@ -8,7 +8,7 @@ mod solve;
 
 pub use guide::{Fold, Local, Region};
 pub use report::{Measures, Outline, Review};
-pub use solve::Cloth;
+pub use solve::{Cloth, MotionReport, MotionSettings, cloth_motion};
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};

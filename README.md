@@ -319,8 +319,46 @@ print(skirt.receipt["backend"], skirt.receipt["fit"]["panels"]["strip"])
 - For a fitted or sculpted panel, `"shape_rest": [0.9, 0.25]` blends the squared rest lengths toward the placed shape, from 90% at the top to 25% at the bottom. Both weights default to zero. This changes the in-plane rest metric and leaves the panel free to move. The `guide` spring separately attracts points toward their placed positions. The original cut still determines mass, grain, UVs and the strain reported in `fit`.
 - For darts or armholes, give `rest={"outline": xy}` with a simple polygon in meters, sampling curved edges at the desired notches. Closure is implicit. `rows` places the bounding box, and `resolution` controls interior sampling. Join directed spans with interfaces such as `{"perimeter": {"panel": "bib", "range": [3, 2]}}`. Each endpoint is an outline vertex index. The vertex after the last wraps to zero. See the [dart and pleat tests](tests/test_garment.py).
 - Choose a [fabric](assets/fabrics.json) per panel or supply its full record. These are tunable starting values. Warp starts along material +Y. `grain` rotates it in degrees. Stretch and bend vary with grain. Density is in kg/m², friction is dimensionless and contact thickness is in meters. Render material and mesh thickness are independent. Inspect the resolved values and mass in `fit.panels`.
-- `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. The host finds nearby features and updates contact bounds each step. The device runs vertex sweeps in independent color groups. Start with separated folds and check for intersections after editing and posing.
+- `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. Vulkan uploads topology and inputs once per solve. BVH refits, vertex–face and edge–edge searches, contact planes, dihedral presses, colored sweeps, relative friction and displacement filtering run on the device. Only the result and status return to the host. Start with separated folds and check for intersections after editing and posing.
 - For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Inspect the side and back in `review_exposure` and compare the silhouette with `review_turnaround`.
+
+### Bake cloth against motion
+
+Run `pixi run python examples/cloth_motion.py out.npz --backend gpu` for a [two-layer skirt and a swinging leg](examples/cloth_motion.py). The example saves 25 body poses and 97 cloth samples, including the initial pose. A stationary skirt intersects the raised leg. The [regression test](tests/test_cloth_motion.py) checks every substep against the moving body and against the cloth itself.
+
+```python
+import numpy as np
+import kata
+
+# One welded simulation mesh in meters. Join layers by concatenating their
+# positions and offsetting the face indices of each successive mesh.
+body = character.part("body.skin")
+track = np.stack([kata.evaluate(kata.pose(character, p).value)["body.skin"] for p in poses])
+cache, report = kata.cloth_motion(
+    cloth_positions,
+    cloth_faces,
+    track,
+    body.indices,
+    {
+        "backend": "gpu",
+        "fps": 30,
+        "substeps": 5,
+        "iterations": 14,
+        "projection_passes": 8,
+        "pins": waist_ids,
+        "clearance": 0.003,
+        "self_gap": 0.001,
+        "cache_substeps": True,
+    },
+)
+print(report["backend"], report["body_lower_bound_m"], report["self_lower_bound_m"])
+```
+
+- Supply a separated drape and at least two body poses with constant topology. The first pose must fit the drape. Use a thin simulation surface with positive-area triangles. Weld only the intended seams, omitting duplicate render shells. Pins stay fixed in the input coordinate system. For a traveling character work in a common root frame. The drape provides rest lengths and curvature. This motion API uses uniform coefficients, including the optional spring to the initial shape (`guide`). See `kata.spec("cloth_motion")` for defaults.
+- Each frame interval has `substeps` implicit steps. The body vertices interpolate linearly. `damping` is the velocity fraction retained per step. Each step predicts motion, runs elastic VBD and projects the deepest violated contact planes with Coulomb friction. For contact against moving layers use positive `self_gap`. Setting it to `None` disables both self and inter-layer checks.
+- The numerical contract is separation along the piecewise-linear substep trajectory. For disjoint triangles the solver requires an axis separating **both** endpoints by at least half the requested gap. The reported bounds in meters are clipped to the respective targets. Faces sharing a vertex use conservative advancement on their nonincident features and have no thickness floor. Verification uses float32 and a roundoff margin. The solver can reject valid paths. Check placement and pins at a rejected step, then try more substeps for rapid motion or more projection passes for stacks. Capacity and unresolved-contact errors reject the bake.
+- The default cache samples frame endpoints. Set `cache_substeps=True` to play back the verified segments. The sample time in seconds is `index * report["sample_every"] / (fps * substeps)`. Check decimated motion, deformation transferred onto a render mesh and subsequent edits separately. The GPU records the entire clip and maps one staging buffer after submission. The input and output must fit the adapter's buffer limits.
+- Static draping retains an [OGC-inspired](https://graphics.cs.utah.edu/research/projects/ogc/Offset_Geometric_Contact-SIGGRAPH2025.pdf) per-vertex displacement bound and soft thickness forces. Moving obstacles can outrun a stationary bound, hence the swept boxes and support-plane check in motion. Contact choices and friction can diverge over long trajectories. Check pins, separation, crossings and response on each backend. Exact vertex comparisons are useful for short regressions.
 
 ### Skin across both legs
 

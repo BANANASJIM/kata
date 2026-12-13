@@ -518,6 +518,33 @@ pub const OPS: &[OpSpec] = &[
     .returns(EDIT_TY)
     .errors(&["invalid_input"]),
     op(
+        "cloth_motion",
+        "Bake a welded cloth triangle mesh against a linearly moving body. Returns (positions including frame zero, \
+         report with backend, steps, sample_every, body_lower_bound_m and self_lower_bound_m). Concatenate layers \
+         into one mesh. Start separated. An unresolved swept substep fails the bake.",
+        &[
+            POSITIONS,
+            FACES,
+            param("body_positions", "Animated obstacle vertices, including the initial pose (T, B, 3)")
+                .of(Ty::Array("float32", &["T", "B", "3"]))
+                .unit("m"),
+            param("body_faces", "Fixed body triangle indices").of(FACES_TY).unit("vertex index"),
+            param(
+                "settings",
+                "{backend: auto, gpu or cpu, pins: fixed cloth vertex IDs, fps, substeps per frame, cache_substeps \
+                 (include all substeps), iterations per substep, projection_passes, clearance, self_gap (null disables \
+                 self and inter-layer contact), friction, gravity, damping (retained velocity per substep), density, \
+                 stretch, bend, guide}. Gaps are projection targets. Half is the acceptance floor for nonincident pairs.",
+            )
+            .of(Ty::Object("ClothMotion"))
+            .unit("m, s, kg/m², N/m, guide N/m³")
+            .defaults(kata_garment::drape::MotionSettings::defaults),
+        ],
+        &[],
+    )
+    .returns(Ty::Tuple(&[Ty::Array("float32", &["S", "N", "3"]), JSON_TY]))
+    .errors(&["invalid_input"]),
+    op(
         "vertex_normals",
         "Smooth vertex normals (meshoptimizer: faces weighted by corner angle and edge lengths), averaged over the \
          faces around each position that are joined by edges, so UV seams stay smooth; where faces only touch at a \

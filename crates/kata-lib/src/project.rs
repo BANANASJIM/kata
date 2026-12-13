@@ -23,6 +23,11 @@ pub struct Projector {
 }
 
 impl Projector {
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+
     pub fn new(mesh: &Mesh, region: Option<&str>) -> Result<Self, String> {
         let faces = region
             .map(|name| {

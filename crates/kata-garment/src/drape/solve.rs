@@ -1,6 +1,7 @@
 //! Implicit Euler vertex block descent. Alternate traversal for symmetry,
 //! project compressed springs' negative transverse Hessian eigenvalues to zero.
 mod gpu;
+mod motion;
 mod press;
 use super::{
     Assembly, Collider, Draft, Vec3,
@@ -8,6 +9,7 @@ use super::{
     guide::Guide,
 };
 use glam::Mat3;
+pub use motion::{MotionReport, MotionSettings, cloth_motion};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -58,21 +60,6 @@ impl Default for Cloth {
 }
 
 impl Cloth {
-    fn device(&self, nodes: &[Node], groups: &[Vec<usize>]) -> Result<(Option<gpu::Solver>, String), String> {
-        if self.steps == 0 {
-            return Ok((None, "placement".into()));
-        }
-        match gpu::Solver::new(self.backend, nodes, groups) {
-            Ok(Some(device)) => {
-                let name = device.name();
-                Ok((Some(device), name))
-            }
-            Ok(None) => Ok((None, "cpu".into())),
-            Err(e) if self.backend == gpu::Backend::Auto => Ok((None, format!("cpu: {e}"))),
-            Err(e) => Err(e),
-        }
-    }
-
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.dt <= 0.
             || self.density <= 0.
@@ -387,14 +374,64 @@ impl Assembly {
         let s = &draft.solve;
         let nodes = self.nodes(draft, guides)?;
         let creases = press::build(self, draft);
-        let props: Vec<_> = nodes.iter().map(|n| n.surface).collect();
         let mut free = active.to_vec();
         for (i, &j) in self.leader.iter().enumerate() {
             free[j] &= !self.pinned[i];
         }
         let moving: Vec<_> = (0..x.len()).filter(|&i| self.leader[i] == i && free[i]).collect();
         let groups = colors(&nodes, &moving);
-        let (mut gpu, mut backend) = s.device(&nodes, &groups)?;
+        let faces = self
+            .strip
+            .indices
+            .iter()
+            .map(|f| f.map(|j| u32::try_from(self.leader[j as usize]).expect("mesh index")))
+            .collect::<Vec<_>>();
+        let scene = gpu::Scene {
+            nodes: &nodes,
+            groups: &groups,
+            faces: &faces,
+            creases: &creases,
+            cloth: s,
+            colliders,
+            motion: None,
+        };
+        let (residual, backend) = if s.steps == 0 {
+            (0., "placement".to_owned())
+        } else {
+            match scene.run(x) {
+                Ok(Some(result)) => {
+                    x.copy_from_slice(&result.frames);
+                    (result.residual, result.name)
+                }
+                Ok(None) => (self.relax_cpu(&scene, x, &free, &moving)?, "cpu".into()),
+                Err(e) if s.backend == gpu::Backend::Auto => {
+                    (self.relax_cpu(&scene, x, &free, &moving)?, format!("cpu: {e}"))
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        for (i, &j) in self.leader.iter().enumerate() {
+            x[i] = x[j];
+        }
+        Ok((residual, backend))
+    }
+
+    fn relax_cpu(
+        &self,
+        scene: &gpu::Scene<'_>,
+        x: &mut [Vec3],
+        free: &[bool],
+        moving: &[usize],
+    ) -> Result<f32, String> {
+        let gpu::Scene {
+            nodes,
+            groups,
+            creases,
+            cloth: s,
+            colliders,
+            ..
+        } = *scene;
+        let props: Vec<_> = nodes.iter().map(|n| n.surface).collect();
         let fixed: Vec<_> = colliders.iter().map(Obstacle::new).collect();
         let target = x.to_vec();
         let mut load = vec![Vec3::ZERO; x.len()];
@@ -402,7 +439,7 @@ impl Assembly {
         let gravity = Vec3::from(s.gravity) * s.dt.powi(2);
         let mut residual = 0.;
         if s.steps > 0 {
-            for &i in &moving {
+            for &i in moving {
                 for collider in colliders {
                     x[i] += collider.shift(x[i]);
                 }
@@ -410,38 +447,26 @@ impl Assembly {
         }
         for _ in 0..s.steps {
             let old = x.to_vec();
-            let mut limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
-            for hinge in &creases {
-                hinge.linearize(x, &mut limits, &free);
+            let mut limits = contact::limits(self, x, s, colliders, &fixed, free, &props);
+            for hinge in creases {
+                hinge.linearize(x, &mut limits, free);
             }
-            for &i in &moving {
+            for &i in moving {
                 let inertia = x[i] + velocity[i] * s.damping + gravity;
                 load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide + nodes[i].bias;
             }
-            if let Some(device) = &gpu
-                && let Err(e) = device.sweep(x, &load, &limits, s)
-            {
-                if s.backend == gpu::Backend::Gpu {
-                    return Err(e);
-                }
-                backend = format!("cpu: {e}");
-                gpu = None;
-                x.copy_from_slice(&old);
-            }
-            if gpu.is_none() {
-                for iter in 0..s.iterations {
-                    for k in 0..groups.len() {
-                        for &i in &groups[order(iter, k, groups.len())] {
-                            x[i] = nodes[i].step(x, i, load[i], old[i], &limits[i], s);
-                        }
+            for iter in 0..s.iterations {
+                for k in 0..groups.len() {
+                    for &i in &groups[order(iter, k, groups.len())] {
+                        x[i] = nodes[i].step(x, i, load[i], old[i], &limits[i], s);
                     }
                 }
             }
             residual = 0.0_f32;
-            for &i in &moving {
+            for &i in moving {
                 velocity[i] = x[i] - old[i];
             }
-            for &i in &moving {
+            for &i in moving {
                 // Directed contact also covers an open obstacle's plane outside
                 // its boundary. Count that correction against the same DAT cap.
                 for collider in colliders {
@@ -453,7 +478,7 @@ impl Assembly {
                     return Err(format!("non-finite solve at vertex {i}, check scale and stiffness"));
                 }
             }
-            for &i in &moving {
+            for &i in moving {
                 velocity[i] = x[i] - old[i];
                 residual = residual.max(velocity[i].length());
             }
@@ -462,8 +487,8 @@ impl Assembly {
         // the pinned boundary intact. As with post, inspect contact afterwards.
         for _ in 0..s.smooth {
             let old = x.to_vec();
-            let limits = contact::limits(self, x, s, colliders, &fixed, &free, &props);
-            for &i in &moving {
+            let limits = contact::limits(self, x, s, colliders, &fixed, free, &props);
+            for &i in moving {
                 let mut avg = Vec3::ZERO;
                 let mut count = 0.;
                 for &(j, _, _) in &nodes[i].links {
@@ -476,9 +501,6 @@ impl Assembly {
                 }
             }
         }
-        for (i, &j) in self.leader.iter().enumerate() {
-            x[i] = x[j];
-        }
-        Ok((residual, backend))
+        Ok(residual)
     }
 }

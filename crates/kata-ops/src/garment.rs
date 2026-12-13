@@ -272,3 +272,12 @@ pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> 
     }
     Ok(json!({"path":path,"contacts":rules,"frames":frames}))
 }
+
+pub fn cloth_motion(
+    cloth: crate::Triangles<'_>,
+    body: crate::Triangles<'_>,
+    vertices: usize,
+    settings: &kata_garment::drape::MotionSettings,
+) -> Result<(Vec<[f32; 3]>, kata_garment::drape::MotionReport), Error> {
+    kata_garment::drape::cloth_motion(cloth.0, cloth.1, body.0, body.1, vertices, settings).map_err(input)
+}

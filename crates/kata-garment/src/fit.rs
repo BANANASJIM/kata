@@ -29,7 +29,7 @@ pub struct Contact {
     pub side: Side,
     #[serde(default)]
     pub(crate) clearance: f32,
-    reach: Option<f32>,
+    pub(crate) reach: Option<f32>,
 }
 
 pub struct Collider<'a> {
@@ -45,6 +45,10 @@ impl<'a> Collider<'a> {
             return Err("give a nonnegative reach".into());
         }
         Ok(Self { rule, mesh, projector })
+    }
+
+    pub(crate) const fn closed(&self) -> bool {
+        self.projector.is_closed()
     }
 
     fn sample(&self, p: Vec3) -> Option<Sample> {
