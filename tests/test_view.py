@@ -84,7 +84,7 @@ def test_a_pose_moves_the_pixels(sample_glb: Path) -> None:
 
 def test_a_part_or_a_finding_frames_the_view_and_a_crop_is_a_window(sample_glb: Path) -> None:
     character = crossed(sample_glb)
-    finding = next(f for f in kata.check(character)["findings"] if f["kind"] == "intersection")
+    finding = next(f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection")
     framed = draw(
         character,
         "detail",
@@ -204,7 +204,9 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
 def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     character, _ = kata.load(os.environ["KATA_PERLICA_GLB"])
     mapping = data("perlica-mapping")
-    findings = [f for f in kata.check(character, mapping=mapping)["findings"] if f["kind"] == "intersection"]
+    findings = [
+        f for f in kata.check(character, mapping=mapping, detail=True)["findings"] if f["kind"] == "intersection"
+    ]
     finding = max(findings, key=lambda f: f["count"])
     shots = {
         "front": {"recipe": "front"},
@@ -267,7 +269,7 @@ def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: 
     hidden = draw(character, {"base": "front", "hide": ["hair.*"]})
     assert hidden.parts == ["body"]
     assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]
-    findings = [f for f in kata.check(character)["findings"] if f["kind"] == "intersection"]
+    findings = [f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection"]
     marked = draw(character, {"base": "front", "highlight": findings})
     assert marked.summary["highlights"][0]["kind"] == "intersection"
     assert marked.summary["highlights"][0]["pixels"] > 0

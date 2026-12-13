@@ -30,6 +30,31 @@ pub enum Error {
          again without a baseline and compare against that report"
     )]
     BaselineSchema(u32),
+    #[error(
+        "the baseline report lists only part of its issues ({0} left out): check the baseline character again \
+         with top 0 and compare against that report"
+    )]
+    BaselineOmits(usize),
+}
+
+/// What the check reads from data rather than code.
+#[derive(Clone, Debug, Default)]
+pub struct Limits {
+    /// Crossings no deeper than this apart are touch.
+    pub touch: f32,
+    /// Source ops whose parts overlap themselves by construction, so crossings within one such part are contact.
+    pub self_contact: Vec<String>,
+    /// Severity measures, most important first, by which issues of one class rank.
+    pub rank: Vec<Measure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Measure {
+    Visible,
+    Size,
+    Poses,
+    Count,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +63,14 @@ pub struct Report {
     pub problems: usize,
     pub defaults: Vec<String>,
     pub inputs: Inputs,
+    pub totals: Totals,
+    /// Findings grouped by kind, part pair and region over all poses, worst first.
+    pub issues: Vec<Issue>,
+    /// Issues left out of `issues` by the caller's limit.
+    #[serde(default)]
+    pub omitted: usize,
+    /// Every finding with its faces; empty unless detail was asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<Finding>,
     pub coverage: Coverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +109,109 @@ pub struct Finding {
     pub count: usize,
     pub size: f32,
     pub at: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Totals {
+    pub findings: BTreeMap<Kind, usize>,
+    pub issues: BTreeMap<Kind, usize>,
+}
+
+impl Totals {
+    #[must_use]
+    pub fn problem_issues(&self) -> usize {
+        PROBLEMS.iter().filter_map(|kind| self.issues.get(kind)).sum()
+    }
+}
+
+/// The findings of one kind between one part pair (and region) over every pose, with the measures to rank them by.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub kind: Kind,
+    pub a: Site,
+    pub b: Site,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Faces (or moved vertices) per pose where it occurs.
+    pub poses: BTreeMap<String, usize>,
+    /// The pose with the most, and its count, extent in meters and point.
+    pub worst: String,
+    pub count: usize,
+    pub size: f32,
+    pub at: [f32; 3],
+    /// Count in the pose with no turns, expressions or morphs, when that pose was checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<usize>,
+    /// Pixels of the faces involved seen in the views `triage` rendered, most over poses and views.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct IssueRow {
+    pub kind: Kind,
+    pub a: String,
+    pub a_regions: String,
+    pub a_joints: String,
+    pub b: String,
+    pub b_regions: String,
+    pub b_joints: String,
+    pub region: String,
+    pub poses: usize,
+    pub worst: String,
+    pub count: usize,
+    pub size: f32,
+    pub rest: Option<usize>,
+    pub visible: Option<usize>,
+}
+
+impl Issue {
+    #[must_use]
+    pub fn row(&self) -> IssueRow {
+        IssueRow {
+            kind: self.kind,
+            a: self.a.path.clone(),
+            a_regions: self.a.regions.join(" "),
+            a_joints: self.a.joints.join(" "),
+            b: self.b.path.clone(),
+            b_regions: self.b.regions.join(" "),
+            b_joints: self.b.joints.join(" "),
+            region: self.region.clone().unwrap_or_default(),
+            poses: self.poses.len(),
+            worst: self.worst.clone(),
+            count: self.count,
+            size: self.size,
+            rest: self.rest,
+            visible: self.visible,
+        }
+    }
+
+    fn measure(&self, measure: Measure) -> f64 {
+        let float = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+        match measure {
+            Measure::Visible => float(self.visible.unwrap_or_default()),
+            Measure::Size => f64::from(self.size),
+            Measure::Poses => float(self.poses.len()),
+            Measure::Count => float(self.count),
+        }
+    }
+}
+
+/// Orders issues: problems before the rest, then by each measure in turn, then by name.
+pub fn rank(issues: &mut [Issue], order: &[Measure]) {
+    issues.sort_by(|a, b| {
+        let class = |issue: &Issue| PROBLEMS.contains(&issue.kind);
+        class(b)
+            .cmp(&class(a))
+            .then_with(|| {
+                order
+                    .iter()
+                    .map(|&measure| b.measure(measure).total_cmp(&a.measure(measure)))
+                    .find(|ordering| ordering.is_ne())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| (a.kind, &a.a.path, &a.b.path, &a.region).cmp(&(b.kind, &b.a.path, &b.b.path, &b.region)))
+    });
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +254,9 @@ pub struct Coverage {
     pub part_pairs: usize,
     #[serde(default)]
     pub self_checks: usize,
+    /// The pose with no turns, expressions or morphs, which issues compare their count with.
+    #[serde(default)]
+    pub neutral: Option<String>,
     pub unturned_joints: Vec<String>,
     pub relations: Relations,
     pub skipped_relations: Vec<Skip>,
@@ -133,6 +272,7 @@ pub struct Skip {
 pub struct Delta {
     pub poses: Vec<String>,
     pub changed_inputs: Vec<String>,
+    /// Issues that grew, problems only.
     pub increased: usize,
     pub decreased: usize,
     pub touch_increased: usize,
@@ -142,14 +282,16 @@ pub struct Delta {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
-    pub pose: String,
     pub kind: Kind,
     pub a: String,
     pub b: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// Counts summed over the poses both reports checked.
     pub before: usize,
     pub after: usize,
+    /// Those poses where the count differs.
+    pub poses: Vec<String>,
 }
 
 impl Finding {
@@ -195,7 +337,7 @@ pub fn check(
     poses: &PoseSet,
     mapping: Option<&Mapping>,
     relations: &Relations,
-    touch: f32,
+    limits: &Limits,
     baseline: Option<&Report>,
 ) -> Result<Report, Error> {
     if poses.schema != POSES_SCHEMA {
@@ -206,6 +348,9 @@ pub fn check(
         .filter(|&found| found != REPORT_SCHEMA)
     {
         return Err(Error::BaselineSchema(found));
+    }
+    if let Some(omitted) = baseline.map(|baseline| baseline.omitted).filter(|&omitted| omitted > 0) {
+        return Err(Error::BaselineOmits(omitted));
     }
     let mut names = BTreeSet::new();
     if let Some(pose) = poses.poses.iter().find(|pose| !names.insert(&pose.name)) {
@@ -238,7 +383,7 @@ pub fn check(
             &parts,
             &now,
             &used.allowed_contacts,
-            touch,
+            limits,
             &spec.name,
         ));
         findings.extend(
@@ -249,6 +394,7 @@ pub fn check(
         turned.extend(pose.joints.into_keys());
         coverage.poses.push(spec.name.clone());
     }
+    coverage.neutral = neutral(poses, &coverage.poses);
     coverage.unturned_joints = joints
         .iter()
         .filter(|joint| !turned.contains(*joint))
@@ -264,10 +410,12 @@ pub fn check(
         poses: digest(poses),
         mapping: mapping.map(digest),
         relations: digest(relations),
-        touch,
+        touch: limits.touch,
         character: None,
     };
-    let delta = baseline.map(|baseline| delta(&findings, &coverage, &inputs, baseline));
+    let issues = issues(&findings, coverage.neutral.as_deref(), &limits.rank);
+    let delta = baseline.map(|baseline| delta(&issues, &coverage, &inputs, baseline));
+    let totals = totals(&findings, &issues);
     Ok(Report {
         schema: REPORT_SCHEMA,
         problems: findings
@@ -276,10 +424,38 @@ pub fn check(
             .count(),
         defaults,
         inputs,
+        totals,
+        issues,
+        omitted: 0,
         findings,
         coverage,
         delta,
     })
+}
+
+/// The pose with no turns, expressions or morphs, if it was checked.
+fn neutral(poses: &PoseSet, checked: &[String]) -> Option<String> {
+    poses
+        .poses
+        .iter()
+        .find(|pose| {
+            pose.bones.is_empty() && pose.joints.is_empty() && pose.expressions.is_empty() && pose.morphs.is_empty()
+        })
+        .map(|pose| pose.name.clone())
+        .filter(|name| checked.contains(name))
+}
+
+fn totals(findings: &[Finding], issues: &[Issue]) -> Totals {
+    let tally = |kinds: Vec<Kind>| {
+        kinds.into_iter().fold(BTreeMap::new(), |mut tally, kind| {
+            *tally.entry(kind).or_default() += 1;
+            tally
+        })
+    };
+    Totals {
+        findings: tally(findings.iter().map(|finding| finding.kind).collect()),
+        issues: tally(issues.iter().map(|issue| issue.kind).collect()),
+    }
 }
 
 fn usable(
@@ -377,7 +553,7 @@ fn intersections(
     parts: &[(&SemanticPath, &Mesh)],
     posed: &Evaluated,
     contacts: &[AllowedContact],
-    touch: f32,
+    limits: &Limits,
     pose: &str,
 ) -> Vec<Finding> {
     let surfaces: Vec<_> = parts
@@ -391,16 +567,22 @@ fn intersections(
         .into_par_iter()
         .flat_map_iter(|(a, b)| {
             let Hits { crossing, touching } = if a == b {
-                self_intersecting_faces(&surfaces[a], touch)
+                self_intersecting_faces(&surfaces[a], limits.touch)
             } else {
-                intersecting_faces(&surfaces[a], &surfaces[b], touch)
+                intersecting_faces(&surfaces[a], &surfaces[b], limits.touch)
             };
             let ((a_path, _), (b_path, _)) = (parts[a], parts[b]);
-            let allowed = contacts.iter().any(|contact| {
-                let within = |path: &SemanticPath, prefix| path.is_within(prefix);
-                (within(a_path, &contact.a) && within(b_path, &contact.b))
-                    || (within(a_path, &contact.b) && within(b_path, &contact.a))
-            });
+            let allowed = (a == b
+                && parts[a]
+                    .1
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| limits.self_contact.contains(&source.op)))
+                || contacts.iter().any(|contact| {
+                    let within = |path: &SemanticPath, prefix| path.is_within(prefix);
+                    (within(a_path, &contact.a) && within(b_path, &contact.b))
+                        || (within(a_path, &contact.b) && within(b_path, &contact.a))
+                });
             let crossed = if allowed { Kind::Contact } else { Kind::Intersection };
             [(crossed, crossing), (Kind::Touch, touching)]
                 .into_iter()
@@ -527,39 +709,111 @@ fn site(tree: &PartTree, path: &SemanticPath, faces: &BTreeSet<u32>) -> Site {
     }
 }
 
-type Key<'a> = (&'a String, Kind, &'a String, &'a String, &'a Option<String>);
-
-fn counts<'a>(findings: &'a [Finding], poses: &[String]) -> BTreeMap<Key<'a>, usize> {
-    findings
-        .iter()
-        .filter(|finding| poses.contains(&finding.pose))
-        .map(|f| ((&f.pose, f.kind, &f.a.path, &f.b.path, &f.region), f.count))
-        .collect()
+/// The issues of findings, ranked.
+#[must_use]
+pub fn issues(findings: &[Finding], neutral: Option<&str>, order: &[Measure]) -> Vec<Issue> {
+    let mut grouped: BTreeMap<_, Issue> = BTreeMap::new();
+    for finding in findings {
+        let issue = grouped
+            .entry((finding.kind, &finding.a.path, &finding.b.path, &finding.region))
+            .or_insert_with(|| Issue {
+                kind: finding.kind,
+                a: Site {
+                    faces: Vec::new(),
+                    ..finding.a.clone()
+                },
+                b: Site {
+                    faces: Vec::new(),
+                    ..finding.b.clone()
+                },
+                region: finding.region.clone(),
+                poses: BTreeMap::new(),
+                worst: finding.pose.clone(),
+                count: 0,
+                size: 0.0,
+                at: finding.at,
+                rest: None,
+                visible: None,
+            });
+        *issue.poses.entry(finding.pose.clone()).or_default() += finding.count;
+        for (known, found) in [(&mut issue.a, &finding.a), (&mut issue.b, &finding.b)] {
+            union(&mut known.regions, &found.regions);
+            union(&mut known.joints, &found.joints);
+        }
+        issue.size = issue.size.max(finding.size);
+        if issue.poses[&finding.pose] > issue.count {
+            issue.count = issue.poses[&finding.pose];
+            issue.worst.clone_from(&finding.pose);
+            issue.at = finding.at;
+        }
+    }
+    let mut issues: Vec<Issue> = grouped.into_values().collect();
+    for issue in &mut issues {
+        issue.rest = neutral.map(|pose| issue.poses.get(pose).copied().unwrap_or_default());
+    }
+    rank(&mut issues, order);
+    issues
 }
 
-fn delta(findings: &[Finding], coverage: &Coverage, inputs: &Inputs, baseline: &Report) -> Delta {
+fn union(known: &mut Vec<String>, found: &[String]) {
+    for name in found {
+        if !known.contains(name) {
+            known.push(name.clone());
+        }
+    }
+}
+
+fn delta(issues: &[Issue], coverage: &Coverage, inputs: &Inputs, baseline: &Report) -> Delta {
     let poses: Vec<String> = coverage
         .poses
         .iter()
         .filter(|pose| baseline.coverage.poses.contains(pose))
         .cloned()
         .collect();
-    let (before, after) = (counts(&baseline.findings, &poses), counts(findings, &poses));
+    let by_key = |issues: &'_ [Issue]| -> BTreeMap<_, BTreeMap<String, usize>> {
+        issues
+            .iter()
+            .map(|issue| {
+                let counts = issue
+                    .poses
+                    .iter()
+                    .filter(|(pose, _)| poses.contains(pose))
+                    .map(|(pose, &count)| (pose.clone(), count))
+                    .collect();
+                (
+                    (
+                        issue.kind,
+                        issue.a.path.clone(),
+                        issue.b.path.clone(),
+                        issue.region.clone(),
+                    ),
+                    counts,
+                )
+            })
+            .collect()
+    };
+    let (before, after) = (by_key(&baseline.issues), by_key(issues));
+    let none = BTreeMap::new();
     let changes: Vec<Change> = before
         .keys()
         .chain(after.keys())
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .filter_map(|&key @ (pose, kind, a, b, region)| {
-            let (was, now) = (before.get(&key).copied(), after.get(&key).copied());
-            (was != now).then(|| Change {
-                pose: pose.clone(),
-                kind,
-                a: a.clone(),
-                b: b.clone(),
-                region: region.clone(),
-                before: was.unwrap_or_default(),
-                after: now.unwrap_or_default(),
+        .filter_map(|key| {
+            let (was, now) = (before.get(key).unwrap_or(&none), after.get(key).unwrap_or(&none));
+            let differing: Vec<String> = poses
+                .iter()
+                .filter(|pose| was.get(*pose) != now.get(*pose))
+                .cloned()
+                .collect();
+            (!differing.is_empty()).then(|| Change {
+                kind: key.0,
+                a: key.1.clone(),
+                b: key.2.clone(),
+                region: key.3.clone(),
+                before: was.values().sum(),
+                after: now.values().sum(),
+                poses: differing,
             })
         })
         .collect();

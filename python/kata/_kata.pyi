@@ -76,6 +76,7 @@ __all__ = [
     "spec",
     "strip",
     "transfer_weights",
+    "triage",
     "verify",
     "vertex_normals",
     "weld",
@@ -427,6 +428,18 @@ def verify(
     expect: Mapping[str, Any],
     check: Mapping[str, Any] | None = None,
     control_set: Mapping[str, Any] | None = None,
+    *,
+    detail: bool = False,
+) -> dict[str, Any]: ...
+def triage(
+    character: Character,
+    report: Mapping[str, Any],
+    *,
+    poses: Mapping[str, Any] | None = None,
+    mapping: Mapping[str, Any] | None = None,
+    views: Sequence[str] | None = None,
+    top: int | None = None,
+    backend: str | None = None,
 ) -> dict[str, Any]: ...
 def conform(character: Character, profile: str, *, mapping: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def default_standard() -> dict[str, Any]: ...
@@ -478,6 +491,9 @@ def check(
     relations: Mapping[str, Any] | None = None,
     touch: float | None = None,
     baseline: Mapping[str, Any] | None = None,
+    *,
+    top: int | None = None,
+    detail: bool = False,
 ) -> dict[str, Any]: ...
 def render(
     character: Character,

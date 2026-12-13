@@ -305,7 +305,7 @@ const VERBS: &[Verb] = &[
         words: "model verify",
         ops: &["verify", "load"],
         positional: &["old", "new"],
-        flags: &["expect", "check", "control_set", "format"],
+        flags: &["expect", "check", "control_set", "detail", "format"],
     },
     Verb {
         words: "skeleton get",
@@ -335,7 +335,22 @@ const VERBS: &[Verb] = &[
         words: "check run",
         ops: &["check", "load"],
         positional: &["file"],
-        flags: &["poses", "mapping", "relations", "touch", "baseline", "format"],
+        flags: &[
+            "poses",
+            "mapping",
+            "relations",
+            "touch",
+            "baseline",
+            "top",
+            "detail",
+            "format",
+        ],
+    },
+    Verb {
+        words: "check triage",
+        ops: &["triage", "load"],
+        positional: &["file", "report"],
+        flags: &["poses", "mapping", "views", "top", "backend", "format"],
     },
     Verb {
         words: "check conform",
@@ -601,6 +616,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "check run" => return check(&load(positional[0])?, &flags, format),
+        "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
@@ -772,7 +788,14 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
     let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
-    let verdict = kata_ops::verify(old, new, &expect, json_flag(flags, "check")?.as_ref(), &set)?;
+    let verdict = kata_ops::verify(
+        old,
+        new,
+        &expect,
+        json_flag(flags, "check")?.as_ref(),
+        &set,
+        json_flag(flags, "detail")?.unwrap_or_default(),
+    )?;
     let output = render(&records(&verdict), format)?;
     if verdict.met {
         Ok(output)
@@ -1187,17 +1210,50 @@ fn check(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Resul
         json_flag(flags, "relations")?.as_ref(),
         json_flag(flags, "touch")?,
         json_flag(flags, "baseline")?.as_ref(),
+        kata_ops::Show {
+            top: json_flag(flags, "top")?,
+            detail: json_flag(flags, "detail")?.unwrap_or_default(),
+        },
     )?;
-    let data = if format == "json" {
-        records(&report)
-    } else {
-        records(
+    reported(&report, format)
+}
+
+fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
+    let report = std::fs::read_to_string(report).map_err(|source| Error::Io {
+        file: report.to_owned(),
+        source,
+    })?;
+    let (poses, mapping, views) = (
+        json_flag(flags, "poses")?,
+        json_flag(flags, "mapping")?,
+        json_flag::<Vec<String>>(flags, "views")?,
+    );
+    let request = kata_ops::TriageRequest {
+        poses: poses.as_ref(),
+        mapping: mapping.as_ref(),
+        views: views.as_deref(),
+        top: json_flag(flags, "top")?,
+        backend: named(flags, "backend")?,
+    };
+    reported(
+        &kata_ops::triage(tree, &kata_ops::from_json("report", &report)?, &request)?,
+        format,
+    )
+}
+
+fn reported(report: &kata_ops::CheckReport, format: &str) -> Result<String, Failure> {
+    let data = match format {
+        "json" => records(report),
+        _ if report.findings.is_empty() => {
+            records(&report.issues.iter().map(kata_ops::CheckIssue::row).collect::<Vec<_>>())
+        }
+        _ => records(
             &report
                 .findings
                 .iter()
                 .map(kata_ops::CheckFinding::row)
                 .collect::<Vec<_>>(),
-        )
+        ),
     };
     let output = render(&data, format)?;
     let worse = report

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kata_check::{Error, Kind, Pose, PoseSet, Report, check};
+use kata_check::{Error, Kind, Limits, Measure, Pose, PoseSet, Report, check};
 use kata_kernel::Turn;
 use kata_model::{
     AllowedContact, Mapping, Mesh, Morph, MorphBind, PartTree, Relations, RigidAttachment, SemanticPath, Skeleton,
@@ -98,8 +98,16 @@ fn with(tree: &PartTree, part: &str, mesh: Mesh) -> PartTree {
     tree
 }
 
+fn limits(touch: f32) -> Limits {
+    Limits {
+        touch,
+        self_contact: Vec::new(),
+        rank: vec![Measure::Size, Measure::Poses, Measure::Count],
+    }
+}
+
 fn run(tree: &PartTree, poses: &PoseSet, relations: &Relations, baseline: Option<&Report>) -> Report {
-    check(tree, poses, None, relations, 0.0, baseline).expect("valid pose set")
+    check(tree, poses, None, relations, &limits(0.0), baseline).expect("valid pose set")
 }
 
 #[test]
@@ -285,9 +293,17 @@ fn humanoid_bones_resolve_through_the_mapping_and_skip_without_it() {
         bones: BTreeMap::from([("leftUpperLeg".into(), "thigh".into())]),
         ..Mapping::default()
     };
-    let mapped = check(&rig(), &squat, Some(&mapping), &Relations::default(), 0.0, None).expect("valid");
+    let mapped = check(
+        &rig(),
+        &squat,
+        Some(&mapping),
+        &Relations::default(),
+        &limits(0.0),
+        None,
+    )
+    .expect("valid");
     assert_eq!((mapped.problems, mapped.defaults.len()), (1, 0));
-    let bare = check(&rig(), &squat, None, &Relations::default(), 0.0, None).expect("valid");
+    let bare = check(&rig(), &squat, None, &Relations::default(), &limits(0.0), None).expect("valid");
     assert_eq!(bare.coverage.poses, Vec::<String>::new());
     assert!(bare.coverage.skipped_poses[0].reason.contains("bone leftUpperLeg"));
     assert!(bare.defaults[0].starts_with("no mapping given"), "{:?}", bare.defaults);
@@ -330,13 +346,13 @@ fn unusable_relations_are_listed_as_skipped() {
 #[test]
 fn malformed_pose_sets_are_rejected() {
     let bad = poses([("tilt", vec![turn("thigh", [0.0; 3], 30.0)])]);
-    let error = check(&rig(), &bad, None, &Relations::default(), 0.0, None).expect_err("zero axis");
+    let error = check(&rig(), &bad, None, &Relations::default(), &limits(0.0), None).expect_err("zero axis");
     assert!(matches!(error, Error::Turn(_)), "{error}");
     let twice = PoseSet {
         poses: [rest().poses[0].clone(), rest().poses[0].clone()].into(),
         ..rest()
     };
-    let error = check(&rig(), &twice, None, &Relations::default(), 0.0, None).expect_err("duplicate");
+    let error = check(&rig(), &twice, None, &Relations::default(), &limits(0.0), None).expect_err("duplicate");
     assert_eq!(error.to_string(), "pose rest appears twice; pose names must be unique");
 }
 
@@ -437,7 +453,17 @@ fn expressions(names: &[(&str, &str, &str)]) -> (PoseSet, Mapping) {
 fn a_morph_folding_one_part_is_a_self_intersection_and_a_closed_seam_only_touches() {
     let tree = with(&rig(), "face.lids", lids());
     let (poses, mapping) = expressions(&[("frown", "face.lids", "frown"), ("blink", "face.lids", "close")]);
-    let run = |touch| check(&tree, &poses, Some(&mapping), &Relations::default(), touch, None).expect("valid");
+    let run = |touch| {
+        check(
+            &tree,
+            &poses,
+            Some(&mapping),
+            &Relations::default(),
+            &limits(touch),
+            None,
+        )
+        .expect("valid")
+    };
     let found = |report: &Report| -> Vec<_> {
         report
             .findings
@@ -457,11 +483,18 @@ fn a_morph_folding_one_part_is_a_self_intersection_and_a_closed_seam_only_touche
         found(&strict),
         [lid("frown", Kind::Intersection), lid("blink", Kind::Intersection)]
     );
-    let delta = run(0.000_1);
-    let delta = check(&tree, &poses, Some(&mapping), &Relations::default(), 0.0, Some(&delta))
-        .expect("valid")
-        .delta
-        .expect("baseline");
+    let before = run(0.000_1);
+    let delta = check(
+        &tree,
+        &poses,
+        Some(&mapping),
+        &Relations::default(),
+        &limits(0.0),
+        Some(&before),
+    )
+    .expect("valid")
+    .delta
+    .expect("baseline");
     assert_eq!(
         (delta.increased, delta.touch_decreased, delta.changed_inputs),
         (1, 1, vec!["touch".to_owned()])
@@ -474,7 +507,7 @@ fn a_baseline_of_another_schema_is_refused_with_what_to_do() {
         schema: 2,
         ..run(&rig(), &rest(), &Relations::default(), None)
     };
-    let error = check(&rig(), &rest(), None, &Relations::default(), 0.0, Some(&old)).expect_err("old schema");
+    let error = check(&rig(), &rest(), None, &Relations::default(), &limits(0.0), Some(&old)).expect_err("old schema");
     assert!(error.to_string().contains("without a baseline"), "{error}");
 }
 
@@ -505,7 +538,7 @@ fn an_attachment_moved_by_its_own_morph_is_not_detached() {
         }],
         ..Relations::default()
     };
-    let report = check(&tree, &poses, Some(&mapping), &relations, 0.0, None).expect("valid");
+    let report = check(&tree, &poses, Some(&mapping), &relations, &limits(0.0), None).expect("valid");
     let detached: Vec<_> = report
         .findings
         .iter()
@@ -513,4 +546,60 @@ fn an_attachment_moved_by_its_own_morph_is_not_detached() {
         .map(|f| f.pose.as_str())
         .collect();
     assert_eq!(detached, ["flutter"]);
+}
+
+#[test]
+fn issues_group_poses_rank_by_data_and_part_sources_mark_self_contact() {
+    let flex = |name, degrees| (name, vec![turn("thigh", [1.0, 0.0, 0.0], degrees)]);
+    let sweep = poses([("rest", vec![]), flex("squat_60", -60.0)]);
+    let tree = with(&rig(), "coat.pin", pin(0.45));
+    let report = run(&tree, &sweep, &Relations::default(), None);
+    let pin_issue = report
+        .issues
+        .iter()
+        .find(|issue| issue.a.path == "coat.pin")
+        .expect("pin crosses the skirt");
+    assert_eq!(
+        (
+            pin_issue.poses.len(),
+            pin_issue.rest,
+            report.coverage.neutral.as_deref()
+        ),
+        (2, Some(pin_issue.poses["rest"]), Some("rest"))
+    );
+    assert_eq!(report.totals.issues.values().sum::<usize>(), report.issues.len());
+
+    let folded = Mesh {
+        source: Some(
+            kata_model::Source {
+                op: "hair_cards".into(),
+                params: serde_json::Value::Null,
+            }
+            .into(),
+        ),
+        ..lids()
+    };
+    let (frown, mapping) = expressions(&[("frown", "face.lids", "frown")]);
+    let tree = with(&rig(), "face.lids", folded);
+    let run = |self_contact: Vec<String>| {
+        let limits = Limits {
+            self_contact,
+            ..limits(0.0)
+        };
+        check(&tree, &frown, Some(&mapping), &Relations::default(), &limits, None).expect("valid")
+    };
+    assert_eq!(run(Vec::new()).problems, 1);
+    let marked = run(vec!["hair_cards".into()]);
+    assert_eq!((marked.problems, marked.issues[0].kind), (0, Kind::Contact));
+}
+
+#[test]
+fn a_baseline_that_lists_only_some_issues_is_refused() {
+    let tree = with(&rig(), "coat.pin", pin(0.45));
+    let report = Report {
+        omitted: 2,
+        ..run(&tree, &rest(), &Relations::default(), None)
+    };
+    let error = check(&tree, &rest(), None, &Relations::default(), &limits(0.0), Some(&report)).expect_err("partial");
+    assert!(error.to_string().contains("top 0"), "{error}");
 }

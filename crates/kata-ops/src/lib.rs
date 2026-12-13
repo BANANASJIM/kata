@@ -11,6 +11,7 @@ mod receipt;
 mod resources;
 pub mod review;
 mod spec;
+mod triage;
 mod validate;
 mod verify;
 pub mod video;
@@ -26,6 +27,7 @@ pub use primitives::{append_chains, blend_weights, merge_weights, profile, strip
 pub use receipt::{Edit, Receipt};
 pub use resources::{INDEX_ENV, resources};
 pub use spec::{OPS, spec};
+pub use triage::{Request as TriageRequest, triage};
 use validate::{check_faces, check_material, check_skin};
 pub use verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 
@@ -34,7 +36,7 @@ use std::io::Read;
 use std::path::Path;
 
 pub use kata_annotate::Annotation;
-pub use kata_check::{Finding as CheckFinding, PoseSet, Report as CheckReport};
+pub use kata_check::{Finding as CheckFinding, Issue as CheckIssue, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
 use kata_kernel::weights;
@@ -203,6 +205,22 @@ pub const THRESHOLDS: &str = include_str!("../../../assets/check.json");
 #[serde(deny_unknown_fields)]
 struct Thresholds {
     touch: f32,
+    self_contact: Vec<String>,
+    rank: Vec<kata_check::Measure>,
+    top: usize,
+    views: Vec<String>,
+}
+
+fn thresholds() -> Result<Thresholds, Error> {
+    bundled("bundled thresholds", THRESHOLDS)
+}
+
+fn limits(touch: Option<f32>, bundle: &Thresholds) -> kata_check::Limits {
+    kata_check::Limits {
+        touch: touch.unwrap_or(bundle.touch),
+        self_contact: bundle.self_contact.clone(),
+        rank: bundle.rank.clone(),
+    }
 }
 
 fn parse(path: &str) -> Result<SemanticPath, Error> {
@@ -553,15 +571,17 @@ pub fn check(
     relations: Option<&Relations>,
     touch: Option<f32>,
     baseline: Option<&CheckReport>,
+    show: Show,
 ) -> Result<CheckReport, Error> {
     let bundled: PoseSet = bundled("bundled poses", DEFAULT_POSES)?;
-    let used = touch.map_or_else(bundled_touch, Ok)?;
+    let bundle = thresholds()?;
+    let limits = limits(touch, &bundle);
     let mut report = kata_check::check(
         tree,
         poses.unwrap_or(&bundled),
         Some(mapping.unwrap_or(&tree.mapping)),
         relations.unwrap_or(&tree.relations),
-        used,
+        &limits,
         baseline,
     )
     .map_err(input)?;
@@ -569,7 +589,7 @@ pub fn check(
     if touch.is_none() {
         report
             .defaults
-            .push(format!("touch: {used} m, bundled (default_thresholds)"));
+            .push(format!("touch: {} m, bundled (default_thresholds)", limits.touch));
     }
     if poses.is_none() {
         report.defaults.push("poses: the bundled set (default_poses)".into());
@@ -580,7 +600,33 @@ pub fn check(
     if mapping.is_none() {
         report.defaults.push(OWN_MAPPING.into());
     }
-    Ok(report)
+    if show.top.is_none() {
+        report
+            .defaults
+            .push(format!("top: {} issues, bundled (default_thresholds)", bundle.top));
+    }
+    if !show.detail {
+        report.findings.clear();
+    }
+    Ok(shorten(report, show.top.unwrap_or(bundle.top)))
+}
+
+/// How much of a check report to keep.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Show {
+    /// How many issues to list, all for 0; None is the bundled number.
+    pub top: Option<usize>,
+    /// Keep every finding, with its faces.
+    pub detail: bool,
+}
+
+/// The first `top` issues, all of them for 0, with the rest counted in `omitted`.
+fn shorten(mut report: CheckReport, top: usize) -> CheckReport {
+    if top > 0 && report.issues.len() > top {
+        report.omitted = report.issues.len() - top;
+        report.issues.truncate(top);
+    }
+    report
 }
 
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
@@ -774,12 +820,8 @@ fn bone_bounds(
 
 pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
 
-fn bundled_touch() -> Result<f32, Error> {
-    Ok(bundled::<Thresholds>("bundled thresholds", THRESHOLDS)?.touch)
-}
-
 pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Option<f32>) -> Result<Hits, Error> {
-    let touch = touch.map_or_else(bundled_touch, Ok)?;
+    let touch = touch.map_or_else(|| thresholds().map(|bundle| bundle.touch), Ok)?;
     check_faces("a_faces", a.0, a.1)?;
     let Some(a) = intersect::surface(a.0, a.1) else {
         return Ok(Hits::default());

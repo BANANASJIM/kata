@@ -912,7 +912,8 @@ fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bo
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None))]
+#[pyo3(signature = (character, poses=None, mapping=None, relations=None, touch=None, baseline=None, *, top=None, detail=false))]
+#[allow(clippy::too_many_arguments)]
 fn check<'py>(
     py: Python<'py>,
     character: &Character,
@@ -921,6 +922,8 @@ fn check<'py>(
     relations: Option<&Bound<'py, PyAny>>,
     touch: Option<f32>,
     baseline: Option<&Bound<'py, PyAny>>,
+    top: Option<usize>,
+    detail: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
     let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
@@ -935,6 +938,7 @@ fn check<'py>(
                 relations.as_ref(),
                 touch,
                 baseline.as_ref(),
+                kata_ops::Show { top, detail },
             )
         })
         .map_err(error)?;
@@ -942,7 +946,36 @@ fn check<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (old, new, expect, check=None, control_set=None))]
+#[pyo3(signature = (character, report, *, poses=None, mapping=None, views=None, top=None, backend=None))]
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+fn triage<'py>(
+    py: Python<'py>,
+    character: &Character,
+    report: &Bound<'py, PyAny>,
+    poses: Option<&Bound<'py, PyAny>>,
+    mapping: Option<&Bound<'py, PyAny>>,
+    views: Option<Vec<String>>,
+    top: Option<usize>,
+    backend: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report: kata_ops::CheckReport = from_python(report, "report")?;
+    let poses: Option<kata_ops::PoseSet> = from_python_opt(poses, "poses")?;
+    let mapping: Option<kata_model::Mapping> = from_python_opt(mapping, "mapping")?;
+    let request = kata_ops::TriageRequest {
+        poses: poses.as_ref(),
+        mapping: mapping.as_ref(),
+        views: views.as_deref(),
+        top,
+        backend: backend_value(backend)?,
+    };
+    let triaged = py
+        .detach(|| kata_ops::triage(&character.0, &report, &request))
+        .map_err(error)?;
+    to_python(py, &triaged)
+}
+
+#[pyfunction]
+#[pyo3(signature = (old, new, expect, check=None, control_set=None, *, detail=false))]
 fn verify<'py>(
     py: Python<'py>,
     old: &Character,
@@ -950,12 +983,13 @@ fn verify<'py>(
     expect: &Bound<'py, PyAny>,
     check: Option<&Bound<'py, PyAny>>,
     control_set: Option<&Bound<'py, PyAny>>,
+    detail: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
     let expect: kata_ops::Expect = from_python(expect, "expect")?;
     let check: Option<kata_ops::CheckReport> = from_python_opt(check, "check")?;
     let set = set_value(control_set)?;
     let verdict = py
-        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set))
+        .detach(|| kata_ops::verify(&old.0, &new.0, &expect, check.as_ref(), &set, detail))
         .map_err(error)?;
     to_python(py, &verdict)
 }
@@ -2165,6 +2199,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(review_depth, module)?)?;
     module.add_function(wrap_pyfunction!(review_overlay, module)?)?;
     module.add_function(wrap_pyfunction!(review_metrics, module)?)?;
+    module.add_function(wrap_pyfunction!(triage, module)?)?;
     module.add_function(wrap_pyfunction!(review_relief, module)?)?;
     module.add_function(wrap_pyfunction!(review, module)?)?;
     module.add_class::<Render>()?;

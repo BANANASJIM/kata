@@ -142,7 +142,11 @@ def test_a_problems_claim_is_unknown_without_a_report_or_with_skipped_poses(samp
     verdict = kata.verify(old, new, {"problems": {"max": 0}}, report)
     (skipped,) = verdict["results"]
     assert (verdict["met"], skipped["status"]) == (False, "unknown")
-    assert skipped["location"] == [skip["what"] for skip in report["coverage"]["skipped_poses"]]
+    names = [skip["what"] for skip in report["coverage"]["skipped_poses"]]
+    shown = kata.default_thresholds()["top"]
+    assert skipped["location"] == [*names[:shown], f"+{len(names) - shown} more"]
+    (full,) = kata.verify(old, new, {"problems": {"max": 0}}, report, detail=True)["results"]
+    assert full["location"] == names
     assert verdict["summary"].startswith("verify: not met (0 pass, 0 fail, 1 unknown)\n  unknown problems.max 0 = 0")
 
 
