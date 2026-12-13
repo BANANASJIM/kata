@@ -5,7 +5,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::receipt::{Edit, Receipt};
-use super::{CHARACTER, Error, Footprint, Mesh, OpSpec, PATH, Param, PartTree, insert_part, op, param, parse, part};
+use super::{Error, Footprint, Mesh, OpSpec, Param, PartTree, insert_part, parse, part};
+use crate::spec::{CHARACTER, PATH, op, param};
 
 const POINTS: Param = param("points", "query points (N, 3), a JSON file in the CLI")
     .of(POINTS_TY)

@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use super::modeling::stamp;
 use super::receipt::{Edit, Receipt};
-use super::{CHARACTER, Error, Footprint, OpSpec, Overrides, Param, input, param, parse, view};
+use super::{Error, Footprint, OpSpec, Overrides, Param, input, parse, view};
+use crate::spec::{CHARACTER, param};
 
 pub use kata_face::{Edits, Expression, Rig};
 
@@ -55,7 +56,7 @@ const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps 
     .of(Ty::Choice(&["auto", "cpu"]))
     .optional();
 
-pub const CONTROLS: OpSpec = super::op(
+pub const CONTROLS: OpSpec = crate::spec::op(
     "face_controls",
     "The bundled face rig: its part, features (from landmarks and correspondences), controls with unit, \
      typical range, falloff and the measures each moves, measured features, expressions and closures",
@@ -103,7 +104,7 @@ pub const EDIT: OpSpec = OpSpec::new(
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
 .examples(&["edit = kata.face_edit(character, {\"jaw_width\": -0.04})\nprint(edit.receipt.summary())"]);
 
-pub const DISPLACE: OpSpec = super::op(
+pub const DISPLACE: OpSpec = crate::spec::op(
     "face_displace",
     "Where these points would go under face_edit with these edits, for a part path; calibrate before editing",
     &[
@@ -125,7 +126,7 @@ pub const DISPLACE: OpSpec = super::op(
 .returns(POINTS_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
-pub const MEASURE: OpSpec = super::op(
+pub const MEASURE: OpSpec = crate::spec::op(
     "face_measure",
     "Per expression, each measured feature's center, start and end (the first mark's end points, like the inner and \
      outer eye corners), width, height, tilt in degrees (end above start), and opening (farthest point of the first \
@@ -137,7 +138,7 @@ pub const MEASURE: OpSpec = super::op(
 .returns(JSON_TY)
 .errors(&["invalid_input", "unknown_name", "bundled_data"]);
 
-pub const SHEET: OpSpec = super::op(
+pub const SHEET: OpSpec = crate::spec::op(
     "face_sheet",
     "Render a PNG grid: one row per expression, one column per (edit, view), all with the same fixed camera. Also \
      returns per cell its origin in the sheet, every rig mark in cell pixels with depth and whether it is visible, \
@@ -169,7 +170,7 @@ pub const SHEET: OpSpec = super::op(
 .returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
 .errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
-pub const COMPARE: OpSpec = super::op(
+pub const COMPARE: OpSpec = crate::spec::op(
     "face_compare",
     "Compare the face with a reference: given reference pixel positions for landmark names, fit scale and shift (no \
      rotation, so tilt differences stay visible) onto the rendered landmarks and report per landmark the offset in \

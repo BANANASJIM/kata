@@ -7,7 +7,8 @@ use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Target, Tile};
 use serde_json::{Value, json};
 
-use super::{CHARACTER, Error, OpSpec, Overrides, Param, input, param, parse, view};
+use super::{Error, OpSpec, Overrides, Param, input, parse, view};
+use crate::spec::{CHARACTER, param};
 
 pub use kata_anatomy::{Hints, Standard};
 
@@ -28,7 +29,7 @@ const STANDARD_PARAM: Param = param(
 .optional()
 .of(Ty::Object("AnatomyStandard"));
 
-pub const DEFINITIONS: OpSpec = super::op(
+pub const DEFINITIONS: OpSpec = crate::spec::op(
     "anatomy_standard",
     "The anatomy section of default_standard. Per target: structures (cranium, brow, orbit, cheek, jaw, chin, nose, \
      muzzle, mouth, ear...) listing their landmarks, curves, sections, volumes and metrics; how each landmark is \
@@ -40,7 +41,7 @@ pub const DEFINITIONS: OpSpec = super::op(
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
 
-pub const EXTRACT: OpSpec = super::op(
+pub const EXTRACT: OpSpec = crate::spec::op(
     "anatomy",
     "Read a character's anatomy using complete eye loops mirrored about the face centre and checked for closure on \
      each side using the character's expression mapping, or ordered landmarks. The chin bottom and eyes set E. \
@@ -74,7 +75,7 @@ pub const EXTRACT: OpSpec = super::op(
 .returns(Ty::Object("AnatomyReport"))
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
-pub const OVERLAY: OpSpec = super::op(
+pub const OVERLAY: OpSpec = crate::spec::op(
     "anatomy_overlay",
     "Draw an anatomy report over renders: one image per view in a row, every view framing the report's points, \
      curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what was \

@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 
 use super::modeling::{attached, stamp};
 use super::receipt::{Edit, Receipt};
-use super::{CHARACTER, Error, Footprint, MAPPING, OpSpec, PATH, Param, diff, input, param, parse, part};
+use super::{Error, Footprint, OpSpec, Param, diff, input, parse, part};
+use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
 pub const BODY: &str = include_str!("../../../assets/body.json");
 
@@ -157,7 +158,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
 .examples(&["edit = kata.deform(character, controls={\"waist_width\": -0.02})\nprint(edit.receipt.summary())"]);
 
-pub const DISPLACE: OpSpec = super::op(
+pub const DISPLACE: OpSpec = crate::spec::op(
     "deform_displace",
     "Where these points would go under deform with this field and controls; with path, that part's masks, rigid \
      group and geodesic distance (interpolated on the rest surface) apply, so the part's own positions come back as \
@@ -178,7 +179,7 @@ pub const DISPLACE: OpSpec = super::op(
 .returns(POINTS_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
-pub const CONTROL_SET: OpSpec = super::op(
+pub const CONTROL_SET: OpSpec = crate::spec::op(
     "deform_controls",
     "The bundled body control set: controls (help, unit, typical range, terms per unit, the measures each changes), \
      measures (span between two points, height of a point, width of a region in a band at a point), gap for \
@@ -189,7 +190,7 @@ pub const CONTROL_SET: OpSpec = super::op(
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
 
-pub const ATTACH: OpSpec = super::op(
+pub const ATTACH: OpSpec = crate::spec::op(
     "attach",
     "Attach every vertex of a part to its closest point on a surface part: _ANCHOR (face, barycentric) and _OFFSET \
      (the offset in that face's frame: first edge, across, normal) per vertex, and an attachment relation, so follow \
@@ -209,7 +210,7 @@ pub const ATTACH: OpSpec = super::op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"]);
 
-pub const FOLLOW: OpSpec = super::op(
+pub const FOLLOW: OpSpec = crate::spec::op(
     "follow",
     "Add the change in anchor position and rotated offset since was to each attached vertex. Unchanged faces give \
      exactly zero motion. Returns the character and a receipt with diff and moved",
@@ -236,7 +237,7 @@ pub const FOLLOW: OpSpec = super::op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"]);
 
-pub const CLEARANCE: OpSpec = super::op(
+pub const CLEARANCE: OpSpec = crate::spec::op(
     "clearance",
     "Push vertices of a part that are nearer than clearance to a surface part out to clearance from it, along the \
      line from their closest point (out of a closed surface when inside it; along the face normal on open regions or \

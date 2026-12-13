@@ -3,7 +3,8 @@ use kata_lib::strip::{Profile, Strip};
 
 use kata_model::{EDIT_TY, Ty};
 
-use super::{CHARACTER, Error, LIMIT, Mesh, OpSpec, PartTree, Skin, input, op, param};
+use super::{Error, Mesh, OpSpec, PartTree, Skin, input};
+use crate::spec::{CHARACTER, LIMIT, op, param};
 
 pub const PROFILE: OpSpec = op(
     "profile",

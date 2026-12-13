@@ -1,0 +1,907 @@
+use kata_model::{CHARACTER_TY, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty};
+use serde_json::{Map, Value, json};
+
+use crate::{ERRORS, Error, anatomy, conform, deform, face, modeling, primitives, verify};
+
+pub(crate) const fn param(name: &'static str, help: &'static str) -> Param {
+    Param::new(name, help)
+}
+
+pub(crate) const fn op(
+    name: &'static str,
+    summary: &'static str,
+    params: &'static [Param],
+    changes: &'static [&'static str],
+) -> OpSpec {
+    OpSpec::new(name, summary, params).changes(changes)
+}
+
+pub(crate) const FILE: Param = param("file", "GLB or glTF file; - is stdin when reading").of(Ty::File);
+pub(crate) const SOURCE: Param = param(
+    "file",
+    "a glTF, GLB, VRM, FBX or PMX 2.0/2.1 file, told apart by its content; - is stdin",
+)
+.of(Ty::File);
+pub(crate) const MMD_UNIT: Param = param(
+    "mmd_unit_meters",
+    "meters per MMD unit when the file is PMX; None uses 0.08, and the report says so",
+)
+.of(Ty::Float)
+.unit("m per MMD unit")
+.keyword()
+.optional();
+pub(crate) const NAME: Param = param("name", "name of the material or image").of(Ty::Str);
+
+pub(crate) const MAPPING: Param = param(
+    "mapping",
+    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}, names as \
+     default_standard() gives them; a JSON file for the CLI; None is the character's own mapping",
+)
+.of(Ty::Object("Mapping"));
+pub(crate) const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
+pub(crate) const MAPPING_VALUE: Param = param(
+    "mapping",
+    "{bones: {Kata standard joint: joint name}, expressions: {Kata expression: [{part, morph, weight}]}}",
+)
+.of(Ty::Object("Mapping"));
+pub(crate) const RELATIONS: Param = param(
+    "relations",
+    "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: \
+     JOINT, tolerance: meters}]}; an allowed contact covers every part at or under a and b, a part with itself \
+     included; a rigid attachment's drift is measured on skinning alone, so morphs of the pose move where it is \
+     expected too",
+)
+.of(Ty::Object("Relations"));
+pub(crate) const POSE: Param = param(
+    "pose",
+    "{name, bones: {Kata joint: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
+     weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
+     bones (Kata standard joints) and expressions (Kata expressions) resolve through mapping; TURN is {axis: [x, y, \
+     z], degrees}, about a model axis through the joint on top of the rest pose, the axis in the rest-pose model \
+     frame and carried by the turns of ancestor joints",
+)
+.of(Ty::Object("Pose"));
+pub(crate) const TOUCH: Param = param(
+    "touch",
+    "meters; a crossing pair is touching, not crossing, when neither face reaches more than touch through the \
+     other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is the bundled \
+     touch (default_thresholds)",
+)
+.of(Ty::Float)
+.unit("m")
+.optional();
+pub(crate) const PATH: Param = param("path", "semantic path of a part, like hair.bangs.L").of(Ty::Str);
+pub(crate) const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
+pub(crate) const FACES: Param = param("faces", "triangles, (F, 3)").of(FACES_TY).unit("vertex index");
+pub(crate) const LIMIT: Param = param("limit", "influences kept per vertex, 1 to 4")
+    .of(Ty::Int)
+    .unit("influences")
+    .or("4");
+
+pub const OPS: &[OpSpec] = &[
+    op(
+        "spec",
+        "The contract of one op: its signature, input and output schema with units and defaults, footprint, errors \
+         and examples. Without a name, every op with a one-line summary, the coordinate convention and the error \
+         codes",
+        &[param("name", "an op name, as spec() lists them").of(Ty::Str).optional()],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["unknown_name"])
+    .examples(&["print(kata.spec()[\"ops\"])\nprint(kata.spec(\"deform\")[\"signature\"])"]),
+    primitives::APPEND,
+    primitives::STRIP,
+    primitives::PROFILE,
+    primitives::MERGE,
+    primitives::BLEND,
+    modeling::CLOSEST,
+    modeling::TRANSFER,
+    modeling::HAIR,
+    modeling::GARMENT,
+    face::CONTROLS,
+    face::EDIT,
+    face::DISPLACE,
+    face::MEASURE,
+    face::SHEET,
+    face::COMPARE,
+    anatomy::DEFINITIONS,
+    anatomy::EXTRACT,
+    anatomy::OVERLAY,
+    verify::VERIFY,
+    conform::CONFORM,
+    conform::DEFAULT_STANDARD,
+    deform::DEFORM,
+    deform::DISPLACE,
+    deform::CONTROL_SET,
+    deform::ATTACH,
+    deform::FOLLOW,
+    deform::CLEARANCE,
+    op(
+        "load",
+        "Read a glTF, GLB, VRM, FBX or PMX file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a \
+         report of defaults used and of what the file had that Kata does not keep",
+        &[SOURCE, MMD_UNIT],
+        &[],
+    )
+    .returns(Ty::Tuple(&[CHARACTER_TY, Ty::Value("Report")]))
+    .errors(&["invalid_input", "io", "gltf"])
+    .examples(&["character, report = kata.load(\"in.glb\")\nprint(report.losses)"]),
+    op(
+        "save",
+        "Write GLB with Kata extras; loading it back gives the same values bit for bit",
+        &[FILE],
+        &[],
+    )
+    .returns(Ty::Nothing)
+    .errors(&["io", "gltf"])
+    .method(),
+    op(
+        "parts",
+        "List part paths",
+        &[
+            param("prefix", "only paths at or under this one, matched by whole segments")
+                .of(Ty::Str)
+                .optional(),
+        ],
+        &[],
+    )
+    .returns(Ty::List(&Ty::Str))
+    .errors(&["invalid_input"])
+    .method(),
+    op("part", "Read one part", &[PATH], &[])
+        .returns(Ty::Value("Part"))
+        .errors(&["invalid_input", "unknown_part"])
+        .method(),
+    op(
+        "with_part",
+        "Add or replace this part. New arrays or edits to generated data receive agent provenance.",
+        &[PATH, param("part", "the part value").of(Ty::Value("Part"))],
+        &["<path>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input"])
+    .method(),
+    op(
+        "without_part",
+        "Return a new character without this part; expression binds to it go, and an expression left with no binds \
+         goes too",
+        &[PATH],
+        &["<path>/*", "mapping/expressions.*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input", "unknown_part"])
+    .method(),
+    op(
+        "mapping",
+        "The character's mapping: {bones: {Kata standard joint: joint}, expressions: {Kata expression: [{part, \
+         morph, weight}]}}; pose, check, deform, render and export use it when given no mapping",
+        &[],
+        &[],
+    )
+    .returns(Ty::Object("Mapping"))
+    .errors(&[])
+    .method(),
+    op(
+        "with_mapping",
+        "Return a new character with this mapping; every joint and bound morph must exist",
+        &[MAPPING_VALUE],
+        &["mapping/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input", "unknown_part"])
+    .method(),
+    op(
+        "annotate",
+        "Describe a character in the Kata standard (default_standard()). Maps its joints to Kata joint names (the \
+         humanoid by the source's names, every other joint into a namespace like spring.hair or extra), names each \
+         part by role (body.skin, head.face, eye.L.iris, hair.front, cloth.skirt...) with regions and landmarks, \
+         finds expression controls and composes the compound expressions, turns a character that faces -Z to face \
+         +Z, and bakes the standard rest pose. Keeps what the character already has (a VRM's humanoid and \
+         expressions, standard paths, landmarks) as authored. The receipt holds, per joint, part, landmark and \
+         expression its status (authored | inferred | composed | missing), confidence and evidence; the source map \
+         used and the scores that chose it; whether it turned; the rest-pose turns; normalizations; losses",
+        &[
+            CHARACTER,
+            param(
+                "source",
+                "the source map whose names to read (sources()): generic, vroid, mmd, mixamo; None picks the one \
+                 whose joint names match best",
+            )
+            .of(Ty::Choice(&["generic", "vroid", "mmd", "mixamo"]))
+            .optional(),
+            param(
+                "rest",
+                "bake the standard rest pose (A-pose); False keeps the source's rest",
+            )
+            .of(Ty::Bool)
+            .or("True"),
+        ],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &[
+            "<part>/* (parts get standard semantic paths, regions and landmarks)",
+            "skeleton/* (a facing turn, then the standard rest pose)",
+            "mapping/*",
+            "relations/* (renamed parts)",
+            "standard",
+        ],
+        knock_on: &[
+            "positions, normals and morph deltas follow the facing turn and the rest pose as bake_rest_pose moves \
+             them; unskinned parts turn with the facing, and follow the rest pose only through a rigid attachment",
+            "vertices no face uses are dropped; face numbers, regions and landmarks stay",
+        ],
+        side_effects: &["paths change, so scripts that named the source paths need the report's parts[].from"],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input", "bundled_data"])
+    .examples(&["edit = kata.annotate(kata.load(\"avatar.vrm\")[0])\nprint(edit.receipt.summary())"]),
+    op(
+        "sources",
+        "The bundled source maps: per source (VRM 0.x, VRM 1.0, VRoid, MMD/PMX, Mixamo, generic) its names for Kata \
+         joints, parts, slots and expressions; annotate and load read them",
+        &[],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["bundled_data"]),
+    op(
+        "with_skeleton",
+        "Return a new character with this skeleton, or none, and these parts added or replaced in the same step; \
+         every part is checked against the new skeleton only after both are in place",
+        &[
+            param(
+                "skeleton",
+                "the skeleton value, or None; joint names are any unique strings, parents are -1 for a root",
+            )
+            .of(Ty::Union(&[Ty::Value("Skeleton"), Ty::Nothing])),
+            param("parts", "{path: part} to add or replace together with the skeleton")
+                .of(Ty::Map(&Ty::Value("Part")))
+                .optional(),
+        ],
+        &["skeleton/*", "<path>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input"])
+    .method(),
+    op(
+        "skeleton",
+        "The character's skeleton, or None: per joint its name, parent, rest translation, rotation and scale \
+         (relative to the parent) and inverse bind matrix",
+        &[],
+        &[],
+    )
+    .returns(Ty::Union(&[Ty::Value("Skeleton"), Ty::Nothing]))
+    .errors(&[])
+    .method(),
+    op(
+        "part_path",
+        "The part path load derives from a glTF node name: characters other than letters, digits, _ and . become _, \
+         repeated or edge _ and empty segments go",
+        &[param("name", "a glTF node, mesh or material name").of(Ty::Str)],
+        &[],
+    )
+    .returns(Ty::Str)
+    .errors(&["invalid_input"]),
+    op(
+        "prune_joints",
+        "Return a new character with only these joints. Each removed joint's weights go to its nearest kept \
+         ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their joint's \
+         weights (one whose joint has no destination keeps its name, and check skips it). Pruning every joint leaves \
+         no skeleton. The receipt's moves maps each removed joint to the joint that took its weights, or None",
+        &[
+            CHARACTER,
+            param("keep", "joint names to keep; in the CLI, a JSON file holding the list").of(Ty::List(&Ty::Str)),
+        ],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &[
+            "skeleton/*",
+            "<part>/joints",
+            "<part>/weights",
+            "relations/rigid_attachments",
+            "mapping/bones",
+        ],
+        knock_on: &[
+            "kept joints keep their world transforms and inverse binds; skinned positions stay put where the \
+             skeleton sits in its bind pose (world times inverse bind is identity)",
+            "mapping entries of \
+                                                                                              removed joints go",
+        ],
+        side_effects: &[
+            "bends between a removed joint and its kept ancestor are lost; its vertices follow the ancestor",
+            "a removed joint's non-uniform scale under a rotated kept child leaves a shear that translation, \
+             rotation and scale cannot hold, so that child's world transform changes",
+        ],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"]),
+    op(
+        "rename_joints",
+        "Return a new character with joints renamed; joints left out keep their names; rigid attachments follow",
+        &[
+            CHARACTER,
+            param("names", "{old name: new name}, a JSON file in the CLI").of(Ty::Map(&Ty::Str)),
+        ],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &["skeleton/names", "relations/rigid_attachments", "mapping/bones"],
+        knock_on: &["the mapping follows the new names"],
+        side_effects: &[],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"]),
+    op(
+        "retarget",
+        "Return a new character bound to the target skeleton. Each source joint's weights go to the target joint it \
+         maps to, or else to the mapping of its nearest mapped ancestor; rigid attachments follow the same way (one \
+         whose joint has no destination keeps its name). The receipt's moves maps each source joint to its target \
+         joint, or None",
+        &[
+            CHARACTER,
+            param(
+                "skeleton",
+                "the target skeleton; in the CLI, a GLB whose skeleton it is",
+            )
+            .of(Ty::Value("Skeleton")),
+            param(
+                "joints",
+                "{source joint: target joint}, a JSON file in the CLI; None maps joints with equal names",
+            )
+            .of(Ty::Map(&Ty::Str))
+            .optional(),
+        ],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &[
+            "skeleton/*",
+            "<part>/joints",
+            "<part>/weights",
+            "relations/rigid_attachments",
+            "mapping/bones",
+        ],
+        knock_on: &[
+            "skinned positions stay put where the target sits in its bind pose; elsewhere they follow the target's \
+             world times inverse bind",
+            "mapping entries follow joints that joints maps; the rest go",
+        ],
+        side_effects: &[],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"]),
+    op(
+        "vertex_normals",
+        "Smooth vertex normals (meshoptimizer: faces weighted by corner angle and edge lengths), averaged over the \
+         faces around each position that are joined by edges, so UV seams stay smooth; where faces only touch at a \
+         point, a vertex takes one fan's normal; a vertex on no face gets [0, 0, 0]",
+        &[POSITIONS, FACES],
+        &[],
+    )
+    .returns(POINTS_TY)
+    .errors(&["invalid_input"]),
+    op(
+        "weld",
+        "Merge vertices with equal positions into the first of them. Returns the part, remap (old vertex -> new \
+         vertex), and a report: vertices [before, after], differing {field: vertices whose value differed from the \
+         one kept}, degenerate_faces. Faces, regions and landmarks keep their numbers",
+        &[param("part", "a part").of(Ty::Value("Part"))],
+        &["<part>/*"],
+    )
+    .returns(Ty::Tuple(&[Ty::Value("Part"), Ty::Array("uint32", &["N"]), JSON_TY]))
+    .errors(&[]),
+    op(
+        "boundary_loops",
+        "Closed loops of single-face edges, following consistent winding and skipping open or branched components; \
+         vertices with equal positions count as one (the first of them), so UV seams are not boundaries",
+        &[POSITIONS, FACES],
+        &[],
+    )
+    .returns(Ty::List(&Ty::Array("uint32", &["L"])))
+    .errors(&["invalid_input"]),
+    op(
+        "limit_weights",
+        "Per vertex: sum the weights of repeated joints, keep the largest limit influences, rescale them to sum 1 (a \
+         vertex whose kept weights sum to 0 stays as it is) and pad unused slots with joint 0, weight 0",
+        &[
+            param("joints", "joints of a part, (N, 4)")
+                .of(Ty::Array("uint16", &["N", "4"]))
+                .unit("joint index"),
+            param("weights", "weights of a part, (N, 4)")
+                .of(Ty::Array("float32", &["N", "4"]))
+                .unit("weight"),
+            LIMIT,
+        ],
+        &[],
+    )
+    .returns(Ty::Tuple(&[
+        Ty::Array("uint16", &["N", "4"]),
+        Ty::Array("float32", &["N", "4"]),
+    ]))
+    .errors(&["invalid_input"]),
+    op(
+        "pack_weights",
+        "Dense weights (N, joints) to the (N, 4) joints and weights a part holds, the way limit_weights does",
+        &[
+            param("dense", "one column per joint, (N, J)")
+                .of(Ty::Array("float32", &["N", "J"]))
+                .unit("weight"),
+            LIMIT,
+        ],
+        &[],
+    )
+    .returns(Ty::Tuple(&[
+        Ty::Array("uint16", &["N", "4"]),
+        Ty::Array("float32", &["N", "4"]),
+    ]))
+    .errors(&["invalid_input"]),
+    op(
+        "with_material",
+        "Return a new character with this material added or replaced; parts use it through their material field",
+        &[
+            NAME,
+            param(
+                "material",
+                "glTF PBR fields plus an mtoon object (VRMC_materials_mtoon 1.0); textures are {image: NAME}. Absent \
+                 fields take the format default: baseColorFactor [1,1,1,1], metallicFactor 1, roughnessFactor 1, \
+                 emissiveFactor [0,0,0], alphaMode OPAQUE, alphaCutoff 0.5, doubleSided false; MToon \
+                 transparentWithZWrite false, renderQueueOffsetNumber 0, shadeColorFactor [1,1,1], \
+                 shadingShiftFactor 0, shadingToonyFactor 0.9, giEqualizationFactor 0.9, matcapFactor [1,1,1], \
+                 parametricRimColorFactor [0,0,0], rimLightingMixFactor 1, parametricRimFresnelPowerFactor 5, \
+                 parametricRimLiftFactor 0, outlineWidthMode none, outlineWidthFactor 0, outlineColorFactor [0,0,0], \
+                 outlineLightingMixFactor 1, uvAnimation speeds 0",
+            )
+            .of(Ty::Object("Material")),
+        ],
+        &["materials/<name>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input", "unknown_name"])
+    .method(),
+    op(
+        "without_material",
+        "Return a new character without this material; refused while a part still uses it",
+        &[NAME],
+        &["materials/<name>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["unknown_name", "in_use"])
+    .method(),
+    op(
+        "with_image",
+        "Return a new character with this image blob added or replaced; materials point at it by name",
+        &[
+            NAME,
+            param("data", "encoded PNG or JPEG bytes").of(Ty::Bytes),
+            param("mime_type", "image/png or image/jpeg").of(Ty::Choice(&["image/png", "image/jpeg"])),
+        ],
+        &["images/<name>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input"])
+    .method(),
+    op(
+        "without_image",
+        "Return a new character without this image; refused while a material still uses it",
+        &[NAME],
+        &["images/<name>/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["unknown_name", "in_use"])
+    .method(),
+    op(
+        "export",
+        "Write a lossy copy in another format and return what it lost or changed; the character is unchanged. A \
+         profile with a rest pose (vrm1: the T-pose VRM 1.0 requires) turns the mapped bones it aims (arms, hands, \
+         fingers) to it and bakes that as the rest, as bake_rest_pose does, and lists each turn",
+        &[
+            param("character", "a character").of(CHARACTER_TY),
+            param(
+                "profile",
+                "a built-in profile name (vrm1) or the path of a profile JSON file",
+            )
+            .of(Ty::Str),
+            MAPPING.optional(),
+            param(
+                "meta",
+                "format metadata the profile requires, like name and authors; a JSON file for the CLI",
+            )
+            .of(Ty::Object("Meta"))
+            .optional(),
+        ],
+        &[],
+    )
+    .returns(Ty::Tuple(&[Ty::Bytes, RECEIPT_TY]))
+    .errors(&["invalid_input", "unknown_name", "bundled_data"])
+    .examples(&[
+        "data, receipt = kata.export(character, \"vrm1\", meta={\"name\": \"A\", \"authors\": \
+         [\"me\"]})\nprint(receipt.losses)",
+    ]),
+    op(
+        "with_relations",
+        "Return a new character with these relations; save keeps them",
+        &[RELATIONS],
+        &["relations/*"],
+    )
+    .returns(CHARACTER_TY)
+    .errors(&["invalid_input"])
+    .method(),
+    op(
+        "check",
+        "Pose the character through each pose and report: part pairs, and faces within one part, whose triangles \
+         cross (intersection, or contact where allowed), located by faces, regions, joints and a point; crossings no \
+         deeper than touch apart, as touch; rigid attachments that drift past their tolerance (detached); coverage, \
+         including joints no pose turned; the defaults it used; its inputs; and, given a baseline report of the same \
+         schema, per finding what rose or fell, with problem and touch rises counted apart. Expression poses fold \
+         morphs in like any pose. problems counts intersection and detached findings",
+        &[
+            param("character", "the character, as loaded").of(CHARACTER_TY),
+            param(
+                "poses",
+                "pose set {schema: 2, poses: [POSE]}, a JSON file in the CLI; POSE as in pose; None is default_poses",
+            )
+            .of(Ty::Object("PoseSet"))
+            .optional(),
+            MAPPING.optional(),
+            param(
+                "relations",
+                "same shape as with_relations takes, a JSON file in the CLI; None uses the character's own",
+            )
+            .of(Ty::Object("Relations"))
+            .optional(),
+            TOUCH,
+            param(
+                "baseline",
+                "an earlier check report to compare against, a JSON file in the CLI",
+            )
+            .of(Ty::Object("CheckReport"))
+            .optional(),
+        ],
+        &[],
+    )
+    .returns(Ty::Object("CheckReport"))
+    .errors(&["invalid_input", "bundled_data"])
+    .examples(&[
+        "report = kata.check(character)\nprint(report[\"problems\"], report[\"coverage\"][\"skipped_poses\"])",
+    ]),
+    op(
+        "render",
+        "Render a character from a camera recipe into color (RGBA), depth (meters along the view direction), normal \
+         (world space, unflipped, smooth where the part has normals) and ID channels; ID is (index into parts, face \
+         index), -1 outside any part. Deterministic per backend: the same input gives the same bytes; across \
+         backends only within tolerance. The summary lists the resolved recipe, options, camera, defaults used, \
+         adapter used, and what the renderer ignored",
+        &[
+            CHARACTER,
+            param(
+                "recipe",
+                "a name from default_recipes, or a recipe value {direction: camera position seen from the target, \
+                 up, projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
+                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round \
+                 the bone, so every angle has the same magnification}, margin, isolate, clay: true draws neutral \
+                 shading with no textures or toon, hide: [PATH or glob like hair.* to leave out, with everything \
+                 under it], highlight: [check findings to colour by kind, with a legend]}, or {base: NAME, ...fields \
+                 to change}; geometry nearer than near is clipped; a bone resolves through mapping or as a joint \
+                 name to the bounds of the vertices mainly skinned to that joint",
+            )
+            .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")])),
+            param("pose", "a pose to apply first, as for pose")
+                .of(Ty::Object("Pose"))
+                .optional()
+                .keyword(),
+            param(
+                "part",
+                "frame this part path and everything under it; replaces the recipe's target",
+            )
+            .of(Ty::Str)
+            .optional()
+            .keyword(),
+            param(
+                "at",
+                "[x, y, z] to frame, like a check finding's at; needs radius; replaces the recipe's target",
+            )
+            .of(Ty::Tuple(&[Ty::Float, Ty::Float, Ty::Float]))
+            .unit("m")
+            .optional()
+            .keyword(),
+            param(
+                "radius",
+                "meters around at that stay in frame; a finding's size is a good start",
+            )
+            .of(Ty::Float)
+            .unit("m")
+            .optional()
+            .keyword(),
+            param(
+                "isolate",
+                "draw only the framed part, so nothing occludes it; None keeps the recipe's value",
+            )
+            .of(Ty::Bool)
+            .optional()
+            .keyword(),
+            param("size", "[width, height] of the full frame; None keeps the bundled size")
+                .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+                .unit("px")
+                .optional()
+                .keyword(),
+            param(
+                "crop",
+                "[x, y, width, height] in frame pixels; only that window is drawn and returned",
+            )
+            .of(Ty::Tuple(&[Ty::Int, Ty::Int, Ty::Int, Ty::Int]))
+            .unit("px")
+            .optional()
+            .keyword(),
+            param(
+                "backend",
+                "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
+            )
+            .of(Ty::Choice(&["auto", "cpu"]))
+            .optional()
+            .keyword(),
+            MAPPING.optional().keyword(),
+            param(
+                "channels",
+                "which of color, depth, normal, id to return in Python, None for all four; the CLI writes one PNG, \
+                 chosen with --channel",
+            )
+            .of(Ty::List(&Ty::Choice(&["color", "depth", "normal", "id"])))
+            .optional()
+            .keyword(),
+        ],
+        &[],
+    )
+    .returns(Ty::Value("Render"))
+    .errors(&[
+        "invalid_input",
+        "unknown_part",
+        "unknown_name",
+        "bundled_data",
+        "render",
+    ])
+    .examples(&["png = kata.render(character, \"front\", channels=[\"color\"]).png(\"color\")"]),
+    op(
+        "render_video",
+        "Render a sequence of frames of one or more characters into an H.264 MP4 (yuv420p) for an agent that can \
+         watch video; a .png out takes a one-frame sequence and writes the comparison sheet. Several characters are \
+         laid out as a grid of cells, every cell drawn from the same camera and the same sequence frame, labeled \
+         with its variant. The camera is held still across the whole sequence (one target fitted to the union of \
+         every frame and cell; a turntable fits the bounding sphere). Deterministic per backend: the same input \
+         gives the same bytes. The summary lists the resolved sequence, per cell its placement and fixed recipe, per \
+         frame its label, values and hold, the encoder with the ffmpeg and x264 build, defaults used, adapter used, \
+         and what the renderer ignored",
+        &[
+            CHARACTER
+                .with_help(
+                    "a character, or a list of cells (Python: each a Character, a (label, Character) or (label, \
+                     Character, recipe) tuple, or {label, character, recipe}; CLI: FILE plus --variants, a list of \
+                     {label, file, recipe}); a cell is labeled by its label or its index and may carry its own \
+                     recipe, like a front, side and back view of one character in one synchronized grid",
+                )
+                .of(Ty::Union(&[
+                    CHARACTER_TY,
+                    Ty::List(&Ty::Union(&[
+                        CHARACTER_TY,
+                        Ty::Tuple(&[Ty::Str, CHARACTER_TY]),
+                        Ty::Tuple(&[Ty::Str, CHARACTER_TY, Ty::Union(&[Ty::Str, Ty::Object("Recipe")])]),
+                        Ty::Object("Cell"),
+                    ])),
+                ])),
+            param(
+                "sequence",
+                "one of {turntable: {frames, degrees, start, pose}} (frame i at start + degrees * i / frames about \
+                 +Y, positive counter-clockwise seen from above); {poses: {set: POSE SET, between, hold}} (each \
+                 pose, held hold seconds, with between interpolated frames toward the next, each turn along its \
+                 shortest arc, so 350 to 10 degrees is 20 degrees); {sweep: {expression: NAME | morph: {part, \
+                 morph}, from, to, frames}} (weights from to, ends included); {frames: [{label, pose, direction, up, \
+                 hold}]} (hold in seconds, default bundled, so a sampler at 1 frame a second sees every one); \
+                 {still: {pose, hold}}; absent fields take the bundled values, which the summary lists; a JSON file \
+                 in the CLI",
+            )
+            .of(Ty::Object("Sequence")),
+            param("out", "MP4 file to write, or a .png for a one-frame sequence").of(Ty::File),
+            param(
+                "recipe",
+                "as for render; its target is replaced by one fixed over the sequence; None is the bundled one",
+            )
+            .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+            .optional()
+            .keyword(),
+            param("fps", "frames per second; None keeps the bundled one")
+                .of(Ty::Int)
+                .unit("frames per second")
+                .optional()
+                .keyword(),
+            param(
+                "size",
+                "[width, height] of one cell, in pixels; the canvas of an mp4 must come out even; None keeps the \
+                 bundled size",
+            )
+            .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
+            .unit("px")
+            .optional()
+            .keyword(),
+            param(
+                "backend",
+                "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
+            )
+            .of(Ty::Choice(&["auto", "cpu"]))
+            .optional()
+            .keyword(),
+            MAPPING.optional().keyword(),
+            param("channel", "color, depth, normal or id, drawn as video; None is color")
+                .of(Ty::Choice(&["color", "depth", "normal", "id"]))
+                .optional()
+                .keyword(),
+            param(
+                "label",
+                "draw the frame index and value, and the variant label on each cell of a grid; None keeps the \
+                 bundled one",
+            )
+            .of(Ty::Bool)
+            .optional()
+            .keyword(),
+            param(
+                "columns",
+                "cells per row; None is the square root of the cell count, rounded up",
+            )
+            .of(Ty::Int)
+            .unit("cells")
+            .optional()
+            .keyword(),
+        ],
+        &[],
+    )
+    .returns(Ty::Object("VideoSummary"))
+    .errors(&["invalid_input", "bundled_data", "render", "io"]),
+    op(
+        "default_video",
+        "The bundled values render_video uses where the sequence or arguments give none: fps, cell size, recipe, \
+         hold, turntable, sweep, label overlay, id palette and encoder settings",
+        &[],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["bundled_data"]),
+    op(
+        "default_recipes",
+        "The bundled camera recipes and render options (size, backend, shading) that render uses",
+        &[],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["bundled_data"]),
+    op(
+        "default_thresholds",
+        "The bundled thresholds check and intersecting_faces use where relations or arguments give none: touch, in \
+         meters, absorbs the rounding of posed positions where two surfaces meet",
+        &[],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["bundled_data"]),
+    op(
+        "default_poses",
+        "The bundled pose set check uses when given none; it names Kata standard joints and expressions",
+        &[],
+        &[],
+    )
+    .returns(JSON_TY)
+    .errors(&["bundled_data"]),
+    op(
+        "pose",
+        "Return a new character with joints turned and morphs applied to positions",
+        &[CHARACTER, POSE, MAPPING.optional()],
+        &["skeleton/rotations", "<part>/positions", "<part>/normals"],
+    )
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"])
+    .examples(&["raised = kata.pose(character, kata.default_poses()[\"poses\"][2]).value"]),
+    op(
+        "bake_rest_pose",
+        "Return a new character whose rest is this pose: joints keep the posed rotations, inverse binds become the \
+         inverse of their posed world matrices, skinned parts take the posed positions and normals, and morph deltas \
+         turn with them; the pose's morphs stay applied, the only change to unskinned parts",
+        &[CHARACTER, POSE, MAPPING.optional()],
+        &[],
+    )
+    .footprint(Footprint {
+        changes: &[
+            "skeleton/rotations",
+            "skeleton/inverse_binds",
+            "<part>/positions",
+            "<part>/normals",
+            "<part>/morphs.*",
+        ],
+        knock_on: &[
+            "the baked character at rest looks as the posed one did; skinning is identity there",
+            "posing it again starts from the baked rest: TURN axes are read in the new rest frame",
+        ],
+        side_effects: &[
+            "morph deltas are turned by the bake pose's skinning, so they match exactly at that pose and \
+             approximately (as linear blend skinning does) elsewhere",
+        ],
+    })
+    .returns(EDIT_TY)
+    .errors(&["invalid_input"]),
+    op(
+        "evaluate",
+        "World positions of every part after skinning (linear blend) with the current skeleton",
+        &[CHARACTER],
+        &[],
+    )
+    .returns(Ty::Map(&POINTS_TY))
+    .errors(&[]),
+    op(
+        "world_matrices",
+        "World matrix of every joint, in skeleton order (row-major, m @ v)",
+        &[CHARACTER],
+        &[],
+    )
+    .returns(Ty::Array("float32", &["J", "4", "4"]))
+    .errors(&[]),
+    op(
+        "intersecting_faces",
+        "Pairs [face of a, face of b] whose triangles cross, by exact predicates (faces that meet without passing \
+         through, and coplanar overlap, do not cross), as {crossing, touching}; touching holds the pairs no deeper \
+         than touch. Without b, faces of a against each other; faces that share a vertex are tested on their other \
+         edges, so a seam of shared or duplicated vertices gives the same result",
+        &[
+            param("a_positions", "vertex positions of mesh a, (N, 3)")
+                .of(POINTS_TY)
+                .unit("m"),
+            param("a_faces", "triangles of mesh a, (F, 3)")
+                .of(FACES_TY)
+                .unit("vertex index"),
+            param("b_positions", "vertex positions of mesh b, (N, 3)")
+                .of(POINTS_TY)
+                .unit("m")
+                .optional(),
+            param("b_faces", "triangles of mesh b, (F, 3)")
+                .of(FACES_TY)
+                .unit("vertex index")
+                .optional(),
+            TOUCH.keyword(),
+        ],
+        &[],
+    )
+    .returns(Ty::Map(&Ty::Array("uint32", &["P", "2"])))
+    .errors(&["invalid_input", "bundled_data"]),
+    op(
+        "diff",
+        "Field paths (like hair.bangs/positions) created, changed bit for bit, or removed from old to new",
+        &[
+            param("old", "a character").of(CHARACTER_TY),
+            param("new", "a character").of(CHARACTER_TY),
+        ],
+        &[],
+    )
+    .returns(Ty::Value("Diff"))
+    .errors(&[]),
+];
+
+/// One op's contract by name, or the catalog of every op.
+pub fn spec(name: Option<&str>) -> Result<Value, Error> {
+    let Some(name) = name else {
+        let ops: Map<String, Value> = OPS
+            .iter()
+            .map(|op| (op.name.to_owned(), json!(op.headline())))
+            .collect();
+        let errors: Map<String, Value> = ERRORS
+            .iter()
+            .map(|(code, meaning)| ((*code).to_owned(), json!(meaning)))
+            .collect();
+        return Ok(json!({"convention": kata_model::CONVENTION, "ops": ops, "errors": errors}));
+    };
+    OPS.iter()
+        .find(|op| op.name == name)
+        .map(|op| json!(op))
+        .ok_or_else(|| {
+            let known: Vec<&str> = OPS.iter().map(|op| op.name).collect();
+            let message = format!("no op {name}; spec() lists them: {}", known.join(", "));
+            Error::unknown("unknown_name", name, known, message)
+        })
+}

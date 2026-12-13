@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use super::deform::Body;
 use super::receipt::DIGITS;
-use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint, op, param};
+use super::{CheckReport, Error, OpSpec, PartTree, Problem, diff, fingerprint};
+use crate::spec::{op, param};
 
 pub const VERIFY: OpSpec = op(
     "verify",

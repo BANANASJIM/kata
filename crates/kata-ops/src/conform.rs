@@ -2,7 +2,8 @@ use kata_conform::{Report, Standard};
 
 use kata_model::{CHARACTER_TY, JSON_TY, Ty};
 
-use super::{Error, Mapping, OpSpec, PartTree, input, op, param};
+use super::{Error, Mapping, OpSpec, PartTree, input};
+use crate::spec::{op, param};
 
 pub use kata_model::standard::STANDARD;
 
