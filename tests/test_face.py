@@ -18,6 +18,7 @@ SET: dict[str, Any] = kata.deform_controls()
 CONTROLS = {name: c for name, c in SET["controls"].items() if RIG["part"] in json.dumps(c["terms"])}
 EYES = ["eye.L", "eye.R"]
 MATURE = sorted(Path(os.environ["KATA_MATURE_DIR"]).glob("*.glb")) if "KATA_MATURE_DIR" in os.environ else []
+BASES = kata.resources("base")["resources"] if "KATA_LOCAL_INDEX" in os.environ else []
 LOOKS = [{"axis": [0, 1, 0], "degrees": 20}, {"axis": [0, 1, 0], "degrees": -20}, {"axis": [1, 0, 0], "degrees": 15}]
 
 
@@ -298,3 +299,17 @@ def test_the_default_face_controls_run_on_annotated_real_characters(file: Path) 
     assert set(receipt["measures"]) >= {"eye_gap", "mouth.width", "jaw_width", "brow.L.level"}
     assert character.mapping["bones"]["head"] not in receipt["joints"]
     assert kata.face_measure(edited)["unclosed"] == []
+
+
+@pytest.mark.local_resource
+@pytest.mark.parametrize("base", BASES, ids=lambda base: base["name"])
+def test_every_default_control_runs_on_every_listed_base(base: dict[str, Any]) -> None:
+    character = kata.annotate(kata.load(base["path"])[0]).value
+    assert kata.face_measure(character)["unclosed"] == []
+    for name, control in SET["controls"].items():
+        _, receipt = kata.deform(character, controls={name: control["range"][1] / 2})
+        assert receipt["folds"]["factor"] > 0, name
+        assert (receipt["unmeasured"], receipt["undeclared_measures"]) == ({}, []), name
+    tilted, receipt = kata.deform(character, controls={"eye_tilt": 3})
+    assert np.allclose([now - was for was, now in (receipt["measures"][f"eye.{s}.tilt"] for s in "LR")], 3, atol=0.1)
+    assert kata.face_measure(tilted)["unclosed"] == []

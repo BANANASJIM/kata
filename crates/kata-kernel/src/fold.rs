@@ -13,6 +13,7 @@ pub struct Policy {
     pub factor: f32,
     pub attempts: usize,
     pub min_area_ratio: f32,
+    pub squashed: f32,
 }
 
 #[derive(Debug, Serialize)]
@@ -115,7 +116,7 @@ impl Samples {
         Ok(())
     }
 
-    fn inspect(&mut self, tree: &PartTree, edited: &PartTree, ratio: f32) -> Result<(), FieldError> {
+    fn inspect(&mut self, tree: &PartTree, edited: &PartTree, policy: Policy) -> Result<(), FieldError> {
         for (path, new) in &edited.parts {
             let old = &tree.parts[path];
             if old.positions == new.positions && old.morphs == new.morphs {
@@ -137,10 +138,10 @@ impl Samples {
                     }
                     let a = area(before);
                     let b = area(after);
-                    // A morph target that already collapses a triangle, like a
-                    // closed lid, has no orientation left to keep.
+                    // A morph target that squashes a triangle, like an eye white
+                    // under a closed lid, leaves it no orientation worth keeping.
                     if a.length_squared() == 0.0
-                        || a.length() <= area(triangle(old, face, None)).length() * f64::from(ratio)
+                        || a.length() <= area(triangle(old, face, None)).length() * f64::from(policy.squashed)
                     {
                         continue;
                     }
@@ -151,7 +152,7 @@ impl Samples {
                         let det = ((reference * a).normalize().dot(b) / a.length()) as f32;
                         self.record(path, name, i, det)?;
                     }
-                    if b.length() <= a.length() * f64::from(ratio) {
+                    if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
                         self.collapsed += 1;
                     } else if (reference * a).dot(b) < 0.0 {
                         self.inverted += 1;
@@ -174,10 +175,11 @@ pub fn guard<E: From<FieldError>>(
         && policy.step > 0.0
         && policy.factor > 0.0
         && policy.factor < 1.0
-        && (0.0..1.0).contains(&policy.min_area_ratio))
+        && (0.0..1.0).contains(&policy.min_area_ratio)
+        && (0.0..1.0).contains(&policy.squashed))
     {
         return Err(FieldError(
-            "folds needs a positive finite step, factor in (0,1) and min_area_ratio in [0,1)".into(),
+            "folds needs a positive finite step, factor in (0,1), and min_area_ratio and squashed in [0,1)".into(),
         )
         .into());
     }
@@ -186,7 +188,7 @@ pub fn guard<E: From<FieldError>>(
     for backtracks in 0.. {
         let mut applied = Samples::default();
         let edited = edit(factor, &mut applied)?;
-        applied.inspect(tree, &edited, policy.min_area_ratio)?;
+        applied.inspect(tree, &edited, policy)?;
         if applied.minimum_at.is_none() {
             applied.min_determinant = 1.0;
         }
@@ -238,6 +240,7 @@ mod tests {
             factor: 0.5,
             attempts: 4,
             min_area_ratio: 1e-5,
+            squashed: 0.1,
         };
         for scale in [1.0, 2.0] {
             let (_, report) = guard(&tree, policy, |factor, samples| -> Result<_, FieldError> {
