@@ -344,3 +344,23 @@ def test_outline_keeps_a_concave_dart_and_its_notches_through_refinement() -> No
     cut["rest"]["outline"] = [[0, 0], [1, 1], [1, 0], [0, 1]]
     with pytest.raises(ValueError, match="outline"):
         kata.garment_drape(sample(), "dress", {"panels": {"bad": cut}})
+
+
+@pytest.mark.parametrize("kind", ["knife", "box", "accordion", "gather", "ruffle"])
+def test_pleats_consume_the_cut_width_and_stitch_only_the_specified_length(kind: str) -> None:
+    pleat = {"kind": kind, "count": 2, "stitch": 0.021, "spacing": 0.002}
+    cut = {**panel(), "rest": [0.32, 0.1], "resolution": [11, 41], "fabric": "cotton", "pleat": pleat}
+    c = kata.garment_drape(sample(), "dress", {"panels": {"p": cut}, "solve": {"steps": 0}})
+    construction = c.receipt["construction"]["p"]
+    assert all(len(line) == 11 for line in construction["creases"])
+    assert max(i // 41 for pair in construction["stitches"] for i in pair) == 2
+    mesh = c.part("dress")
+    hem = mesh.positions[-41:]
+    assert np.linalg.norm(np.diff(hem, axis=0), axis=1).sum() == pytest.approx(0.32, abs=1e-6)
+    assert np.ptp(hem[:, 0]) == pytest.approx(0.2)
+    assert mesh.uvs is not None
+    assert np.all(np.diff(mesh.uvs[-41:, 0]) > 0)
+    if kind in {"knife", "box"}:
+        assert np.min(np.diff(hem[:, 0])) < 0
+    edit = kata.garment_edit(c, "dress", {"patch": {"solve": {"steps": 6, "self_gap": 0.0005}}})
+    assert not kata.garment_review(edit, "dress", {})["frames"][0]["crossings"]

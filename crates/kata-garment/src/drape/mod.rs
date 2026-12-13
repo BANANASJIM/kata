@@ -2,7 +2,7 @@
 mod contact;
 mod fabric;
 mod guide;
-
+mod pleat;
 mod report;
 mod solve;
 
@@ -58,6 +58,7 @@ pub struct Draft {
 pub struct Cut {
     rest: Rest,
     fabric: Option<fabric::Material>,
+    pleat: Option<pleat::Pleat>,
     #[serde(default)]
     grain: f32,
     rows: Vec<Vec<Point>>,
@@ -345,6 +346,7 @@ pub struct Assembly {
     edges: Named<Vec<Edge>>,
     leader: Vec<usize>,
     pinned: Vec<bool>,
+    pub construction: Named<pleat::Construction>,
 }
 
 impl Draft {
@@ -430,6 +432,15 @@ impl Draft {
                 }
             }
         }
+        let mut construction = Named::new();
+        for (id, cut) in &self.panels {
+            if let Some(fold) = &cut.pleat {
+                let built = fold
+                    .form(&layout[id], &mut strip, &mut rest, cut.material(self)?.thickness)
+                    .map_err(|e| format!("panel {id}: {e}"))?;
+                construction.insert(id.clone(), built);
+            }
+        }
         let pairs = self.seams.values().flat_map(|[a, b]| {
             edges[a]
                 .as_flattened()
@@ -469,6 +480,7 @@ impl Draft {
             edges,
             leader,
             pinned,
+            construction,
         })
     }
 

@@ -1,0 +1,258 @@
+//! Fold the excess length of each course into a section, then sweep it
+//! through the placed panel. Texture coordinates follow the unrolled cloth.
+use super::{Chart, Edge, Strip, Vec2, Vec3, one};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Style {
+    Knife,
+    Box,
+    Accordion,
+    Gather,
+    Ruffle,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Pleat {
+    kind: Style,
+    count: u16,
+    #[serde(default)]
+    stitch: f32,
+    spacing: Option<f32>,
+    #[serde(default)]
+    reverse: bool,
+    #[serde(default = "one")]
+    pub memory: f32,
+}
+
+#[derive(Default, Serialize)]
+pub struct Construction {
+    pub creases: Vec<Vec<usize>>,
+    pub stitches: Vec<Edge>,
+}
+
+fn arc<T: Copy + std::ops::Sub<Output = T>>(row: &[T], norm: impl Fn(T) -> f32) -> Vec<f32> {
+    let mut lengths = vec![0.];
+    for pair in row.windows(2) {
+        lengths.push(lengths[lengths.len() - 1] + norm(pair[1] - pair[0]));
+    }
+    lengths
+}
+
+fn segment(arc: &[f32], fraction: f32) -> (usize, f32) {
+    let length = fraction * arc[arc.len() - 1];
+    let end = arc.partition_point(|&v| v < length).clamp(1, arc.len() - 1);
+    let start = end - 1;
+    (start, ((length - arc[start]) / (arc[end] - arc[start])).clamp(0., 1.))
+}
+
+struct Section {
+    points: Vec<Vec2>,
+    ridges: Vec<usize>,
+    ties: Vec<Edge>,
+}
+
+// Tight return between two runs of fabric. Solve for depth so the sum
+// of all five lengths equals the actual amount cut, including turn spacing.
+fn knife(pitch: f32, length: f32, gap: f32) -> Result<Vec<Vec2>, String> {
+    let path = |depth: f32| {
+        let lo = (pitch - depth) * 0.5;
+        let hi = pitch.midpoint(depth);
+        [
+            Vec2::ZERO,
+            Vec2::new(lo, gap),
+            Vec2::new(hi, gap),
+            Vec2::new(lo, 0.),
+            Vec2::new(hi, -gap),
+            Vec2::new(pitch, 0.),
+        ]
+    };
+    let span = |depth| path(depth).windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+    if gap <= 0. || span(0.) >= length || span(pitch) <= length {
+        return Err(
+            "return fold needs positive spacing and enough excess material for a depth between zero and pitch".into(),
+        );
+    }
+    let (mut low, mut high) = (0_f32, pitch);
+    for _ in 0..f32::MANTISSA_DIGITS {
+        let mid = low.midpoint(high);
+        if span(mid) < length {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    Ok(path(low.midpoint(high)).to_vec())
+}
+
+impl Pleat {
+    fn section(&self, pitch: f32, length: f32, spacing: f32, steps: u16) -> Result<Section, String> {
+        let mut ridges = vec![];
+        let mut ties = vec![[0, usize::from(steps)]];
+        let points = match self.kind {
+            Style::Knife | Style::Box => {
+                let paired = matches!(self.kind, Style::Box);
+                let half = if paired { 0.5 } else { 1. };
+                let base = knife(pitch * half, length * half, spacing)?;
+                let mut knots = base.clone();
+                if paired {
+                    knots.extend(base[..5].iter().rev().map(|p| Vec2::new(pitch - p.x, p.y)));
+                }
+                let segments = knots.len() - 1;
+                let count = usize::from(steps);
+                if count < segments {
+                    return Err(format!("give at least {segments} intervals per repeat"));
+                }
+                let at = |k| k * count / segments;
+                let mut samples = vec![Vec2::ZERO];
+                for (k, pair) in knots.windows(2).enumerate() {
+                    let n = u16::try_from(at(k + 1) - at(k)).expect("bounded by steps");
+                    samples.extend((1..=n).map(|j| pair[0].lerp(pair[1], f32::from(j) / f32::from(n))));
+                }
+                ridges.extend([at(2), at(3)]);
+                ties.extend([[at(1), at(3)], [at(2), at(4)]]);
+                if paired {
+                    ridges.extend([at(7), at(8)]);
+                    ties.extend([[at(6), at(8)], [at(7), at(9)]]);
+                }
+                samples
+            }
+            Style::Accordion | Style::Gather | Style::Ruffle => {
+                let sharp = matches!(self.kind, Style::Accordion);
+                if steps < 2 || (!sharp && steps < 4) || !steps.is_multiple_of(2) {
+                    return Err(
+                        "use an even interval count per repeat, at least 2 for accordion or 4 for soft gathers".into(),
+                    );
+                }
+                // Integrate unit tangents of a strip with equal material
+                // intervals. Solve the angle, never stretch a sine-height mesh.
+                let n = f32::from(steps);
+                let slopes: Vec<_> = (0..steps / 2)
+                    .map(|j| {
+                        if sharp {
+                            1.
+                        } else {
+                            (std::f32::consts::TAU * (f32::from(j) + 0.5) / n).sin()
+                        }
+                    })
+                    .collect();
+                let (mut low, mut high) = (0_f32, std::f32::consts::FRAC_PI_2 * 1.5);
+                if sharp {
+                    high = std::f32::consts::FRAC_PI_2;
+                }
+                for _ in 0..f32::MANTISSA_DIGITS {
+                    let angle = low.midpoint(high);
+                    let width = slopes.iter().map(|s| (s * angle).cos()).sum::<f32>() * 2. * length / n;
+                    if width > pitch {
+                        low = angle;
+                    } else {
+                        high = angle;
+                    }
+                }
+                let mut samples = vec![Vec2::ZERO];
+                let mut pos = Vec2::ZERO;
+                for slope in slopes.iter().copied().chain(slopes.iter().rev().map(|v| -v)) {
+                    pos += Vec2::from_angle(slope * low) * (length / n);
+                    samples.push(pos);
+                }
+                if (pos.x - pitch).abs() > pitch * 0.0001 {
+                    return Err("give more intervals or reduce gather ratio".into());
+                }
+                *samples.last_mut().expect("end") = Vec2::new(pitch, 0.);
+                ridges.push(usize::from(steps / 2));
+                samples
+            }
+        };
+        Ok(Section { points, ridges, ties })
+    }
+
+    pub fn form(
+        &self,
+        c: &Chart,
+        strip: &mut Strip,
+        rest: &mut [Vec2],
+        thickness: f32,
+    ) -> Result<Construction, String> {
+        let count = usize::from(self.count);
+        let cols = c.columns;
+        if c.rows < 2
+            || count == 0
+            || !(cols - 1).is_multiple_of(count)
+            || self.stitch < 0.
+            || !(0.0..=1.).contains(&self.memory)
+        {
+            return Err(
+                "pleat needs a grid, positive count dividing column intervals, stitch >= 0 and memory in 0..1".into(),
+            );
+        }
+        let steps = u16::try_from((cols - 1) / count).expect("grid column count");
+        let spacing = self.spacing.unwrap_or(thickness);
+        let mut construction = Construction::default();
+        let initial: Vec<_> = strip.positions[c.start..c.start + c.rows * cols]
+            .iter()
+            .copied()
+            .map(Vec3::from)
+            .collect();
+        let mut down = 0.;
+        let mut prev = rest[c.start];
+        for row in 0..c.rows {
+            let offset = row * cols;
+            let start = c.start + offset;
+            let guide = &initial[offset..offset + cols];
+            let cloth = rest[start..start + cols].to_vec();
+            down += prev.distance(cloth[0]);
+            prev = cloth[0];
+            let flat = arc(&cloth, Vec2::length);
+            let placed = arc(guide, Vec3::length);
+            if [&flat, &placed].iter().any(|v| v.windows(2).any(|p| p[0] >= p[1])) {
+                return Err(format!("zero width interval in pleat row {row}"));
+            }
+            let pitch = placed[cols - 1] / f32::from(self.count);
+            let available = flat[cols - 1] / f32::from(self.count);
+            if available < pitch * (1. - 0.00001) {
+                return Err(format!("row {row}: cut more material than the placement width"));
+            }
+            let release = if matches!(self.kind, Style::Ruffle) {
+                strip.uvs[start][1]
+            } else {
+                1.
+            };
+            let length = (available - pitch).mul_add(release, pitch);
+            let section = self.section(pitch, length, spacing, steps)?;
+            let distances = arc(&section.points, Vec2::length);
+            for repeat in 0..self.count {
+                let base = start + usize::from(repeat) * usize::from(steps);
+                let ridge = usize::from(repeat) * section.ridges.len();
+                for (k, &index) in section.ridges.iter().enumerate() {
+                    if row == 0 {
+                        construction.creases.push(vec![]);
+                    }
+                    construction.creases[ridge + k].push(base + index);
+                }
+                if down <= self.stitch {
+                    construction
+                        .stitches
+                        .extend(section.ties.iter().map(|pair| pair.map(|v| v + base)));
+                }
+                for (k, &p) in section.points.iter().enumerate() {
+                    let fraction = |t: f32| (f32::from(repeat) + t) / f32::from(self.count);
+                    let u = fraction(distances[k] / distances[usize::from(steps)]);
+                    let (left, alpha) = segment(&flat, u);
+                    rest[base + k] = cloth[left].lerp(cloth[left + 1], alpha);
+                    strip.uvs[base + k][0] = u;
+                    let (j, mix) = segment(&placed, fraction(p.x / pitch));
+                    let i = offset + j;
+                    let across = guide[j + 1] - guide[j];
+                    let vertical = initial[if row + 1 < c.rows { i + cols } else { i }]
+                        - initial[if row > 0 { i - cols } else { i }];
+                    let normal = vertical.cross(across).normalize_or_zero();
+                    let height = if self.reverse { -p.y } else { p.y };
+                    strip.positions[base + k] = (guide[j].lerp(guide[j + 1], mix) + height * normal).to_array();
+                }
+            }
+        }
+        Ok(construction)
+    }
+}

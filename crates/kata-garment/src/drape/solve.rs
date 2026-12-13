@@ -28,6 +28,7 @@ pub struct Cloth {
     pub(super) self_gap: Option<f32>,
     pub(super) search: f32,
     contact: f32,
+    stitch: f32,
     relaxation: f32,
 }
 
@@ -49,6 +50,7 @@ impl Default for Cloth {
             self_gap: None,
             search: 0.004,
             contact: 500.,
+            stitch: 1000.,
             relaxation: 0.88,
         }
     }
@@ -74,9 +76,16 @@ impl Cloth {
         if self.dt <= 0.
             || self.density <= 0.
             || self.search <= 0.
-            || [self.stretch, self.shear, self.bend, self.guide, self.contact]
-                .iter()
-                .any(|&v| v < 0.)
+            || [
+                self.stretch,
+                self.shear,
+                self.bend,
+                self.guide,
+                self.contact,
+                self.stitch,
+            ]
+            .iter()
+            .any(|&v| v < 0.)
             || !(0.0..=1.).contains(&self.damping)
             || !(0.0..=1.).contains(&self.relaxation)
             || self.self_gap.is_some_and(|g| g < 0. || g > self.search)
@@ -240,9 +249,7 @@ impl Assembly {
         Ok(())
     }
 
-    fn nodes(&self, draft: &Draft, fields: &[Guide]) -> Result<Vec<Node>, String> {
-        let cloth = &draft.solve;
-        let mut nodes: Vec<_> = (0..self.rest.len()).map(|_| Node::default()).collect();
+    fn gathered(&self, draft: &Draft) -> BTreeMap<(usize, usize), f32> {
         let mut gathered = BTreeMap::new();
         for (id, edges) in &self.edges {
             let factor = draft.interfaces[id].gather;
@@ -252,6 +259,13 @@ impl Assembly {
                 }
             }
         }
+        gathered
+    }
+
+    fn nodes(&self, draft: &Draft, fields: &[Guide]) -> Result<Vec<Node>, String> {
+        let cloth = &draft.solve;
+        let mut nodes: Vec<_> = (0..self.rest.len()).map(|_| Node::default()).collect();
+        let gathered = self.gathered(draft);
         let length = |i: usize, j: usize| self.rest[i].distance(self.rest[j]);
         for (id, chart) in &self.layout {
             let cols = chart.columns;
@@ -264,6 +278,16 @@ impl Assembly {
                 let prop = &mut nodes[self.leader[i]].surface;
                 prop.radius = prop.radius.max(0.5 * fabric.thickness);
                 prop.friction = prop.friction.max(fabric.friction);
+            }
+            if let Some(construction) = self.construction.get(id) {
+                for &[i, j] in &construction.stitches {
+                    let rest = point(i).distance(point(j));
+                    let [a, b] = [i, j].map(|v| self.leader[v]);
+                    if a != b {
+                        nodes[a].links.push((b, rest, cloth.stitch));
+                        nodes[b].links.push((a, rest, cloth.stitch));
+                    }
+                }
             }
             if chart.rows == 1 {
                 self.triangle_nodes(&mut nodes, draft, id, &gathered, fields)?;
@@ -312,8 +336,6 @@ impl Assembly {
                     if !interior {
                         continue;
                     }
-                    // Difference of material tangents for a signed turn theta
-                    // is -2 sin(theta/2) along the outward bisector.
                     let (a, b) = (length(i, i - stride), length(i, i + stride));
                     if a.min(b) == 0. {
                         return Err(format!("panel {id}: zero rest edge at row {row}, column {col}"));
@@ -321,7 +343,13 @@ impl Assembly {
                     let scale = 2. * a * b / (a + b);
                     let w = [scale / a, -2., scale / b];
                     let ids = [i - stride, i, i + stride].map(|j| self.leader[j]);
-                    let target = normal * (-2. * scale * (0.5 * angle).sin());
+                    let mut target = normal * (-2. * scale * (0.5 * angle).sin());
+                    if stride == 1
+                        && let Some(pleat) = &cut.pleat
+                    {
+                        let turn = (point(i - 1) - point(i)) * w[0] + (point(i + 1) - point(i)) * w[2];
+                        target += pleat.memory * turn;
+                    }
                     let bend = cut.stiffness(self.rest[i + stride] - self.rest[i - stride], fabric.bend);
                     curvature(&mut nodes, ids, w, target, bend);
                 }
