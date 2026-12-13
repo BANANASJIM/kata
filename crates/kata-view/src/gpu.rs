@@ -172,7 +172,9 @@ fn draw_with(
     let pipelines = pipelines(device, &layouts, program, &active, &commands, format)?;
     let camera_group = camera_group(device, &layouts.camera, view, crown(scene, &materials, view.head));
     let views = load_images(context, tree, scene, &materials, program, options, &active)?;
-    let groups = material_groups(context, &layouts, &views, &materials, view, options, &active);
+    let paths = scene.shown.iter().map(|part| part.path.as_str());
+    let parts = paths.zip(materials.iter().copied());
+    let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
     let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
     let [width, height] = size;
     let attachment = |format| {
@@ -547,7 +549,7 @@ fn camera_group(
     })
 }
 
-fn material_values(material: Option<&Material>, options: &Options, view: &View) -> Vec<f32> {
+fn material_values(material: Option<&Material>, options: &Options, view: &View, path: &str) -> Vec<f32> {
     let [r, g, b, a] = base_factor(material, options.shading.base);
     let pbr = material.and_then(|material| material.pbr_metallic_roughness.as_ref());
     let core = registry()
@@ -598,6 +600,11 @@ fn material_values(material: Option<&Material>, options: &Options, view: &View) 
     ];
     data.extend(crate::draw::width(material, view));
     data.extend(transform(pbr.and_then(|p| p.base_color_texture.as_ref()), toon));
+    let face_skin = ["head.face", "head.scalp"]
+        .iter()
+        .any(|root| crate::scene::matches_name(root, path));
+    // Keep the per-part flag separate from eye blending, and pad the uniform to 16 bytes.
+    data.extend([f32::from(u8::from(face_skin)), 0., 0., 0.]);
     data
 }
 
@@ -760,11 +767,11 @@ fn load_images(
     Ok(views)
 }
 
-fn material_groups(
+fn material_groups<'a>(
     context: &Context,
     layouts: &Layouts,
     views: &Images,
-    materials: &[Option<&Material>],
+    parts: impl Iterator<Item = (&'a str, Option<&'a Material>)>,
     view: &View,
     options: &Options,
     active: &BTreeSet<String>,
@@ -773,9 +780,8 @@ fn material_groups(
     let program = view.program;
     let fallback = upload(context, [1, 1], texture_format(ColorSpace::Linear), &[u8::MAX; 4]);
     let count = program.manifest.inputs.len().max(1);
-    materials
-        .iter()
-        .map(|&material| {
+    parts
+        .map(|(path, material)| {
             let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
             let textures = textures(material, program, options, active);
             let samplers: Vec<wgpu::Sampler> = textures
@@ -790,7 +796,7 @@ fn material_groups(
                         .unwrap_or(&fallback)
                 })
                 .collect();
-            let values = uniform(device, &material_values(material, options, view));
+            let values = uniform(device, &material_values(material, options, view, path));
             let ramp = device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
                 contents: bytemuck::cast_slice(&rows(material)),

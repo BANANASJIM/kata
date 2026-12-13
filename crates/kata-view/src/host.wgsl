@@ -19,7 +19,7 @@ struct KataHost {
 }
 
 // base colour factor and opacity; metallic, roughness, ramp start and end; emissive and the toon flag; alpha mode
-// (0 opaque, 1 mask, 2 blend), mask cutoff and the opacity a blend texel needs to be picked
+// (0 opaque, 1 mask, 2 blend), mask cutoff the opacity a blend texel needs to be picked and the eye multiply flag
 struct KataMaterial {
     base: vec4<f32>,
     pbr: vec4<f32>,
@@ -28,6 +28,7 @@ struct KataMaterial {
     outline: vec4<f32>,
     uv: vec4<f32>,
     transform: vec4<f32>,
+    face_skin: f32,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;
