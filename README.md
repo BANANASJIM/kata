@@ -122,6 +122,50 @@ print(dressed.part("dress.skirt").source["op"])
 - Clearance moves close vertices away from the nearest surface and preserves loose spans. Closed, outward-wound bodies supply a sign. On open regions, place the rows on the desired side. At contact the row direction crossed with the column direction gives the offset direction. Check the result for face crossings and deformation in poses.
 - The generated part's `source` holds the operation and resolved parameters, including defaults. Reuse `part.source["params"]["shell"]` to change a loft. New arrays and edits to generated data get `{"op": "agent", "params": {}}`. You can also supply your own source.
 
+### Sketch and revise a hair silhouette
+
+[examples/hair.py](examples/hair.py) draws a short bob with crossing bangs and long waves with a side part. Run `pixi run python examples/hair.py .tmp/hair` for editable GLBs, color, clay, labeled regions and flow views. Add `--base bare.glb` for a mapped head with `head.scalp`, `head.face` and `eye.pair.iris`. The drawings and swatches are ordinary Python inputs. The `longer` example reuses the waves on the bob and saves a before/after comparison in `relayout.png`.
+
+Start with named locks, a fan, or both. This example pins one tip while sweeping the rest of the fan, then adjusts the edge of a single lock.
+
+```python
+from pathlib import Path
+import kata
+
+path = "hair.bob"
+scalp = {"center": [0, 0, 0], "radii": [0.1, 0.12, 0.1]}
+fan = {"count": 12, "split": 0.15, "hem": -0.65}
+first = kata.hair_layout(kata.Character(), path, {"scalp": scalp, "fan": fan})
+draft = kata.hair_edit(
+    first,
+    path,
+    {
+        "edits": [{"id": "fan.6", "set": {"tip": [0.01, -0.03, 0.09]}, "freeze": True}],
+        "relayout": {"fan": {**fan, "sweep": 12}},
+    },
+)
+last = kata.hair_edit(
+    draft,
+    path,
+    {
+        "edits": [
+            {"id": "fan.3", "range": [3, 4], "delta": {"right": [0.003, 0, 0]}},
+            {"id": "fan.3", "range": [5, 5], "set": {"width": 0.025}, "delta": {"depth": 0.005}},
+        ]
+    },
+)
+print(last.receipt["rebuilt"])  # fan.3 and fan.4 share the edited interval
+png, report = kata.hair_review(last, path, first, mode="ids")
+Path("review.png").write_bytes(png)
+last.save("last.glb")
+```
+
+- For direct control, give `locks` as a map from ID to `{left, right, tip}`. Each side has the same number of XYZ points. Point 0 uses scalp coordinates, with position `center + radii * point`. All later points and the common sharp tip are in meters, local to the bind frame of the named `head` joint or in world space when omitted. Supplying `head` binds the part rigidly. The down direction crossed with left-to-right gives the outward normal.
+- Set `forks` to e.g. `[["outer", "inner", 2]]` to copy the outer right edge onto the inner left through point 2, then let each continue to its own tip. Editing either shared edge moves both. The optional `fan` expands to ordinary locks and forks in `part.source["params"]["style"]`. Reuse that style in `hair_layout` to change the graph or add locks.
+- Each edit applies `set` then `delta`. An inclusive `range` selects rail controls, defaulting to all except the root. Use `[0, 0]` for roots. Width is the full span, depth the midpoint Z. Freeze protects a lock during subsequent `relayout` proposals on existing IDs. Direct edits still apply. Unchanged locks reuse their sampled positions and UVs. Face indices, smooth normals and shading directions are assembled across the part. Keep the editable value before binding or baking.
+- U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
+- Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"base": "front", "target": {"point": {"at": [0, 0, 0.09], "radius": 0.06}}}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. Inspect `report["views"]` for counts and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
+
 ### Sew pieces, then check the pose
 
 Each panel is a 3D grid in meters. The cross product of the down-row and across-column directions points out. This example assumes a left thigh joint named `Thigh.L` and splits the skirt above into two charts. One seam ends early to leave a slit. Use the same construction with `hair=True` for locks that meet at the roots and split at their tips.
