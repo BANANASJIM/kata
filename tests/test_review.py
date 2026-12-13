@@ -171,6 +171,17 @@ def write_png(path: Path, ink: np.ndarray) -> None:
     path.write_bytes(PNG_MAGIC + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def write_rgb(path: Path, pixels: np.ndarray) -> None:
+    height, width, _ = pixels.shape
+    raw = b"".join(b"\x00" + pixels[row].tobytes() for row in range(height))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    path.write_bytes(PNG_MAGIC + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
 def block(left: int, right: int, top: int = 20, bottom: int = 380, size: tuple[int, int] = (400, 200)) -> np.ndarray:
     ink = np.zeros(size, dtype=bool)
     ink[top:bottom, left:right] = True
@@ -227,6 +238,85 @@ def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measur
         kata.review_turnaround(slab(), wide, views=["top"], backend="cpu")
 
 
+def stack() -> kata.Character:
+    def box(y0: float, y1: float) -> kata.Part:
+        x, z = 0.2, 0.1
+        corners = np.array([[sx * x, y, sz * z] for sx in (-1, 1) for y in (y0, y1) for sz in (-1, 1)], np.float32)
+        faces = [
+            [0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
+            [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3],
+        ]  # fmt: skip
+        return kata.Part(corners, np.array(faces, np.uint32))
+
+    return kata.Character().with_part("torso.lower", box(0.0, 1.0)).with_part("torso.upper", box(1.0, 1.7))
+
+
+def parted_sheet(folder: Path, *, labels: bool) -> Path:
+    """A front view whose upper half is drawn wider than the character's, with its masks or colour key."""
+    ink = block(58, 142)
+    ink[20:168, 48:152] = True
+    folder.mkdir()
+    write_png(folder / "front.png", ink)
+    upper, lower = np.zeros_like(ink), np.zeros_like(ink)
+    upper[20:168] = ink[20:168]
+    lower[168:] = ink[168:]
+    view: dict[str, Any] = {"file": "front.png"}
+    if labels:
+        key = np.full((*ink.shape, 3), 255, np.uint8)
+        key[upper] = (200, 30, 30)
+        key[lower] = (30, 30, 200)
+        write_rgb(folder / "key.png", key)
+        view["part_labels"] = {"file": "key.png", "legend": {"upper": [200, 30, 30], "lower": [30, 30, 200]}}
+    else:
+        write_png(folder / "upper.png", ~upper)
+        write_png(folder / "lower.png", ~lower)
+        view["part_masks"] = {"upper": "upper.png", "lower": "lower.png"}
+    registration = {
+        "body": {
+            "axis_x": 100,
+            "visible_top_y": 20,
+            "y": {"crown": 20, "sole": 380},
+            "part_map": {"upper": ["torso.upper"]},
+            "views": {"front": view},
+        }
+    }
+    (folder / "registration.json").write_text(json.dumps(registration))
+    return folder
+
+
+@pytest.mark.parametrize("labels", [False, True])
+def test_each_part_is_judged_against_its_own_mask_and_ranked_worst_first(tmp_path: Path, *, labels: bool) -> None:
+    folder = parted_sheet(tmp_path / "sheet", labels=labels)
+    mapping = {"lower": ["torso.lower"]}
+    _, data = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping)
+    rows = {row["part"]: row for row in data["views"][0]["parts"]}
+    assert rows["lower"]["iou"] > 0.95
+    assert rows["upper"]["iou"] == pytest.approx(84 / 104, abs=0.03)
+    assert rows["upper"]["falls_short"]["offset_mm"] == pytest.approx(10 * 1700 / 360, abs=6)
+    assert rows["upper"]["sticks_out"] is None
+    assert rows["upper"]["falls_short"]["height_above_sole_mm"] > 1000
+    assert rows["upper"]["character_parts"] == ["torso.upper"]
+    ranked = data["parts"]["ranked"]
+    assert [part["part"] for part in ranked] == ["upper", "lower"]
+    assert ranked[0]["worst_view"] == "front"
+    _, plain = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu")
+    assert plain["views"][0]["iou"] == data["views"][0]["iou"]
+    assert plain["views"][0]["parts"][0]["part"] == "lower"
+    solo, _ = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping, part="upper")
+    whole, _ = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping)
+    assert solo != whole
+    with pytest.raises(ValueError, match="no part mask"):
+        kata.review_turnaround(stack(), folder, backend="cpu", part="tail")
+
+
+def test_a_sheet_part_that_matches_no_character_part_is_said_so(tmp_path: Path) -> None:
+    folder = parted_sheet(tmp_path / "sheet", labels=False)
+    _, data = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu")
+    lower = next(row for row in data["views"][0]["parts"] if row["part"] == "lower")
+    assert lower["iou"] == 0
+    assert "no visible character part" in lower["status"]
+
+
 def test_the_cli_reviews_a_turnaround(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     folder = sheet(tmp_path / "sheet", block(58, 142), block(79, 121))
     character, out = tmp_path / "slab.glb", tmp_path / "out.png"
@@ -234,6 +324,23 @@ def test_the_cli_reviews_a_turnaround(tmp_path: Path, cli_json: Callable[..., An
     data = cli_json("review", "turnaround", character, folder, out, '--views=["front"]', "--backend=cpu")
     assert out.read_bytes().startswith(PNG_MAGIC)
     assert [view["view"] for view in data["views"]] == ["front"]
+
+
+def test_the_cli_reviews_parts_with_a_mapping(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    folder = parted_sheet(tmp_path / "sheet", labels=False)
+    character, out = tmp_path / "stack.glb", tmp_path / "out.png"
+    stack().save(character)
+    data = cli_json(
+        "review",
+        "turnaround",
+        character,
+        folder,
+        out,
+        '--part_map={"lower": ["torso.lower"]}',
+        "--part=upper",
+        "--backend=cpu",
+    )
+    assert [part["part"] for part in data["parts"]["ranked"]] == ["upper", "lower"]
 
 
 WHALE = Path(os.environ.get("KATA_TURNAROUND_DIR", "")) / "whale"

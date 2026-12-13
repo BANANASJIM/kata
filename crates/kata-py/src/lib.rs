@@ -1581,7 +1581,8 @@ fn review<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, turnaround, *, views=None, backend=None, top=None, background=None))]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (character, turnaround, *, views=None, backend=None, top=None, background=None, part_map=None, part=None))]
 fn review_turnaround<'py>(
     py: Python<'py>,
     character: &Character,
@@ -1590,8 +1591,11 @@ fn review_turnaround<'py>(
     backend: Option<&str>,
     top: Option<&str>,
     background: Option<u8>,
+    part_map: Option<&Bound<'py, PyAny>>,
+    part: Option<String>,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyAny>)> {
     let backend = backend_value(backend)?;
+    let part_map: Option<Groups> = from_python_opt(part_map, "part_map")?;
     let top = top
         .map(|name| kata_ops::from_name("top", name))
         .transpose()
@@ -1606,6 +1610,8 @@ fn review_turnaround<'py>(
                     backend,
                     top,
                     background,
+                    part_map: part_map.as_ref(),
+                    part: part.as_deref(),
                 },
             )
         })

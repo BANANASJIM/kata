@@ -360,7 +360,7 @@ const VERBS: &[Verb] = &[
         words: "review turnaround",
         ops: &["review_turnaround", "load"],
         positional: &["file", "turnaround", "png"],
-        flags: &["views", "backend", "top", "background"],
+        flags: &["views", "backend", "top", "background", "part_map", "part"],
     },
     Verb {
         words: "anatomy overlay",
@@ -1122,6 +1122,7 @@ fn review(
 ) -> Result<Value, Failure> {
     if words == "review turnaround" {
         let views: Option<Vec<String>> = json_flag(flags, "views")?;
+        let part_map: Option<BTreeMap<String, Vec<String>>> = json_flag(flags, "part_map")?;
         let background = flags
             .get("background")
             .map(|value| {
@@ -1140,6 +1141,8 @@ fn review(
                     backend: named(flags, "backend")?,
                     top: named(flags, "top")?,
                     background,
+                    part_map: part_map.as_ref(),
+                    part: flags.get("part").map(String::as_str),
                 },
             )?,
         );

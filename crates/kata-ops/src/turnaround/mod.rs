@@ -11,6 +11,7 @@
     clippy::struct_field_names
 )]
 
+mod parts;
 mod shape;
 
 use std::collections::BTreeMap;
@@ -65,6 +66,24 @@ const BACKGROUND: Param = param(
 .keyword()
 .optional();
 
+const PART_MAP: Param = param(
+    "part_map",
+    "sheet part name to the glob patterns of the character part paths it covers, like {\"hair\": [\"hair.*\"]}; \
+     over the registration's body.part_map; a sheet part with neither is the part path of that name and what lies \
+     under it",
+)
+.of(Ty::Map(&Ty::List(&Ty::Str)))
+.keyword()
+.optional();
+const PART: Param = param(
+    "part",
+    "show only this sheet part in the overlay tile (its mask against the character's matching parts); None shows \
+     the whole silhouettes",
+)
+.of(Ty::Str)
+.keyword()
+.optional();
+
 pub const TURNAROUND_OP: OpSpec = op(
     "review_turnaround",
     "Compare a character with a 2D design turnaround. Each view is rendered orthographically at the drawing's \
@@ -77,8 +96,13 @@ pub const TURNAROUND_OP: OpSpec = op(
      falling short) summarised per band between the registered height lines and as the largest hotspots with \
      height above the sole, lateral position, the parts under them, and per part the mean colour of the render \
      against the drawing; and where the sheet's own views disagree (heights, registered rows) or a view was \
-     skipped. Differences are reported, never refused",
-    &[CHARACTER, SHEET, VIEWS, BACKEND, TOP, BACKGROUND],
+     skipped. When the sheet gives part masks per view (body.views.<view>.part_masks: part name to a mask PNG, \
+     white or opaque where the part is; or part_labels: {file, legend: part name to [r,g,b], tolerance}, a \
+     flat-colour image, the drawing itself when no file is named), each part is also reviewed on its own: per view \
+     the IoU, areas, the farthest the character sticks out and falls short in mm with height above the sole and \
+     lateral position, and mean colour against the drawing, and across views the parts ranked worst first. Sheet \
+     parts map to character parts by glob patterns (part_map). Differences are reported, never refused",
+    &[CHARACTER, SHEET, VIEWS, BACKEND, TOP, BACKGROUND, PART_MAP, PART],
     &[],
 )
 .returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
@@ -97,6 +121,8 @@ pub struct Request<'a> {
     pub backend: Option<Backend>,
     pub top: Option<Top>,
     pub background: Option<u8>,
+    pub part_map: Option<&'a parts::Mapping>,
+    pub part: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +135,7 @@ struct Bundle {
     interior_px: f32,
     hotspots: Hotspots,
     colors: Colors,
+    parts: PartSettings,
     agreement_fraction: f32,
     marker: u32,
     marks: Marks,
@@ -130,6 +157,15 @@ struct Hotspots {
 struct Colors {
     min_pixels: usize,
     worst: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartSettings {
+    /// A part mask without transparency is on where its brightest channel is at least this.
+    mask_level: u8,
+    /// How far, in RGB distance, a drawing pixel may lie from a part's key colour and still be that part.
+    tolerance: f32,
 }
 
 #[derive(Deserialize)]
@@ -167,6 +203,8 @@ struct Registration {
 #[derive(Deserialize)]
 struct Body {
     axis_x: Option<f32>,
+    #[serde(default)]
+    part_map: parts::Mapping,
     visible_top_y: Option<f32>,
     #[serde(default)]
     y: BTreeMap<String, f32>,
@@ -176,6 +214,11 @@ struct Body {
 #[derive(Deserialize)]
 struct ViewEntry {
     file: String,
+    /// Sheet part name to a mask PNG of that part in this view.
+    #[serde(default)]
+    part_masks: BTreeMap<String, String>,
+    /// A flat-colour label image (the drawing itself when it names no file) and the colour of each part.
+    part_labels: Option<parts::Labels>,
     #[serde(flatten)]
     marks: BTreeMap<String, Value>,
 }
@@ -221,6 +264,8 @@ struct Drawing {
     extent: Extent,
     /// The x of each registered mark of this view, by name.
     marks: BTreeMap<String, f32>,
+    /// The sheet's masks of this view's parts, by sheet part name; empty when it gives none.
+    parts: BTreeMap<String, Vec<bool>>,
 }
 
 fn rounded(value: f32) -> f64 {
@@ -251,7 +296,7 @@ fn read(file: &Path) -> Result<String, Error> {
     })
 }
 
-fn draw(name: &str, file: &Path, entry: &ViewEntry, bundle: &Bundle, background: u8) -> Result<Drawing, Error> {
+fn open_image(file: &Path) -> Result<RgbaImage, Error> {
     let image = image::open(file).map_err(|error| match error {
         image::ImageError::IoError(source) => Error::Io {
             file: file.display().to_string(),
@@ -259,7 +304,11 @@ fn draw(name: &str, file: &Path, entry: &ViewEntry, bundle: &Bundle, background:
         },
         other => Error::Input(format!("{}: {other}", file.display())),
     })?;
-    let image = image.to_rgba8();
+    Ok(image.to_rgba8())
+}
+
+fn draw(name: &str, file: &Path, entry: &ViewEntry, bundle: &Bundle, background: u8) -> Result<Drawing, Error> {
+    let image = open_image(file)?;
     let mask = silhouette(&image, background, bundle.alpha_min);
     let extent = Extent::of(&mask, image.width() as usize).ok_or_else(|| {
         Error::Input(format!(
@@ -274,6 +323,7 @@ fn draw(name: &str, file: &Path, entry: &ViewEntry, bundle: &Bundle, background:
         mask,
         extent,
         marks: mark_x(entry),
+        parts: BTreeMap::new(),
     })
 }
 
@@ -434,6 +484,10 @@ struct Context<'a> {
     settings: &'a kata_view::ReviewSettings,
     guides: &'a [(String, f32)],
     frame: &'a Frame,
+    /// The mapping the registration gives, the one the request gives over it, and the one part to show.
+    registered: &'a parts::Mapping,
+    given: Option<&'a parts::Mapping>,
+    only: Option<&'a str>,
 }
 
 fn between(guides: &[(String, f32)], y: f32) -> [Option<&str>; 2] {
@@ -637,6 +691,7 @@ fn colors(render: &Render, drawing: &Drawing, signed: [&Signed; 2], context: &Co
 }
 
 struct Reviewed {
+    rows: Vec<parts::Row>,
     data: Value,
     tiles: [Tile; 3],
 }
@@ -655,7 +710,14 @@ fn review_view(render: &Render, drawing: &Drawing, context: &Context) -> Reviewe
     let found = hotspots(render, drawing, (&character, [&drawn, &built]), context);
     let (profile, mut offsets) = bands((&character, drawing), [&drawn, &built], size, context);
     let mut magnitudes: Vec<f32> = offsets.iter().map(|v| v.abs()).collect();
-    let data = json!({
+    let rows = parts::review_view(
+        render,
+        drawing,
+        &drawing.parts,
+        &|name| parts::patterns(name, context.given, context.registered),
+        context,
+    );
+    let mut data = json!({
         "view": drawing.name,
         "file": drawing.file.display().to_string(),
         "canvas": [drawing.image.width(), drawing.image.height()],
@@ -676,10 +738,20 @@ fn review_view(render: &Render, drawing: &Drawing, context: &Context) -> Reviewe
         "bands": profile,
         "colors": colors(render, drawing, [&drawn, &built], context),
     });
+    if !rows.is_empty() {
+        data["parts"] = rows.iter().map(|row| row.value.clone()).collect();
+    }
     let frame = [drawing.image.width(), drawing.image.height()];
+    let shown = context
+        .only
+        .and_then(|name| drawing.parts.get(name).map(|mask| (name, mask)))
+        .map(|(name, mask)| {
+            let patterns = parts::patterns(name, context.given, context.registered);
+            (mask.as_slice(), parts::character_mask(render, &patterns).0)
+        });
     let picture = kata_view::overlay(
-        &drawing.mask,
-        &character,
+        shown.as_ref().map_or(drawing.mask.as_slice(), |s| s.0),
+        shown.as_ref().map_or(character.as_slice(), |s| s.1.as_slice()),
         frame,
         context.settings.expand,
         context.settings,
@@ -687,6 +759,7 @@ fn review_view(render: &Render, drawing: &Drawing, context: &Context) -> Reviewe
     let mut overlay = Tile::new(frame, &picture.rgba);
     overlay.marks = found
         .iter()
+        .filter(|_| shown.is_none())
         .map(|(_, _, at, sticks)| {
             (
                 *at,
@@ -705,6 +778,7 @@ fn review_view(render: &Render, drawing: &Drawing, context: &Context) -> Reviewe
         .collect();
     let seen: Vec<[u8; 4]> = drawing.image.pixels().map(|pixel| pixel.0).collect();
     Reviewed {
+        rows,
         data,
         tiles: [Tile::new(frame, &seen), Tile::new(frame, &render.color), overlay],
     }
@@ -747,13 +821,14 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let (mut drawings, mut skipped) = (Vec::new(), Vec::new());
     for name in wanted {
         if bundle.cameras.contains_key(name) {
-            drawings.push(draw(
-                name,
-                &root.join(&body.views[name].file),
-                &body.views[name],
-                &bundle,
-                background,
-            )?);
+            let entry = &body.views[name];
+            let mut drawing = draw(name, &root.join(&entry.file), entry, &bundle, background)?;
+            let sources = parts::Sources {
+                masks: &entry.part_masks,
+                labels: entry.part_labels.as_ref(),
+            };
+            drawing.parts = parts::load(root, &sources, &drawing, &bundle)?;
+            drawings.push(drawing);
         } else {
             skipped.push(
                 json!({"view": name, "reason": "no bundled camera for this view; front, side and back are known"}),
@@ -762,6 +837,26 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     }
     if drawings.is_empty() {
         return Err(Error::Input("the sheet has no view with a known camera".into()));
+    }
+    if let Some(only) = request.part {
+        let named: Vec<&str> = drawings
+            .iter()
+            .flat_map(|drawing| drawing.parts.keys().map(String::as_str))
+            .collect();
+        if !named.contains(&only) {
+            let mut known = named;
+            known.sort_unstable();
+            known.dedup();
+            return Err(Error::unknown(
+                "unknown_name",
+                only,
+                known.clone(),
+                format!(
+                    "the sheet's views have no part mask {only}; they have {}",
+                    known.join(", ")
+                ),
+            ));
+        }
     }
     let points: Vec<[f32; 3]> = kata_kernel::evaluate(tree)
         .values()
@@ -793,7 +888,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         sole_px: sole,
     };
     let guides = guides(body);
-    let (mut tiles, mut views) = (Vec::new(), Vec::new());
+    let (mut tiles, mut views, mut rows) = (Vec::new(), Vec::new(), Vec::new());
     for drawing in &drawings {
         let (recipe, axis_px) = recipe(&bundle.cameras[&drawing.name], &bundle, [low, high], drawing, &frame)?;
         let frame = Frame { axis_px, ..frame };
@@ -802,6 +897,9 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
             settings: &settings,
             guides: &guides,
             frame: &frame,
+            registered: &body.part_map,
+            given: request.part_map,
+            only: request.part,
         };
         let overrides = Overrides {
             size: Some([drawing.image.width(), drawing.image.height()]),
@@ -811,9 +909,10 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         let render = view(tree, recipe, &overrides, None)?;
         let reviewed = review_view(&render, drawing, &context);
         views.push(reviewed.data);
+        rows.push(reviewed.rows);
         tiles.extend(reviewed.tiles);
     }
-    let data = json!({
+    let mut data = json!({
         "turnaround": {"registration": file.display().to_string(), "name": registration.name},
         "scale": {
             "mm_per_px": (f64::from(frame.mm_per_px) * 1e4).round() / 1e4,
@@ -826,5 +925,12 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         "disagreements": disagreements(&drawings, body, sole_px, bundle.agreement_fraction),
         "skipped": skipped,
     });
+    if rows.iter().any(|view| !view.is_empty()) {
+        let views: Vec<&[parts::Row]> = rows.iter().map(Vec::as_slice).collect();
+        data["parts"] = json!({
+            "ranked": parts::summary(&views),
+            "ranked_by": "the lowest IoU of the part over the views, worst first",
+        });
+    }
     Ok((kata_view::sheet(&tiles, 3, bundle.marker)?, data))
 }
