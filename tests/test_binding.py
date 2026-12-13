@@ -92,7 +92,9 @@ def test_projected_closure_mix_and_layer_follow_after_deform_and_save(tmp_path: 
     loaded = kata.load(file)[0]
     assert not kata.diff(loaded, bound).changed
     edited = kata.deform(loaded, controls={"eye_size": 0.1}).value
-    for c in [edited, kata.expression_bind(edited, DRIVER).value]:
+    replay = kata.expression_bind(edited, DRIVER).value
+    assert not kata.diff(edited, replay).changed
+    for c in [edited, replay]:
         measures = kata.face_measure(c, {"seal": {"seal": 1}})["expressions"]["seal"]
         assert measures["features"]["eye.L"]["opening"] < 1e-6
         pose = kata.pose(c, {"name": "mix", "expressions": {"first": 1}})
@@ -123,7 +125,6 @@ def test_expression_constraints_survive_param_history_and_report_bad_samples(tmp
 
 
 def test_region_and_layer_bake_into_vrm_targets(tmp_path: Path) -> None:
-
     ch = humanoid().with_mapping({"bones": BONES, "expressions": {"neutral": []}})
     profile = {"iterations": 0, "controls": {"eye.blink": {"regions": {"scalp": {"move": [0, -0.001, 0]}}}}}
     ch = kata.expression_bind(ch, DRIVER, profile).value
@@ -152,6 +153,7 @@ def test_bind_measure_and_repose_annotated_bases(base: dict[str, Any], tmp_path:
     assert INK in report["moved_m"]["eye.blink"]
     assert report["moved_m"]["lift"]["brow"] == pytest.approx(0.001, abs=1e-7)
     assert not kata.face_measure(loaded)["unclosed"]
+    assert not kata.diff(loaded, kata.expression_bind(loaded, "brow")).changed
     measures = kata.range_guide(loaded, {"profile": "female"})["items"]
     assert measures["face.eye.L.width"]["value"] > 0
     assert measures["body.heads_tall"]["value"] > 0

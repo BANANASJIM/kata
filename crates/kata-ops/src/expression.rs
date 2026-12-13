@@ -119,11 +119,13 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
             "use responses on the bound layer {path} or edit its driver"
         )));
     }
-    let raw = raw
+    let recipe = raw
         .or_else(|| saved(old))
         .ok_or_else(|| input(format!("give a profile for {path}")))?;
-    let mut profile = Profile::deserialize(raw).map_err(input)?;
-    if let Some(previous) = saved(old) {
+    let mut profile = Profile::deserialize(recipe).map_err(input)?;
+    if raw.is_some()
+        && let Some(previous) = saved(old)
+    {
         let mut previous = Profile::deserialize(previous).map_err(input)?;
         previous.controls.append(&mut profile.controls);
         previous.mixes.append(&mut profile.mixes);
@@ -133,25 +135,31 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     let mut value = tree.clone();
     let mesh = value.parts.get_mut(&key).expect("part exists");
     let residual = bake(mesh, &profile)?;
-    let on = old.source.as_ref().map(|s| {
-        if s.op == BIND.name {
-            s.params["on"].clone()
-        } else {
-            json!(s)
-        }
-    });
-    stamp(mesh, BIND.name, json!({"profile":profile,"on":on}));
+    if raw.is_some() {
+        let on = old.source.as_ref().map(|s| {
+            if s.op == BIND.name {
+                s.params["on"].clone()
+            } else {
+                json!(s)
+            }
+        });
+        stamp(mesh, BIND.name, json!({"profile":profile,"on":on}));
+    }
     let mut replaced = Vec::new();
     for name in profile.controls.keys() {
         let binds = value.mapping.expressions.entry(name.clone()).or_default();
         let morph = format!("expression.{name}");
-        replaced.extend(binds.iter().filter(|b| b.part == key && b.morph != morph).cloned());
-        binds.retain(|b| b.part != key);
-        binds.push(MorphBind {
+        let bind = MorphBind {
             part: key.clone(),
             morph,
             weight: 1.0,
-        });
+        };
+        let local = binds.iter().filter(|b| b.part == key);
+        if !local.clone().eq([&bind]) {
+            replaced.extend(local.cloned());
+            binds.retain(|b| b.part != key);
+            binds.push(bind);
+        }
     }
     let mut pending = profile.mixes;
     while !pending.is_empty() {
