@@ -44,7 +44,7 @@ impl<'a> Scene<'a> {
                 radius: *radius,
             },
             Target::Bounds { min, max } => Shape::Box([(*min).into(), (*max).into()]),
-            Target::Bone(bone) => return Err(Error::Unresolved(bone.clone())),
+            Target::Bone(bone) | Target::BoneSphere(bone) => return Err(Error::Unresolved(bone.clone())),
             Target::Whole | Target::Part(_) => {
                 if framed().next().is_none() {
                     return Err(Error::Target {

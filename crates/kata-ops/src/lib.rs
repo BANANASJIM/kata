@@ -578,7 +578,7 @@ pub const OPS: &[OpSpec] = &[
                 "recipe",
                 "a name from default_recipes, or a recipe value {direction: camera position seen from the target, up, \
                  projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
-                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME}, margin, isolate, clay: true draws \
+                 {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round the bone, so every angle has the same magnification}, margin, isolate, clay: true draws \
                  neutral shading with no textures or toon, hide: [PATH or glob like hair.* to leave out, with \
                  everything under it], highlight: [check findings to colour by kind, with a legend]}, or {base: \
                  NAME, ...fields to change}; geometry nearer than near is clipped; a bone resolves through \
@@ -1303,14 +1303,22 @@ pub fn view(tree: &PartTree, mut recipe: Recipe, overrides: &Overrides, pose: Op
         .transpose()?;
     let tree = posed.as_ref().unwrap_or(tree);
     let positions = kata_kernel::evaluate(tree);
-    if let kata_view::Target::Bone(bone) = &recipe.target {
+    if let kata_view::Target::Bone(bone) | kata_view::Target::BoneSphere(bone) = &recipe.target {
         let (min, max) = bone_bounds(
             tree,
             &positions,
             bone,
             Some(overrides.mapping.as_ref().unwrap_or(&tree.mapping)),
         )?;
-        recipe.target = kata_view::Target::Bounds { min, max };
+        recipe.target = if matches!(recipe.target, kata_view::Target::BoneSphere(_)) {
+            let (low, high) = (glam::Vec3::from(min), glam::Vec3::from(max));
+            kata_view::Target::Point {
+                at: ((low + high) * 0.5).to_array(),
+                radius: (high - low).length() * 0.5,
+            }
+        } else {
+            kata_view::Target::Bounds { min, max }
+        };
     }
     let mut normals = kata_kernel::evaluate_normals(tree);
     let geometry = positions

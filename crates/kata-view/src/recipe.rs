@@ -57,6 +57,7 @@ pub enum Target {
     Point { at: [f32; 3], radius: f32 },
     Bounds { min: [f32; 3], max: [f32; 3] },
     Bone(String),
+    BoneSphere(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -90,6 +91,7 @@ pub struct Light {
 pub struct Highlight {
     pub colors: BTreeMap<String, [f32; 3]>,
     pub strength: f32,
+    pub min_width: u32,
     pub legend: Overlay,
 }
 

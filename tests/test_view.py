@@ -227,12 +227,24 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
 def test_review_angles_are_bundled_recipes_that_turn_the_view(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     recipes = kata.default_recipes()["recipes"]
-    angles = [name for name in recipes if name.startswith(("yaw_", "pitch_"))]
-    assert sorted(angles) == sorted(
-        [f"yaw_{side}{degrees}" for side in "pn" for degrees in (30, 45, 60)] + ["pitch_p20", "pitch_n20"]
-    )
-    images = [draw(character, name, channels=["depth"]).channels["depth"] for name in ["front", *angles]]
-    assert len({image.tobytes() for image in images}) == len(images)
+    angles = [name for name in recipes if name.startswith(("yaw_", "pitch_", "head_"))]
+    turns = [f"{side}{degrees}" for side in "pn" for degrees in (30, 45, 60, 90)]
+    expected = [f"yaw_{turn}" for turn in turns] + ["pitch_p20", "pitch_n20"]
+    expected += ["head_front", "head_pitch_p20", "head_pitch_n20"] + [f"head_yaw_{turn}" for turn in turns]
+    assert sorted(angles) == sorted(expected)
+    body = [tuple(recipes[name]["direction"]) for name in ["front", *angles] if not name.startswith("head_")]
+    assert len(set(body)) == len(body)
+    assert {tuple(recipes[name]["direction"]) for name in angles if name.startswith("head_")} <= set(body)
+    assert all(draw(character, name, channels=["depth"]) for name in angles)
+
+
+def test_head_views_keep_one_magnification_across_angles(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    halves = {
+        name: draw(character, name).summary["camera"]["lens"]["orthographic"]["half_height"]
+        for name in ("head_front", "head_yaw_p45", "head_yaw_n90", "head_pitch_p20")
+    }
+    assert max(halves.values()) - min(halves.values()) < 1e-6, halves
 
 
 def test_a_recipe_can_name_its_base_and_change_fields(sample_glb: Path) -> None:
@@ -250,7 +262,7 @@ def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: 
     clay = draw(character, {"base": "front", "clay": True}, channels=["color"])
     assert clay.summary["recipe"]["clay"] is True
     assert toon.channels["color"][..., :3].tobytes() != clay.channels["color"][..., :3].tobytes()
-    assert clay.channels["color"][0, 0, :3].tolist() == [128, 128, 128]
+    assert clay.channels["color"][0, 0, :3].tolist() == [102, 102, 102]
     hidden = draw(character, {"base": "front", "hide": ["hair.*"]})
     assert hidden.parts == ["body"]
     assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]

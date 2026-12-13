@@ -66,12 +66,31 @@ pub fn apply(
         .iter()
         .map(|tally| settings.colors[&tally.kind].map(byte))
         .collect();
-    for (pixel, hit) in color.iter_mut().zip(id) {
-        let Some(at) = sets.iter().position(|faces| faces.contains(hit)) else {
+    let width = size[0] as usize;
+    let mut cover: Vec<Option<usize>> = id
+        .iter()
+        .map(|hit| sets.iter().position(|faces| faces.contains(hit)))
+        .collect();
+    let hits = cover.clone();
+    for (index, kind) in hits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, kind)| kind.map(|kind| (index, kind)))
+    {
+        tallies[kind].pixels += 1;
+        let (x, y) = (index % width, index / width);
+        for (dx, dy) in (0..settings.min_width).flat_map(|dx| (0..settings.min_width).map(move |dy| (dx, dy))) {
+            let (x, y) = (x + dx as usize, y + dy as usize);
+            if x < width && y < size[1] as usize {
+                cover[y * width + x].get_or_insert(kind);
+            }
+        }
+    }
+    for (pixel, kind) in color.iter_mut().zip(&cover) {
+        let Some(kind) = *kind else {
             continue;
         };
-        tallies[at].pixels += 1;
-        for (channel, target) in pixel.iter_mut().zip(paint[at]) {
+        for (channel, target) in pixel.iter_mut().zip(paint[kind]) {
             let mixed = f32::from(*channel).mul_add(1.0 - settings.strength, f32::from(target) * settings.strength);
             *channel = byte(mixed / f32::from(u8::MAX));
         }
