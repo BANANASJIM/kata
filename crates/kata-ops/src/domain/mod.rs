@@ -1,0 +1,37 @@
+pub mod anatomy;
+pub mod check;
+pub mod deform;
+pub mod expression;
+pub mod face;
+pub mod garment;
+pub mod hair;
+pub mod layer;
+pub mod mesh;
+pub mod param;
+pub mod rig;
+pub mod sculpt;
+pub mod shading;
+pub mod skin;
+pub mod surface;
+pub mod view;
+
+use crate::Domain;
+
+pub const DOMAINS: &[&Domain] = &[
+    &anatomy::DOMAIN,
+    &check::DOMAIN,
+    &deform::DOMAIN,
+    &expression::DOMAIN,
+    &face::DOMAIN,
+    &garment::DOMAIN,
+    &hair::DOMAIN,
+    &layer::DOMAIN,
+    &mesh::DOMAIN,
+    &param::DOMAIN,
+    &rig::DOMAIN,
+    &sculpt::DOMAIN,
+    &shading::DOMAIN,
+    &skin::DOMAIN,
+    &surface::DOMAIN,
+    &view::DOMAIN,
+];

@@ -1,0 +1,330 @@
+use glam::Vec3;
+use kata_garment::Pattern;
+use kata_garment::fit::{self, Collider, Contact, Solve};
+use kata_kernel::{Pose, surface};
+use kata_lib::panels::sheet_normals;
+use kata_lib::section::section;
+use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::modeling::{attached, defaults, defaults_used, flatten, generated, stamp, typed};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Edit, Error, OpSpec, PartTree, Receipt, generation_receipt, input, insert_part, parse, part};
+
+pub const SECTION: OpSpec = op(
+    "surface_section",
+    "Slice a bind mesh into segments {face, points} and sample all radial hits in meters.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "plane",
+            "{origin, normal, optional region, optional rays: [[x,y,z],...]}. Directions project into the \
+             plane. radii lists sorted nonnegative distances per ray, [] on a miss. On-plane vertices count as \
+             positive, coplanar faces are skipped.",
+        )
+        .of(Ty::Object("Plane"))
+        .unit("m"),
+    ],
+    &[],
+)
+.returns(JSON_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&["cut = kata.surface_section(character, 'body', {'origin':[0,1,0], 'normal':[0,1,0], 'rays':[[0,0,1]]})"]);
+
+pub const PANELS: OpSpec = op(
+    "surface_panels",
+    "Sew named 3D panels into one Part with face regions, UV islands and optional lining. Receipt \
+     charts locate the front vertices.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "pattern",
+            "{panels: {NAME: {rows: points [R,C,3] or band: {points, width, offset}, columns, uvs, normals}}, \
+             seams, thickness, layer, material, hair, body, region, blend}. Give rows or a band. Down cross \
+             across faces out. Optional columns resamples each polyline at equal arc intervals, or sets band \
+             resolution (default 2). Band projects centers and samples on body by winding, width and offset \
+             scalar or per center. Optional uvs and normals are flat row-major lists of vectors. Each seam is \
+             two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
+             counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
+             adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
+             body transfers weights and anchors for follow. Optional blend as garment_shell, per exterior \
+             vertex in sorted panel order, first coincident sample wins.",
+        )
+        .of(Ty::Object("Pattern"))
+        .defaults(pattern_defaults)
+        .unit("m"),
+    ],
+    &["<path>/*", "relations/attachments"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&[
+    "edit = kata.surface_panels(character, 'cloth.panel', {'panels': {'front': {'rows': rows}}, \
+             'body': 'body', 'thickness': 0.001})",
+]);
+
+fn pattern_defaults() -> Value {
+    let mut out = defaults::<Pattern>(&json!({"panels":{}}));
+    out["panels"]["*"] = defaults::<kata_lib::panels::Panel>(&json!({}));
+    out
+}
+
+pub fn surface_section(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
+    let plane = typed("plane", raw)?;
+    Ok(json!(section(part(tree, path)?, &plane).map_err(Error::Input)?))
+}
+
+pub fn surface_panels(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let pattern: Pattern = typed("pattern", raw)?;
+    let target = parse(path)?;
+    if pattern.body.as_ref() == Some(&target) {
+        return Err(Error::Input("use a separate path for the attachment surface".into()));
+    }
+    let body = pattern.body.as_ref().map(|p| part(tree, p.as_str())).transpose()?;
+    let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
+    let (mesh, charts) =
+        kata_garment::panels(body, names, &pattern).map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    let edited = generated(
+        attached(tree.clone(), &target, pattern.body.as_ref()),
+        target,
+        mesh,
+        &PANELS,
+        &pattern,
+    )?;
+    Ok(generation_receipt(PANELS.name, tree, &edited, path, "pattern", raw)?
+        .with("charts", charts)
+        .into_edit(edited))
+}
+
+macro_rules! contacts {
+    () => {
+        "contacts is a list of {part, optional region, side: closed (default, open gives \
+             unknown)|normal|reverse|unsigned, clearance: minimum gap (default 0), reach: optional \
+             max nearest distance}. normal and reverse use the closest triangle's oriented plane, \
+             local evidence only. reach excludes gap samples, never crossings."
+    };
+}
+
+pub const REVIEW: OpSpec = op(
+    "surface_review",
+    "Measure bind or posed fit. Each frame reports strict crossings, minimum gap at vertices and \
+     centroids, unknown samples and absolute principal strain relative to bind (p95, max, face).",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "review",
+            concat!(
+                "{poses: optional list as in pose, contacts: optional list}. Omit poses to measure bind. ",
+                contacts!()
+            ),
+        )
+        .of(Ty::Object("SurfaceReview"))
+        .unit("m, strain as fraction"),
+    ],
+    &[],
+)
+.returns(JSON_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&[
+    "audit = kata.surface_review(character, 'skirt', {'contacts':[{'part':'body','side':'normal'}], \
+             'poses':kata.default_poses()['poses']})",
+]);
+
+pub const SETTLE: OpSpec = op(
+    "surface_settle",
+    "Project a sheet against frozen surfaces in list order. Edit bind or add a named corrective morph \
+     for one pose. Inspect before and after even when constraints conflict.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "settings",
+            concat!(
+                "{solve: {iterations, contacts, mobility, initial, weld, centroids, stretch, bend, tether}, pose, morph}. \
+             Give both pose and new morph name or neither. Apply the pose in the receipt to see the corrective. mobility is scalar or per \
+             vertex, 0 pins, default 1. Each iteration projects rest edges (stretch 1), opposite vertices \
+             (bend 0), pulls toward input (tether 0) then projects vertex contacts. Coefficients in [0,1]. \
+             weld (true) moves equal bind positions together. centroids (false) also projects face centers. \
+             Optional initial positions [N,3] in the measured frame seed the solve. Self crossings are measured only. ",
+                contacts!()
+            ),
+        )
+        .of(Ty::Object("SurfaceSettle"))
+        .defaults(solve_defaults)
+        .unit("m"),
+    ],
+    &[
+        "<path>/positions",
+        "<path>/normals",
+        "<path>/morphs/*",
+        "<path>/attributes/_OFFSET",
+        "<path>/source",
+    ],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part"])
+.examples(&["edit = kata.surface_settle(character, 'skirt', \
+             {'solve':{'iterations':20,'contacts':[{'part':'body','side':'normal','clearance':0.003}]}})"]);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Audit {
+    poses: Option<Vec<Pose>>,
+    #[serde(default)]
+    contacts: Vec<Contact>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    solve: Solve,
+    pose: Option<Pose>,
+    morph: Option<String>,
+}
+
+fn solve_defaults() -> Value {
+    defaults::<Settings>(&json!({"solve":{"iterations":0,"contacts":[]}}))
+}
+
+pub(crate) fn colliders<'a>(tree: &'a PartTree, path: &str, rules: &'a [Contact]) -> Result<Vec<Collider<'a>>, Error> {
+    rules
+        .iter()
+        .map(|rule| {
+            if rule.part.as_str() == path {
+                return Err(input(
+                    "self crossings are already measured, name a different contact part",
+                ));
+            }
+            Collider::new(rule, part(tree, rule.part.as_str())?).map_err(|e| input(format!("{}: {e}", rule.part)))
+        })
+        .collect()
+}
+
+pub(crate) fn frame(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
+    let Some(pose) = pose else { return Ok(tree.clone()) };
+    let mut posed = crate::pose(tree, pose, None)?;
+    for (key, positions) in crate::evaluate(&posed) {
+        posed.parts.get_mut(&key).expect("evaluated part").positions = positions;
+    }
+    Ok(posed)
+}
+
+pub fn surface_review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
+    let audit: Audit = typed("review", raw)?;
+    let rest = part(tree, path)?;
+    let mut frames = Vec::new();
+    let poses = audit
+        .poses
+        .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
+    for pose in &poses {
+        let current = frame(tree, pose.as_ref())?;
+        let colliders = colliders(&current, path, &audit.contacts)?;
+        let report = fit::review(rest, part(&current, path)?, &colliders).map_err(input)?;
+        let mut row = json!(report);
+        row["pose"] = json!(pose.as_ref().map(|p| &p.name));
+        frames.push(row);
+    }
+    Ok(json!({"path":path,"contacts":audit.contacts,"frames":frames}))
+}
+
+fn update_offsets(tree: &PartTree, path: &str, mesh: &mut Mesh) -> Result<(), Error> {
+    if let Some(rows) = surface::anchors(mesh)
+        && let Some(link) = tree.relations.attachments.iter().find(|a| a.part.as_str() == path)
+    {
+        let base = part(tree, link.surface.as_str())?;
+        let anchors: Vec<_> = rows.iter().map(|r| r.0).collect();
+        let offsets = anchors
+            .iter()
+            .zip(mesh.positions.iter())
+            .map(|(&a, &p)| surface::offset(base, a, p.into()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(input)?;
+        mesh.attributes.extend(surface::attachments(&anchors, &offsets));
+    }
+    Ok(())
+}
+
+pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
+    let settings: Settings = typed("settings", raw)?;
+    let rest = part(tree, path)?;
+    let key = parse(path)?;
+    if settings.pose.is_some() != settings.morph.is_some() {
+        return Err(input("give both pose and morph or neither"));
+    }
+    let current = frame(tree, settings.pose.as_ref())?;
+    let initial = part(&current, path)?;
+    let contacts = colliders(&current, path, &settings.solve.contacts)?;
+    let before = fit::review(rest, initial, &contacts).map_err(input)?;
+    let mut mesh = fit::settle(rest, initial, &contacts, &settings.solve).map_err(input)?;
+    let delta: Vec<_> = mesh
+        .positions
+        .iter()
+        .zip(initial.positions.iter())
+        .map(|(&a, &b)| Vec3::from(a) - Vec3::from(b))
+        .collect();
+    let max_move = delta.iter().map(|v| v.length()).fold(0.0, f32::max);
+    let mut corrected = settings.pose.clone();
+    if let (Some(pose), Some(name)) = (&mut corrected, &settings.morph) {
+        if rest.morphs.iter().any(|(m, _)| m == name) {
+            return Err(input(format!("morph {name} exists, give a new name")));
+        }
+        let positions = kata_kernel::corrective::unskin(&current, rest, &delta).map_err(input)?;
+        mesh = rest.clone();
+        mesh.morphs.push((
+            name.clone(),
+            Morph {
+                positions,
+                normals: None,
+            },
+        ));
+        pose.morphs.push(MorphBind {
+            part: key.clone(),
+            morph: name.clone(),
+            weight: 1.0,
+        });
+    } else if max_move > 0.0 {
+        mesh.normals = Some(sheet_normals(&mesh.positions, &mesh.indices).0.into());
+        update_offsets(tree, path, &mut mesh)?;
+    }
+    if mesh != *rest {
+        let params = json!({"path":path,"settings":settings,"on":rest.source});
+        stamp(&mut mesh, SETTLE.name, params);
+    }
+    let edited = insert_part(tree.clone(), key, mesh)?;
+    let actual = frame(&edited, corrected.as_ref())?;
+    let after = fit::review(rest, part(&actual, path)?, &contacts).map_err(input)?;
+    let mut receipt = Receipt::new(SETTLE.name, tree, &edited)
+        .with("pose", corrected)
+        .with("max_move_m", max_move)
+        .with("before", before)
+        .with("after", &after);
+    flatten("settings", &defaults_used(raw, &json!(settings)), &mut receipt.defaults);
+    if after.unresolved() {
+        receipt.warnings.push(format!(
+            "{path}: inspect after for residual crossings, gaps or unknown samples"
+        ));
+    }
+    if settings.pose.is_some() {
+        receipt
+            .warnings
+            .push("position corrective only, apply the pose in the receipt explicitly".into());
+    }
+    Ok(receipt.into_edit(edited))
+}
+
+pub const DOMAIN: crate::Domain = crate::Domain {
+    name: "surface",
+    summary: "build, slice, settle and measure surface sheets",
+    ops: &[
+        crate::core::primitives::STRIP,
+        crate::core::primitives::PROFILE,
+        PANELS,
+        SECTION,
+        REVIEW,
+        SETTLE,
+    ],
+};

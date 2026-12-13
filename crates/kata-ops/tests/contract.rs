@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use kata_model::{EDIT_TY, Ty};
-use kata_ops::{ERRORS, OPS};
+use kata_ops::{ERRORS, ops};
 
 fn mutates(op: &kata_model::OpSpec) -> bool {
     op.returns == EDIT_TY || (op.method && op.returns == Ty::Value("Character"))
@@ -12,7 +12,7 @@ fn every_op_declares_its_types_units_changes_and_errors() {
     let codes: BTreeSet<&str> = ERRORS.iter().map(|(code, _)| *code).collect();
     let mut names = BTreeSet::new();
     let mut gaps = Vec::new();
-    for op in OPS {
+    for op in ops() {
         assert!(names.insert(op.name), "{} is listed twice", op.name);
         if !op.returns.declared() {
             gaps.push(format!("{} returns no declared type", op.name));
@@ -44,7 +44,7 @@ fn every_op_declares_its_types_units_changes_and_errors() {
 #[test]
 fn spec_by_name_is_one_compact_op_and_the_catalog_lists_them_all() {
     let catalog = kata_ops::spec(None).expect("catalog");
-    assert_eq!(catalog["ops"].as_object().expect("ops").len(), OPS.len());
+    assert_eq!(catalog["ops"].as_object().expect("ops").len(), ops().count());
     let deform = kata_ops::spec(Some("deform")).expect("deform");
     assert!(deform["signature"].as_str().expect("signature").ends_with("-> Edit"));
     assert_eq!(deform["input_schema"]["required"], serde_json::json!(["character"]));

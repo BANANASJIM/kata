@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kata_model::{Mesh, PartTree};
-use kata_ops::{Error, ImportOptions, OPS};
+use kata_ops::{Error, ImportOptions, ops};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -650,7 +650,7 @@ const FILE_ARGS: [&str; 3] = ["file", "old", "new"];
 
 fn import_flags(verb: &Verb) -> Vec<&'static str> {
     let reads = verb.positional.iter().any(|name| FILE_ARGS.contains(name));
-    OPS.iter()
+    ops()
         .filter(|op| reads && op.name == "load")
         .flat_map(|op| op.params.iter().skip(1).map(|param| param.name))
         .collect()
@@ -1836,8 +1836,7 @@ fn render(data: &Value, format: &str) -> Result<String, Failure> {
 }
 
 fn param_help(verb: &Verb, name: &str) -> String {
-    let from_ops = OPS
-        .iter()
+    let from_ops = ops()
         .filter(|op| verb.ops.contains(&op.name) || op.name == "load")
         .flat_map(|op| op.params)
         .find(|param| param.name == name)
@@ -1864,7 +1863,7 @@ fn usage(verb: &Verb) -> String {
 }
 
 fn verb_help(verb: &Verb) -> String {
-    let summary = OPS.iter().find(|op| verb.ops.first() == Some(&op.name)).map_or(
+    let summary = ops().find(|op| verb.ops.first() == Some(&op.name)).map_or(
         "Print the coordinate convention and every op's parameters, as JSON",
         |op| op.summary,
     );
@@ -1903,7 +1902,7 @@ fn help(args: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{CLI_PARAMS, FILE_ARGS, OPS, VERBS, flags_of, import_flags};
+    use super::{CLI_PARAMS, FILE_ARGS, VERBS, flags_of, import_flags, ops};
 
     fn cli_only(name: &str) -> bool {
         CLI_PARAMS.iter().any(|(param, _)| *param == name)
@@ -1913,7 +1912,7 @@ mod tests {
     fn every_verb_names_ops_and_flags_from_the_contract() {
         let mut gaps = Vec::new();
         for verb in VERBS {
-            let ops: Vec<_> = OPS.iter().filter(|op| verb.ops.contains(&op.name)).collect();
+            let ops: Vec<_> = ops().filter(|op| verb.ops.contains(&op.name)).collect();
             if ops.len() != verb.ops.len() {
                 gaps.push(format!(
                     "kata {} names ops {:?} the contract lacks",
@@ -1934,7 +1933,7 @@ mod tests {
     fn every_parameter_of_a_verbs_op_reaches_the_command_line() {
         let mut gaps = Vec::new();
         for verb in VERBS {
-            let Some(op) = OPS.iter().find(|op| verb.ops.first() == Some(&op.name)) else {
+            let Some(op) = ops().find(|op| verb.ops.first() == Some(&op.name)) else {
                 continue;
             };
             let flags = flags_of(verb);
