@@ -13,7 +13,7 @@ use kata_model::SemanticPath;
 use serde::{Deserialize, Serialize};
 
 use crate::image::{byte, encode_png};
-use crate::scene::hides;
+use crate::scene::matches_name;
 use crate::{Error, Render};
 
 const MM: f32 = 1000.0;
@@ -202,18 +202,30 @@ fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
     })
 }
 
-/// The pixels covered by a part that any of the patterns selects (a pattern matches a path or a prefix of it).
+/// Match semantic names on whole parts and on the original triangle IDs of their regions.
 #[must_use]
 pub fn mask(render: &Render, patterns: &[String]) -> Vec<bool> {
-    let selected: Vec<bool> = render
+    let matches = |name: &str| patterns.iter().any(|p| matches_name(p, name));
+    let selected: Vec<_> = render
         .parts
         .iter()
-        .map(|path| patterns.iter().any(|pattern| hides(pattern, path)))
+        .zip(&render.regions)
+        .map(|(path, regions)| {
+            let mut faces = std::collections::BTreeSet::new();
+            for (name, ids) in regions {
+                if matches(name) {
+                    faces.extend(ids.iter().copied());
+                }
+            }
+            (matches(path.as_str()), faces)
+        })
         .collect();
     render
         .id
         .iter()
-        .map(|id| usize::try_from(id[0]).is_ok_and(|part| selected[part]))
+        .map(|&[part, face]| {
+            part >= 0 && (selected[part as usize].0 || selected[part as usize].1.contains(&(face as u32)))
+        })
         .collect()
 }
 

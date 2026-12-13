@@ -313,3 +313,9 @@ def test_every_default_control_runs_on_every_listed_base(base: dict[str, Any]) -
     tilted, receipt = kata.deform(character, controls={"eye_tilt": 3})
     assert np.allclose([now - was for was, now in (receipt["measures"][f"eye.{s}.tilt"] for s in "LR")], 3, atol=0.1)
     assert kata.face_measure(tilted)["unclosed"] == []
+
+
+def test_sheet_distinguishes_left_and_right_iris_on_one_mesh(base: kata.Character) -> None:
+    _, sheet = kata.face_sheet(base, rows=["eye.blink.L"], views=["front"], size=[192, 192], backend="cpu")
+    iris = sheet["cells"][0]["iris"]
+    assert iris["eye.L"]["visible"] == 0 < iris["eye.R"]["visible"]

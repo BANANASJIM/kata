@@ -282,18 +282,21 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
         parts: posed
             .parts
             .iter()
-            .filter(|(path, _)| irises.iter().any(|(_, iris)| iris == path))
+            .filter(|(path, mesh)| {
+                irises
+                    .iter()
+                    .any(|(_, iris)| path.is_within(iris) || mesh.regions.contains_key(iris.as_str()))
+            })
             .map(|(path, mesh)| (path.clone(), mesh.clone()))
             .collect(),
         ..posed.clone()
     };
     let bare = view(&alone, recipe.clone(), overrides, None)?;
     let pixels = |render: &Render, path: &SemanticPath| {
-        render
-            .parts
-            .iter()
-            .position(|known| known == path)
-            .map_or(0, |index| render.pixels[index])
+        kata_view::mask(render, &[path.to_string()])
+            .into_iter()
+            .filter(|seen| *seen)
+            .count()
     };
     let iris: BTreeMap<&String, Value> = irises
         .iter()
