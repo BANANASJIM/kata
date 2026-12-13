@@ -319,3 +319,12 @@ def test_sheet_distinguishes_left_and_right_iris_on_one_mesh(base: kata.Characte
     _, sheet = kata.face_sheet(base, rows=["eye.blink.L"], views=["front"], size=[192, 192], backend="cpu")
     iris = sheet["cells"][0]["iris"]
     assert iris["eye.L"]["visible"] == 0 < iris["eye.R"]["visible"]
+
+
+def test_narrowing_a_broad_mouth_does_not_pull_in_the_chin(base: kata.Character) -> None:
+    mouth = neutral(base)["features"]["mouth"]
+    center = np.array(mouth["center"])
+    # Sample the lower contour just beyond the lip corners, in units of the mouth width.
+    probes = center + mouth["width"] * np.array([[0.83, -0.4, -0.48], [-0.83, -0.4, -0.48]])
+    moved = kata.deform_displace(base, probes, controls={"mouth_width": -0.2})
+    np.testing.assert_allclose(moved, probes, atol=1e-7)

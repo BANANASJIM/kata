@@ -154,7 +154,7 @@
     "mouth_width": {
       "help": "fraction the mouth widens about its center", "unit": "ratio", "range": [-0.2, 0.25],
       "terms": [
-        {"at": {"mix": [[{"landmark": ["head.face", "mouth.upper"]}, 0.5], [{"landmark": ["head.face", "mouth.lower"]}, 0.5]]}, "frame": {"along": {"from": {"landmark": ["head.face", "mouth.R"]}, "to": {"landmark": ["head.face", "mouth.L"]}}}, "extent": [{"landmark": ["head.face", "mouth.R"]}, {"landmark": ["head.face", "mouth.L"]}], "shape": [0.6, 0.4, 0.75], "falloff": [1.2, 2.8], "scale": [1, 0, 0]}
+        {"at": {"mix": [[{"landmark": ["head.face", "mouth.upper"]}, 0.5], [{"landmark": ["head.face", "mouth.lower"]}, 0.5]]}, "frame": {"along": {"from": {"landmark": ["head.face", "mouth.R"]}, "to": {"landmark": ["head.face", "mouth.L"]}}}, "extent": [{"landmark": ["head.face", "mouth.R"]}, {"landmark": ["head.face", "mouth.L"]}], "shape": [0.58, 0.33, 0.70], "falloff": [1.0, 2.0], "scale": [1, 0, 0]}
       ],
       "joints": [],
       "changes": ["mouth", "jaw_width"]
