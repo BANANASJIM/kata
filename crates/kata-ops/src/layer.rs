@@ -170,8 +170,14 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             mesh.morphs.push((name.clone(), morph_target(&mesh, values)));
         }
     }
-    for binds in tree.mapping.expressions.values_mut() {
-        binds.retain(|b| b.part != *path);
+    for (name, binds) in &mut tree.mapping.expressions {
+        // Keep a mix's direct response targets. Inherited targets are rebuilt from its driver binds.
+        binds.retain(|b| {
+            b.part != *path
+                || b.morph
+                    .strip_prefix("response.")
+                    .is_some_and(|k| k != name && layer.responses.contains_key(k))
+        });
         let follows = binds
             .iter()
             .filter(|b| b.part == layer.driver && inherit(&b.morph))

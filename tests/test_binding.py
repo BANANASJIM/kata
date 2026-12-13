@@ -5,7 +5,9 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import BONES, META, humanoid
 from tests.synthetic import face
+from tests.test_face import BASES
 from tests.test_param import template
 
 DRIVER = "head.face"
@@ -64,3 +66,106 @@ def test_surface_binding_survives_param_tune_and_detects_cycles(tmp_path: Path) 
         kata.layer_bind(bound, DRIVER, {"driver": "glint"})
     with pytest.raises(kata.KataError, match="no marks"):
         kata.layer_bind(ch, "glint", liner())
+
+
+def test_explicit_layer_sculpt_takes_precedence_over_binding() -> None:
+    ch = kata.layer_bind(face(), INK, liner()).value
+    offset = np.full_like(ch.part(INK).positions, 0.0001)
+    edited, receipt = kata.deform(ch, displacements={INK: offset})
+    assert any("detached layer" in loss for loss in receipt.losses)
+    np.testing.assert_allclose(edited.part(INK).positions, ch.part(INK).positions + offset)
+
+
+def test_projected_closure_mix_and_layer_follow_after_deform_and_save(tmp_path: Path) -> None:
+    ch = kata.layer_bind(face(), INK, liner()).value
+    curves = {
+        CURVE: {"toward": "eye.L.lower", "amount": 0.75},
+        "eye.L.lower": {"toward": CURVE, "amount": 0.25},
+    }
+    mixes = {"first": {"soft": 0.5, "spark": 0.5}, "soft": {"seal": 0.5}}
+    bound = kata.expression_bind(
+        ch, DRIVER, {"iterations": 8, "controls": {"seal": {"curves": curves}}, "mixes": mixes}
+    )
+    assert bound.receipt["residual_m"]["seal"] < 1e-7
+    file = tmp_path / "seal.glb"
+    bound.save(file)
+    loaded = kata.load(file)[0]
+    assert not kata.diff(loaded, bound).changed
+    edited = kata.deform(loaded, controls={"eye_size": 0.1}).value
+    for c in [edited, kata.expression_bind(edited, DRIVER).value]:
+        measures = kata.face_measure(c, {"seal": {"seal": 1}})["expressions"]["seal"]
+        assert measures["features"]["eye.L"]["opening"] < 1e-6
+        pose = kata.pose(c, {"name": "mix", "expressions": {"first": 1}})
+        delta = pose.part(INK).positions[4] - mark(pose, CURVE + ".04")
+        np.testing.assert_allclose(delta, [0, 0.0015, 0.0003], atol=2e-7)
+        report = kata.expression_check(c, {"pair": {"seal": 0.5, "first": 0.4}})
+        assert "brow.sad" in report["incomplete"]["sad"]
+        assert report["moved_m"]["pair"].keys() == {DRIVER, INK}
+        assert report["moved_m"]["soft"][DRIVER] == pytest.approx(report["moved_m"]["seal"][DRIVER] / 2, abs=2e-7)
+
+
+def test_expression_constraints_survive_param_history_and_report_bad_samples(tmp_path: Path) -> None:
+    file = template(tmp_path, "head")
+    ch = kata.param_generate(file)
+    controls = {"turn": {"curves": {"a": {"toward": "b", "amount": 1.2}}}, "still": {}}
+    bound = kata.expression_bind(ch, DRIVER, {"iterations": 0, "controls": controls})
+    bound = kata.expression_bind(bound, DRIVER, {"iterations": 0, "controls": {"nod": {"offsets": [[0, 0, 1]] * 3}}})
+    tuned = kata.param_tune(bound, file, {"width": 1})
+    report = kata.expression_check(tuned, {"bad": {"nonexistent": 1}})
+    assert report["moved_m"]["turn"][DRIVER] == pytest.approx(1.2 * tuned.part(DRIVER).positions[1, 0])
+    assert report["reversed"]["turn"][DRIVER] == [0]
+    assert "still" in report["stationary"]
+    assert "bad" in report["missing"]
+    with pytest.raises(kata.KataError, match="cycle"):
+        kata.expression_bind(ch, DRIVER, {"iterations": 0, "mixes": {"a": {"b": 1}, "b": {"a": 1}}})
+    with pytest.raises(kata.KataError, match="no landmark"):
+        kata.expression_bind(ch, DRIVER, {"iterations": 0, "controls": {"invalid": {"curves": {"missing": {}}}}})
+
+
+def test_region_and_layer_bake_into_vrm_targets(tmp_path: Path) -> None:
+
+    ch = humanoid().with_mapping({"bones": BONES})
+    profile = {"iterations": 0, "controls": {"eye.blink": {"regions": {"scalp": {"move": [0, -0.001, 0]}}}}}
+    ch = kata.expression_bind(ch, DRIVER, profile).value
+    ch = ch.with_part(INK, kata.Part(ch.part(DRIVER).positions[:3], [[0, 1, 2]]))
+    ch = kata.layer_bind(ch, INK, {"driver": DRIVER}).value
+    data, _ = kata.export(ch, "vrm1", meta=META)
+    path = tmp_path / "expressive.vrm"
+    path.write_bytes(data)
+    back = kata.load(path)[0]
+    assert back.mapping["expressions"] == ch.mapping["expressions"]
+    assert kata.expression_check(back)["moved_m"]["eye.blink"][INK] == pytest.approx(0.001, abs=1e-7)
+
+
+@pytest.mark.local_resource
+@pytest.mark.parametrize("base", BASES, ids=lambda base: base["name"])
+def test_bind_measure_and_repose_annotated_bases(base: dict[str, Any], tmp_path: Path) -> None:
+    ch = kata.annotate(kata.load(base["path"])[0]).value
+    region = {"brow.L": {"move": [0, 0.001, 0]}}
+    ch = kata.expression_bind(ch, "brow", {"iterations": 0, "controls": {"lift": {"regions": region}}}).value
+    ch = kata.layer_bind(ch, INK, liner()).value
+    edited = kata.deform(ch, controls={"eye_size": 0.05})
+    path = tmp_path / "roundtrip.glb"
+    edited.save(path)
+    loaded = kata.load(path)[0]
+    report = kata.expression_check(loaded)
+    assert INK in report["moved_m"]["eye.blink"]
+    assert report["moved_m"]["lift"]["brow"] == pytest.approx(0.001, abs=1e-7)
+    assert not kata.face_measure(loaded)["unclosed"]
+    measures = kata.range_guide(loaded, {"profile": "female"})["items"]
+    assert measures["face.eye.L.width"]["value"] > 0
+    assert measures["body.heads_tall"]["value"] > 0
+
+
+def test_corrective_uses_transported_native_delta_and_replay_preserves_mixes() -> None:
+    ch = kata.layer_bind(face(), INK, liner()).value
+    control = {"basis": {"eye.half": 1.5}, "curves": {CURVE: {"offsets": [[0, 0, 0.0002]]}}}
+    mixes = {"both": {"mouth.aa": 0.5, "blink": 1}}
+    profile = {"iterations": 3, "controls": {"blink": control}, "mixes": mixes}
+    c = kata.expression_bind(ch, DRIVER, profile).value
+    assert not kata.diff(c, kata.layer_bind(c, INK)).changed
+    edited = kata.deform(c, controls={"eye_size": 0.06})
+    half = kata.pose(edited, {"name": "native", "expressions": {"eye.half": 1.5}})
+    corrected = kata.pose(edited, {"name": "corrected", "expressions": {"blink": 1}})
+    delta = mark(corrected.value, CURVE + ".04") - mark(half.value, CURVE + ".04")
+    np.testing.assert_allclose(delta, [0, 0, 0.0002], atol=2e-7)

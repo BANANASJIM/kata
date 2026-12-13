@@ -19,15 +19,24 @@ const DETAIL: Param = param("detail", "include the residual D when present")
     .or("True");
 const POSES: Param = param(
     "poses",
-    "additional pose samples [{name, expressions, morphs, bones, joints}] as for pose, including in-betweens and combinations. The guard tests each after skinning. Unresolved poses are skipped and make a clean result unknown. None tests rest only. JSON file in the CLI",
+    "additional pose samples [{name, expressions, morphs, bones, joints}] as for pose, including in-betweens and combinations. \
+     The guard tests each after skinning. Unresolved poses are skipped and make a clean result unknown. \
+     None tests rest only. JSON file in the CLI",
 ).of(Ty::List(&Ty::Object("Pose"))).keyword().optional();
 
 pub const LAYERS: OpSpec = op(
     "layer_check",
-    "Check strict triangle crossings between different layer labels at rest and in additional poses. Returns status, pairs, missing parts, sampled and skipped poses, and crossings with part paths and face pairs",
-    &[CHARACTER, param("layers", "part path to layer label, a JSON file in the CLI").of(Ty::Map(&Ty::Str)), POSES],
+    "Check strict triangle crossings between different layer labels at rest and in additional poses. Returns status, \
+     pairs, missing parts, sampled and skipped poses, and crossings with part paths and face pairs",
+    &[
+        CHARACTER,
+        param("layers", "part path to layer label, a JSON file in the CLI").of(Ty::Map(&Ty::Str)),
+        POSES,
+    ],
     &[],
-).returns(Ty::Object("EyeCheck")).errors(&["invalid_input"]);
+)
+.returns(Ty::Object("EyeCheck"))
+.errors(&["invalid_input"]);
 
 const READ: &[&str] = &["invalid_input", "io", "gltf"];
 const EDIT: &[&str] = &[
@@ -45,10 +54,10 @@ const SHAPE: Footprint = Footprint {
         "<basis parts>/positions",
         "<basis parts>/normals",
         "<basis parts>/morphs",
+        "<expression drivers>/morphs",
+        "<bound layers>/*",
     ],
-    knock_on: &[
-        "preserves topology, rig, skin weights and expression position deltas. Joints stay in their rest frame",
-    ],
+    knock_on: &["keeps native deltas, rebuilds expression profiles and bound layers. Joints stay in their rest frame"],
     side_effects: &[
         "eye check covers declared layer pairs at rest and the supplied poses. Unsampled combinations can still cross",
     ],

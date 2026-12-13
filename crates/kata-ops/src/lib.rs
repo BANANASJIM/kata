@@ -3,6 +3,7 @@ mod conform;
 pub mod deform;
 mod diff;
 pub mod edits;
+pub mod expression;
 pub mod face;
 pub mod layer;
 mod modeling;

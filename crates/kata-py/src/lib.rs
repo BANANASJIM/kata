@@ -1171,6 +1171,33 @@ fn range_guide<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (character, path, profile=None))]
+fn expression_bind<'py>(
+    py: Python<'py>,
+    character: &Character,
+    path: &str,
+    profile: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Bound<'py, Edit>> {
+    let raw = from_python_opt(profile, "profile")?;
+    let edit = py
+        .detach(|| kata_ops::expression::bind(&character.0, path, raw.as_ref()))
+        .map_err(error)?;
+    edited(py, edit)
+}
+
+#[pyfunction]
+#[pyo3(signature = (character, expressions=None))]
+fn expression_check<'py>(
+    py: Python<'py>,
+    character: &Character,
+    expressions: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let raw = from_python_opt(expressions, "expressions")?;
+    let report = py.detach(|| kata_ops::expression::check(&character.0, raw));
+    to_python(py, &report)
+}
+
+#[pyfunction]
 fn face_rig(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::face::RIG)
 }
@@ -2218,6 +2245,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(hair_cards, module)?)?;
     module.add_function(wrap_pyfunction!(transfer_weights, module)?)?;
     module.add_function(wrap_pyfunction!(range_guide, module)?)?;
+    module.add_function(wrap_pyfunction!(expression_bind, module)?)?;
+    module.add_function(wrap_pyfunction!(expression_check, module)?)?;
     module.add_function(wrap_pyfunction!(face_rig, module)?)?;
     module.add_function(wrap_pyfunction!(face_measure, module)?)?;
     module.add_function(wrap_pyfunction!(face_sheet, module)?)?;

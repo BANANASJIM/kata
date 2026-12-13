@@ -147,11 +147,14 @@ pub const DEFORM: OpSpec = OpSpec::new(
         "<covered parts>/normals",
         "<covered parts>/morphs",
         "<covered parts>/source",
+        "<bound layers>/*",
+        "mapping/expressions",
         "skeleton/translations",
         "skeleton/inverse_binds",
         "skeleton/bind_reference",
     ],
     knock_on: &[
+        "expression profiles solve again. Bound layers follow their driver. A direct sculpt detaches the layer",
         "morph deltas store displaced target minus displaced rest. Check intermediate blends separately",
         "joints follow nearby skinned vertices of the field's parts under its geodesic weights; a term's parts limit \
          what it moves, not the skin joints follow. Rigid group joints follow the fitted similarity. Inverse binds \
@@ -299,6 +302,22 @@ fn spec(request: &Request, set: &ControlSet) -> Result<(FieldSpec, Vec<String>),
     Ok((spec, hints))
 }
 
+fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, field: &kata_kernel::field::Field) {
+    for (path, mesh) in &mut edited.parts {
+        if mesh.source.as_ref().is_some_and(|s| s.op == crate::layer::BIND.name)
+            && mesh.positions != tree.parts[path].positions
+            && (request.displacements.is_some_and(|d| d.contains_key(path.as_str()))
+                || field.parts.as_ref().is_some_and(|ps| ps.contains(path))
+                || field
+                    .terms
+                    .iter()
+                    .any(|t| t.parts.as_ref().is_some_and(|ps| ps.contains(path))))
+        {
+            mesh.source = None;
+        }
+    }
+}
+
 pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
     let (spec, hints) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
@@ -331,7 +350,8 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
             .displacements
             .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
             .transpose()?;
-        crate::layer::refresh(&mut edited)?;
+        detach_sculpts(tree, &mut edited, request, &field);
+        crate::expression::refresh(&mut edited)?;
         Ok(edited)
     })?;
     let counts: Option<BTreeMap<&String, usize>> = request
@@ -355,6 +375,15 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
         }
     }
     let mut receipt = receipt(tree, &edited, set, bones, &spec.changes)?;
+    for (path, old) in &tree.parts {
+        if old.source.as_ref().is_some_and(|s| s.op == crate::layer::BIND.name)
+            && edited.parts[path].source.as_ref().is_some_and(|s| s.op == DEFORM.name)
+        {
+            receipt.losses.push(format!(
+                "{path}: direct sculpt detached layer, previous binding in params.on"
+            ));
+        }
+    }
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());
     receipt.warnings.extend(super::receipt::folded(&folds));

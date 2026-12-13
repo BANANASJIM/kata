@@ -41,6 +41,8 @@ __all__ = [
     "diff",
     "evaluate",
     "export",
+    "expression_bind",
+    "expression_check",
     "face_compare",
     "face_measure",
     "face_rig",
@@ -317,6 +319,10 @@ def transfer_weights(
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
+def expression_bind(character: Character, path: str, profile: Mapping[str, Any] | None = None) -> Edit: ...
+def expression_check(
+    character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
+) -> dict[str, Any]: ...
 def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,

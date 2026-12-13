@@ -82,7 +82,7 @@ impl Asset {
                 |character| self.template.tune(character, &state.params, values, &state.transfer),
             )
             .map_err(input)?;
-        crate::layer::refresh(&mut value)?;
+        crate::expression::refresh(&mut value)?;
         Ok(value)
     }
 
@@ -274,7 +274,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         json!("vertex")
     };
     let mut value = fitted.value;
-    crate::layer::refresh(&mut value)?;
+    crate::expression::refresh(&mut value)?;
     let mut eyes = asset.template.eyes(&value, poses);
     let mut kept = detail;
     if !detail && !eyes.crossings.is_empty() {
