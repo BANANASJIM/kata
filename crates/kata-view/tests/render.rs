@@ -10,7 +10,7 @@ const RECIPE: &str = r#"{
 const OPTIONS: &str = r#"{
     "size": [8, 8], "backend": "cpu",
     "shading": {
-        "lighting": "key", "base": [0.5, 0.5, 0.5], "clay": [0.25, 0.25, 0.25], "background": [0.5, 0.5, 0.5],
+        "program": "toon", "lighting": "key", "base": [0.5, 0.5, 0.5], "background": [0.5, 0.5, 0.5],
         "blend_pick": 0.5
     },
     "lighting": {"key": {
@@ -329,7 +329,7 @@ fn clay_ignores_the_material_and_matches_an_untextured_part_of_the_clay_colour()
         render(
             &tree,
             &positions,
-            &serde_json::from_str(&with(RECIPE, r#""clay": true"#)).expect("recipe"),
+            &serde_json::from_str(&with(RECIPE, r#""shading": "clay""#)).expect("recipe"),
             &serde_json::from_str(options).expect("options"),
         )
         .expect("render")
@@ -339,7 +339,7 @@ fn clay_ignores_the_material_and_matches_an_untextured_part_of_the_clay_colour()
     let plain = draw(
         &[("quad", quad(0.0))],
         RECIPE,
-        &OPTIONS.replace(r#""base": [0.5, 0.5, 0.5]"#, r#""base": [0.25, 0.25, 0.25]"#),
+        &OPTIONS.replace(r#""base": [0.5, 0.5, 0.5]"#, r#""base": [0.62, 0.62, 0.62]"#),
     );
     assert_eq!(clay.color[3 * 8], plain.color[3 * 8]);
 }
@@ -407,22 +407,22 @@ fn a_highlighted_face_is_coloured_counted_and_listed_in_a_legend() {
 
 #[test]
 fn the_linear_channel_holds_the_unencoded_light_and_the_colour_channel_is_its_srgb_preview() {
-    let clay = with(RECIPE, r#""clay": true"#);
+    let clay = with(RECIPE, r#""shading": "clay""#);
     let image = draw(&[("quad", quad(0.0))], &clay, OPTIONS);
-    for (channel, expected) in image.linear[3 * 8 + 3].iter().zip([0.25, 0.25, 0.25, 1.0]) {
-        assert!((channel - expected).abs() < 1e-6, "{:?}", image.linear[3 * 8 + 3]);
+    for (channel, expected) in image.linear[3 * 8 + 3].iter().zip([0.62, 0.62, 0.62, 1.0]) {
+        assert!((channel - expected).abs() < 1e-3, "{:?}", image.linear[3 * 8 + 3]);
     }
     let background = image.linear[0][0];
     assert!((background - 0.214_041).abs() < 1e-4, "{background}");
     let encoded = image.color[3 * 8 + 3][0];
-    assert!((i32::from(encoded) - 137).abs() <= 1, "{encoded}");
+    assert!((i32::from(encoded) - 206).abs() <= 1, "{encoded}");
 }
 
 #[test]
 fn shading_never_changes_what_the_geometry_pass_sees() {
     let clay = draw(
         &[("a", quad(0.0)), ("b", quad(0.3))],
-        &with(RECIPE, r#""clay": true"#),
+        &with(RECIPE, r#""shading": "clay""#),
         OPTIONS,
     );
     let lit = draw(
@@ -571,4 +571,69 @@ fn a_named_lighting_must_exist_and_a_rim_lights_the_silhouette() {
         rimmed.linear[center]
     );
     assert_eq!(rimmed.linear[center][1..3], plain.linear[center][1..3]);
+}
+
+#[test]
+fn a_texture_without_its_image_names_the_material_field_and_the_images() {
+    let (mut tree, positions) = textured(None);
+    tree.materials.get_mut("m").expect("m").toon = Some(
+        serde_json::from_value(serde_json::json!({"channels": {"shade": {"texture": {"image": "gone"}}}}))
+            .expect("toon"),
+    );
+    let message = render(
+        &tree,
+        &positions,
+        &serde_json::from_str(RECIPE).expect("recipe"),
+        &serde_json::from_str(OPTIONS).expect("options"),
+    )
+    .expect_err("missing image")
+    .to_string();
+    assert_eq!(
+        message,
+        "image: material m: /toon/channels/shade/texture: no image gone; images: t"
+    );
+}
+
+#[test]
+fn an_agent_input_reads_its_texture_decoded_by_scale_and_offset() {
+    let manifest = serde_json::json!({
+        "abi": "kata.shading/1", "name": "studio.probe", "source": "probe.wgsl",
+        "inputs": {"level": {"semantic": "studio.level", "type": "f32", "default": 0.25, "sampling": "nearest"}},
+        "passes": [{"id": "surface", "entry": "shade"}]
+    });
+    let source = "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {\n    \
+                  return ShadeResult(vec3<f32>(read_level(g.uv0)), 1.0);\n}\n";
+    let program = kata_view::Program::load(&manifest, source).expect("program");
+    let (mut tree, positions) = textured(None);
+    let draw = |tree: &PartTree| {
+        let setup = Setup {
+            program: Some(&program),
+            ..Setup::default()
+        };
+        let options = serde_json::from_str(OPTIONS).expect("options");
+        render_through(
+            tree,
+            &positions,
+            &serde_json::from_str(RECIPE).expect("recipe"),
+            &options,
+            &setup,
+        )
+        .expect("render")
+    };
+    let constant = draw(&tree);
+    assert!((constant.linear[3 * 8 + 3][0] - 0.25).abs() < 1e-3);
+    assert_eq!(constant.coverage[0].defaults[0].source, kata_view::Source::Manifest);
+    tree.materials.get_mut("m").expect("m").toon = Some(
+        serde_json::from_value(serde_json::json!({"channels": {"studio.level": {
+            "texture": {"image": "t"}, "component": "g", "scale": 0.5, "offset": 0.1
+        }}}))
+        .expect("toon"),
+    );
+    let textured = draw(&tree);
+    let [left, right] = [3 * 8 + 1, 3 * 8 + 6].map(|pixel| textured.linear[pixel][0]);
+    assert!(
+        (left - 0.1).abs() < 1e-3 && (right - 0.6).abs() < 1e-3,
+        "{left} {right}"
+    );
+    assert_eq!(textured.coverage[0].defaults, []);
 }

@@ -1,13 +1,22 @@
+import copy
 import hashlib
+import json
 import struct
 import zlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
+
+import pytest
 
 import kata
 from tests.synthetic import figure
 
-SKIN = {
+EXAMPLES = Path(__file__).parent.parent / "examples" / "shading"
+RIM: dict[str, Any] = json.loads((EXAMPLES / "rim.json").read_text())
+RIM_SOURCE = (EXAMPLES / "rim.wgsl").read_text()
+
+SKIN: dict[str, Any] = {
     "pbrMetallicRoughness": {"baseColorFactor": [1, 0.85, 0.8, 1], "baseColorTexture": {"image": "albedo"}},
     "toon": {
         "class": "skin",
@@ -31,7 +40,7 @@ RECIPES: Mapping[str, Any] = {
     "front": "front",
     "three_quarter": "three_quarter",
     "face_closeup": "face_closeup",
-    "clay": {"base": "three_quarter", "clay": True},
+    "clay": {"base": "three_quarter", "shading": "clay"},
 }
 
 
@@ -98,3 +107,110 @@ def test_lighting_is_chosen_by_name_or_value_and_a_missing_head_falls_back() -> 
     body = kata.render(kata.Character().with_part("body", QUAD), "front", lighting=value, size=(8, 8))
     assert body.summary["lighting"]["lights"][0]["frame"] == "camera"
     assert 'lighting.lights[0].frame: "camera", as the character has no "body" joint' in body.summary["defaults"]
+
+
+def test_an_agent_program_from_a_file_runs_on_the_same_abi_as_the_built_ins() -> None:
+    rim = kata.load_shading(EXAMPLES / "rim.json")
+    assert rim["reads"] == {
+        "surface": ["base", "normal", "toon"],
+        "inputs": ["rim_mask", "rim_power", "shade", "sheen"],
+        "material": ["ramp"],
+    }
+    character = scene()
+    drawn = kata.render(character, "closeup", shading=rim, size=(32, 32), backend="cpu", channels=["linear"])
+    toon = kata.render(character, "closeup", size=(32, 32), backend="cpu", channels=["linear"])
+    assert drawn.summary["program"]["name"] == "studio.rim"
+    assert toon.summary["program"]["name"] == "toon"
+    assert drawn.channels["linear"].tobytes() != toon.channels["linear"].tobytes()
+    shading = kata.default_shading()
+    assert (shading["abi"], shading["default"], sorted(shading["programs"])) == (
+        "kata.shading/1",
+        "toon",
+        ["clay", "flat", "toon"],
+    )
+    for program in shading["programs"].values():
+        assert kata.load_shading(program["manifest"], program["source"])["manifest"] == program["manifest"]
+    flat = [
+        kata.render(character, "front", shading="flat", lighting=lighting, size=(32, 32), channels=["linear"])
+        for lighting in ("studio", "character")
+    ]
+    assert flat[0].channels["linear"].tobytes() == flat[1].channels["linear"].tobytes()
+
+
+def changed(edit: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    manifest: dict[str, Any] = copy.deepcopy(RIM)
+    edit(manifest)
+    return manifest
+
+
+@pytest.mark.parametrize(
+    ("manifest", "source", "message"),
+    [
+        (
+            changed(lambda m: m["inputs"]["shade"].update(type="f32")),
+            RIM_SOURCE,
+            'manifest /inputs/shade/type: shade is "vec3" in the registry, got "f32"',
+        ),
+        (
+            changed(lambda m: m["inputs"]["sheen"].update(default=0.5)),
+            RIM_SOURCE,
+            'manifest /inputs/sheen/default: expected "vec3", got 0.5',
+        ),
+        (
+            changed(lambda m: m["inputs"]["sheen"].pop("default")),
+            RIM_SOURCE,
+            "manifest /inputs/sheen/default: required, as studio.sheen has no registry default",
+        ),
+        (
+            changed(lambda m: m.update(extra=1)),
+            RIM_SOURCE,
+            "manifest /extra: unknown field `extra`, expected one of `abi`, `name`, `source`",
+        ),
+        (
+            changed(lambda m: m["passes"][0].update(entry="paint")),
+            RIM_SOURCE,
+            "manifest /passes/0/entry: rim.wgsl defines no function paint",
+        ),
+        (RIM, RIM_SOURCE.replace("ramp_bounds();", "ramp_bounds()"), "rim.wgsl:9:5: expected `;`"),
+        (RIM, RIM_SOURCE.replace("read_rim_mask(", "read_mask("), "rim.wgsl:12:59: no definition in scope"),
+    ],
+)
+def test_a_wrong_program_is_refused_with_the_field_or_the_line_and_column(
+    manifest: dict[str, Any], source: str, message: str
+) -> None:
+    with pytest.raises(ValueError, match="^" + message.replace("(", "\\(").replace(")", "\\)")):
+        kata.load_shading(manifest, source)
+
+
+def test_coverage_lists_what_the_program_leaves_unread_and_the_defaults_it_takes() -> None:
+    character = scene().with_material(
+        "skin", SKIN | {"toon": SKIN["toon"] | {"channels": {"shadow_bias": {"value": 0.2}}}}
+    )
+    toon = kata.render(character, "front", size=(16, 16), backend="cpu", channels=["id"])
+    skin = next(entry for entry in toon.summary["coverage"] if entry["material"] == "skin")
+    assert {"semantic": "shadow_bias", "reason": "unread"} in skin["losses"]
+    assert [(entry["semantic"], entry["source"]) for entry in skin["defaults"]] == [("shade", "class")]
+    rim = kata.render(character, "front", shading=kata.load_shading(EXAMPLES / "rim.json"), size=(16, 16))
+    skin = next(entry for entry in rim.summary["coverage"] if entry["material"] == "skin")
+    assert {"semantic": "studio.sheen", "value": [0.55, 0.75, 1.0], "source": "manifest"} in skin["defaults"]
+    assert {"semantic": "rim.fresnel_power", "value": 5, "source": "registry"} in skin["defaults"]
+    clay = kata.render(character, "front", shading="clay", size=(16, 16))
+    skin = next(entry for entry in clay.summary["coverage"] if entry["material"] == "skin")
+    assert [loss["semantic"] for loss in skin["losses"]] == ["shadow_bias", "ramp"]
+    with pytest.raises(ValueError, match="no shading program cel; built-in: clay, flat, toon"):
+        kata.render(character, "front", shading="cel", size=(16, 16))
+
+
+def test_the_cli_checks_a_program_and_renders_with_it(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
+    checked = cli_json("view", "shading-check", EXAMPLES / "rim.json")
+    assert checked["manifest"]["name"] == "studio.rim"
+    assert cli_json("view", "shading")["default"] == "toon"
+    out = tmp_path / "rim.png"
+    summary = cli_json(
+        "view", "render", sample_glb, out, "--recipe=front", f"--shading={EXAMPLES / 'rim.json'}", "--size=[16,16]"
+    )
+    assert summary["program"]["name"] == "studio.rim"
+    clay = cli_json("view", "render", sample_glb, out, "--recipe=front", "--shading=clay", "--size=[16,16]")
+    assert clay["program"]["name"] == "clay"

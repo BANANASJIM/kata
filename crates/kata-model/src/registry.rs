@@ -106,7 +106,8 @@ pub struct Resolved {
 }
 
 impl ChannelType {
-    fn fits(self, value: &Value) -> bool {
+    #[must_use]
+    pub fn fits(self, value: &Value) -> bool {
         let numbers = |count: usize| {
             value
                 .as_array()

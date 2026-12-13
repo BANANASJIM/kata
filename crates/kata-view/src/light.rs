@@ -35,9 +35,28 @@ pub struct LitLight {
     pub intensity: f32,
 }
 
+impl Lit {
+    /// The lights that follow another frame than they ask for, and why.
+    #[must_use]
+    pub fn fallbacks(&self) -> Vec<String> {
+        self.lights
+            .iter()
+            .enumerate()
+            .filter(|(_, light)| light.frame != light.asked)
+            .map(|(index, light)| {
+                format!(
+                    "lighting.lights[{index}].frame: {}, as the character has no {} joint",
+                    serde_json::json!(light.frame),
+                    serde_json::json!(light.asked)
+                )
+            })
+            .collect()
+    }
+}
+
 pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Camera) -> Result<Lit, Error> {
     let (name, lighting) = match &recipe.lighting {
-        Some(LightingChoice::Given(lighting)) => (None, lighting),
+        Some(LightingChoice::Given(lighting)) => (None, &**lighting),
         Some(LightingChoice::Named(name)) => (Some(name), named(options, name)?),
         None => (
             Some(&options.shading.lighting),
@@ -96,4 +115,12 @@ fn named<'a>(options: &'a Options, name: &str) -> Result<&'a Lighting, Error> {
         name: name.to_owned(),
         known: options.lighting.keys().cloned().collect::<Vec<_>>().join(", "),
     })
+}
+
+/// The head frame, else the body's, else the camera's, for programs that orient effects by the head.
+pub fn head(frames: &Frames, camera: &Camera) -> Basis {
+    [Frame::Head, Frame::Body]
+        .iter()
+        .find_map(|frame| frames.get(frame).copied())
+        .unwrap_or_else(|| [camera.right, camera.up, camera.forward.map(|value| -value)])
 }

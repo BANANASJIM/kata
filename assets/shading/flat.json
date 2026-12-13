@@ -1,0 +1,6 @@
+{
+  "abi": "kata.shading/1",
+  "name": "flat",
+  "source": "flat.wgsl",
+  "passes": [{"id": "surface", "entry": "shade"}]
+}

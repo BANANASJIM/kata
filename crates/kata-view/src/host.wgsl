@@ -1,0 +1,71 @@
+// view-projection, eye, forward; per light its world direction toward it with its intensity, then its colour;
+// ambient colour; rim colour and power; head frame right, up, forward; light count, perspective flag, near, far;
+// time and seed
+struct KataHost {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,
+    forward: vec4<f32>,
+    lights: array<vec4<f32>, LIGHTS>,
+    colors: array<vec4<f32>, LIGHTS>,
+    ambient: vec4<f32>,
+    rim: vec4<f32>,
+    head: array<vec4<f32>, 3>,
+    params: vec4<f32>,
+    clock: vec4<f32>,
+}
+
+// base colour factor and opacity; metallic, roughness, ramp start and end; emissive and the toon flag; alpha mode
+// (0 opaque, 1 mask, 2 blend), mask cutoff and the opacity a blend texel needs to be picked
+struct KataMaterial {
+    base: vec4<f32>,
+    pbr: vec4<f32>,
+    emissive: vec4<f32>,
+    alpha: vec4<f32>,
+}
+
+@group(0) @binding(0) var<uniform> kata_host: KataHost;
+@group(1) @binding(0) var<uniform> kata_material: KataMaterial;
+@group(1) @binding(1) var kata_base_texture: texture_2d<f32>;
+@group(1) @binding(2) var kata_base_sampler: sampler;
+
+struct KataVertex {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @builtin(instance_index) part: u32,
+}
+
+struct KataVarying {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) part: u32,
+}
+
+@vertex
+fn kata_vertex(vertex: KataVertex) -> KataVarying {
+    var out: KataVarying;
+    out.clip = kata_host.view_proj * vec4<f32>(vertex.position, 1.0);
+    out.world = vertex.position;
+    out.normal = vertex.normal;
+    out.uv = vertex.uv;
+    out.part = vertex.part;
+    return out;
+}
+
+fn kata_base(uv: vec2<f32>) -> vec4<f32> {
+    return kata_material.base * textureSampleLevel(kata_base_texture, kata_base_sampler, uv, 0.0);
+}
+
+// Whether the geometry pass sees a texel: a mask by its cutoff, a blend by the pick opacity.
+fn kata_picked(opacity: f32) -> bool {
+    let mode = u32(kata_material.alpha.x);
+    return select(select(true, opacity >= kata_material.alpha.y, mode == 1u), opacity >= kata_material.alpha.z, mode == 2u);
+}
+
+// Whether the colour pass draws a texel: a mask by its cutoff, a blend whenever it has any opacity.
+fn kata_drawn(opacity: f32) -> bool {
+    let mode = u32(kata_material.alpha.x);
+    return select(select(true, opacity >= kata_material.alpha.y, mode == 1u), opacity > 0.0, mode == 2u);
+}

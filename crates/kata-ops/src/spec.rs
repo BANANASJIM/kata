@@ -4,8 +4,8 @@ use kata_model::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, resources, review, triage,
-    verify,
+    ERRORS, Error, anatomy, conform, deform, face, modeling, param as shape, primitives, resources, review, shading,
+    triage, verify,
 };
 
 pub const fn param(name: &'static str, help: &'static str) -> Param {
@@ -136,6 +136,8 @@ pub const OPS: &[OpSpec] = &[
     review::METRICS_OP,
     review::RELIEF_OP,
     review::REVIEW_OP,
+    shading::DEFAULT_SHADING,
+    shading::LOAD_SHADING,
     verify::VERIFY,
     triage::TRIAGE,
     conform::CONFORM,
@@ -640,8 +642,8 @@ pub const OPS: &[OpSpec] = &[
                 "a name from default_recipes, or a recipe value {direction: camera position seen from the target, \
                  up, projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
                  {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round \
-                 the bone, so every angle has the same magnification}, margin, isolate, clay: true draws neutral \
-                 shading with no textures or toon, hide: [PATH or glob like hair.* to leave out, with everything \
+                 the bone, so every angle has the same magnification}, margin, isolate, shading: the name of a built-in \
+                 program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
                  under it], highlight: [check findings to colour by kind, with a legend], lighting: as the lighting \
                  argument, outline: {unit: screen_ratio | world_mm, scale}, how this camera will scale outline \
                  widths (kept for the outline pass, not drawn yet)}, or {base: NAME, ...fields to change}; geometry \
@@ -727,6 +729,17 @@ pub const OPS: &[OpSpec] = &[
                  direction",
             )
             .of(Ty::Union(&[Ty::Str, Ty::Object("Lighting")]))
+            .optional()
+            .keyword(),
+            param(
+                "shading",
+                "the shading program: a built-in name from default_shading() (toon, the bundled default: a two-tone \
+                 ramp; clay: one matte colour for judging the surface; flat: the base colour unlit), or a program \
+                 from load_shading; None keeps the recipe's, or the bundled one. The summary's program gives its \
+                 name and reads, and coverage per material the data it leaves unread (losses) and the defaults its \
+                 inputs take (value and source: class, manifest or registry)",
+            )
+            .of(Ty::Union(&[Ty::Str, shading::PROGRAM_TY]))
             .optional()
             .keyword(),
         ],

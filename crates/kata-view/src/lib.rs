@@ -1,8 +1,10 @@
+mod bind;
 mod canvas;
 mod gpu;
 mod highlight;
 mod image;
 mod light;
+mod program;
 mod recipe;
 mod review;
 mod scene;
@@ -14,8 +16,12 @@ use std::str::FromStr;
 use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
+pub use bind::{Coverage, Defaulted, Loss, Source};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
+pub use program::{
+    ABI, ABI_SOURCE, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
+};
 pub use recipe::{
     Aim, Backend, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options, OutlineScale,
     Projection, Recipe, Rim, Shading, Shape, Site, Target,
@@ -57,6 +63,14 @@ pub enum Error {
     NoPng(&'static str),
     #[error("{0}")]
     Gpu(String),
+    #[error("no shading program {name}; built-in: {known}; or give a program value")]
+    Shading { name: String, known: String },
+    #[error("manifest {0}")]
+    Manifest(String),
+    #[error("{0}")]
+    Wgsl(String),
+    #[error("program {0}")]
+    Pipeline(String),
     #[error("{0}")]
     Review(String),
     #[error("image: {0}")]
@@ -116,6 +130,8 @@ pub struct Render {
     pub hidden: Vec<SemanticPath>,
     pub highlights: Vec<Tally>,
     pub lit: Lit,
+    pub program: ProgramSummary,
+    pub coverage: Vec<Coverage>,
     pub pixels: Vec<usize>,
     pub losses: Vec<String>,
     pub defaults: Vec<String>,
@@ -141,6 +157,16 @@ pub struct Setup<'a> {
     /// Draw from this camera, so two renders compare pixel for pixel; its far plane follows the scene.
     pub camera: Option<&'a Camera>,
     pub frames: Frames,
+    /// Draw with this program instead of the recipe's.
+    pub program: Option<&'a Program>,
+}
+
+/// The program a render drew with.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProgramSummary {
+    pub name: String,
+    pub abi: String,
+    pub reads: Reads,
 }
 
 /// Like [`render`], with what [`Setup`] gives.
@@ -165,25 +191,23 @@ pub fn render_through(
     };
     camera.far = scene.far(&camera);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
+    let named = if setup.program.is_some() {
+        None
+    } else {
+        Some(Program::builtin(
+            recipe.shading.as_ref().unwrap_or(&options.shading.program),
+        )?)
+    };
+    let program = setup.program.or(named.as_ref()).expect("a program is given or named");
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
+        head: light::head(&setup.frames, &camera),
+        program,
         size: [crop_width, crop_height],
     };
     let drawn = gpu::draw(tree, &scene, &view, options)?;
-    let defaults = lit
-        .lights
-        .iter()
-        .enumerate()
-        .filter(|(_, light)| light.frame != light.asked)
-        .map(|(index, light)| {
-            format!(
-                "lighting.lights[{index}].frame: {}, as the character has no {} joint",
-                serde_json::json!(light.frame),
-                serde_json::json!(light.asked)
-            )
-        })
-        .collect();
+    let defaults = lit.fallbacks();
     let background = options.shading.background.map(image::byte);
     let mut color: Vec<[u8; 4]> = drawn
         .linear
@@ -208,6 +232,7 @@ pub fn render_through(
         options,
     )?;
     let losses = scene.losses(tree);
+    let coverage = scene.coverage(tree, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
@@ -223,6 +248,12 @@ pub fn render_through(
         hidden: scene.hidden,
         highlights,
         lit,
+        program: ProgramSummary {
+            name: program.manifest.name.clone(),
+            abi: program.manifest.abi.clone(),
+            reads: program.reads.clone(),
+        },
+        coverage,
         pixels,
         losses,
         defaults,
@@ -254,6 +285,8 @@ pub struct Summary<'a> {
     pub hidden: &'a [SemanticPath],
     pub highlights: &'a [Tally],
     pub lighting: &'a Lit,
+    pub program: &'a ProgramSummary,
+    pub coverage: &'a [Coverage],
     pub defaults: &'a [String],
     pub losses: &'a [String],
 }
@@ -282,6 +315,8 @@ impl Render {
             hidden: &self.hidden,
             highlights: &self.highlights,
             lighting: &self.lit,
+            program: &self.program,
+            coverage: &self.coverage,
             defaults: &self.defaults,
             losses: &self.losses,
         }

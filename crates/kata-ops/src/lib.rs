@@ -10,6 +10,7 @@ mod primitives;
 mod receipt;
 mod resources;
 pub mod review;
+pub mod shading;
 mod spec;
 mod triage;
 mod validate;
@@ -50,7 +51,7 @@ use kata_model::{
     SemanticPath, Skeleton, registry,
 };
 pub use kata_rig::Moves;
-pub use kata_view::{Backend, Channel, Recipe, Render};
+pub use kata_view::{Backend, Channel, Program, Recipe, Render, ShadingChoice};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -179,7 +180,12 @@ impl From<import::Error> for Error {
 impl From<kata_view::Error> for Error {
     fn from(error: kata_view::Error) -> Self {
         match error {
-            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) => Self::Render(error.to_string()),
+            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) | kata_view::Error::Pipeline(_) => {
+                Self::Render(error.to_string())
+            }
+            kata_view::Error::Shading { ref name, ref known } => {
+                Self::unknown("unknown_name", name, known.split(", "), error.to_string())
+            }
             _ => Self::Input(error.to_string()),
         }
     }
@@ -658,6 +664,7 @@ pub struct Overrides {
     pub backend: Option<Backend>,
     pub mapping: Option<Mapping>,
     pub lighting: Option<kata_view::LightingChoice>,
+    pub shading: Option<kata_view::ShadingChoice>,
 }
 
 #[derive(serde::Deserialize)]
@@ -726,6 +733,17 @@ pub fn view_through(
     options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
     recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
+    let program = match &overrides.shading {
+        Some(kata_view::ShadingChoice::Named(name)) => {
+            recipe.shading = Some(name.clone());
+            None
+        }
+        Some(kata_view::ShadingChoice::Given(value)) => Some(kata_view::Program::load(&value.manifest, &value.source)?),
+        None => None,
+    };
+    if recipe.shading.is_none() && program.is_none() {
+        defaults.push(format!("shading: {} (bundled)", options.shading.program));
+    }
     recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
         (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
         (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
@@ -775,6 +793,7 @@ pub fn view_through(
     let setup = kata_view::Setup {
         camera,
         frames: frames(tree, &options.frames, mapping),
+        program: program.as_ref(),
     };
     let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
     defaults.append(&mut render.defaults);

@@ -264,8 +264,8 @@ def test_a_recipe_can_name_its_base_and_change_fields(sample_glb: Path) -> None:
 def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: Path) -> None:
     character = crossed(sample_glb)
     toon = draw(character, "front", channels=["color"])
-    clay = draw(character, {"base": "front", "clay": True}, channels=["color"])
-    assert clay.summary["recipe"]["clay"] is True
+    clay = draw(character, {"base": "front", "shading": "clay"}, channels=["color"])
+    assert (clay.summary["recipe"]["shading"], clay.summary["program"]["name"]) == ("clay", "clay")
     assert toon.channels["color"][..., :3].tobytes() != clay.channels["color"][..., :3].tobytes()
     assert clay.channels["color"][0, 0, :3].tolist() == [102, 102, 102]
     hidden = draw(character, {"base": "front", "hide": ["hair.*"]})

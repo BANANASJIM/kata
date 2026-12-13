@@ -1036,7 +1036,7 @@ impl Render {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None, lighting=None))]
+#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
@@ -1053,6 +1053,7 @@ fn render(
     mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
     lighting: Option<&Bound<'_, PyAny>>,
+    shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
     let recipe = recipe_value(recipe)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
@@ -1066,6 +1067,7 @@ fn render(
         backend: backend_value(backend)?,
         mapping: from_python_opt(mapping, "mapping")?,
         lighting: from_python_opt(lighting, "lighting")?,
+        shading: from_python_opt(shading, "shading")?,
     };
     let inner = py
         .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
@@ -1724,6 +1726,29 @@ fn default_video(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
+fn default_shading(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    to_python(py, &kata_ops::shading::default_shading().map_err(error)?)
+}
+
+#[pyfunction]
+#[pyo3(signature = (manifest, source=None))]
+fn load_shading<'py>(
+    py: Python<'py>,
+    manifest: &Bound<'py, PyAny>,
+    source: Option<String>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let program = if let Ok(path) = manifest.extract::<PathBuf>() {
+        py.detach(|| kata_ops::shading::load_file(&path))
+    } else {
+        let manifest: serde_json::Value = from_python(manifest, "manifest")?;
+        let source = source.ok_or_else(|| PyTypeError::new_err("a manifest value needs source, the WGSL text"))?;
+        py.detach(|| kata_ops::Program::load(&manifest, &source).map_err(Error::from))
+    }
+    .map_err(error)?;
+    to_python(py, &program)
+}
+
+#[pyfunction]
 fn default_recipes(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     loads(py, kata_ops::RECIPES)
 }
@@ -2220,6 +2245,8 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(default_recipes, module)?)?;
+    module.add_function(wrap_pyfunction!(default_shading, module)?)?;
+    module.add_function(wrap_pyfunction!(load_shading, module)?)?;
     module.add_function(wrap_pyfunction!(default_video, module)?)?;
     module.add_function(wrap_pyfunction!(evaluate, module)?)?;
     module.add_function(wrap_pyfunction!(world_matrices, module)?)?;

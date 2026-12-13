@@ -35,6 +35,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 font8x8 = { version = "0.3.1", default-features = false }
 gltf = { version = "1.4.1", features = ["extras", "names"] }
 meshopt = "0.7.0"
+naga = { version = "31.0.1", features = ["wgsl-in"] }
 numpy = "0.30.0"
 parry3d = "0.31.1"
 png = "0.18.1"
@@ -44,6 +45,7 @@ rayon = "1.12.0"
 regex = "1.13.2"
 robust = "1.2.0"
 serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_path_to_error = "0.1.20"
 serde_json = { version = "1.0.157", features = ["preserve_order", "float_roundtrip"] }
 tempfile = "3"
 thiserror = "2.0.21"

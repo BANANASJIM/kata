@@ -19,8 +19,9 @@ pub struct Recipe {
     pub margin: f32,
     #[serde(default)]
     pub isolate: bool,
-    #[serde(default)]
-    pub clay: bool,
+    /// The shading program, by built-in name; None is `options.shading.program`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<String>,
     #[serde(default)]
     pub hide: Vec<String>,
     #[serde(default, skip_serializing)]
@@ -36,7 +37,7 @@ pub struct Recipe {
 #[serde(untagged)]
 pub enum LightingChoice {
     Named(String),
-    Given(Lighting),
+    Given(Box<Lighting>),
 }
 
 /// The character light rig: directional lights that follow a frame, a flat ambient and an optional Fresnel rim.
@@ -146,10 +147,10 @@ pub enum Backend {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shading {
-    /// The lighting a recipe that names none uses.
+    /// The program and the lighting a recipe that names none uses.
+    pub program: String,
     pub lighting: String,
     pub base: [f32; 3],
-    pub clay: [f32; 3],
     pub background: [f32; 3],
     /// Opacity a BLEND texel needs for the geometry pass (ID, normal, depth) to see it.
     pub blend_pick: f32,

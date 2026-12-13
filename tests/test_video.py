@@ -287,11 +287,11 @@ def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_pa
     character, _ = kata.load(sample_glb)
     out = tmp_path / "side.png"
     summary = kata.render_video(
-        [("toon", character, "front"), ("clay", character, {"base": "front", "clay": True})],
+        [("toon", character, "front"), ("clay", character, {"base": "front", "shading": "clay"})],
         {"still": {}},
         out,
         backend="cpu",
         size=SIZE,
     )
-    assert [cell["recipe"]["clay"] for cell in summary["cells"]] == [False, True]
+    assert [cell["recipe"].get("shading") for cell in summary["cells"]] == [None, "clay"]
     assert out.read_bytes().startswith(PNG_MAGIC)

@@ -382,8 +382,20 @@ const VERBS: &[Verb] = &[
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting",
+            "lighting", "shading",
         ],
+    },
+    Verb {
+        words: "view shading",
+        ops: &["default_shading"],
+        positional: &[],
+        flags: &[],
+    },
+    Verb {
+        words: "view shading-check",
+        ops: &["load_shading"],
+        positional: &["manifest"],
+        flags: &[],
     },
     Verb {
         words: "view video-defaults",
@@ -609,6 +621,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
+        "view shading" => kata_ops::shading::default_shading()?,
+        "view shading-check" => json!(kata_ops::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(&load(positional[0])?, positional[1], &flags)?,
         "view video" => video(&load, &positional, &flags)?,
         "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
@@ -1124,6 +1138,7 @@ fn view(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Va
         backend: named(flags, "backend")?,
         mapping: json_flag(flags, "mapping")?,
         lighting: name_or_json(flags, "lighting")?,
+        shading: shading_flag(flags)?,
     };
     let channel = flags
         .get("channel")
@@ -1313,6 +1328,21 @@ fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe
         kata_ops::recipe(text)?
     };
     Ok(Some(recipe))
+}
+
+/// A built-in program by name, or a manifest file whose source sits beside it.
+fn shading_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::ShadingChoice>, Failure> {
+    let Some(text) = flags.get("shading") else {
+        return Ok(None);
+    };
+    if !Path::new(text).is_file() {
+        return Ok(Some(kata_ops::ShadingChoice::Named(text.clone())));
+    }
+    let program = kata_ops::shading::load_file(Path::new(text))?;
+    Ok(Some(kata_ops::from_json(
+        "--shading",
+        &json!({"manifest": program.manifest, "source": program.source}).to_string(),
+    )?))
 }
 
 /// A name, or a value inline or in a file.
@@ -1561,7 +1591,8 @@ mod tests {
                     || verb.positional.contains(&param.name)
                     || (param.name == "character" && reads)
                     || (param.name == "channels" && flags.contains(&"channel"))
-                    || (param.name == "out" && verb.positional.contains(&"mp4"));
+                    || (param.name == "out" && verb.positional.contains(&"mp4"))
+                    || (param.name == "source" && verb.positional.contains(&"manifest"));
                 if !reached {
                     gaps.push(format!("{}.{} has no flag in kata {}", op.name, param.name, verb.words));
                 }

@@ -32,6 +32,7 @@ __all__ = [
     "conform",
     "default_poses",
     "default_recipes",
+    "default_shading",
     "default_standard",
     "default_thresholds",
     "default_video",
@@ -51,6 +52,7 @@ __all__ = [
     "intersecting_faces",
     "limit_weights",
     "load",
+    "load_shading",
     "merge_weights",
     "pack_weights",
     "param_check",
@@ -422,6 +424,8 @@ def review(
     scale: float | None = None,
     hide: Sequence[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def default_shading() -> dict[str, Any]: ...
+def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def verify(
     old: Character,
     new: Character,
@@ -510,6 +514,7 @@ def render(
     mapping: Mapping[str, Any] | None = None,
     channels: Sequence[str] | None = None,
     lighting: str | Mapping[str, Any] | None = None,
+    shading: str | Mapping[str, Any] | None = None,
 ) -> Render: ...
 def render_video(
     character: Character

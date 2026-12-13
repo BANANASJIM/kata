@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob, registry};
+use kata_model::{Column, Interpolation, Mesh, OutlineMode, PartTree, SemanticPath, glob};
 use serde_json::Value;
 
+use crate::bind::{self, Coverage};
+use crate::program::Program;
 use crate::recipe::{Camera, Recipe, Shape, Target};
 use crate::{Error, Geometry};
 
@@ -11,7 +13,6 @@ pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
     pub hidden: Vec<SemanticPath>,
     pub shape: Shape,
-    pub clay: bool,
 }
 
 pub struct Shown<'a> {
@@ -95,12 +96,7 @@ impl<'a> Scene<'a> {
                 }
             })
             .collect();
-        Ok(Self {
-            shown,
-            hidden,
-            shape,
-            clay: recipe.clay,
-        })
+        Ok(Self { shown, hidden, shape })
     }
 
     pub fn far(&self, camera: &Camera) -> f32 {
@@ -111,6 +107,18 @@ impl<'a> Scene<'a> {
             .map(|&point| (Vec3::from(point) - eye).dot(forward))
             .fold(camera.near, f32::max)
             + camera.near
+    }
+
+    /// Per material shown, what `program` leaves unread and the defaults its inputs take.
+    pub fn coverage(&self, tree: &PartTree, program: &Program, fallback: [f32; 3]) -> Vec<Coverage> {
+        self.shown
+            .iter()
+            .filter_map(|part| part.mesh.material.as_ref())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|name| Some((name, tree.materials.get(name)?)))
+            .map(|(name, material)| bind::coverage(name, material, program, fallback))
+            .collect()
     }
 
     pub fn losses(&self, tree: &PartTree) -> Vec<String> {
@@ -133,12 +141,12 @@ impl<'a> Scene<'a> {
                 }
             }
             if let Some(toon) = &material.toon {
-                for (channel, value) in &toon.channels {
-                    let default = registry().channels.get(channel).and_then(|def| def.default.as_ref());
-                    let set = value.texture.is_some() || value.value.as_ref() != default;
-                    if channel != "shade" && set {
-                        note(&format!("channel {channel} is not drawn"));
-                    }
+                if toon
+                    .ramp
+                    .as_ref()
+                    .is_some_and(|ramp| ramp.stops.len() > 2 || ramp.interpolation != Interpolation::Linear)
+                {
+                    note("the ramp is drawn linearly between its first and last stops");
                 }
                 if toon
                     .outline
@@ -162,11 +170,10 @@ pub fn hides(pattern: &str, path: &SemanticPath) -> bool {
         .any(|prefix| glob(pattern, prefix))
 }
 
-const IGNORED: [(&str, &str); 5] = [
+const IGNORED: [(&str, &str); 4] = [
     ("normalTexture", "the normal map"),
     ("occlusionTexture", "the occlusion map"),
-    ("emissiveTexture", "emission"),
-    ("emissiveFactor", "emission"),
+    ("emissiveTexture", "the emission texture"),
     (
         "pbrMetallicRoughness.metallicRoughnessTexture",
         "the metallic-roughness texture",

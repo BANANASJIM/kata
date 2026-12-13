@@ -1,0 +1,9 @@
+{
+  "abi": "kata.shading/1",
+  "name": "toon",
+  "source": "toon.wgsl",
+  "inputs": {
+    "shade": {"semantic": "shade", "type": "vec3"}
+  },
+  "passes": [{"id": "surface", "entry": "shade"}]
+}
