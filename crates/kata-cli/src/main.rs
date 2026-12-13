@@ -635,7 +635,8 @@ fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failu
 }
 
 fn records(rows: &impl serde::Serialize) -> Value {
-    serde_json::to_value(rows).expect("records serialize")
+    let json = serde_json::to_string(rows).expect("records serialize");
+    serde_json::from_str(&json).expect("records parse")
 }
 
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
