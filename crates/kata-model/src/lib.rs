@@ -3,6 +3,7 @@ mod material;
 mod path;
 pub mod source;
 pub mod standard;
+mod validate;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ pub use contract::{
 };
 pub use material::{AlphaMode, IMAGE_MIME_TYPES, Image, MToon, Material, OutlineWidthMode, Pbr, TextureRef};
 pub use path::{PathError, SemanticPath, glob, within};
+pub use validate::Field;
 
 pub type Column<T> = Arc<[T]>;
 

@@ -1163,40 +1163,10 @@ fn summary(path: &str, mesh: &Mesh) -> Value {
 }
 
 fn fields(mesh: &Mesh) -> BTreeMap<String, Value> {
-    let mut fields = BTreeMap::from([
-        ("positions".to_owned(), json!(mesh.positions)),
-        ("indices".to_owned(), json!(mesh.indices)),
-    ]);
-    let optional = [
-        ("source", mesh.source.as_ref().map(|source| json!(source))),
-        ("layer", mesh.layer.map(|layer| json!(layer))),
-        ("normals", mesh.normals.as_ref().map(|c| json!(c))),
-        ("uvs", mesh.uvs.as_ref().map(|c| json!(c))),
-        ("joints", mesh.joints.as_ref().map(|c| json!(c))),
-        ("weights", mesh.weights.as_ref().map(|c| json!(c))),
-    ];
-    fields.extend(
-        optional
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.to_owned(), value?))),
-    );
-    for (name, attribute) in &mesh.attributes {
-        let rows: Vec<_> = attribute.values.chunks(attribute.width).collect();
-        fields.insert(format!("attributes.{name}"), json!(rows));
-    }
-    for (name, morph) in &mesh.morphs {
-        fields.insert(format!("morphs.{name}.positions"), json!(morph.positions));
-        if let Some(normals) = &morph.normals {
-            fields.insert(format!("morphs.{name}.normals"), json!(normals));
-        }
-    }
-    for (name, region) in &mesh.regions {
-        fields.insert(format!("regions.{name}"), json!(region));
-    }
-    for (name, anchor) in &mesh.landmarks {
-        fields.insert(format!("landmarks.{name}"), json!(anchor));
-    }
-    fields
+    mesh.fields()
+        .into_iter()
+        .map(|(name, field)| (name, field.json()))
+        .collect()
 }
 
 fn shape(value: &Value) -> Value {

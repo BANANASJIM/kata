@@ -263,7 +263,7 @@ impl Part {
                 set(&mut mesh, field, value)?;
             }
         }
-        kata_ops::check_mesh(&mesh).map_err(error)?;
+        mesh.validate().map_err(kata_ops::input).map_err(error)?;
         Ok(Self(mesh))
     }
 
@@ -276,7 +276,7 @@ impl Part {
         for (field, value) in changes.into_iter().flatten() {
             set(&mut mesh, &field.extract::<String>()?, &value)?;
         }
-        kata_ops::check_mesh(&mesh).map_err(error)?;
+        mesh.validate().map_err(kata_ops::input).map_err(error)?;
         Ok(Self(mesh))
     }
 
@@ -454,7 +454,7 @@ impl Skeleton {
         for (field, value) in SKELETON_FIELDS.iter().zip(values) {
             set_skeleton(&mut skeleton, field, value)?;
         }
-        kata_ops::check_skeleton(&skeleton).map_err(error)?;
+        skeleton.validate().map_err(kata_ops::input).map_err(error)?;
         Ok(Self(skeleton))
     }
 
@@ -465,7 +465,7 @@ impl Skeleton {
             skeleton.bind_reference = None;
             set_skeleton(&mut skeleton, &field.extract::<String>()?, &value)?;
         }
-        kata_ops::check_skeleton(&skeleton).map_err(error)?;
+        skeleton.validate().map_err(kata_ops::input).map_err(error)?;
         Ok(Self(skeleton))
     }
 

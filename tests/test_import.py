@@ -70,6 +70,11 @@ def test_every_file_reading_cli_verb_takes_the_unit(model: Path, tmp_path: Path,
     )
     assert listed.returncode == 0, listed.stderr
     assert np.isclose(json.loads(listed.stdout)[2][1], HEIGHT_UNITS * 0.2)
+    fields = subprocess.run(  # noqa: S603
+        [binary, "part", "get", model, "--path=skin"], capture_output=True, text=True, check=False
+    )
+    assert fields.returncode == 0, fields.stderr
+    assert "material" in json.loads(fields.stdout)
     refused = subprocess.run(  # noqa: S603
         [binary, "surface", "profile", "--mmd_unit_meters=0.1"], capture_output=True, text=True, check=False
     )

@@ -19,7 +19,7 @@ pub use receipt::{Edit, Receipt};
 pub use verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -35,8 +35,8 @@ pub use kata_lib::intersect::Hits;
 pub use kata_lib::mesh::Welded;
 use kata_lib::{gltf, import, intersect, mesh};
 use kata_model::{
-    CHARACTER_TY, Column, Diff, EDIT_TY, FACES_TY, Footprint, IMAGE_MIME_TYPES, Image, JSON_TY, Mapping, Material,
-    Mesh, OpSpec, POINTS_TY, Param, PartTree, RECEIPT_TY, Relations, Report, SemanticPath, Skeleton, Ty,
+    CHARACTER_TY, Column, Diff, EDIT_TY, FACES_TY, Field, Footprint, IMAGE_MIME_TYPES, Image, JSON_TY, Mapping,
+    Material, Mesh, OpSpec, POINTS_TY, Param, PartTree, RECEIPT_TY, Relations, Report, SemanticPath, Skeleton, Ty,
 };
 pub use kata_rig::Moves;
 pub use kata_view::{Backend, Channel, Recipe, Render};
@@ -152,7 +152,7 @@ impl Error {
     }
 }
 
-pub(crate) fn input(error: impl std::fmt::Display) -> Error {
+pub fn input(error: impl std::fmt::Display) -> Error {
     Error::Input(error.to_string())
 }
 
@@ -1095,7 +1095,13 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         bytes = std::fs::read(file).map_err(io)?;
     }
     let loaded = import::read(&bytes, file.parent(), options)?;
-    loaded.0.skeleton.as_ref().map(check_skeleton).transpose()?;
+    loaded
+        .0
+        .skeleton
+        .as_ref()
+        .map(Skeleton::validate)
+        .transpose()
+        .map_err(input)?;
     Ok(loaded)
 }
 
@@ -1142,7 +1148,7 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
 }
 
 fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
-    check_mesh(&mesh)?;
+    mesh.validate().map_err(input)?;
     check_skin(&path, &mesh, tree.skeleton.as_ref())?;
     check_material(&tree, &path, &mesh)?;
     tree.parts.insert(path, mesh);
@@ -1222,7 +1228,7 @@ pub fn with_skeleton(
     parts: impl IntoIterator<Item = (String, Mesh)>,
 ) -> Result<PartTree, Error> {
     if let Some(skeleton) = &skeleton {
-        check_skeleton(skeleton)?;
+        skeleton.validate().map_err(input)?;
     }
     let mut tree = PartTree {
         skeleton,
@@ -1230,7 +1236,7 @@ pub fn with_skeleton(
     };
     for (path, mesh) in parts {
         let path = parse(&path)?;
-        check_mesh(&mesh)?;
+        mesh.validate().map_err(input)?;
         check_material(&tree, &path, &mesh)?;
         tree.parts.insert(path, mesh);
     }
@@ -1250,7 +1256,12 @@ pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves
 
 pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
     let renamed = kata_rig::rename(tree, names).map_err(input)?;
-    renamed.skeleton.as_ref().map(check_skeleton).transpose()?;
+    renamed
+        .skeleton
+        .as_ref()
+        .map(Skeleton::validate)
+        .transpose()
+        .map_err(input)?;
     Ok(renamed)
 }
 
@@ -1259,7 +1270,7 @@ pub fn retarget(
     skeleton: &Skeleton,
     joints: Option<&BTreeMap<String, String>>,
 ) -> Result<(PartTree, Moves), Error> {
-    check_skeleton(skeleton)?;
+    skeleton.validate().map_err(input)?;
     kata_rig::retarget(tree, skeleton, joints).map_err(input)
 }
 
@@ -1682,123 +1693,6 @@ pub fn diff(old: &PartTree, new: &PartTree) -> Diff {
     }
 }
 
-pub fn check_mesh(mesh: &Mesh) -> Result<(), Error> {
-    let vertices = mesh.positions.len();
-    let faces = mesh.indices.len();
-    let invalid = |message: String| Err(Error::Input(message));
-    if let Some(&index) = mesh
-        .indices
-        .iter()
-        .flatten()
-        .max()
-        .filter(|&&index| index as usize >= vertices)
-    {
-        return invalid(format!(
-            "indices reference vertex {index}; valid vertices are 0..{vertices}"
-        ));
-    }
-    if mesh.joints.is_some() != mesh.weights.is_some() {
-        return invalid("joints and weights go together; give both or neither".into());
-    }
-    let mut rows = vec![
-        ("normals".to_owned(), mesh.normals.as_ref().map(|c| c.len())),
-        ("uvs".to_owned(), mesh.uvs.as_ref().map(|c| c.len())),
-        ("joints".to_owned(), mesh.joints.as_ref().map(|c| c.len())),
-        ("weights".to_owned(), mesh.weights.as_ref().map(|c| c.len())),
-    ];
-    for (name, attribute) in &mesh.attributes {
-        rows.push((
-            format!("attributes.{name}"),
-            Some(attribute.values.len() / attribute.width.max(1)),
-        ));
-    }
-    for (name, morph) in &mesh.morphs {
-        rows.push((format!("morphs.{name}.positions"), Some(morph.positions.len())));
-        rows.push((
-            format!("morphs.{name}.normals"),
-            morph.normals.as_ref().map(|c| c.len()),
-        ));
-    }
-    for (name, count) in rows {
-        if let Some(count) = count.filter(|&count| count != vertices) {
-            return invalid(format!(
-                "{name} has {count} rows; positions has {vertices}, so it needs {vertices}"
-            ));
-        }
-    }
-    for (name, region) in &mesh.regions {
-        if let Some(&face) = region.iter().find(|&&face| face as usize >= faces) {
-            return invalid(format!(
-                "regions.{name} references face {face}; valid faces are 0..{faces}"
-            ));
-        }
-    }
-    for (name, anchor) in &mesh.landmarks {
-        if anchor.face as usize >= faces {
-            return invalid(format!(
-                "landmarks.{name} is on face {}; valid faces are 0..{faces}",
-                anchor.face
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub fn check_skeleton(skeleton: &Skeleton) -> Result<(), Error> {
-    let joints = skeleton.names.len();
-    let invalid = |message: String| Err(Error::Input(message));
-    if joints == 0 {
-        return invalid("a skeleton has at least one joint; give None for no skeleton".into());
-    }
-    for (name, count) in [
-        ("parents", skeleton.parents.len()),
-        ("translations", skeleton.translations.len()),
-        ("rotations", skeleton.rotations.len()),
-        ("scales", skeleton.scales.len()),
-        ("inverse_binds", skeleton.inverse_binds.len()),
-    ] {
-        if count != joints {
-            return invalid(format!(
-                "skeleton {name} has {count} rows; names has {joints}, so it needs {joints}"
-            ));
-        }
-    }
-    if skeleton
-        .bind_reference
-        .as_ref()
-        .is_some_and(|rows| rows.len() != joints || !rows.iter().flatten().flatten().all(|x| x.is_finite()))
-    {
-        return invalid("bind_reference needs one finite matrix per joint".into());
-    }
-    if let Some((joint, parent)) = skeleton.parents.iter().enumerate().find(|&(joint, &parent)| {
-        parent < -1 || usize::try_from(parent).is_ok_and(|parent| parent >= joints || parent == joint)
-    }) {
-        return invalid(format!(
-            "joint {joint} has parent {parent}; valid parents are -1 (root) or another joint 0..{joints}"
-        ));
-    }
-    let cyclic = (0..joints).find(|&start| {
-        let mut at = start;
-        for _ in 0..joints {
-            match usize::try_from(skeleton.parents[at]) {
-                Ok(parent) => at = parent,
-                Err(_) => return false,
-            }
-        }
-        true
-    });
-    if let Some(joint) = cyclic {
-        return invalid(format!(
-            "joint {joint} is its own ancestor; parents must form a forest, ending at -1"
-        ));
-    }
-    let mut seen = BTreeSet::new();
-    if let Some(name) = skeleton.names.iter().find(|name| !seen.insert(*name)) {
-        return invalid(format!("joint name {name} appears twice; joint names must be unique"));
-    }
-    Ok(())
-}
-
 fn check_skin(path: &SemanticPath, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(), Error> {
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Ok(());
@@ -1831,6 +1725,30 @@ fn bytes<T: Pod>(column: &[T]) -> Cow<'_, [u8]> {
     Cow::Borrowed(bytemuck::cast_slice(column))
 }
 
+fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
+    match *field {
+        Field::Points(rows) => bytes(rows),
+        Field::Uvs(rows) => bytes(rows),
+        Field::Indices(rows) => bytes(rows),
+        Field::Joints(rows) => bytes(rows),
+        Field::Weights(rows) => bytes(rows),
+        Field::Attribute(attribute) => bytes(&attribute.values),
+        Field::Faces(faces) => bytes(faces),
+        Field::Anchor(anchor) => {
+            let words = [
+                anchor.face,
+                anchor.barycentric[0].to_bits(),
+                anchor.barycentric[1].to_bits(),
+                anchor.barycentric[2].to_bits(),
+            ];
+            Cow::Owned(bytemuck::cast_slice(&words).to_vec())
+        }
+        Field::Layer(layer) => Cow::Owned(layer.to_ne_bytes().to_vec()),
+        Field::Material(name) => Cow::Borrowed(name.as_bytes()),
+        Field::Source(source) => Cow::Owned(serde_json::to_vec(source).expect("source serializes")),
+    }
+}
+
 fn leaves(key: &str, value: &Value, fields: &mut BTreeMap<String, Cow<'_, [u8]>>) {
     match value {
         Value::Object(map) => map
@@ -1845,49 +1763,8 @@ fn leaves(key: &str, value: &Value, fields: &mut BTreeMap<String, Cow<'_, [u8]>>
 fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
     let mut fields = BTreeMap::new();
     for (path, mesh) in &tree.parts {
-        let mut put = |field: String, value| fields.insert(format!("{path}/{field}"), value);
-        put("positions".into(), bytes(&mesh.positions));
-        put("indices".into(), bytes(&mesh.indices));
-        mesh.normals.as_ref().map(|c| put("normals".into(), bytes(c)));
-        mesh.uvs.as_ref().map(|c| put("uvs".into(), bytes(c)));
-        mesh.joints.as_ref().map(|c| put("joints".into(), bytes(c)));
-        mesh.weights.as_ref().map(|c| put("weights".into(), bytes(c)));
-        mesh.material
-            .as_ref()
-            .map(|name| put("material".into(), Cow::Borrowed(name.as_bytes())));
-        if let Some(layer) = &mesh.layer {
-            put("layer".into(), Cow::Borrowed(bytemuck::bytes_of(layer)));
-        }
-        if let Some(source) = &mesh.source {
-            put(
-                "source".into(),
-                Cow::Owned(serde_json::to_vec(source).expect("source serializes")),
-            );
-        }
-        for (name, attribute) in &mesh.attributes {
-            put(format!("attributes.{name}"), bytes(&attribute.values));
-        }
-        for (name, morph) in &mesh.morphs {
-            put(format!("morphs.{name}.positions"), bytes(&morph.positions));
-            morph
-                .normals
-                .as_ref()
-                .map(|c| put(format!("morphs.{name}.normals"), bytes(c)));
-        }
-        for (name, region) in &mesh.regions {
-            put(format!("regions.{name}"), bytes(region));
-        }
-        for (name, anchor) in &mesh.landmarks {
-            let words = [
-                anchor.face,
-                anchor.barycentric[0].to_bits(),
-                anchor.barycentric[1].to_bits(),
-                anchor.barycentric[2].to_bits(),
-            ];
-            put(
-                format!("landmarks.{name}"),
-                Cow::Owned(bytemuck::cast_slice(&words).to_vec()),
-            );
+        for (name, field) in mesh.fields() {
+            fields.insert(format!("{path}/{name}"), field_bytes(&field));
         }
     }
     for (name, material) in &tree.materials {
