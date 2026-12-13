@@ -1,9 +1,11 @@
 //! Interpolating pairs of rails. A fork joins controls, independent of tessellation.
 mod edit;
 mod fan;
+mod mass;
 
 pub use edit::Batch;
 pub use fan::Fan;
+pub use mass::Mass;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +69,8 @@ pub struct Style {
     pub material: Option<String>,
     pub layer: Option<i32>,
     scalp: Scalp,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    masses: BTreeMap<Id, Mass>,
     #[serde(default)]
     locks: BTreeMap<Id, Lock>,
     #[serde(default)]

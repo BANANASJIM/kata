@@ -1,5 +1,5 @@
 //! Named sheets retain a replayable layout even after a batch of edits.
-use kata_hair::sheet::{Batch, Built, Fan, Lock, Style};
+use kata_hair::sheet::{Batch, Built, Fan, Lock, Mass, Style};
 use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
 pub const LAYOUT: OpSpec = op(
     "hair_layout",
     "Loft editable two-rail locks into one hair sheet with one region and UV island per ID. \
-     Optionally start with a fan. Source stores the expanded controls.",
+     Optionally start with masses or a fan. Source stores the expanded controls.",
     &[
         CHARACTER,
         PATH,
@@ -18,13 +18,17 @@ pub const LAYOUT: OpSpec = op(
             "style",
             "{scalp: {center, radii}, head: optional joint for local coordinates and rigid binding, \
              material, layer, steps per interval, columns, locks: {ID: {left, right, tip, ridge, bulge, tilt, \
-             uv: [u0,v0,u1,v1], frozen}}, forks: [[a,b,k],...], fan}. Each rail is an equal-length list \
+             uv: [u0,v0,u1,v1], frozen}}, forks: [[a,b,k],...], masses, fan}. Each rail is an equal-length list \
              of XYZ controls. Control 0 is a scalp root in radii from center. Others and the common \
              tip are head-local (bind world if no head). Down cross across faces out. bulge is rise / \
              width. Optional ridge adds an XYZ midpoint offset in m per rail control. _HAIR_FLOW is \
              UV direction along arc length. _HAIR_HIGHLIGHT is a bind tangent \
              across the flow, tilt toward the tip. Fork joins a.right to b.left through control k \
-             inclusive, a wins unless b is frozen. Optional fan {count, arc: azimuth [from,to] from +Z \
+             inclusive, a wins unless b is frozen. Optional masses: {ID: {stroke: [[x,y,z,full width],...], tip: XYZ, \
+             roll: degrees or one per stroke point, bulge, uv}}. Stroke and tip in scalp radii. Width is \
+             perpendicular to the front projection (+X for downward flow, +X for axial flow), rolled around \
+             the 3D tangent before scaling by radii. Explicit locks override masses, then fan. \
+             Optional fan {count, arc: azimuth [from,to] from +Z \
              toward +X, crown: scalp point, sweep: degrees, split: height at fork, hem: tip height, \
              flare: extra radius, uv, bulge}. Heights in scalp radii. Give scalar or count values (count+1 for \
              split). IDs fan.0 onward, explicit locks override. Receipt charts locate row-major vertices.",
@@ -50,7 +54,7 @@ pub const EDIT: OpSpec = op(
         PATH,
         param(
             "batch",
-            "{edits: [{id, range: [first,last], set, delta, freeze: bool}], relayout: {fan, locks} as in \
+            "{edits: [{id, range: [first,last], set, delta, freeze: bool}], relayout: {fan, masses, locks} as in \
              hair_layout}. set then delta each take {tip: XYZ, left: XYZ, right: XYZ, ridge: XYZ, width: full span, \
              depth: midpoint Z, bulge: rise / width, tilt: degrees}. Range selects rail controls inclusive, \
              default all except root. Use [0,0] for scalp root XYZ. Width and depth follow edge edits. \
@@ -75,6 +79,7 @@ fn fan_defaults() -> Value {
 fn style_defaults() -> Value {
     let mut style = defaults::<Style>(&json!({"scalp":{"center":[0,0,0],"radii":[1,1,1]}}));
     style["locks"]["*"] = defaults::<Lock>(&json!({"left":[],"right":[],"tip":[0,0,0]}));
+    style["masses"]["*"] = defaults::<Mass>(&json!({"stroke":[],"tip":[0,0,0]}));
     style["fan"] = fan_defaults();
     style
 }
@@ -82,7 +87,9 @@ fn style_defaults() -> Value {
 fn batch_defaults() -> Value {
     let mut batch = defaults::<Batch>(&json!({}));
     batch["relayout"]["fan"] = fan_defaults();
-    batch["relayout"]["locks"] = style_defaults()["locks"].take();
+    let mut style = style_defaults();
+    batch["relayout"]["masses"] = style["masses"].take();
+    batch["relayout"]["locks"] = style["locks"].take();
     batch
 }
 

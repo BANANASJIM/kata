@@ -4,7 +4,7 @@ use glam::Vec3;
 use kata_lib::strip::Profile;
 use serde::{Deserialize, Serialize};
 
-use super::{Id, Lock, Point, Scalp, Style, bulge, island};
+use super::{Id, Lock, Mass, Point, Scalp, Style, bulge, island};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +31,8 @@ pub struct Fan {
 #[serde(deny_unknown_fields)]
 pub struct Relayout {
     pub fan: Option<Fan>,
+    #[serde(default)]
+    pub masses: BTreeMap<Id, Mass>,
     #[serde(default)]
     pub locks: BTreeMap<Id, Lock>,
 }
@@ -95,6 +97,8 @@ impl Fan {
 
 impl Style {
     pub fn resolve(&mut self) -> Result<(), String> {
+        Mass::expand(&self.masses, &self.scalp, &mut self.locks)?;
+        self.masses.clear();
         if let Some(fan) = self.fan.take() {
             for i in 0..fan.count {
                 let name = Fan::name(i);
@@ -113,6 +117,7 @@ impl Style {
 
     pub(super) fn relayout(&mut self, layout: &Relayout) -> Result<(), String> {
         let mut proposed = layout.locks.clone();
+        Mass::expand(&layout.masses, &self.scalp, &mut proposed)?;
         if let Some(fan) = &layout.fan {
             for i in 0..fan.count {
                 proposed.entry(Fan::name(i)).or_insert(fan.lock(&self.scalp, i)?);

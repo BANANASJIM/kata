@@ -209,3 +209,28 @@ def test_actionable_errors_and_atomic_edits() -> None:
     assert not style(hair)["locks"]["inner"]["frozen"]
     with pytest.raises(ValueError, match="range"):
         kata.hair_edit(hair, PATH, {"edits": [{"id": "inner", "range": [0, 8], "delta": {"left": [0, 0, 0]}}]})
+
+
+def test_masses_expand_in_scalp_space_and_yield_to_panel_edits() -> None:
+    base = kata.Character()
+    stroke = [[0, 1, 0, 0.4], [0, 0, 0, 1.2], [0, -1, 0, 0.5]]
+    wave = {"stroke": stroke, "tip": [1, -1, 0], "roll": [0, 90, 0]}
+    accent = {"stroke": [[0, 1, 0, 0.2]], "tip": [0, 0, 0]}
+    masses = {"mid.wave": wave, "accent": accent}
+    draft = kata.hair_layout(base, PATH, {"scalp": SCALP, "masses": masses})
+    controls = style(draft)
+    assert "masses" not in controls
+    lock = controls["locks"]["mid.wave"]
+    np.testing.assert_allclose(lock["right"][0], [0.2, 1, 0])
+    np.testing.assert_allclose(lock["right"][1], [0, 0, 0.054], atol=1e-8)
+    np.testing.assert_allclose(lock["tip"], [0.1, -0.12, 0])
+    explicit = {**controls, "masses": {"mid.wave": accent}}
+    assert unchanged(kata.diff(draft, kata.hair_layout(base, PATH, explicit)))
+    moves = [{"id": "accent", "delta": {"left": [0, 0, 0.2]}, "range": [0, 0], "freeze": True}]
+    pinned = kata.hair_edit(draft, PATH, {"edits": moves})
+    new = kata.hair_edit(pinned, PATH, {"relayout": {"masses": {"mid.wave": accent, "accent": wave}}})
+    assert new.receipt["rebuilt"] == ["mid.wave"]
+    assert style(new)["locks"]["accent"] == style(pinned)["locks"]["accent"]
+    assert unchanged(kata.diff(new, kata.hair_layout(base, PATH, style(new))))
+    with pytest.raises(ValueError, match=r"mid.wave.*roll"):
+        kata.hair_edit(new, PATH, {"relayout": {"masses": {"mid.wave": {**wave, "roll": [0]}}}})
