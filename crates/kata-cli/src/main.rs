@@ -59,6 +59,18 @@ const VERBS: &[Verb] = &[
         flags: &["path", "plane"],
     },
     Verb {
+        words: "surface review",
+        ops: &["surface_review", "load"],
+        positional: &["file"],
+        flags: &["path", "review"],
+    },
+    Verb {
+        words: "surface settle",
+        ops: &["surface_settle", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["path", "settings"],
+    },
+    Verb {
         words: "hair cards",
         ops: &["hair_cards", "load", "save"],
         positional: &["file", "out"],
@@ -618,9 +630,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
             Value::Array(records)
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
-        "surface panels" | "surface section" | "hair cards" | "garment shell" | "surface closest" | "skin transfer" => {
-            modeling(verb.words, &load(positional[0])?, &positional, &flags)?
-        }
+        "surface panels" | "surface section" | "surface review" | "surface settle" | "hair cards" | "garment shell"
+        | "surface closest" | "skin transfer" => modeling(verb.words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
             emit(positional[1], &kata_ops::glb(&tree)?)?;
@@ -782,6 +793,19 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
                 path,
                 &needed(flags, "plane", verb)?,
             )?);
+        }
+        "surface review" => {
+            return Ok(kata_ops::surface::surface_review(
+                tree,
+                path,
+                &needed(flags, "review", verb)?,
+            )?);
+        }
+        "surface settle" => {
+            return written(
+                files[1],
+                &kata_ops::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
+            );
         }
         "hair cards" => "group",
         "garment shell" => "shell",

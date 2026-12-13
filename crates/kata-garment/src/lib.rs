@@ -1,4 +1,5 @@
 pub mod blend;
+pub mod fit;
 
 use blend::{Blend, Sample};
 use glam::Vec3;

@@ -329,7 +329,7 @@ pub fn generation_receipt(
     Ok(receipt)
 }
 
-fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
+pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
@@ -340,7 +340,7 @@ fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn defaults_used(input: &Value, resolved: &Value) -> Value {
+pub fn defaults_used(input: &Value, resolved: &Value) -> Value {
     let mut defaults = serde_json::Map::new();
     if let Value::Object(object) = resolved {
         for (key, value) in object {

@@ -108,3 +108,95 @@ def test_band_surface_offset_and_arc_resampling() -> None:
     np.testing.assert_allclose(coat.positions[:6, 0], [0, 0.5, 1] * 2)
     np.testing.assert_allclose(coat.positions[6:, 0], [0.01, 0.05, 0.09, 0.03, 0.05, 0.07], atol=1e-6)
     np.testing.assert_allclose(coat.positions[6:, 2], 0.004)
+
+
+def test_buried_sheet_and_layer_order_without_crossing() -> None:
+    c = sample()
+    rows = [[[x, y, -0.01] for x in (0.02, 0.08)] for y in (1.58, 1.52)]
+    c = kata.surface_panels(c, "vest", {"panels": {"front": {"rows": rows}}, "body": "body"})
+    unknown = kata.surface_review(c, "vest", {"contacts": [{"part": "body"}]})["frames"][0]["contacts"][0]
+    assert unknown["unknown"] == 6
+    assert unknown["worst"] is None
+    rule = {"part": "body", "side": "normal", "clearance": 0.003}
+    settings = {"solve": {"contacts": [rule], "iterations": 3}}
+    edit = kata.surface_settle(c, "vest", settings)
+    gap = edit.receipt["before"]["contacts"][0]
+    assert gap["crossings"] == 0
+    assert gap["below"] == 6
+    assert gap["worst"]["gap_m"] == pytest.approx(-0.01)
+    assert edit.receipt["after"]["contacts"][0]["worst"]["gap_m"] == pytest.approx(0.003)
+    np.testing.assert_allclose(edit.part("vest").positions[:, 2], 0.003, atol=1e-7)
+    np.testing.assert_allclose(edit.part("vest").attributes["_OFFSET"][:, 2], 0.003, atol=1e-7)
+    pinned = kata.surface_settle(c, "vest", {"solve": {"contacts": [rule], "iterations": 3, "mobility": 0}})
+    assert pinned.receipt.warnings
+    assert unchanged(kata.diff(c, pinned))
+    back = kata.surface_review(edit, "body", {"contacts": [{"part": "vest", "side": "normal"}]})
+    assert back["frames"][0]["contacts"][0]["below"] == 6
+
+
+def test_corrective_is_measured_after_lbs_and_round_trip(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    c = sample()
+    skeleton = c.skeleton
+    assert skeleton is not None
+    c = c.with_skeleton(skeleton.replace(inverse_binds=np.linalg.inv(kata.world_matrices(c))))
+    c = c.with_part("body", c.part("body").replace(joints=[[0] * 4] * 4))
+    panel = {"rows": [[[x, y, 0.005] for x in (0.02, 0.08)] for y in (1.58, 1.52)]}
+    c = kata.surface_panels(
+        c, "scarf", {"panels": {"knot": panel}, "body": "body", "blend": {"target": "head", "amount": 0.75}}
+    )
+    turn = {"name": "turn", "joints": {"head": {"axis": [0, 1, 0], "degrees": 45}}}
+    rule = {"part": "body", "side": "normal", "clearance": 0.002}
+    query = {"contacts": [rule], "poses": [{"name": "neutral"}, turn]}
+    neutral, turned = kata.surface_review(c, "scarf", query)["frames"]
+    assert neutral["strain"]["max"] < 1e-6
+    assert turned["strain"]["max"] == pytest.approx(1 - np.hypot(0.25 + 0.75 / np.sqrt(2), 0.75 / np.sqrt(2)), abs=1e-6)
+    settings = {"pose": turn, "morph": "free", "solve": {"contacts": [rule], "iterations": 2, "stretch": 0}}
+    edit = kata.surface_settle(c, "scarf", settings)
+    assert edit.receipt["before"]["contacts"][0]["below"] > 0
+    np.testing.assert_array_equal(c.part("scarf").positions, edit.part("scarf").positions)
+    assert edit.receipt["after"]["contacts"][0]["worst"]["gap_m"] == pytest.approx(0.002, abs=1e-7)
+    c.save(tmp_path / "in.glb")
+    (tmp_path / "settings").write_text(json.dumps(settings))
+    dest = tmp_path / "out.glb"
+    cli_json("surface", "settle", tmp_path / "in.glb", dest, "--path=scarf", f"--settings={tmp_path}/settings")
+    (tmp_path / "review").write_text(json.dumps(query))
+    assert cli_json("surface", "review", dest, "--path=scarf", f"--review={tmp_path}/review") == kata.surface_review(
+        edit, "scarf", query
+    )
+    actual = kata.evaluate(kata.pose(kata.load(dest)[0], edit.receipt["pose"]))["scarf"]
+    np.testing.assert_allclose(actual[:, 2], 0.002, atol=1e-7)
+
+
+def test_seeded_solve_reports_principal_strain_and_respects_pins() -> None:
+    points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    c = kata.Character().with_part("patch", kata.Part(points, [[0, 1, 2]]))
+    initial = np.array([[1, 0, 1], [2, 0, 0], [1, 1, 0]], dtype=np.float32)
+    solve = {"initial": initial.tolist(), "mobility": [0, 1, 1], "contacts": [], "iterations": 0}
+    seed = kata.surface_settle(c, "patch", {"solve": solve})
+    expected = initial.copy()
+    expected[0] = 0
+    np.testing.assert_array_equal(seed.part("patch").positions, expected)
+    singular = np.linalg.svd(expected[1:], compute_uv=False)
+    peak = float(np.max(abs(singular - 1)))
+    assert seed.receipt["after"]["strain"]["max"] == pytest.approx(peak)
+    out = kata.surface_settle(c, "patch", {"solve": {**solve, "iterations": 15}})
+    assert out.receipt["after"]["strain"]["max"] < peak / 10
+    np.testing.assert_array_equal(out.part("patch").positions[0], points[0])
+    with pytest.raises(ValueError, match="initial needs 3"):
+        kata.surface_settle(c, "patch", {"solve": {**solve, "initial": []}})
+    with pytest.raises(ValueError, match="pose and morph"):
+        kata.surface_settle(c, "patch", {"solve": solve, "morph": "bend"})
+
+
+def test_closed_containment_and_reach() -> None:
+    box = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    tab = kata.Part([[0.1, 0.1, 0.05], [0.2, 0.1, 0.05], [0.1, 0.2, 0.05]], [[0, 1, 2]])
+    c = kata.Character().with_part("body", box).with_part("tab", tab)
+    contacts = [{"part": "body"}, {"part": "body", "reach": 0.01}, {"part": "body", "side": "reverse"}]
+    full, near, back = kata.surface_review(c, "tab", {"contacts": contacts})["frames"][0]["contacts"]
+    assert full["crossings"] == 0
+    assert full["below"] == 4
+    assert full["worst"]["gap_m"] == pytest.approx(-0.05)
+    assert near["excluded"] == 4
+    assert near["worst"] is None
+    assert back["below"] == 0
