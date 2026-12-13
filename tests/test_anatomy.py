@@ -349,7 +349,7 @@ def test_adapted_bases_agree_with_the_prototype(name: str) -> None:
 
 def annotated(path: Path) -> kata.Character:
     raw, _ = kata.load(path)
-    character, _ = kata.annotate(raw, rest=False)
+    character = kata.annotate(raw, rest=False).value
     assert "eye.blink" in character.mapping["expressions"]
     return character
 

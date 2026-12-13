@@ -338,6 +338,22 @@ def face_compare(
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
 ) -> tuple[bytes | None, dict[str, Any]]: ...
+def anatomy_standard() -> dict[str, Any]: ...
+def anatomy(
+    character: Character,
+    target: str = "head",
+    parts: Sequence[str] | None = None,
+    hints: Mapping[str, Any] | None = None,
+    standard: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
+def anatomy_overlay(
+    character: Character,
+    report: Mapping[str, Any],
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    standard: Mapping[str, Any] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,
     new: Character,
