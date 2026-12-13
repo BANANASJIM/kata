@@ -51,3 +51,52 @@ def test_brief_uses_the_supplied_scale_and_landmarks() -> None:
         sheets.targets(leg_length=0)
     with pytest.raises(ValueError, match="Inconsistent"):
         sheets.scaffold(sheets.targets(leg_length=0.8))
+
+
+def test_measured_artwork_is_not_the_nominal_grid() -> None:
+    f = sheets.Frame((640, 960), (0, 0.75, 0), 500)
+    t = sheets.targets()
+    xy = {k: f.project("front", v) for k, v in sheets.scaffold(t).items()}
+    readings = sheets.measure("front", xy)
+    for k in ("heads_tall", "eye_line", "leg_length", "leg_over_torso", "thigh_over_shin", "arm_angle", "hand"):
+        assert readings[k]["value"] == pytest.approx(t[k])
+        assert readings[k]["status"] == "inside"
+    del xy["hip.L"]
+    xy["chin"] = (320, xy["chin"][1] + 25)
+    result = sheets.measure("front", xy)
+    assert result["heads_tall"]["status"] == "outside"
+    assert result["leg_length"] == {"status": "unknown"}
+    assert "arm_angle" not in sheets.measure("side", xy)
+    assert not sheets.measure("top", xy)
+    xy["chin"] = xy["crown"]
+    with pytest.raises(ValueError, match="landmark"):
+        sheets.measure("front", xy)
+
+
+def test_compare_uses_scale_axes_and_depth() -> None:
+    a = sheets.Frame((640, 960), (0, 0.75, 0), 500)
+    b = sheets.Frame((640, 960), (0, 1.38, 0), 1000)
+    marks = {"pin": (0.1, 1.4, -0.05)}
+    drawings = {
+        "body": sheets.Drawing("front", a, {"pin": (370, 155)}),
+        "detail": sheets.Drawing("side", b, {"pin": (370, 470)}),
+        "plan": sheets.Drawing("top", b, {"pin": (420, 530)}),
+        "rear": sheets.Drawing("back", a, {}),
+    }
+    pin = sheets.compare(drawings, marks, tolerance_m=0.02)["pin"]
+    assert pin["observed"] == 3
+    assert pin["height_spread_m"] == pytest.approx(0.01)
+    assert pin["views"]["rear"]["status"] == "unknown"
+    assert pin["views"]["plan"]["status"] == "outside"
+    assert pin["worst_m"] == pytest.approx(0.1)
+    assert pin["views"]["detail"]["status"] == "inside"
+
+
+def test_repair_preserves_aspect_and_exposes_nonuniform_errors() -> None:
+    anchors = {"heel": (10.0, 220.0), "crown": (10.0, 20.0)}
+    fixed = sheets.register(anchors, {"heel": (30.0, 420.0), "crown": (30.0, 20.0)})
+    assert fixed.apply((15.0, 40.0)) == (40.0, 60.0)
+    with pytest.raises(ValueError, match="common"):
+        sheets.register(anchors, {"heel": (0, 0)})
+    with pytest.raises(ValueError, match="mirrored"):
+        sheets.register(anchors, {"heel": (0, 0), "crown": (0, 100)})

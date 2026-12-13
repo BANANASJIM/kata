@@ -1,7 +1,7 @@
 """Orthographic construction sheets. Coordinates are Kata metres and top-left pixels."""
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +12,7 @@ import kata
 type XYZ = tuple[float, float, float]
 type XY = tuple[float, float]
 _RIGHT_ANGLE = 90
+_MIN_ANCHORS = 2
 VIEWS = ("front", "front45", "side", "back45", "back", "top")
 _ANGLES = dict(
     zip(
@@ -205,3 +206,148 @@ def brief(  # noqa: PLR0913
             -1, "Plan uses X right and Z down, same px/m. Respect depth occlusion, no fanning out. " + " ".join(plan)
         )
     return "\n".join(lines)
+
+
+def _ratio(span: float, reference: float) -> float:
+    if not math.isfinite(reference) or reference <= 0 or not math.isfinite(span):
+        msg = "Check landmark order and scale"
+        raise ValueError(msg)
+    return span / reference
+
+
+def measure(view: str, pixels: Mapping[str, XY], profile: str = "female") -> dict[str, Any]:
+    """Read landmarks from one drawing, independent of intended rows and render dimensions."""
+    _axes(view)
+    if not all(math.isfinite(v) for pair in pixels.values() for v in pair):
+        msg = "Expected finite landmark coordinates"
+        raise ValueError(msg)
+    y = {key: p[1] for key, p in pixels.items()}
+    frontal = view in {"front", "back"}
+
+    def head() -> float:
+        return y["chin"] - y["crown"]
+
+    def stature() -> float:
+        return y["sole"] - y["crown"]
+
+    def span(a: str, b: str) -> float:
+        return math.dist(pixels[a], pixels[b])
+
+    def width(a: str, b: str) -> float:
+        return abs(pixels[a][0] - pixels[b][0])
+
+    def shoulder_angle() -> float:
+        dx = width("shoulder.L", "wrist.L")
+        return math.degrees(math.atan2(y["wrist.L"] - y["shoulder.L"], dx))
+
+    metrics: list[tuple[str, bool, Callable[[], float]]] = [
+        ("heads_tall", True, lambda: _ratio(stature(), head())),
+        ("eye_line", True, lambda: _ratio(y["chin"] - y["eyes"], head())),
+        ("mouth_line", True, lambda: _ratio(y["chin"] - y["mouth"], head())),
+        ("leg_length", True, lambda: _ratio(y["sole"] - y["hip.L"], stature())),
+        ("leg_over_torso", True, lambda: _ratio(y["sole"] - y["hip.L"], y["hip.L"] - y["neck"])),
+        ("thigh_over_shin", frontal, lambda: _ratio(span("hip.L", "knee.L"), span("knee.L", "ankle.L"))),
+        ("shoulder_width", frontal, lambda: _ratio(width("shoulder.L", "shoulder.R"), head())),
+        ("upper_arm", frontal, lambda: _ratio(span("shoulder.L", "elbow.L"), head())),
+        ("forearm", frontal, lambda: _ratio(span("elbow.L", "wrist.L"), head())),
+        ("hand", frontal, lambda: _ratio(span("wrist.L", "tip.L"), head())),
+        ("arm_angle", frontal, shoulder_angle),
+        ("foot", view == "side", lambda: _ratio(width("heel", "toe"), head())),
+        ("eye_spacing_over_height", view == "front", lambda: _ratio(width("eye.L", "eye.R"), y["chin"] - y["eyes"])),
+        (
+            "shoulder_over_neck_ankle",
+            frontal,
+            lambda: _ratio(width("shoulder.L", "shoulder.R"), y["ankle.L"] - y["neck"]),
+        ),
+    ]
+    return _read(metrics, _standard(profile)) if view != "top" else {}
+
+
+def _read(metrics: Sequence[tuple[str, bool, Callable[[], float]]], bands: Mapping[str, Any]) -> dict[str, Any]:
+    readings: dict[str, Any] = {}
+    for name, applicable, read in metrics:
+        if not applicable:
+            continue
+        item = bands.get(name)
+        try:
+            value = read()
+        except KeyError:
+            readings[name] = {"status": "unknown"}
+            continue
+        status = "unrated"
+        if item:
+            low, high = item["band"]
+            status = "inside" if low <= value <= high else "outside"
+        readings[name] = {"value": value, "status": status, "band": item["band"] if item else None}
+    return readings
+
+
+@dataclass(frozen=True)
+class Drawing:
+    view: str
+    frame: Frame
+    pixels: Mapping[str, XY]
+
+
+def compare(drawings: Mapping[str, Drawing], marks: Mapping[str, XYZ], *, tolerance_m: float) -> dict[str, Any]:
+    """Compare corresponding points across scales. All residuals in metres, plus per-image pixels."""
+    if not drawings or not marks or not math.isfinite(tolerance_m) or tolerance_m < 0:
+        msg = "Expected drawings, landmarks and a non-negative tolerance in metres"
+        raise ValueError(msg)
+    result: dict[str, Any] = {}
+    for key, point in marks.items():
+        by_view: dict[str, Any] = {}
+        errors = []
+        heights = []
+        for label, drawing in drawings.items():
+            frame = drawing.frame
+            xy = frame.project(drawing.view, point)
+            if key not in drawing.pixels:
+                by_view[label] = {"status": "unknown"}
+                continue
+            x, y = drawing.pixels[key]
+            if not (0 <= x <= frame.size[0] and 0 <= y <= frame.size[1]):
+                msg = f"{label}/{key} outside frame"
+                raise ValueError(msg)
+            delta = (x - xy[0], y - xy[1])
+            error = math.hypot(*delta) / frame.px_per_m
+            errors.append(error)
+            if drawing.view != "top":
+                heights.append(frame.center[1] + (frame.size[1] / 2 - y) / frame.px_per_m)
+            by_view[label] = {
+                "delta_px": delta,
+                "error_m": error,
+                "status": "inside" if error <= tolerance_m else "outside",
+            }
+        result[key] = {
+            "views": by_view,
+            "observed": len(errors),
+            "worst_m": max(errors, default=None),
+            "height_spread_m": max(heights) - min(heights) if len(heights) > 1 else None,
+        }
+    return result
+
+
+@dataclass(frozen=True)
+class Registration:
+    scale: float
+    shift: XY
+
+    def apply(self, point: XY) -> XY:
+        return self.scale * point[0] + self.shift[0], self.scale * point[1] + self.shift[1]
+
+
+def register(source: Mapping[str, XY], destination: Mapping[str, XY]) -> Registration:
+    """Least-squares scale and translation from shared anchors. Check other marks afterwards."""
+    keys = sorted(source.keys() & destination.keys())
+    if len(keys) < _MIN_ANCHORS:
+        msg = "Need two or more common anchors"
+        raise ValueError(msg)
+    src, dst = (np.array([points[k] for k in keys], dtype=float) for points in [source, destination])
+    p, q = src.mean(axis=0), dst.mean(axis=0)
+    scale = _ratio(float(((src - p) * (dst - q)).sum()), float(((src - p) ** 2).sum()))
+    if scale <= 0:
+        msg = "Check for mirrored or collapsed anchors"
+        raise ValueError(msg)
+    x, y = q - scale * p
+    return Registration(scale, (float(x), float(y)))
