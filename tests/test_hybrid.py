@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import BONES, META, PNG_MAGIC, humanoid, validate
+from tests.helpers import BONES, META, PNG_MAGIC, VRM_FILES, humanoid, validate
 from tests.test_shading import ALBEDO, QUAD, png
 
 PLANE = QUAD.replace(uvs=[[0, 0], [1, 0], [0, 1], [1, 1]], material="surface")
@@ -140,22 +140,23 @@ def test_eye_layers_stencil_and_low_opacity_blend() -> None:
     eye = sample(
         channels={"eye.layer": {"value": "iris"}, "eye.see_through_hair": {"value": 1}, "eye.screen": {"value": 1}}
     )
-    behind = draw(eye)
+    soft = KEY | {"ambient": {"color": [1, 1, 1], "intensity": 0.15}}
+    behind = draw(eye, lighting=soft)
     assert behind.channels["linear"][15, 17, 0] > 1
     hair = {"pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 1]}, "toon": {"class": "hair"}}
     cover = eye.with_material("hair", hair).with_part(
         "hair", PLANE.replace(positions=PLANE.positions + np.array([0, 0, 0.01]), material="hair")
     )
-    assert draw(cover).channels["linear"][24, 24, 0] > 0.85
+    assert draw(cover, lighting=soft).channels["linear"][24, 24, 0] > 0.85
     other = cover.with_material("hair", hair | {"toon": {"class": "hair", "channels": {"stencil_bit": {"value": 1}}}})
-    assert draw(other).channels["linear"][24, 24, 0] == 0
+    assert draw(other, lighting=soft).channels["linear"][24, 24, 0] == 0
     shadow = {
         "alphaMode": "BLEND",
         "pbrMetallicRoughness": {"baseColorFactor": [0, 0, 0, 0.25]},
         "toon": {"class": "eye", "channels": {"eye.layer": {"value": "lid_shadow"}}},
     }
     layered = cover.with_material("hair", shadow)
-    r = draw(layered)
+    r = draw(layered, lighting=soft)
     assert r.channels["linear"][24, 24, 0] == pytest.approx(0.75 * behind.channels["linear"][24, 24, 0], abs=0.002)
     assert r.channels["id"][24, 24, 0] == 1
 
@@ -215,7 +216,11 @@ def test_oblique_iris_parallax_and_highlight_motion() -> None:
             "toon": {"channels": {"eye.layer": {"value": "iris"}, "eye.depth": {"value": 0.22}, **channels}},
         }
         r = kata.render(
-            c.with_material("surface", mat), "yaw_p45", lighting=KEY | {"time": time}, size=(48, 48), backend="cpu"
+            c.with_material("surface", mat),
+            "yaw_p45",
+            lighting=KEY | {"time": time, "ambient": {"color": [1, 1, 1], "intensity": 0.15}},
+            size=(48, 48),
+            backend="cpu",
         )
         return float(r.channels["linear"][24, 24, 0])
 
@@ -262,3 +267,64 @@ def test_present_is_separate_and_variants_share_each_camera() -> None:
     assert struct.unpack_from(">II", sheet, 16) == (192, 96)
     assert report["columns"] == ["reference", "current", "alternative", "difference"]
     assert len(report["cameras"]) == 2
+
+
+def test_chart_names_are_private_and_regeneration_reuses_the_uv() -> None:
+    c = sample().with_material("panel.face", {"doubleSided": True}).with_image("panel.threshold", ALBEDO, "image/png")
+    first = kata.face_threshold(c, "panel", settings={"resolution": 32})
+    second = kata.face_threshold(first, "panel", settings={"resolution": 64})
+    assert second.images["panel.threshold"] == c.images["panel.threshold"]
+    assert second.materials["panel.face"] == c.materials["panel.face"]
+    assert set(first.images) == set(second.images)
+    assert first.part("panel").material == second.part("panel").material == "panel.face.2"
+    assert first.images["panel.threshold.2"] != second.images["panel.threshold.2"]
+
+
+@pytest.mark.parametrize("alpha", ["BLEND", "MASK"])
+def test_motion_transports_highlight_opacity_without_changing_picking(alpha: str) -> None:
+    stripe = png([[(255, 255, 255, 255 if i == 2 else 0) for i in range(8)]])
+    c = sample().with_image("stripe", stripe, "image/png")
+    texture = {"image": "stripe", "extensions": {"KHR_texture_transform": {"offset": [0.125, 0]}}}
+    mat = {"alphaMode": alpha, "pbrMetallicRoughness": {"baseColorTexture": texture}}
+
+    def render(follow: str) -> kata.Render:
+        channels = {
+            "eye.layer": {"value": "highlight"},
+            "eye.highlight_follow": {"value": follow},
+            "eye.travel": {"value": 0.25},
+        }
+        lighting = KEY | {
+            "ambient": {"color": [1, 1, 1], "intensity": 0.15},
+            "lights": [KEY["lights"][0] | {"direction": [1, 0, 0]}],
+        }
+        return draw(c.with_material("surface", mat | {"toon": {"channels": channels}}), lighting=lighting)
+
+    fixed, moving = render("bone"), render("light")
+    np.testing.assert_array_equal(fixed.channels["id"], moving.channels["id"])
+    left = np.flatnonzero(fixed.channels["linear"][24, :, 0] > 0.75)
+    right = np.flatnonzero(moving.channels["linear"][24, :, 0] > 0.75)
+    assert left.mean() == pytest.approx(9, abs=1)
+    assert right.mean() - left.mean() == pytest.approx(11, abs=1)
+
+
+def test_eye_takes_ambient_only_and_an_overlay_starts_hidden() -> None:
+    eye = sample(channels={"eye.layer": {"value": "sclera"}})
+    assert draw(eye).channels["linear"][24, 24, 0] == 0
+    dim = KEY | {"ambient": {"color": [1, 0.5, 0.25], "intensity": 0.075}}
+    np.testing.assert_allclose(draw(eye, lighting=dim).channels["linear"][24, 24, :3], [0.5, 0.25, 0.125], atol=0.002)
+    overlay = sample(channels={"eye.layer": {"value": "overlay"}})
+    assert draw(overlay, lighting=dim).channels["color"][24, 24, 0] == 102
+    on = sample(channels={"eye.layer": {"value": "overlay"}, "eye.visible": {"value": True}})
+    assert draw(on, lighting=dim).channels["color"][24, 24, 0] > 102
+    with pytest.raises(ValueError, match="stencil_bit"):
+        sample(channels={"stencil_bit": {"value": 8}})
+
+
+@pytest.mark.local_resource
+@pytest.mark.parametrize("file", VRM_FILES, ids=[file.stem for file in VRM_FILES])
+def test_real_character_preview_matches_exported_materials_in_both_profiles(file: Path) -> None:
+    c, _ = kata.load(file)
+    for profile in ("vrm1", "gltf"):
+        _, report = kata.export_preview(c, profile, "front", size=(192, 256), backend="cpu", meta=META)
+        assert not any(report["materials"]["preview_to_readback"].values())
+        assert report["preview_to_readback_pixels"] == 0

@@ -511,12 +511,12 @@ pub const OPS: &[OpSpec] = &[
             param(
                 "material",
                 "glTF PBR fields plus a toon object, the KATA_materials_toon extension: {class, channels: {NAME: {value, \
-                 baseTint, texture, component, scale, offset}}, ramp: {stops: [{at, color: CHANNEL}], interpolation: \
-                 linear | smooth | step}, outline: {mode: none | hull, width, unit: screen_ratio | world_mm}}. \
+                 baseTint, texture, component, scale, offset}}, ramp: {stops: [{at, color: CHANNEL, cool: CHANNEL}], rows: \
+                 {ID: {stops, interpolation}}, interpolation: linear | smooth | step}, outline: {mode: none | hull, width, unit: screen_ratio | world_mm}}. \
                  Channel names, types, ranges, units, defaults and texture encodings are \
                  default_standard()[\"materials\"]; your own channels start with studio.; a channel's value is its \
                  constant, baseTint multiplies the base colour, a texture decodes as sample * scale + offset. \
-                 Textures are {image: NAME, texCoord, sampler: {magFilter, minFilter, wrapS, wrapT}}. A channel or \
+                 Textures are {image: NAME, texCoord, extensions: {KHR_texture_transform}, sampler: {magFilter, minFilter, wrapS, wrapT}}. A channel or \
                  ramp the material leaves out takes its class's value, then the registry default (ramp stops -0.1 \
                  shade, 0.1 base). A core field you leave out takes the initial value of a new material: \
                  baseColorFactor [1,1,1,1], metallicFactor 0, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode \
@@ -676,7 +676,8 @@ pub const OPS: &[OpSpec] = &[
                  program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
                  under it], highlight: [check findings to colour by kind, with a legend], lighting: as the lighting \
                  argument, outline: {unit: screen_ratio | world_mm, scale}, how this camera will scale outline \
-                 widths, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, sigma in px, strength}}}, or {base: NAME, ...fields to change}; geometry \
+                 widths, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
+                 sigma in px, strength}}}, or {base: NAME, ...fields to change}; geometry \
                  nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
                  the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
                  judging a character, lit by the character lighting",

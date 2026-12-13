@@ -64,7 +64,8 @@ struct ShadingContext {
 }
 
 struct ShadeResult {
-    // linear HDR colour and opacity; opacity counts for BLEND materials only
+    // Linear HDR colour and opacity. displacedAlpha applies the cutout test to this opacity,
+    // so a resampled highlight can move past its original boundary without changing picking.
     color: vec3<f32>,
     alpha: f32,
 }

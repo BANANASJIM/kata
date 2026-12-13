@@ -2,6 +2,7 @@
   "abi": "kata.shading/1",
   "name": "hybrid",
   "source": "hybrid.wgsl",
+  "displacedAlpha": true,
   "inputs": {
     "metallic_roughness": {"semantic": "metallic_roughness", "type": "vec3", "default": [1, 1, 1]},
     "normal": {"semantic": "normal", "type": "vec3", "default": [0.5, 0.5, 1]},
@@ -86,6 +87,7 @@
     "debug": {"type": "u32", "default": 0},
     "band_tilt": {"type": "f32", "default": 0.032},
     "band_follow": {"type": "f32", "default": 0.04},
+    "eye_ambient": {"type": "f32", "default": 0.15},
     "eye_white": {"type": "f32", "default": 1.0},
     "screen_center": {"type": "vec2", "default": [0.36, 0.31]},
     "screen_size": {"type": "f32", "default": 0.1},

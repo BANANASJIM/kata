@@ -64,6 +64,9 @@ pub struct Manifest {
     pub passes: Vec<Pass>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub raw: bool,
+    /// Let the surface entry move a cutout or a translucent texel with its colour.
+    #[serde(default, rename = "displacedAlpha", skip_serializing_if = "std::ops::Not::not")]
+    pub displaced_alpha: bool,
 }
 
 /// A material channel the program reads through `read_<name>(uv)`.
@@ -208,7 +211,7 @@ impl Program {
     }
 
     pub(crate) fn pass(&self, id: &str) -> Option<&Pass> {
-        self.manifest.passes.iter().find(|pass| pass.id == id)
+        self.manifest.passes.iter().skip(1).find(|pass| pass.id == id)
     }
 
     /// # Errors
@@ -275,18 +278,28 @@ fn prelude(manifest: &Manifest, active: Option<&BTreeSet<String>>) -> String {
 }
 
 fn fragments(manifest: &Manifest) -> String {
-    let hull = if manifest.passes.iter().any(|p| p.id == "hull") {
+    let hull = if manifest.passes.iter().skip(1).any(|p| p.id == "hull") {
         include_str!("hull.wgsl")
     } else {
         ""
     };
     std::iter::once(hull.to_owned())
-        .chain(manifest.passes.iter().map(|pass| {
+        .chain(manifest.passes.iter().enumerate().map(|(index, pass)| {
+            // A single-pass kata.shading/1 manifest can give its surface any id.
+            let id = if index == 0 { "surface" } else { &pass.id };
             COLOR_PASS
                 .replace("ENTRY", &pass.entry)
-                .replace("kata_color", &format!("kata_{}", pass.id))
-                .replace("IS_HULL", if pass.id == "hull" { "true" } else { "false" })
-                .replace("IS_SURFACE", if pass.id == "surface" { "true" } else { "false" })
+                .replace("kata_color", &format!("kata_{id}"))
+                .replace("IS_HULL", if id == "hull" { "true" } else { "false" })
+                .replace("IS_SURFACE", if index == 0 { "true" } else { "false" })
+                .replace(
+                    "MOVE_ALPHA",
+                    if index == 0 && manifest.displaced_alpha {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                )
         }))
         .collect()
 }
@@ -416,7 +429,8 @@ fn check_passes(manifest: &Manifest) -> Result<(), (String, String)> {
             return fail(format!("/passes/{index}/id"), format!("duplicate pass {}", pass.id));
         }
     }
-    if manifest.passes.first().is_none_or(|p| p.id != "surface")
+    if manifest.passes.is_empty()
+        || (manifest.passes.len() > 1 && manifest.passes[0].id != "surface")
         || manifest
             .passes
             .iter()

@@ -1,7 +1,6 @@
 //! A face chart stays attached to the head under skinning and morphs.
 //!
-//! Each yaw
-//! defines a binary shadow to one side of a contour. Interpolate its signed
+//! Each yaw defines a binary shadow to one side of a contour. Interpolate its signed
 //! distance to the next contour to get the light angle at the zero crossing.
 use glam::Vec3;
 use kata_model::Mesh;

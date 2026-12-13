@@ -135,7 +135,7 @@ fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32
         base = vec4<f32>(base.rgb*read_eye_lid_color(uv),base.a);
     }
     let peak = max(ctx.ambient.x,max(ctx.ambient.y,ctx.ambient.z));
-    let tint = select(vec3<f32>(1.0),ctx.ambient/max(peak,1e-6),peak>0.0);
+    let tint = ctx.ambient/max(peak,params.eye_ambient);
     var rgb = base.rgb * params.eye_white * tint;
     if layer == eye_layer_iris || layer == eye_layer_highlight {
         rgb += cap*mask;

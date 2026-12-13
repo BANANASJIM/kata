@@ -1,19 +1,25 @@
 //! Shading programs: the ABI, the built-in programs, and checking an agent's own.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
-use kata_view::{ABI, ABI_SOURCE, LIGHTS, Program};
+use kata_model::{
+    Attribute, CHARACTER_TY, ChannelValue, EDIT_TY, Image, JSON_TY, OpSpec, Param, PartTree, Sampler, TextureRef, Ty,
+    Wrap,
+};
+use kata_view::{ABI, ABI_SOURCE, Aim, LIGHTS, LightingChoice, Program, Recipe, Tile, threshold};
 use serde_json::{Map, Value, json};
 
-use crate::spec::{op, param};
-use crate::{Error, RECIPES, bundled};
+use crate::spec::{CHARACTER, MAPPING, PATH, op, param};
+use crate::{
+    Edit, Error, Overrides, RECIPES, Receipt, bundled, input, part, view_through, with_image, with_material, with_part,
+};
 
 pub const PROGRAM_TY: Ty = Ty::Object("ShadingProgram");
 
 pub const DEFAULT_SHADING: OpSpec = op(
     "default_shading",
-    "The shading ABI and the built-in programs written against it: {abi, abi_source: the WGSL declarations every \
+    "Returns debug effect names, face chart and sweep defaults, plus the shading ABI and programs {abi, abi_source: the WGSL declarations every \
      program sees (LIGHTS is the light count, lights), lights, default: the program render uses, programs: {name: \
      {manifest, source}}}. A program defines fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult; \
      the built-ins are examples on the same ABI, to copy and change",
@@ -29,7 +35,10 @@ const MANIFEST: Param = param(
      name, source: the WGSL file name, used in diagnostics, inputs: {name: {semantic: a registry channel or your \
      own (studio.*), type: f32 | vec2 | vec3 | vec4 | u32 | i32 | bool, default (required where the registry has \
      none), range, and for your own channels colorSpace, component, sampling}}, params: {name: {type, default}}, \
-     passes: [{id, entry}] starting with surface, optional hull (also defines extrude(uv0,uv1) returning width and depth offset), cornea and reveal. Read input with read_<name>(uv_<name>(g)), presence with has_<name>(), a param with params.<name>. raw uses float32 with no blending",
+     passes: [{id, entry}] starting with surface, optional hull (also defines extrude(uv0,uv1) returning width \
+     and depth offset), cornea and reveal. Read input with read_<name>(uv_<name>(g)), presence with has_<name>(), \
+     a param with params.<name>. displacedAlpha tests output alpha for a resampled cutout or BLEND. raw uses \
+     float32 with no blending",
 )
 .of(Ty::Union(&[Ty::File, Ty::Object("Manifest")]));
 const SOURCE: Param = param(
@@ -93,11 +102,6 @@ pub fn load_file(manifest: &Path) -> Result<Program, Error> {
     Ok(Program::load(&value, &source)?)
 }
 
-use crate::spec::{CHARACTER, MAPPING, PATH};
-use crate::{Edit, Overrides, Receipt, input, part, view_through, with_image, with_material, with_part};
-use kata_model::{Attribute, ChannelValue, EDIT_TY, Image, PartTree, Sampler, TextureRef, Wrap};
-use kata_view::{Aim, LightingChoice, Recipe, Tile, threshold};
-
 const SWEEP: &str = include_str!("../../../assets/shading/sweep.json");
 const RECIPE: Param =
     param("recipe", "fixed camera recipe name or value, as for render").of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]));
@@ -111,20 +115,80 @@ const BACKEND: Param = param("backend", "same Vulkan backend as render")
     .optional()
     .keyword();
 
-pub const FACE_THRESHOLD: OpSpec=op(
+const SHEET_RESULT: Ty = Ty::Tuple(&[Ty::Bytes, JSON_TY]);
+const SHEET_ERRORS: &[&str] = &["invalid_input", "render", "bundled_data", "unknown_name"];
+
+pub const FACE_THRESHOLD: OpSpec = op(
     "face_threshold",
-    "Generate a linear 16-bit angular shadow map and bind a private face material. Keeps the original UV chart and other users of the material.",
-    &[CHARACTER,PATH,param("settings","Override default_shading()['face']. contours are [absolute yaw degrees, shadow edge in half widths from the nose]. nose is a landmark name, nose_height its fallback fraction from the bottom. nose_radius, nose_shadow and cheek shape the boundary. resolution is the PNG side in pixels.").of(Ty::Object("FaceThreshold")).optional().keyword()],
-    &["parts","images","materials"]
-).returns(EDIT_TY).errors(&["unknown_part","invalid_input","render","bundled_data"]);
+    "Generate a linear 16-bit angular shadow map on a free UV set and bind a private face material. \
+     Keeps existing UVs and other users of the material. The receipt gives settings and binding.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "settings",
+            "Override default_shading()['face']. contours are [absolute yaw degrees, shadow edge in half widths \
+             from the nose]. nose is a landmark name, nose_height its fallback fraction from the bottom. \
+             nose_radius, nose_shadow and cheek shape the boundary. detail controls lip and nose accents. \
+             resolution is the PNG side in pixels.",
+        )
+        .of(Ty::Object("FaceThreshold"))
+        .optional()
+        .keyword(),
+    ],
+    &["<path>/*", "images/<name>/*", "materials/<name>/*"],
+)
+.returns(EDIT_TY)
+.errors(&["unknown_part", "invalid_input", "render", "bundled_data"]);
 
-pub const OUTLINE_NORMALS:OpSpec=op("outline_normals","Bake angle-weighted normals across equal positions in one part. Optional region multipliers write _KATA_OUTLINE_WIDTH, smallest wins at shared vertices.",
-    &[CHARACTER,PATH,param("widths","region to width multiplier. None preserves existing widths").of(Ty::Map(&Ty::Float)).unit("ratio").optional().keyword()],&["parts"]
-).returns(EDIT_TY).errors(&["unknown_part","invalid_input"]);
+pub const OUTLINE_NORMALS: OpSpec = op(
+    "outline_normals",
+    "Bake angle-weighted normals across equal positions in one part. Region multipliers write \
+     _KATA_OUTLINE_WIDTH. The smallest wins at shared vertices.",
+    &[
+        CHARACTER,
+        PATH,
+        param("widths", "region to width multiplier. None preserves existing widths")
+            .of(Ty::Map(&Ty::Float))
+            .unit("ratio")
+            .optional()
+            .keyword(),
+    ],
+    &["<path>/attributes.*", "<path>/source"],
+)
+.returns(EDIT_TY)
+.errors(&["unknown_part", "invalid_input"]);
 
-pub const LIGHT_SWEEP:OpSpec=op("light_sweep","Return (PNG contact sheet, report) for a fixed camera with one row per pitch. The shadow fraction is mean hybrid shadow weight on visible pixels of path.",
-    &[CHARACTER,PATH,RECIPE,SIZE,BACKEND,MAPPING.optional().keyword(),param("settings","Override default_shading()['sweep'] with yaw and pitch lists in degrees, lighting rig name or value, size. The first light rotates.").of(Ty::Object("LightSweep")).optional().keyword()],
-    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["unknown_part","invalid_input","render","bundled_data","unknown_name"]);
+pub const LIGHT_SWEEP: OpSpec = op(
+    "light_sweep",
+    "Return (PNG contact sheet, report) for a fixed camera with one row per pitch. The shadow fraction is \
+     mean hybrid shadow weight on visible pixels of path.",
+    &[
+        CHARACTER,
+        PATH,
+        RECIPE,
+        SIZE,
+        BACKEND,
+        MAPPING.optional().keyword(),
+        param(
+            "settings",
+            "Override default_shading()['sweep'] with yaw and pitch lists in degrees, lighting rig name \
+             or value, size. The first light rotates.",
+        )
+        .of(Ty::Object("LightSweep"))
+        .optional()
+        .keyword(),
+    ],
+    &[],
+)
+.returns(SHEET_RESULT)
+.errors(&[
+    "unknown_part",
+    "invalid_input",
+    "render",
+    "bundled_data",
+    "unknown_name",
+]);
 
 fn settings(data: &str, overrides: Option<Map<String, Value>>) -> Result<Value, Error> {
     let mut result: Map<_, _> = bundled("shading", data)?;
@@ -132,13 +196,23 @@ fn settings(data: &str, overrides: Option<Map<String, Value>>) -> Result<Value, 
     Ok(Value::Object(result))
 }
 
+fn private_name<T>(library: &BTreeMap<String, T>, base: String) -> String {
+    if !library.contains_key(&base) {
+        return base;
+    }
+    (2..=library.len() + 1)
+        .map(|i| format!("{base}.{i}"))
+        .find(|n| !library.contains_key(n))
+        .expect("finite library")
+}
+
 pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String, Value>>) -> Result<Edit, Error> {
     let mut mesh = part(tree, path)?.clone();
     let options = settings(threshold::FACE, overrides)?;
     let face: threshold::Face = crate::modeling::typed("settings", &options)?;
     let (uv, png) = face.chart(&mesh)?;
-    let image_name = format!("{path}.threshold");
-    let name = format!("{path}.face");
+    let image_key = format!("{path}.threshold");
+    let material_key = format!("{path}.face");
     let mut material = mesh
         .material
         .as_ref()
@@ -150,7 +224,27 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
         .channels
         .get("face.threshold")
         .and_then(|c| c.texture.as_ref())
-        .filter(|t| t.image == image_name);
+        .filter(|t| {
+            t.image.starts_with(&image_key) && mesh.material.as_ref().is_some_and(|n| n.starts_with(&material_key))
+        });
+    let reusable = generated.is_some() && tree.parts.values().filter(|m| m.material == mesh.material).count() == 1;
+    let name = mesh
+        .material
+        .clone()
+        .filter(|_| reusable)
+        .unwrap_or_else(|| private_name(&tree.materials, material_key));
+    let image_name = generated
+        .filter(|t| {
+            reusable
+                && tree
+                    .materials
+                    .values()
+                    .flat_map(kata_model::Material::textures)
+                    .filter(|r| r.image == t.image)
+                    .count()
+                    == 1
+        })
+        .map_or_else(|| private_name(&tree.images, image_key), |t| t.image.clone());
     let coord = generated
         .and_then(|t| t.tex_coord)
         .unwrap_or_else(|| u32::from(mesh.uvs.is_some()));
@@ -214,11 +308,7 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
     Ok(receipt.into_edit(after))
 }
 
-pub fn outline_normals(
-    tree: &PartTree,
-    path: &str,
-    widths: Option<std::collections::BTreeMap<String, f32>>,
-) -> Result<Edit, Error> {
+pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<String, f32>>) -> Result<Edit, Error> {
     let mut mesh = part(tree, path)?.clone();
     let normals = kata_view::smooth_normals(&mesh.positions, &mesh.indices);
     mesh.attributes.insert(
@@ -327,10 +417,27 @@ pub fn light_sweep(
     ))
 }
 
-pub const EXPORT_PREVIEW:OpSpec=op("export_preview",
-    "Compare native, mapped materials and a reloaded export in the target rest pose, left to right. Returns (PNG, report) with the manifest, material changes, import losses and pixel differences. The source sets the camera.",
-    &[CHARACTER,param("profile","vrm1, gltf or a VRM profile file, as for export").of(Ty::Str),RECIPE,SIZE,BACKEND,MAPPING.optional().keyword(),param("meta","profile metadata as for export").of(Ty::Object("Meta")).optional().keyword()],
-    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["invalid_input","render","bundled_data","unknown_name","gltf"]);
+pub const EXPORT_PREVIEW: OpSpec = op(
+    "export_preview",
+    "Compare native, mapped materials and a reloaded export in the target rest pose, left to right. \
+     Returns (PNG, report) with the manifest, material changes, import losses and pixel differences. \
+     The source sets the camera.",
+    &[
+        CHARACTER,
+        param("profile", "vrm1, gltf or a VRM profile file, as for export").of(Ty::Str),
+        RECIPE,
+        SIZE,
+        BACKEND,
+        MAPPING.optional().keyword(),
+        param("meta", "profile metadata as for export")
+            .of(Ty::Object("Meta"))
+            .optional()
+            .keyword(),
+    ],
+    &[],
+)
+.returns(SHEET_RESULT)
+.errors(&["invalid_input", "render", "bundled_data", "unknown_name", "gltf"]);
 
 pub fn export_preview(
     tree: &PartTree,
@@ -372,13 +479,37 @@ pub fn export_preview(
     Ok((kata_view::sheet(&tiles, tiles.len(), 0)?, report))
 }
 
-pub const SHADING_SHEET:OpSpec=op("shading_sheet",
-    "One locked camera per view. Each row shows reference, current, variants by name, and absolute current/reference RGB difference. Returns (PNG, report).",
-    &[CHARACTER,param("reference","character setting each camera").of(CHARACTER_TY),
-    param("views","recipe names or values, one per row").of(Ty::List(&Ty::Union(&[Ty::Str,Ty::Object("Recipe")]))),
-    param("variants","named characters with alternative materials, geometry, poses or expressions").of(Ty::Map(&CHARACTER_TY)).optional().keyword(),
-    SIZE,BACKEND,MAPPING.optional().keyword(),param("channel","color for material review (default), present for final display").of(Ty::Choice(&["color","present"])).optional().keyword()],
-    &[]).returns(Ty::Tuple(&[Ty::Bytes,JSON_TY])).errors(&["invalid_input","render","bundled_data","unknown_name"]);
+pub const SHADING_SHEET: OpSpec = op(
+    "shading_sheet",
+    "One locked camera per view. Each row shows reference, current, variants by name, and absolute \
+     current/reference RGB difference. Returns (PNG, report).",
+    &[
+        CHARACTER,
+        param("reference", "character setting each camera").of(CHARACTER_TY),
+        param("views", "recipe names or values, one per row")
+            .of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))),
+        param(
+            "variants",
+            "named characters with alternative materials, geometry, poses or expressions",
+        )
+        .of(Ty::Map(&CHARACTER_TY))
+        .optional()
+        .keyword(),
+        SIZE,
+        BACKEND,
+        MAPPING.optional().keyword(),
+        param(
+            "channel",
+            "color for material review (default), present for final display",
+        )
+        .of(Ty::Choice(&["color", "present"]))
+        .optional()
+        .keyword(),
+    ],
+    &[],
+)
+.returns(SHEET_RESULT)
+.errors(SHEET_ERRORS);
 
 pub fn shading_sheet(
     tree: &PartTree,

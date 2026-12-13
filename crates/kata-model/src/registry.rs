@@ -205,6 +205,12 @@ impl Registry {
                 } else if !def.ty.fits(value) {
                     return Err(format!("{pointer}: expected {:?}, got {value}", def.ty));
                 }
+                if !def.choices.is_empty() && value.as_u64().is_some_and(|n| n >= def.choices.len() as u64) {
+                    return Err(format!(
+                        "{pointer}: expected one of {}, got {value}",
+                        def.choices.join(", ")
+                    ));
+                }
                 if let Some([low, high]) = def.range {
                     let outside = value
                         .as_f64()
