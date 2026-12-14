@@ -89,12 +89,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     read_file_extras(&document, &mut tree, &mut report)?;
     vrm::constraint::read(&root, &parts.joints, &mut tree.relations.drivers, &mut report);
     for node in document.nodes() {
-        let extras = kata_extras(node.extras())?;
-        if extras.is_none() && node.extras().is_some() {
-            report
-                .losses
-                .push(format!("dropped non-Kata extras of node {}", label(&node)));
-        }
+        let extras = read_node_extras(&node, &mut report)?;
         if joints.contains(&node.index()) {
             continue;
         }
@@ -151,6 +146,16 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         tree.mapping = edge.semantics(&parts, &tree, &mut report);
     }
     Ok((tree, report))
+}
+
+fn read_node_extras(node: &Node, report: &mut Report) -> Result<Option<KataExtras>, Error> {
+    let extras = kata_extras(node.extras())?;
+    if extras.is_none() && node.extras().is_some() {
+        report
+            .losses
+            .push(format!("dropped non-Kata extras of node {}", label(node)));
+    }
+    Ok(extras)
 }
 
 fn remap_skin(part: &mut Mesh, remap: Option<&[u16]>, path: &SemanticPath, report: &mut Report) -> Result<(), Error> {

@@ -241,7 +241,17 @@ pub fn vrm(
         "humanoid": {"humanBones": human_bones},
         "expressions": expressions,
     }});
-    let used = built.root["extensionsUsed"].take();
+    vrm_extensions(&mut built.root, &stripped);
+    Ok(Distribution {
+        bytes: built.to_glb()?,
+        native,
+        target,
+        manifest,
+    })
+}
+
+fn vrm_extensions(root: &mut Value, tree: &PartTree) {
+    let used = root["extensionsUsed"].take();
     let used: BTreeSet<&str> = used
         .as_array()
         .into_iter()
@@ -249,22 +259,15 @@ pub fn vrm(
         .filter_map(Value::as_str)
         .filter(|name| *name != gltf::TOON)
         .chain([VRM])
-        .chain((!target.relations.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
+        .chain((!tree.relations.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
         .chain(
-            stripped
-                .materials
+            tree.materials
                 .values()
                 .any(|material| material.toon.is_some())
                 .then_some(gltf::MTOON),
         )
         .collect();
-    built.root["extensionsUsed"] = json!(used);
-    Ok(Distribution {
-        bytes: built.to_glb()?,
-        native,
-        target,
-        manifest,
-    })
+    root["extensionsUsed"] = json!(used);
 }
 
 fn faces_backward(

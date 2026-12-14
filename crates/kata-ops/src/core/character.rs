@@ -43,10 +43,11 @@ const NAME: Param = param("name", "name of the material or image").of(Ty::Str);
 const MAPPING_VALUE: Param = param("mapping", mapping_shape!()).of(Ty::Object("Mapping"));
 const RELATIONS: Param = param(
     "relations",
-    "{allowed_contacts: [{a: PATH, b: PATH}], rigid_attachments: [{part: PATH, region: NAME (optional), joint: \
-     JOINT, tolerance: meters}]}; an allowed contact covers every part at or under a and b, a part with itself \
-     included; a rigid attachment's drift is measured on skinning alone, so morphs of the pose move where it is \
-     expected too",
+    "allowed_contacts [{a,b}] cover both paths and descendants, including self contact. \
+     rigid_attachments [{part,region?,joint,tolerance}] measure skin drift in meters after morphs. \
+     drivers map destination joint to {source,weight,roll?} for local rest-relative rotation. \
+     Weight is in [0,1]. Set roll to X, Y or Z for twist about a local destination axis. \
+     couplings map control names to the grid and chain described by rig_pose.",
 )
 .of(Ty::Object("Relations"));
 
