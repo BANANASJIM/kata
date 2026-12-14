@@ -6,6 +6,7 @@ pub(super) struct Hinge {
     pub(super) ids: [usize; 4],
     pub(super) rest: f32,
     pub(super) weight: f32,
+    pub(super) release: f32,
 }
 
 fn measure([a, b, c, d]: [Vec3; 4]) -> Option<(f32, [Vec3; 4])> {
@@ -23,36 +24,50 @@ fn measure([a, b, c, d]: [Vec3; 4]) -> Option<(f32, [Vec3; 4])> {
 
 pub(super) fn build(a: &Assembly, draft: &Draft) -> Vec<Hinge> {
     let mut hinges = Vec::new();
-    for (id, folds) in &a.construction {
-        let Some(pleat) = &draft.panels[id].pleat else { continue };
-        if pleat.press == 0. {
-            continue;
+    let mut press = |line: &[usize], stride: usize, stiffness: f32, memory: f32, release: Option<[f32; 2]>| {
+        if stiffness == 0. {
+            return;
         }
-        for line in &folds.creases {
-            for pair in line.windows(2) {
-                // The strip triangulation uses the top-right to bottom-left diagonal.
-                let (i, j) = (pair[0], pair[1]);
-                let vertices = [i, j, i + 1, j - 1];
-                if let Some((angle, _)) = measure(vertices.map(|v| a.strip.positions[v].into())) {
-                    let aspect = a.rest[i].distance(a.rest[j]) / a.rest[i - 1].distance(a.rest[i + 1]);
-                    hinges.push(Hinge {
-                        ids: vertices.map(|v| a.leader[v]),
-                        rest: angle * pleat.memory,
-                        weight: (pleat.press * 2. * aspect).sqrt(),
-                    });
-                }
+        let mut distance = 0.;
+        for pair in line.windows(2) {
+            // The strip diagonal runs from top right to bottom left.
+            let (i, j) = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+            let vertices = [i, j, i + stride, j - stride];
+            let length = a.rest[i].distance(a.rest[j]);
+            if let Some((angle, _)) = measure(vertices.map(|v| a.strip.positions[v].into())) {
+                let aspect = length / a.rest[i - stride].distance(a.rest[i + stride]);
+                let fraction = release.map_or(0., |[lo, hi]| {
+                    ((length.mul_add(0.5, distance) - lo) / (hi - lo)).clamp(0., 1.)
+                });
+                let rest = angle * memory;
+                hinges.push(Hinge {
+                    ids: vertices.map(|v| a.leader[v]),
+                    rest: rest * (1. - fraction),
+                    release: rest * fraction,
+                    weight: (stiffness * 2. * aspect).sqrt(),
+                });
             }
+            distance += length;
         }
+    };
+    for (id, folds) in &a.construction {
+        let pleat = draft.panels[id].pleat.as_ref().expect("formed pleat");
+        for line in &folds.creases {
+            press(line, 1, pleat.press, pleat.memory, pleat.release);
+        }
+    }
+    for hem in &a.hems {
+        press(&hem.line, hem.stride.unsigned_abs(), hem.press, 1., None);
     }
     hinges
 }
 
 impl Hinge {
-    pub(super) fn linearize(&self, x: &[Vec3], limits: &mut [Limit], free: &[bool]) {
+    pub(super) fn linearize(&self, x: &[Vec3], limits: &mut [Limit], free: &[bool], remaining: f32) {
         let Some((theta, gradients)) = measure(self.ids.map(|i| x[i])) else {
             return;
         };
-        let delta = self.rest - theta;
+        let delta = self.release.mul_add(remaining, self.rest) - theta;
         let error = delta.sin().atan2(delta.cos());
         // Distribute the angular correction over free degrees of freedom
         // in proportion to the squared derivative of the hinge angle.

@@ -19,9 +19,10 @@ fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
         let link = terms[j];
         let delta = x[bitcast<u32>(link.x)].xyz - p;
         let len = length(delta);
-        if (len > 0.) {
+        let rest = fma(max(link.w,0.),v[i].remaining,link.y);
+        if (len > 0. && (link.w < 0. || len > rest)) {
             let axis = delta/len;
-            let force = link.z*(len-link.y);
+            let force = link.z*(len-rest);
             rhs += force*axis;
             let iso = max(force/len,0.);
             diag += iso;

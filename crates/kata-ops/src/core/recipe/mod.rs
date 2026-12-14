@@ -39,12 +39,17 @@ pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
 
 #[must_use]
 pub fn attached(mut tree: PartTree, path: &SemanticPath, surface: Option<&SemanticPath>) -> PartTree {
-    tree.relations.attachments.retain(|attachment| attachment.part != *path);
+    let links = &mut tree.relations.attachments;
+    let index = links.iter().position(|link| link.part == *path).unwrap_or(links.len());
+    links.retain(|link| link.part != *path);
     if let Some(surface) = surface {
-        tree.relations.attachments.push(Attachment {
-            part: path.clone(),
-            surface: surface.clone(),
-        });
+        links.insert(
+            index,
+            Attachment {
+                part: path.clone(),
+                surface: surface.clone(),
+            },
+        );
     }
     tree
 }

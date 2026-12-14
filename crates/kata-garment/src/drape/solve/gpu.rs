@@ -109,6 +109,7 @@ pub(super) struct Motion<'a> {
     pub points: &'a [[f32; 3]],
     pub faces: &'a [[u32; 3]],
     pub vertices: usize,
+    pub pins: &'a [usize],
     pub substeps: u32,
     pub clearance: f32,
     pub passes: u32,
@@ -348,7 +349,11 @@ impl Scene<'_> {
         let mut vertices = vec![[[0.; 4]; 6]; count];
         for (i, n) in self.nodes.iter().enumerate() {
             let start = index(terms.len());
-            terms.extend(n.links.iter().map(|&(j, length, k)| [index(j), length, k, 0.]));
+            terms.extend(
+                n.links
+                    .iter()
+                    .map(|link| [index(link.other), link.rest, link.k, link.payout.unwrap_or(-1.)]),
+            );
             let bends = index(terms.len());
             terms.extend(n.bends.iter().map(|&(j, w)| [index(j), w, 0., 0.]));
             terms[i] = [start, bends, index(terms.len()), n.mass + n.guide + n.diagonal];
@@ -358,6 +363,11 @@ impl Scene<'_> {
         }
         for &i in self.groups.iter().flatten() {
             vertices[i][0][3] = index(1);
+        }
+        if let Some(m) = self.motion {
+            for (k, &i) in m.pins.iter().enumerate() {
+                vertices[i][3][3] = index(m.vertices + k + 1);
+            }
         }
         (terms, vertices)
     }
@@ -405,6 +415,12 @@ impl Scene<'_> {
                 f32::from_bits(self.motion.map_or(0, |m| m.substeps)),
                 index(self.creases.len()),
             ],
+            [
+                f32::from_bits(c.steps),
+                index(self.motion.map_or(0, |m| m.vertices + m.pins.len())),
+                0.,
+                0.,
+            ],
         ];
         let hinges = self
             .creases
@@ -417,7 +433,7 @@ impl Scene<'_> {
                     index(h.ids[3]),
                     h.rest,
                     h.weight,
-                    0.,
+                    h.release,
                     0.,
                 ]
             })
@@ -446,6 +462,16 @@ impl Scene<'_> {
             ctx.upload(&hinges, storage)?,
             ctx.upload(&motion, storage)?,
         ])
+    }
+
+    fn recording(&self, ctx: &Context, n: usize) -> Result<(wgpu::CommandEncoder, Buffer, u64), String> {
+        let frames = self.motion.map_or(1, |m| self.cloth.steps / m.sample_every);
+        let stride = 16 * n as u64;
+        let read = ctx.allocate(32 + stride * u64::from(frames), Usage::MAP_READ | Usage::COPY_DST)?;
+        let encoder = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        Ok((encoder, read, stride))
     }
 
     fn record(&self, ctx: &Context, x: &[Vec3]) -> Result<Bake, String> {
@@ -482,12 +508,7 @@ impl Scene<'_> {
         let correct = dispatch("correct", n, &[])?;
         let finish = dispatch("finishStep", n, &[])?;
         let smooth = dispatch("filterDisplacement", n, &[])?;
-        let frames = self.motion.map_or(1, |m| c.steps / m.sample_every);
-        let stride = 16 * n as u64;
-        let read = ctx.allocate(32 + stride * u64::from(frames), Usage::MAP_READ | Usage::COPY_DST)?;
-        let mut encoder = ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let (mut encoder, read, stride) = self.recording(ctx, n)?;
         let steps = c.steps.checked_add(c.smooth).ok_or("too many smoothing steps")?;
         for tick in 0..steps {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -532,13 +553,8 @@ impl Scene<'_> {
             if let Some(m) = self.motion
                 && (tick + 1).is_multiple_of(m.sample_every)
             {
-                encoder.copy_buffer_to_buffer(
-                    &buffers[1],
-                    0,
-                    &read,
-                    32 + stride * u64::from(tick / m.sample_every),
-                    stride,
-                );
+                let offset = 32 + stride * u64::from(tick / m.sample_every);
+                encoder.copy_buffer_to_buffer(&buffers[1], 0, &read, offset, stride);
             }
         }
         if self.motion.is_none() {

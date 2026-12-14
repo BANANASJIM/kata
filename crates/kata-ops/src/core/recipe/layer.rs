@@ -131,6 +131,13 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
         return Err(input(format!("{path}: give one valid driver anchor per vertex")));
     }
     let feet = layer.anchors.iter().map(|&a| point(driver, &driver.positions, a));
+    // A shared origin lets a rigid base follow the driver without inheriting its shear.
+    let center = layer
+        .seat
+        .as_ref()
+        .filter(|s| !s.pins.is_empty())
+        .map(|_| kata_kernel::field::mean(feet.clone()));
+    let feet = feet.map(|p| center.unwrap_or(p));
     if layer.offsets.is_empty() {
         layer.offsets = feet
             .zip(mesh.positions.iter())
@@ -340,6 +347,14 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     value.parts.insert(key.clone(), placeholder);
     refresh(&mut value)?;
     let mut receipt = generation_receipt(super::LAYER_BIND, tree, &value, path, "layer", raw)?;
+    if let Some(seat) = &layer.seat
+        && !seat.pins.is_empty()
+    {
+        let pins = seat
+            .inspect(&value.parts[&key], &value.parts[&layer.driver], layer.region.as_deref())
+            .map_err(input)?;
+        receipt = receipt.with("pins", pins);
+    }
     if let Some(old) = tree
         .parts
         .get(&key)

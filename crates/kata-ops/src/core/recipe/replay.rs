@@ -44,6 +44,8 @@ pub struct Replay {
     pub start: bool,
     pub undo: Option<Undo>,
     pub reads: Option<Reads>,
+    /// JSON pointer to the surface this step attaches its output to, or clears when absent.
+    pub surface: Option<&'static str>,
 }
 
 impl Replay {
@@ -56,6 +58,7 @@ impl Replay {
             start: false,
             undo: None,
             reads: None,
+            surface: None,
         }
     }
 
@@ -63,6 +66,14 @@ impl Replay {
     pub const fn reads(self, reads: Reads) -> Self {
         Self {
             reads: Some(reads),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn attaches(self, pointer: &'static str) -> Self {
+        Self {
+            surface: Some(pointer),
             ..self
         }
     }
@@ -136,10 +147,12 @@ pub fn named(step: &Step, pointer: &str) -> Vec<SemanticPath> {
 #[must_use]
 pub fn reads(step: &Step) -> Vec<SemanticPath> {
     let mut reads = step.reads.clone();
-    for read in of(&step.op)
-        .and_then(|replay| replay.reads)
-        .map_or_else(Vec::new, |f| f(step))
-    {
+    let Some(replay) = of(&step.op) else {
+        return reads;
+    };
+    let surface = replay.surface.into_iter().flat_map(|pointer| named(step, pointer));
+    let other = replay.reads.into_iter().flat_map(|f| f(step));
+    for read in surface.chain(other) {
         if !reads.contains(&read) {
             reads.push(read);
         }
@@ -304,6 +317,13 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         }
         mesh.recipe = state.recipe.iter().cloned().chain([Arc::new(step)]).collect();
         tree.parts.insert(path.clone(), mesh);
+    }
+    // A frozen fit masks the attachment of an earlier generator as well as its geometry.
+    let attachment = steps.iter().rev().find_map(|step| Some((step, of(&step.op)?.surface?)));
+    if let Some((step, pointer)) = attachment
+        && !passes(step)
+    {
+        tree = super::attached(tree, path, named(step, pointer).first());
     }
     Ok(tree)
 }

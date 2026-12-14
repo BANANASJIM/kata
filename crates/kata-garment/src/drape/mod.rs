@@ -2,13 +2,18 @@
 mod contact;
 mod fabric;
 mod guide;
+mod machine;
+mod metric;
 mod pleat;
 mod report;
+mod route;
 mod solve;
+mod stage;
+pub use stage::Built;
 
 pub use guide::{Fold, Local, Region};
 pub use report::{Measures, Outline, Review};
-pub use solve::{Cloth, MotionReport, MotionSettings, cloth_motion};
+pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
@@ -43,6 +48,7 @@ pub struct Draft {
     pub pins: Vec<Id>,
     #[serde(default)]
     pub solve: Cloth,
+    sew: Option<machine::Sewing>,
     #[serde(default)]
     pub contacts: Vec<Contact>,
     #[serde(default)]
@@ -64,7 +70,11 @@ pub struct Cut {
     grain: f32,
     #[serde(default)]
     shape_rest: [f32; 2],
+    #[serde(default)]
     rows: Vec<Vec<Point>>,
+    route: Option<route::Route>,
+    #[serde(default)]
+    pulls: Vec<route::Pull>,
     resolution: Option<[u16; 2]>,
     uv: Option<[f32; 4]>,
     guide: Option<f32>,
@@ -103,6 +113,7 @@ pub struct Interface {
     gather: f32,
     #[serde(default)]
     allowance: f32,
+    machine: Option<machine::Machine>,
 }
 
 const fn one() -> f32 {
@@ -145,7 +156,7 @@ impl Cut {
         if self.shape_rest.iter().any(|a| !(0.0..=1.).contains(a)) {
             return Err("shape_rest needs top and bottom weights in 0..1".into());
         }
-        let dims = self.resolution.unwrap_or(size(&self.rows)?);
+        let dims = self.resolution.unwrap_or(size(&self.placement()?)?);
         if dims.iter().any(|&n| n < 2) || self.guide.is_some_and(|s| s < 0.0) {
             return Err("resolution needs at least two rows and columns, guide must be nonnegative".into());
         }
@@ -162,18 +173,19 @@ impl Cut {
     }
 
     fn append(&self, dst: &mut Strip, rest: &mut Vec<Vec2>, dims: [u16; 2]) -> Result<Chart, String> {
+        let placement = self.placement()?;
         let [rows, cols] = dims;
         let start = rest.len();
         if let Rest::Shape(shape) = &self.rest {
             let mesh = kata_lib::outline::triangulate(&shape.outline, dims)?;
             let columns = mesh.points.len();
-            let [h, w] = size(&self.rows)?;
+            let [h, w] = size(&placement)?;
             for uv in mesh.uv {
                 let grid = uv * Vec2::new(f32::from(w - 1), f32::from(h - 1));
                 let [x, y] = grid.as_usizevec2().to_array();
                 let row = |i: usize| {
-                    Vec3::from(self.rows[i][x])
-                        .lerp(self.rows[i][(x + 1).min(usize::from(w - 1))].into(), grid.x.fract())
+                    Vec3::from(placement[i][x])
+                        .lerp(placement[i][(x + 1).min(usize::from(w - 1))].into(), grid.x.fract())
                 };
                 dst.positions.push(
                     row(y)
@@ -197,7 +209,7 @@ impl Cut {
             let mut points = Vec::with_capacity(cols.into());
             for j in 0..cols {
                 let u = f32::from(j) / f32::from(cols - 1);
-                points.push(sample(&self.rows, [i, j], dims));
+                points.push(sample(&placement, [i, j], dims));
                 rest.push(match &self.rest {
                     Rest::Rectangle([w, h]) => Vec2::new(u * w, v * h),
                     Rest::Shape(_) => unreachable!(),
@@ -351,6 +363,8 @@ pub struct Assembly {
     rest: Vec<Vec2>,
     edges: Named<Vec<Edge>>,
     leader: Vec<usize>,
+    pub tracks: Named<Vec<machine::Track>>,
+    hems: Vec<machine::Hem>,
     pinned: Vec<bool>,
     pub construction: Named<pleat::Construction>,
 }
@@ -447,47 +461,45 @@ impl Draft {
                 construction.insert(id.clone(), built);
             }
         }
-        let pairs = self.seams.values().flat_map(|[a, b]| {
-            edges[a]
-                .as_flattened()
-                .iter()
-                .copied()
-                .zip(edges[b].as_flattened().iter().copied())
-        });
-        let leader = leaders(rest.len(), pairs);
-        let mut pinned = vec![false; rest.len()];
-        for id in &self.pins {
-            for &i in edges
-                .get(id)
-                .ok_or_else(|| format!("pin: no interface {id}"))?
-                .as_flattened()
-            {
-                pinned[i] = true;
-            }
-        }
-        for (id, cut) in &self.panels {
-            let c = &layout[id];
-            for &p in &cut.pins {
-                let uv = Vec2::from(p);
-                let i = (c.start..c.start + c.rows * c.columns)
-                    .min_by(|&a, &b| {
-                        let dist = |i: usize| uv.distance_squared(strip.uvs[i].into());
-                        dist(a).total_cmp(&dist(b))
-                    })
-                    .expect("nonempty chart");
-                pinned[i] = true;
-            }
-        }
-        Ok(Assembly {
+        let mut a = Assembly {
             layout,
             strip,
             faces,
             rest,
             edges,
-            leader,
-            pinned,
             construction,
-        })
+            tracks: Named::new(),
+            hems: vec![],
+            pinned: vec![],
+            leader: vec![],
+        };
+        a.sew(self)?;
+        a.leader = if self.sew.as_ref().is_some_and(|s| s.preview) {
+            (0..a.rest.len()).collect()
+        } else {
+            leaders(
+                a.rest.len(),
+                self.seams.values().flat_map(|[left, right]| a.pairs(left, right)),
+            )
+        };
+        a.pinned = vec![false; a.rest.len()];
+        for id in &self.pins {
+            for &i in a
+                .edges
+                .get(id)
+                .ok_or_else(|| format!("pin: no interface {id}"))?
+                .as_flattened()
+            {
+                a.pinned[i] = true;
+            }
+        }
+        for (id, cut) in &self.panels {
+            for &uv in &cut.pins {
+                let i = a.nearest(id, uv);
+                a.pinned[i] = true;
+            }
+        }
+        Ok(a)
     }
 
     fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
@@ -541,74 +553,23 @@ impl Draft {
     }
 }
 
-pub struct Built {
-    pub mesh: Mesh,
-    pub last_step_m: f32,
-    pub backend: String,
-    pub selected: usize,
-}
-
 impl Assembly {
-    pub fn drape(
-        &self,
-        draft: &Draft,
-        body: Option<&Mesh>,
-        names: &[String],
-        colliders: &[Collider],
-        region: Option<&Region>,
-    ) -> Result<Built, String> {
-        draft.solve.validate()?;
-        let guides = self.guides(draft)?;
-        let active = if let Some(r) = region {
-            if draft.sizes()? != r.old.sizes()?
-                || r.mesh.positions.len() < self.rest.len()
-                || r.old.assemble()?.strip.indices != self.strip.indices
-            {
-                return Err("layout changed, omit local for a full drape".into());
-            }
-            self.active(draft, r.old, r.local)?
-        } else {
-            vec![true; self.rest.len()]
-        };
-        let freeze = |xyz: &mut [Vec3]| {
-            if let Some(r) = region {
-                for (i, p) in xyz.iter_mut().enumerate() {
-                    if !active[i] {
-                        *p = r.mesh.positions[i].into();
-                    }
-                }
-            }
-        };
-        let solve = |fields: &[guide::Guide]| -> Result<_, String> {
-            let mut xyz: Vec<_> = self.strip.positions.iter().copied().map(Vec3::from).collect();
-            self.displace(&mut xyz, fields, |g| g.depth);
-            freeze(&mut xyz);
-            let residual = self.relax(draft, &mut xyz, fields, &active, colliders)?;
-            self.displace(&mut xyz, fields, |g| g.post);
-            Ok((xyz, residual))
-        };
-        let (mut xyz, (last_step_m, backend)) = solve(&guides)?;
-        if let Some(r) = region.filter(|r| r.fold_patch) {
-            // The frozen boundary differs from the original full solve.
-            // Subtract its response under the old guides, preserving sculpt
-            // detail and making repeated edits to the same value drift-free.
-            let (baseline, _) = solve(&self.guides(r.old)?)?;
-            for (i, p) in xyz.iter_mut().enumerate() {
-                *p = Vec3::from(r.mesh.positions[i]) + (*p - baseline[i]);
-            }
-        }
-        freeze(&mut xyz);
-        let mesh = draft.render(self, &xyz, body, names)?;
-        Ok(Built {
-            mesh,
-            last_step_m,
-            backend,
-            selected: active.iter().filter(|&&v| v).count(),
-        })
+    fn pairs(&self, left: &Id, right: &Id) -> impl Iterator<Item = (usize, usize)> {
+        self.edges[left]
+            .as_flattened()
+            .iter()
+            .copied()
+            .zip(self.edges[right].as_flattened().iter().copied())
     }
-}
 
-impl Assembly {
+    fn nearest(&self, id: &Id, uv: [f32; 2]) -> usize {
+        let c = &self.layout[id];
+        let d = |i: usize| Vec2::from(uv).distance_squared(self.strip.uvs[i].into());
+        (c.start..c.start + c.rows * c.columns)
+            .min_by(|&i, &j| d(i).total_cmp(&d(j)))
+            .expect("chart")
+    }
+
     /// Parameterize by flat arc length so a decoration stays on the same
     /// material point through relaxation, pose changes and resampling.
     pub fn anchors(&self, draft: &Draft, mesh: &Mesh, id: &Id, at: &[f32]) -> Result<Vec<kata_model::Anchor>, String> {

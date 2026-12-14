@@ -61,6 +61,8 @@ __all__ = [
     "follow",
     "garment_drape",
     "garment_edit",
+    "garment_fit",
+    "garment_motion",
     "garment_review",
     "garment_shell",
     "hair_cards",
@@ -548,6 +550,7 @@ def face_compare(
     rig: Mapping[str, Any] | None = None,
 ) -> tuple[bytes | None, dict[str, Any]]: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
+def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def garment_edit(character: Character, path: str, edit: Mapping[str, Any]) -> Edit: ...
 def garment_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
@@ -561,6 +564,15 @@ def review_exposure(
     poses: Sequence[Mapping[str, Any]] | None = None,
     hide: Sequence[str] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def garment_motion(
+    character: Character,
+    path: str,
+    body: str,
+    poses: Sequence[Mapping[str, Any]],
+    settings: Mapping[str, Any],
+    *,
+    layers: Sequence[str] | None = None,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def cloth_motion(
     positions: ArrayLike,
     faces: ArrayLike,

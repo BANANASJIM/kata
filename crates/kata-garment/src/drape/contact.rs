@@ -2,7 +2,7 @@
 //! each implicit step. The cap applies to total displacement since that
 //! snapshot, including every Gauss-Seidel sweep.
 use super::solve::shared::CONTACT_SHARE;
-use super::{Assembly, Cloth, Collider, Vec3};
+use super::{Cloth, Collider, Vec3};
 use kata_lib::{
     intersect::{Surface, surface},
     project::triangle_weights,
@@ -136,24 +136,37 @@ impl Limit {
     }
 }
 
-pub(super) struct Obstacle {
+pub(super) struct Obstacle<'a> {
+    collider: &'a Collider<'a>,
     faces: kata_model::Column<[u32; 3]>,
     bvh: Surface,
 }
 
-impl Obstacle {
-    pub fn new(c: &Collider) -> Self {
+impl<'a> Obstacle<'a> {
+    pub fn new(c: &'a Collider<'a>) -> Self {
         let faces = c.faces();
         let bvh = surface(&c.mesh.positions, &faces).expect("validated collider");
-        Self { faces, bvh }
+        Self {
+            collider: c,
+            faces,
+            bvh,
+        }
     }
 }
 
+fn interpolate(props: &[SurfaceProps], tri: [usize; 3], weights: [f32; 3]) -> SurfaceProps {
+    let mut p = SurfaceProps::default();
+    for (i, w) in tri.into_iter().zip(weights) {
+        p.radius = props[i].radius.mul_add(w, p.radius);
+        p.friction = props[i].friction.mul_add(w, p.friction);
+    }
+    p
+}
+
 pub(super) fn limits(
-    a: &Assembly,
+    faces: &[[u32; 3]],
     x: &[Vec3],
     cloth: &Cloth,
-    colliders: &[Collider],
     fixed: &[Obstacle],
     free: &[bool],
     props: &[SurfaceProps],
@@ -171,11 +184,11 @@ pub(super) fn limits(
     if !enabled {
         return limits;
     }
-    let points: Vec<_> = a.leader.iter().map(|&i| x[i].to_array()).collect();
-    let Some(bvh) = surface(&points, &a.strip.indices) else {
+    let points: Vec<_> = x.iter().map(Vec3::to_array).collect();
+    let Some(bvh) = surface(&points, faces) else {
         return limits;
     };
-    let face = |i: u32| a.strip.indices[i as usize].map(|v| a.leader[v as usize]);
+    let face = |i: u32| faces[i as usize].map(|v| v as usize);
     let mut pair = |order: [u32; 2], ids: [usize; 3], other: Option<[usize; 3]>, q: Triangle, gap: f32| {
         if !ids.iter().any(|&i| free[i]) && !other.is_some_and(|tri| tri.iter().any(|&i| free[i])) {
             return;
@@ -201,16 +214,8 @@ pub(super) fn limits(
             return;
         }
         let normal = near.gap.normalize_or_zero();
-        let at = |tri: [usize; 3], side: usize| {
-            let mut p = SurfaceProps::default();
-            for (i, w) in tri.into_iter().zip(near.weights[side]) {
-                p.radius = props[i].radius.mul_add(w, p.radius);
-                p.friction = props[i].friction.mul_add(w, p.friction);
-            }
-            p
-        };
-        let first = at(ids, 0);
-        let second = other.map_or_else(SurfaceProps::default, |tri| at(tri, 1));
+        let first = interpolate(props, ids, near.weights[0]);
+        let second = other.map_or_else(SurfaceProps::default, |tri| interpolate(props, tri, near.weights[1]));
         let gap = gap + first.radius + second.radius;
         let friction = if other.is_some() {
             first.friction.midpoint(second.friction)
@@ -242,7 +247,8 @@ pub(super) fn limits(
             pair([i, j], p, Some(q), q.map(|v| x[v]), gap);
         }
     }
-    for (c, o) in colliders.iter().zip(fixed) {
+    for o in fixed {
+        let c = o.collider;
         for (i, j) in bvh.nearby(Some(&o.bvh), search) {
             pair(
                 [u32::MAX, 0],

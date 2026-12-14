@@ -35,7 +35,7 @@ pub struct Contact {
 pub struct Collider<'a> {
     pub(crate) rule: &'a Contact,
     pub(crate) mesh: &'a Mesh,
-    projector: Projector,
+    pub(crate) projector: Projector,
 }
 
 impl<'a> Collider<'a> {

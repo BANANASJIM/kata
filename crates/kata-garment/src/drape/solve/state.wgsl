@@ -5,12 +5,13 @@ struct Params {
     gravity: vec3f, damping: f32,
     relaxation: f32, stiffness: f32, search: f32, selfGap: f32,
     radius: f32, clearance: f32, substeps: u32, hinges: u32,
+    steps: u32, stride: u32,
 }
 struct Vertex {
     origin: vec3f, free: u32,
     bias: vec3f, mass: f32,
-    guide: f32, radius: f32, friction: f32, pad: f32,
-    old: vec3f, pad1: f32,
+    guide: f32, radius: f32, friction: f32, remaining: f32,
+    old: vec3f, track: u32,
     velocity: vec3f, pad2: f32,
     load: vec3f, pad3: f32,
 }
@@ -25,7 +26,7 @@ struct Plane {
 }
 struct Box { lo: vec3f, start: u32, hi: vec3f, end: u32 }
 struct Rule { begin: u32, end: u32, mode: u32, gap: f32, reach: f32 }
-struct Hinge { ids: vec4u, rest: f32, weight: f32 }
+struct Hinge { ids: vec4u, rest: f32, weight: f32, release: f32 }
 @group(0) @binding(0) var<uniform> s: Params;
 @group(0) @binding(1) var<storage, read_write> x: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> v: array<Vertex>;
@@ -88,19 +89,21 @@ fn beginStep(@builtin(global_invocation_id) id: vec3u) {
     if (i>=arrayLength(&x)) { return; }
     let p = x[i].xyz;
     v[i].old = p;
-    if (i>=s.cloth) {
+    if (i<s.cloth) { atomicStore(&heads[i].first,NONE); }
+    if (i>=s.cloth || v[i].track!=0u) {
         if (s.substeps>0u) {
             let tick = atomicLoad(&heads[s.cloth].tick);
-            let stride = arrayLength(&x)-s.cloth;
-            let j = (tick/s.substeps)*stride + i-s.cloth;
+            let stride = s.stride;
+            let j = (tick/s.substeps)*stride + select(i-s.cloth,v[i].track-1u,i<s.cloth);
             let t = (tick%s.substeps)+1u;
             let goal = motion[j+stride];
             x[i] = select(mix(motion[j],goal,f32(t)/f32(s.substeps)),goal,t==s.substeps);
         }
         return;
     }
-    atomicStore(&heads[i].first,NONE);
     atomicStore(&heads[i].bound,bitcast<u32>(s.radius));
+    let tick = atomicLoad(&heads[s.cloth].tick);
+    v[i].remaining = f32(s.steps-min(tick+1u,s.steps))/f32(s.steps);
     let inertia = p + v[i].velocity*s.damping + s.gravity;
     // Warm start motion at the inertial predictor. Swept contact covers
     // the whole displacement from old, including this prediction.
@@ -134,7 +137,7 @@ fn press(@builtin(global_invocation_id) id: vec3u) {
     if (dot(l,l)==0. || dot(r,r)==0.) { return; }
     let u = normalize(l);
     let w = normalize(r);
-    let delta = h.rest-atan2(dot(axis,cross(u,w)),dot(u,w));
+    let delta = fma(h.release,v[h.ids.x].remaining,h.rest)-atan2(dot(axis,cross(u,w)),dot(u,w));
     let error = atan2(sin(delta),cos(delta));
     let dc = -u/length(l);
     let dd = -w/length(r);

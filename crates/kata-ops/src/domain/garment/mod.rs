@@ -1,5 +1,6 @@
 //! The part is the bake. Keep the design independent of the current result.
 pub mod expose;
+mod fit;
 mod motion;
 mod shell;
 
@@ -13,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::garment_shell;
 
-use crate::recipe::{attached, defaults, garment_pattern, generated, generation_receipt};
+use crate::recipe::{attached, defaults, garment_pattern, generated, generation_receipt, replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Edit, Error, colliders, input, parse, part, typed};
 
@@ -34,19 +35,25 @@ pub const DRAPE: OpSpec = op(
         param(
             "pattern",
             "{panels: {ID: {rest: [width,height] or XY grid or {outline:[[x,y],...]}, rows: XYZ placement grid, resolution: [rows,columns], pins: \
-             [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric, shape_rest, pleat}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance}}, \
+             [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric, shape_rest, pleat, pulls}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance, machine}}, \
              seams: {ID: [interface,interface]}, pins: [interface], folds: {ID: {panel,line: \
              [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_review, body, region, blend, \
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
              shape), down cross across faces out. For outlines, grid spans the bounding box, resolution adds interior samples. Use perimeter: {panel, range:[a,b]} instead of edges, index N closes to zero. Directed edges as surface_panels, lists concatenate intervals. Whole \
              shorter edges refine. A whole edge matches a chain by material arc. gather divides stitch lengths. allowance is cut margin beyond the stitch line. \
+             Optional sew: {steps,preview: false} draws the paired edges together over steps before welding. preview stops before welding, including at steps=0. \
+             Inspect before_weld_m by seam. A machine on one grid edge takes {pitch (needle interval in m of cut), tension (thread stiffness), \
+             feed (cut per thread length), rows (signed inset distances from stitch line), lift (alternating needle lift), foot (basting flattening stiffness), \
+             elastic: {ratio,stiffness}, turn (signed degrees around the directed edge), press}. With turn, allowance lies inside the supplied cut. \
+             A rectangular strip accepts route: {path: XYZ stations, across: initial width axis, twist: degrees, width: placed width in m} in place of rows. \
+             Twist and width are scalar or per station. pulls: [{uv,to: XYZ,stiffness}] target the nearest panel sample. \
              Panel UV runs [0,1] left to right and top to bottom regardless of texture. Fold width is UV radius, skew \
              (-1,1) broadens the positive side of the directed line, signed depth before and post after solve, taper \
              fades each end over 0..0.5 of line length, angle biases signed material tangent turn. fabric is a key in fabrics or a record \
              {warp,weft,shear,bend:[warp,weft],density,friction,thickness}. grain rotates warp from material +Y. \
              shape_rest: [top,bottom] blends squared rest edge lengths from flat (0) to placed (1). \
              Panel pleat: {kind (knife, box, accordion, gather, ruffle), count, spacing (return layer gap, defaults to fabric thickness), \
-             heading (ruffle transition length in m), stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0)}. Cut extra row length, specify intervals or divide them evenly. \
+             heading (ruffle transition length in m), stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0), release: [start,end] (m down a pressed crease to fade its angle during relaxation)}. Cut extra row length, specify intervals or divide them evenly. \
              Fabric thickness adds contact radii, independent of mesh thickness. solve: {backend (auto, cpu or gpu), steps (0 for \
              placement), iterations, dt, damping (velocity retained), gravity, density, stretch, shear, bend, guide \
              (placement spring), relaxation, contact (offset stiffness), stitch (tack stiffness), smooth (post passes on simulated displacement), \
@@ -88,7 +95,7 @@ pub const EDIT: OpSpec = op(
 pub const REVIEW: OpSpec = op(
     "garment_review",
     "Measure the current mesh by panel, fold and seam. Strain compares to material, surface.strain to bind. \
-     Crossings name the involved regions. Missing outline hits are null.",
+     Crossings include panel UV and interface arcs in m. worst_edge separates flat, gathered and mixed rest lengths from residual elastic strain. threads report chord lengths and peak load in N. stack samples signed gaps and reversals at tacked returns. Missing outline hits are null.",
     &[
         CHARACTER,
         PATH,
@@ -134,7 +141,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
     }
     let body = draft.body.as_ref().map(|id| part(tree, id.as_str())).transpose()?;
     let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
-    let assembly = draft.assemble().map_err(input)?;
+    let mut assembly = draft.assemble().map_err(input)?;
     let mut built = assembly
         .drape(&draft, body, names, &colliders(tree, path, &draft.contacts)?, region)
         .map_err(input)?;
@@ -163,6 +170,9 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
     let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?
         .with("charts", assembly.layout)
         .with("construction", assembly.construction)
+        .with("threads", assembly.tracks)
+        .with("before_weld_m", built.before_weld)
+        .with("sewing_backend", built.sewing_backend)
         .with("fit", fit)
         .with("backend", built.backend)
         .with("selected", built.selected)
@@ -186,33 +196,16 @@ pub fn drape(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     build(tree, path, raw, &DRAPE, None)
 }
 
-fn merge(target: &mut Value, patch: serde_json::Map<String, Value>) {
-    for (name, value) in patch {
-        if value.is_null() {
-            if let Some(obj) = target.as_object_mut() {
-                obj.remove(&name);
-            }
-        } else if let Value::Object(fields) = value {
-            if !target[&name].is_object() {
-                target[&name] = json!({});
-            }
-            merge(&mut target[&name], fields);
-        } else {
-            target[&name] = value;
-        }
-    }
-}
-
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let change: Change = typed("edit", raw)?;
     let mesh = part(tree, path)?;
     let mut pattern = garment_pattern(mesh)?.clone();
-    let old: Draft = typed("source.pattern", &pattern)?;
+    let old: Draft = typed("recipe.pattern", &pattern)?;
     pattern["material"] = json!(mesh.material);
     pattern["layer"] = json!(mesh.layer);
     let fold_patch =
         matches!(change.local, Some(Local::Fold(_))) && change.patch.len() == 1 && change.patch.contains_key("folds");
-    merge(&mut pattern, change.patch);
+    replay::merge(&mut pattern, &Value::Object(change.patch));
     let region = change.local.as_ref().map(|local| Region {
         old: &old,
         mesh,
@@ -234,14 +227,14 @@ struct Query {
 pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
     let query: Query = typed("review", raw)?;
     let mesh = part(tree, path)?;
-    let draft: Draft = typed("source.pattern", garment_pattern(mesh)?)?;
+    let draft: Draft = typed("recipe.pattern", garment_pattern(mesh)?)?;
     let assembly = draft.assemble().map_err(input)?;
     let rules = query.contacts.as_deref().unwrap_or(&draft.contacts);
     let poses = query
         .poses
         .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
     let mut frames = Vec::new();
-    for pose in &poses {
+    for (index, pose) in poses.iter().enumerate() {
         let current = crate::posed(tree, pose.as_ref())?;
         let report = assembly
             .review(
@@ -254,6 +247,7 @@ pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> 
             .map_err(input)?;
         let mut row = json!(report);
         row["pose"] = json!(pose.as_ref().map(|p| &p.name));
+        row["frame"] = json!(index);
         frames.push(row);
     }
     Ok(json!({"path":path,"contacts":rules,"frames":frames}))
@@ -278,19 +272,32 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
     summary: "garments sewn from named panels, their exposure, and cloth baked against a moving body",
     replays: &[
-        crate::recipe::replay::Replay::new(crate::recipe::GARMENT_DRAPE, crate::recipe::replay::call)
+        replay::Replay::new(fit::SPEC.name, replay::call)
+            .attaches("/fit/body/part")
+            .reads(fit::reads),
+        replay::Replay::new(DRAPE.name, replay::call)
             .start()
-            .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
-        crate::recipe::replay::Replay::new(shell::GARMENT.name, crate::recipe::replay::call)
+            .attaches("/pattern/body")
+            .reads(|step| {
+                step.params["pattern"]["contacts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|contact| parse(contact["part"].as_str()?).ok())
+                    .collect()
+            }),
+        replay::Replay::new(shell::GARMENT.name, replay::call)
             .start()
-            .reads(|step| crate::recipe::replay::named(step, "/shell/body")),
+            .attaches("/shell/body"),
     ],
     ops: &[
         crate::Op::new(shell::GARMENT, shell::run_shell),
+        crate::Op::new(fit::SPEC, fit::run_fit),
         crate::Op::new(DRAPE, run_drape),
         crate::Op::new(EDIT, run_edit),
         crate::Op::new(REVIEW, run_review),
         crate::Op::new(expose::SPEC, expose::run_review_exposure),
+        crate::Op::new(motion::GARMENT_MOTION, motion::run_garment_motion),
         crate::Op::new(motion::CLOTH_MOTION, motion::run_cloth_motion),
     ],
 };

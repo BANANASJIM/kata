@@ -18,6 +18,9 @@ struct Site {
     face: usize,
     panel: String,
     seams: Vec<Id>,
+    panel_uv: [[f32; 2]; 3],
+    xy_m: [[f32; 2]; 3],
+    interface_arc_m: Named<f32>,
     folds: Vec<Id>,
 }
 
@@ -29,6 +32,8 @@ struct PanelReport {
     placement: fit::Strain,
     strain: fit::Strain,
     worst: Option<Site>,
+    worst_edge: Option<super::metric::EdgeStrain>,
+    stack: Option<super::metric::Stack>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +44,7 @@ struct Length {
     actual_m: f32,
     stitch_strain: Option<f32>,
     allowance_m: f32,
+    threads: Vec<super::metric::Thread>,
 }
 
 #[derive(Serialize)]
@@ -94,6 +100,7 @@ struct Labels<'a> {
     draft: &'a Draft,
     names: Vec<&'a str>,
     seams: Vec<Vec<Id>>,
+    arcs: Vec<Vec<(Id, f32)>>,
 }
 
 impl Labels<'_> {
@@ -121,6 +128,9 @@ impl Labels<'_> {
             face,
             panel,
             seams,
+            panel_uv: ids.map(|i| self.assembly.strip.uvs[i]),
+            xy_m: ids.map(|i| self.assembly.rest[i].to_array()),
+            interface_arc_m: ids.iter().flat_map(|&i| self.arcs[i].iter().cloned()).collect(),
             folds,
         }
     }
@@ -156,6 +166,7 @@ impl Labels<'_> {
 
     fn measures(&self) -> Measures {
         let a = self.assembly;
+        let metric = super::metric::Metrics::new(a, self.draft, self.mesh);
         let flat: Vec<_> = a.rest.iter().map(|p| p.extend(0.).to_array()).collect();
         let initial = Mesh {
             positions: a.strip.positions.clone().into(),
@@ -180,9 +191,11 @@ impl Labels<'_> {
                     area_m2,
                     fabric,
                     mass_kg: area_m2 * fabric.density,
+                    stack: metric.stack(id, fabric.thickness),
                     placement,
                     strain,
                     worst,
+                    worst_edge: metric.worst(id),
                 },
             );
         }
@@ -201,18 +214,14 @@ impl Labels<'_> {
                     actual_m,
                     stitch_strain: (material_m > 0.).then(|| (actual_m / material_m).mul_add(side.gather, -1.)),
                     allowance_m: side.allowance,
+                    threads: metric.threads(id),
                 },
             );
         }
         let mut seams = Named::new();
         for (name, [left, right]) in &self.draft.seams {
             let (p, q) = (&interfaces[left], &interfaces[right]);
-            let gap_m = a.edges[left]
-                .as_flattened()
-                .iter()
-                .zip(a.edges[right].as_flattened())
-                .map(|(&i, &j)| distance(i, j))
-                .fold(0., f32::max);
+            let gap_m = a.pairs(left, right).map(|(i, j)| distance(i, j)).fold(0., f32::max);
             seams.insert(
                 name.clone(),
                 Seam {
@@ -223,6 +232,16 @@ impl Labels<'_> {
                 },
             );
         }
+        Measures {
+            panels,
+            interfaces,
+            seams,
+            folds: self.folds(),
+        }
+    }
+
+    fn folds(&self) -> Named<FoldReport> {
+        let a = self.assembly;
         let mut folds = Named::new();
         for (id, f) in &self.draft.folds {
             let c = &a.layout[&f.panel];
@@ -240,12 +259,7 @@ impl Labels<'_> {
             }
             folds.insert(id.clone(), report);
         }
-        Measures {
-            panels,
-            interfaces,
-            seams,
-            folds,
-        }
+        folds
     }
 }
 
@@ -285,7 +299,16 @@ impl Assembly {
                 }
             }
         }
+        let mut arcs = vec![vec![]; n];
+        for (id, edges) in &self.edges {
+            let lengths = super::arc(&self.rest, edges);
+            for (k, &[i, j]) in edges.iter().enumerate() {
+                arcs[i].push((id.clone(), lengths[k]));
+                arcs[j].push((id.clone(), lengths[k + 1]));
+            }
+        }
         Ok(Labels {
+            arcs,
             mesh,
             assembly: self,
             draft,

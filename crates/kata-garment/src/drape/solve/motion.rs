@@ -1,9 +1,10 @@
-//! Animate a welded simulation mesh. Rest shape is the supplied drape.
+//! Animate a welded simulation mesh.
 //! Solve elasticity by VBD, then impose swept half-spaces in parallel.
+mod layers;
 use super::shared::{FAN_ADVANCE, FAN_STEPS, MARGIN};
-use super::{Cloth, Limit, Node, Vec3, colors, contact::closest, curvature, gpu, order};
+use super::{Cloth, Limit, Network, Node, Vec3, colors, contact::closest, gpu};
 use kata_lib::intersect::surface;
-use kata_lib::topology::Opposites;
+pub use layers::{Layer, garment_motion};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -103,38 +104,7 @@ impl MotionSettings {
         cloth.validate()?;
         Ok(cloth)
     }
-
-    fn mesh(&self, x: &[Vec3], faces: &[[u32; 3]], cloth: &Cloth) -> Result<Vec<Node>, String> {
-        let mut nodes: Vec<_> = (0..x.len()).map(|_| Node::default()).collect();
-        let mut edges = Opposites::default();
-        for face in faces {
-            let tri = face.map(|i| i as usize);
-            let [origin, end, tip] = tri.map(|i| x[i]);
-            let area = (end - origin).cross(tip - origin).length() / 6.;
-            if area <= 0. {
-                return Err("degenerate cloth face, weld seams before simulation".into());
-            }
-            for ([i, j, k], far) in edges.corners(tri) {
-                nodes[i].lump(area, self.density, self.guide, cloth.dt);
-                nodes[i].surface.friction = self.friction;
-                if let Some(l) = far {
-                    // Preserve the placed curvature of an interior edge.
-                    let rest = x[k] + x[l] - x[i] - x[j];
-                    curvature(&mut nodes, [i, j, k, l], [-1., -1., 1., 1.], rest, self.bend);
-                } else {
-                    let length = x[i].distance(x[j]);
-                    nodes[i].links.push((j, length, self.stretch));
-                    nodes[j].links.push((i, length, self.stretch));
-                }
-            }
-        }
-        if nodes.iter().any(|n| n.mass <= 0. || !n.mass.is_finite()) {
-            return Err("each cloth vertex needs finite positive incident mass".into());
-        }
-        Ok(nodes)
-    }
 }
-
 type Face = [u32; 3];
 type Points = Vec<[f32; 3]>;
 
@@ -171,28 +141,59 @@ pub fn cloth_motion(
     let frames = body.len() / vertices;
     let cloth = settings.solver(frames)?;
     let x = positions.iter().copied().map(Vec3::from).collect::<Vec<_>>();
-    let nodes = settings.mesh(&x, faces, &cloth)?;
-    let mut free = vec![true; x.len()];
-    for &i in &settings.pins {
-        *free.get_mut(i).ok_or("pin outside cloth vertex range")? = false;
+    let network = cloth.mesh(&x, faces, settings.friction)?;
+    if network.nodes.iter().any(|n| n.mass <= 0.) {
+        return Err("each cloth vertex needs finite positive incident mass".into());
     }
+    let mut fixed = vec![false; x.len()];
+
+    for &i in &settings.pins {
+        *fixed.get_mut(i).ok_or("pin outside cloth vertex range")? = true;
+    }
+    let motion = settings.track(body, body_faces, vertices, &[]);
+    bake(positions, faces, &network, &fixed, &cloth, motion)
+}
+
+impl MotionSettings {
+    const fn track<'a>(
+        &self,
+        points: &'a [[f32; 3]],
+        faces: &'a [Face],
+        vertices: usize,
+        pins: &'a [usize],
+    ) -> gpu::Motion<'a> {
+        gpu::Motion {
+            points,
+            faces,
+            vertices,
+            pins,
+            substeps: self.substeps,
+            clearance: self.clearance,
+            passes: self.projection_passes,
+            sample_every: if self.cache_substeps { 1 } else { self.substeps },
+        }
+    }
+}
+
+fn bake(
+    positions: &[[f32; 3]],
+    faces: &[Face],
+    network: &Network,
+    fixed: &[bool],
+    cloth: &Cloth,
+    motion: gpu::Motion<'_>,
+) -> Result<(Points, MotionReport), String> {
+    let x = positions.iter().copied().map(Vec3::from).collect::<Vec<_>>();
+    let free: Vec<_> = fixed.iter().map(|v| !v).collect();
     let moving = (0..x.len()).filter(|&i| free[i]).collect::<Vec<_>>();
-    let groups = colors(&nodes, &moving);
-    let motion = gpu::Motion {
-        points: body,
-        faces: body_faces,
-        vertices,
-        substeps: settings.substeps,
-        clearance: settings.clearance,
-        passes: settings.projection_passes,
-        sample_every: if settings.cache_substeps { 1 } else { settings.substeps },
-    };
+    let Network { nodes, creases } = network;
+    let groups = colors(nodes, &moving);
     let scene = gpu::Scene {
-        nodes: &nodes,
+        nodes,
         groups: &groups,
         faces,
-        creases: &[],
-        cloth: &cloth,
+        creases,
+        cloth,
         colliders: &[],
         motion: Some(motion),
     };
@@ -209,8 +210,8 @@ pub fn cloth_motion(
             backend,
             steps: cloth.steps,
             sample_every: motion.sample_every,
-            body_lower_bound_m: lower[1].min(settings.clearance),
-            self_lower_bound_m: settings.self_gap.map(|g| g.min(lower[0])),
+            body_lower_bound_m: lower[1].min(motion.clearance),
+            self_lower_bound_m: cloth.self_gap.map(|g| g.min(lower[0])),
         },
     ))
 }
@@ -230,20 +231,29 @@ fn simulate(
     x.extend(body.points[..body.vertices].iter().copied().map(Vec3::from));
     let mut velocity = vec![Vec3::ZERO; n];
     let mut load = velocity.clone();
-    let limit = Limit {
-        radius: f32::INFINITY,
-        planes: vec![],
-        presses: vec![],
-    };
+    let mut limits: Vec<_> = (0..n)
+        .map(|_| Limit {
+            radius: f32::INFINITY,
+            planes: vec![],
+            presses: vec![],
+        })
+        .collect();
     let mut faces = scene.faces.to_vec();
     let offset = u32::try_from(n).map_err(|e| e.to_string())?;
     faces.extend(body.faces.iter().map(|f| f.map(|i| i + offset)));
     for tick in 0..c.steps {
         let old = x.clone();
-        let start = (tick / body.substeps) as usize * body.vertices;
+        let stride = body.vertices + body.pins.len();
+        let start = (tick / body.substeps) as usize * stride;
         let t = (tick % body.substeps + 1) as f32 / body.substeps as f32;
-        for (i, p) in x[n..].iter_mut().enumerate() {
-            *p = Vec3::from(body.points[start + i]).lerp(body.points[start + i + body.vertices].into(), t);
+        for (i, j) in (n..x.len()).chain(body.pins.iter().copied()).enumerate() {
+            x[j] = Vec3::from(body.points[start + i]).lerp(body.points[start + i + stride].into(), t);
+        }
+        for l in &mut limits {
+            l.presses.clear();
+        }
+        for hinge in scene.creases {
+            hinge.linearize(&old, &mut limits, free, 0.);
         }
         for (i, node) in scene.nodes.iter().enumerate() {
             let inertia = x[i] + velocity[i] * c.damping + Vec3::from(c.gravity) * c.dt.powi(2);
@@ -252,13 +262,7 @@ fn simulate(
             }
             load[i] = inertia * node.mass + initial[i] * node.guide + node.bias;
         }
-        for iter in 0..c.iterations {
-            for k in 0..scene.groups.len() {
-                for &i in &scene.groups[order(iter, k, scene.groups.len())] {
-                    x[i] = scene.nodes[i].step(&x, i, load[i], old[i], &limit, c);
-                }
-            }
-        }
+        scene.sweeps(&mut x, &old, &load, &limits, 0.);
         let mut state = Step {
             lower: &mut lower,
             old: &old,
@@ -268,7 +272,7 @@ fn simulate(
             count: scene.faces.len(),
             clearance: body.clearance,
             gap: c.self_gap,
-            friction: scene.nodes[0].surface.friction,
+            nodes: scene.nodes,
         };
         for pass in 0..=body.passes {
             if !state.project(pass == body.passes) {
@@ -300,7 +304,7 @@ struct Step<'a> {
     count: usize,
     clearance: f32,
     gap: Option<f32>,
-    friction: f32,
+    nodes: &'a [Node],
 }
 
 type Tri = [usize; 3];
@@ -328,6 +332,35 @@ fn check_fan(a: Tri, b: Tri, old: &[Vec3], delta: &[Vec3]) -> bool {
 }
 
 impl Step<'_> {
+    fn separation(&self, a: Tri, b: Tri, mut normal: Vec3, gap: f32) -> (Vec3, f32) {
+        let support = |axis: Vec3| {
+            let mut lower = f32::INFINITY;
+            for u in a {
+                for w in b {
+                    lower = lower
+                        .min((self.old[u] - self.old[w]).dot(axis))
+                        .min((self.x[u] - self.x[w]).dot(axis));
+                }
+            }
+            lower
+        };
+        let mut lower = support(normal);
+        if lower < gap {
+            let end = closest(a.map(|i| self.x[i]), b.map(|i| self.x[i]), None);
+            if let Some(axis) = end.gap.try_normalize() {
+                let other_bound = support(axis);
+                if other_bound > lower
+                    && a.iter()
+                        .all(|&u| b.iter().all(|&w| (self.old[u] - self.old[w]).dot(axis) >= 0.5 * gap))
+                {
+                    lower = other_bound;
+                    normal = axis;
+                }
+            }
+        }
+        (normal, lower)
+    }
+
     fn project(&mut self, verify: bool) -> bool {
         let n = self.free.len();
         let delta = self.x.iter().zip(self.old).map(|(p, q)| p - q).collect::<Vec<_>>();
@@ -358,32 +391,7 @@ impl Step<'_> {
                 // A face rotating around a pin can lose separation along
                 // the initial normal. Only accept another axis if it gives
                 // better separation over the entire interval.
-                let mut normal = hit.gap.normalize();
-                let support = |axis: Vec3| {
-                    let mut lower = f32::INFINITY;
-                    for u in a {
-                        for w in b {
-                            lower = lower
-                                .min((self.old[u] - self.old[w]).dot(axis))
-                                .min((self.x[u] - self.x[w]).dot(axis));
-                        }
-                    }
-                    lower
-                };
-                let mut lower = support(normal);
-                if lower < gap {
-                    let end = closest(a.map(|i| self.x[i]), b.map(|i| self.x[i]), None);
-                    if let Some(axis) = end.gap.try_normalize() {
-                        let other_bound = support(axis);
-                        if other_bound > lower
-                            && a.iter()
-                                .all(|&u| b.iter().all(|&w| (self.old[u] - self.old[w]).dot(axis) >= 0.5 * gap))
-                        {
-                            lower = other_bound;
-                            normal = axis;
-                        }
-                    }
-                }
+                let (normal, lower) = self.separation(a, b, hit.gap.normalize(), gap);
                 if verify {
                     let entry = &mut self.lower[usize::from(other.is_some())];
                     *entry = entry.min(lower);
@@ -399,7 +407,10 @@ impl Step<'_> {
                             let depth = (gap - (self.x[u] - self.x[q]).dot(axis)) * if free(q) { 0.5 } else { 1. };
                             if depth > best[u].0 {
                                 let tangent = (delta[u] - peer).reject_from_normalized(axis);
-                                best[u] = (depth, axis * depth - tangent.clamp_length_max(depth * self.friction));
+                                best[u] = (
+                                    depth,
+                                    axis * depth - tangent.clamp_length_max(depth * self.nodes[u].surface.friction),
+                                );
                             }
                         }
                     }

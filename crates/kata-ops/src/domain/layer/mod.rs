@@ -18,7 +18,8 @@ pub const BIND: OpSpec = op(
          and offsets per vertex. On a garment driver, seam: {id, at, origin} follows a seam (first side) or interface, \
          at is normalized material arc length (scalar or per vertex). Keep existing offsets or give offsets or an origin \
          to place there. Optional seat: {axis: outward XYZ, clearance in m} slides the complete mesh as a unit to first contact \
-         with the driver or its region on every bind. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
+         with the driver or its region on every bind. Inside seat, base selects a trim face region. pins maps names to trim vertex rows. \
+         Tilt fits the supported pins before seating. receipt.pins reports axial gap and floating beyond clearance plus tolerance in m. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
          On existing geometry, keep_skin: true preserves authored joints and weights through all rebinds. \
          Optional morphs lists driver targets to inherit, default all. None replays the layer_bind step in part.recipe")
         .of(Ty::Object("Layer")).unit("offsets and deltas in model-space m, v in UV units").optional()],

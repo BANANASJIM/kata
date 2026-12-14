@@ -23,6 +23,7 @@ pub(super) struct Pleat {
     intervals: Vec<u16>,
     #[serde(default)]
     pub press: f32,
+    pub release: Option<[f32; 2]>,
     #[serde(default)]
     heading: f32,
     #[serde(default)]
@@ -38,6 +39,21 @@ pub(super) struct Pleat {
 pub struct Construction {
     pub creases: Vec<Vec<usize>>,
     pub stitches: Vec<Edge>,
+    #[serde(skip)]
+    pub returns: Vec<[usize; 4]>,
+}
+
+impl Construction {
+    fn tack(&mut self, ties: &[Edge], base: usize, row: usize, c: &Chart) {
+        let cols = c.columns;
+        // Sample the two inter-layer gaps at each tacked return.
+        for &pair in ties[1..].as_chunks::<2>().0 {
+            let [[a, inner], [b, d]] = pair.map(|edge| edge.map(|i| base + i));
+            let next = |i| if row + 1 == c.rows { i - cols } else { i + cols };
+            self.returns.extend([[a, inner, b, next(a)], [b, d, inner, next(b)]]);
+        }
+        self.stitches.extend(ties.iter().map(|pair| pair.map(|v| v + base)));
+    }
 }
 
 fn segment(arc: &[f32], fraction: f32) -> (usize, f32) {
@@ -180,13 +196,13 @@ impl Pleat {
         Ok(Section { points, ridges, ties })
     }
 
-    pub fn form(
-        &self,
-        c: &Chart,
-        strip: &mut Strip,
-        rest: &mut [Vec2],
-        thickness: f32,
-    ) -> Result<Construction, String> {
+    fn validate(&self, c: &Chart) -> Result<(), String> {
+        if self
+            .release
+            .is_some_and(|[start, end]| self.press <= 0. || start < 0. || end <= start)
+        {
+            return Err("release needs press and increasing nonnegative material distances".into());
+        }
         if self.heading < 0. || (self.heading > 0. && !matches!(self.kind, Style::Ruffle)) {
             return Err("heading is a nonnegative transition length for ruffles".into());
         }
@@ -208,6 +224,19 @@ impl Pleat {
                 "pleat needs a grid, positive count dividing column intervals or an intervals list of that length summing to columns - 1, nonnegative press and stitch and memory in 0..1".into(),
             );
         }
+        Ok(())
+    }
+
+    pub fn form(
+        &self,
+        c: &Chart,
+        strip: &mut Strip,
+        rest: &mut [Vec2],
+        thickness: f32,
+    ) -> Result<Construction, String> {
+        self.validate(c)?;
+        let count = usize::from(self.count);
+        let cols = c.columns;
         let uniform = u16::try_from((cols - 1) / count).expect("grid column count");
         let spacing = self.spacing.unwrap_or(thickness);
         let mut construction = Construction::default();
@@ -259,9 +288,7 @@ impl Pleat {
                     construction.creases[ridge + k].push(base + index);
                 }
                 if down <= self.stitch {
-                    construction
-                        .stitches
-                        .extend(section.ties.iter().map(|pair| pair.map(|v| v + base)));
+                    construction.tack(&section.ties, base, row, c);
                 }
                 for (k, &p) in section.points.iter().enumerate() {
                     let u =

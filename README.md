@@ -421,6 +421,68 @@ print(skirt.receipt["backend"], skirt.receipt["fit"]["panels"]["strip"])
 - `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. Vulkan uploads topology and inputs once per solve. BVH refits, vertex–face and edge–edge searches, contact planes, dihedral presses, colored sweeps, relative friction and displacement filtering run on the device. Only the result and status return to the host. Start with separated folds and check for intersections after editing and posing.
 - For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Inspect the side and back in `review_exposure` and compare the silhouette with `review_turnaround`.
 
+#### Preview a seam under tension
+
+Place the cut pieces separately. Each basting step shortens temporary cords between matching notches. Inspect the open seams before joining their simulation points and relaxing the garment as a unit. Each edit returns a new character.
+
+```python
+band = {
+    "rows": [[[x, y, 0] for x in (-0.096, 0.096)] for y in (0.11, 0.085)],
+    "rest": [0.192, 0.025],
+    "resolution": [9, 121],
+}
+flute = {
+    "rows": [[[x, y, 0.009] for x in (-0.133, 0.133)] for y in (0.081, 0.005)],
+    "rest": [0.266, 0.076],
+    "resolution": [33, 121],
+}
+machine = {"pitch": 0.019, "feed": 1.38, "tension": 120, "rows": [0.0024, 0.0072], "lift": 0.0007, "foot": 0.24}
+pattern = {
+    "panels": {"band": band, "flute": flute},
+    "interfaces": {
+        "top": {"edges": [{"panel": "band", "edge": "top"}]},
+        "flat": {"edges": [{"panel": "band", "edge": "bottom"}]},
+        "full": {"edges": [{"panel": "flute", "edge": "top"}], "machine": machine},
+    },
+    "pins": ["top"],
+    "seams": {"join": ["flat", "full"]},
+    "sew": {"steps": 58, "preview": True},
+    "solve": {"steps": 94, "iterations": 25, "guide": 15, "self_gap": 0.00035},
+}
+basted = kata.garment_drape(kata.Character(), "trim", pattern)
+print(basted.receipt["before_weld_m"], basted.receipt["fit"]["interfaces"]["full"]["threads"])
+joined = kata.garment_edit(basted, "trim", {"patch": {"sew": {"preview": False}}})
+```
+
+- Use zero basting steps with preview for placement. Inspect the largest remaining gap per seam and the crossings in `garment_review`. Joining averages residual gaps, including conflicting pinned positions. Omitting `sew` joins immediately.
+- A machine takes one directed grid edge or range. `pitch` measures cut length between needle holes. `feed` gives cut length per meter of thread. The thread resists extension with stiffness `tension` in N/m. The cut keeps its full metric between holes. Use `gather` separately if you also want to shorten the cloth's edge springs. `elastic={"ratio": 0.8, "stiffness": 300}` adds a second cord at 80% of the fed length.
+- `rows` are signed distances inward from the stitch line in meters. Rows snap to grid courses by depth at the first endpoint. Needle holes snap to vertices. Inspect the actual sites in `receipt["threads"]`. Refine until there are free intervals between needles. `lift` seeds alternating puckers in meters. `foot` resists local bending along each row during basting. A signed `turn` in degrees folds a supplied allowance around the directed stitch line. **Include the allowance in the cut when using turn.** Use `press` to retain the fold.
+- On a pressed pleat, `release=[0.03, 0.12]` keeps the first 3 cm down each crease and gradually relaxes the target angle below it over the final solve. At 12 cm the final target is flat. Inspect `fit.panels[panel].stack` for reversed tacked returns and signed gaps below fabric thickness. These are local samples. Recheck the free folds for contact.
+- Use `route={"path": stations, "across": [1, 0, 0], "twist": angles, "width": widths}` instead of `rows` on a rectangular tape. Set over/under paths in XYZ and vary twist in degrees and placed width along them. The width axis follows the bends. Use `pulls=[{"uv": [0.5, 1], "to": end, "stiffness": 100}]` for a spring at the nearest material sample. For a moving pull through a buckle, animate a pinned end via a morph and use the buckle as the collision surface in `garment_motion`.
+- A rigid trim can specify a contact face region in `seat.base` and named vertex rows in `seat.pins`. The seat tilts to the supported pins and stops at first base or pin contact. `receipt["pins"]` reports each gap and flags missed supports or gaps exceeding clearance plus `tolerance`.
+
+#### Fit an imported garment
+
+Put a thin triangle mesh on the same character as the target surface. Use point pairs from the `deform` vocabulary for an optional initial similarity fit, including landmarks, regions and joints. Use `solve.steps=0` for alignment alone.
+
+```python
+fit = {
+    "body": {"part": "body.skin", "side": "normal", "clearance": 0.005},
+    "align": [[{"region": ["skirt", "belt"]}, {"landmark": ["body.skin", "waist"]}]],
+    "pins": waist_rows,
+    "solve": {"steps": 55, "self_gap": 0.0004},
+}
+fitted = kata.garment_fit(ch, "skirt", fit)
+print(fitted.receipt["before"], fitted.receipt["after"])
+cache, report = kata.garment_motion(fitted, "skirt", "body.skin", poses, {"substeps": 8})
+```
+
+Use names present on the supplied assets. Coincident rows simulate together while UVs, topology and IDs stay on the render mesh. Pins hold after alignment. The fit attaches to the surface and transfers its skin when available. Check for leftover crossings, especially on capped, layered or deeply embedded imports.
+
+To change the fit, take the `garment_fit@1` step name from `kata.recipe(fitted, "skirt")["steps"]` and call `kata.revise(fitted, "skirt", step, {"fit": {"body": {"clearance": 0.006}}}, dry_run=True)`. Inspect the replay receipt and omit `dry_run` to apply it. Replay starts from the garment before fitting and carries later point edits forward. Native saves keep the original mesh for imports.
+
+`garment_motion` starts with the current bind mesh and takes one pose per subsequent frame. Fitted meshes use the fitted rest shape. Thin pattern garments keep their material, pressed creases, seam threads and pins. Motion replaces placement guidance with `settings.guide` and drops construction pulls. Pins follow evaluated positions. Use `settings.pins` for additional render rows of the first garment. Pass `layers=["apron", "sash"]` to append more garment paths to the same solve. Set `self_gap` for contact within and between layers. Slice the cache using the half-open ranges in `report["rows"]`. The returned array has the same layout and contact checks as `cloth_motion` below. See [sewing and fitting tests](tests/test_sewing.py).
+
 ### Bake cloth against motion
 
 Run `pixi run python examples/cloth_motion.py out.npz --backend gpu` for a [two-layer skirt and a swinging leg](examples/cloth_motion.py). The example saves 25 body poses and 97 cloth samples, including the initial pose. A stationary skirt intersects the raised leg. The [regression test](tests/test_cloth_motion.py) checks every substep against the moving body and against the cloth itself.

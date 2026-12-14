@@ -1,8 +1,12 @@
 //! Implicit Euler vertex block descent. Alternate traversal for symmetry,
 //! project compressed springs' negative transverse Hessian eigenvalues to zero.
+mod external;
 mod gpu;
+pub use external::{Fit, Fitted};
 mod motion;
 mod press;
+mod thread;
+use thread::{Spring, connect};
 pub(super) mod shared;
 use super::{
     Assembly, Collider, Draft, Vec3,
@@ -11,11 +15,11 @@ use super::{
 };
 use glam::Mat3;
 use kata_lib::topology::{Opposites, edge_key};
-pub use motion::{MotionReport, MotionSettings, cloth_motion};
+pub use motion::{Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Cloth {
     pub steps: u32,
@@ -62,6 +66,11 @@ impl Default for Cloth {
 }
 
 impl Cloth {
+    #[allow(clippy::cast_precision_loss)]
+    const fn remaining(&self, tick: u32) -> f32 {
+        (self.steps - tick - 1) as f32 / self.steps as f32
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if self.dt <= 0.
             || self.density <= 0.
@@ -91,7 +100,7 @@ struct Node {
     mass: f32,
     surface: contact::SurfaceProps,
     guide: f32,
-    links: Vec<(usize, f32, f32)>,
+    links: Vec<Spring>,
     bends: Vec<(usize, f32)>,
     diagonal: f32,
     bias: Vec3,
@@ -126,15 +135,24 @@ impl Node {
         self.guide = area.mul_add(guide, self.guide);
     }
 
-    fn step(&self, xyz: &[Vec3], index: usize, load: Vec3, old: Vec3, limit: &Limit, cloth: &Cloth) -> Vec3 {
+    fn step(
+        &self,
+        xyz: &[Vec3],
+        index: usize,
+        (load, old, remaining): (Vec3, Vec3, f32),
+        limit: &Limit,
+        cloth: &Cloth,
+    ) -> Vec3 {
         let p = xyz[index];
         let mut diag = self.mass + self.guide + self.diagonal;
         let mut rhs = load - diag * p;
         let mut hessian = Mat3::ZERO;
-        for &(j, rest, k) in &self.links {
-            let delta = xyz[j] - p;
+        for link in &self.links {
+            let delta = xyz[link.other] - p;
+            let k = link.k;
+            let rest = link.payout.unwrap_or(0.).mul_add(remaining, link.rest);
             let length = delta.length();
-            if length > 0. {
+            if length > 0. && (link.payout.is_none() || length > rest) {
                 let axis = delta / length;
                 let force = k * (length - rest);
                 rhs += force * axis;
@@ -174,7 +192,7 @@ fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = vec![];
     for &i in moving {
         let node = &nodes[i];
-        let neighbors = node.links.iter().map(|l| l.0).chain(node.bends.iter().map(|b| b.0));
+        let neighbors = node.links.iter().map(|l| l.other).chain(node.bends.iter().map(|b| b.0));
         let mut used = vec![false; groups.len()];
         for j in neighbors {
             if let Some(taken) = used.get_mut(assigned[j]) {
@@ -191,10 +209,21 @@ fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
     groups
 }
 
+#[derive(Default)]
+struct Network {
+    nodes: Vec<Node>,
+    creases: Vec<press::Hinge>,
+}
+
+pub(super) struct Domain<'a> {
+    pub active: &'a [bool],
+    pub colliders: &'a [Collider<'a>],
+}
+
 impl Assembly {
     // Interpolate squared lengths in the two metrics. Keep density, UV,
     // sewing ease and reported strain in the original material space.
-    fn rest_length(&self, cut: &super::Cut, i: usize, j: usize, gather: f32) -> f32 {
+    pub(super) fn rest_length(&self, cut: &super::Cut, i: usize, j: usize, gather: f32) -> f32 {
         let flat = self.rest[i].distance_squared(self.rest[j]) / gather.powi(2);
         let [top, bottom] = cut.shape_rest;
         let t = self.strip.uvs[i][1].midpoint(self.strip.uvs[j][1]);
@@ -246,15 +275,14 @@ impl Assembly {
                     let bias = cut.stiffness(edge, [1., 0.]);
                     let stiffness = (fabric.shear - axial).mul_add(4. * bias * (1. - bias), axial);
                     let [u, v] = [i, j].map(|v| self.leader[v]);
-                    nodes[u].links.push((v, length, stiffness));
-                    nodes[v].links.push((u, length, stiffness));
+                    connect(nodes, [u, v], length, stiffness, None);
                 }
             }
         }
         Ok(())
     }
 
-    fn gathered(&self, draft: &Draft) -> BTreeMap<(usize, usize), f32> {
+    pub(super) fn gathered(&self, draft: &Draft) -> BTreeMap<(usize, usize), f32> {
         let mut gathered = BTreeMap::new();
         for (id, edges) in &self.edges {
             let factor = draft.interfaces[id].gather;
@@ -267,6 +295,18 @@ impl Assembly {
         gathered
     }
 
+    fn pulls(&self, id: &super::Id, cut: &super::Cut, nodes: &mut [Node]) -> Result<(), String> {
+        for pull in &cut.pulls {
+            if pull.stiffness <= 0. || pull.uv.iter().any(|u| !(0. ..=1.).contains(u)) {
+                return Err(format!("{id}: use positive pull stiffness and UV in [0,1]"));
+            }
+            let node = &mut nodes[self.leader[self.nearest(id, pull.uv)]];
+            node.diagonal += pull.stiffness;
+            node.bias += pull.stiffness * Vec3::from(pull.to);
+        }
+        Ok(())
+    }
+
     fn nodes(&self, draft: &Draft, fields: &[Guide]) -> Result<Vec<Node>, String> {
         let cloth = &draft.solve;
         let mut nodes: Vec<_> = (0..self.rest.len()).map(|_| Node::default()).collect();
@@ -275,6 +315,7 @@ impl Assembly {
         for (id, chart) in &self.layout {
             let cols = chart.columns;
             let cut = &draft.panels[id];
+            self.pulls(id, cut, &mut nodes)?;
             let length = |i, j| self.rest_length(cut, i, j, 1.);
             let fabric = cut.material(draft)?;
             let stretch = |i: usize, j: usize| cut.stiffness(self.rest[i] - self.rest[j], [fabric.warp, fabric.weft]);
@@ -289,10 +330,7 @@ impl Assembly {
                 for &[i, j] in &construction.stitches {
                     let rest = point(i).distance(point(j));
                     let [a, b] = [i, j].map(|v| self.leader[v]);
-                    if a != b {
-                        nodes[a].links.push((b, rest, cloth.stitch));
-                        nodes[b].links.push((a, rest, cloth.stitch));
-                    }
+                    connect(&mut nodes, [a, b], rest, cloth.stitch, None);
                 }
             }
             if chart.rows == 1 {
@@ -307,9 +345,8 @@ impl Assembly {
                 let right = col + 1 < cols;
                 let mut link = |a: usize, b: usize, k: f32| {
                     let rest = self.rest_length(cut, a, b, gathered.get(&edge_key(a, b)).copied().unwrap_or(1.));
-                    let (u, v) = (self.leader[a], self.leader[b]);
-                    nodes[u].links.push((v, rest, k));
-                    nodes[v].links.push((u, rest, k));
+                    let ends = [self.leader[a], self.leader[b]];
+                    connect(&mut nodes, ends, rest, k, None);
                 };
                 if right {
                     link(i, i + 1, stretch(i, i + 1));
@@ -363,74 +400,101 @@ impl Assembly {
         Ok(nodes)
     }
 
+    fn simulation_faces(&self) -> Vec<[u32; 3]> {
+        self.strip
+            .indices
+            .iter()
+            .map(|f| f.map(|j| u32::try_from(self.leader[j as usize]).expect("mesh index")))
+            .collect()
+    }
+
+    fn network(&self, draft: &Draft, guides: &[Guide], placed: Option<&[Vec3]>) -> Result<Network, String> {
+        let mut nodes = self.nodes(draft, guides)?;
+        self.threads(draft, &mut nodes, placed);
+        let mut creases = press::build(self, draft);
+        if placed.is_some() {
+            for h in &mut creases {
+                h.rest += h.release;
+                h.release = 0.;
+            }
+        }
+        Ok(Network { nodes, creases })
+    }
+
     pub(super) fn relax(
         &self,
         draft: &Draft,
         x: &mut [Vec3],
         guides: &[Guide],
-        active: &[bool],
-        colliders: &[Collider],
+        domain: &Domain,
+        basting: bool,
     ) -> Result<(f32, String), String> {
-        let s = &draft.solve;
-        let nodes = self.nodes(draft, guides)?;
-        let creases = press::build(self, draft);
-        let mut free = active.to_vec();
+        let mut settings = draft.solve.clone();
+        if basting {
+            settings.steps = draft.sew.as_ref().expect("basting").steps;
+            settings.smooth = 0;
+        }
+        let Network { nodes, creases } = self.network(draft, guides, basting.then_some(x))?;
+        let mut free = domain.active.to_vec();
         for (i, &j) in self.leader.iter().enumerate() {
             free[j] &= !self.pinned[i];
         }
         let moving: Vec<_> = (0..x.len()).filter(|&i| self.leader[i] == i && free[i]).collect();
         let groups = colors(&nodes, &moving);
-        let faces = self
-            .strip
-            .indices
-            .iter()
-            .map(|f| f.map(|j| u32::try_from(self.leader[j as usize]).expect("mesh index")))
-            .collect::<Vec<_>>();
+        let faces = self.simulation_faces();
         let scene = gpu::Scene {
             nodes: &nodes,
             groups: &groups,
             faces: &faces,
             creases: &creases,
-            cloth: s,
-            colliders,
+            cloth: &settings,
+            colliders: domain.colliders,
             motion: None,
         };
-        let (residual, backend) = if s.steps == 0 {
-            (0., "placement".to_owned())
-        } else {
-            match scene.run(x) {
-                Ok(Some(result)) => {
-                    x.copy_from_slice(&result.frames);
-                    (result.residual, result.name)
-                }
-                Ok(None) => (self.relax_cpu(&scene, x, &free, &moving)?, "cpu".into()),
-                Err(e) if s.backend == gpu::Backend::Auto => {
-                    (self.relax_cpu(&scene, x, &free, &moving)?, format!("cpu: {e}"))
-                }
-                Err(e) => return Err(e),
-            }
-        };
+        let (residual, backend) = scene.settle(x, &free, &moving)?;
         for (i, &j) in self.leader.iter().enumerate() {
             x[i] = x[j];
         }
         Ok((residual, backend))
     }
+}
+impl gpu::Scene<'_> {
+    fn sweeps(&self, x: &mut [Vec3], old: &[Vec3], load: &[Vec3], limits: &[Limit], remaining: f32) {
+        for iter in 0..self.cloth.iterations {
+            for k in 0..self.groups.len() {
+                for &i in &self.groups[order(iter, k, self.groups.len())] {
+                    x[i] = self.nodes[i].step(x, i, (load[i], old[i], remaining), &limits[i], self.cloth);
+                }
+            }
+        }
+    }
 
-    fn relax_cpu(
-        &self,
-        scene: &gpu::Scene<'_>,
-        x: &mut [Vec3],
-        free: &[bool],
-        moving: &[usize],
-    ) -> Result<f32, String> {
+    fn settle(&self, x: &mut [Vec3], free: &[bool], moving: &[usize]) -> Result<(f32, String), String> {
+        let s = self.cloth;
+        let (residual, backend) = if s.steps == 0 {
+            (0., "placement".to_owned())
+        } else {
+            match self.run(x) {
+                Ok(Some(result)) => {
+                    x.copy_from_slice(&result.frames);
+                    (result.residual, result.name)
+                }
+                Ok(None) => (self.relax_cpu(x, free, moving)?, "cpu".into()),
+                Err(e) if s.backend == gpu::Backend::Auto => (self.relax_cpu(x, free, moving)?, format!("cpu: {e}")),
+                Err(e) => return Err(e),
+            }
+        };
+        Ok((residual, backend))
+    }
+
+    fn relax_cpu(&self, x: &mut [Vec3], free: &[bool], moving: &[usize]) -> Result<f32, String> {
         let gpu::Scene {
             nodes,
-            groups,
             creases,
             cloth: s,
             colliders,
             ..
-        } = *scene;
+        } = *self;
         let props: Vec<_> = nodes.iter().map(|n| n.surface).collect();
         let fixed: Vec<_> = colliders.iter().map(Obstacle::new).collect();
         let target = x.to_vec();
@@ -438,30 +502,23 @@ impl Assembly {
         let mut velocity = load.clone();
         let gravity = Vec3::from(s.gravity) * s.dt.powi(2);
         let mut residual = 0.;
-        if s.steps > 0 {
-            for &i in moving {
-                for collider in colliders {
-                    x[i] += collider.shift(x[i]);
-                }
+        for &i in moving {
+            for collider in colliders {
+                x[i] += collider.shift(x[i]);
             }
         }
-        for _ in 0..s.steps {
+        for tick in 0..s.steps {
+            let remaining = s.remaining(tick);
             let old = x.to_vec();
-            let mut limits = contact::limits(self, x, s, colliders, &fixed, free, &props);
+            let mut limits = contact::limits(self.faces, x, s, &fixed, free, &props);
             for hinge in creases {
-                hinge.linearize(x, &mut limits, free);
+                hinge.linearize(x, &mut limits, free, remaining);
             }
             for &i in moving {
                 let inertia = x[i] + velocity[i] * s.damping + gravity;
                 load[i] = inertia * nodes[i].mass + target[i] * nodes[i].guide + nodes[i].bias;
             }
-            for iter in 0..s.iterations {
-                for k in 0..groups.len() {
-                    for &i in &groups[order(iter, k, groups.len())] {
-                        x[i] = nodes[i].step(x, i, load[i], old[i], &limits[i], s);
-                    }
-                }
-            }
+            self.sweeps(x, &old, &load, &limits, remaining);
             residual = 0.0_f32;
             for &i in moving {
                 velocity[i] = x[i] - old[i];
@@ -487,11 +544,12 @@ impl Assembly {
         // the pinned boundary intact. As with post, inspect contact afterwards.
         for _ in 0..s.smooth {
             let old = x.to_vec();
-            let limits = contact::limits(self, x, s, colliders, &fixed, free, &props);
+            let limits = contact::limits(self.faces, x, s, &fixed, free, &props);
             for &i in moving {
                 let mut avg = Vec3::ZERO;
                 let mut count = 0.;
-                for &(j, _, _) in &nodes[i].links {
+                for link in &nodes[i].links {
+                    let j = link.other;
                     avg += old[j] - target[j];
                     count += 1.;
                 }
