@@ -343,6 +343,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
     summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
     replays: &[
+        crate::recipe::replay::Replay::new(subd::FAIR.name, subd::replay_fair),
         crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
             .start()
             .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
@@ -357,6 +358,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(subd::CAGE_ROWS, subd::run_cage),
         crate::Op::new(subd::EVALUATE, subd::run_evaluate),
         crate::Op::new(subd::FIT, subd::run_fit),
+        crate::Op::new(subd::FAIR, subd::run_fair),
         crate::Op::new(subd::MEASURE, subd::run_measure),
         crate::Op::new(attach::ATTACH, attach::run_attach),
         crate::Op::new(attach::FOLLOW, attach::run_follow),

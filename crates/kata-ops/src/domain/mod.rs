@@ -15,6 +15,7 @@ pub mod sculpt;
 pub mod shading;
 pub mod skin;
 pub mod surface;
+pub mod topology;
 pub mod turnaround;
 pub mod view;
 
@@ -38,6 +39,7 @@ pub const DOMAINS: &[&Domain] = &[
     &shading::DOMAIN,
     &skin::DOMAIN,
     &surface::DOMAIN,
+    &topology::DOMAIN,
     &turnaround::DOMAIN,
     &view::DOMAIN,
 ];

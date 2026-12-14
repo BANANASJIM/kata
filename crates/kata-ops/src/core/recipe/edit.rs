@@ -112,7 +112,7 @@ fn anchors(mesh: &Mesh) -> HashMap<usize, (u64, u32, usize)> {
 }
 
 /// The layer that moves `before` to `after`, or None when copies of one point moved apart.
-fn layer(before: &Mesh, after: &Mesh) -> Option<Layer> {
+pub(crate) fn layer_stash(before: &Mesh, after: &Mesh) -> Option<Value> {
     let frames = frames(before);
     let anchors = anchors(before);
     let mut layer = Layer::default();
@@ -141,7 +141,7 @@ fn layer(before: &Mesh, after: &Mesh) -> Option<Layer> {
         layer.triangles.push(triangle);
         layer.barycentric.push(weights);
     }
-    Some(layer)
+    Some(serde_json::to_value(layer).expect("layers serialize"))
 }
 
 fn fresh_id(steps: &[Arc<Step>], op: &str) -> String {
@@ -192,7 +192,7 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let recompute = changed.contains(&"normals");
     let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
         && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
-    let layer = points.then(|| layer(&before, mesh)).flatten();
+    let layer = points.then(|| layer_stash(&before, mesh)).flatten();
     checkpoint(&mut steps, &before);
     let mut step = layer.map_or_else(
         || Step {
@@ -200,8 +200,8 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
             freeze: Freeze::Whole(true),
             ..Step::new(super::AGENT, json!({"changed": changed}))
         },
-        |layer| Step {
-            stash: serde_json::to_value(layer).expect("layers serialize"),
+        |stash| Step {
+            stash,
             ..Step::new(EDIT, json!({"normals": if recompute { "recompute" } else { "kept" }}))
         },
     );

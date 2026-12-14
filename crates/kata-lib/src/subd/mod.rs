@@ -1,21 +1,23 @@
 //! Catmull-Clark limit samples and their sparse, position-independent Jacobian.
 //!
-//! The masks follow `OpenSubdiv` Sdc Catmark (edge-only boundary, no creases).
+//! The masks follow `OpenSubdiv` Sdc Catmark (edge-only boundary, uniform crease decay).
 //! Subdivide at least once so even a mixed polygon cage has quad limit masks.
 #![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 
 mod coverage;
+pub mod crease;
 mod fit;
 mod solve;
 mod view;
 
-pub use fit::{Settings, Stage, fit, measure};
+pub use fit::{Settings, Smoothing, Stage, fair, fit, measure};
 pub use view::{Evaluation, evaluate};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crease::Sharpness;
 use glam::DVec3;
-use kata_model::{Carry, Level, Mesh, Values};
+use kata_model::{Attribute, Carry, Level, Mesh, Values};
 
 use crate::topology::edge_key;
 
@@ -48,6 +50,7 @@ fn double(p: [f32; 3]) -> DVec3 {
 /// A column is one geometric control. Indices in the public API refer to
 /// input vertices, including when `point_ids` are sparse or UVs split a fan.
 struct Cage {
+    sharp: Sharpness,
     point_ids: Vec<u64>,
     face_ids: Vec<u64>,
     column: Vec<usize>,
@@ -97,6 +100,7 @@ impl Cage {
             .map(|(name, ids)| (name.clone(), ids.iter().map(|&i| parent[i as usize] as usize).collect()))
             .collect();
         Ok(Self {
+            sharp: Sharpness::read(mesh, &column)?,
             point_ids: first.iter().map(|&i| keys[i]).collect(),
             face_ids: mesh.face_keys().into_owned(),
             column,
@@ -120,22 +124,16 @@ impl Cage {
     }
 
     fn surface(&self, level: u32, chains: Vec<Vec<usize>>, corners: bool) -> Result<Surface, String> {
+        let steps = level.max(self.sharp.levels());
         let count = self.faces.iter().map(Vec::len).sum::<usize>();
         if level == 0
             || 4_usize
-                .checked_pow(level - 1)
+                .checked_pow(steps - 1)
                 .is_none_or(|n| n > u32::MAX as usize / 2 / count)
         {
             return Err("level must be positive with output triangles addressable by u32".into());
         }
-        let rows: Vec<Row> = (0..self.first.len()).map(|i| vec![(i, 1.)]).collect();
-        let mut s = Surface {
-            linear: if corners { rows.clone() } else { Vec::new() },
-            rows,
-            faces: self.faces.clone(),
-            parents: (0..self.faces.len()).collect(),
-            chains,
-        };
+        let mut s = self.base(chains, corners);
         for step in 0..level {
             let topology = Topology::new(&s)?;
             if step == 0 {
@@ -143,10 +141,36 @@ impl Cage {
             }
             s.refine(&topology)?;
         }
-        let topology = Topology::new(&s)?;
-        s.rows = topology.rings.iter().enumerate().map(|(i, r)| r.limit(&s, i)).collect();
+        if steps > level {
+            let mut fine = s.clone();
+            fine.linear.clear();
+            for _ in level..steps {
+                fine.refine(&Topology::new(&fine)?)?;
+            }
+            s.rows = fine.limit(s.rows.len())?;
+        } else {
+            s.rows = s.limit(s.rows.len())?;
+        }
         Ok(s)
     }
+
+    fn base(&self, chains: Vec<Vec<usize>>, corners: bool) -> Surface {
+        let rows: Vec<Row> = (0..self.first.len()).map(|i| vec![(i, 1.)]).collect();
+        Surface {
+            sharp: self.sharp.clone(),
+            linear: if corners { rows.clone() } else { Vec::new() },
+            rows,
+            faces: self.faces.clone(),
+            parents: (0..self.faces.len()).collect(),
+            chains,
+        }
+    }
+}
+
+pub fn validate_cage(mesh: &Mesh) -> Result<(), String> {
+    let cage = Cage::new(mesh)?;
+    let s = cage.base(vec![], false);
+    Topology::new(&s)?.check_fans(&s, &cage.first)
 }
 
 #[derive(Default)]
@@ -215,6 +239,9 @@ impl Topology {
                 }
             }
         }
+        if let Some(edge) = s.sharp.edges.keys().find(|e| !edges.contains_key(e)) {
+            return Err(format!("crease on missing edge {edge:?}"));
+        }
         Ok(Self { rings, edges })
     }
 
@@ -254,7 +281,9 @@ impl Topology {
     }
 }
 
+#[derive(Clone)]
 struct Surface {
+    sharp: Sharpness,
     // Bilinear (unsmoothed) weights locate each sample in its original face.
     linear: Vec<Row>,
     rows: Vec<Row>,
@@ -264,6 +293,16 @@ struct Surface {
 }
 
 impl Surface {
+    fn limit(&self, n: usize) -> Result<Vec<Row>, String> {
+        Ok(Topology::new(self)?
+            .rings
+            .iter()
+            .take(n)
+            .enumerate()
+            .map(|(i, r)| r.limit(self, i))
+            .collect())
+    }
+
     fn triangles(&self) -> Result<Vec<[u32; 3]>, String> {
         let mut indices = Vec::with_capacity(self.faces.len() * 2);
         for face in &self.faces {
@@ -284,7 +323,7 @@ impl Surface {
             .rings
             .iter()
             .enumerate()
-            .map(|(i, r)| r.mask(self, i, Some(&centers)))
+            .map(|(i, r)| r.sharpen(self, i, r.mask(self, i, Some(&centers))))
             .collect();
         let center = next.len();
         next.extend(centers);
@@ -297,7 +336,15 @@ impl Surface {
         let mut mids = BTreeMap::new();
         for (&(a, b), ids) in &t.edges {
             let mid = if let &[u, v] = ids.as_slice() {
-                blend([&self.rows[a], &self.rows[b], &next[center + u], &next[center + v]].map(|row| (0.25, row)))
+                let w = self.sharp.edge((a, b));
+                let vertex = (1. + w) * 0.25;
+                let face = (1. - w) * 0.25;
+                blend([
+                    (vertex, &self.rows[a]),
+                    (vertex, &self.rows[b]),
+                    (face, &next[center + u]),
+                    (face, &next[center + v]),
+                ])
             } else {
                 blend([(0.5, &self.rows[a]), (0.5, &self.rows[b])])
             };
@@ -308,6 +355,7 @@ impl Surface {
             mids.insert((a, b), next.len());
             next.push(mid);
         }
+        self.sharp.decay(&mids);
         for chain in &mut self.chains {
             let mut refined = vec![chain[0]];
             for pair in chain.windows(2) {
@@ -368,7 +416,23 @@ pub fn cage(points: &[[f32; 3]], columns: usize, closed: bool) -> Result<Mesh, S
 
 pub const LEVEL_KEY: &str = "subd_level";
 
-/// The sampling level belongs to the part, even after a control edit replaces its source stamp.
+pub fn set_level(mesh: &mut Mesh, level: u32) -> Result<(), String> {
+    if level == 0 {
+        return Err("subdivision level must be positive".into());
+    }
+    mesh.attributes.insert(
+        LEVEL_KEY.into(),
+        Attribute {
+            level: Level::Part,
+            carry: Carry::Majority,
+            width: 1,
+            edges: None,
+            values: Values::I32(vec![i32::try_from(level).map_err(|e| e.to_string())?].into()),
+        },
+    );
+    Ok(())
+}
+
 pub fn saved_level(mesh: &Mesh) -> Result<Option<u32>, String> {
     let Some(attr) = mesh.attributes.get(LEVEL_KEY) else {
         return Ok(None);

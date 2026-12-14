@@ -71,6 +71,11 @@ pub(super) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
     }
     let mut guided = vec![false; rings.len()];
     let mut along = BTreeSet::new();
+    for &(a, b) in cage.sharp.edges.keys() {
+        guided[a] = true;
+        guided[b] = true;
+        along.insert((a, b));
+    }
     for chain in chains {
         for &i in chain {
             guided[i] = true;

@@ -91,7 +91,7 @@ impl Coverage {
             .collect();
         Ok(json!({
             "count":n,"target_region":self.region,"mean_m":distances.iter().map(|r|f64::from(r.0)).sum::<f64>()/n as f64,
-            "p95_m":distances[(95*n).div_ceil(100)-1].0,"max_m":max,
+            "p99_m":distances[(99*n).div_ceil(100)-1].0,"p95_m":distances[(95*n).div_ceil(100)-1].0,"max_m":max,
             "worst":{"target_triangle":id,"at_m":point,"surface_m":hit.point,"polygon":parent,
                 "face_id":cage.face_ids[parent],"controls":controls}
         }))

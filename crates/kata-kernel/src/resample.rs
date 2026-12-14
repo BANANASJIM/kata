@@ -1,8 +1,10 @@
+mod landmarks;
+use landmarks::{landmark, polygon_children};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use glam::Vec3;
 use kata_model::standard::standard;
-use kata_model::{Anchor, Attribute, Carry, Column, Field, Level, Mesh, Morph, Spec, Values, element_id};
+use kata_model::{Attribute, Carry, Column, Field, Level, Mesh, Morph, Spec, Values, element_id};
 use serde::Serialize;
 
 use crate::weights::{INFLUENCES, pack_row};
@@ -12,6 +14,9 @@ use crate::weights::{INFLUENCES, pack_row};
 pub struct Stencil {
     /// Names the step; IDs of new elements derive from it and their parents.
     pub step: u64,
+    /// Explicit geometry for edits where sampling supplies attributes only. For example, two
+    /// layers can share an anchor without sharing an ID or a position.
+    pub placement: Option<Placement>,
     /// For each new row, the old rows its point-level data blends and their weights.
     pub rows: Vec<Vec<(u32, f32)>>,
     /// For each new row, the old rows whose point, edge or face it descends from, when that differs from the rows
@@ -29,12 +34,19 @@ pub struct Stencil {
     pub parents: Vec<Option<u32>>,
 }
 
+#[derive(Clone, Debug)]
+pub struct Placement {
+    pub point_ids: Column<u64>,
+    pub positions: Column<[f32; 3]>,
+}
+
 impl Stencil {
     /// Keeps old rows `kept` in order, with `indices` over them; triangles and polygons stay as they are.
     #[must_use]
     pub fn select(mesh: &Mesh, kept: &[u32], indices: Column<[u32; 3]>) -> Self {
         Self {
             step: 0,
+            placement: None,
             rows: kept.iter().map(|&row| vec![(row, 1.0)]).collect(),
             origins: None,
             corners: None,
@@ -82,17 +94,19 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             .expect("built-in columns blend");
         values.as_chunks().0.into()
     };
-    let (joints, weights) = match (&mesh.joints, &mesh.weights) {
-        (Some(joints), Some(weights)) => {
-            let (joints, weights) = skin(rows, joints, weights);
-            (Some(joints), Some(weights))
-        }
-        _ => (None, None),
-    };
+    let (joints, weights) = mesh
+        .joints
+        .as_ref()
+        .zip(mesh.weights.as_ref())
+        .map(|(j, w)| skin(rows, j, w))
+        .unzip();
     let points = Points::new(mesh, stencil);
     let polygons = Polygons::new(mesh, stencil);
     let mut out = Mesh {
-        positions: fixed("positions", &mesh.positions),
+        positions: stencil
+            .placement
+            .as_ref()
+            .map_or_else(|| fixed("positions", &mesh.positions), |p| p.positions.clone()),
         indices: stencil.indices.clone(),
         polygon_sizes: stencil.polygon_sizes.clone(),
         point_ids: None,
@@ -132,7 +146,7 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             None => dropped.push(format!("attributes.{name} ({:?})", attribute.carry)),
         }
     }
-    let children = children(mesh.indices.len(), &stencil.parents);
+    let mut children = children(mesh.indices.len(), &stencil.parents);
     out.regions = mesh
         .regions
         .iter()
@@ -141,6 +155,9 @@ pub fn resample(mesh: &Mesh, stencil: &Stencil) -> Result<Resampled, String> {
             (name.clone(), faces.collect())
         })
         .collect();
+    if stencil.placement.is_some() && !mesh.landmarks.is_empty() {
+        polygon_children(mesh, &mut children);
+    }
     out.landmarks = mesh
         .landmarks
         .iter()
@@ -166,6 +183,11 @@ fn check(mesh: &Mesh, stencil: &Stencil) -> Result<(), String> {
         return Err(format!(
             "stencil row {row} has no source; give each new row at least one old row"
         ));
+    }
+    if let Some(p) = &stencil.placement
+        && (p.positions.len() != new || p.point_ids.len() != new)
+    {
+        return Err("placement needs one position and point ID per row".into());
     }
     if let Some(origins) = &stencil.origins {
         if origins.len() != new {
@@ -309,6 +331,7 @@ type Group = (Vec<u64>, Vec<(u64, u32)>);
 
 /// New points: each row's point ID, and the old points each new point comes from.
 struct Points {
+    placed: bool,
     keys: Vec<u64>,
     ids: Option<Column<u64>>,
     parents: HashMap<u64, BTreeSet<u64>>,
@@ -317,6 +340,27 @@ struct Points {
 impl Points {
     fn new(mesh: &Mesh, stencil: &Stencil) -> Self {
         let old = mesh.point_keys();
+        if let Some(p) = &stencil.placement {
+            let parents = p
+                .point_ids
+                .iter()
+                .zip(&stencil.rows)
+                .enumerate()
+                .map(|(i, (&id, row))| {
+                    let parents = stencil.origins.as_ref().map_or_else(
+                        || row.iter().map(|&(v, _)| old[v as usize]).collect(),
+                        |origins| origins[i].iter().map(|&v| old[v as usize]).collect(),
+                    );
+                    (id, parents)
+                })
+                .collect();
+            return Self {
+                placed: true,
+                keys: p.point_ids.to_vec(),
+                ids: Some(p.point_ids.clone()),
+                parents,
+            };
+        }
         let mut groups: HashMap<Group, usize> = HashMap::new();
         let mut origins: Vec<Vec<u64>> = Vec::new();
         let row_groups: Vec<usize> = stencil
@@ -375,7 +419,12 @@ impl Points {
             ..Mesh::default()
         };
         let ids = (mesh.point_ids.is_some() || *implicit.point_keys() != *keys).then(|| keys.clone().into());
-        Self { keys, ids, parents }
+        Self {
+            keys,
+            ids,
+            parents,
+            placed: false,
+        }
     }
 }
 
@@ -445,7 +494,9 @@ fn carried(
         },
         Level::Face => face_values(attribute, &polygons.parents)?,
         Level::Part => attribute.values.clone(),
-        Level::Edge if rows.iter().all(|sources| copied(sources).is_some()) => return kept_edges(attribute, points),
+        Level::Edge if !points.placed && rows.iter().all(|sources| copied(sources).is_some()) => {
+            return kept_edges(attribute, points);
+        }
         Level::Edge => return edge_attribute(attribute, points, new),
     };
     Some(Attribute {
@@ -561,95 +612,6 @@ fn children(faces: usize, parents: &[Option<u32>]) -> Vec<Vec<u32>> {
         }
     }
     children
-}
-
-fn corners(mesh: &Mesh, face: u32) -> [Vec3; 3] {
-    mesh.indices[face as usize].map(|row| Vec3::from(mesh.positions[row as usize]))
-}
-
-fn landmark(old: &Mesh, new: &Mesh, children: &[Vec<u32>], anchor: Anchor) -> Option<Anchor> {
-    let was = corners(old, anchor.face);
-    let bits = |corner: Vec3| corner.to_array().map(f32::to_bits);
-    let kept = children[anchor.face as usize].iter().find_map(|&child| {
-        let barycentric = corners(new, child).map(|corner| {
-            was.iter()
-                .position(|&old| bits(old) == bits(corner))
-                .map(|slot| anchor.barycentric[slot])
-        });
-        let [Some(a), Some(b), Some(c)] = barycentric else {
-            return None;
-        };
-        Some(Anchor {
-            face: child,
-            barycentric: [a, b, c],
-        })
-    });
-    if kept.is_some() {
-        return kept;
-    }
-    let at = was
-        .iter()
-        .zip(anchor.barycentric)
-        .map(|(&corner, weight)| corner * weight)
-        .sum::<Vec3>();
-    let all: Vec<u32> = (0..u32::try_from(new.indices.len()).expect("triangle counts fit u32")).collect();
-    let candidates = Some(&children[anchor.face as usize])
-        .filter(|faces| !faces.is_empty())
-        .unwrap_or(&all);
-    candidates
-        .iter()
-        .map(|&face| {
-            let barycentric = closest(corners(new, face), at);
-            let point = corners(new, face)
-                .iter()
-                .zip(barycentric)
-                .map(|(&corner, weight)| corner * weight)
-                .sum::<Vec3>();
-            (point.distance_squared(at), Anchor { face, barycentric })
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, anchor)| anchor)
-}
-
-/// Barycentric weights of the point of triangle `[a, b, c]` closest to `p` (Ericson, Real-Time Collision Detection 5.1.5).
-#[allow(clippy::many_single_char_names)]
-fn closest([a, b, c]: [Vec3; 3], p: Vec3) -> [f32; 3] {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
-    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return [1.0, 0.0, 0.0];
-    }
-    let bp = p - b;
-    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
-    if d3 >= 0.0 && d4 <= d3 {
-        return [0.0, 1.0, 0.0];
-    }
-    let vc = d1.mul_add(d4, -(d3 * d2));
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return [1.0 - v, v, 0.0];
-    }
-    let cp = p - c;
-    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
-    if d6 >= 0.0 && d5 <= d6 {
-        return [0.0, 0.0, 1.0];
-    }
-    let vb = d5.mul_add(d2, -(d1 * d6));
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return [1.0 - w, 0.0, w];
-    }
-    let va = d3.mul_add(d6, -(d5 * d4));
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return [0.0, 1.0 - w, w];
-    }
-    let total = va + vb + vc;
-    if total == 0.0 {
-        return [1.0, 0.0, 0.0];
-    }
-    let (v, w) = (vb / total, vc / total);
-    [1.0 - v - w, v, w]
 }
 
 #[derive(Debug, Default, Serialize)]

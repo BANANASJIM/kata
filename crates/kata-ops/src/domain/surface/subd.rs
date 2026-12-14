@@ -1,9 +1,9 @@
 use kata_kernel::resample::{Stencil, resample};
 use kata_lib::subd;
-use kata_model::{JSON_TY, Mesh, OpSpec, Param, Ty};
+use kata_model::{JSON_TY, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
-use crate::recipe::{append, stamp};
+use crate::recipe::{append, edit::checkpoint, replay::Ran, stamp};
 use crate::spec::{op, param};
 use crate::typed;
 use crate::{Args, Error, Out, input};
@@ -30,7 +30,8 @@ const SETTINGS: Param = param(
      fixed: vertex indices, slides: [{vertices, direction (line) or normal (plane)}], regions: \
      {cage_region: {target: target region, weight, feature, tolerance_m}}, curves: {name: {vertices: edge chain, \
      points: 3D polyline, paired: false (slide) or true (one point per vertex), weight: 8, tolerance_m: feature_m}}, \
-     stages: [{level, iterations, bend, fair, stretch, tangent, step_m, huber_m}], \
+     stages: [{level, iterations, bend, fair, hinge, stretch, tangent, step_m, huber_m}], \
+     separate: {region, clearance_m, passes} to project a detached cage layer away from the oriented base after fitting, \
      cg_iterations, tolerance_m, feature_m, maps, coverage: {samples, optional target region as region}}. \
      Repeat endpoints for loops. Pins override slides. Eye, lid, nose, lip, mouth, brow and ear regions default to \
      4x weight and tighter feature_m. Mark any triangle to include its polygon. Overlaps prefer smaller tolerance \
@@ -148,6 +149,7 @@ pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
     let eval = subd::evaluate(mesh, level(args, mesh)?, args.json("derivatives")?).map_err(input)?;
     let mut info = eval.info;
     let stencil = Stencil {
+        placement: None,
         step: u64::from_le_bytes(*b"subdview"),
         origins: Some(
             eval.corners
@@ -167,7 +169,9 @@ pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
     // Round the f64 limit evaluation only once, exactly as in the fit audit.
     view.positions = eval.positions;
     view.regions = eval.regions;
-    view.attributes.remove(subd::LEVEL_KEY);
+    for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
+        view.attributes.remove(name);
+    }
     view.recipe.clear();
     view.normals = Some(kata_lib::mesh::vertex_normals(&view.positions, &view.indices));
     Ok(Out::Tuple(vec![Out::Part(Box::new(view)), Out::json(&info)]))
@@ -185,4 +189,43 @@ pub(super) fn run_measure(args: &Args<'_>) -> Result<Out, Error> {
     let mesh = args.part("cage")?;
     let report = subd::measure(mesh, args.part("target")?, &settings(args)?, level(args, mesh)?).map_err(input)?;
     Ok(Out::json(&report))
+}
+
+pub(super) const FAIR: OpSpec = op(
+    "subd_fair",
+    "Smooth selected controls with curvature differences and area-weighted triangle slope jumps. Hold all limit samples on protected chains fixed. Reports cage turns, strip energy, structure drift and crossings.",
+    &[
+        CAGE,
+        param(
+            "settings",
+            "{vertices: movable indices, keep: optional list of edge chains, fair: strip weight, hinge: slope weight, \
+             max_move_m: positive control displacement limit}. Weights are relative to unit position fidelity.",
+        )
+        .of(Ty::Object("SubdFair")),
+        LEVEL.keyword(),
+    ],
+    &["<cage>/positions", "<cage>/normals", "<cage>/recipe"],
+)
+.returns(Ty::Tuple(&[PART, JSON_TY]))
+.errors(&["invalid_input"]);
+
+pub(super) fn run_fair(args: &Args<'_>) -> Result<Out, Error> {
+    let mesh = args.part("cage")?;
+    let level = level(args, mesh)?;
+    let raw: Value = args.json("settings")?;
+    let (mut result, report) = subd::fair(mesh, &typed("settings", &raw)?, level).map_err(input)?;
+    checkpoint(&mut result.recipe, mesh);
+    append(&mut result, FAIR.name, json!({"settings":raw,"level":level}));
+    Ok(Out::Tuple(vec![Out::Part(Box::new(result)), Out::json(&report)]))
+}
+
+pub(super) fn replay_fair(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let settings = typed("settings", &step.params["settings"])?;
+    let level = typed("level", &step.params["level"])?;
+    let (mesh, notes) = subd::fair(&tree.parts[path], &settings, level).map_err(input)?;
+    Ok(Ran {
+        mesh,
+        notes,
+        params: None,
+    })
 }

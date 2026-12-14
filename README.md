@@ -555,6 +555,33 @@ Save `fitted`. Its part attribute `subd_level` stores the last solve level, also
 - `stages` progress from coarse sampling and strong displacement regularization (`bend`, `stretch`) to fine sampling. Add `fair` to smooth curvature along strips. `backend="auto"` tries Vulkan for at least 16,384 final probes, with a CPU fallback. Force `gpu` or `cpu` to compare. The linear solve and audits run on CPU. Inspect `history` for the projector and stalled steps, and `crossings` for intersecting triangle pairs. Local fold checks cannot guarantee a collision-free result.
 - Region and curve statistics count individual samples. `map` rows give group, name, surface vertex, distance and offset along the target winding normal (zero for curves), all lengths in meters. A worst sample includes its supporting controls, limit weights and the correction each can follow under its constraints. Use `coverage` to sample target area back onto the tessellated fit. Restrict it with `region` if only a patch should be covered. These sampled errors can miss narrow gaps. Measure again at a higher level and inspect silhouettes.
 
+## Edit and compare local topology
+
+Continue with the cage and target above. Each trial starts from the same cage. The solver also refits the original topology under the same stages and tolerances.
+
+```python
+trials = {
+    "support": {"edits": [{"ring_insert": {"edge": [2, 3], "fraction": 0.6}}]},
+    "slide_free": {"release": [24]},
+    "ridge": {"edits": [{"crease": {"edges": [list(e) for e in zip(midline, midline[1:])], "sharpness": 1.5}}]},
+}
+best, comparison = kata.subd_adapt(cage, target, settings | {"coverage": {"samples": 4096}}, trials)
+print(comparison["selected"], comparison["trials"]["support"]["gain"])
+smoothed, report = kata.subd_fair(
+    best,
+    {"vertices": list(range(7, 42)), "keep": [midline], "fair": 0.1, "hinge": 0.02, "max_move_m": 0.0001},
+    level=3,
+)
+print(report["structure_drift_m"], report["crossings"], kata.cage_topology(smoothed)["pole_sites"])
+```
+
+- Each edit takes a cage and a dictionary, and returns an edited cage and a report. Use vertex and polygon indices in the current cage. After connectivity changes, `remap` maps input vertex indices to output indices or null. Persistent point and face IDs identify survivors. Inspect `omitted_attributes` before saving.
+- `ring_insert` follows opposite quad edges, including across UV seams. Use `densify` on parallel strips with optional stop polygons for three-way cuts ending in quads. `ring_remove` dissolves an interior row. `resample` spaces an open or closed row by arc length and leaves neighboring rows fixed, adding triangles where counts differ. Keep these rows within a UV island. Pass `closed` and omit the repeated endpoint. For a loop use `ring_resample` with `vertices` and `count`. When counts differ by two, the optional `transition` index on the shorter loop places an all-quad transition. Shrinking an interior loop staggers the two transitions half a loop apart. Both return the output indices in `row`.
+- `reroute` rotates an interior diagonal. `pole_move` transfers a valence of three or five to a regular neighbor. Both change four valences. Use `roll_in` to extend a boundary with offset rows, `patch_replace` for an inset template and `surface_layer` for a detached copy with its own region. Map each sheet to the appropriate target region. The optional fit setting `separate` projects controls along the oriented base normal. Check crossings again on a finer evaluation.
+- `crease` accepts edges and corner vertices. Sharpness decays by one per subdivision step with a fractional final step. Zero clears it. See [topology settings](assets/topology.json) for the supported range. `subd_fair` holds the support of the sampled limit chains fixed. Repeat the first vertex in a closed chain. Check off-feature turns and strip energy on the same cage before and after smoothing.
+- `subd_adapt` tracks inserted vertices along guide chains. Supply replacement settings for paired guides or deleted controls. It excludes fits with reported crossings and minimizes the largest (P95 + maximum) / tolerance across groups, including reverse coverage when requested. Keep measurements comparable between trials. Inspect the result under grazing light before choosing a denser cage.
+- Topology edits and `subd_fair` append replayable steps. Use `kata.recipe(character, path)["steps"]` to find the step, then pass a merge patch such as `{"edit": {"fraction": 0.4}}` to `kata.revise`. The adaptive fit records the winning edits and the fitted offsets in local point frames. Replay transports those offsets by stable ID without storing the target or guide curves. To compare alternatives again, call `subd_adapt` with the target.
+
 ## Face
 
 For `head.face`, `head.scalp` and their descendants, the renderer orients shading normals using the visible side of each triangle. At grazing angles it reflects only the component crossing the view tangent. This prevents bright seams across smooth cheeks and chins. The geometry normal channel remains unmodified.

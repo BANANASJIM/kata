@@ -28,11 +28,13 @@ __all__ = [
     "body_surface",
     "body_surface_spec",
     "boundary_loops",
+    "cage_topology",
     "check",
     "clearance",
     "closest_points",
     "cloth_motion",
     "conform",
+    "crease",
     "default_poses",
     "default_recipes",
     "default_shading",
@@ -42,6 +44,7 @@ __all__ = [
     "deform",
     "deform_controls",
     "deform_displace",
+    "densify",
     "diff",
     "evaluate",
     "explain",
@@ -80,7 +83,9 @@ __all__ = [
     "param_spec",
     "param_tune",
     "part_path",
+    "patch_replace",
     "pick",
+    "pole_move",
     "pose",
     "preview",
     "profile",
@@ -90,6 +95,8 @@ __all__ = [
     "rename_joints",
     "render",
     "render_video",
+    "reroute",
+    "resample",
     "resources",
     "retarget",
     "review",
@@ -102,6 +109,10 @@ __all__ = [
     "review_turnaround",
     "revise",
     "rig_refit",
+    "ring_insert",
+    "ring_remove",
+    "ring_resample",
+    "roll_in",
     "sculpt",
     "sculpt_layers",
     "shading_sheet",
@@ -109,10 +120,13 @@ __all__ = [
     "sources",
     "spec",
     "strip",
+    "subd_adapt",
     "subd_cage",
     "subd_evaluate",
+    "subd_fair",
     "subd_fit",
     "subd_measure",
+    "surface_layer",
     "surface_panels",
     "surface_review",
     "surface_section",
@@ -695,6 +709,7 @@ def subd_evaluate(
     cage: Part, level: int | None = None, *, derivatives: bool = False
 ) -> tuple[Part, dict[str, Any]]: ...
 def subd_fit(cage: Part, target: Part, settings: Mapping[str, Any] | None = None) -> tuple[Part, dict[str, Any]]: ...
+def subd_fair(cage: Part, settings: Mapping[str, Any], *, level: int | None = None) -> tuple[Part, dict[str, Any]]: ...
 def subd_measure(
     cage: Part, target: Part, settings: Mapping[str, Any] | None = None, *, level: int | None = None
 ) -> dict[str, Any]: ...
@@ -703,6 +718,21 @@ def follow(character: Character, path: str, was: Character) -> Edit: ...
 def clearance(
     character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
 ) -> Edit: ...
+def subd_adapt(
+    cage: Part, target: Part, settings: Mapping[str, Any], trials: Mapping[str, Any]
+) -> tuple[Part, dict[str, Any]]: ...
+def cage_topology(cage: Part) -> dict[str, Any]: ...
+def ring_insert(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def ring_remove(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def resample(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def ring_resample(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def densify(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def reroute(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def pole_move(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def roll_in(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def patch_replace(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def surface_layer(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
+def crease(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def review_turnaround(
     character: Character,
     turnaround: str | PathLike[str],

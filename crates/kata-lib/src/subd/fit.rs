@@ -1,10 +1,14 @@
+mod fair;
+mod hinge;
+pub use fair::{Smoothing, fair};
 mod regularize;
 mod report;
+mod separation;
 
 use std::collections::BTreeMap;
 
 use glam::{DMat3, DVec3};
-use kata_model::{Attribute, Carry, Level, Mesh, Values};
+use kata_model::Mesh;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +38,7 @@ pub struct Stage {
     pub level: u32,
     iterations: usize,
     fair: f64,
+    hinge: f64,
     bend: f64,
     stretch: f64,
     tangent: f64,
@@ -47,6 +52,7 @@ impl Default for Stage {
             level: 2,
             iterations: 8,
             fair: 0.,
+            hinge: 0.,
             bend: 0.01,
             stretch: 0.002,
             tangent: 0.04,
@@ -89,6 +95,7 @@ struct Slide {
 #[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    separate: Option<separation::Separation>,
     coverage: Option<super::coverage::Coverage>,
     backend: Backend,
     pub stages: Vec<Stage>,
@@ -97,7 +104,7 @@ pub struct Settings {
     fixed: Vec<usize>,
     slides: Vec<Slide>,
     tolerance_m: f64,
-    feature_m: f64,
+    pub feature_m: f64,
     cg_iterations: usize,
     maps: bool,
 }
@@ -105,6 +112,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            separate: None,
             coverage: None,
             backend: Backend::Auto,
             stages: vec![
@@ -174,12 +182,13 @@ impl Settings {
                 || s.step_m <= 0.
                 || s.huber_m <= 0.
                 || s.fair < 0.
+                || s.hinge < 0.
                 || s.bend < 0.
                 || s.stretch < 0.
                 || !(0.0..=1.0).contains(&s.tangent)
             {
                 return Err(
-                    "positive iterations, step_m, huber_m, nonnegative fair/bend/stretch and tangent in [0,1] required"
+                    "positive iterations, step_m, huber_m, nonnegative fair/hinge/bend/stretch and tangent in [0,1] required"
                         .into(),
                 );
             }
@@ -494,6 +503,11 @@ impl Goal<'_> {
         } else {
             Vec::new()
         };
+        let slopes = if stage.hinge > 0. {
+            hinge::Hinges::new(self.cage, &self.chains).slopes(&self.cage.positions)
+        } else {
+            Vec::new()
+        };
         let mut trace = Vec::new();
         let mut stalled = false;
         let mut pos = grid.surface.positions(x);
@@ -531,12 +545,14 @@ impl Goal<'_> {
                     goal: apply(row, &self.cage.positions),
                 });
             }
-            for row in &fair {
-                terms.push(Term {
-                    row,
-                    metric: DMat3::IDENTITY * stage.fair,
-                    goal: DVec3::ZERO,
-                });
+            for (rows, weight) in [(&fair, stage.fair), (&slopes, stage.hinge)] {
+                for row in rows {
+                    terms.push(Term {
+                        row,
+                        metric: DMat3::IDENTITY * weight,
+                        goal: DVec3::ZERO,
+                    });
+                }
             }
             let dx = solve::step(&terms, &self.free, x, self.settings.cg_iterations);
             if dx.iter().any(|v| !v.is_finite()) {
@@ -608,21 +624,13 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
         };
         history.push(goal.optimize(batch.as_ref(), stage, use_grid, &mut x)?);
     }
+    let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.
     for p in &mut x {
         *p = double(float(*p));
     }
     let mut result = mesh.clone();
-    result.attributes.insert(
-        super::LEVEL_KEY.into(),
-        Attribute {
-            level: Level::Part,
-            carry: Carry::Majority,
-            width: 1,
-            edges: None,
-            values: Values::I32(vec![i32::try_from(level).map_err(|e| e.to_string())?].into()),
-        },
-    );
+    super::set_level(&mut result, level)?;
     result.positions = cage.column.iter().map(|&i| float(x[i])).collect();
     result.normals = Some(crate::mesh::vertex_normals(&result.positions, &result.indices));
     let after = goal.audit(&final_grid, &x, target, settings.maps)?;
@@ -631,6 +639,6 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
 
     Ok((
         result,
-        json!({"level":level,"crossings":checks,"before":before,"history":history,"after":after}),
+        json!({"level":level,"separation":separation,"crossings":checks,"before":before,"history":history,"after":after}),
     ))
 }

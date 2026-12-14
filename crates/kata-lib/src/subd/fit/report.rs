@@ -63,7 +63,7 @@ impl Goal<'_> {
             report[kind][name] = json!({
                 "count":n,"tolerance_m":tol,"over":list.iter().filter(|a|a.0>tol).count(),
                 "mean_m":list.iter().map(|a|a.0).sum::<f64>()/n as f64,
-                "p95_m":list[(95*n).div_ceil(100)-1].0,"max_m":d,
+                "p99_m":list[(99*n).div_ceil(100)-1].0,"p95_m":list[(95*n).div_ceil(100)-1].0,"max_m":d,
                 "worst":{"sample":pr.sample,"at_m":float(p),"delta_m":float(-delta),"location":location,
                     "point_ids":controls.iter().map(|c| self.cage.point_ids[self.cage.column[c.0]]).collect::<Vec<_>>(),"controls":controls,"movable_fraction":if d>0.{movable/d}else{1.}}
             });
