@@ -46,7 +46,7 @@ def head(push: float, lift: float | None) -> kata.Character:
     return character if lift is None else character.with_part("brow.L", brow(lift))
 
 
-OPTIONS: dict[str, Any] = {"views": [VIEW], "size": (1024, 1024), "backend": "cpu"}
+OPTIONS: dict[str, Any] = {"views": [VIEW], "size": (1024, 1024)}
 
 
 def test_a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() -> None:
@@ -61,20 +61,20 @@ def test_a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() -> None:
 
 def test_the_tools_return_images_and_the_default_review_is_a_sheet_with_data() -> None:
     reference, fit = head(0.0, 0.0), head(0.0005, 0.0)
-    depth_png, depth = kata.review_depth(fit, reference, view=VIEW, size=(256, 256), backend="cpu")
-    fine_png, fine = kata.review_depth(fit, reference, view=VIEW, size=(256, 256), backend="cpu", scale=0.2)
+    depth_png, depth = kata.review_depth(fit, reference, view=VIEW, size=(256, 256))
+    fine_png, fine = kata.review_depth(fit, reference, view=VIEW, size=(256, 256), scale=0.2)
     assert depth_png.startswith(PNG_MAGIC)
     assert depth_png != fine_png
     assert (depth["scale_mm"], fine["scale_mm"]) == (1.0, pytest.approx(0.2))
     assert depth["paired_pixels"] > 0
-    overlay_png, overlay = kata.review_overlay(fit, reference, view=VIEW, size=(256, 256), backend="cpu")
+    overlay_png, overlay = kata.review_overlay(fit, reference, view=VIEW, size=(256, 256))
     assert overlay_png.startswith(PNG_MAGIC)
     assert overlay["features"]["face"]["status"] == "known"
-    assert kata.review_relief(fit, view=VIEW, size=(256, 256), backend="cpu").startswith(PNG_MAGIC)
-    sheet, data = kata.review(fit, reference, views=[VIEW, VIEW], size=(128, 128), backend="cpu")
+    assert kata.review_relief(fit, view=VIEW, size=(256, 256)).startswith(PNG_MAGIC)
+    sheet, data = kata.review(fit, reference, views=[VIEW, VIEW], size=(128, 128))
     assert sheet.startswith(PNG_MAGIC)
     assert [view["view"] for view in data["views"]] == ["view 0", "view 1"]
-    alone, only = kata.review(fit, views=[VIEW], size=(128, 128), backend="cpu")
+    alone, only = kata.review(fit, views=[VIEW], size=(128, 128))
     assert alone.startswith(PNG_MAGIC)
     assert "features" not in only["views"][0]
 
@@ -82,10 +82,10 @@ def test_the_tools_return_images_and_the_default_review_is_a_sheet_with_data() -
 def test_two_renders_must_share_a_camera_and_layers_pair_what_belongs_together() -> None:
     reference, fit = head(0.0, 0.0), head(0.0005, 0.0)
     layers = {"skin": ["head.face"]}
-    _, data = kata.review_depth(fit, reference, view=VIEW, size=(128, 128), backend="cpu", layers=layers)
+    _, data = kata.review_depth(fit, reference, view=VIEW, size=(128, 128), layers=layers)
     assert data["paired_pixels"] > 0
     with pytest.raises(ValueError, match="layers: invalid type"):
-        kata.review_depth(fit, reference, view=VIEW, size=(64, 64), backend="cpu", layers={"skin": "head.face"})
+        kata.review_depth(fit, reference, view=VIEW, size=(64, 64), layers={"skin": "head.face"})
 
 
 def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any], cli: Callable[..., Any]) -> None:
@@ -93,7 +93,7 @@ def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any],
     head(0.0, 0.0).save(reference)
     head(0.0005, 0.0).save(fit)
     view = json.dumps(VIEW)
-    common = ["--size=[128,128]", "--backend=cpu"]
+    common = ["--size=[128,128]"]
     data = cli_json("review", "metrics", fit, reference, f"--views=[{view}]", *common)
     assert data["views"][0]["features"]["face"]["status"] == "known"
     png = tmp_path / "depth.png"
@@ -131,12 +131,12 @@ def test_a_real_head_shows_a_tenth_of_a_millimetre_nose_push_and_brow_lift_with_
         {**VIEW, "target": {"point": {"at": [*brow.positions[:, :2].mean(0), 0.0], "radius": 0.025}}},
     ]
     groups = {"face": ["D.skin_0"], "brow": [name]}
-    data = kata.review_metrics(fit, reference, views=views, features=groups, size=(1536, 1536), backend="cpu")
+    data = kata.review_metrics(fit, reference, views=views, features=groups, size=(1536, 1536))
     face, brow_report = data["views"][0]["features"]["face"], data["views"][1]["features"]["brow"]
     assert 0.09 <= face["worst"]["dz_mm"] <= 0.1005
     assert brow_report["centroid_shift_mm"][1] == pytest.approx(0.1, abs=0.03)
     assert abs(brow_report["centroid_shift_mm"][0]) < 0.03
-    zero = kata.review_metrics(reference, reference, views=views, features=groups, size=(512, 512), backend="cpu")
+    zero = kata.review_metrics(reference, reference, views=views, features=groups, size=(512, 512))
     assert zero["views"][0]["features"]["face"]["dz_abs_p95_mm"] == 0.0
 
 
@@ -154,7 +154,7 @@ def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
     moved = points.copy()
     moved[:4, 1] += 0.001
     changed = combined.with_part("brow", both.replace(positions=moved))
-    _, overlay = kata.review_overlay(changed, combined, view=VIEW, size=(256, 256), backend="cpu")
+    _, overlay = kata.review_overlay(changed, combined, view=VIEW, size=(256, 256))
     assert overlay["features"]["brow.R"]["iou"] == 1
     assert overlay["features"]["brow.L"]["iou"] < 1
 
@@ -216,7 +216,7 @@ def slab() -> kata.Character:
 
 def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measured(tmp_path: Path) -> None:
     right = sheet(tmp_path / "right", block(58, 142), block(79, 121))
-    png, data = kata.review_turnaround(slab(), right, backend="cpu")
+    png, data = kata.review_turnaround(slab(), right)
     assert png.startswith(PNG_MAGIC)
     assert data["scale"]["mm_per_px"] == pytest.approx(1700 / 360, abs=0.001)
     front = data["views"][0]
@@ -225,7 +225,7 @@ def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measur
     assert front["hotspots"] == []
     assert data["disagreements"] == []
     wide = sheet(tmp_path / "wide", block(40, 160), block(79, 121, top=40))
-    _, data = kata.review_turnaround(slab(), wide, views=["front", "side"], backend="cpu")
+    _, data = kata.review_turnaround(slab(), wide, views=["front", "side"])
     front, _ = data["views"]
     assert front["iou"] < 0.8
     worst = front["hotspots"][0]
@@ -235,7 +235,7 @@ def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measur
     assert front["bands"][0]["falls_short_max_mm"] > 0
     assert [d["kind"] for d in data["disagreements"]] == ["ink top row"]
     with pytest.raises(ValueError, match="no view"):
-        kata.review_turnaround(slab(), wide, views=["top"], backend="cpu")
+        kata.review_turnaround(slab(), wide, views=["top"])
 
 
 def stack() -> kata.Character:
@@ -288,7 +288,7 @@ def parted_sheet(folder: Path, *, labels: bool) -> Path:
 def test_each_part_is_judged_against_its_own_mask_and_ranked_worst_first(tmp_path: Path, *, labels: bool) -> None:
     folder = parted_sheet(tmp_path / "sheet", labels=labels)
     mapping = {"lower": ["torso.lower"]}
-    _, data = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping)
+    _, data = kata.review_turnaround(stack(), folder, views=["front"], part_map=mapping)
     rows = {row["part"]: row for row in data["views"][0]["parts"]}
     assert rows["lower"]["iou"] > 0.95
     assert rows["upper"]["iou"] == pytest.approx(84 / 104, abs=0.03)
@@ -299,19 +299,19 @@ def test_each_part_is_judged_against_its_own_mask_and_ranked_worst_first(tmp_pat
     ranked = data["parts"]["ranked"]
     assert [part["part"] for part in ranked] == ["upper", "lower"]
     assert ranked[0]["worst_view"] == "front"
-    _, plain = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu")
+    _, plain = kata.review_turnaround(stack(), folder, views=["front"])
     assert plain["views"][0]["iou"] == data["views"][0]["iou"]
     assert plain["views"][0]["parts"][0]["part"] == "lower"
-    solo, _ = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping, part="upper")
-    whole, _ = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu", part_map=mapping)
+    solo, _ = kata.review_turnaround(stack(), folder, views=["front"], part_map=mapping, part="upper")
+    whole, _ = kata.review_turnaround(stack(), folder, views=["front"], part_map=mapping)
     assert solo != whole
     with pytest.raises(ValueError, match="no part mask"):
-        kata.review_turnaround(stack(), folder, backend="cpu", part="tail")
+        kata.review_turnaround(stack(), folder, part="tail")
 
 
 def test_a_sheet_part_that_matches_no_character_part_is_said_so(tmp_path: Path) -> None:
     folder = parted_sheet(tmp_path / "sheet", labels=False)
-    _, data = kata.review_turnaround(stack(), folder, views=["front"], backend="cpu")
+    _, data = kata.review_turnaround(stack(), folder, views=["front"])
     lower = next(row for row in data["views"][0]["parts"] if row["part"] == "lower")
     assert lower["iou"] == 0
     assert "no visible character part" in lower["status"]
@@ -321,7 +321,7 @@ def test_the_cli_reviews_a_turnaround(tmp_path: Path, cli_json: Callable[..., An
     folder = sheet(tmp_path / "sheet", block(58, 142), block(79, 121))
     character, out = tmp_path / "slab.glb", tmp_path / "out.png"
     slab().save(character)
-    data = cli_json("review", "turnaround", character, folder, out, '--views=["front"]', "--backend=cpu")
+    data = cli_json("review", "turnaround", character, folder, out, '--views=["front"]')
     assert out.read_bytes().startswith(PNG_MAGIC)
     assert [view["view"] for view in data["views"]] == ["front"]
 
@@ -338,7 +338,6 @@ def test_the_cli_reviews_parts_with_a_mapping(tmp_path: Path, cli_json: Callable
         out,
         '--part_map={"lower": ["torso.lower"]}',
         "--part=upper",
-        "--backend=cpu",
     )
     assert [part["part"] for part in data["parts"]["ranked"]] == ["upper", "lower"]
 
@@ -350,7 +349,7 @@ WHALE = Path(os.environ.get("KATA_TURNAROUND_DIR", "")) / "whale"
 def test_a_real_base_is_reviewed_against_the_whale_turnaround() -> None:
     base = next(r for r in kata.resources(kind="base")["resources"] if r["exists"])
     character, _ = kata.load(base["path"])
-    png, data = kata.review_turnaround(character, WHALE, backend="cpu")
+    png, data = kata.review_turnaround(character, WHALE)
     assert png.startswith(PNG_MAGIC)
     assert [view["view"] for view in data["views"]] == ["front", "side", "back"]
     assert all(0 < view["iou"] < 1 and view["hotspots"] for view in data["views"])
@@ -384,7 +383,7 @@ RULES = {
 
 
 def test_exposure_finds_skin_in_a_gap_and_the_inside_of_a_garment() -> None:
-    options: dict[str, Any] = {"views": ["front"], "size": (256, 256), "backend": "cpu", "rules": RULES}
+    options: dict[str, Any] = {"views": ["front"], "size": (256, 256), "rules": RULES}
     _, open_gap = kata.review_exposure(framed(hole=True), **options)
     _, closed = kata.review_exposure(framed(hole=False), **options)
     gap = open_gap["views"][0]["rules"]["skin"]
@@ -408,7 +407,7 @@ def test_the_default_review_includes_back_views() -> None:
 @pytest.mark.local_resource
 def test_exposure_finds_the_back_armhole_of_the_whale_garment(tmp_path: Path) -> None:
     character, _ = kata.load(Path(os.environ["KATA_LOCAL_GARMENT_WHALE"]))
-    png, data = kata.review_exposure(character, views=["back", "yaw_p135", "yaw_n135"], backend="cpu")
+    png, data = kata.review_exposure(character, views=["back", "yaw_p135", "yaw_n135"])
     (tmp_path / "whale.png").write_bytes(png)
     skin = {view["view"]: view["rules"]["skin_under_garment"] for view in data["views"]}
     assert skin["back"]["area_mm2"] > 500

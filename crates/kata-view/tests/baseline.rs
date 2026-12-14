@@ -10,7 +10,7 @@ const RECIPE: &str = r#"{
     "near": 0.01, "target": "whole", "margin": 0.0
 }"#;
 const OPTIONS: &str = r#"{
-    "size": [8, 8], "backend": "cpu",
+    "size": [8, 8],
     "shading": {
         "program": "toon", "lighting": "key", "base": [0.5, 0.5, 0.5], "background": [0.5, 0.5, 0.5],
         "blend_pick": 0.5

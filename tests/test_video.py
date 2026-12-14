@@ -37,7 +37,7 @@ def probe(video: Path) -> dict[str, Any]:
 
 
 def video(character: Any, sequence: dict[str, Any], out: Path, **kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
-    return kata.render_video(character, sequence, out, **({"backend": "cpu", "size": SIZE} | kwargs))
+    return kata.render_video(character, sequence, out, **({"size": SIZE} | kwargs))
 
 
 def default_mapping() -> dict[str, Any]:
@@ -63,7 +63,7 @@ def test_turntable_has_its_frame_count_and_duration(sample_glb: Path, tmp_path: 
     assert summary["duration_seconds"] == pytest.approx(2.0)
     assert [frame["values"]["angle"] for frame in summary["frames"]] == [30.0 * i for i in range(12)]
     assert "turntable.degrees: 360.0 (bundled)" in summary["defaults"]
-    assert summary["adapter"]["kind"] == "Cpu"
+    assert summary["adapter"]["kind"] != "Cpu"
     assert summary["cells"][0]["recipe"]["target"].keys() == {"point"}
     encoder = summary["encoder"]
     assert encoder["ffmpeg"].startswith("ffmpeg version")
@@ -184,7 +184,6 @@ def test_cli_writes_a_video_from_a_sequence_file_and_variants(
         f"--sequence={sequence}",
         f"--variants={json.dumps([{'label': 'other', 'file': str(sample_glb)}])}",
         "--size=[96,96]",
-        "--backend=cpu",
     )
     assert [cell["label"] for cell in summary["cells"]] == ["in", "other"]
     assert probe(out)["nb_read_frames"] == "3"
@@ -290,7 +289,6 @@ def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_pa
         [("toon", character, "front"), ("clay", character, {"base": "front", "shading": "clay"})],
         {"still": {}},
         out,
-        backend="cpu",
         size=SIZE,
     )
     assert [cell["recipe"].get("shading") for cell in summary["cells"]] == [None, "clay"]

@@ -20,9 +20,7 @@ def test_pick_uses_the_drawn_triangle_and_window_even_with_only_color(projection
     ch = patch()
     pose = {"name": "slide", "morphs": [{"part": "front", "morph": "slide", "weight": 1}]}
     recipe = {"base": "front", "projection": projection}
-    image = kata.render(
-        ch, recipe, pose=pose, size=(192, 144), crop=(55, 32, 96, 90), backend="cpu", channels=["color"]
-    )
+    image = kata.render(ch, recipe, pose=pose, size=(192, 144), crop=(55, 32, 96, 90), channels=["color"])
     assert set(image.channels) == {"color"}
     xy = (42, 38)
     picked = kata.pick(image, [xy], rect=(40, 36, 4, 4))
@@ -41,7 +39,7 @@ def test_pick_uses_the_drawn_triangle_and_window_even_with_only_color(projection
 
 def test_region_contains_only_visible_faces_and_cli_matches(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     ch = patch()
-    image = kata.render(ch, "front", size=(64, 64), backend="cpu")
+    image = kata.render(ch, "front", size=(64, 64))
     pick = kata.pick(image, [(0, 0), (32, 32)], rect=(0, 0, 64, 64))
     assert pick["hits"][0] is None
     assert pick["faces"] == {"front": [0]}
@@ -57,7 +55,6 @@ def test_region_contains_only_visible_faces_and_cli_matches(tmp_path: Path, cli_
         "view.png",
         "--recipe=front",
         "--size=[64,64]",
-        "--backend=cpu",
         "--pixels=[[0,0],[32,32]]",
         "--rect=[0,0,64,64]",
         cwd=tmp_path,

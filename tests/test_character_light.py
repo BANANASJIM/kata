@@ -15,7 +15,7 @@ SIDE = KEY | {"lights": [KEY["lights"][0] | {"direction": [1, 0, 1]}]}
 
 def render(c: kata.Character, shader: str = "hybrid", *, key: dict[str, Any] = SIDE, **settings: object) -> kata.Render:
     recipe = {"base": "front", "shadows": {"resolution": 256}, **settings}
-    return kata.render(c, recipe, shading=shader, size=(96, 96), backend="cpu", lighting=key)
+    return kata.render(c, recipe, shading=shader, size=(96, 96), lighting=key)
 
 
 def overlap(receiver: str, caster: str) -> kata.Character:
@@ -53,7 +53,6 @@ def test_cutouts_and_crop_are_consistent_and_a_missing_key_casts_nothing() -> No
         c,
         {"base": "front", "shadows": {"resolution": 256}},
         crop=(36, 36, 24, 24),
-        backend="cpu",
         shading="debug.cast",
         size=(96, 96),
         lighting=SIDE,
@@ -131,7 +130,7 @@ def test_custom_program_can_read_the_maps_and_raw_output_ignores_msaa() -> None:
     assert program["reads"]["material"] == ["shadows"]
     c = overlap("skin", "cloth")
     recipe = {"base": "front", "msaa": True, "shadows": {"resolution": 256}}
-    frame = kata.render(c, recipe, shading=program, backend="cpu", lighting=SIDE, size=(96, 96))
+    frame = kata.render(c, recipe, shading=program, lighting=SIDE, size=(96, 96))
     np.testing.assert_array_equal(frame.channels["linear"], render(c, "debug.cast").channels["linear"])
 
 

@@ -13,7 +13,7 @@ from tests.test_hair import PATH, pair
 from tests.test_pick import patch
 from tests.test_review import head
 
-PLAN: dict[str, Any] = {"size": [80, 80], "backend": "cpu", "samples": 512}
+PLAN: dict[str, Any] = {"size": [80, 80], "samples": 512}
 
 
 def test_one_frozen_plan_for_three_inputs_and_every_panel() -> None:

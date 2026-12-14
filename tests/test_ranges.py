@@ -29,7 +29,7 @@ def test_guide_places_values_and_keeps_visual_choice_separate_from_sample() -> N
         r = kata.range_guide(edited, guide)
         assert "extra.iris" in r["outside"]
         assert r["items"]["extra.iris"]["status"] == status
-        _, data = kata.review(edited, guide=guide, views=["front"], size=(96, 96), backend="cpu")
+        _, data = kata.review(edited, guide=guide, views=["front"], size=(96, 96))
         assert data["ranges"] == r
 
 

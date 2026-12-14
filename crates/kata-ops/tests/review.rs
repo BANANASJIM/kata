@@ -63,7 +63,6 @@ fn request<'a>(reference: &'a PartTree, views: &'a [Value]) -> Request<'a> {
         reference: Some(reference),
         views: Some(views),
         size: Some([1024, 1024]),
-        backend: Some(kata_ops::Backend::Cpu),
         ..Request::default()
     }
 }

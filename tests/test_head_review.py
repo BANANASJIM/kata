@@ -24,7 +24,6 @@ def test_orbit_registers_per_character_and_reports_each_angle(tmp_path: Path) ->
         orbit={"steps": 4, "pitches": [0, 90, -90]},
         size=(128, 128),
         fps=8,
-        backend="cpu",
     )
     player = tmp_path / "review.html"
     write_player(player, {"A </script> B": result})
@@ -51,7 +50,7 @@ def test_head_cli_matches_python_at_one_view(sample_glb: Path, tmp_path: Path, c
     r["target"] = {"point": {"at": [0, 0, 0], "radius": 1}}
     orbit = {"views": [[-35, 20]], "padding": 1}
     out = tmp_path / "still.png"
-    kata.review_head(ch, out, recipe=r, orbit=orbit, label=False, backend="cpu")
+    kata.review_head(ch, out, recipe=r, orbit=orbit, label=False)
     png = out.read_bytes()
     result = cli_json(
         "review",
@@ -61,7 +60,6 @@ def test_head_cli_matches_python_at_one_view(sample_glb: Path, tmp_path: Path, c
         "--recipe=" + json.dumps(r),
         "--orbit=" + json.dumps(orbit),
         "--label=false",
-        "--backend=cpu",
     )
     assert result["frames"][0]["values"]["yaw"] == -35
     assert png.startswith(PNG_MAGIC)
@@ -100,7 +98,7 @@ def test_smooth_skin_keeps_its_shading_side_across_grazing(path: str, *, authore
     )
     for sign in (1, -1):
         recipe = {"base": "front", "direction": [0, 0, sign]}
-        render = kata.render(ch, recipe, size=(32, 32), backend="auto" if authored else "cpu", shading=shader)
+        render = kata.render(ch, recipe, size=(32, 32), shading=shader)
         mask = render.channels["id"][..., 0] >= 0
         normals = render.channels["normal"][mask]
         assert normals[:, 2].min() < 0 < normals[:, 2].max()

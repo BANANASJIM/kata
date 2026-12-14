@@ -47,11 +47,11 @@ def test_issues_group_findings_and_findings_are_opt_in(sample_glb: Path) -> None
 def test_triage_ranks_issues_by_pixels_shown(sample_glb: Path) -> None:
     character = crossed(sample_glb)
     report = kata.check(character, poses=POSES, detail=True)
-    ranked = kata.triage(character, report, poses=POSES, views=["front"], top=1, backend="cpu")
+    ranked = kata.triage(character, report, poses=POSES, views=["front"], top=1)
     assert (len(ranked["issues"]), ranked["omitted"], "findings" in ranked) == (1, len(report["issues"]) - 1, False)
     assert all(isinstance(issue["visible"], int) for issue in ranked["issues"])
     brief = kata.check(character, poses=POSES)
-    again = kata.triage(character, brief, poses=POSES, views=["front"], top=1, backend="cpu")
+    again = kata.triage(character, brief, poses=POSES, views=["front"], top=1)
     assert again["issues"] == ranked["issues"]
 
 

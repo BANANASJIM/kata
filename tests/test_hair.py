@@ -110,7 +110,7 @@ def test_partial_relayout_with_new_row_count_and_locked_neighbour() -> None:
 def test_default_review_targets_hair_without_a_rig() -> None:
     bare = kata.Character().with_part("base", kata.Part([[0, 0, 0], [0, 1, 0], [1, 0, 0]], [[0, 1, 2]]))
     first = kata.hair_layout(bare, PATH, pair())
-    _, ids = kata.hair_review(first, PATH, bare, mode="ids", size=[160, 160], backend="cpu")
+    _, ids = kata.hair_review(first, PATH, bare, mode="ids", size=[160, 160])
     assert ids["colors"].keys() == {"inner", "sweep"}
     assert ids["views"][0]["locks"]["sweep"] > 0
     tilt = kata.hair_edit(first, PATH, {"edits": [{"id": "sweep", "delta": {"tilt": 45}}]})
@@ -169,9 +169,7 @@ def test_cli_and_review(tmp_path: Path, sample_glb: Path, cli_json: Callable[...
     features = {"sweep": ["sweep"]}
     images = set()
     for mode in ["color", "clay", "ids", "flow"]:
-        png, report = kata.hair_review(
-            after, PATH, before, mode=mode, views=views, size=(160, 180), features=features, backend="cpu"
-        )
+        png, report = kata.hair_review(after, PATH, before, mode=mode, views=views, size=(160, 180), features=features)
         images.add(png)
         assert png.startswith(PNG_MAGIC)
         assert struct.unpack(">II", png[16:24]) == (320, 360)
@@ -188,7 +186,6 @@ def test_cli_and_review(tmp_path: Path, sample_glb: Path, cli_json: Callable[...
         path,
         f"--reference={first}",
         "--mode=flow",
-        "--backend=cpu",
         f"--views={json.dumps(views)}",
         "--size=[160,180]",
         f"--features={json.dumps(features)}",
@@ -293,7 +290,7 @@ def test_review_attributes_reference_feature_pixels_to_visible_locks() -> None:
     hair = kata.hair_layout(kata.Character(), PATH, pair())
     views = [{"base": "front", "target": {"point": {"at": [0, 0.03, 0], "radius": 0.13}}}]
     features = {"one": ["sweep"], "all": [PATH], "missing": ["eye.*"]}
-    _, report = kata.hair_review(hair, PATH, hair, views=views, features=features, size=(180, 180), backend="cpu")
+    _, report = kata.hair_review(hair, PATH, hair, views=views, features=features, size=(180, 180))
     view = report["views"][0]
     assert view["reference"]["one"] > 0
     assert view["overlap"]["one"] == {"sweep": view["locks"]["sweep"]}

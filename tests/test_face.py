@@ -189,7 +189,7 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 
 
 def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base: kata.Character) -> None:
-    png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"], size=[96, 96], backend="cpu")
+    png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"], size=[96, 96])
     assert png.startswith(PNG_MAGIC)
     cells = sheet["cells"]
     assert len(cells) == 2 * len(RIG["sheet"]["rows"])
@@ -199,7 +199,7 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
     first = cells[0]["marks"]
     corners = ["eye.L.upper.00", "eye.R.upper.00", "mouth.upper.00"]
     reference = {name: [2 * first[name]["at"][0] + 7, 2 * first[name]["at"][1] - 3] for name in corners}
-    composite, report = kata.face_compare(base, reference, view="front", image=png, size=[96, 96], backend="cpu")
+    composite, report = kata.face_compare(base, reference, view="front", image=png, size=[96, 96])
     assert composite is not None
     assert composite.startswith(PNG_MAGIC)
     assert np.isclose(report["scale"], 0.5, atol=1e-4)
@@ -227,7 +227,7 @@ def test_cli_edits_measures_and_draws_the_face(
     receipt = run("deform", "run", "base.glb", "out.glb", "--controls=edits.json")
     assert receipt["undeclared_measures"] == []
     assert run("face", "measure", "out.glb")["unclosed"] == []
-    cells = run("face", "sheet", "out.glb", "sheet.png", '--rows=["eye.blink"]', "--size=[64,64]", "--backend=cpu")
+    cells = run("face", "sheet", "out.glb", "sheet.png", '--rows=["eye.blink"]', "--size=[64,64]")
     assert len(cells["cells"]) == len(RIG["sheet"]["views"])
     assert (tmp_path / "sheet.png").read_bytes().startswith(PNG_MAGIC)
     assert run("face", "rig")["features"].keys() == RIG["features"].keys()
@@ -316,7 +316,7 @@ def test_every_default_control_runs_on_every_listed_base(base: dict[str, Any]) -
 
 
 def test_sheet_distinguishes_left_and_right_iris_on_one_mesh(base: kata.Character) -> None:
-    _, sheet = kata.face_sheet(base, rows=["eye.blink.L"], views=["front"], size=[192, 192], backend="cpu")
+    _, sheet = kata.face_sheet(base, rows=["eye.blink.L"], views=["front"], size=[192, 192])
     iris = sheet["cells"][0]["iris"]
     assert iris["eye.L"]["visible"] == 0 < iris["eye.R"]["visible"]
 

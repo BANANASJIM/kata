@@ -69,7 +69,6 @@ class Frame:
             size=self.size,
             at=[x + offset * d for x, d in zip(self.center, direction, strict=True)],
             radius=min(self.size) / (2 * self.px_per_m),
-            backend="cpu",
             channels=["color", "id", "depth", "normal"],
         )
 

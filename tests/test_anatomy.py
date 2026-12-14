@@ -267,7 +267,7 @@ def test_standard_names_resolve_and_bands_cover_the_head_metrics() -> None:
 def test_overlay_draws_every_view_in_a_row() -> None:
     character = face()
     report = kata.anatomy(character)
-    png, data = kata.anatomy_overlay(character, report, size=(96, 80), backend="cpu")
+    png, data = kata.anatomy_overlay(character, report, size=(96, 80))
     assert png.startswith(PNG_MAGIC)
     assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (96 * len(STANDARD["overlay"]["views"]), 80)
     assert data["curves"] == sorted(HEAD["curves"])
@@ -298,7 +298,6 @@ def test_cli_reads_and_draws_like_python(tmp_path: Path, cli_json: Callable[...,
         "--report=report.json",
         '--views=["front"]',
         "--size=[64,64]",
-        "--backend=cpu",
     )
     assert drawn["unknown"] == []
     assert (tmp_path / "overlay.png").read_bytes().startswith(PNG_MAGIC)
@@ -569,8 +568,8 @@ def test_rest_geometry_and_overlay_ignore_joint_pose() -> None:
     posed = kata.pose(character, {"name": "nod", "bones": {"head": {"axis": [1, 0, 0], "degrees": 20}}})
     report = kata.anatomy(character)
     assert report == kata.anatomy(posed)
-    original, _ = kata.anatomy_overlay(character, report, views=["front"], size=(64, 64), backend="cpu")
-    png, receipt = kata.anatomy_overlay(posed, report, views=["front"], size=(64, 64), backend="cpu")
+    original, _ = kata.anatomy_overlay(character, report, views=["front"], size=(64, 64))
+    png, receipt = kata.anatomy_overlay(posed, report, views=["front"], size=(64, 64))
     assert png == original
     assert "cheek45.L" not in receipt["curves"]
 
@@ -609,7 +608,7 @@ def test_overlay_includes_the_closing_segment() -> None:
     report["landmarks"] = {}
 
     def render() -> bytes:
-        return kata.anatomy_overlay(character, report, views=["front"], size=(96, 96), backend="cpu")[0]
+        return kata.anatomy_overlay(character, report, views=["front"], size=(96, 96))[0]
 
     closed = render()
     curve["closed"] = False

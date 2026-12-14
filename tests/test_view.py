@@ -20,7 +20,7 @@ CHANNELS = {
 
 
 def draw(character: kata.Character, recipe: str | Mapping[str, Any], **kwargs: Any) -> kata.Render:  # noqa: ANN401
-    return kata.render(character, recipe, **({"backend": "cpu", "size": (64, 64)} | kwargs))
+    return kata.render(character, recipe, **({"size": (64, 64)} | kwargs))
 
 
 def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) -> None:
@@ -39,7 +39,7 @@ def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) 
     assert hit.any()
     assert set(np.unique(ids[hit][:, 0])) <= set(range(len(render.parts)))
     assert sum(part["pixels"] for part in render.summary["parts"]) == hit.sum()
-    assert render.summary["adapter"]["kind"] == "Cpu"
+    assert render.summary["adapter"]["kind"] != "Cpu"
     assert render.summary["defaults"]
     assert np.isfinite(render.channels["depth"][hit]).all()
     assert render.png("color").startswith(PNG_MAGIC)
@@ -190,14 +190,13 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
         "--channel=id",
         "--size=[32,32]",
         "--part=hair",
-        "--backend=cpu",
         "--lighting=character",
     )
     assert out.read_bytes().startswith(PNG_MAGIC)
     assert summary["size"] == [32, 32]
     assert (summary["lighting"]["name"], summary["lighting"]["lights"][0]["frame"]) == ("character", "head")
     assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
-    assert summary["adapter"]["kind"] == "Cpu"
+    assert summary["adapter"]["kind"] != "Cpu"
     header = out.read_bytes()
     assert (header[24], header[25]) == (16, 6)
 
@@ -216,16 +215,15 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
         "finding": {"recipe": "detail", "at": finding["at"], "radius": max(2 * finding["size"], 0.03)},
     }
     kata.render(character, "front", size=(16, 16))
-    for backend in ("auto", "cpu"):
-        for name, shot in shots.items():
-            start = time.perf_counter()
-            render = kata.render(character, backend=backend, **shot)
-            seconds = time.perf_counter() - start
-            (tmp_path / f"{backend}-{name}.png").write_bytes(render.png("color"))
-            hit = int((render.channels["id"][..., 0] >= 0).sum())
-            top = sorted(render.summary["parts"], key=lambda part: -part["pixels"])[:2]
-            print(backend, name, f"{seconds * 1000:.0f}ms", hit, "px", render.summary["adapter"]["name"], top)  # noqa: T201
-            assert hit > 0
+    for name, shot in shots.items():
+        start = time.perf_counter()
+        render = kata.render(character, **shot)
+        seconds = time.perf_counter() - start
+        (tmp_path / f"{name}.png").write_bytes(render.png("color"))
+        hit = int((render.channels["id"][..., 0] >= 0).sum())
+        top = sorted(render.summary["parts"], key=lambda part: -part["pixels"])[:2]
+        print(name, f"{seconds * 1000:.0f}ms", hit, "px", render.summary["adapter"]["name"], top)  # noqa: T201
+        assert hit > 0
     print(render.summary["losses"])  # noqa: T201
 
 

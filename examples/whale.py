@@ -156,7 +156,6 @@ def main() -> None:
         PATH,
         draft,
         views=[{"base": v, "target": {"part": PATH}} for v in ("front", "left", "back")],
-        backend="cpu",
     )
     (args.out / "review.png").write_bytes(png)
 
