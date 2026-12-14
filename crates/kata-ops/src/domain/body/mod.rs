@@ -66,6 +66,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ops: &[
         crate::Op::new(SPEC, run_spec),
         crate::Op::new(SHAPE, run_surface),
+        crate::Op::new(register::chain::SPEC, register::chain::run_chain),
         crate::Op::new(register::SPEC, register::run_register),
         crate::Op::new(register::follow::SPEC, register::follow::run_follow),
         crate::Op::new(register::trace::SPEC, register::trace::run_trace),

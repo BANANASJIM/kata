@@ -65,3 +65,19 @@ The named controls must exist in `fit`. A layer can override an inherited coeffi
 Use `kata.anatomy_trace(character, "atlas", source)` with the name of the step that declared the paths and anchors. It maps that set through its own registration and every subsequent registration or follower on the atlas. This also works after reloading a GLB. Later copies of a name do not overwrite the selected declaration. Read `paths_m` and `anchors_m` in metres. Anchors attached by point ID follow the final mesh.
 
 Inspect `steps`, `frozen` and `unmapped` before using a trace. Free sites follow the declared maps, even when a freeze holds back the geometry. A later edit to vertices cannot specify an interior deformation. The query reports these steps separately. A traced tendon route can still pass outside a fitted skin. Check containment and attachments separately.
+
+### Separate joint placement from limb shape
+
+Use three world-space joint centres and a forward guide. The sampling radii describe where to place control rings in metres. The resulting fit can be inspected, edited and passed to any of the registration queries. Reuse the two names and set `mirror=True` on the opposite chain for shared bilateral coefficients. Supply both sets of positions.
+
+```python
+chain = dict(names=["upper", "lower"], points_m=[shoulder, elbow, wrist], radii_m=radii, forward=front)
+fit = kata.anatomy_chain([chain], intervals=intervals, sides=sides, support_m=support, probe_m=probe)
+bones = kata.anatomy_register(character, "atlas", fit, values={"lower.pivot.depth": elbow_shift_mm})
+step = kata.recipe(bones, "atlas")["steps"][-1]["step"]
+skin = kata.anatomy_follow(bones, "body.skin", "atlas", step, values={"upper.bulge.radius_side": width_mm})
+```
+
+The pivot moves in the plane perpendicular to the line from start to end. Both segments share the same pivot ring, sampled in the first segment's frame. On each segment, `side` and `depth` translate the cross section. `radius_side` and `radius_depth` change the corresponding radii. Coefficients are in millimetres. At station fraction t the `bulge` response is weighted by `(4*t*(1-t))**2`. The `bias` response multiplies this by `2*t-1` to redistribute the change along the segment. Both vanish at the end rings. Check the interpolated shape between stations and outside the limb wherever support balls overlap other parts.
+
+For fitting, check opposing bearings on several sections. Missing skin on one segment limits the evidence for moving the pivot. Test a local change with the pivot held fixed, compare the adjacent segment and verify bone clearance before keeping the result. Changing the source skeleton later leaves the recorded stations in world space. Rebuild the fit from updated anchors to relocate them.

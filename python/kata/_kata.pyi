@@ -20,6 +20,7 @@ __all__ = [
     "address",
     "anatomy",
     "anatomy_basis",
+    "anatomy_chain",
     "anatomy_estimate",
     "anatomy_follow",
     "anatomy_overlay",
@@ -499,6 +500,9 @@ def anatomy_overlay(
 ) -> tuple[bytes, dict[str, Any]]: ...
 def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
+def anatomy_chain(
+    chains: Sequence[Mapping[str, Any]], *, intervals: int, sides: int, support_m: float, probe_m: float
+) -> dict[str, Any]: ...
 def anatomy_register(
     character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
 ) -> Edit: ...

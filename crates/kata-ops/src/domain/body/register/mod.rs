@@ -1,4 +1,5 @@
 pub mod basis;
+pub mod chain;
 pub mod estimate;
 pub mod follow;
 mod frames;
@@ -55,6 +56,7 @@ pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
     .recapture(frames::capture);
 
 type Point = [f32; 3];
+type Controls = BTreeMap<String, Vec<(usize, [f64; 3])>>;
 type Values = BTreeMap<String, f64>;
 
 #[derive(Deserialize)]
@@ -64,7 +66,7 @@ struct Fit {
     probe_m: f64,
     support_m: Option<f64>,
     #[serde(default)]
-    controls: BTreeMap<String, Vec<(usize, [f64; 3])>>,
+    controls: Controls,
     #[serde(default)]
     paths: BTreeMap<String, Vec<Point>>,
     #[serde(default)]
