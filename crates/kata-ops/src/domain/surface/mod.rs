@@ -1,4 +1,5 @@
 mod attach;
+mod contours;
 mod curve;
 mod loft;
 mod offset;
@@ -381,6 +382,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(rays::SPEC, rays::run_rays),
         crate::Op::new(response::SPEC, response::run_response),
         crate::Op::new(spans::SPEC, spans::run_spans),
+        crate::Op::new(contours::SPEC, contours::run_contours),
         crate::Op::new(REVIEW, run_review),
         crate::Op::new(SETTLE, run_settle),
         crate::Op::new(subd::CAGE_ROWS, subd::run_cage),

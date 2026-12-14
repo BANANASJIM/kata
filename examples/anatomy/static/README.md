@@ -166,6 +166,24 @@ To identify which support moves a surface feature, use `basis, report = kata.tis
 
 For lift changes in metres, `basis[:, :, 0] + basis[:, :, 1:] @ changes` predicts the supported skin up to solver tolerance and rounding. Recompute after changing a path, influence zone, anchor, radius, tension or the underlying mesh. Use `tissue_drape` for the actual edit and check the resulting faces and clearance.
 
+### Cross sections
+
+Use `surface_contours` to measure each connected path independently, including sections where an arm and the torso overlap in projection. All lengths and world coordinates use metres. The signed area uses square metres. Offsets are measured from the origin along the normalized plane normal.
+
+```python
+plane = dict(origin=origin, normal=up, offsets_m=stations)
+sections = kata.surface_contours(character, "body.skin", plane)
+for row in sections["rows"]:
+    for contour in row["contours"]:
+        points = contour["points_m"]
+        source = kata.address(character, "body.skin", contour["anchors"][0])
+        if contour["closed"]:
+            perimeter = contour["length_m"]
+            area = contour["signed_area_m2"]
+```
+
+The last point of a closed path connects to the first. Winding sets the area sign. A cavity with reversed winding subtracts area. Intersections contribute algebraically. Select the relevant loop before measuring a body region. The query follows shared indexed edges and leaves open cuts unfilled, with a null area. Triangle regions and unwelded seams can split a loop. Recheck alignment when a cut passes through a joint or a point on the plane.
+
 ### Projected widths and gaps
 
 Use `surface_spans` to locate the edges of adjacent digits in parallel orthographic slices. Supply a plane origin, normal, transverse measurement axis and offsets along the normal in metres. The query projects and normalizes the axis, then returns all runs of the projected section in increasing order. It accepts open surfaces and an optional triangle region. Rows follow input order even for repeated offsets.

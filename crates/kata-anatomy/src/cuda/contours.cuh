@@ -1,0 +1,128 @@
+#pragma once
+#include "sections.cuh"
+#include <thrust/sort.h>
+
+namespace contours {
+struct Node {
+    Index row, low, high, slot;
+    __host__ __device__ bool operator<(const Node &other) const {
+        if (row != other.row)
+            return row < other.row;
+        if (low != other.low)
+            return low < other.low;
+        if (high != other.high)
+            return high < other.high;
+        return slot < other.slot;
+    }
+    __device__ bool same(Node b) const { return row == b.row && low == b.low && high == b.high; }
+};
+
+struct Sample {
+    V position;
+    Index corner;
+    double weight;
+};
+struct Segment {
+    Sample ends[2];
+    Index next;
+    bool incoming, visited;
+};
+struct Record {
+    Index row, count, closed;
+    double length, area;
+    Sample point;
+};
+
+void link(Index count, Node *nodes, Segment *parts) {
+    // Pair only opposite crossings of a shared edge. A branch or inconsistent winding breaks the path.
+    each(count, [=] __device__(Index i) {
+        if (i + 1 == count)
+            return;
+        auto a = nodes[i], b = nodes[i + 1];
+        if (!a.same(b) || (i && a.same(nodes[i - 1])) || (i + 2 < count && a.same(nodes[i + 2])))
+            return;
+        if ((a.slot ^ b.slot) & 1) {
+            Index from = (a.slot & 1 ? a : b).slot / 2;
+            Index to = (a.slot & 1 ? b : a).slot / 2;
+            parts[from].next = to;
+            parts[to].incoming = true;
+        }
+    });
+}
+
+void walk(Index count, const Node *nodes, Segment *parts, Record *out, V origin, V normal) {
+    // Two endpoint slots per segment suffice even when every segment is an open path.
+    each(count, [=] __device__(Index i) {
+        Index row = nodes[i].row;
+        if (i && row == nodes[i - 1].row)
+            return;
+        Index pos = i;
+        for (int cycles = 0; cycles < 2; ++cycles) {
+            for (Index j = i; j < count && nodes[j].row == row; ++j) {
+                Index first = nodes[j].slot / 2;
+                if (parts[first].visited || (!cycles && parts[first].incoming))
+                    continue;
+                Index current = first, head = pos;
+                double length = 0., area = 0.;
+                do {
+                    auto &seg = parts[current];
+                    seg.visited = true;
+                    auto a = seg.ends[0], b = seg.ends[1];
+                    double d = (a.position - b.position).square();
+                    if (d > 0.) {
+                        length += sqrt(d);
+                        area += a.position.cross(b.position).dot(normal);
+                        out[pos++].point = {a.position + origin, a.corner, a.weight};
+                    }
+                    current = seg.next;
+                    if (current == count && pos > head)
+                        out[pos++].point = {b.position + origin, b.corner, b.weight};
+                } while (current != count && current != first);
+                if (pos > head) {
+                    auto &line = out[head];
+                    line.row = row;
+                    line.count = pos - head;
+                    line.closed = current == first;
+                    line.length = length;
+                    line.area = area * .5;
+                }
+            }
+        }
+    });
+}
+
+void trace(sections::Slice slice, Index faces, const Index *start, Index total, const std::vector<V> &) {
+    Index count = total * 2;
+    Buffer<Node> keys(count);
+    Buffer<Segment> segments(total);
+    auto nodes = ptr(keys);
+    auto parts = ptr(segments);
+    each(faces, [=] __device__(Index i) {
+        if (start[i] == start[i + 1])
+            return;
+        slice.intersect(i, [=](Index offset, Index row, const sections::Point *pair) {
+            Index id = start[i] + offset;
+            parts[id].next = count;
+            for (int k = 0; k < 2; ++k) {
+                auto p = pair[k];
+                Index a = slice.indices[p.corner], b = slice.indices[3 * i + (p.corner + 1) % 3];
+                Index end = !p.descending;
+                Index slot = 2 * id + end;
+                nodes[slot] = {row, a < b ? a : b, a < b ? b : a, slot};
+                parts[id].ends[end] = {p.position, p.corner, p.weight};
+            }
+        });
+    });
+    thrust::sort(keys.begin(), keys.end());
+    link(count, nodes, parts);
+    Buffer<Record> output(count);
+    walk(count, nodes, parts, ptr(output), slice.origin, slice.normal);
+    thrust::host_vector<Record> result(output);
+    for (Index i = 0; i < count;) {
+        Index size = result[i].count;
+        if (size)
+            fwrite(result.data() + i, sizeof(Record), size, stdout);
+        i += size ? size : 1;
+    }
+}
+} // namespace contours

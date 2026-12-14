@@ -3,6 +3,7 @@
 #include "register.cuh"
 #include "basis.cuh"
 #include "spans.cuh"
+#include "contours.cuh"
 #include "rays.cuh"
 #include "response.cuh"
 #include <string_view>
@@ -25,7 +26,9 @@ int main(int argc, char **argv) {
         else if (job == "response")
             response::run();
         else if (job == "spans")
-            spans::run();
+            sections::run(spans::measure);
+        else if (job == "contours")
+            sections::run(contours::trace);
         else if (job == "rays" || job == "ray_layers")
             rays::run(job == "ray_layers");
         else if (job == "drape")
