@@ -12,7 +12,7 @@ use crate::recipe::{append, attached};
 use crate::spec::{CHARACTER, PATH, param};
 use crate::{Error, input, parse, part};
 
-const REGION: Param = param("region", "a face region of surface; None uses every face")
+pub(super) const REGION: Param = param("region", "a face region of surface; None uses every face")
     .of(Ty::Str)
     .optional();
 const SURFACE: Param = param("surface", "the part to attach to, like body.skin").of(Ty::Str);

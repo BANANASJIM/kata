@@ -247,6 +247,21 @@ response = end["gradient"] @ motion
 
 The response is in metres per parameter unit. Subtract two endpoint responses to predict a width or gap change. The derivative describes the active edge only. It can be steep near a grazing cut and non-unique at a tie or a vertex. Measure again after each step, including after a silhouette switches to a different surface.
 
+### Closest surface points
+
+Use fixed world samples to measure an unevenly observed surface. Limit the search to an anatomical region when the neighbouring finger or the other side of a fold can win.
+
+```python
+result = kata.surface_nearest(character, "body.skin", samples_m, region=region)
+matched = [(i, hit) for i, hit in enumerate(result["hits"]) if hit is not None]
+if matched:
+    rows = [hit for _, hit in matched]
+    site = kata.address(character, "body.skin", rows[0]["anchor"])
+    sensitivity, info = kata.surface_response(character, "body.skin", rows, fields)
+```
+
+Each distance is unsigned. Its gradient points from the query to the measured point, including on edges and corners. At contact the op reports a zero gradient. To measure displacement along a particular direction instead, pass that direction as the gradient of the anchored sample. Revisit correspondences after a move. A small distance alone says nothing about occlusion or whether the selected face belongs to the intended surface.
+
 ### Shared visibility
 
 Use the same triangle rows and barycentric weights on successive poses of a part. Directions point from the surface towards the camera. Include clothing and other blockers even when measuring just one skin region.

@@ -1,6 +1,7 @@
 pub mod contours;
 mod cuda;
 mod frame;
+pub mod nearest;
 mod openings;
 pub mod rays;
 pub mod registration;

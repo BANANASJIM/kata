@@ -1,6 +1,8 @@
 //! Shared triangle selection and binary protocol for surface measurements.
 use super::{floats, ids};
-use kata_model::Mesh;
+use glam::DVec3;
+use kata_model::{Anchor, Mesh};
+use serde::Serialize;
 use std::io::{self, Write};
 
 pub type Word = [u8; 8];
@@ -50,5 +52,28 @@ impl<'a> Triangles<'a> {
             out,
             (0..self.count()).flat_map(|i| self.mesh.indices[self.face(i) as usize].map(|x| start + x as usize)),
         )
+    }
+}
+
+#[derive(Serialize)]
+pub struct Hit {
+    distance_m: f64,
+    anchor: Anchor,
+    normal: [f64; 3],
+    gradient: [f64; 3],
+}
+
+pub fn decode(triangles: &Triangles<'_>, row: &[Word; 8], gradient: impl FnOnce(DVec3) -> DVec3) -> Hit {
+    let [face, distance, wa, wb, wc, nx, ny, nz] = *row;
+    let i = index(face);
+    let normal = DVec3::from([nx, ny, nz].map(f64::from_le_bytes));
+    Hit {
+        distance_m: f64::from_le_bytes(distance),
+        anchor: Anchor {
+            face: triangles.face(i),
+            barycentric: DVec3::from([wa, wb, wc].map(f64::from_le_bytes)).as_vec3().to_array(),
+        },
+        normal: normal.to_array(),
+        gradient: gradient(normal).to_array(),
     }
 }

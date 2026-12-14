@@ -5,6 +5,7 @@
 #include "spans.cuh"
 #include "contours.cuh"
 #include "rays.cuh"
+#include "nearest.cuh"
 #include "response.cuh"
 #include "visibility.cuh"
 #include <string_view>
@@ -24,6 +25,8 @@ int main(int argc, char **argv) {
             job.remove_prefix(prefix.size());
         if (job == "tissue")
             solve();
+        else if (job == "nearest")
+            nearest::run();
         else if (job == "visibility")
             visibility::run();
         else if (job == "response")

@@ -1,8 +1,8 @@
 //! Ordered hit measurements along fixed directions on the bind mesh.
-use crate::cuda::triangles::{Triangles, Word, index};
+use crate::cuda::triangles::{self, Hit, Triangles, Word, index};
 use crate::cuda::{floats, ids, response, run};
 use glam::DVec3;
-use kata_model::{Anchor, Mesh};
+use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -28,28 +28,9 @@ enum Hits {
     All(Vec<Vec<Hit>>),
 }
 
-#[derive(Serialize)]
-struct Hit {
-    distance_m: f64,
-    anchor: Anchor,
-    normal: [f64; 3],
-    gradient: [f64; 3],
-}
-
 fn decode(triangles: &Triangles<'_>, direction: DVec3, row: &[Word; 8]) -> Hit {
-    let [face, distance, wa, wb, wc, nx, ny, nz] = *row;
-    let i = index(face);
-    let normal = DVec3::from([nx, ny, nz].map(f64::from_le_bytes));
-    Hit {
-        distance_m: f64::from_le_bytes(distance),
-        anchor: Anchor {
-            face: triangles.face(i),
-            barycentric: DVec3::from([wa, wb, wc].map(f64::from_le_bytes)).as_vec3().to_array(),
-        },
-        normal: normal.to_array(),
-        // A fixed ray can only follow the normal component of the interpolated motion.
-        gradient: (normal / normal.dot(direction)).to_array(),
-    }
+    // A fixed ray can only follow the normal component of the interpolated motion.
+    triangles::decode(triangles, row, |normal| normal / normal.dot(direction))
 }
 
 fn layers(triangles: &Triangles<'_>, directions: &[DVec3], words: &[Word]) -> Result<Hits, String> {

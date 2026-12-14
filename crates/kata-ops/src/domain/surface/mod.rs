@@ -2,6 +2,7 @@ mod attach;
 mod contours;
 mod curve;
 mod loft;
+mod nearest;
 mod offset;
 mod patch;
 mod rays;
@@ -381,6 +382,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(rays::SPEC, rays::run_rays),
+        crate::Op::new(nearest::SPEC, nearest::run_nearest),
         crate::Op::new(visibility::SPEC, visibility::run_visibility),
         crate::Op::new(response::SPEC, response::run_response),
         crate::Op::new(spans::SPEC, spans::run_spans),
