@@ -25,6 +25,8 @@ __all__ = [
     "attach",
     "bake_rest_pose",
     "blend_weights",
+    "body_surface",
+    "body_surface_spec",
     "boundary_loops",
     "check",
     "clearance",
@@ -448,6 +450,8 @@ def anatomy_overlay(
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def body_surface_spec() -> dict[str, Any]: ...
+def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
 def triage(
     character: Character,
     report: Mapping[str, Any],

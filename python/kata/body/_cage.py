@@ -20,6 +20,9 @@ class Cage:
     faces: list[list[int]] = field(default_factory=list)
     joints: dict[str, Points] = field(default_factory=dict)
 
+    chart: dict[int, Points] = field(default_factory=dict)
+    digits: dict[int, Points] = field(default_factory=dict)
+
     def row(self, name: str, points: Points, weights: Weights, *, midline: bool = False) -> list[int]:
         start = len(self.xyz)
         indices = list(range(start, start + len(points)))

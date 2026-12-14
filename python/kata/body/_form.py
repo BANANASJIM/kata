@@ -189,7 +189,52 @@ def _folds(c: Cage, p: Form) -> None:
                 point[2] -= p.latissimus * cover
 
 
-def _torso(c: Cage, p: Form) -> tuple[list[int], list[int]]:  # noqa: PLR0915
+def _trunk_profile(p: Form, h: float, ring: tuple[float, float, float, float], side: Points, front: Points) -> Points:
+    t, width, depth, center = ring
+    pelvis = p.pelvis_width / 2
+    x = side * width
+    y = np.full_like(x, h + t * p.trunk)
+    if t > 1:
+        y[:] = h + p.trunk + (t - 1) * p.neck_height / 0.21
+        y += bump(t, 1.026, 0.04) * (side * (13 - p.shoulder_slope) - front * 8)
+    y += p.waist_height * bump(t, 0.36, 0.16)
+    y -= bump(t, -0.1, 0.055) * 25 * front**4
+    zz = center + front * depth
+    # Two soft masses carried by the rib volume. Keep a sternal plane between them.
+    anterior, posterior = front.clip(0), (-front).clip(0)
+    chest_level = (t - 0.735) * p.trunk - p.breast_height
+    root = p.breast_root
+    soft = np.exp(
+        -(((x - p.breast_spacing / 2) / root) ** 2 + (chest_level / (root * (1.38 if chest_level > 0 else 0.94))) ** 2)
+        * 1.32
+    )
+    zz += p.breast_projection * soft * anterior**0.53 * (1 - np.exp(-((x / 14) ** 2)) * 0.76)
+    zz += p.pectoral * bump(t, 0.84, 0.14) * anterior * side * 2 + p.sternum * bump(t, 0.85, 0.12) * anterior**12
+    # Under-plane and costal arch spread away from the center line.
+    lower = np.exp(-(((x - p.breast_spacing / 2) / (0.86 * root)) ** 2))
+    zz += p.chest_fold * lower * anterior * (bump(chest_level, -21, 23) - bump(chest_level, -49, 16))
+    zz += p.costal_margin * anterior * np.exp(-(((t - 0.587 + 0.075 * side) / 0.065) ** 2))
+    zz += p.abdomen * bump(t, 0.25, 0.17) * anterior**3 + p.oblique * bump(t, 0.32, 0.19) * side * anterior
+    zz += p.clavicle * np.exp(-(((t - 0.948 - 0.06 * side) / 0.033) ** 2)) * anterior**0.5 * side * 2
+    zz -= p.scapula * bump(t, 0.84, 0.16) * posterior * side * 2
+    zz += p.spine_groove * bump(t, 0.57, 0.51) * posterior**32 + p.lumbar * bump(t, 0.35, 0.15) * posterior
+    zz -= p.gluteus * bump(t, 0.03, 0.15) * posterior**2 * (1.3 - np.exp(-((x / 23) ** 2)))
+    zz -= p.glute_fold * bump(t, -0.058, 0.085) * posterior * np.exp(-(((x - 0.44 * pelvis) / (0.36 * pelvis)) ** 2))
+    x += p.iliac_crest * bump(t, 0.15, 0.07) * side**2
+    return np.stack((x, y, zz), axis=1)
+
+
+def _trunk_skin(t: float) -> Weights:
+    if t < 0.46:
+        return mix("pelvis", "spine", (t - 0.14) / 0.24)
+    if t < 0.73:
+        return mix("spine", "chest", (t - 0.46) / 0.19)
+    if t < 1:
+        return mix("chest", "upper_chest", (t - 0.73) / 0.18)
+    return mix("upper_chest", "neck", (t - 1.02) / 0.12)
+
+
+def _torso(c: Cage, p: Form) -> tuple[list[int], list[int]]:
     # Half sections run from sternum to spine. Keep a window for each shoulder socket.
     h = c.joints["pelvis"][1]
     pelvis, waist, chest = p.pelvis_width / 2, p.waist_width / 2, p.rib_width / 2
@@ -226,56 +271,20 @@ def _torso(c: Cage, p: Form) -> tuple[list[int], list[int]]:  # noqa: PLR0915
         (1.21, neck * 0.99, p.neck_depth * 0.51, z + p.neck_lean),
     ]
     rows: list[list[int]] = []
-    for t, width, depth, center in sections:
-        angle = np.linspace(0, np.pi, 17)
-        side, front = np.sin(angle), np.cos(angle)
-        side[[0, -1]] = 0
-        x = side * width
-        y = np.full_like(x, h + t * p.trunk)
-        if t > 1:
-            y[:] = h + p.trunk + (t - 1) * p.neck_height / 0.21
-            y += bump(t, 1.026, 0.04) * (side * (13 - p.shoulder_slope) - front * 8)
-        y += p.waist_height * bump(t, 0.36, 0.16)
-        y -= bump(t, -0.1, 0.055) * 25 * front**4
-        zz = center + front * depth
-        # Two soft masses carried by the rib volume. Keep a sternal plane between them.
-        anterior, posterior = front.clip(0), (-front).clip(0)
-        chest_level = (t - 0.735) * p.trunk - p.breast_height
-        root = p.breast_root
-        soft = np.exp(
-            -(
-                ((x - p.breast_spacing / 2) / root) ** 2
-                + (chest_level / (root * (1.38 if chest_level > 0 else 0.94))) ** 2
-            )
-            * 1.32
-        )
-        zz += p.breast_projection * soft * anterior**0.53 * (1 - np.exp(-((x / 14) ** 2)) * 0.76)
-        zz += p.pectoral * bump(t, 0.84, 0.14) * anterior * side * 2 + p.sternum * bump(t, 0.85, 0.12) * anterior**12
-        # Under-plane and costal arch spread away from the center line.
-        lower = np.exp(-(((x - p.breast_spacing / 2) / (0.86 * root)) ** 2))
-        zz += p.chest_fold * lower * anterior * (bump(chest_level, -21, 23) - bump(chest_level, -49, 16))
-        zz += p.costal_margin * anterior * np.exp(-(((t - 0.587 + 0.075 * side) / 0.065) ** 2))
-        zz += p.abdomen * bump(t, 0.25, 0.17) * anterior**3 + p.oblique * bump(t, 0.32, 0.19) * side * anterior
-        zz += p.clavicle * np.exp(-(((t - 0.948 - 0.06 * side) / 0.033) ** 2)) * anterior**0.5 * side * 2
-        zz -= p.scapula * bump(t, 0.84, 0.16) * posterior * side * 2
-        zz += p.spine_groove * bump(t, 0.57, 0.51) * posterior**32 + p.lumbar * bump(t, 0.35, 0.15) * posterior
-        zz -= p.gluteus * bump(t, 0.03, 0.15) * posterior**2 * (1.3 - np.exp(-((x / 23) ** 2)))
-        zz -= (
-            p.glute_fold * bump(t, -0.058, 0.085) * posterior * np.exp(-(((x - 0.44 * pelvis) / (0.36 * pelvis)) ** 2))
-        )
-        x += p.iliac_crest * bump(t, 0.15, 0.07) * side**2
-        pts = np.stack((x, y, zz), axis=1)
-        if t < 0.46:
-            skin = mix("pelvis", "spine", (t - 0.14) / 0.24)
-        elif t < 0.73:
-            skin = mix("spine", "chest", (t - 0.46) / 0.19)
-        elif t < 1:
-            skin = mix("chest", "upper_chest", (t - 0.73) / 0.18)
-        else:
-            skin = mix("upper_chest", "neck", (t - 1.02) / 0.12)
+    angle = np.linspace(0, np.pi, 17)
+    side, front = np.sin(angle), np.cos(angle)
+    side[[0, -1]] = 0
+    for ring in sections:
+        t = ring[0]
+        pts = _trunk_profile(p, h, ring, side, front)
         window = 0.81 < t < 1.02
         keep = [*range(6), *range(11, 17)] if window else list(range(17))
-        row = c.row(f"torso.{len(rows)}", pts[keep], skin, midline=True)
+        row = c.row(f"torso.{len(rows)}", pts[keep], _trunk_skin(t), midline=True)
+        c.chart.update(
+            zip(
+                row, np.stack((side[keep], front[keep], np.full(len(keep), t), np.ones(len(keep))), axis=1), strict=True
+            )
+        )
         if window:
             row[6:6] = [-1] * 5
         if rows:
@@ -433,9 +442,11 @@ def _toes(c: Cage, p: Form, row: list[int]) -> None:
                 axis=1,
             )
             new = c.row(f"toe{i}.{k}", points, {joint: 1.0})
+            c.digits.update(zip(new, _digit_chart(theta, t, i + 1), strict=True))
             c.join(root, new, reverse=True)
             root = new
         c.close(root[::-1], f"toe{i}.tip", center + np.array([0, -2.5, length]), joint)
+        c.digits[len(c.xyz) - 1] = np.array([0, 0, 1, i + 1])
 
 
 def _arm(c: Cage, p: Form, row: list[int], axis: Points, dorsal: Points) -> None:
@@ -532,6 +543,10 @@ def _hand(c: Cage, p: Form, row: list[int], frame: Points) -> None:
         _finger(c, p, frame, name, root, origin, i - 2)
 
 
+def _digit_chart(angle: Points, fraction: float, digit: int) -> Points:
+    return np.stack((np.sin(angle), np.cos(angle), np.full_like(angle, fraction), np.full_like(angle, digit)), axis=1)
+
+
 def _finger(c: Cage, p: Form, frame: Points, name: str, row: list[int], origin: Points, slot: int) -> None:  # noqa: PLR0913, PLR0917
     length = getattr(p, name)
     thumb = name == "thumb"
@@ -556,6 +571,8 @@ def _finger(c: Cage, p: Form, frame: Points, name: str, row: list[int], origin: 
         )
         skin = mix(bones[bone - 1], bones[bone], 0.55) if i in (2, 4) else {bones[bone]: 1.0}
         new = c.row(f"{name}.{i}", wrist + points @ frame, skin)
+        c.digits.update(zip(new, _digit_chart(angle, t, -1), strict=True))
         c.join(row, new)
         row = new
     c.close(row, f"{name}.tip", wrist + (center + np.array([radius * 0.42, 0, 0])) @ frame, bones[-1])
+    c.digits[len(c.xyz) - 1] = np.array([0, 0, 1, -1])

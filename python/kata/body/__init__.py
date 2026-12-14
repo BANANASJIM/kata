@@ -17,8 +17,9 @@ from ._form import Form, axes, build
 
 __all__ = ["Form", "build", "compose", "field", "frame", "generate", "neck", "recipe"]
 
-SKIN = "body.skin"
-VERSION = "kata.body@1"
+_STANDARD = kata.default_standard()["body_surface"]
+SKIN = _STANDARD["skin"]
+VERSION = _STANDARD["template"]
 type Recipe = dict[str, Any]
 
 
@@ -130,6 +131,40 @@ def _regions(dense: Points, names: list[str], faces: Faces) -> dict[str, Faces]:
     return {name: np.flatnonzero(part == i) for i, name in enumerate(groups) if np.any(part == i)}
 
 
+def _module(name: str, modules: Mapping[str, Any]) -> int:
+    group, station, _ = name.split(".")
+    matches = [
+        (rule.get("from", 0), int(rule["id"]))
+        for rule in modules.values()
+        if group in rule.get("include", ())
+        or (group in rule["rows"] and ("from" not in rule or int(station) >= rule["from"]))
+    ]
+    return max(matches)[1]
+
+
+def _attributes(cage: Cage, steps: list[Refine]) -> Recipe:
+    # A joining quad belongs to the outgoing section. Opposite modules share the same edge.
+    modules = _STANDARD["modules"]
+    faces = np.array([_module(cage.names[max(face)], modules) for face in cage.faces], dtype=np.int32)
+    values = np.zeros((len(cage.xyz), 8))
+    values[list(cage.chart), :4] = list(cage.chart.values())
+    values[list(cage.digits), 4:] = list(cage.digits.values())
+    values = np.vstack((values, values[cage.paired]))
+    values[len(cage.xyz) :, 0] *= -1
+    reference = cage.mirror(np.array(cage.xyz))
+    for step in steps:
+        values = step.apply(values)
+        reference = step.apply(reference)
+    columns = {
+        "body.chart": values[:, :4],
+        "body.digit": values[:, 4:],
+        "body.rest": reference / 1000,
+        "body.module": np.repeat(np.tile(faces, 2), 4 ** len(steps))[:, None],
+    }
+    specs = kata.default_standard()["attributes"]
+    return {name: {"values": array, **specs[name]} for name, array in columns.items()}
+
+
 def generate(*layers: Mapping[str, Any], level: int | None = None) -> kata.Character:
     """Rebuild an independent body. Pass level=0 to inspect the control cage."""
     params = compose(*layers, {} if level is None else {"level": level})
@@ -167,6 +202,7 @@ def generate(*layers: Mapping[str, Any], level: int | None = None) -> kata.Chara
         joints=joints,
         weights=values,
         regions=_regions(dense, names, triangles),
+        attributes=_attributes(cage, steps),
         source={"op": "body", "params": params},
     )
     result = kata.Character().with_skeleton(rig, {SKIN: skin}).with_mapping({"bones": {n: n for n in names}})

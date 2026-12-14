@@ -71,6 +71,29 @@ rim, neck_to_world = body.neck(longer)
 - Keep local edits in `handles` to replay them after a form change. Rebuild before external edits or assembly. `generate` creates a new body and does not carry attachments, downstream sculpt layers or a face. Inspect extreme combinations with `kata.intersecting_faces` and render several views.
 - [Offline fitting](examples/fit_body.py) uses SciPy in a separate authoring environment. Run `kata.annotate` on the input, select skin only, ground the feet and center the hip midpoint on the Y axis. Supply the joint lengths and a starting form to `fit(skin, form, partial=True)` for incomplete observations. The solver fits mirrored construction handles against triangles, smooths across neighboring rows and reports local collision backoff. Save its first return value as a local JSON preset. Replay uses Kata and NumPy alone.
 
+### Shaping the anatomical surface
+
+Use `kata.body_surface` on a fresh subdivided body. Level 2 resolves the small folds. Inspect the defaults and units with `kata.body_surface_spec()["controls"]`. A layer overrides only the controls it names. The receipt lists the zero-based writers of each overlapping control.
+
+```python
+import kata
+from kata import body
+
+base = body.generate({"form": {"waist_width": 161}}, level=2)
+chest = {"breast.volume": 1.1, "breast.yaw": 12, "breast.upper_slope": 1.04}
+flank = {"rib.angle": 19, "waist.span": 1.12, "back.scapula": 5}
+result = kata.body_surface(base, layers=[chest, flank])
+left_right = result.receipt["seams"]["arm.hand"]
+rim, neck_to_world = body.neck(result)
+source = result.part("body.skin").source["params"]
+rebuilt = body.generate(source["on"]["params"])
+variant = kata.body_surface(rebuilt, layers=[*source["layers"], {"hip.crest": 3}])
+```
+
+- The form sets the rib dimensions, breast root, spacing, height, projection and pelvic proportions. The surface fits a new envelope over those sections. Within that envelope use the surface controls for the costal margin, fold, scapulae, spine groove and lumbar relief. Cage handle displacements survive the replacement. `breast.spacing` adds to the full separation along the rib arc. `breast.height` shifts the base. `breast.volume` scales projection and relief at fixed footprint, with zero leaving the chest wall. It has no calibration in millilitres.
+- The skin stays welded. `kata.default_standard()["body_surface"]` names the modules and their interfaces. `body.module` assigns each quad. Each seam contains one or two ordered loops of point IDs following its first module's winding. Use `body.neck` for the head attachment order. `body.chart` carries signed lateral and anterior coordinates, trunk height and support. `body.digit` carries side, dorsal, length fraction and digit code. `body.rest` stores the procedural reference in metres before handle edits. These fields stay on the rest mesh for future pose corrections.
+- The navel inset adds topology. Its footprint follows the local quad spacing. Compare variations at the same subdivision level. The native source stores the base recipe, ordered layers and resolved values. Rebuild from the base and layers after a native save. Local `body_surface_preset` resources store `surface` (version), `base` and `layers`. Check the version against `body_surface_spec()["version"]` before replaying them.
+
 ## Parametric heads and bodies
 
 Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.
