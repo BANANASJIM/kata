@@ -1,0 +1,45 @@
+use crate::SemanticPath;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Driver {
+    pub source: String,
+    pub weight: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<Axis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coupling {
+    pub bind: [f32; 2],
+    pub grid: [Vec<f32>; 2],
+    pub chain: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<ShapeGrid>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub joint: String,
+    pub axes: [[f32; 3]; 3],
+    /// Unwrapped Euler samples in degrees, first grid coordinate varying fastest.
+    pub angles: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeGrid {
+    pub part: SemanticPath,
+    pub grid: [Vec<f32>; 2],
+    pub keys: Vec<Option<String>>,
+}

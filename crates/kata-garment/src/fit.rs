@@ -1,7 +1,7 @@
 //! Discrete, directed contact against frozen surfaces. Open boundaries have
 //! no intrinsic inside. The caller can explicitly trust the local winding.
 
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
@@ -179,37 +179,16 @@ pub(crate) struct Strain {
     degenerate: usize,
 }
 
-// Express each triangle in an orthonormal frame along its first edge.
-// The singular values of posed * inverse(bind) are the principal stretches.
-// The sum/difference formula avoids subtracting nearly equal squared metrics.
 pub(crate) fn strain(rest: &[[f32; 3]], mesh: &Mesh, faces: impl Iterator<Item = usize>) -> Strain {
     let mut out = Strain::default();
     let mut values = Vec::new();
     for i in faces {
-        let face = mesh.indices[i];
-        let edges = |m: &[[f32; 3]]| {
-            let [origin, a, b] = face.map(|j| DVec3::from(m[j as usize].map(f64::from)));
-            (a - origin, b - origin)
-        };
-        let (base, side) = edges(rest);
-        let area = base.cross(side).length();
-        if area == 0.0 {
+        let Some(stretches) = kata_lib::mesh::principal_stretches(mesh.indices[i], rest, &mesh.positions) else {
             out.degenerate += 1;
             continue;
-        }
-        let (first, second) = edges(&mesh.positions);
-        let axis = first / base.length();
-        let transverse = (second * base.length() - axis * base.dot(side)) / area;
-        let trace = axis.length_squared() + transverse.length_squared();
-        let twice_det = 2.0 * axis.cross(transverse).length();
-        let sum = (trace + twice_det).sqrt();
-        let diff = if sum == 0.0 {
-            0.0
-        } else {
-            (axis.length_squared() - transverse.length_squared()).hypot(2.0 * axis.dot(transverse)) / sum
         };
-        for stretch in [sum + diff, sum - diff] {
-            let error = stretch.mul_add(0.5, -1.0).abs();
+        for stretch in stretches {
+            let error = (stretch - 1.).abs();
             values.push(error);
             if out.max.is_none_or(|v| error > v) {
                 out.max = Some(error);

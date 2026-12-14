@@ -1,3 +1,4 @@
+mod pose;
 use std::collections::BTreeMap;
 
 use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Skeleton, Ty};
@@ -273,6 +274,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "skeleton edits: append, refit, prune, rename and retarget",
     replays: &[],
     ops: &[
+        crate::Op::new(pose::SPEC, pose::run_pose),
         crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),
         crate::Op::new(PRUNE_JOINTS, run_prune),

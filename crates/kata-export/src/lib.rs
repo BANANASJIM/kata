@@ -1,3 +1,4 @@
+mod driver;
 mod mtoon;
 mod profile;
 
@@ -121,6 +122,14 @@ fn distribution(tree: &mut PartTree) -> Result<gltf::Built, Error> {
 pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
     let mut manifest = Manifest::new();
     let mut copy = strip(tree, &mut manifest);
+    for target in std::mem::take(&mut copy.relations.drivers).keys() {
+        entry(
+            &mut manifest,
+            Kind::Dropped,
+            format!("driver {target}"),
+            "plain glTF stores joints without rotation constraints",
+        );
+    }
     for (name, mat) in &mut copy.materials {
         if let Some(toon) = mat.toon.take() {
             for semantic in toon
@@ -203,6 +212,7 @@ pub fn vrm(
         "Kata paths, regions, landmarks, polygons, element IDs, layers and recipes live in node extras; node names keep \
          the part paths",
     );
+    driver::write(&target, &mut built, &mut manifest)?;
     mtoon::write(materials, &mut built, &mut manifest)?;
     let (expressions, binds) = expressions(&stripped, &built.part_nodes, profile, mapping, &mut manifest)?;
     if binds > 0 {
@@ -239,6 +249,7 @@ pub fn vrm(
         .filter_map(Value::as_str)
         .filter(|name| *name != gltf::TOON)
         .chain([VRM])
+        .chain((!target.relations.drivers.is_empty()).then_some(kata_lib::vrm::constraint::NAME))
         .chain(
             stripped
                 .materials
@@ -629,6 +640,18 @@ fn meta_with_defaults(
 
 fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
     let mut tree = tree.clone();
+    for (control, rule) in std::mem::take(&mut tree.relations.couplings) {
+        entry(
+            manifest,
+            Kind::Dropped,
+            format!("coupling {control}"),
+            format!(
+                "host must drive {} joints and {} corrective grids",
+                rule.chain.len(),
+                rule.shapes.len()
+            ),
+        );
+    }
     for (path, mesh) in &mut tree.parts {
         let regions = std::mem::take(&mut mesh.regions);
         let landmarks = std::mem::take(&mut mesh.landmarks);

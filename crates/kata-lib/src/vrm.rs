@@ -1,3 +1,4 @@
+pub mod constraint;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::source::{MToonV0, SourceMap, Unlit, source};

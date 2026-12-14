@@ -117,6 +117,7 @@ __all__ = [
     "review_relief",
     "review_turnaround",
     "revise",
+    "rig_pose",
     "rig_refit",
     "ring_insert",
     "ring_remove",
@@ -126,6 +127,10 @@ __all__ = [
     "sculpt_layers",
     "shading_normals",
     "shading_sheet",
+    "skin_correctives",
+    "skin_fit",
+    "skin_paint",
+    "skin_report",
     "soft_select",
     "sources",
     "spec",
@@ -657,6 +662,7 @@ def param_check(
 def layer_check(
     character: Character, layers: Mapping[str, str], *, poses: Sequence[Mapping[str, Any]] | None = None
 ) -> dict[str, Any]: ...
+def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
 def append_chains(character: Character, parent: str, chains: Sequence[Sequence[tuple[str, ArrayLike]]]) -> Edit: ...
 def rig_refit(character: Character, anchors: Mapping[str, Mapping[str, Any]]) -> Edit: ...
 def prune_joints(character: Character, keep: Sequence[str]) -> Edit: ...
@@ -713,6 +719,22 @@ def shading_sheet(
     mapping: Mapping[str, Any] | None = None,
     channel: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def skin_report(
+    character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
+) -> dict[str, Any]: ...
+def skin_paint(character: Character, path: str, rows: Sequence[Mapping[str, Any]]) -> Edit: ...
+def skin_fit(
+    character: Character,
+    path: str,
+    samples: Sequence[Mapping[str, Any]],
+    joints: Sequence[str],
+    prior_m: float,
+    limit: int = 4,
+    region: str | None = None,
+) -> Edit: ...
+def skin_correctives(
+    character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None
+) -> Edit: ...
 def merge_weights(joints: ArrayLike, weights: ArrayLike) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def blend_weights(joints: ArrayLike, weights: ArrayLike, limit: int = 4) -> dict[str, NDArray[Any]]: ...
 def closest_points(

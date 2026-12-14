@@ -1,5 +1,6 @@
 mod attribute;
 mod contract;
+pub mod driver;
 mod ids;
 mod material;
 mod normals;
@@ -139,6 +140,10 @@ pub struct MorphBind {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Relations {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drivers: BTreeMap<String, driver::Driver>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub couplings: BTreeMap<String, driver::Coupling>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_contacts: Vec<AllowedContact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

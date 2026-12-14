@@ -184,6 +184,7 @@ fn relations() -> Relations {
             part: path("hair.bangs.L"),
             surface: path("head.face"),
         }],
+        ..Relations::default()
     }
 }
 

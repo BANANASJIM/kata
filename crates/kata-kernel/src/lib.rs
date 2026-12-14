@@ -1,6 +1,8 @@
 pub mod corrective;
 pub mod curves;
+pub mod driver;
 pub mod field;
+pub mod fit;
 pub mod fold;
 pub mod least_squares;
 pub mod resample;
@@ -38,6 +40,8 @@ pub struct Turn {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PoseError {
+    #[error("{0}")]
+    Driver(String),
     #[error("pose {pose} names {names:?}, which the mapping does not name; give a mapping that does")]
     Unmapped { pose: String, names: Vec<String> },
     #[error("pose {pose} names joints {joints:?} and part morphs {morphs:?} that the character lacks")]
@@ -128,13 +132,27 @@ pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<P
             morphs,
         });
     }
+    let mut skeleton = tree.skeleton.as_ref().map(|skeleton| turned(skeleton, &pose.joints));
+    if !tree.relations.drivers.is_empty() {
+        let (Some(rest), Some(posed)) = (&tree.skeleton, &mut skeleton) else {
+            return Err(PoseError::Driver("joint drivers need a skeleton".into()));
+        };
+        if let Some(name) = pose
+            .joints
+            .keys()
+            .find(|name| tree.relations.drivers.contains_key(*name))
+        {
+            return Err(PoseError::Driver(format!("turn the source of driven joint {name}")));
+        }
+        driver::apply(rest, posed, &tree.relations.drivers).map_err(PoseError::Driver)?;
+    }
     Ok(PartTree {
         parts: tree
             .parts
             .iter()
             .map(|(path, mesh)| (path.clone(), morphed(path, mesh, &pose.morphs)))
             .collect(),
-        skeleton: tree.skeleton.as_ref().map(|skeleton| turned(skeleton, &pose.joints)),
+        skeleton,
         ..tree.clone()
     })
 }
@@ -151,12 +169,7 @@ pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
     let skinning = skinning(tree);
     tree.parts
         .iter()
-        .map(|(path, mesh)| {
-            (
-                path.clone(),
-                skinned(mesh, &mesh.positions, &skinning, Mat4::transform_point3),
-            )
-        })
+        .map(|(path, mesh)| (path.clone(), skin_points(mesh, &skinning)))
         .collect()
 }
 
@@ -415,7 +428,7 @@ pub fn bake(tree: &PartTree) -> PartTree {
                 })
                 .collect();
             let baked = Mesh {
-                positions: skinned(mesh, &mesh.positions, &skinning, Mat4::transform_point3),
+                positions: skin_points(mesh, &skinning),
                 normals: mesh.normals.as_deref().map(unit),
                 morphs,
                 ..mesh.clone()
@@ -473,6 +486,11 @@ fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
             .map(|normals| blend(normals, |morph| morph.normals.as_ref())),
         ..mesh.clone()
     }
+}
+
+#[must_use]
+pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Column<[f32; 3]> {
+    skinned(mesh, &mesh.positions, matrices, Mat4::transform_point3)
 }
 
 fn skinned(mesh: &Mesh, values: &[[f32; 3]], skinning: &[Mat4], apply: fn(&Mat4, Vec3) -> Vec3) -> Column<[f32; 3]> {

@@ -1,8 +1,23 @@
+mod paint;
+mod report;
+mod samples;
+use crate::recipe::replay::{Replay, call};
 use kata_kernel::weights::{self, Weights, transfer};
 use kata_model::{CHARACTER_TY, FACES_TY, OpSpec, POINTS_TY, Param, PartTree, Ty};
 
 use crate::spec::{CHARACTER, LIMIT, PATH, op, param};
 use crate::{Error, Skin, input, part};
+
+fn faces(mesh: &kata_model::Mesh, region: Option<&str>) -> Result<Vec<usize>, Error> {
+    let Some(name) = region else {
+        return Ok((0..mesh.indices.len()).collect());
+    };
+    let ids = mesh
+        .regions
+        .get(name)
+        .ok_or_else(|| input(format!("unknown region {name}")))?;
+    Ok(ids.iter().map(|&i| i as usize).collect())
+}
 
 pub const LIMIT_WEIGHTS: OpSpec = op(
     "limit_weights",
@@ -249,9 +264,17 @@ pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, 
 }
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "skin",
-    summary: "skin weights: merge, blend, limit, pack and transfer",
-    replays: &[],
+    summary: "skin weights, sampled fitting, pose correctives and deformation checks",
+    replays: &[
+        Replay::new(paint::SPEC.name, call),
+        Replay::new(samples::FIT.name, samples::replay),
+        Replay::new(samples::CORRECT.name, samples::replay),
+    ],
     ops: &[
+        crate::Op::new(report::SPEC, report::run_report),
+        crate::Op::new(paint::SPEC, paint::run_paint),
+        crate::Op::new(samples::FIT, samples::run_fit),
+        crate::Op::new(samples::CORRECT, samples::run_correctives),
         crate::Op::new(MERGE, run_merge),
         crate::Op::new(BLEND, run_blend),
         crate::Op::new(CLOSEST, run_closest),

@@ -87,6 +87,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         ..PartTree::default()
     };
     read_file_extras(&document, &mut tree, &mut report)?;
+    vrm::constraint::read(&root, &parts.joints, &mut tree.relations.drivers, &mut report);
     for node in document.nodes() {
         let extras = kata_extras(node.extras())?;
         if extras.is_none() && node.extras().is_some() {
@@ -132,16 +133,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             };
             let mut part = read_primitive(primitive, &path, names, data, &mut report)?;
             let remap = node.skin().map(|skin| remaps[skin.index()].as_slice());
-            match (remap, &part.joints) {
-                (Some(remap), Some(joints)) => part.joints = Some(remapped(joints, remap, &path)?),
-                (None, Some(_)) => {
-                    (part.joints, part.weights) = (None, None);
-                    report.losses.push(format!(
-                        "dropped joints and weights of part {path}: its node has no skin"
-                    ));
-                }
-                _ => {}
-            }
+            remap_skin(&mut part, remap, &path, &mut report)?;
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
                 let stored = Stored {
@@ -159,6 +151,20 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
         tree.mapping = edge.semantics(&parts, &tree, &mut report);
     }
     Ok((tree, report))
+}
+
+fn remap_skin(part: &mut Mesh, remap: Option<&[u16]>, path: &SemanticPath, report: &mut Report) -> Result<(), Error> {
+    match (remap, &part.joints) {
+        (Some(remap), Some(joints)) => part.joints = Some(remapped(joints, remap, path)?),
+        (None, Some(_)) => {
+            (part.joints, part.weights) = (None, None);
+            report.losses.push(format!(
+                "dropped joints and weights of part {path}: its node has no skin"
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn node_path(
@@ -910,7 +916,8 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
         .extensions_used
         .iter()
         .filter(|name| {
-            ![TOON, MTOON, SPEC_GLOSS, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name)
+            ![TOON, MTOON, SPEC_GLOSS, vrm::VRM0, vrm::VRM1, vrm::constraint::NAME].contains(&name.as_str())
+                && !kept.contains(*name)
         })
         .collect();
     if !extensions.is_empty() {

@@ -60,3 +60,31 @@ pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Vec<Vec<u32
     }
     loops
 }
+
+// Express each triangle in an orthonormal frame along its first edge.
+// The singular values of posed * inverse(bind) are the principal stretches.
+// The sum/difference formula avoids subtracting nearly equal squared metrics.
+#[must_use]
+pub fn principal_stretches(face: [u32; 3], rest: &[[f32; 3]], posed: &[[f32; 3]]) -> Option<[f64; 2]> {
+    let edges = |m: &[[f32; 3]]| {
+        let [origin, a, b] = face.map(|j| glam::DVec3::from(m[j as usize].map(f64::from)));
+        (a - origin, b - origin)
+    };
+    let (base, side) = edges(rest);
+    let area = base.cross(side).length();
+    if area == 0.0 {
+        return None;
+    }
+    let (first, second) = edges(posed);
+    let axis = first / base.length();
+    let transverse = (second * base.length() - axis * base.dot(side)) / area;
+    let trace = axis.length_squared() + transverse.length_squared();
+    let twice_det = 2.0 * axis.cross(transverse).length();
+    let sum = (trace + twice_det).sqrt();
+    let diff = if sum == 0.0 {
+        0.0
+    } else {
+        (axis.length_squared() - transverse.length_squared()).hypot(2.0 * axis.dot(transverse)) / sum
+    };
+    Some([sum.midpoint(diff), (sum - diff) * 0.5])
+}

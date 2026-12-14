@@ -1,0 +1,44 @@
+# From solved poses to a runtime skin
+
+Use an unposed character with inverse binds and one mesh layout shared by all solved poses. Keep all positions in model space in metres. Save the bind sample as the part's rest positions. A sample pairs a Kata pose with the final positions after skinning, in vertex order. Give each sample a unique pose name. Hold out entire controls or motion planes before fitting.
+
+## Coupled joints
+
+[raise.json](raise.json) is an example left shoulder control. The character needs the chain `clavicle.L` → `scapula.L` → `upper_arm.L`, pivoted at the sternoclavicular joint, acromioclavicular joint and humeral head respectively. The standard lists the scapula as a girdle joint. Insert it in the chain for independent scapular rotation. The compact hierarchy can keep the upper arm directly under the clavicle. Refit its coupling and weights for that hierarchy.
+
+```python
+import json
+from pathlib import Path
+import kata
+
+controls = json.loads(Path("examples/rig/raise.json").read_text())
+c = c.with_relations({**c.relations, "couplings": controls})
+turns = kata.rig_pose(c, {"raise.L": (85, 30)})
+xyz = kata.evaluate(kata.pose(c, turns))["body.skin"]
+```
+
+The coordinates are arm elevation from down and plane towards the front, in degrees. Bind is 50° abduction. The first two links use group mean raising curves read from figures 5A and 5C of [Ludewig et al. (2009)](https://doi.org/10.2106/JBJS.G.01483). The three planes are nominal experimental conditions. Manual graph readings have roughly one degree precision. The last link prescribes the requested arm direction with a minimal swing from down. This leaves axial rotation and scapula contact for separate calibration. The data do not describe lowering or elevation beyond 120°.
+
+Each link stores three axes in the model's rest frame and unwrapped angle triples on a rectangular grid, first coordinate varying fastest. Use one knot on a constant axis. Angles interpolate bilinearly. The ordered rotation product at the query times the inverse bind product gives the required total turn. The chain removes the parent's inherited turn before producing a local contribution. Pose a fresh copy of the same bind character for each sample.
+
+## Skinning and editing
+
+A driver in `c.relations["drivers"]` maps a destination joint to `{"source": "upper_arm.L", "weight": 0.5}`. It copies a fraction of local rotation relative to rest. Add `"roll": "X"` to keep only twist around the destination's local X axis. Align the helper's bind axis with its shaft. Define drivers before fitting. Pose resolves dependencies and rejects cycles and direct turns of driven joints.
+
+```python
+path = "body.skin"
+fit = kata.skin_fit(c, path, samples, candidates, prior_m)
+stats = kata.skin_report(fit, path, predicted, solved, region="shoulder")
+paint = kata.skin_paint(fit, path, [{"point": point_id, "weights": joint_weights}])
+baked = kata.skin_correctives(paint, path, samples)
+```
+
+Choose a short candidate list for each joint. The solver minimizes stacked squared positional error plus squared `prior_m` times squared distance to existing weights. It searches all supports up to four joints and enforces nonnegative unit sums. Cost grows with the number of subsets. For a partial fit, initialize weights first and pass `region`. Seam copies share the fitted row. Inspect `fit.receipt["errors_m"]` by sample and vertex. Sparse paint replaces whole rows by stable point ID. Revising a fit replays paint and recomputes downstream corrective targets. Dense sample replay checks point ID order.
+
+Correctives pull residuals through the inverse linear part of each blended skin matrix. Use a per-vertex mask to localize the correction. To drive them, add `shapes` to the coupling, one entry per surface with `part`, `grid` and `keys`. Each key names a morph created from the corresponding pose name. Use JSON null for zero correction, including bind. Shape and joint grids may have different knots. Save the updated relations on the baked character. On held-out samples measure vertex errors, normal angles, principal stretches and triangle crossings after loading the saved file.
+
+## Delivery
+
+- Native `Character.save` retains the rig rules and recipe in GLB extras. Kata evaluates the controls. Plain glTF consumers need their own driver.
+- VRM 1.0 exports joint rotation and roll drivers as [node constraints](https://github.com/vrm-c/vrm-specification/blob/master/specification/VRMC_node_constraint-1.0/README.md). Fit with the target bind pose and hierarchy. The host supplies the input bone rotations. Read the export manifest for dropped controls.
+- For a custom host, map each corrective to a separate VRM custom expression with a unit morph bind. Preserve the coupling as host data. Apply the interpolated expression weights on every update, clearing unused weights. A player that only supplies joint motion gets the helper-only result. Measure the two paths separately.

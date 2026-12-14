@@ -1,3 +1,4 @@
+pub mod coupling;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Mat4;
@@ -88,6 +89,7 @@ pub fn prune(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Erro
             (skeleton.names[joint].clone(), to)
         })
         .collect();
+    check_controls(tree, |joint| !moves.contains_key(joint))?;
     let mut pruned = rebind(tree, pruned, &into)?;
     pruned.skeleton = pruned.skeleton.filter(|skeleton| !skeleton.names.is_empty());
     pruned.mapping.bones.retain(|_, joint| !moves.contains_key(joint));
@@ -116,6 +118,23 @@ pub fn rename(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartT
     for joint in tree.mapping.bones.values_mut() {
         if let Some(to) = names.get(joint) {
             joint.clone_from(to);
+        }
+    }
+    let mapped = |name: String| names.get(&name).cloned().unwrap_or(name);
+    tree.relations.drivers = tree
+        .relations
+        .drivers
+        .into_iter()
+        .map(|(name, mut rule)| {
+            rule.source = mapped(rule.source);
+            (mapped(name), rule)
+        })
+        .collect();
+    for control in tree.relations.couplings.values_mut() {
+        for link in &mut control.chain {
+            if let Some(to) = names.get(&link.joint) {
+                link.joint.clone_from(to);
+            }
         }
     }
     Ok(with_relations(tree, &moves))
@@ -153,6 +172,7 @@ pub fn retarget(
         .zip(&into)
         .map(|(name, to)| (name.clone(), to.map(|to| target.names[to].clone())))
         .collect();
+    check_controls(tree, |joint| joints.get(joint) == Some(joint))?;
     let mut retargeted = rebind(tree, target.clone(), &into)?;
     retargeted.mapping.bones = tree
         .mapping
@@ -234,6 +254,28 @@ fn rebind(tree: &PartTree, skeleton: Skeleton, into: &[Option<usize>]) -> Result
         skeleton: Some(skeleton),
         ..tree.clone()
     })
+}
+
+fn check_controls(tree: &PartTree, retained: impl Fn(&String) -> bool) -> Result<(), Error> {
+    let joints = tree
+        .relations
+        .drivers
+        .iter()
+        .flat_map(|(name, rule)| [name, &rule.source])
+        .chain(
+            tree.relations
+                .couplings
+                .values()
+                .flat_map(|c| c.chain.iter().map(|l| &l.joint)),
+        );
+    for joint in joints {
+        if !retained(joint) {
+            return Err(Error(format!(
+                "revise the drivers or couplings using {joint} before remapping it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn with_relations(tree: PartTree, moves: &Moves) -> PartTree {
