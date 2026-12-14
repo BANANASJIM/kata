@@ -1,0 +1,180 @@
+#![allow(clippy::many_single_char_names)]
+//! Quasi-static soft tissue and a single material skin in SI units.
+mod shell;
+mod slide;
+mod solve;
+#[cfg(test)]
+mod tests;
+mod volume;
+
+use glam::DVec3;
+use kata_lib::subd::sampling;
+use kata_model::Mesh;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use shell::{Shell, Skin};
+use slide::{Patch, normal};
+use solve::{Settings, minimize};
+use std::collections::BTreeMap;
+use volume::{Block, Tet};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct System {
+    nodes: Vec<[f64; 3]>,
+    blocks: BTreeMap<String, Block>,
+    patches: BTreeMap<String, Patch>,
+    skin: Skin,
+    solver: Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Load {
+    gravity: [f64; 3],
+    pins: BTreeMap<String, Vec<(usize, [f64; 3])>>,
+    start: Option<Vec<[f64; 3]>>,
+}
+
+pub struct Solution {
+    pub positions: Vec<[f32; 3]>,
+    pub report: Value,
+    pub converged: bool,
+}
+
+impl System {
+    pub fn solve(&self, mesh: &Mesh, load: &Load) -> Result<Solution, String> {
+        let map = sampling(mesh, self.skin.level)?;
+        let n = self.nodes.len();
+        let mut rest: Vec<_> = self.nodes.iter().copied().map(DVec3::from).collect();
+        rest.extend(&map.controls);
+        let mut scale = vec![0.; rest.len()];
+        let mut mass = vec![0.; n];
+        let mut cells = vec![];
+        let mut ranges = BTreeMap::new();
+        for (name, block) in &self.blocks {
+            let first = cells.len();
+            cells.extend(
+                block
+                    .build(&rest[..n], &mut mass, &mut scale)
+                    .map_err(|e| format!("{name}: {e}"))?,
+            );
+            ranges.insert(name, first..cells.len());
+        }
+        let shell = Shell::new(&map, &self.skin, n, &mut scale[n..])?;
+        let (mut x, fixed) = load.initialize(&rest, n)?;
+        if let Some(i) = scale.iter().position(|&s| s <= 0.) {
+            return Err(format!("unsupported node or control {i}"));
+        }
+        if let Some(t) = cells.iter().find(|t| t.elastic(&x).determinant() <= 0.) {
+            return Err(format!("inverted initial cell {:?}, reduce load step", t.ids));
+        }
+        let faces = self.interfaces(&rest[..n])?;
+        let gravity = DVec3::from(load.gravity);
+        let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
+            let mut energy = 0.;
+            for (i, &m) in mass.iter().enumerate() {
+                g[i] -= gravity * m;
+                energy = f64::mul_add(m, -gravity.dot(state[i] - rest[i]), energy);
+            }
+            for tet in &cells {
+                energy += tet.energy(state, g, self.solver.barrier);
+            }
+            for &(a, b, bond, area) in &faces {
+                let (value, ga, gb) = bond.energy(area, a.map(|i| state[i]), b.map(|i| state[i]));
+                energy += value;
+                for k in 0..3 {
+                    g[a[k]] += ga[k];
+                    g[b[k]] += gb[k];
+                }
+            }
+            let (gx, gq) = g.split_at_mut(n);
+            energy += shell.energy(&state[..n], &state[n..], gx, gq);
+            for (v, &pin) in g.iter_mut().zip(&fixed) {
+                if pin {
+                    *v = DVec3::ZERO;
+                }
+            }
+            energy
+        };
+        let progress = minimize(&self.solver, &mut x, &scale, evaluate, |a, b| {
+            cells.iter().all(|t| t.positive_path(a, b))
+        })?;
+        let blocks: BTreeMap<_, _> = ranges
+            .into_iter()
+            .map(|(name, range)| (name, measure(&cells[range], &x)))
+            .collect();
+        let (base, p) = shell.points(&x[..n], &x[n..]);
+        let patches: BTreeMap<_, _> = self.patches.iter().map(|(k, v)| (k, v.offsets(&x))).collect();
+        let gaps: Vec<_> = self
+            .skin
+            .contacts
+            .iter()
+            .map(|&([a, b], gap, _)| p[a].distance(p[b]) - gap)
+            .collect();
+        let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
+        let report = json!({
+            "progress": progress, "blocks": blocks, "state": vectors(x),
+            "skin_m": vectors(p), "anchors_m": vectors(base),
+            "contact_gaps_m": gaps, "patch_offsets_m": patches, "mass_kg": mass.iter().sum::<f64>()
+        });
+        Ok(Solution {
+            positions,
+            report,
+            converged: progress.converged,
+        })
+    }
+
+    fn interfaces(&self, rest: &[DVec3]) -> Result<Vec<slide::Interface>, String> {
+        let n = rest.len();
+        let mut faces = vec![];
+        for (name, patch) in &self.patches {
+            patch.bond.check()?;
+            for &[a, b] in &patch.faces {
+                if a.into_iter().chain(b).any(|i| i >= n) || a.map(|i| rest[i]) != b.map(|i| rest[i]) {
+                    return Err(format!("patch {name} needs coincident reference triangles"));
+                }
+                let area = normal(a, rest).length() * 0.5;
+                if area == 0. {
+                    return Err(format!("degenerate master face {a:?} in {name}"));
+                }
+                faces.push((a, b, patch.bond, area));
+            }
+        }
+        Ok(faces)
+    }
+}
+
+impl Load {
+    fn initialize(&self, rest: &[DVec3], n: usize) -> Result<(Vec<DVec3>, Vec<bool>), String> {
+        let mut x = self
+            .start
+            .as_ref()
+            .map_or_else(|| rest.to_vec(), |v| v.iter().copied().map(DVec3::from).collect());
+        if x.len() != rest.len() {
+            return Err(format!("start needs {n} nodes then {} controls", rest.len() - n));
+        }
+        let mut fixed = vec![false; rest.len()];
+        for (name, pins) in &self.pins {
+            for &(i, p) in pins {
+                if i >= n || fixed[i] {
+                    return Err(format!("invalid or repeated pin {i} in {name}"));
+                }
+                fixed[i] = true;
+                x[i] = DVec3::from(p);
+            }
+        }
+        Ok((x, fixed))
+    }
+}
+
+fn vectors(x: Vec<DVec3>) -> Vec<[f64; 3]> {
+    x.into_iter().map(|v| v.to_array()).collect()
+}
+
+fn measure(cells: &[Tet], x: &[DVec3]) -> Value {
+    let strain: Vec<_> = cells.iter().map(|t| t.strain(x)).collect();
+    let rest: f64 = cells.iter().map(|t| t.volume).sum();
+    let volume: f64 = cells.iter().zip(&strain).map(|(t, s)| t.volume * s[0]).sum();
+    json!({"rest_m3":rest,"volume_m3":volume,"ratio":volume/rest,"strain":strain})
+}

@@ -1,0 +1,103 @@
+{
+  "axilla": {
+    "roi_xy_mm": [[68, -110], [149, -31]],
+    "arm_x": 129,
+    "arm_y": -50,
+    "wall_x": 107,
+    "wall_y": -90,
+    "search_mm": 32,
+    "gap_mm": 9,
+    "stiffness": 2100,
+    "press_deg": 12
+  },
+  "skin_path": "body.skin",
+  "torso_cut": 7,
+  "elbow_cut": 9,
+  "solid_sides": 8,
+  "solids_mm": {
+    "rib_wall": [
+      [40, -197, 30, 24, 28],
+      [39, -119, 26, 33, 30],
+      [38, -52, 22, 28, 24],
+      [38, -37, 16, 21, 17]
+    ],
+    "clavicle.L": [[16, -23, 41, 5, 5], [55, -12, 33, 5, 5], [88, 1, 21, 6, 6]],
+    "scapula.L": [[58, -62, -26, 8, 4], [65, -39, -24, 19, 5], [74, -16, -20, 20, 6], [81, -5, -15, 11, 5]],
+    "upper_arm.L": [[1, 9], [14, 12], [34, 9], [105, 8], [192, 7], [228, 13], [235, 9]]
+  },
+  "meshing": "pq1.7YQ",
+  "max_cell_mm3": 3500,
+  "gravity": [0, -9.81, 0],
+  "materials": {
+    "muscle": {
+      "mu": 8400,
+      "kappa": 168000,
+      "density": 1050
+    },
+    "pad": {
+      "mu": 2500,
+      "kappa": 56000,
+      "density": 910
+    },
+    "support": {
+      "mu": 10800,
+      "kappa": 210000,
+      "density": 1010
+    }
+  },
+  "skin": {
+    "tension": 160,
+    "area_modulus": 65,
+    "bending": 0.00045,
+    "bond": {
+      "compression": 4200000,
+      "separation": 1550000,
+      "tangent": 145000
+    }
+  },
+  "fascia": {
+    "compression": 72000000,
+    "separation": 29000000,
+    "tangent": 28000
+  },
+  "solver": {
+    "iterations": 2800,
+    "history": 14,
+    "tolerance_n": 0.0002,
+    "armijo": 0.0001,
+    "barrier": 0.8
+  },
+  "motion": {
+    "degrees": [50, 90, 130, 170],
+    "clavicle": [0, 6, 13, 18],
+    "scapula": [0, 9, 22, 32],
+    "head_lift_mm": [0, 11, 25, 33],
+    "head_shift_mm": [0, 1, 0, -5],
+    "head_forward_mm": [0, 0, 2, 5],
+    "deltoid_stretch": [1, 0.94, 0.9, 0.88],
+    "step_deg": 10,
+    "samples": [50, 90, 170, 90, 50, 30, 20],
+    "pivot_mm": [82, -20, -20],
+    "scapula_follow": [1, 0.45, 0.1],
+    "minimum_step": 0.01
+  },
+  "regions_mm": {
+    "pad.chest": [[53, -117, 98], [60, 69, 42], [0, 1, 0]],
+    "pectoralis": [[66, -59, 51], [83, 64, 38], [1, 0.24, -0.24]],
+    "latissimus": [[70, -87, -18], [85, 95, 30], [0.75, 1, 0.1]],
+    "deltoid": [[116, -8, 1], [52, 45, 48], [0.96, -0.82, 0]],
+    "serratus": [[80, -79, 15], [34, 93, 31], [0.3, 0.55, -1]],
+    "biceps": [[213, -90, 17], [130, 120, 24], [0.766, -0.643, 0]],
+    "triceps": [[213, -90, -19], [130, 120, 24], [0.766, -0.643, 0]]
+  },
+  "support_fiber": [0, 1, 0],
+  "grid_mm": 17,
+  "clearance_mm": 6,
+  "extended_cut": 5,
+  "coarse_level": 1,
+  "fine_level": 2,
+  "front": ["deltoid", "pectoralis"],
+  "back": ["latissimus", "serratus"],
+  "arm": ["biceps", "triceps"],
+  "tight_factor": 0.1
+}

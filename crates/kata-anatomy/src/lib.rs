@@ -1,6 +1,7 @@
 mod frame;
 mod openings;
 mod surface;
+pub mod tissue;
 
 use std::collections::{BTreeMap, BTreeSet};
 

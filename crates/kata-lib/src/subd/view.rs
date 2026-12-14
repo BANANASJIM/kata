@@ -144,3 +144,38 @@ pub fn evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<Evaluation
         info,
     })
 }
+
+/// One row per geometric sample, independent of corner attributes.
+pub struct Sampling {
+    pub controls: Vec<glam::DVec3>,
+    pub columns: Vec<usize>,
+    pub rows: Vec<Vec<(usize, f64)>>,
+    pub triangles: Vec<[usize; 3]>,
+}
+
+pub fn sampling(mesh: &Mesh, level: u32) -> Result<Sampling, String> {
+    let cage = Cage::new(mesh)?;
+    let (rows, triangles) = if level == 0 {
+        let rows = (0..cage.first.len()).map(|i| vec![(i, 1.)]).collect();
+        let triangles = mesh
+            .indices
+            .iter()
+            .map(|f| f.map(|i| cage.column[i as usize]))
+            .collect();
+        (rows, triangles)
+    } else {
+        let surface = cage.surface(level, Vec::new(), false)?;
+        let triangles = surface
+            .triangles()?
+            .into_iter()
+            .map(|f| f.map(|i| i as usize))
+            .collect();
+        (surface.rows, triangles)
+    };
+    Ok(Sampling {
+        controls: cage.positions,
+        columns: cage.column,
+        rows,
+        triangles,
+    })
+}

@@ -3,6 +3,7 @@ mod digits;
 mod envelope;
 mod navel;
 mod seams;
+mod tissue;
 
 use std::sync::Arc;
 
@@ -50,9 +51,16 @@ const SHAPE: OpSpec = op(
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
-    summary: "Anatomical body surfaces and module seams",
-    replays: &[],
-    ops: &[crate::Op::new(SPEC, run_spec), crate::Op::new(SHAPE, run_surface)],
+    summary: "Anatomical body surfaces, module seams and soft tissue equilibrium",
+    replays: &[crate::recipe::replay::Replay::new(
+        tissue::SPEC.name,
+        crate::recipe::replay::call,
+    )],
+    ops: &[
+        crate::Op::new(SPEC, run_spec),
+        crate::Op::new(SHAPE, run_surface),
+        crate::Op::new(tissue::SPEC, tissue::run_tissue),
+    ],
 };
 
 fn run_spec(_: &crate::Args<'_>) -> Result<crate::Out, Error> {

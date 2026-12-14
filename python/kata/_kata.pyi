@@ -136,6 +136,7 @@ __all__ = [
     "surface_review",
     "surface_section",
     "surface_settle",
+    "tissue_solve",
     "transfer_weights",
     "triage",
     "verify",
@@ -460,6 +461,7 @@ def anatomy_overlay(
 ) -> tuple[bytes, dict[str, Any]]: ...
 def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
+def tissue_solve(character: Character, path: str, system: Mapping[str, Any], load: Mapping[str, Any]) -> Edit: ...
 def triage(
     character: Character,
     report: Mapping[str, Any],
