@@ -33,11 +33,11 @@ pub use kata_annotate::Annotation;
 pub use kata_check::{Finding as CheckFinding, Issue as CheckIssue, PoseSet, Report as CheckReport};
 use kata_export::{Manifest, Profile};
 pub use kata_kernel::Pose;
+pub use kata_kernel::resample::Welded;
 use kata_kernel::weights;
 pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
 pub use kata_lib::import::{MMD_UNIT_METERS, Options as ImportOptions};
 pub use kata_lib::intersect::Hits;
-pub use kata_lib::mesh::Welded;
 use kata_lib::{gltf, import, intersect, mesh};
 use kata_model::{
     Column, Footprint, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations, Report,
@@ -409,7 +409,7 @@ pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Colu
 
 #[must_use]
 pub fn weld(part: &Mesh) -> (Mesh, Column<u32>, Welded) {
-    mesh::weld(part)
+    kata_kernel::resample::weld(part, &mesh::position_remap(&part.positions))
 }
 
 pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Vec<Vec<u32>>, Error> {

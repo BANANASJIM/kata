@@ -3,6 +3,7 @@ pub mod curves;
 pub mod field;
 pub mod fold;
 pub mod least_squares;
+pub mod resample;
 pub mod skeleton;
 pub mod spec;
 pub mod surface;

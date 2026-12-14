@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat4, Quat, Vec3};
+use kata_kernel::resample::{Stencil, resample};
 use kata_kernel::{Aimed, facing_sign, joint_positions, matrix, rest_to, rows};
 use kata_model::standard::Standard;
 use kata_model::{Column, Mesh, Morph, PartTree, Skeleton};
@@ -12,54 +13,25 @@ pub fn compact(mesh: &Mesh) -> Option<Mesh> {
     if used.iter().all(|&kept| kept) {
         return None;
     }
-    let kept: Vec<usize> = (0..used.len()).filter(|&vertex| used[vertex]).collect();
+    let kept: Vec<u32> = (0..)
+        .zip(&used)
+        .filter(|&(_, &kept)| kept)
+        .map(|(row, _)| row)
+        .collect();
     let mut remap = vec![0u32; used.len()];
-    for (new, &old) in kept.iter().enumerate() {
-        remap[old] = u32::try_from(new).expect("vertex counts fit u32");
+    for (new, &old) in (0..).zip(&kept) {
+        remap[old as usize] = new;
     }
-    let take = |column: &[[f32; 3]]| -> Column<[f32; 3]> { kept.iter().map(|&vertex| column[vertex]).collect() };
-    Some(Mesh {
-        positions: take(&mesh.positions),
-        indices: mesh
-            .indices
-            .iter()
-            .map(|face| face.map(|vertex| remap[vertex as usize]))
-            .collect(),
-        normals: mesh.normals.as_deref().map(take),
-        uvs: mesh
-            .uvs
-            .as_ref()
-            .map(|uvs| kept.iter().map(|&vertex| uvs[vertex]).collect()),
-        joints: mesh
-            .joints
-            .as_ref()
-            .map(|joints| kept.iter().map(|&vertex| joints[vertex]).collect()),
-        weights: mesh
-            .weights
-            .as_ref()
-            .map(|weights| kept.iter().map(|&vertex| weights[vertex]).collect()),
-        point_ids: mesh
-            .point_ids
-            .as_ref()
-            .map(|ids| kept.iter().map(|&vertex| ids[vertex]).collect()),
-        attributes: mesh
-            .attributes
-            .iter()
-            .map(|(name, attribute)| (name.clone(), attribute.select_vertices(&kept)))
-            .collect(),
-        morphs: mesh
-            .morphs
-            .iter()
-            .map(|(name, morph)| {
-                let morph = Morph {
-                    positions: take(&morph.positions),
-                    normals: morph.normals.as_deref().map(take),
-                };
-                (name.clone(), morph)
-            })
-            .collect(),
-        ..mesh.clone()
-    })
+    let indices = mesh
+        .indices
+        .iter()
+        .map(|face| face.map(|row| remap[row as usize]))
+        .collect();
+    Some(
+        resample(mesh, &Stencil::select(mesh, &kept, indices))
+            .expect("a valid part compacts")
+            .mesh,
+    )
 }
 
 fn rotate(column: &[[f32; 3]], rotation: Quat) -> Column<[f32; 3]> {
