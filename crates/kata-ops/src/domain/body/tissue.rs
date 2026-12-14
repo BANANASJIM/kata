@@ -8,7 +8,8 @@ pub const SPEC: OpSpec = op(
     "tissue_solve",
     "Balance tetrahedral tissue and a sliding skin on the input rest cage. Returns solved cage positions. \
      Receipt equilibrium contains state (nodes then unique controls), skin_m, anchors_m, contact_gaps_m, \
-     patch_offsets_m (per face corner [normal gap, slip]), progress and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \
+     patch_offsets_m (per face corner [normal gap, slip]), progress, reactions_n by pin group, skin_reaction_n (net forces applied by the constraints), \
+     and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \
      Check progress.converged and geometry.valid (skin, tissue and rigid surface crossings, oriented wedge heights). See examples/anatomy.",
     &[
         CHARACTER,
@@ -17,7 +18,7 @@ pub const SPEC: OpSpec = op(
             "system",
             "{nodes: XYZ, blocks: {name: {cells: positive node quadruples, density, mu, kappa, fiber: XYZ or one XYZ per cell, stretch}}, \
              optional rigid_faces: {name: pinned node triangles to audit against skin}, patches: {name: {faces: paired coincident node triangles, bond, optional clearance_m for oriented contact}}, skin: {level: Catmull-Clark sampling level \
-             (0 for linear triangles), tension and area_modulus N/m, bending N m, bond, optional anchors: rows of [node,weight] per \
+             (0 for linear triangles), tension and area_modulus N/m, bending N m, optional rest_scale (natural length divided by unloaded sample length, defaults to 1, area scales quadratically), bond, optional anchors: rows of [node,weight] per \
              geometric sample (defaults to limit rows on the first tissue nodes), optional contacts: [[sample,sample],gap,k N/m] pairs}, \
              solver: {iterations, history, tolerance_n, barrier: J onset, armijo}}. Each bond has compression, separation and tangent in N/m³.",
         )
@@ -25,8 +26,8 @@ pub const SPEC: OpSpec = op(
         .unit("m, kg, Pa"),
         param(
             "load",
-            "{gravity: XYZ, pins: {structure: [[node,XYZ],...]}, optional start: initial state as in equilibrium, otherwise rest}. \
-             Pins override start.",
+            "{gravity: XYZ, pins: {structure: [[node,XYZ],...]}, optional fixed_controls: unique skin control indices held at rest, optional start: initial state as in equilibrium, otherwise rest}. \
+             Pins and fixed controls override start.",
         )
         .of(Ty::Object("Load"))
         .unit("m, m/s²"),

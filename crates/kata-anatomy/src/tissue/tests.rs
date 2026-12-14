@@ -110,6 +110,7 @@ fn bent_shell_and_joint_pullback() {
         tension: 1.,
         area_modulus: 1.,
         bending: 1.,
+        rest_scale: Some(0.9),
         bond: BOND,
         anchors: None,
         contacts: vec![([0, 3], 1.6, 2.)],

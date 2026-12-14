@@ -13,6 +13,7 @@ pub struct Skin {
     pub tension: f64,
     pub area_modulus: f64,
     pub bending: f64,
+    pub rest_scale: Option<f64>,
     pub bond: Bond,
     pub anchors: Option<Vec<Row>>,
     #[serde(default)]
@@ -86,7 +87,9 @@ impl<'a> Shell<'a> {
         }
         skin.bond.check()?;
         let rest = sample(&map.rows, &map.controls);
-        if skin.area_modulus < 0.
+        let rest_scale = skin.rest_scale.unwrap_or(1.);
+        if rest_scale <= 0.
+            || skin.area_modulus < 0.
             || skin.tension < 0.
             || skin.bending < 0.
             || skin
@@ -94,7 +97,9 @@ impl<'a> Shell<'a> {
                 .iter()
                 .any(|&([a, b], gap, k)| a >= rest.len() || b >= rest.len() || a == b || gap < 0. || k < 0.)
         {
-            return Err("check shell moduli and contact sample pairs, gaps and stiffnesses".into());
+            return Err(
+                "check positive rest_scale, shell moduli and contact sample pairs, gaps and stiffnesses".into(),
+            );
         }
         let mut areas = vec![];
         let mut edges = vec![];
@@ -112,23 +117,30 @@ impl<'a> Shell<'a> {
                 let key = (i.min(j), i.max(j));
                 let length = rest[i].distance(rest[j]);
                 let stiffness = area * skin.tension / (3. * length * length);
-                diagonal[i] += skin.area_modulus + area * skin.bond.compression / 3. + stiffness;
+                let altitude = 2. * area / rest[j].distance(rest[k]);
+                diagonal[i] +=
+                    skin.area_modulus * area / altitude.powi(2) + area * skin.bond.compression / 3. + stiffness;
                 diagonal[j] += stiffness;
                 if let Some(&(index, l, other)) = adjacency.get(&key) {
                     let edge: &mut Edge = &mut edges[index];
                     edge.stiffness += stiffness;
                     let ids = [i, j, k, l];
-                    let angle = frame(ids.map(|id| rest[id])).angle;
+                    let f = frame(ids.map(|id| rest[id]));
+                    let stiffness: f64 = skin.bending * length * length / (area + other);
+                    // Small digit and inset triangles can be much stiffer in bending than in stretch.
+                    for (id, d) in ids.into_iter().zip(f.derivative) {
+                        diagonal[id] = stiffness.mul_add(d.length_squared(), diagonal[id]);
+                    }
                     hinges.push(Hinge {
                         ids,
-                        angle,
-                        stiffness: skin.bending * length * length / (area + other),
+                        angle: f.angle,
+                        stiffness,
                     });
                 } else {
                     adjacency.insert(key, (edges.len(), k, area));
                     edges.push(Edge {
                         ends: [i, j],
-                        length,
+                        length: length * rest_scale,
                         stiffness,
                     });
                 }
@@ -158,9 +170,10 @@ impl<'a> Shell<'a> {
         let mut gp = vec![DVec3::ZERO; p.len()];
         let mut gb = vec![DVec3::ZERO; p.len()];
         let mut total = 0.;
+        let area_scale = self.skin.rest_scale.unwrap_or(1.).powi(2);
         for (&tri, &area) in self.map.triangles.iter().zip(&self.areas) {
             let (value, db, dp) = self.skin.bond.energy(area, tri.map(|i| base[i]), tri.map(|i| p[i]));
-            total += value + membrane(&p, &mut gp, tri, area, self.skin.area_modulus);
+            total += value + membrane(&p, &mut gp, tri, area * area_scale, self.skin.area_modulus);
             for (k, i) in tri.into_iter().enumerate() {
                 gp[i] += dp[k];
                 gb[i] += db[k];

@@ -38,6 +38,8 @@ pub struct Load {
     gravity: [f64; 3],
     pins: BTreeMap<String, Vec<(usize, [f64; 3])>>,
     start: Option<Vec<[f64; 3]>>,
+    #[serde(default)]
+    fixed_controls: Vec<usize>,
 }
 
 pub struct Solution {
@@ -67,21 +69,11 @@ impl System {
         }
         let shell = Shell::new(&map, &self.skin, n, &mut scale[n..])?;
         let (mut x, fixed) = load.initialize(&rest, n)?;
-        if let Some(i) = scale.iter().position(|&s| s <= 0.) {
-            return Err(format!("unsupported node or control {i}"));
-        }
-        if let Some(t) = cells.iter().find(|t| t.elastic(&x).determinant() <= 0.) {
-            return Err(format!("inverted initial cell {:?}, reduce load step", t.ids));
-        }
+        self.validate_start(&x, &fixed, &scale, &cells)?;
         let (faces, wedges) = self.interfaces(&rest[..n])?;
         let outer = audit::boundary(&cells)?;
-        for (name, triangles) in &self.rigid_faces {
-            if triangles.iter().flatten().any(|&i| i >= n || !fixed[i]) {
-                return Err(format!("rigid surface {name} needs pinned node indices"));
-            }
-        }
         let gravity = DVec3::from(load.gravity);
-        let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
+        let potential = |state: &[DVec3], g: &mut [DVec3]| {
             let mut energy = 0.;
             for (i, &m) in mass.iter().enumerate() {
                 g[i] -= gravity * m;
@@ -98,6 +90,10 @@ impl System {
             }
             let (gx, gq) = g.split_at_mut(n);
             energy += shell.energy(&state[..n], &state[n..], gx, gq);
+            energy
+        };
+        let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
+            let energy = potential(state, g);
             for (v, &pin) in g.iter_mut().zip(&fixed) {
                 if pin {
                     *v = DVec3::ZERO;
@@ -122,7 +118,16 @@ impl System {
             .collect();
         let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
         let geometry = audit::geometry(&x[..n], &outer, &wedges, &p, &map.triangles, &self.rigid_faces)?;
+        let mut gradient = vec![DVec3::ZERO; x.len()];
+        potential(&x, &mut gradient);
+        let reactions: BTreeMap<_, _> = load
+            .pins
+            .iter()
+            .map(|(name, pins)| (name, pins.iter().map(|&(i, _)| gradient[i]).sum::<DVec3>().to_array()))
+            .collect();
+        let skin_reaction = load.fixed_controls.iter().map(|&i| gradient[n + i]).sum::<DVec3>();
         let report = json!({
+            "reactions_n": reactions, "skin_reaction_n": skin_reaction.to_array(),
             "geometry": geometry,
             "progress": progress, "blocks": blocks, "state": vectors(x),
             "skin_m": vectors(p), "anchors_m": vectors(base),
@@ -133,6 +138,21 @@ impl System {
             report,
             converged: progress.converged,
         })
+    }
+
+    fn validate_start(&self, x: &[DVec3], fixed: &[bool], scale: &[f64], cells: &[Tet]) -> Result<(), String> {
+        if let Some(i) = scale.iter().position(|&s| s <= 0.) {
+            return Err(format!("unsupported node or control {i}"));
+        }
+        if let Some(t) = cells.iter().find(|t| t.elastic(x).determinant() <= 0.) {
+            return Err(format!("inverted initial cell {:?}, reduce load step", t.ids));
+        }
+        for (name, triangles) in &self.rigid_faces {
+            if triangles.iter().flatten().any(|&i| i >= self.nodes.len() || !fixed[i]) {
+                return Err(format!("rigid surface {name} needs pinned node indices"));
+            }
+        }
+        Ok(())
     }
 
     fn interfaces(&self, rest: &[DVec3]) -> Result<(Vec<slide::Interface>, Vec<contact::Wedge>), String> {
@@ -182,6 +202,13 @@ impl Load {
                 fixed[i] = true;
                 x[i] = DVec3::from(p);
             }
+        }
+        for &i in &self.fixed_controls {
+            if i >= rest.len() - n || fixed[n + i] {
+                return Err(format!("invalid or repeated fixed control {i}"));
+            }
+            fixed[n + i] = true;
+            x[n + i] = rest[n + i];
         }
         Ok((x, fixed))
     }

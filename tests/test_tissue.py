@@ -177,3 +177,38 @@ def test_skin_can_cross_a_rigid_wall_without_self_intersection() -> None:
     assert not geometry["skin_crossings"]
     assert geometry["rigid_crossings"]["roof"][0][1] == [1, 3, 4]
     assert not geometry["valid"]
+
+
+def test_fixed_skin_controls_transmit_load_and_override_start() -> None:
+    ch, system, load = slab(seam=True)
+    system["skin"]["rest_scale"] = 0.97
+    load["fixed_controls"] = [1, 2]
+    free = kata.tissue_solve(ch, PATH, system, {**load, "fixed_controls": []})
+    load["start"] = free.receipt["equilibrium"]["state"]
+    result = kata.tissue_solve(ch, PATH, system, load)
+    report = result.receipt["equilibrium"]
+    assert report["progress"]["converged"]
+    assert np.linalg.norm(report["skin_reaction_n"]) > 0
+    reaction = np.array(report["skin_reaction_n"]) + report["reactions_n"]["base"]
+    np.testing.assert_allclose(reaction, -np.array(load["gravity"]) * report["mass_kg"], atol=1e-7)
+    copies = [1, 2, 4, 5]
+    np.testing.assert_array_equal(result.part(PATH).positions[copies], ch.part(PATH).positions[copies])
+    for indices in [[1, 1], [4]]:
+        with pytest.raises(kata.KataError, match="fixed control"):
+            kata.tissue_solve(ch, PATH, system, {**load, "fixed_controls": indices})
+
+
+def test_natural_skin_length_is_independent_of_gravity() -> None:
+    ch, system, load = slab()
+    load.update(gravity=[0, 0, 0], pins={"base": list(enumerate(system["nodes"]))})
+    system["skin"].update(level=0, rest_scale=1)
+    neutral = kata.tissue_solve(ch, PATH, system, load)
+    np.testing.assert_array_equal(neutral.part(PATH).positions, ch.part(PATH).positions)
+    system["skin"]["rest_scale"] = 0.9
+    shorter = kata.tissue_solve(ch, PATH, system, load)
+    points = shorter.part(PATH).positions
+    assert shorter.receipt["equilibrium"]["progress"]["converged"]
+    assert np.linalg.norm(points[1] - points[0]) < 1
+    system["skin"]["rest_scale"] = 0
+    with pytest.raises(kata.KataError, match="rest_scale"):
+        kata.tissue_solve(ch, PATH, system, load)
