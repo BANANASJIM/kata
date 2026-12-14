@@ -74,6 +74,41 @@ edit.save("variant.glb")
 
 **Template authoring** uses ordinary `Part` fields. On one driver part set `source={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height, tilt, width and extent definitions. See `tests/test_param.py` for a small generated template.
 
+### Static head presets and registration
+
+With a local head library, use the indexed `head-standard` template for a neutral head. Each compiled identity has its own control ranges. Inspect the units before editing. Libraries with a shared basis can also expose the identity coefficients as `head_preset` resources.
+
+```python
+import kata
+
+templates = {r["name"]: r["path"] for r in kata.resources("param_template")["resources"]}
+path = templates["head-standard"]
+head = kata.param_generate(path, detail=False)
+jaw = kata.param_spec(path)["controls"]["jaw.width"]
+variant = kata.param_tune(head, path, delta={"jaw.width": 0.2 * jaw["range"][1]})
+print(variant.receipt["params"], kata.param_check(variant, path))
+```
+
+To author a shared skin basis, start from a welded, bilaterally matched neutral `Part` in meters, symmetric about X = 0. Reserve vertex indices on the eye and lip rims, chin and nose. `Cage.build` counts mirrored pairs once and distributes the remaining handles over the surface. Build and save once per topology. The dense solve is intended for low-poly control meshes.
+
+```python
+from kata.head import Cage
+
+cage = Cage.build(neutral, landmark_ids, count=160)
+cage.template().save("skin.glb")
+params = cage.fit(aligned_skin, landmark_ids, target_points)
+result = cage.repair(params)
+if len(result.crossings) or len(result.low_area):
+    raise ValueError("Review the contact pairs and compressed triangles")
+skin = kata.param_generate("skin.glb", result.params, detail=False)
+```
+
+Supply an aligned target surface with corresponding XYZ samples in the same order as `landmark_ids`. The triangulations can differ. The result is a JSON-compatible dictionary of handle displacements in meters. Use the saved template for replay. Missing coverage and large folds require inspection. The repair step checks the skin alone.
+
+For a reference cut away under hair, optionally save `coverage = cage.fit_coverage(skin.part("head.face"), aligned_skin)` alongside the fitted parameters. After editing, `cage.trim(edited.part("head.face"), coverage)` returns static geometry clipped to that coverage. It changes topology and drops attributes. Keep the uncut model. Increase the margin around poorly matched features if clipping removes observed skin.
+
+For local edits around a fitted identity, `kata.head.FaceFrame.fields` evaluates the same anatomical displacements on skin and follower parts. Multiply each field by 0.001 for a morph controlled in mm. `kata.head.Relief.fit` fits a symmetric cubic depth sheet to XYZ observations of a thin eye layer. The author supplies the layer outline, material and occlusion order. Check the assembled layers and review side views. See `tests/test_head.py` for synthetic examples.
+
 **Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
 
 ```python
