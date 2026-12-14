@@ -23,8 +23,15 @@ fn kernel(r2: f64) -> f64 {
     if r2 == 0. { 0. } else { 0.5 * r2 * r2.ln() }
 }
 
-impl Spline {
-    pub fn fit(pairs: &[Pair]) -> Result<Self, String> {
+pub struct Basis {
+    pub center: DVec3,
+    pub radius: f64,
+    pub sites: Vec<DVec3>,
+    pub coefficients: DMatrix<f64>,
+}
+
+impl Basis {
+    pub fn fit(pairs: &[Pair], offsets: &[Vec<DVec3>]) -> Result<Self, String> {
         let n = pairs.len();
         let invalid = "give at least four distinct non-coplanar source points";
         if n < 4 {
@@ -46,7 +53,17 @@ impl Spline {
             .map(|p| (DVec3::from(p.source) - center) / radius)
             .collect();
         let mut system = DMatrix::zeros(n + 4, n + 4);
-        let mut values = DMatrix::zeros(n + 4, 3);
+        let mut values = DMatrix::zeros(n + 4, 3 * (1 + offsets.len()));
+        for (k, targets) in offsets.iter().enumerate() {
+            if targets.len() != n {
+                return Err("registration offset count must match site count".into());
+            }
+            for (i, delta) in targets.iter().enumerate() {
+                for j in 0..3 {
+                    values[(i, j * (offsets.len() + 1) + k + 1)] = delta[j];
+                }
+            }
+        }
         for (i, &p) in sites.iter().enumerate() {
             for (j, &q) in sites[..i].iter().enumerate() {
                 let value = kernel(p.distance_squared(q));
@@ -58,7 +75,7 @@ impl Spline {
                 system[(n + j, i)] = value;
             }
             for (j, value) in pairs[i].target.iter().enumerate() {
-                values[(i, j)] = *value;
+                values[(i, j * (offsets.len() + 1))] = *value;
             }
         }
         let svd = system.svd(true, true);
@@ -67,7 +84,25 @@ impl Spline {
         if svd.singular_values.min() <= tol {
             return Err(invalid.into());
         }
-        let coeff = svd.solve(&values, tol).map_err(str::to_owned)?;
+        let coefficients = svd.solve(&values, tol).map_err(str::to_owned)?;
+        Ok(Self {
+            center,
+            radius,
+            sites,
+            coefficients,
+        })
+    }
+}
+
+impl Spline {
+    pub fn fit(pairs: &[Pair]) -> Result<Self, String> {
+        let Basis {
+            center,
+            radius,
+            sites,
+            coefficients: coeff,
+        } = Basis::fit(pairs, &[])?;
+        let n = sites.len();
         let row = |i: usize| DVec3::new(coeff[(i, 0)], coeff[(i, 1)], coeff[(i, 2)]);
         Ok(Self {
             center,

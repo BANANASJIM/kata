@@ -104,3 +104,27 @@ def test_shared_registration_controls(tmp_path: Path) -> None:
     trial["controls"]["depth"][0][0] = len(POINTS)
     with pytest.raises(kata.KataError, match="missing pair"):
         kata.anatomy_register(atlas(), "bones", trial)
+
+
+def test_control_basis_predicts_a_non_affine_revision() -> None:
+    trial = fit(POINTS + SHIFT)
+    trial["controls"] = {
+        "outer": [[4, [0.5, 0.2, 0]], [4, [0.5, 0, 0]]],
+        "inner": [[0, [0, 1, 0]], [2, [0, 0, 0.2]]],
+    }
+    points = POINTS * 0.75
+    order = ["outer", "inner"]
+    basis, report = kata.anatomy_basis(trial, points, order)
+    assert report["cuda"]["device"]
+    assert report["controls"] == order
+    assert basis.shape == (len(points), 3, 3)
+    np.testing.assert_allclose(basis[:, :, 0], points + SHIFT, atol=1e-6)
+    c = atlas().with_part("samples", atlas().part("bones").replace(positions=points))
+    controls = {"inner": -0.25, "outer": 0.4}
+    actual = kata.anatomy_register(c, "samples", trial, values=controls)
+    np.testing.assert_allclose(basis @ [1, 0.4, -0.25], actual.part("samples").positions, atol=1e-6)
+    with pytest.raises(kata.KataError, match="unknown registration control"):
+        kata.anatomy_basis(trial, points, ["missing"])
+    trial["field"] = {"terms": [{"at": {"point": [0, 0, 0]}, "extent": 0.5, "falloff": [0, 1], "move": [0, 0, 0.1]}]}
+    with pytest.raises(kata.KataError, match="ambient field"):
+        kata.anatomy_basis(trial, points, order)

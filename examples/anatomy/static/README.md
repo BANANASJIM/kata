@@ -23,7 +23,7 @@ The interior at each interval midpoint uses paired solid crossings, normalized t
 Bulk atlas registration and equilibrium run on an NVIDIA GPU. Cargo builds a worker when nvcc is on PATH. For an external worker, compile the same revision at the repository root and set the override below.
 
 ```sh
-nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/cuda/worker.cu -o .cache/tissue-cuda
+nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/cuda/worker.cu -lcublas -o .cache/tissue-cuda
 export KATA_TISSUE_CUDA="$PWD/.cache/tissue-cuda"
 ```
 
@@ -36,3 +36,7 @@ Set `system["solver"]["shape_stop"]` to a dictionary with `steps` and `tolerance
 Use `kata.anatomy_register(character, path, fit)` on a rest mesh. Supply noncoplanar landmark `pairs` of `source` and `target` positions in metres and the spatial derivative step `probe_m`. Optional `paths` map names to polylines and `anchors` map names to positions or dictionaries with a `point_id`. The same map transforms the mesh and rebinds the skeleton. Inspect `receipt["registration"]` for `paths_m`, `anchors_m`, landmark errors in `residual_m` and `folded_point_ids`. The Jacobian diagnostic samples the atlas vertices and cannot rule out folds between them. Save the GLB and revise the landmark pairs to generate another shape.
 
 For a family of shapes, put sparse named responses in `fit["controls"]`. Each entry is a list of zero-based pair indices and target offset vectors in metres. Use `values={"length": 0.2}` to add one fifth of the offsets named `length`. Inspect the resolved `values` and `targets_m` in the receipt. A revision such as `kata.revise(saved, path, step, {"values": {"depth": -0.15}})` retains other coefficients. Use the same rest sites across variants. Include stationary joint centres as explicit pairs when changing only shell thickness.
+
+Use `basis, report = kata.anatomy_basis(fit, rest_points, controls)` to estimate a revision or fit many measurements without rebuilding the character. The CUDA worker uses cuBLAS. For a linear registration, `basis @ [1, *coefficients]` gives world positions in metres in the requested control order. The first column includes the static target offsets. A post-registration field changes this relationship and must be evaluated separately.
+
+For a hit from `kata.explain`, match the three `point_ids` to their positions in the registration input. Combine their three basis rows with the hit's barycentric weights. Project each displacement onto the desired direction to find relevant controls. Recheck the revised mesh for collisions, folds and downstream edits. This query measures the registration step alone.

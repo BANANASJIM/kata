@@ -21,9 +21,8 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
         floats(out, points.iter().flatten().copied().map(f64::from))?;
         out.flush()
     })?;
-    let mut rows = result.splitn(2, |b| *b == b'\n');
-    let device = String::from_utf8_lossy(rows.next().expect("first split")).into_owned();
-    let (values, rest) = rows.next().ok_or("missing registered points")?.as_chunks::<32>();
+    let (device, data) = response(&result)?;
+    let (values, rest) = data.as_chunks::<32>();
     if !rest.is_empty() || values.len() != points.len() {
         return Err("invalid CUDA atlas size".into());
     }
@@ -39,4 +38,33 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
         })
         .collect::<Result<_, String>>()?;
     Ok(Samples { device, mapped })
+}
+
+pub fn basis(model: &kata_kernel::registration::Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
+    let columns = model.coefficients.ncols();
+    let result = run("basis", |out| {
+        ids(out, [points.len(), model.sites.len(), columns])?;
+        floats(out, model.center.to_array())?;
+        floats(out, [model.radius])?;
+        floats(out, model.sites.iter().flat_map(DVec3::to_array))?;
+        floats(out, model.coefficients.iter().copied())?;
+        floats(out, points.iter().flatten().copied().map(f64::from))?;
+        out.flush()
+    })?;
+    let (device, data) = response(&result)?;
+    let (values, rest) = data.as_chunks::<4>();
+    if !rest.is_empty() || values.len() != columns * points.len() {
+        return Err("invalid CUDA basis size".into());
+    }
+    let rows: Vec<_> = values.iter().copied().map(f32::from_le_bytes).collect();
+    if rows.iter().any(|x| !x.is_finite()) {
+        return Err("nonfinite CUDA registration basis".into());
+    }
+    Ok((device, rows))
+}
+
+fn response(result: &[u8]) -> Result<(String, &[u8]), String> {
+    let mut rows = result.splitn(2, |b| *b == b'\n');
+    let device = String::from_utf8_lossy(rows.next().expect("first split")).into_owned();
+    Ok((device, rows.next().ok_or("missing CUDA response")?))
 }

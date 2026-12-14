@@ -66,6 +66,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(SPEC, run_spec),
         crate::Op::new(SHAPE, run_surface),
         crate::Op::new(register::SPEC, register::run_register),
+        crate::Op::new(register::basis::SPEC, register::basis::run_basis),
         crate::Op::new(section::FIT, section::run_fit),
         crate::Op::new(section::MESH, section::run_mesh),
         crate::Op::new(tissue::SPEC, tissue::run_tissue),

@@ -19,6 +19,7 @@ __all__ = [
     "Skeleton",
     "address",
     "anatomy",
+    "anatomy_basis",
     "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
@@ -498,6 +499,9 @@ def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] 
 def anatomy_register(
     character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
 ) -> Edit: ...
+def anatomy_basis(
+    fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str]
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def tissue_fit(character: Character, path: str, fit: Mapping[str, Any]) -> dict[str, Any]: ...
 def tissue_mesh(character: Character, path: str, profile: Mapping[str, Any], settings: Mapping[str, Any]) -> Edit: ...
 def tissue_solve(character: Character, path: str, system: Mapping[str, Any], load: Mapping[str, Any]) -> Edit: ...

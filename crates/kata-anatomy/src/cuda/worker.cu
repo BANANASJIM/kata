@@ -1,5 +1,6 @@
 #include "../tissue/cuda/solve.cuh"
 #include "register.cuh"
+#include "basis.cuh"
 #include <string_view>
 
 int main(int argc, char **argv) {
@@ -15,6 +16,8 @@ int main(int argc, char **argv) {
             solve();
         else if (job == "register")
             register_points();
+        else if (job == "basis")
+            registration_basis();
         else
             throw std::runtime_error("Unknown anatomy job");
         return 0;

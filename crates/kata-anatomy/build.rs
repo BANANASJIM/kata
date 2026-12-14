@@ -11,6 +11,7 @@ fn main() {
             "--extended-lambda",
             "-std=c++17",
             "src/cuda/worker.cu",
+            "-lcublas",
             "-o",
         ])
         .arg(&worker)
