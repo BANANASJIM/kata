@@ -826,6 +826,8 @@ print(gap.at(x=0.37, t=0.64))  # original part, triangle and barycentric weights
 gap.write("out/round", title="Cheek edit")
 ```
 
+Pass a nonempty `gap.at(x, t)["candidate"]["anchor"]` directly to `kata.explain(frame, sample=anchor)` with a render of the original candidate. The address retains the original polygon and point IDs even with `largest=True`. Use `kata.address(character, path, {"face": triangle, "barycentric": weights})` to save an address from a raw anchor before an edit.
+
 Reuse a sample across comparisons. Each head has its own anatomy frame. E is the vertical distance from the chin bottom (t = 0, Z = 0) to the eye line (t = 1). +X is character left, +Y up and +Z forward. Deltas are candidate minus reference. Multiply a distance in %E by the candidate's `registration.candidate.e / 100` for metres. Moving the eyes or chin can change the frame. Use a different character to check style, and the same character for identity.
 
 | Output | What to read |
@@ -917,6 +919,57 @@ print(report["items"]["extra.iris"], report["outside"], report["unknown"], repor
 ```
 
 Use `profile` for body proportions, `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `body.`, `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
+
+## Review, compare and explain
+
+Start with `plan={}` for a front view or choose a set of cameras. Keep the returned plan through revisions. It stores the actual angles, orthographic framing, registration per role, regions and sampling choices. The receipt also records input fingerprints and the selected part paths. The reference and optional baseline are read-only. Calls without the new options still produce the original relief and feature review.
+
+```python
+parts = ["hair", "reference.hair"]
+png, study = kata.review(
+    draft,
+    target,
+    baseline=previous,
+    plan={
+        "views": "sphere",
+        "size": [320, 320],
+        "parts": parts,
+        "layers": {"hair": parts},
+        "regions": {"hair": {"select": parts}},
+    },
+    panels=["clay", "zebra", "overlay"],
+)
+plan = study["plan"]
+gap = kata.compare(draft, target, baseline=previous, plan=plan)
+print(gap["surface"]["hair"]["delta"])
+worst = gap["worst"]["candidate"]["hair"]["overlap_p95_mm"]
+view = worst["view"]
+sheet, layout = kata.review(
+    draft,
+    target,
+    baseline=previous,
+    plan=plan,
+    rows=[view],
+    panels=["color", "ids", "curvature", "depth_delta", "error"],
+)
+frame = kata.review_frame(draft, view, plan=plan)
+pixel = kata.explain(frame, [worst["pixel"]])["hits"][0]["visible"]
+pair = gap["surface"]["hair"]["candidate"]["from_reference"]["worst"]
+hit = kata.explain(frame, sample=pair["fit"], delta=(0, -1))["sample"]
+print(hit["review_regions"], hit["path"], hit["face_id"], hit["steps"])
+if "hair_edit" in hit:
+    edit = kata.hair_edit(draft, **hit["hair_edit"])
+    after, changes = kata.preview(frame, edit)
+    print(hit["hair_response"], changes["inside"])
+```
+
+- `views` accepts `[yaw, pitch]` pairs in degrees, `{"steps": 24, "pitches": [0, 30, -30, 90, -90]}` or the `review_head` sphere with both poles. `compare` visits every angle. Sheets render only the requested zero-based `rows`, initially the first. Read `columns` for each panel and role. Clay, color, normal, ids, zebra and curvature show each input. Curvature visualizes screen-space normal divergence. Overlay, signed depth and nearest reference surface error show each comparison. `scale_mm` sets the depth and error color range.
+- `registration` defaults to identity. Use `"head"` for upright heads facing +Z with a measurable anatomy scale, or give each role a uniform scale and translation, e.g. `{"candidate": {"scale": 1.1, "offset": [0, 0.03, 0]}}`. The transform applies to evaluated positions in meters. Set `at`, `radius` and `padding_m` for a close-up. Otherwise the selected reference determines the frame. Freeze by saving the resolved plan as JSON.
+- `parts` isolates a union of part patterns across roles. A region's `select` matches parts or mesh regions. Optional `bounds: [min, max]` in registered meters limits pixels and source samples. The nearest point can lie outside the box on the selected destination surface. `samples` sets the area sampling budget per region and side, including hidden surfaces. Use `{"view": 0}` to sample the visible pixels of one view instead. Read counts and both directions separately. The reported tolerance comes from the subdivision fitter's feature classification of the region name or an explicit `tolerance_mm`.
+- Each view reports silhouette IoU, missing and extra pixels, absolute depth differences on all overlapping pixels and signed differences on matched layers. Positive signed depth puts the fit closer. `layers` groups part paths as in `review_depth`. Facing and jump limits appear in `pairing`. Missing observations are unknown. Deltas subtract the baseline. Worst views rank each metric separately. For depth the pixel marks the largest absolute error in that view. A missing pixel belongs to the reference. Use its character and `role="reference"` in `review_frame`.
+- `explain(sample=...)` follows the triangle anchor even under occlusion. It checks the polygon and ordered point IDs. Recompare after a topology change. `point` is registered and `bind_point` stays in model space. Inspect `steps` for replayability, sculpt weights and edited points. Use `recipe` and `revise` on a live step. Baked geometry can lack a source control.
+
+The CLI accepts the same JSON inline or by filename. Use `kata review run draft.glb sheet.png --reference=target.glb --baseline=previous.glb --plan=plan.json`, save the returned `plan` as `fixed.json`, then run `kata review compare draft.glb target.glb --baseline=previous.glb --plan=fixed.json`. Inspect an address with `kata review frame draft.glb frame.png --plan=fixed.json --view=0 --sample=fit.json`.
 
 ## From pixels to edits
 

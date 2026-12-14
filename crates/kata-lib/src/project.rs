@@ -1,5 +1,5 @@
 pub(crate) mod gpu;
-use kata_model::{Anchor, Column, Mesh};
+use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::PointQueryWithLocation;
 use parry3d::shape::{TriMesh, TriMeshFlags};
@@ -117,4 +117,45 @@ pub fn triangle_weights(face: [glam::Vec3; 3], point: glam::Vec3) -> [f32; 3] {
         .1
         .barycentric_coordinates()
         .expect("non-solid triangle query")
+}
+
+#[derive(Clone, Copy)]
+pub struct Sample {
+    pub face: usize,
+    pub point: [f32; 3],
+    pub barycentric: [f32; 3],
+}
+
+/// Stratify by triangle area, then draw deterministic points inside each stratum.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub fn area_samples(target: &Mesh, ids: &[usize], samples: u32) -> Result<Vec<Sample>, String> {
+    let corners = |face: usize| target.indices[face].map(|i| glam::Vec3::from(target.positions[i as usize]).as_dvec3());
+    let mut total = 0.;
+    let mut ends = Vec::new();
+    for &i in ids {
+        let [a, b, c] = corners(i);
+        total += (b - a).cross(c - a).length();
+        ends.push(total);
+    }
+    if total <= 0. {
+        return Err("coverage requires target triangles of positive area".into());
+    }
+    let uniform = |i: u32, k: u64| {
+        let hash = element_id(&[u64::from(i), k]);
+        ((hash >> 12) as f64 + 0.5) / 4_503_599_627_370_496.
+    };
+    Ok((0..samples)
+        .map(|i| {
+            let area = (f64::from(i) + 0.5) / f64::from(samples) * total;
+            let face = ids[ends.partition_point(|&v| v <= area).min(ids.len() - 1)];
+            let [a, b, c] = corners(face);
+            let along = uniform(i, 0);
+            let r = uniform(i, 1).sqrt();
+            Sample {
+                face,
+                point: a.lerp(b.lerp(c, along), r).as_vec3().to_array(),
+                barycentric: [1. - r, r * (1. - along), r * along].map(|v| v as f32),
+            }
+        })
+        .collect())
 }

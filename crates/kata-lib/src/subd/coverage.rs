@@ -1,13 +1,13 @@
 //! Independent area samples catch missing surface even when every fitted
 //! sample touches the target. These observations never enter the solve.
 use glam::DVec3;
-use kata_model::{Mesh, element_id};
+use kata_model::Mesh;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Cage, Surface, blend, double, float};
-use crate::project::Projector;
+use super::{Cage, Surface, blend, float};
+use crate::project::{Projector, Sample};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -16,12 +16,8 @@ pub(super) struct Coverage {
     region: Option<String>,
 }
 
-fn corners(mesh: &Mesh, face: usize) -> [DVec3; 3] {
-    mesh.indices[face].map(|i| double(mesh.positions[i as usize]))
-}
-
 impl Coverage {
-    fn points(&self, target: &Mesh) -> Result<Vec<(usize, [f32; 3])>, String> {
+    fn points(&self, target: &Mesh) -> Result<Vec<Sample>, String> {
         if self.samples == 0 {
             return Err("coverage needs a positive sample count".into());
         }
@@ -35,28 +31,7 @@ impl Coverage {
                 .collect(),
             None => (0..target.indices.len()).collect::<Vec<_>>(),
         };
-        let mut total = 0.;
-        let mut ends = Vec::new();
-        for &i in &ids {
-            let [a, b, c] = corners(target, i);
-            total += (b - a).cross(c - a).length();
-            ends.push(total);
-        }
-        if total <= 0. {
-            return Err("coverage requires target triangles of positive area".into());
-        }
-        let uniform = |i: u32, k: u64| {
-            let hash = element_id(&[u64::from(i), k]);
-            ((hash >> 12) as f64 + 0.5) / 4_503_599_627_370_496.
-        };
-        Ok((0..self.samples)
-            .map(|i| {
-                let area = (f64::from(i) + 0.5) / f64::from(self.samples) * total;
-                let face = ids[ends.partition_point(|&v| v <= area).min(ids.len() - 1)];
-                let [a, b, c] = corners(target, face);
-                (face, float(a.lerp(b.lerp(c, uniform(i, 0)), uniform(i, 1).sqrt())))
-            })
-            .collect())
+        crate::project::area_samples(target, &ids, self.samples)
     }
 
     pub(super) fn audit(&self, target: &Mesh, cage: &Cage, surface: &Surface, x: &[DVec3]) -> Result<Value, String> {
@@ -70,12 +45,12 @@ impl Coverage {
         let mut distances: Vec<_> = points
             .par_iter()
             .enumerate()
-            .map(|(i, &(_, p))| (projector.closest(p).distance, i))
+            .map(|(i, sample)| (projector.closest(sample.point).distance, i))
             .collect();
         distances.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = distances.len();
         let (max, i) = distances[n - 1];
-        let (id, point) = points[i];
+        let Sample { face: id, point, .. } = points[i];
         let hit = projector.closest(point);
         let tri = hit.anchor.face as usize;
         let parent = surface.parents[tri / 2];

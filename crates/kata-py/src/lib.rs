@@ -1066,6 +1066,7 @@ fn render(
         mapping: from_python_opt(mapping, "mapping")?,
         lighting: from_python_opt(lighting, "lighting")?,
         shading: from_python_opt(shading, "shading")?,
+        ..Default::default()
     };
     let channels = channels.map_or_else(
         || Ok(kata_ops::Channel::DEFAULT.to_vec()),

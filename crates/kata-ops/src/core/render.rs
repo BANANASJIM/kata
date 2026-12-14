@@ -4,12 +4,46 @@ use std::collections::BTreeMap;
 use kata_kernel::Pose;
 use kata_model::{Column, HAIR_HIGHLIGHT, Mapping, OUTLINE_NORMAL, PartTree, SHADING_NORMAL, SemanticPath};
 use kata_view::{Backend, Recipe, Render};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{Error, RECIPES, bundled, from_json, parse};
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Registration {
+    pub scale: f32,
+    pub offset: [f32; 3],
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            offset: [0.; 3],
+        }
+    }
+}
+
+impl Registration {
+    pub fn positions(self, tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
+        let mut positions = kata_kernel::evaluate(tree);
+        if self != Self::default() {
+            for rows in positions.values_mut() {
+                for p in std::sync::Arc::make_mut(rows) {
+                    *p = (glam::Vec3::from(*p) * self.scale + glam::Vec3::from(self.offset)).to_array();
+                }
+            }
+        }
+        positions
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Overrides {
+    pub registration: Registration,
+    pub review_regions: BTreeMap<String, crate::review::Region>,
+    pub include: Option<Vec<String>>,
     pub part: Option<String>,
     pub at: Option<[f32; 3]>,
     pub radius: Option<f32>,
@@ -20,6 +54,27 @@ pub struct Overrides {
     pub mapping: Option<Mapping>,
     pub lighting: Option<kata_view::LightingChoice>,
     pub shading: Option<kata_view::ShadingChoice>,
+}
+
+impl Overrides {
+    fn target(&self, original: kata_view::Target) -> Result<kata_view::Target, Error> {
+        Ok(match (&self.part, self.at, self.radius) {
+            (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
+            (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
+            (None, Some(at), Some(radius)) => kata_view::Target::Point { at, radius },
+            (None, Some(_), None) => return Err(Error::Input("at needs radius, in meters".into())),
+            (None, None, _) => original,
+        })
+    }
+
+    fn selection(&self, tree: &PartTree) -> Option<PartTree> {
+        let include = self.include.as_ref()?;
+        let mut selected = tree.clone();
+        selected
+            .parts
+            .retain(|path, _| include.iter().any(|pattern| kata_view::selects(pattern, path)));
+        Some(selected)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -104,18 +159,14 @@ pub fn render_through(
     if recipe.shading.is_none() && program.is_none() {
         defaults.push(format!("shading: {} (bundled)", options.shading.program));
     }
-    recipe.target = match (&overrides.part, overrides.at, overrides.radius) {
-        (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
-        (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
-        (None, Some(at), Some(radius)) => kata_view::Target::Point { at, radius },
-        (None, Some(_), None) => return Err(Error::Input("at needs radius, in meters".into())),
-        (None, None, _) => recipe.target,
-    };
+    recipe.target = overrides.target(recipe.target)?;
     let posed = pose
         .map(|pose| crate::pose(tree, pose, overrides.mapping.as_ref()))
         .transpose()?;
     let tree = posed.as_ref().unwrap_or(tree);
-    let positions = kata_kernel::evaluate(tree);
+    let selected = overrides.selection(tree);
+    let tree = selected.as_ref().unwrap_or(tree);
+    let positions = overrides.registration.positions(tree);
     if camera.is_some()
         && matches!(
             recipe.target,

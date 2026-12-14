@@ -1,5 +1,6 @@
 //! Resolve only the explicit points and group representatives. Never guess a generator from a part name.
 mod handles;
+mod influence;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -162,6 +163,18 @@ impl<'a> Inspector<'a> {
         } else {
             return Value::Null;
         };
+        let mut result = self.describe(part, anchor, xyz, depth);
+        result["pixel"] = json!(pixel);
+        if let Some(hit) = crossing {
+            result["front_facing"] = json!(hit.front);
+        } else {
+            result["normal"] = json!(image.normal[offset]);
+        }
+        result
+    }
+
+    pub(super) fn describe(&mut self, part: usize, anchor: Anchor, xyz: [f32; 3], depth: f32) -> Value {
+        let image = &self.frame.render;
         let tree = &self.frame.tree;
         let element = self.index.element(part, anchor.face as usize);
         let path = element.path;
@@ -176,18 +189,13 @@ impl<'a> Inspector<'a> {
                 .sum::<Vec2>()
                 .to_array()
         });
-        let weights = mix_skin(mesh, vertices, &self.skin);
+        let weights = mix_skin(mesh, vertices, &self.skin).map(|w| w * self.frame.overrides.registration.scale);
         let controls = self.response(path, anchor, weights, xyz.into());
         let (polygon, face_id, point_ids) = image.element_ids(part, anchor.face).expect("rendered triangle");
-        let mut result = json!({"pixel":pixel,"path":path,"regions":element.regions,"anchor":anchor,"vertices":vertices,
+        let mut result = json!({"path":path,"regions":element.regions,"anchor":anchor,"vertices":vertices,
             "polygon":polygon,"face_id":face_id,"point_ids":point_ids,
             "point":xyz, "depth_m":depth, "bind_point":bind.to_array(), "uv":uv,"material":mesh.material,
             "landmarks":nearby(mesh,bind),"deform":controls});
-        if let Some(hit) = crossing {
-            result["front_facing"] = json!(hit.front);
-        } else {
-            result["normal"] = json!(image.normal[offset]);
-        }
         let grab = self.delta.and_then(|[dx, dy]| {
             let scale = image.camera.pixel(depth);
             let shift = (Vec3::from(image.camera.right) * dx - Vec3::from(image.camera.up) * dy) * scale;
@@ -205,6 +213,28 @@ impl<'a> Inspector<'a> {
             Some(grab)
         });
         handles::describe(tree, element, anchor, uv, grab, &mut result);
+        result["steps"] = influence::steps(mesh, anchor, point_ids);
+        if !self.frame.overrides.review_regions.is_empty() {
+            let regions: Vec<_> = self
+                .frame
+                .overrides
+                .review_regions
+                .iter()
+                .filter(|(_, region)| {
+                    region.contains(xyz)
+                        && kata_view::selected_faces(path, &mesh.regions, mesh.indices.len(), &region.select)
+                            [anchor.face as usize]
+                })
+                .map(|(name, _)| name)
+                .collect();
+            result["review_regions"] = json!(regions);
+        }
+        if let Some(edit) = result.get("hair_edit") {
+            result["hair_response"] = match influence::hair(tree, mesh, anchor, &edit["batch"]) {
+                Ok(delta) => json!({"bind_delta_m":delta.to_array(),"distance_m":delta.length()}),
+                Err(reason) => json!({"unknown":reason}),
+            };
+        }
         result
     }
 }

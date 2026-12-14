@@ -77,15 +77,10 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            json!({
-                "step": step.name(index),
-                "op": format!("{}@{}", step.op, step.version),
-                "params": step.params,
-                "reads": replay::reads(step),
-                "freeze": step.freeze,
-                "kept": step.output.is_some(),
-                "stash": summary(step),
-            })
+            let mut row = replay::lineage(index, step);
+            row["params"] = step.params.clone();
+            row["stash"] = summary(step);
+            row
         })
         .collect()
 }

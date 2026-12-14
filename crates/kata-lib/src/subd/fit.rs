@@ -109,6 +109,13 @@ pub struct Settings {
     maps: bool,
 }
 
+impl Settings {
+    #[must_use]
+    pub const fn tolerance(&self, feature: bool) -> f64 {
+        if feature { self.feature_m } else { self.tolerance_m }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -217,7 +224,8 @@ impl Settings {
     }
 }
 
-fn is_feature(name: &str) -> bool {
+#[must_use]
+pub fn is_feature(name: &str) -> bool {
     let mut tokens = String::new();
     let mut lower = false;
     for c in name.chars() {
@@ -300,11 +308,7 @@ impl<'a> Goal<'a> {
         for (name, faces) in &cage.regions {
             let rule = settings.regions.get(name).unwrap_or(&default);
             let feature = rule.feature.unwrap_or_else(|| is_feature(name));
-            let tolerance = rule.tolerance_m.unwrap_or(if feature {
-                settings.feature_m
-            } else {
-                settings.tolerance_m
-            });
+            let tolerance = rule.tolerance_m.unwrap_or_else(|| settings.tolerance(feature));
             let weight = rule.weight.unwrap_or(if feature { 4. } else { 1. });
             if tolerance <= 0. || feature && tolerance >= settings.tolerance_m || weight < 0. {
                 return Err(format!(

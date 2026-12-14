@@ -1,3 +1,5 @@
+mod review;
+
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -341,10 +343,28 @@ const VERBS: &[Verb] = &[
         flags: &["guide"],
     },
     Verb {
+        words: "review compare",
+        ops: &["compare", "load"],
+        positional: &["file", "reference"],
+        flags: &["plan", "baseline"],
+    },
+    Verb {
+        words: "review frame",
+        ops: &["review_frame", "pick", "explain", "preview", "load"],
+        positional: &["file", "png"],
+        flags: &[
+            "view", "plan", "role", "channel", "pixels", "rect", "behind", "mask", "delta", "sample", "compare",
+        ],
+    },
+    Verb {
         words: "review run",
         ops: &["review", "load"],
         positional: &["file", "png"],
         flags: &[
+            "baseline",
+            "plan",
+            "panels",
+            "rows",
             "reference",
             "views",
             "size",
@@ -510,12 +530,18 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "view address",
+        ops: &["address", "load"],
+        positional: &["file"],
+        flags: &["path", "anchor"],
+    },
+    Verb {
         words: "view render",
         ops: &["render", "pick", "explain", "preview", "load"],
         positional: &["file", "png"],
         flags: &[
             "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting", "shading", "pixels", "rect", "behind", "mask", "delta", "compare",
+            "lighting", "shading", "pixels", "rect", "behind", "mask", "delta", "sample", "compare",
         ],
     },
     Verb {
@@ -711,6 +737,16 @@ fn command(args: &[String]) -> Result<&'static Verb, Failure> {
         .ok_or_else(|| Failure::Usage(format!("unknown command {:?}; run kata --help", args.join(" "))))
 }
 
+fn read_character(file: &str, options: ImportOptions) -> Result<PartTree, Failure> {
+    let (tree, report) = kata_ops::load_with(Path::new(file), options)?;
+    for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
+        for note in notes {
+            eprintln!("{}", json!({ kind: note }));
+        }
+    }
+    Ok(tree)
+}
+
 fn run(args: &[String]) -> Result<String, Failure> {
     if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") || args[0] == "help" {
         return Ok(help(args));
@@ -729,15 +765,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         ));
     }
     let options = import_options(&flags)?;
-    let load = |file: &str| -> Result<PartTree, Failure> {
-        let (tree, report) = kata_ops::load_with(Path::new(file), options)?;
-        for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
-            for note in notes {
-                eprintln!("{}", json!({ kind: note }));
-            }
-        }
-        Ok(tree)
-    };
+    let load = |file: &str| read_character(file, options);
     let piped = pipes_out(verb, &positional, &flags)?;
     let format = flags.get("format").map_or("json", String::as_str);
     let data = match verb.words {
@@ -796,12 +824,8 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
-        "review ranges" => {
-            kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
-        }
-        "review exposure" => exposure(&load(positional[0])?, &positional, &flags)?,
-        "review depth" | "review overlay" | "review metrics" | "review relief" | "review run" | "hair review"
-        | "review turnaround" => review(verb.words, &load(positional[0])?, &positional, &flags, &load)?,
+        "hair review" | "view address" => review::run(verb, &positional, &flags, &load)?,
+        name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
@@ -1131,132 +1155,6 @@ fn param(
     })
 }
 
-fn review(
-    words: &str,
-    tree: &PartTree,
-    files: &[&str],
-    flags: &BTreeMap<&str, String>,
-    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<Value, Failure> {
-    if words == "review turnaround" {
-        let views: Option<Vec<String>> = json_flag(flags, "views")?;
-        let part_map: Option<BTreeMap<String, Vec<String>>> = json_flag(flags, "part_map")?;
-        let background = flags
-            .get("background")
-            .map(|value| {
-                value
-                    .parse()
-                    .map_err(|_| Failure::Usage(format!("--background={value} is not 0 to 255")))
-            })
-            .transpose()?;
-        return written_png(
-            files[2],
-            domain::turnaround::review(
-                tree,
-                &domain::turnaround::Request {
-                    turnaround: Path::new(files[1]),
-                    views: views.as_deref(),
-                    backend: named(flags, "backend")?,
-                    top: named(flags, "top")?,
-                    background,
-                    part_map: part_map.as_ref(),
-                    part: flags.get("part").map(String::as_str),
-                },
-            )?,
-        );
-    }
-    let reference = match words {
-        "review depth" | "review overlay" | "review metrics" => Some(load(files[1])?),
-        "review run" | "hair review" => flags.get("reference").map(|file| load(file)).transpose()?,
-        _ => None,
-    };
-    let view: Option<Value> = flags
-        .get("view")
-        .map(|text| {
-            if inline(text) {
-                kata_ops::from_json("--view", text)
-            } else {
-                Ok(Value::String(text.clone()))
-            }
-        })
-        .transpose()?;
-    let views: Option<Vec<Value>> = match view {
-        Some(view) => Some(vec![view]),
-        None => json_flag(flags, "views")?,
-    };
-    let (layers, features, hide) = (
-        json_flag(flags, "layers")?,
-        json_flag(flags, "features")?,
-        json_flag::<Vec<String>>(flags, "hide")?,
-    );
-    let guide = json_flag(flags, "guide")?;
-    let request = kata_ops::review::Request {
-        guide: guide.as_ref(),
-        reference: reference.as_ref(),
-        views: views.as_deref(),
-        size: json_flag(flags, "size")?,
-        backend: named(flags, "backend")?,
-        features: features.as_ref(),
-        layers: layers.as_ref(),
-        scale: flags
-            .get("scale")
-            .map(|scale| {
-                scale
-                    .parse()
-                    .map_err(|_| Failure::Usage(format!("--scale={scale} is not a number")))
-            })
-            .transpose()?,
-        hide: hide.as_deref(),
-    };
-    Ok(match words {
-        "hair review" => written_png(
-            files[1],
-            domain::hair::review::review(
-                tree,
-                flags
-                    .get("path")
-                    .ok_or_else(|| Failure::Usage("hair review needs --path=PART".into()))?,
-                flags.get("mode").map_or("color", String::as_str),
-                &request,
-            )?,
-        )?,
-        "review depth" => written_png(files[2], kata_ops::review::depth(tree, &request)?)?,
-        "review overlay" => written_png(files[2], kata_ops::review::overlay(tree, &request)?)?,
-        "review metrics" => kata_ops::review::metrics(tree, &request)?,
-        "review relief" => {
-            write(files[1], &kata_ops::review::relief(tree, &request)?)?;
-            Value::Null
-        }
-        _ => written_png(files[1], kata_ops::review::review(tree, &request)?)?,
-    })
-}
-
-fn exposure(tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let views: Option<Vec<Value>> = json_flag(flags, "views")?;
-    let rules = json_flag(flags, "rules")?;
-    let poses: Option<Vec<kata_ops::Pose>> = json_flag(flags, "poses")?;
-    let hide: Option<Vec<String>> = json_flag(flags, "hide")?;
-    written_png(
-        files[1],
-        domain::garment::expose::review(
-            tree,
-            &domain::garment::expose::Request {
-                views: views.as_deref(),
-                size: json_flag(flags, "size")?,
-                backend: named(flags, "backend")?,
-                rules: rules.as_ref(),
-                poses: poses.as_deref(),
-                hide: hide.as_deref(),
-            },
-        )?,
-    )
-}
-
-fn written_png(file: &str, (png, data): (Vec<u8>, Value)) -> Result<Value, Failure> {
-    write(file, &png)?;
-    Ok(data)
-}
-
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let standard = kata_ops::measure::anatomy_standard(json_flag(flags, "standard")?)?;
     if words == "anatomy extract" {
@@ -1475,12 +1373,8 @@ fn view(
         mapping: json_flag(flags, "mapping")?,
         lighting: name_or_json(flags, "lighting")?,
         shading: shading_flag(flags)?,
+        ..Default::default()
     };
-    let channel = flags
-        .get("channel")
-        .map_or("color", String::as_str)
-        .parse::<kata_ops::Channel>()
-        .map_err(|error| Failure::Usage(error.to_string()))?;
     let recipe = recipe_flag(flags)?
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
     let pose = json_flag(flags, "pose")?;
@@ -1489,8 +1383,22 @@ fn view(
         tree,
         overrides,
         pose,
-        channels: vec![channel],
+        channels: kata_ops::Channel::DEFAULT.to_vec(),
     };
+    inspect(&frame, out, flags, load)
+}
+
+fn inspect(
+    frame: &kata_ops::Frame,
+    out: &str,
+    flags: &BTreeMap<&str, String>,
+    load: impl FnOnce(&str) -> Result<PartTree, Failure>,
+) -> Result<Value, Failure> {
+    let channel = flags
+        .get("channel")
+        .map_or("color", String::as_str)
+        .parse::<kata_ops::Channel>()
+        .map_err(|error| Failure::Usage(error.to_string()))?;
     let render = &frame.render;
     let mut summary = json!(render.summary());
     let pixels: Vec<_> = json_flag(flags, "pixels")?.unwrap_or_default();
@@ -1508,20 +1416,24 @@ fn view(
         rect,
         mask: mask.as_deref(),
     };
-    if ["behind", "mask", "delta"].iter().any(|&key| flags.contains_key(key)) {
+    if ["behind", "mask", "delta", "sample"]
+        .iter()
+        .any(|&key| flags.contains_key(key))
+    {
         let query = domain::view::pick::Query {
+            sample: json_flag(flags, "sample")?,
             pixels: &pixels,
             area,
             behind: json_flag(flags, "behind")?.unwrap_or(3),
             delta: json_flag(flags, "delta")?,
         };
-        summary["explain"] = domain::view::pick::explain(&frame, &query)?;
+        summary["explain"] = domain::view::pick::explain(frame, &query)?;
     } else if flags.contains_key("pixels") || flags.contains_key("rect") {
         summary["pick"] = domain::view::pick::pick(render, &pixels, rect)?;
     }
     let candidate;
     let output = if let Some(file) = flags.get("compare") {
-        let (after, report) = domain::view::pick::preview(&frame, &load(file)?, area)?;
+        let (after, report) = domain::view::pick::preview(frame, &load(file)?, area)?;
         summary["preview"] = report;
         summary["candidate"] = json!(after.summary());
         candidate = after;

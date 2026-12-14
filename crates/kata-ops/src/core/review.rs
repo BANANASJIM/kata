@@ -22,6 +22,7 @@ pub(crate) struct Bundle {
     pub shading: String,
     pub views: Vec<String>,
     pub settings: ReviewSettings,
+    pub study: Value,
 }
 
 pub(crate) const REFERENCE: Param = param(
@@ -53,7 +54,7 @@ pub(crate) const BACKEND: Param = param("backend", "auto or cpu, as for render; 
     .of(Ty::Choice(&["auto", "cpu"]))
     .keyword()
     .optional();
-const LAYERS: Param = param(
+pub(crate) const LAYERS: Param = param(
     "layers",
     "{layer: [part path or prefix patterns]}; pixels pair only within one layer, and a part outside every layer is \
      its own. None pairs by part path. Inline JSON in the CLI",
@@ -61,7 +62,7 @@ const LAYERS: Param = param(
 .of(Ty::Map(&Ty::List(&Ty::Str)))
 .keyword()
 .optional();
-const FEATURES: Param = param(
+pub(crate) const FEATURES: Param = param(
     "features",
     "{feature: [part or region name patterns]}, patterns with * as in render's hide; None is the bundled features \
      (face, brow.L/R, iris.L/R, sclera.L/R, lashes.L/R, mouth). Inline JSON in the CLI",
@@ -69,7 +70,7 @@ const FEATURES: Param = param(
 .of(Ty::Map(&Ty::List(&Ty::Str)))
 .keyword()
 .optional();
-const SCALE: Param = param(
+pub(crate) const SCALE: Param = param(
     "scale",
     "the signed depth scale: the colours run from -scale (behind the reference) to +scale (in front); None is the \
      bundled 1 mm, and the bundled fine scale is 0.2",
@@ -78,7 +79,7 @@ const SCALE: Param = param(
 .unit("mm")
 .keyword()
 .optional();
-const HIDE: Param = param(
+pub(crate) const HIDE: Param = param(
     "hide",
     "part path patterns to leave out, as render's hide, to drop decals from the relief",
 )
@@ -130,26 +131,21 @@ pub const RELIEF_OP: OpSpec = op(
 .returns(Ty::Bytes)
 .errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
-pub const REVIEW_OP: OpSpec = op(
-    "review",
-    "The default geometry review: per view a row of relief clay of the character and, with a reference, its signed \
-     depth difference and feature overlay, in one sheet; the data has the depth and feature metrics of each view",
-    &[
-        CHARACTER,
-        REFERENCE.optional(),
-        VIEWS,
-        SIZE,
-        BACKEND,
-        LAYERS,
-        FEATURES,
-        SCALE,
-        HIDE,
-        crate::ranges::GUIDE.keyword(),
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub select: Vec<String>,
+    pub bounds: Option<[[f32; 3]; 2]>,
+    pub tolerance_mm: f64,
+}
+
+impl Region {
+    #[must_use]
+    pub fn contains(&self, p: [f32; 3]) -> bool {
+        self.bounds
+            .is_none_or(|[min, max]| (0..3).all(|k| (min[k]..=max[k]).contains(&p[k])))
+    }
+}
 
 pub type Groups = BTreeMap<String, Vec<String>>;
 
@@ -255,7 +251,7 @@ pub fn sized(size: Option<[u32; 2]>, bundled: [u32; 2], backend: Option<Backend>
     }
 }
 
-fn layer_of(layers: Option<&Groups>) -> impl Fn(&SemanticPath) -> String + '_ {
+pub(crate) fn layer_of(layers: Option<&Groups>) -> impl Fn(&SemanticPath) -> String + '_ {
     move |path| {
         layers
             .into_iter()
@@ -411,22 +407,33 @@ fn relief_picture(
     recipe: &kata_view::Recipe,
     request: &Request,
     bundle: &Bundle,
+    camera: Option<&kata_view::Camera>,
 ) -> Result<Tile, Error> {
     let mut recipe = recipe.clone();
     recipe.shading = Some(bundle.shading.clone());
     recipe
         .hide
         .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-    let render = render_recipe(tree, recipe, &sized(request.size, bundle.size, request.backend), None)?;
+    let render = render_through(
+        tree,
+        recipe,
+        &sized(request.size, bundle.size, request.backend),
+        None,
+        camera,
+    )?;
+    Ok(relief_tile(&render, bundle))
+}
+
+fn relief_tile(render: &Render, bundle: &Bundle) -> Tile {
     let covered: Vec<bool> = render.id.iter().map(|id| id[0] >= 0).collect();
-    Ok(kata_view::relief(&render, &covered, &bundle.settings))
+    kata_view::relief(render, &covered, &bundle.settings)
 }
 
 /// Relief clay of the first view: grazing light and local normal contrast over the geometry pass.
 pub fn relief(tree: &PartTree, request: &Request) -> Result<Vec<u8>, Error> {
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
     let views = views(request.views, &bundle.views)?;
-    Ok(relief_picture(tree, &views[0].1, request, &bundle)?.png()?)
+    Ok(relief_picture(tree, &views[0].1, request, &bundle, None)?.png()?)
 }
 
 /// The default review: per view, relief clay of the character and, with a reference, its signed depth
@@ -437,12 +444,17 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let groups = features(request, &bundle);
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
     for (label, recipe) in views(request.views, &bundle.views)? {
-        tiles.push(relief_picture(tree, &recipe, request, &bundle)?);
         let Some(reference) = request.reference else {
+            tiles.push(relief_picture(tree, &recipe, request, &bundle, None)?);
             data.push(json!({"view": label}));
             continue;
         };
         let shot = shoot(tree, reference, &label, &recipe, request, &bundle)?;
+        tiles.push(if request.hide.is_some() {
+            relief_picture(tree, &recipe, request, &bundle, Some(&shot.target.camera))?
+        } else {
+            relief_tile(&shot.fit, &bundle)
+        });
         tiles.push(shot.difference.picture(scale, &bundle.settings));
         let (target, fit) = union(&shot, &drawn(request, &bundle));
         tiles.push(kata_view::overlay(
@@ -494,7 +506,7 @@ pub(crate) fn run_review_relief(args: &crate::Args<'_>) -> Result<crate::Out, Er
     crate::review::relief(args.character("character")?, &review.request(None)).map(crate::Out::Bytes)
 }
 
-pub(crate) fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+pub(crate) fn default_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let guide = args.json_opt("guide")?;
     let review = crate::review::Arguments::read(args)?;
     let request = crate::review::Request {

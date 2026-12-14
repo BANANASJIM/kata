@@ -10,7 +10,7 @@ mod fit;
 mod solve;
 mod view;
 
-pub use fit::{Settings, Smoothing, Stage, fair, fit, measure};
+pub use fit::{Settings, Smoothing, Stage, fair, fit, is_feature, measure};
 pub use view::{Evaluation, evaluate};
 
 use std::collections::{BTreeMap, BTreeSet};

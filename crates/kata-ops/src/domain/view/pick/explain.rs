@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::address::Address;
 use super::{Area, Element, Frame, Index, MASK, RECT, RENDER, source::Inspector};
 use crate::spec::{op, param};
 use crate::{Error, input};
@@ -24,6 +25,14 @@ pub const EXPLAIN: OpSpec = op(
             .of(Ty::List(&Ty::Tuple(&[Ty::Int, Ty::Int])))
             .unit("px")
             .optional(),
+        param(
+            "sample",
+            "A sample from compare worst.fit or worst.reference, pick, address or face_gap. Use separately from pixels, rect and mask. \
+             Returns sample even if occluded, after checking face_id and point_ids. Steps name revise targets.",
+        )
+        .of(Ty::Object("SurfaceAddress"))
+        .keyword()
+        .optional(),
         RECT,
         MASK,
         param(
@@ -56,6 +65,7 @@ pub const EXPLAIN: OpSpec = op(
      after, changes = kata.preview(image, edit)"]);
 
 pub struct Query<'a> {
+    pub sample: Option<Address>,
     pub pixels: &'a [[u32; 2]],
     pub area: Area<'a>,
     pub behind: usize,
@@ -116,20 +126,17 @@ pub fn explain(frame: &Frame, q: &Query) -> Result<Value, Error> {
     if q.delta.is_some_and(|d| !d.into_iter().all(f32::is_finite)) {
         return Err(input("give finite delta [dx, dy] in pixels"));
     }
+    if let Some(sample) = &q.sample {
+        return address(frame, q, sample);
+    }
     let image = &frame.render;
-    let width = image.size[0] as usize;
     let selected = q.area.selection(image, q.pixels)?;
     let offsets: Vec<_> = selected
         .into_iter()
         .enumerate()
         .filter_map(|(i, v)| v.then_some(i))
         .collect();
-    let pixel = |i: usize| {
-        [
-            u32::try_from(i % width).expect("window"),
-            u32::try_from(i / width).expect("window"),
-        ]
-    };
+    let pixel = |i: usize| image.pixel(i);
     let bounds = offsets
         .iter()
         .map(|&i| pixel(i))
@@ -182,4 +189,33 @@ pub fn explain(frame: &Frame, q: &Query) -> Result<Value, Error> {
         json!({"pixels":offsets.len(),"background":background,"hits":hits,"camera":image.camera,"pose":frame.pose,
         "groups":ranked(visible,&mut inspector,offsets.len()),"occluded":ranked(hidden,&mut inspector,offsets.len())}),
     )
+}
+
+fn address(frame: &Frame, q: &Query, address: &Address) -> Result<Value, Error> {
+    if !q.pixels.is_empty() || q.area.rect.is_some() || q.area.mask.is_some() {
+        return Err(input("use sample separately from pixels, rect and mask"));
+    }
+    let image = &frame.render;
+    let part = image
+        .parts
+        .iter()
+        .position(|path| *path == address.path)
+        .ok_or_else(|| input(format!("{} is absent from this render", address.path)))?;
+    let anchor = address.anchor;
+    if !image
+        .element_ids(part, anchor.face)
+        .is_some_and(|(_, face, points)| face == address.face_id && points == address.point_ids)
+    {
+        return Err(input(
+            "stale surface sample: triangle IDs changed, compare again on this topology",
+        ));
+    }
+    address.validate()?;
+    let labels = Index::new(image, &frame.tree);
+    let mut inspector = Inspector::new(frame, &labels, q.delta)?;
+    let xyz = image.anchor_point(part, anchor);
+    let [x, y, depth] = image.project(&[xyz])[0];
+    let mut hit = inspector.describe(part, anchor, xyz, depth);
+    hit["projected_px"] = json!([x, y]);
+    Ok(json!({"sample":hit,"camera":image.camera,"pose":frame.pose}))
 }

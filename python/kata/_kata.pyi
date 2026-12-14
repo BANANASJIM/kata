@@ -17,6 +17,7 @@ __all__ = [
     "Render",
     "Report",
     "Skeleton",
+    "address",
     "anatomy",
     "anatomy_overlay",
     "anatomy_standard",
@@ -33,6 +34,7 @@ __all__ = [
     "clearance",
     "closest_points",
     "cloth_motion",
+    "compare",
     "conform",
     "crease",
     "default_poses",
@@ -104,6 +106,7 @@ __all__ = [
     "review",
     "review_depth",
     "review_exposure",
+    "review_frame",
     "review_head",
     "review_metrics",
     "review_overlay",
@@ -418,19 +421,6 @@ def review_relief(
     backend: str | None = None,
     hide: Sequence[str] | None = None,
 ) -> bytes: ...
-def review(
-    character: Character,
-    reference: Character | None = None,
-    *,
-    views: Sequence[str | Mapping[str, Any]] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    features: Mapping[str, Sequence[str]] | None = None,
-    scale: float | None = None,
-    hide: Sequence[str] | None = None,
-    guide: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,
     new: Character,
@@ -756,6 +746,28 @@ def review_turnaround(
     part_map: Mapping[str, Sequence[str]] | None = None,
     part: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def review(
+    character: Character,
+    reference: Character | None = None,
+    *,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    layers: Mapping[str, Sequence[str]] | None = None,
+    features: Mapping[str, Sequence[str]] | None = None,
+    scale: float | None = None,
+    hide: Sequence[str] | None = None,
+    guide: Mapping[str, Any] | None = None,
+    plan: Mapping[str, Any] | None = None,
+    baseline: Character | None = None,
+    panels: Sequence[str] | None = None,
+    rows: Sequence[int] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def compare(
+    character: Character, reference: Character, *, plan: Mapping[str, Any], baseline: Character | None = None
+) -> dict[str, Any]: ...
+def review_frame(character: Character, view: int, *, plan: Mapping[str, Any], role: str = "candidate") -> Render: ...
+def address(character: Character, path: str, anchor: Mapping[str, Any]) -> dict[str, Any]: ...
 def pick(
     render: Render, pixels: Sequence[Sequence[int]] | None = None, *, rect: Sequence[int] | None = None
 ) -> dict[str, Any]: ...
@@ -763,6 +775,7 @@ def explain(
     render: Render,
     pixels: Sequence[Sequence[int]] | None = None,
     *,
+    sample: Mapping[str, Any] | None = None,
     rect: Sequence[int] | None = None,
     mask: ArrayLike | None = None,
     behind: int = 3,

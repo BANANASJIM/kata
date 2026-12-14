@@ -110,6 +110,7 @@ class Face:
     """Reusable measurements of one static shell, independent of all comparisons."""
 
     anatomy: Record
+    source: kata.Character
     source_faces: dict[str, NDArray[np.intp]]
     mesh: kata.Character
     native: kata.Character
@@ -130,7 +131,9 @@ class Face:
         face = self.source_faces[part][anchor["face"]]
         scale = self.anatomy["scale"]
         world = np.array(hit["point"]) @ scale["axes"] * scale["e"] + scale["origin"]
-        return {"part": part, **anchor, "face": int(face), "at": hit["point"], "position": world.tolist()}
+        original = anchor | {"face": int(face)}
+        address = kata.address(self.source, part, original)
+        return {**address, "part": part, **original, "at": hit["point"], "position": world.tolist()}
 
     def registration(self) -> Record:
         return {
@@ -160,6 +163,41 @@ def _meshes(
     return mesh, native, triangles
 
 
+def _grid_standard() -> Record:
+    standard = kata.anatomy_standard()
+    for definition in standard["targets"]["head"]["curves"].values():
+        kind = next(iter(definition["kind"].values()))
+        if isinstance(kind, dict):
+            kind["step"] = 1 / PPU
+    return standard
+
+
+def _register(
+    character: kata.Character,
+    parts: Sequence[str] | None,
+    hints: Mapping[str, Any] | None,
+    *,
+    largest: bool,
+) -> tuple[kata.Character, Record, dict[str, NDArray[np.intp]]]:
+    source: dict[str, NDArray[np.intp]] = {}
+    if largest:
+        if parts is None:
+            parts = kata.anatomy(character)["parts"]
+        for path in parts:
+            character, source[path] = _isolate(character, path)
+    report = kata.anatomy(character, parts=parts, hints=hints, standard=_grid_standard())
+    paths = report["parts"]
+    if not largest:
+        source = {path: np.arange(len(character.part(path).indices)) for path in paths}
+    scale = report["scale"]
+    if "unknown" in scale:
+        msg = f"Cannot register {paths}. {scale['unknown']}."
+        if not largest:
+            msg += " For merged materials try largest=True on the skin part."
+        raise ValueError(msg)
+    return character, report, source
+
+
 def sample(
     character: kata.Character,
     *,
@@ -172,27 +210,9 @@ def sample(
     Parts and hints follow kata.anatomy. The optional island selection is per part and uses
     triangle count. Neither skinning nor a pose, material or supplied normal affects the scores.
     """
-    standard = kata.anatomy_standard()
-    for definition in standard["targets"]["head"]["curves"].values():
-        kind = next(iter(definition["kind"].values()))
-        if isinstance(kind, dict):
-            kind["step"] = 1 / PPU
-    source: dict[str, NDArray[np.intp]] = {}
-    if largest:
-        if parts is None:
-            parts = kata.anatomy(character)["parts"]
-        for path in parts:
-            character, source[path] = _isolate(character, path)
-    report = kata.anatomy(character, parts=parts, hints=hints, standard=standard)
-    paths = report["parts"]
-    if not largest:
-        source = {path: np.arange(len(character.part(path).indices)) for path in paths}
-    scale = report["scale"]
-    if "unknown" in scale:
-        msg = f"Cannot register {paths}. {scale['unknown']}."
-        if not largest:
-            msg += " For merged materials try largest=True on the skin part."
-        raise ValueError(msg)
+    original = character
+    character, report, source = _register(character, parts, hints, largest=largest)
+    paths, scale = report["parts"], report["scale"]
     mesh, native, triangles = _meshes(character, paths, scale)
     front = render(mesh)
     data = front.channels
@@ -205,7 +225,9 @@ def sample(
     # Suppress rear skin through openings and near-tangent rays. Compare outlines separately.
     valid = (ids[..., 0] >= 0) & (depth > _MIN_DEPTH) & (flat[..., 2] > _MIN_FACING)
     broad, ripple, turn = _bands(np.where(valid[..., None], data["normal"], 0).astype(float), valid)
-    return Face(report, source, mesh, native, front, np.where(valid, depth, np.nan), valid, broad, ripple, turn)
+    return Face(
+        report, original, source, mesh, native, front, np.where(valid, depth, np.nan), valid, broad, ripple, turn
+    )
 
 
 def partial_profile(face: Face) -> Array:

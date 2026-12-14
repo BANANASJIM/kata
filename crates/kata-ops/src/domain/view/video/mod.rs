@@ -1,6 +1,7 @@
 mod encode;
 mod head;
 pub use head::Orbit;
+pub(super) use head::axes;
 mod sequence;
 
 use std::collections::BTreeSet;
@@ -37,6 +38,10 @@ struct Defaults {
     overlay: Overlay,
     palette: Vec<[u8; 3]>,
     encoder: Settings,
+}
+
+pub(super) fn palette() -> Result<Vec<[u8; 3]>, Error> {
+    Ok(crate::bundled::<Defaults>("bundled video", VIDEO)?.palette)
 }
 
 pub struct Cell<'a> {

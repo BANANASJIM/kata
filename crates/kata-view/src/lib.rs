@@ -1,5 +1,6 @@
 mod bind;
 mod canvas;
+mod diagnostic;
 mod draw;
 mod gpu;
 mod highlight;
@@ -22,6 +23,7 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
+pub use diagnostic::{curvature, heat, zebra};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
 pub use pick::{Crossing, SurfaceHit};
@@ -35,7 +37,9 @@ pub use recipe::{
 
 pub use canvas::{Canvas, Overlay};
 pub use highlight::Tally;
-pub use review::{Difference, FeatureReport, Settings as ReviewSettings, mask, measure, overlay, relief};
+pub use review::{
+    Difference, FeatureReport, Settings as ReviewSettings, mask, measure, overlay, relief, selected_faces,
+};
 pub use scene::hides as selects;
 pub use sheet::{Tile, sheet};
 

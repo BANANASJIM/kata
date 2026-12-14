@@ -8,7 +8,7 @@ use crate::Render;
 #[derive(Clone, Debug)]
 pub struct Surface {
     points: Column<[f32; 3]>,
-    indices: Column<[u32; 3]>,
+    pub(crate) indices: Column<[u32; 3]>,
     point_ids: Column<u64>,
     face_ids: Column<u64>,
     triangle_polygons: Option<Column<u32>>,
@@ -43,6 +43,17 @@ pub struct SurfaceHit<'a> {
 }
 
 impl Render {
+    #[must_use]
+    pub fn anchor_point(&self, part: usize, anchor: Anchor) -> [f32; 3] {
+        let surface = &self.surfaces[part];
+        surface.indices[anchor.face as usize]
+            .into_iter()
+            .zip(anchor.barycentric)
+            .map(|(v, w)| Vec3::from(surface.points[v as usize]) * w)
+            .sum::<Vec3>()
+            .to_array()
+    }
+
     /// Polygon index, stable face ID and stable point IDs in triangle corner order.
     /// Use the same lookup for the ID pass and for deeper ray intersections.
     #[must_use]
@@ -60,6 +71,20 @@ impl Render {
         ))
     }
 
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub const fn pixel(&self, index: usize) -> [u32; 2] {
+        let width = self.size[0] as usize;
+        [(index % width) as u32, (index / width) as u32]
+    }
+
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn pixel_point(&self, index: usize) -> [f32; 3] {
+        self.camera
+            .unproject(self.pixel(index).map(|v| v as f32 + 0.5), self.depth[index])
+    }
+
     /// Local window coordinates. The point and normal are posed, the anchor also works at rest.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -75,7 +100,7 @@ impl Render {
         let surface = &self.surfaces[part];
         let corners = surface.indices[face as usize];
         let [a, b, c] = corners.map(|v| Vec3::from(surface.points[v as usize]).as_dvec3());
-        let point = self.camera.unproject(pixel.map(|v| v as f32 + 0.5), self.depth[index]);
+        let point = self.pixel_point(index);
         let sample = Vec3::from(point).as_dvec3();
         // Project along the camera ray onto the exact triangle, removing depth quantization.
         let ray = match self.camera.lens {

@@ -1,4 +1,6 @@
+mod address;
 pub mod pick;
+mod study;
 pub mod video;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
@@ -319,12 +321,13 @@ fn run_explain(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let frame = args.frame("render")?;
     let pixels: Vec<[u32; 2]> = args.json_opt("pixels")?.unwrap_or_default();
     let query = pick::Query {
+        sample: args.json_opt("sample")?,
         pixels: &pixels,
         area: area(args, frame.render.size)?,
         behind: args.json_opt("behind")?.unwrap_or(3),
         delta: args.json_opt("delta")?,
     };
-    pick::explain(frame, &query).map(|result| crate::Out::json(&result))
+    Ok(crate::Out::json(&pick::explain(frame, &query)?))
 }
 
 fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -349,6 +352,10 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "render images and videos from camera recipes, and read renders back",
     replays: &[],
     ops: &[
+        crate::Op::new(study::REVIEW, study::run_review),
+        crate::Op::new(study::COMPARE, study::run_compare),
+        crate::Op::new(study::FRAME, study::run_frame),
+        crate::Op::new(address::ADDRESS, address::run_address),
         crate::Op::new(pick::PICK, run_pick),
         crate::Op::new(pick::EXPLAIN, run_explain),
         crate::Op::new(pick::PREVIEW, run_preview),

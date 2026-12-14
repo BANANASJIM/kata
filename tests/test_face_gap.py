@@ -98,7 +98,12 @@ def test_island_keeps_original_face_indices(reference: face_gap.Face, *, caged: 
     assert len(skin.source_faces["skin"]) == len(part.indices)
     probe = face_gap.compare(skin, reference).at(0.35, 0.6)
     assert probe["candidate"]["anchor"]["face"] == probe["reference"]["anchor"]["face"] + 1
-    assert probe["candidate"]["anchor"]["part"] == "skin"
+    anchor = probe["candidate"]["anchor"]
+    assert anchor["part"] == "skin"
+    frame = kata.render(imported, "front", size=(64, 64), backend="cpu")
+    sample = kata.explain(frame, sample=anchor)["sample"]
+    assert sample["face_id"] == int(mesh.face_ids[sample["polygon"]])
+    assert sample["bind_point"] == pytest.approx(anchor["position"], abs=1e-6)
 
 
 def test_even_turn_wobble_and_flattening() -> None:

@@ -160,6 +160,15 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
     reads
 }
 
+#[must_use]
+pub fn lineage(index: usize, step: &Step) -> Value {
+    json!({
+        "step": step.name(index), "op": format!("{}@{}",step.op,step.version),
+        "reads": reads(step), "freeze":step.freeze, "kept":step.output.is_some(),
+        "replayable":of(&step.op).is_some()
+    })
+}
+
 /// What a replay did, part by part.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {

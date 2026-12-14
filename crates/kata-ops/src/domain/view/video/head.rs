@@ -34,7 +34,6 @@ impl Default for Orbit {
 }
 
 impl Orbit {
-    #[allow(clippy::cast_precision_loss)]
     pub(super) fn frames(&self) -> Result<(Vec<Frame>, bool, Value), Error> {
         require(
             self.radius.is_finite() && self.radius > 0. && Vec3::from(self.center).is_finite(),
@@ -44,49 +43,59 @@ impl Orbit {
             self.padding.is_finite() && self.padding >= 0.,
             "give nonnegative finite head padding",
         )?;
+        let frames = self
+            .angles()?
+            .into_iter()
+            .map(|[yaw, pitch]| {
+                let seconds = (self.views.is_none() && pitch.abs() >= 90.).then_some(0.5);
+                let (direction, up) = axes(yaw, pitch);
+                Frame {
+                    direction: Some(direction),
+                    up: Some(up),
+                    seconds,
+                    padding: self.padding,
+                    label: format!("Y{yaw:.1} P{pitch:.1}"),
+                    values: serde_json::Map::from_iter([
+                        ("yaw".into(), json!(yaw)),
+                        ("pitch".into(), json!(pitch)),
+                        ("direction".into(), json!(direction)),
+                        ("up".into(), json!(up)),
+                    ]),
+                    ..Frame::default()
+                }
+            })
+            .collect();
+        Ok((frames, false, json!({"head": self})))
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn angles(&self) -> Result<Vec<[f32; 2]>, Error> {
         let mut frames = Vec::new();
-        let mut add = |yaw: f32, pitch: f32, seconds| {
+        let mut add = |yaw: f32, pitch: f32| {
             require(
                 yaw.is_finite() && (-90.0..=90.0).contains(&pitch),
                 "use finite yaw and pitch between -90 and 90 degrees",
             )?;
-            // Rotate the up vector as well, including at the poles.
-            let rotation = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians());
-            let direction = (rotation * Vec3::Z).to_array();
-            let up = (rotation * Vec3::Y).to_array();
-            frames.push(Frame {
-                direction: Some(direction),
-                up: Some(up),
-                seconds,
-                padding: self.padding,
-                label: format!("Y{yaw:.1} P{pitch:.1}"),
-                values: serde_json::Map::from_iter([
-                    ("yaw".into(), json!(yaw)),
-                    ("pitch".into(), json!(pitch)),
-                    ("direction".into(), json!(direction)),
-                    ("up".into(), json!(up)),
-                ]),
-                ..Frame::default()
-            });
+            frames.push([yaw, pitch]);
             Ok::<_, Error>(())
         };
         if let Some(views) = &self.views {
             for &[yaw, pitch] in views {
-                add(yaw, pitch, None)?;
+                add(yaw, pitch)?;
             }
         } else {
             require(self.steps > 0, "give at least one yaw step")?;
             for &pitch in &self.pitches {
                 if pitch.abs() >= 90. {
-                    add(0., pitch, Some(0.5))?;
+                    add(0., pitch)?;
                 } else {
                     for i in 0..self.steps {
-                        add(360. * i as f32 / self.steps as f32, pitch, None)?;
+                        add(360. * i as f32 / self.steps as f32, pitch)?;
                     }
                 }
             }
         }
-        Ok((frames, false, json!({"head": self})))
+        Ok(frames)
     }
 
     #[allow(clippy::cast_possible_truncation)]
@@ -119,4 +128,10 @@ impl Orbit {
         }
         Ok(())
     }
+}
+
+pub fn axes(yaw: f32, pitch: f32) -> ([f32; 3], [f32; 3]) {
+    // Rotate up as well, including at the poles.
+    let rotation = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians());
+    ((rotation * Vec3::Z).to_array(), (rotation * Vec3::Y).to_array())
 }

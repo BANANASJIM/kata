@@ -12,7 +12,17 @@
     "head_yaw_p135",
     "head_yaw_n135"
   ],
+  "study": {
+    "views": [[0, 0]],
+    "samples": 16384,
+    "parts": ["*"],
+    "regions": {"all": {"select": ["*"]}},
+    "rows": [0],
+    "panels": ["clay", "depth_delta", "overlay"]
+  },
   "settings": {
+    "zebra_cycles": 8.0,
+    "curvature_per_mm": 0.2,
     "scale_mm": 1.0,
     "fine_scale_mm": 0.2,
     "ramp": [

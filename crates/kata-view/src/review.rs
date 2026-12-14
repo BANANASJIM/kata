@@ -21,6 +21,8 @@ use crate::{Error, Render};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    pub zebra_cycles: f32,
+    pub curvature_per_mm: f32,
     pub scale_mm: f32,
     pub fine_scale_mm: f32,
     pub ramp: Vec<RampStop>,
@@ -164,7 +166,7 @@ impl Difference {
     }
 }
 
-fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
+pub fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
     let at = at.clamp(-1.0, 1.0);
     let upper = stops
         .iter()
@@ -178,30 +180,42 @@ fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
     })
 }
 
+#[must_use]
+pub fn selected_faces(
+    path: &SemanticPath,
+    regions: &BTreeMap<String, kata_model::Column<u32>>,
+    count: usize,
+    patterns: &[String],
+) -> Vec<bool> {
+    let matches = |name: &str| patterns.iter().any(|p| matches_name(p, name));
+    if matches(path.as_str()) {
+        return vec![true; count];
+    }
+    let mut faces = vec![false; count];
+    for (name, ids) in regions {
+        if matches(name) {
+            for &face in ids.iter() {
+                faces[face as usize] = true;
+            }
+        }
+    }
+    faces
+}
+
 /// Match semantic names on whole parts and on the original triangle IDs of their regions.
 #[must_use]
 pub fn mask(render: &Render, patterns: &[String]) -> Vec<bool> {
-    let matches = |name: &str| patterns.iter().any(|p| matches_name(p, name));
     let selected: Vec<_> = render
         .parts
         .iter()
         .zip(&render.regions)
-        .map(|(path, regions)| {
-            let mut faces = std::collections::BTreeSet::new();
-            for (name, ids) in regions {
-                if matches(name) {
-                    faces.extend(ids.iter().copied());
-                }
-            }
-            (matches(path.as_str()), faces)
-        })
+        .zip(&render.surfaces)
+        .map(|((path, regions), surface)| selected_faces(path, regions, surface.indices.len(), patterns))
         .collect();
     render
         .id
         .iter()
-        .map(|&[part, face]| {
-            part >= 0 && (selected[part as usize].0 || selected[part as usize].1.contains(&(face as u32)))
-        })
+        .map(|&[part, face]| part >= 0 && selected[part as usize][face as usize])
         .collect()
 }
 

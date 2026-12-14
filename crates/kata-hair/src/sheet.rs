@@ -208,6 +208,15 @@ const fn panel(rows: Vec<Vec<Point>>, uvs: Vec<[f32; 2]>) -> Panel {
 type Forks = BTreeMap<Id, [Option<usize>; 2]>;
 
 impl Style {
+    pub fn edited(&self, batch: &Batch, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(Self, Built), String> {
+        let mut style = self.clone();
+        style.material.clone_from(&mesh.material);
+        style.layer = mesh.layer;
+        style.edit(batch)?;
+        let built = style.build(skeleton, Some((self, mesh)))?;
+        Ok((style, built))
+    }
+
     fn validate(&self) -> Result<Forks, String> {
         if self.steps == 0 || self.columns < 2 {
             return Err("give at least one step per interval and two columns".into());

@@ -167,11 +167,7 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
         .filter(|src| src.op == LAYOUT.name)
         .ok_or_else(|| input(format!("{path}: edit the hair_layout value before baking or binding")))?;
     let old: Style = typed("source.style", &source.params["style"])?;
-    let mut style = old.clone();
-    style.material.clone_from(&mesh.material);
-    style.layer = mesh.layer;
-    style.edit(&batch).map_err(input)?;
-    let built = style.build(tree.skeleton.as_ref(), Some((&old, mesh))).map_err(input)?;
+    let (style, built) = old.edited(&batch, mesh, tree.skeleton.as_ref()).map_err(input)?;
     finish(
         tree,
         path,

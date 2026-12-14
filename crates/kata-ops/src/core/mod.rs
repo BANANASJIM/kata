@@ -40,7 +40,6 @@ pub const CORE: Domain = Domain {
         Op::new(review::OVERLAY_OP, review::run_review_overlay),
         Op::new(review::METRICS_OP, review::run_review_metrics),
         Op::new(review::RELIEF_OP, review::run_review_relief),
-        Op::new(review::REVIEW_OP, review::run_review),
         Op::new(verify::VERIFY, verify::run_verify),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
