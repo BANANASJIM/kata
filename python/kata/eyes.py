@@ -28,19 +28,16 @@ from kata._eye_design import (
     standalone,
 )
 from kata._eye_paint import swatch
-from kata._orbit import Orbit, orbit
 
 __all__ = [
     "Contour",
     "Design",
     "Glint",
-    "Orbit",
     "build",
     "fit_front",
     "gaze",
     "generate",
     "measure",
-    "orbit",
     "projection",
     "socket_field",
     "visible_pixels",

@@ -742,40 +742,6 @@ kata face sheet base.glb sheet.png --edits=variants.json --views='["front","thre
 kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
-### Static face, nose and orbital skin
-
-Start from an upright +Z head with a separate `head.face`, open eye rims, vertex labels on the eye and mouth boundaries, and a `nose.tip` landmark. Keep the input and a single frame for all variants. One unit E runs from the chin to the mean eye opening center. Depth is relative to the midline at eye height. Supply `face_shape.Frame(x, y, z, e)` in metres to override the automatic frame.
-
-```python
-from kata import eyes, face_shape, nose
-
-frame = face_shape.Frame.from_face(base.part("head.face"))
-form = face_shape.Form(cheek_depth=-0.012, jaw_drop=0.018)
-head = face_shape.shape(base, form, frame=frame)
-skin = head.part("head.face")
-for _ in range(2):
-    skin = face_shape.refine(skin, smooth=0.85)
-
-design = nose.Design(tip_y=0.66, projection=0.19, tip_radius=0.046, base_depth=0.09)
-print(design.profile([design.base_y, design.tip_y, 0.90]))
-skin = nose.build(skin, design, frame=frame)
-skin = eyes.orbit(skin, eyes.Orbit(outer_depth=0.03, bands=0))
-skin = face_shape.fair(skin, frame=frame)
-skin = eyes.orbit(skin, eyes.Orbit(bands=4, inset=0.02, roll=0.006))
-print(nose.measure(skin, frame=frame))
-skin = face_shape.shade(skin, frame=frame)
-head = eyes.build(
-    head.with_part("head.face", skin),
-    eyes.Design(sclera_flare=1.24, lower_wing=0.03),
-    groups=("ink", "optics", "socket"),
-)
-```
-
-- `shape` moves the face, scalp and brows together. Positive depth advances the skin. `refine` adds samples and rounds the eye openings while holding the scalp seam and mouth rim. Each pass can quadruple the triangle count. Use `kata.surface.subdivide(part, mask, smooth=0)` for linear splits where both edge endpoints are selected.
-- Judge the nose in profile first. Set the tip height and projection, then the bridge length, tip radius and tangent at the base (`base_slope`). Check oblique cuts for width. Higher `definition` concentrates the ridge and `wing` adds paired relief near the base. The patch blends into the existing cheeks and stays on the face mesh. Use `levels=0` to skip its extra local subdivision.
-- `Orbit` distances use each opening's width. Positive depth recedes into the socket. Move the surrounding skin with `bands=0`, even the transition with `fair`, then roll the rim inward once. The new bands belong to the face. Build the separate lid wall and eye layers on that final boundary. Use open, star-shaped rims and check for intersections from both sides.
-- Apply `shade` last for a broad shading normal field with adjustable nose and orbital detail. Inspect silhouettes and geometric normals separately. Rebuild from the original for absolute changes. Subdivision carries landmarks, regions, skin weights and morph deltas forward, but changes triangle IDs. Rebind external triangle attachments and check any expressions separately.
-
 ### Layered eyes
 
 Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. Map `head`, `eye.L` and `eye.R` and supply a blink on the face for closure. Use `--annotate` on a normalized base that still needs landmarks and mappings. Keep the input for revisions.
@@ -821,36 +787,6 @@ Distances use each eye opening's horizontal width unless marked in meters. Posit
 By default `build` fits both sides and replaces the standard layers. Use `groups=["optics"]` to replace only iris, pupil and highlights. The other groups are `shape` (face and corrective morphs), `socket` (sclera, lid and shadow) and `ink` (lashes and crease). Rebuild dependent layers after changing the rim. Edits inside replaced layers are lost. Override the swatches with existing material IDs, e.g. `materials={"iris": "violet"}`, or a JSON map via `--materials`. Iris, pupil and each glint use separate centered disk UVs.
 
 The [review example](examples/eye_review.py) fixes cameras from the first head and saves PNGs and a `review.json` for five views, five gaze directions and three blink weights. Each model needs a left and right iris part or region in the same rest frame. `eyes.projection(head, render)` uses the frontmost ID pass, counting pupil and glints with the iris. The white bands are contiguous sclera pixels above and below the median visible iris column, or `None` if unavailable. Check color alongside the counts for hair, translucent shadows and occlusion away from that column. These are observations for the sampled views.
-
-### Neutral mouth
-
-`from kata import mouth` gives a Python builder for a closed rest mouth. Start with an upright +Z face with a mouth loop. `mouth.opening(part)` uses the mouth landmarks to find a skin boundary, ignoring triangles in the `mouth_interior` region. The adjacent skin identifies the upper lip even when the two edges touch. For a different mesh pass `path="..."` to the builder and `ring=[...]` in cyclic order, without repeating the first vertex. Either winding works. Each arc needs at least one interior vertex. The builder does not cut a hole in an unsplit surface.
-
-```python
-from dataclasses import replace
-import kata
-from kata import mouth
-
-base, _ = kata.load("annotated.glb")
-draft = mouth.fit_front(
-    [(30, 43), (59, 41), (90, 40), (120, 41), (150, 43)],
-    source=(90, 39, 135),
-    stroke_px=4,
-)
-design = replace(draft, wrap=0.19, upper_roll=0.04, lower_roll=0.03, normal_blend=0.5)
-head = mouth.build(base, design)
-print(design.warnings(), mouth.measure(head.part("head.face")), mouth.seal(head))
-head.save("closed.glb")
-```
-
-- Trace the middle of the stroke from screen left to right in orthographic pixels. Optional `source` gives the old midpoint X, midpoint Y and width in that frame. Without it the placement and width come from the prior. `width` multiplies the original span. `right`, `up` and `forward` shift by fractions of that original span.
-- In finished mouth widths, `line` samples height at 0–1 across the mouth, `corners` lifts both ends, `stroke` sets the band height before taper and `inset` sets the depth of contact. `center_thin` removes a fraction of the central stroke. Positive `rounding` concentrates samples at the tips. `wrap` sets how far the corners recede. Omit it to keep the original depth curve.
-- Check the side view. The two rolls add volume above and below the crease. For a finer correction call `mouth.fit_side([(10, 25, 25), (24, 30, 27), (45, 38, 38)], crease_y=28, width_px=120, prior=design)`. Each triple gives Y, rendered X and desired X on a left-facing profile. Mark unchanged points at the ends. Use the finished front width at this scale. This replaces the profile correction. Rebuild from the original base.
-- `mouth.shape` returns just the edited face. It keeps indices, UVs and morph deltas. The default keeps authored normals. `normal_blend` mixes in geometric normals and `outline_fade` suppresses the local hull outline, both from 0 to 1. Existing painted lines stay on the skin texture.
-- `mouth.lining` turns the two unequal edges inward to a shared seam. `build` replaces `mouth.lining` and binds its inherited morphs. Pass an existing `material` ID for the stroke. By default `mouth.recess` shifts existing teeth, tongue and cavity together toward −Z only if they enter the reserved space of `inset + clearance` widths. Set `clearance=None` to leave them untouched. It samples separate interior parts at vertices. Inspect embedded cavities and extreme changes separately.
-- `measure` reports actual span, midpoint, corner heights, wrap and band thickness. `seal` counts unmatched edges before and after rest skinning using exact coordinates. A sealed mouth can still fold over at the corners. Compare `mouth.crossings(base)` and `mouth.crossings(head)` for triangle pairs within the face, within the lining and between them at rest. Inspect the [review example](examples/mouth_review.py) for color and ID coverage at seven fixed views. These checks cover the neutral pose. Recheck existing expressions separately after a rest edit.
-
-Run `python -m kata.mouth annotated.glb closed.glb` with optional `--design design.json` and `--material ink`. The JSON is a `Design` object. The lining's `recipe["params"]["design"]` records it for replay on the same input. Run `python examples/mouth_review.py annotated.glb closed.glb --out out/mouth` to compare models in a shared coordinate frame.
 
 ### Static face gap
 
