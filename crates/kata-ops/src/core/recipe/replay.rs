@@ -35,6 +35,8 @@ impl From<Mesh> for Ran {
 
 /// Synchronize tree state such as skeletons and bindings with replayed geometry.
 pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<Option<String>, Error>;
+/// Refresh the input snapshot after a previous instance updated the tree during this replay.
+pub type Recapture = fn(&PartTree) -> Value;
 /// Runs a step again on the tree, which holds the part as the step finds it.
 pub type Run = fn(&PartTree, &SemanticPath, &Step) -> Result<Ran, Error>;
 /// The other parts a step reads, from its parameters.
@@ -63,6 +65,7 @@ pub struct Replay {
     pub version: u32,
     pub run: Run,
     pub apply: Option<Apply>,
+    pub recapture: Option<Recapture>,
     pub parameters: Option<Parameters>,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
@@ -80,6 +83,7 @@ impl Replay {
             version: 1,
             run,
             apply: None,
+            recapture: None,
             parameters: None,
             start: false,
             undo: None,
@@ -92,6 +96,14 @@ impl Replay {
     pub const fn apply(self, apply: Apply) -> Self {
         Self {
             apply: Some(apply),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn recapture(self, recapture: Recapture) -> Self {
+        Self {
+            recapture: Some(recapture),
             ..self
         }
     }
@@ -435,6 +447,7 @@ pub(crate) fn passes(step: &Step) -> bool {
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mut Replayed) -> Result<PartTree, Error> {
+    let mut captured = BTreeSet::new();
     for step in steps {
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
@@ -454,6 +467,13 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 if step.version < replay.version {
                     report.upgraded.push(name.clone());
                     step.version = replay.version;
+                }
+                // The first snapshot restores state that mesh rewind does not cover.
+                if let Some(capture) = replay.recapture
+                    && !step.stash.is_null()
+                    && !captured.insert(replay.op)
+                {
+                    step.stash = capture(&tree);
                 }
                 let ran = (replay.run)(&tree, path, &step)?;
                 if let Some(params) = ran.params {

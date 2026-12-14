@@ -21,6 +21,7 @@ __all__ = [
     "anatomy",
     "anatomy_basis",
     "anatomy_estimate",
+    "anatomy_follow",
     "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
@@ -499,6 +500,9 @@ def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
 def anatomy_register(
     character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
+) -> Edit: ...
+def anatomy_follow(
+    character: Character, path: str, driver: str, step: str, *, values: Mapping[str, float] | None = None
 ) -> Edit: ...
 def anatomy_basis(
     fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str]

@@ -59,6 +59,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[
         crate::recipe::replay::Replay::new(SHAPE.name, replay_surface),
         register::REPLAY,
+        register::follow::REPLAY,
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
     ],
@@ -66,6 +67,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(SPEC, run_spec),
         crate::Op::new(SHAPE, run_surface),
         crate::Op::new(register::SPEC, register::run_register),
+        crate::Op::new(register::follow::SPEC, register::follow::run_follow),
         crate::Op::new(register::basis::SPEC, register::basis::run_basis),
         crate::Op::new(register::estimate::SPEC, register::estimate::run_estimate),
         crate::Op::new(section::FIT, section::run_fit),

@@ -44,3 +44,18 @@ Use `basis, report = kata.anatomy_basis(fit, rest_points, controls)` to estimate
 For a hit from `kata.explain`, match the three `point_ids` to their positions in the registration input. Combine their three basis rows with the hit's barycentric weights. Project each displacement onto the desired direction to find relevant controls. Recheck the revised mesh for collisions, folds and downstream edits. This query measures the registration step alone.
 
 For the inverse problem, `kata.anatomy_estimate(fit, rest_points, targets, penalties, values=prior)` estimates only the named controls in the positive penalty map. A penalty expresses metres of residual per unit of coefficient change. Fixed controls retain their input values. The CUDA worker uses a regularized QR solve. Supply `directions` for point-to-plane samples, for instance when precise correspondence along a limb is unknown. Omit occluded samples. Inspect `residual_m` and check the result on different observations. Pass the returned `values` to `anatomy_register` to record the fitted shape without storing the observation cloud in the recipe.
+
+### Drive several rest meshes from one registration
+
+Keep the rig and its anatomical anchors on one atlas. Add skin, nails and other layers in the same rest coordinates before fitting. Give each follower the name of the registration step to read. The link survives saving and loading. Geometry on a follower can have different topology and point IDs.
+
+```python
+bones = kata.anatomy_register(character, "atlas", fit, values=bone_values)
+source = kata.recipe(bones, "atlas")["steps"][-1]["step"]
+skin = kata.anatomy_follow(bones, "body.skin", "atlas", source, values=skin_overrides)
+surface = kata.recipe(skin, "body.skin")["steps"][-1]["step"]
+body = kata.anatomy_follow(skin, "body.nails", "body.skin", surface)
+candidate = kata.revise(body, "atlas", source, {"values": {"length": 0.3}})
+```
+
+The named controls must exist in `fit`. A layer can override an inherited coefficient with an absolute value. Use `kata.revise(body, "body.skin", surface, {"values": {"depth": None}})` to remove a depth override. Following reads the step's map and parameters. Freezing a mesh or changing its vertices does not change those inputs. Freeze the follower itself to hold its geometry. Check the resolved values and sampled determinants in the registration receipt or in the replay notes after a revision. A local adjustment to one layer still needs a clearance check against adjacent layers.

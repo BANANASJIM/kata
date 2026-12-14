@@ -106,6 +106,69 @@ def test_shared_registration_controls(tmp_path: Path) -> None:
         kata.anatomy_register(atlas(), "bones", trial)
 
 
+def test_follow_registration_through_skin_to_nails(tmp_path: Path) -> None:
+    model = fit(POINTS)
+    model["controls"] = {
+        "length": [[i, [1, 0, 0]] for i in (1, 4)],
+        "depth": [[i, [0, 0, 1]] for i in (3, 4)],
+    }
+    shell = kata.Part(POINTS[:3] + 0.5, [[0, 1, 2]], point_ids=[70, 90, 80])
+    nails = shell.replace(positions=shell.positions + np.array([0, 0, 0.1]))
+    c = atlas().with_part("skin", shell).with_part("nails", nails)
+    bones = kata.anatomy_register(c, "bones", model, values={"length": 0.2})
+    base = kata.recipe(bones, "bones")["steps"][-1]["step"]
+    skin = kata.anatomy_follow(bones, "skin", "bones", base, values={"depth": 0.1})
+    layer = kata.recipe(skin, "skin")["steps"][-1]["step"]
+    result = kata.anatomy_follow(skin, "nails", "skin", layer)
+    assert result.receipt["registration"]["values"] == {"length": 0.2, "depth": 0.1}
+    assert result.receipt["registration"]["anchors_m"] == {}
+    np.testing.assert_allclose(kata.world_matrices(result.value), kata.world_matrices(bones.value))
+    assert kata.recipe(result, "nails")["steps"][-1]["params"] == {"driver": "skin", "step": layer, "values": {}}
+    result.save(tmp_path / "layers.glb")
+    loaded = kata.load(tmp_path / "layers.glb")[0]
+    changed = kata.revise(loaded, "bones", base, {"values": {"length": 0.4, "depth": -0.2}})
+    np.testing.assert_allclose(changed.part("bones").positions, POINTS * [1.4, 1, 0.8], atol=1e-6)
+    for path, rest in (("skin", shell), ("nails", nails)):
+        np.testing.assert_allclose(changed.part(path).positions, rest.positions * [1.4, 1, 1.1], atol=1e-6)
+        np.testing.assert_array_equal(changed.part(path).point_ids, rest.point_ids)
+    released = kata.revise(changed, "skin", layer, {"values": {"depth": None}})
+    np.testing.assert_allclose(released.part("nails").positions, nails.positions * [1.4, 1, 0.8], atol=1e-6)
+    np.testing.assert_allclose(kata.world_matrices(released.value), kata.world_matrices(changed.value))
+
+
+def test_follow_requires_an_independent_registration() -> None:
+    c = atlas().with_part("skin", atlas().part("bones"))
+    edit = kata.anatomy_register(c, "bones", fit(POINTS))
+    first, last = kata.recipe(edit, "bones")["steps"]
+    with pytest.raises(kata.KataError, match="not a registration"):
+        kata.anatomy_follow(edit, "skin", "bones", first["step"])
+    with pytest.raises(kata.KataError, match="no step"):
+        kata.anatomy_follow(edit, "skin", "bones", "missing")
+    skin = kata.anatomy_follow(edit, "skin", "bones", last["step"])
+    child = kata.recipe(skin, "skin")["steps"][-1]
+    with pytest.raises(kata.KataError, match="cycle"):
+        kata.anatomy_follow(skin, "bones", "skin", child["step"])
+    with pytest.raises(kata.KataError, match="unknown registration control"):
+        kata.revise(skin, "skin", child["step"], {"values": {"missing": 1}})
+
+
+def test_revised_chain_refreshes_later_skeleton_inputs(tmp_path: Path) -> None:
+    first = kata.anatomy_register(atlas(), "bones", fit(POINTS))
+    both = kata.anatomy_register(first, "bones", fit(POINTS @ ROTATION.T))
+    a, b = [row["step"] for row in kata.recipe(both, "bones")["steps"][-2:]]
+    changed = kata.revise(both, "bones", a, {"fit": fit(POINTS + SHIFT)})
+    target = (POINTS + SHIFT) @ ROTATION.T
+    np.testing.assert_allclose(changed.part("bones").positions, target, atol=1e-6)
+    np.testing.assert_allclose(kata.world_matrices(changed.value)[:, :3, 3], target[:2], atol=1e-6)
+    changed.save(tmp_path / "chain.glb")
+    loaded = kata.load(tmp_path / "chain.glb")[0]
+    last = kata.revise(loaded, "bones", b, {"fit": fit(POINTS)})
+    world = kata.world_matrices(last.value)
+    np.testing.assert_allclose(world[:, :3, 3], POINTS[:2] + SHIFT, atol=1e-6)
+    assert last.value.skeleton is not None
+    np.testing.assert_allclose(world @ last.value.skeleton.inverse_binds, [np.eye(4)] * 2, atol=1e-6)
+
+
 def test_control_basis_predicts_a_non_affine_revision() -> None:
     trial = fit(POINTS + SHIFT)
     trial["controls"] = {

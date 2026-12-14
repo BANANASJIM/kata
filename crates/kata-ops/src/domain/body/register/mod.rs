@@ -1,5 +1,6 @@
 pub mod basis;
 pub mod estimate;
+pub mod follow;
 mod frames;
 
 use crate::recipe::replay::{self, Ran, Replay};
@@ -48,7 +49,9 @@ pub const SPEC: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).apply(frames::sync);
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
+    .apply(frames::sync)
+    .recapture(frames::capture);
 
 type Point = [f64; 3];
 type Values = BTreeMap<String, f64>;
@@ -104,16 +107,11 @@ struct Map {
 
 impl Map {
     fn read(step: &Step) -> Result<Self, Error> {
-        let mut fit: Fit = serde_json::from_value(step.params["fit"].clone()).map_err(input)?;
-        let values = fit.resolve(
-            step.params
-                .get("values")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(input)?
-                .unwrap_or_default(),
-        )?;
+        Self::new(fit_of(step)?, values_of(step)?)
+    }
+
+    fn new(mut fit: Fit, values: Values) -> Result<Self, Error> {
+        let values = fit.resolve(values)?;
         if fit.probe_m <= 0. {
             return Err(input("provide a positive probe_m"));
         }
@@ -155,6 +153,20 @@ impl Map {
     }
 }
 
+fn fit_of(step: &Step) -> Result<Fit, Error> {
+    serde_json::from_value(step.params["fit"].clone()).map_err(input)
+}
+
+fn values_of(step: &Step) -> Result<Values, Error> {
+    step.params
+        .get("values")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(input)
+        .map(Option::unwrap_or_default)
+}
+
 fn jacobian(map: &impl Fn(DVec3) -> DVec3, p: DVec3, probe: f64) -> DMat3 {
     let [x, y, z] = DVec3::AXES.map(|axis| {
         let d = axis * probe;
@@ -164,7 +176,10 @@ fn jacobian(map: &impl Fn(DVec3) -> DVec3, p: DVec3, probe: f64) -> DMat3 {
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    let registration = Map::read(step)?;
+    transform(tree, path, &Map::read(step)?)
+}
+
+fn transform(tree: &PartTree, path: &SemanticPath, registration: &Map) -> Result<Ran, Error> {
     let fit = &registration.fit;
     let map = registration.function();
     let mut mesh = tree.parts[path].clone();
@@ -230,13 +245,16 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 
 pub fn run_register(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
-    let path = args.str("path")?;
-    let key = parse(path)?;
-    part(tree, path)?;
     let fit: Value = args.json("fit")?;
     let values: Values = args.json_opt("values")?.unwrap_or_default();
     let mut step = Step::new(SPEC.name, json!({"fit":fit,"values":values}));
     step.stash = frames::capture(tree);
+    append(tree, args.str("path")?, SPEC.name, step)
+}
+
+fn append(tree: &PartTree, path: &str, op: &'static str, step: Step) -> Result<Out, Error> {
+    let key = parse(path)?;
+    part(tree, path)?;
     let (value, report) = replay::append_step(tree, &key, step)?;
     let mesh = &value.parts[&key];
     let i = mesh.recipe.len() - 1;
@@ -245,7 +263,8 @@ pub fn run_register(args: &Args<'_>) -> Result<Out, Error> {
         .notes
         .get(&label)
         .ok_or_else(|| input("missing registration receipt"))?;
-    let mut receipt = Receipt::new(SPEC.name, tree, &value).with("registration", notes);
+    let mut receipt = Receipt::new(op, tree, &value).with("registration", notes);
+    report.annotate(&mut receipt);
     if notes["min_determinant"].as_f64().is_some_and(|d| d <= 0.) {
         receipt
             .warnings
