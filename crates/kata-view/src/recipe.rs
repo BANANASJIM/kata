@@ -54,6 +54,8 @@ pub struct Bloom {
     pub threshold: f32,
     pub sigma: f32,
     pub strength: f32,
+    #[serde(default)]
+    pub redistribute: bool,
 }
 
 /// A lighting by its name in `options.lighting`, or given in full.

@@ -189,10 +189,14 @@ pub struct ProgramSummary {
 
 fn check_display(recipe: &Recipe) -> Result<(), Error> {
     if let Some(bloom) = recipe.present.and_then(|p| p.bloom)
-        && (!bloom.sigma.is_normal() || bloom.sigma <= 0. || bloom.threshold < 0. || bloom.strength < 0.)
+        && (!bloom.sigma.is_normal()
+            || bloom.sigma <= 0.
+            || bloom.threshold < 0.
+            || bloom.strength < 0.
+            || (bloom.redistribute && bloom.strength > 1.))
     {
         return Err(Error::Review(
-            "present.bloom needs positive sigma in pixels and nonnegative strength and threshold".into(),
+            "present.bloom needs positive sigma in pixels and nonnegative strength and threshold, strength at most 1 with redistribute".into(),
         ));
     }
     Ok(())

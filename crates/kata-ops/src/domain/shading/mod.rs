@@ -129,7 +129,9 @@ pub const FACE_THRESHOLD: OpSpec = op(
             "Override default_shading()['face']. contours are [absolute yaw degrees, shadow edge in half widths \
              from the nose]. nose is a landmark name, nose_height its fallback fraction from the bottom. \
              nose_radius, nose_shadow and cheek shape the boundary. detail controls lip and nose accents. \
-             resolution is the PNG side in pixels.",
+             resolution is the PNG side in pixels. targets replaces contours with increasing [yaw degrees, image name] \
+             pairs in 0..180. Use square black (shadow) and white (lit) images of that size. Once dark, a texel \
+             stays dark. conflicts lists ignored relighting by yaw, pixel count and [row, first, last] inclusive runs.",
         )
         .of(Ty::Object("FaceThreshold"))
         .optional()
@@ -205,11 +207,39 @@ fn private_name<T>(library: &BTreeMap<String, T>, base: String) -> String {
         .expect("finite library")
 }
 
+fn bind_face(toon: &mut kata_model::Toon, image_name: &str, coord: u32, detail: f32) {
+    let clamp = Some(Wrap::ClampToEdge);
+    let texture = TextureRef {
+        tex_coord: Some(coord),
+        sampler: Some(Sampler {
+            wrap_s: clamp,
+            wrap_t: clamp,
+            ..Sampler::default()
+        }),
+        ..TextureRef::new(image_name.to_owned())
+    };
+    toon.class = Some("face".into());
+    toon.channels.insert(
+        "face.detail".into(),
+        ChannelValue {
+            value: Some(json!(detail)),
+            ..ChannelValue::default()
+        },
+    );
+    toon.channels.insert(
+        "face.threshold".into(),
+        ChannelValue {
+            texture: Some(texture),
+            ..ChannelValue::default()
+        },
+    );
+}
+
 pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String, Value>>) -> Result<Edit, Error> {
     let mut mesh = part(tree, path)?.clone();
     let options = settings(threshold::FACE, overrides)?;
     let face: threshold::Face = crate::typed("settings", &options)?;
-    let (uv, png) = face.chart(&mesh)?;
+    let threshold::Chart { uv, png, conflicts } = face.chart(&mesh, &tree.images)?;
     let image_key = format!("{path}.threshold");
     let material_key = format!("{path}.face");
     let mut material = mesh
@@ -235,6 +265,7 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
     let image_name = generated
         .filter(|t| {
             reusable
+                && !face.targets.iter().any(|(_, key)| key == &t.image)
                 && tree
                     .materials
                     .values()
@@ -258,31 +289,7 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
         mesh.attributes
             .insert("TEXCOORD_1".into(), Attribute::floats(2, uv.into_flattened()));
     }
-    let clamp = Some(Wrap::ClampToEdge);
-    let texture = TextureRef {
-        tex_coord: Some(coord),
-        sampler: Some(Sampler {
-            wrap_s: clamp,
-            wrap_t: clamp,
-            ..Sampler::default()
-        }),
-        ..TextureRef::new(image_name.clone())
-    };
-    toon.class = Some("face".into());
-    toon.channels.insert(
-        "face.detail".into(),
-        ChannelValue {
-            value: Some(json!(face.detail)),
-            ..ChannelValue::default()
-        },
-    );
-    toon.channels.insert(
-        "face.threshold".into(),
-        ChannelValue {
-            texture: Some(texture),
-            ..ChannelValue::default()
-        },
-    );
+    bind_face(toon, &image_name, coord, face.detail);
     mesh.material = Some(name.clone());
     let after = with_image(
         tree,
@@ -295,6 +302,12 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
     let after = with_part(&with_material(&after, &name, material)?, path, mesh)?;
     let mut receipt = Receipt::new(FACE_THRESHOLD.name, tree, &after);
     receipt.extras.insert("settings".into(), options);
+    if !conflicts.is_empty() {
+        receipt
+            .warnings
+            .push("Face targets relit shadowed pixels. See conflicts for the ignored runs.".into());
+    }
+    receipt.extras.insert("conflicts".into(), json!(conflicts));
     receipt.extras.insert(
         "binding".into(),
         json!({"image":image_name,"material":name,"texCoord":coord}),

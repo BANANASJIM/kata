@@ -58,6 +58,8 @@ pub const DEBUG: &[&str] = &[
     "scatter",
     "fiber",
     "ramp",
+    "reflection",
+    "emitted",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -391,7 +393,11 @@ impl Located<'_> {
 }
 
 fn validate(module: &Module) -> Result<ModuleInfo, Box<naga::WithSpan<naga::valid::ValidationError>>> {
-    Validator::new(ValidationFlags::all(), Capabilities::PRIMITIVE_INDEX).validate(module)
+    Validator::new(
+        ValidationFlags::all(),
+        Capabilities::PRIMITIVE_INDEX | Capabilities::MULTISAMPLED_SHADING,
+    )
+    .validate(module)
 }
 
 fn chain(error: &dyn std::error::Error) -> String {

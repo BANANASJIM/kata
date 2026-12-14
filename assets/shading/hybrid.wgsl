@@ -21,19 +21,33 @@ fn basis(g: Geometry, uv: vec2<f32>) -> mat2x3<f32> {
     return mat2x3<f32>(hand*unit(y.y*a-x.y*b), hand*unit(x.x*b-y.x*a));
 }
 
-fn face_weight(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> f32 {
-    let d = vec2<f32>(dot(frame.forward,l), dot(frame.right,l));
+// The difference between opposite crossing angles estimates horizontal tilt.
+// It stays fixed on the face even as the light crosses the midline.
+fn face_field(g: Geometry, frame: Frame, l: vec3<f32>, bias: f32) -> vec4<f32> {
+    let uv = uv_face_threshold(g);
+    let positive = read_face_threshold(uv);
+    var negative = positive;
+    if read_face_layout(uv)==face_layout_mirrored_half {
+        negative = read_face_threshold(vec2<f32>(2.0*read_face_mirror(uv)-uv.x,uv.y));
+    } else if has_face_opposite() {
+        negative = read_face_opposite(uv_face_opposite(g));
+    }
+    let tilt = (positive-negative)*0.5*PI;
+    let normal = frame.forward*cos(tilt)+frame.right*sin(tilt);
+    let front = dot(frame.forward,l);
+    let side = dot(frame.right,l);
+    let horizontal = front*front+side*side;
     var yaw = 0.0;
-    if length(d)>1e-6 { yaw = atan2(d.y,d.x)/PI; }
-    var uv = uv_face_threshold(g);
-    if yaw < 0.0 && read_face_layout(uv)==face_layout_mirrored_half {
-        uv.x = 2.0*read_face_mirror(uv)-uv.x;
-    }
-    var t = read_face_threshold(uv);
-    if yaw < 0.0 && read_face_layout(uv)==face_layout_full && has_face_opposite() {
-        t = read_face_opposite(uv_face_opposite(g));
-    }
-    return transition(t-abs(yaw)+bias, read_face_softness(uv));
+    if horizontal>0.0 { yaw = atan2(abs(side),front)/PI; }
+    let t = select(positive,negative,side<0.0);
+    let width = read_face_softness(uv)+read_face_penumbra(uv_face_penumbra(g))*side*side;
+    let lit = transition(t-saturate(yaw-bias),width);
+    return vec4<f32>(normal,mix(1.0,lit,horizontal*(2.0-horizontal)));
+}
+
+fn shade_color(g: Geometry, base: vec3<f32>, shade: vec3<f32>) -> vec3<f32> {
+    let gain = dot(base,params.luma)/max(dot(shade,params.luma),1e-6);
+    return shade*mix(1.0,clamp(gain,1.0,params.lift_limit),read_shadow_lift(uv_shadow_lift(g)));
 }
 
 // Smith height-correlated visibility, Trowbridge-Reitz distribution, Schlick Fresnel.
@@ -64,13 +78,30 @@ fn band(g: Geometry, ctx: ShadingContext, n: vec3<f32>, l: vec3<f32>, tbn: mat2x
     let tilt = dot(across,up) * dot(across,side);
     let shift = params.band_light*dot(h,up) + params.band_tilt*tilt + params.band_follow*dot(down,h);
     let level = dot(p,up) + read_hair_level(uv) - shift + params.band_slope*x*x - read_hair_shift(uv_hair_shift(g));
-    let strand = dot(uv, vec2<f32>(flow.y,-flow.x))*params.strand_count*2.0*PI;
-    let variation = 1.0 + read_hair_breakup(uv)*sin(strand)*sin(strand*0.37);
-    let width = read_hair_width(uv)*variation;
+    // On uncharted hair, follow meridians of the head. Integer harmonics
+    // meet at the back seam and fade out where they converge at the pole.
+    let axis = vec2<f32>(dot(p,ctx.head.right),dot(p,ctx.head.forward));
+    var phase = dot(uv,vec2<f32>(flow.y,-flow.x))*2.0*PI;
+    let meridian = all(flow==vec2<f32>(0.0));
+    if meridian && any(axis!=vec2<f32>(0.0)) { phase = atan2(axis.x,axis.y); }
+    let strand = phase*params.strand_count;
+    let spacing = select(1.0,length(axis),meridian);
+    let fade = saturate(1.0-fwidth(sin(strand)))*saturate(spacing/params.band_pole);
+    let cuts = sin(strand)*sin(phase*round(params.strand_count*params.band_harmonic));
+    let variation = read_hair_breakup(uv)*cuts*fade;
+    let width = read_hair_width(uv)*max(0.0,1.0+variation);
     let feather = width*params.band_feather;
-    let main = transition(width-abs(level),feather);
+    let main = transition(width+level,feather)*transition(width-level,feather*params.band_top);
     let inner = transition(width*params.secondary_band-abs(level+2.0*width),feather);
-    return (main+params.secondary_band*inner)*saturate(dot(n,h))*saturate(dot(n,ctx.view_dir));
+    // A latitude band closes into a ring from above. Switch to a lobe around
+    // the half vector on the crown, retaining the strand breakup.
+    let dome = unit(p+up);
+    let gloss = read_hair_gloss(uv_hair_gloss(g));
+    let top = smoothstep(params.band_overhead.x,params.band_overhead.y,dot(up,ctx.view_dir));
+    let crown_lobe = transition(width-(1.0-dot(dome,h)),feather);
+    let shape = mix(main+params.secondary_band*inner,crown_lobe,top)*saturate(1.0+variation);
+    let spec_n = unit(mix(n,dome,gloss*saturate(dot(dome,ctx.view_dir))));
+    return shape*saturate(dot(spec_n,h))*saturate(dot(spec_n,ctx.view_dir));
 }
 
 fn iris_uv(g: Geometry, ctx: ShadingContext, tbn: mat2x3<f32>, n: vec3<f32>) -> vec2<f32> {
@@ -115,7 +146,29 @@ fn sparkle(g: Geometry, ctx: ShadingContext, tbn: mat2x3<f32>) -> vec3<f32> {
     return vec3<f32>(motion,gain);
 }
 
-fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32>) -> ShadeResult {
+fn projection(g: Geometry) -> f32 {
+    let geometric = unit(cross(dpdy(g.position),dpdx(g.position)));
+    if read_shadow_receive(uv_shadow_receive(g))<=0.0 { return 0.0; }
+    return cast_shadow(g.position,geometric,read_shadow_fringe(uv_shadow_fringe(g)),
+        read_shadow_radius(uv_shadow_radius(g)),read_receiver_bias(uv_receiver_bias(g)));
+}
+
+fn contact(g: Geometry, projected: f32) -> f32 {
+    return saturate(max(projected*read_shadow_receive(uv_shadow_receive(g)),read_shadow_paint(uv_shadow_paint(g))));
+}
+
+fn eye_light(g: Geometry, ctx: ShadingContext, tint: vec3<f32>, occlusion: f32) -> vec3<f32> {
+    var light = ctx.ambient;
+    for (var i = 0u; i<ctx.light_count; i++) {
+        let lamp = ctx.lights[i];
+        let facing = saturate(0.5+0.5*dot(ctx.head.forward,lamp.direction));
+        let weight = select(params.ambient_lift,1.0-occlusion,i==0u);
+        light += facing*weight*lamp.color*lamp.intensity;
+    }
+    return mix(tint,light,read_eye_light(uv_eye_light(g)));
+}
+
+fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32>,occlusion: f32) -> ShadeResult {
     let uv = g.uv0;
     let layer = read_eye_layer(uv);
     let light = sparkle(g,ctx,tbn);
@@ -137,7 +190,11 @@ fn eye(g: Geometry,s: Surface,ctx: ShadingContext,tbn: mat2x3<f32>,cap: vec3<f32
     }
     let peak = max(ctx.ambient.x,max(ctx.ambient.y,ctx.ambient.z));
     let tint = ctx.ambient/max(peak,params.eye_ambient);
-    var rgb = base.rgb * params.eye_white * tint;
+    var illumination = tint;
+    if layer == eye_layer_iris || layer == eye_layer_sclera {
+        illumination = eye_light(g,ctx,tint,occlusion);
+    }
+    var rgb = base.rgb*params.eye_white*illumination;
     if layer == eye_layer_iris || layer == eye_layer_highlight {
         rgb += cap*mask;
         if has_eye_highlight() {
@@ -170,7 +227,7 @@ fn cornea(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
 fn reveal(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let tbn = basis(g,g.base_uv);
     if !params.eyes || !visible(g.uv0) { discard; }
-    let result = eye(g,s,ctx,tbn,vec3<f32>(0.0));
+    let result = eye(g,s,ctx,tbn,vec3<f32>(0.0),contact(g,projection(g)));
     let visibility = read_eye_see_through_hair(g.uv0)*read_eye_visibility_mask(uv_eye_visibility_mask(g));
     let front = saturate(dot(ctx.view_dir,ctx.head.forward));
     return ShadeResult(result.color,result.alpha*visibility*front*front);
@@ -212,6 +269,17 @@ fn scattering(g: Geometry, nl: f32, chart: bool, w: f32, occlusion: f32, back: f
     return read_skin_warmth(uv_skin_warmth(g))*(bleed+transmitted);
 }
 
+// A long reflected softbox. Broaden both edges with roughness, keeping
+// the integrated response finite even for a narrow strip.
+fn studio(g: Geometry, n: vec3<f32>, v: vec3<f32>, rough: f32, f0: vec3<f32>) -> vec3<f32> {
+    let ray = view_space(reflect(-v,n));
+    let d = ray.y-params.strip.x;
+    let blur = rough*rough;
+    let strip = transition(d+params.strip.y,blur)-transition(d-params.strip.y,blur);
+    let f = f0+(1.0-f0)*pow(1.0-saturate(dot(n,v)),5.0);
+    return read_studio(uv_studio(g))*f*strip*saturate(ray.z);
+}
+
 fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let uv = g.uv0;
     let tbn = basis(g,g.base_uv);
@@ -234,19 +302,24 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     let tint = mix(vec3<f32>(1.0),ratio,mask);
     let base = s.base.rgb*tint;
     let f0 = mix(vec3<f32>(0.04),base,metal);
-    let shadow = select(base*params.shade_tint,read_shade(uv_shade(g))*tint,has_shade() || params.mtoon);
+    var shadow = select(base*params.shade_tint,read_shade(uv_shade(g))*tint,has_shade() || params.mtoon);
+    if hybrid { shadow = shade_color(g,base,shadow); }
     let id = read_class_id(uv_class_id(g));
     let bias = read_shadow_bias(uv_shadow_bias(g));
     let key = ctx.lights[0];
     let volume = select(0.0,read_hair_volume(uv_hair_volume(g)),hybrid);
     let radial = unit(g.position-ctx.crown.xyz+ctx.crown.w*ctx.head.up);
     let smooth_normal = mix(n,s.normal,select(0.0,read_smooth_diffuse(uv_smooth_diffuse(g)),hybrid));
-    let nl = dot(unit(mix(smooth_normal,radial,volume)),key.direction);
+    var nl = dot(unit(mix(smooth_normal,radial,volume)),key.direction);
+    var form_normal = n;
     let footprint = kata_host.clock.w*fwidth(nl+bias);
     var ramp = filtered_ramp(id,nl+bias,base,shadow,read_mid(uv_mid(g))*tint,ctx.cool,footprint);
     let chart = params.face && has_face_threshold();
     if chart {
-        let w = face_weight(g,ctx.head,key.direction,bias);
+        let field = face_field(g,ctx.head,key.direction,bias);
+        let w = field.w;
+        form_normal = unit(mix(n,field.xyz,read_face_normal(uv_face_normal(g))));
+        nl = dot(form_normal,key.direction);
         ramp = vec4<f32>(mix(shadow,base,w),w);
     } else if params.cel {
         let w = transition(nl+bias-dot(ramp_bounds(),vec2<f32>(0.5)),0.0);
@@ -256,16 +329,12 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     // the authored ramp has a very narrow transition.
     let broad = smoothstep(-0.25,0.9,nl+bias);
     ramp = mix(ramp,vec4<f32>(mix(shadow,base,broad),broad),volume);
-    let geometric = unit(cross(dpdy(g.position),dpdx(g.position)));
     var projected = 0.0;
-    let receive = read_shadow_receive(uv_shadow_receive(g));
-    if hybrid && receive>0.0 {
-        projected = cast_shadow(g.position,geometric,read_shadow_fringe(uv_shadow_fringe(g)),
-            read_shadow_radius(uv_shadow_radius(g)),read_receiver_bias(uv_receiver_bias(g)));
+    var occlusion = 0.0;
+    if hybrid {
+        projected = projection(g);
+        occlusion = contact(g,projected);
     }
-    // A painted contact can extend the projection without double-darkening a cel.
-    let paint = select(0.0,read_shadow_paint(uv_shadow_paint(g)),hybrid);
-    let occlusion = saturate(max(projected*receive,paint));
     let ambient = ctx.ambient*ao;
     let energy = key.color*key.intensity;
     let light_tint = mix(energy,vec3<f32>(1.0),saturate(ambient));
@@ -285,7 +354,10 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     diffuse += scatter;
     if ctx.light_count==0u { diffuse = base*ambient; }
     var spec = vec3<f32>(0.0);
-    let hair = band(g,ctx,n,key.direction,tbn);
+    var hair = 0.0;
+    if model==specular_hair_band {
+        hair = band(g,ctx,n,key.direction,tbn)*ramp.w;
+    }
     let blend = select(select(0.0,saturate(read_pbr_mix(uv_pbr_mix(g))),hybrid),1.0,physical);
     let gain = select(read_pbr_gain(uv_pbr_gain(g)),1.0,physical);
     var lambert = base*ambient;
@@ -313,6 +385,11 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
             spec += direct*transition(dot(n,unit(v+light.direction))-read_spec_threshold(uv_spec_threshold(g)),0.0);
         }
     }
+    var strip = vec3<f32>(0.0);
+    if params.specular && hybrid && blend>0.0 {
+        strip = studio(g,n,v,rough,f0)*ao;
+        reflection += strip;
+    }
     diffuse = mix(diffuse,lambert*(1.0-metal)*gain,blend);
     sheen *= read_sheen(uv_sheen(g))*(1.0-metal)*gain*blend;
     let spec_mask = read_spec_mask(uv_spec_mask(g));
@@ -327,12 +404,12 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     if has_matcap() && params.matcap && !params.physical {
         cap = read_matcap(view_space(n).xy*vec2<f32>(0.5,-0.5)+0.5)*read_matcap_mask(uv_matcap_mask(g));
     }
-    let edge = 1.0-saturate(dot(n,v));
+    let edge = 1.0-saturate(dot(form_normal,v));
     var rim = ctx.rim_color*pow(edge,ctx.rim_power)*params.rim_gain;
     if params.mtoon { rim = vec3<f32>(0.0); }
     let rim_light = mix(vec3<f32>(1.0),key.color*key.intensity,read_rim_lighting_mix(uv));
     rim += rim_light*read_rim_color(uv_rim_color(g))*pow(saturate(edge+read_rim_lift(uv)),read_rim_fresnel_power(uv));
-    let toward_key = smoothstep(-0.1,0.35,dot(n,key.direction-v*dot(v,key.direction)));
+    let toward_key = smoothstep(-0.1,0.35,dot(form_normal,key.direction-v*dot(v,key.direction)));
     let directional = select(0.0,read_rim_directional(uv_rim_directional(g)),hybrid);
     rim *= read_rim_mask(uv_rim_mask(g))*mix(1.0,toward_key,directional);
     if !params.rim || params.physical { rim = vec3<f32>(0.0); }
@@ -341,7 +418,7 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
     if is_eye && !visible(uv) { discard; }
     var result = ShadeResult(diffuse+spec+sheen+rim+emission+cap,s.base.a);
     if is_eye {
-        result = eye(g,s,ctx,tbn,cap);
+        result = eye(g,s,ctx,tbn,cap,occlusion);
         result.color += emission;
     }
     switch params.debug {
@@ -349,7 +426,7 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
         case 2u: { result.color = spec; }
         case 3u: { result.color = cap; }
         case 4u: { result.color = rim; }
-        case 5u: { result.color = select(vec3<f32>(0.0),vec3<f32>(hair),model==specular_hair_band); }
+        case 5u: { result.color = vec3<f32>(hair); }
         case 6u: { result.color = select(vec3<f32>(0.0),result.color,is_eye); }
         case 7u: { result.color = diffuse; }
         case 8u: { result.color = vec3<f32>(0.0); }
@@ -358,6 +435,8 @@ fn shade(g: Geometry,s: Surface,ctx: ShadingContext) -> ShadeResult {
         case 11u: { result.color = scatter; }
         case 12u: { result.color = sheen; }
         case 13u: { result.color = vec3<f32>(1.0-ramp.w); }
+        case 14u: { result.color = strip*gain*blend*spec_mask; }
+        case 15u: { result.color = emission; }
         default: {}
     }
     return result;

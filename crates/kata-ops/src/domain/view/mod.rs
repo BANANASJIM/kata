@@ -86,7 +86,7 @@ pub const RENDER: OpSpec = op(
              widths, msaa: true for four colour samples and filtered steps (on in closeup and gameplay), \
              shadows: {resolution: texels per side, default 2048, set 0 to disable, fringe_follow: blend from head \
              forward toward key, default 0.38}, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
-             sigma in px, strength}}}, or {base: NAME, ...fields to change}; geometry \
+             sigma in px, strength, redistribute: subtract the spread energy from the source, strength 0..1}}}, or {base: NAME, ...fields to change}; geometry \
              nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
              the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
              judging a character, lit by the character lighting",

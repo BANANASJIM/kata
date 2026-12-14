@@ -41,6 +41,11 @@ impl Render {
                     .collect(),
             )
             .expect("frame size");
+            if bloom.redistribute {
+                for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(bright.as_raw()) {
+                    *dst -= src * bloom.strength;
+                }
+            }
             let glow = ::image::imageops::blur(&bright, bloom.sigma);
             for (dst, src) in rgb.as_flattened_mut().iter_mut().zip(glow.as_raw()) {
                 *dst = src.mul_add(bloom.strength, *dst);

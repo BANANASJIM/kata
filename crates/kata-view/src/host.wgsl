@@ -48,13 +48,13 @@ struct KataVertex {
 
 struct KataVarying {
     @builtin(position) clip: vec4<f32>,
-    @location(0) world: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(4) art: vec3<f32>,
-    @location(5) flow: vec2<f32>,
-    @location(6) across: vec3<f32>,
-    @location(7) uv1: vec2<f32>,
+    @location(0) @interpolate(perspective, sample) world: vec3<f32>,
+    @location(1) @interpolate(perspective, sample) normal: vec3<f32>,
+    @location(2) @interpolate(perspective, sample) uv: vec2<f32>,
+    @location(4) @interpolate(perspective, sample) art: vec3<f32>,
+    @location(5) @interpolate(perspective, sample) flow: vec2<f32>,
+    @location(6) @interpolate(perspective, sample) across: vec3<f32>,
+    @location(7) @interpolate(perspective, sample) uv1: vec2<f32>,
     @location(8) width: f32,
     @location(3) @interpolate(flat) part: u32,
 }
