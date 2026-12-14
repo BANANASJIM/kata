@@ -16,7 +16,7 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "system",
-            "{nodes: XYZ, blocks: {name: {cells: positive node quadruples, density, mu, kappa, fiber: XYZ or one XYZ per cell, stretch}}, \
+            "Use {from_mesh: true} to rebuild system and rest pins from the immediately preceding tissue_mesh on every replay. Otherwise {nodes: XYZ, blocks: {name: {cells: positive node quadruples, density, mu, kappa, fiber: XYZ or one XYZ per cell, stretch}}, \
              optional rigid_faces: {name: pinned node triangles to audit against skin}, patches: {name: {faces: paired coincident node triangles, bond, optional clearance_m for oriented contact}}, skin: {level: Catmull-Clark sampling level \
              (0 for linear triangles), tension and area_modulus N/m, bending N m, optional rest_scale (natural length divided by unloaded sample length, defaults to 1, area scales quadratically), bond, optional anchors: rows of [node,weight] per \
              geometric sample (defaults to limit rows on the first tissue nodes), optional contacts: [[sample,sample],gap,k N/m] pairs}, \
@@ -26,7 +26,7 @@ pub const SPEC: OpSpec = op(
         .unit("m, kg, Pa"),
         param(
             "load",
-            "{gravity: XYZ, pins: {structure: [[node,XYZ],...]}, optional fixed_controls: unique skin control indices held at rest, optional start: initial state as in equilibrium, otherwise rest}. \
+            "{gravity: XYZ, pins: {structure: [[node,XYZ],...]} (omit with from_mesh), optional fixed_controls: unique skin control indices held at rest, optional start: initial state as in equilibrium, otherwise rest}. \
              Pins and fixed controls override start.",
         )
         .of(Ty::Object("Load"))
@@ -43,8 +43,29 @@ pub fn run_tissue(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let source = part(tree, path)?;
     let system: Value = args.json("system")?;
     let load: Value = args.json("load")?;
-    let model: System = serde_json::from_value(system.clone()).map_err(input)?;
-    let boundary: Load = serde_json::from_value(load.clone()).map_err(input)?;
+    let (model, boundary) = if system == json!({"from_mesh":true}) {
+        let step = source
+            .top()
+            .filter(|s| s.op == super::section::MESH.name)
+            .ok_or_else(|| input("expected a tissue_mesh step before this solve"))?;
+        let piece = super::section::generate(&step.params)?;
+        let mut resolved = load.clone();
+        let params = resolved.as_object_mut().ok_or_else(|| input("expected load object"))?;
+        if params.contains_key("pins") {
+            return Err(input(
+                "from_mesh supplies rest pins, omit load.pins or pass an explicit system",
+            ));
+        }
+        params.insert("pins".into(), piece.pins);
+        (
+            serde_json::from_value(piece.system).map_err(input)?,
+            serde_json::from_value(resolved).map_err(input)?,
+        )
+    } else {
+        let model: System = serde_json::from_value(system.clone()).map_err(input)?;
+        let boundary: Load = serde_json::from_value(load.clone()).map_err(input)?;
+        (model, boundary)
+    };
     let solution = model.solve(source, &boundary).map_err(input)?;
     let mut mesh = source.clone();
     mesh.positions = solution.positions.into();

@@ -3,6 +3,7 @@
 mod audit;
 mod contact;
 mod cuda;
+pub mod section;
 mod shell;
 mod slide;
 mod solve;
@@ -72,7 +73,7 @@ impl System {
         let (mut x, fixed) = load.initialize(&rest, n)?;
         self.validate_start(&x, &fixed, &scale, &cells)?;
         let (faces, wedges) = self.interfaces(&rest[..n])?;
-        let outer = audit::boundary(&cells)?;
+        let outer = audit::boundary(cells.iter().map(|t| t.ids))?;
         let gravity = DVec3::from(load.gravity);
         let potential = |state: &[DVec3], g: &mut [DVec3]| {
             let mut energy = 0.;
@@ -122,23 +123,7 @@ impl System {
             .collect();
         let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
         let geometry = audit::geometry(&x[..n], &outer, &wedges, &p, &map.triangles, &self.rigid_faces)?;
-        let mut gradient = vec![DVec3::ZERO; x.len()];
-        progress.energy_j = potential(&x, &mut gradient);
-        progress.residual_n = gradient
-            .iter()
-            .zip(&fixed)
-            .filter(|(_, pin)| !**pin)
-            .map(|(v, _)| v.length())
-            .fold(0., f64::max);
-        progress.converged = progress.energy_j.is_finite()
-            && gradient.iter().all(|v| v.is_finite())
-            && progress.residual_n <= self.solver.tolerance_n;
-        let reactions: BTreeMap<_, _> = load
-            .pins
-            .iter()
-            .map(|(name, pins)| (name, pins.iter().map(|&(i, _)| gradient[i]).sum::<DVec3>().to_array()))
-            .collect();
-        let skin_reaction = load.fixed_controls.iter().map(|&i| gradient[n + i]).sum::<DVec3>();
+        let (reactions, skin_reaction) = load.verify(&mut progress, &x, &problem, potential);
         let report = json!({
             "reactions_n": reactions, "skin_reaction_n": skin_reaction.to_array(),
             "geometry": geometry, "cuda":device,
@@ -198,6 +183,37 @@ impl System {
 }
 
 impl Load {
+    fn verify(
+        &self,
+        progress: &mut solve::Progress,
+        x: &[DVec3],
+        problem: &solve::Problem<'_>,
+        potential: impl Fn(&[DVec3], &mut [DVec3]) -> f64,
+    ) -> (BTreeMap<&String, [f64; 3]>, DVec3) {
+        let mut gradient = vec![DVec3::ZERO; x.len()];
+        progress.energy_j = potential(x, &mut gradient);
+        progress.residual_n = gradient
+            .iter()
+            .zip(problem.fixed)
+            .filter(|(_, pin)| !**pin)
+            .map(|(v, _)| v.length())
+            .fold(0., f64::max);
+        progress.converged = progress.energy_j.is_finite()
+            && gradient.iter().all(|v| v.is_finite())
+            && progress.residual_n <= problem.settings.tolerance_n;
+        let reactions: BTreeMap<_, _> = self
+            .pins
+            .iter()
+            .map(|(name, pins)| (name, pins.iter().map(|&(i, _)| gradient[i]).sum::<DVec3>().to_array()))
+            .collect();
+        let skin_reaction = self
+            .fixed_controls
+            .iter()
+            .map(|&i| gradient[problem.mass.len() + i])
+            .sum::<DVec3>();
+        (reactions, skin_reaction)
+    }
+
     fn initialize(&self, rest: &[DVec3], n: usize) -> Result<(Vec<DVec3>, Vec<bool>), String> {
         let mut x = self
             .start

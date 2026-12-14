@@ -3,14 +3,14 @@ use kata_lib::intersect::{Surface, intersecting_faces, self_intersecting_faces, 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-use super::{Tet, contact::Wedge};
+use super::contact::Wedge;
 
 type Face = [usize; 3];
 
-pub fn boundary(cells: &[Tet]) -> Result<Vec<Face>, String> {
+pub fn boundary(cells: impl Iterator<Item = [usize; 4]>) -> Result<Vec<Face>, String> {
     let mut sides = BTreeMap::new();
     for cell in cells {
-        let [a, b, c, d] = cell.ids;
+        let [a, b, c, d] = cell;
         for mut face in [[a, c, b], [a, b, d], [a, d, c], [b, c, d]] {
             let [i, j, k] = face;
             let winding = (i < j) ^ (j < k) ^ (k < i);
@@ -23,7 +23,10 @@ pub fn boundary(cells: &[Tet]) -> Result<Vec<Face>, String> {
             }
         }
     }
-    Ok(sides.into_iter().filter_map(|(f, side)| side.map(|_| f)).collect())
+    Ok(sides
+        .into_iter()
+        .filter_map(|([i, j, k], side)| side.map(|odd| if odd { [i, k, j] } else { [i, j, k] }))
+        .collect())
 }
 
 fn mesh(x: &[DVec3], faces: &[Face]) -> Result<Surface, String> {

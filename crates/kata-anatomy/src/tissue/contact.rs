@@ -11,23 +11,28 @@ pub struct Wedge {
 
 // Sweep the triangle one corner at a time. Ordering by shared edge endpoints
 // makes adjacent prisms choose the same diagonal, even with opposite windings.
-pub fn wedges(a: [usize; 3], b: [usize; 3], area: f64, clearance: f64, compression: f64) -> Vec<Wedge> {
+pub(super) fn prism(a: [usize; 3], b: [usize; 3]) -> [[usize; 4]; 3] {
     let mut order = [0, 1, 2];
     order.sort_unstable_by_key(|&i| a[i].min(b[i]));
     let mut side = a;
-    let mut result = Vec::new();
-    for i in order {
-        if a[i] != b[i] {
-            result.push(Wedge {
-                ids: [a[i], side[(i + 1) % 3], side[(i + 2) % 3], b[i]],
-                area,
-                clearance,
-                compression,
-            });
-            side[i] = b[i];
-        }
-    }
-    result
+    order.map(|i| {
+        let cell = [a[i], side[(i + 1) % 3], side[(i + 2) % 3], b[i]];
+        side[i] = b[i];
+        cell
+    })
+}
+
+pub fn wedges(a: [usize; 3], b: [usize; 3], area: f64, clearance: f64, compression: f64) -> Vec<Wedge> {
+    prism(a, b)
+        .into_iter()
+        .filter(|ids| ids[0] != ids[3])
+        .map(|ids| Wedge {
+            ids,
+            area,
+            clearance,
+            compression,
+        })
+        .collect()
 }
 
 impl Wedge {

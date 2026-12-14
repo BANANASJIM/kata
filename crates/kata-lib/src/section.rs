@@ -23,7 +23,7 @@ pub struct Segment {
 #[derive(Serialize)]
 pub struct Section {
     pub segments: Vec<Segment>,
-    radii: Vec<Vec<f32>>,
+    pub radii: Vec<Vec<f32>>,
 }
 
 /// Half-open cut: a vertex on the plane belongs to the nonnegative side.
