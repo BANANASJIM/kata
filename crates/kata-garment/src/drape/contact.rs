@@ -1,6 +1,7 @@
 //! Offset contact with a divide-and-truncate bound. Rebuild proximity at
 //! each implicit step. The cap applies to total displacement since that
 //! snapshot, including every Gauss-Seidel sweep.
+use super::solve::shared::CONTACT_SHARE;
 use super::{Assembly, Cloth, Collider, Vec3};
 use kata_lib::{
     intersect::{Surface, surface},
@@ -157,10 +158,9 @@ pub(super) fn limits(
     free: &[bool],
     props: &[SurfaceProps],
 ) -> Vec<Limit> {
-    const SHARE: f32 = 0.45; // Two moving features must consume strictly less than the gap.
     let enabled = cloth.self_gap.is_some() || !fixed.is_empty();
     let search = props.iter().map(|p| 2. * p.radius).fold(0., f32::max) + cloth.search;
-    let radius = if enabled { SHARE * search } else { f32::INFINITY };
+    let radius = if enabled { CONTACT_SHARE * search } else { f32::INFINITY };
     let mut limits: Vec<_> = (0..x.len())
         .map(|_| Limit {
             radius,
@@ -189,7 +189,7 @@ pub(super) fn limits(
         let near = closest(ids.map(|i| x[i]), q, shared);
         // Reserve one ulp for adding the displacement in world space.
         // A zero gap cannot safely release either feature to move again.
-        let bound = SHARE.mul_add(near.distance, -near.margin).max(0.);
+        let bound = CONTACT_SHARE.mul_add(near.distance, -near.margin).max(0.);
         if let Some(tris) = shared {
             for i in tris.into_iter().flatten() {
                 limits[i].radius = limits[i].radius.min(bound);

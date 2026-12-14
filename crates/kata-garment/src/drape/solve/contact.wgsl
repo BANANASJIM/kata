@@ -16,7 +16,7 @@ fn staticPair(left: vec4u, right: vec4u, j: u32, other: bool) {
     let b=right.xyz;
     let h=closest(a,b);
     if (h.d>=s.search && !incident(a,b)) { return; }
-    let r=max(0.,0.45*h.d-h.eps);
+    let r=max(0.,CONTACT_SHARE*h.d-h.eps);
     for (var k=0u; k<3u; k++) {
         atomicMin(&heads[a[k]].bound,bitcast<u32>(r));
         if (other) { atomicMin(&heads[b[k]].bound,bitcast<u32>(r)); }
@@ -38,7 +38,7 @@ fn staticPair(left: vec4u, right: vec4u, j: u32, other: bool) {
     }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn contacts(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i>=s.triangles) { return; }
@@ -100,7 +100,7 @@ fn shift(p: vec3f, rule: Rule) -> vec3f {
     }
     return n*max(0.,rule.gap-dot(n,delta));
 }
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn place(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i>=s.cloth || v[i].free==0u) { return; }
@@ -108,12 +108,12 @@ fn place(@builtin(global_invocation_id) id: vec3u) {
     for (var k=0u;k<s.obstacles;k++) { p+=shift(p,rules[k]); }
     x[i]=vec4f(p,0.);
 }
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn velocity(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i<s.cloth) { v[i].velocity=x[i].xyz-v[i].old; }
 }
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn project(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i>=s.cloth || v[i].free==0u) { return; }

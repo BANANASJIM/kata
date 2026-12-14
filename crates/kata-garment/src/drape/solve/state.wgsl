@@ -57,7 +57,7 @@ fn push(i: u32, n: vec3f, b: f32, peer: vec3u, w: vec3f, mu: f32, key: vec2u) {
 }
 
 // Reproducible accumulation and Coulomb projection despite parallel scatter.
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn sortPlanes(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if (i>=s.cloth) { return; }
@@ -81,7 +81,7 @@ fn sortPlanes(@builtin(global_invocation_id) id: vec3u) {
     atomicStore(&heads[i].first,head);
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn beginStep(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if (i==0u) { atomicStore(&heads[s.cloth].first,0u); }
@@ -108,7 +108,7 @@ fn beginStep(@builtin(global_invocation_id) id: vec3u) {
     v[i].load = inertia*v[i].mass + v[i].origin*v[i].guide + v[i].bias;
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn finishStep(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if (i==0u) { atomicAdd(&heads[s.cloth].tick,1u); }
@@ -119,7 +119,7 @@ fn finishStep(@builtin(global_invocation_id) id: vec3u) {
     x[i].w = length(d);
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn press(@builtin(global_invocation_id) id: vec3u) {
     if (id.x>=s.hinges) { return; }
     let h = creases[id.x];
@@ -153,7 +153,7 @@ fn press(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn filterDisplacement(@builtin(global_invocation_id) id: vec3u) {
     let i = id.x;
     if (i>=s.cloth || v[i].free==0u) { return; }

@@ -1,0 +1,199 @@
+mod context;
+mod groups;
+mod layout;
+mod pass;
+mod pipeline;
+mod readback;
+mod shadows;
+mod textures;
+mod uniforms;
+
+use std::ops::Range;
+
+use kata_model::{Material, PartTree};
+use wgpu::util::{BufferInitDescriptor, DeviceExt};
+
+use context::{Context, with_context};
+use groups::material_groups;
+use layout::input_layout;
+use pass::{Buffers, run_pass};
+use pipeline::pipelines;
+use readback::read_images;
+use textures::{load_images, texture_descriptor};
+use uniforms::camera_group;
+
+use crate::Error;
+use crate::draw::{Draw, Mode, crown, schedule};
+use crate::light::{Basis, Lit};
+use crate::program::Program;
+use crate::recipe::{Camera, Options};
+use crate::scene::Scene;
+use crate::vertices::{self, Vertex};
+
+pub use context::Adapter;
+pub use readback::Drawn;
+
+const LINEAR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const ID: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const STENCIL: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+
+pub struct View<'a> {
+    pub camera: &'a Camera,
+    pub lit: &'a Lit,
+    pub head: Basis,
+    pub program: &'a Program,
+    pub size: [u32; 2],
+    pub outline: Option<crate::OutlineScale>,
+    pub shadows: crate::Shadows,
+    pub msaa: bool,
+}
+
+pub fn draw(tree: &PartTree, scene: &Scene, view: &View, options: &Options) -> Result<Drawn, Error> {
+    with_context(options.backend, |context| {
+        draw_with(context, tree, scene, view, options)
+    })
+}
+
+fn draw_with(
+    context: &Context,
+    tree: &PartTree,
+    scene: &Scene,
+    view: &View,
+    options: &Options,
+) -> Result<Drawn, Error> {
+    let View {
+        camera, size, program, ..
+    } = *view;
+    let device = &context.device;
+    let materials: Vec<Option<&Material>> = scene
+        .shown
+        .iter()
+        .map(|part| part.mesh.material.as_ref().and_then(|name| tree.materials.get(name)))
+        .collect();
+    let (active, layouts) = input_layout(device, program, &materials, options.shading.base)?;
+    let commands = schedule(scene, camera, &materials, program);
+    let format = if program.manifest.raw { SURFACE } else { LINEAR };
+    let samples = if view.msaa { 4 } else { 1 };
+    let pipelines = pipelines(device, &layouts, program, &active, &commands, format, samples)?;
+    let camera_group = camera_group(
+        device,
+        &layouts.camera,
+        view,
+        crown(scene, &materials, view.head),
+        camera.matrix(),
+    );
+    let views = load_images(context, tree, scene, &materials, program, options, &active)?;
+    let paths = scene.shown.iter().map(|part| part.path.as_str());
+    let parts = paths.zip(materials.iter().copied());
+    let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
+    let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
+    let attachment = |format| {
+        device.create_texture(&texture_descriptor(
+            size,
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        ))
+    };
+    let textures = [attachment(ID), attachment(SURFACE), attachment(format)];
+    let [id, surface, linear] = textures
+        .each_ref()
+        .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
+    let [r, g, b] = options
+        .shading
+        .background
+        .map(|channel| f64::from(crate::image::decode(channel)));
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let id_clear = wgpu::Color {
+        r: f64::from(u32::MAX),
+        g: f64::from(u32::MAX),
+        b: 0.0,
+        a: 0.0,
+    };
+    let geometry: Vec<_> = (0..materials.len())
+        .map(|part| Draw {
+            part,
+            mode: Mode::Geometry,
+            reference: 0,
+        })
+        .collect();
+    let passes = [
+        (
+            geometry,
+            vec![(&id, id_clear), (&surface, wgpu::Color::TRANSPARENT)],
+            ZBUFFER,
+        ),
+        (commands, vec![(&linear, wgpu::Color { r, g, b, a: 0.0 })], STENCIL),
+    ];
+    let mut scene_buffers = Buffers {
+        shadows: None,
+        vertices: &vertices,
+        indices: &indices,
+        draws: &draws,
+        camera: &camera_group,
+        groups: &groups,
+        pipelines: &pipelines,
+    };
+    let maps = layouts
+        .shadows
+        .as_ref()
+        .map(|layout| shadows::Maps::new(device, layout, view, scene, &materials))
+        .transpose()?;
+    if let Some(maps) = &maps {
+        maps.draw(device, &layouts.camera, view, &mut encoder, &scene_buffers);
+        scene_buffers.shadows = Some(&maps.group);
+    }
+    for (steps, targets, depth) in passes {
+        let multisample = depth == STENCIL && view.msaa;
+        let target = |format| attachment_view(device, size, format, if multisample { samples } else { 1 });
+        let aa = multisample.then(|| target(format));
+        run_pass(
+            &mut encoder,
+            &steps,
+            &targets,
+            &target(depth),
+            &scene_buffers,
+            aa.as_ref(),
+        );
+    }
+    read_images(context, encoder, &textures, size)
+}
+
+fn attachment_view(
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    samples: u32,
+) -> wgpu::TextureView {
+    let mut desc = texture_descriptor(size, format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    desc.sample_count = samples;
+    device
+        .create_texture(&desc)
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn geometry(device: &wgpu::Device, scene: &Scene, hull: bool) -> (wgpu::Buffer, wgpu::Buffer, Vec<(Range<u32>, i32)>) {
+    let mut vertices: Vec<Vertex> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut draws = Vec::new();
+    for part in &scene.shown {
+        let base_vertex = i32::try_from(vertices.len()).expect("vertices fit");
+        let first = u32::try_from(indices.len()).expect("indices fit");
+        vertices::append(&mut vertices, part, hull);
+        indices.extend(part.mesh.indices.as_flattened());
+        draws.push((first..u32::try_from(indices.len()).expect("indices fit"), base_vertex));
+    }
+    let buffer = |contents: &[u8], usage| {
+        device.create_buffer_init(&BufferInitDescriptor {
+            label: None,
+            contents,
+            usage,
+        })
+    };
+    (
+        buffer(bytemuck::cast_slice(&vertices), wgpu::BufferUsages::VERTEX),
+        buffer(bytemuck::cast_slice(&indices), wgpu::BufferUsages::INDEX),
+        draws,
+    )
+}

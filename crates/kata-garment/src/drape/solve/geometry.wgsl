@@ -12,7 +12,7 @@ fn skip(k: u32) -> u32 {
 fn overlaps(a: Box, b: Box, r: f32) -> bool {
     return all(max(a.lo-b.hi,b.lo-a.hi)<=vec3f(r));
 }
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn refit(@builtin(global_invocation_id) id: vec3u) {
     let level = jobs[0];
     if (id.x>=level) { return; }

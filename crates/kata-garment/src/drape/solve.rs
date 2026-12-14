@@ -3,6 +3,7 @@
 mod gpu;
 mod motion;
 mod press;
+pub(super) mod shared;
 use super::{
     Assembly, Collider, Draft, Vec3,
     contact::{self, Limit, Obstacle},

@@ -1,5 +1,6 @@
 //! Animate a welded simulation mesh. Rest shape is the supplied drape.
 //! Solve elasticity by VBD, then impose swept half-spaces in parallel.
+use super::shared::{FAN_ADVANCE, FAN_STEPS, MARGIN};
 use super::{Cloth, Limit, Node, Vec3, colors, contact::closest, curvature, gpu, order};
 use kata_lib::intersect::surface;
 use serde::{Deserialize, Serialize};
@@ -313,17 +314,17 @@ fn check_fan(a: Tri, b: Tri, old: &[Vec3], delta: &[Vec3]) -> bool {
         }
     }
     let mut t = 0.;
-    for _ in 0..16 {
+    for _ in 0..FAN_STEPS {
         let at = |i: usize| old[i] + delta[i] * t;
         let hit = closest(a.map(at), b.map(at), Some([a, b]));
-        let safe = 4.0_f32.mul_add(-hit.margin, hit.distance);
+        let safe = MARGIN.mul_add(-hit.margin, hit.distance);
         if safe > rate * (1. - t) {
             return true;
         }
         if safe <= 0. {
             break;
         }
-        t += 0.9 * safe / rate;
+        t += FAN_ADVANCE * safe / rate;
     }
     false
 }
@@ -353,7 +354,7 @@ impl Step<'_> {
                     continue;
                 }
                 let hit = closest(a.map(|i| self.old[i]), b.map(|i| self.old[i]), None);
-                if hit.distance <= 4. * hit.margin {
+                if hit.distance <= MARGIN * hit.margin {
                     return false;
                 }
                 // A face rotating around a pin can lose separation along
@@ -388,7 +389,7 @@ impl Step<'_> {
                 if verify {
                     let entry = &mut self.lower[usize::from(other.is_some())];
                     *entry = entry.min(lower);
-                    if lower < (0.5 * gap).max(4. * hit.margin) {
+                    if lower < (0.5 * gap).max(MARGIN * hit.margin) {
                         return false;
                     }
                     continue;

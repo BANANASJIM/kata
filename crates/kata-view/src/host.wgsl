@@ -1,6 +1,3 @@
-// view-projection, eye, forward; per light its world direction toward it with its intensity, then its colour;
-// ambient colour; rim colour and power; head frame right, up, forward; light count, perspective flag, near, far;
-// time and seed
 struct KataHost {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
@@ -18,8 +15,6 @@ struct KataHost {
     crown: vec4<f32>,
 }
 
-// base colour factor and opacity; metallic, roughness, ramp start and end; emissive and the toon flag; alpha mode
-// (0 opaque, 1 mask, 2 blend), mask cutoff the opacity a blend texel needs to be picked and the eye multiply flag
 struct KataMaterial {
     base: vec4<f32>,
     pbr: vec4<f32>,

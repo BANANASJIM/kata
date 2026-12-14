@@ -20,12 +20,12 @@ fn checkFan(f: vec3u, g: vec3u) {
         for (var j=0u;j<3u;j++) { rate=max(rate,length(da[i]-db[j])); }
     }
     var t=0.;
-    for (var k=0u;k<16u;k++) {
+    for (var k=0u;k<FAN_STEPS;k++) {
         let h=measure(f,g,a+da*t,b+db*t);
-        let safe=h.d-4.*h.eps;
+        let safe=h.d-MARGIN*h.eps;
         if (safe>rate*(1.-t)) { return; }
         if (safe<=0.) { break; }
-        t+=0.9*safe/rate;
+        t+=FAN_ADVANCE*safe/rate;
     }
     rejectStep();
 }
@@ -51,7 +51,7 @@ fn movingPair(i: u32, j: u32, gap: f32, verify: bool) {
         return;
     }
     let h=closest(f,g);
-    if (h.d<=4.*h.eps) { rejectStep(); return; }
+    if (h.d<=MARGIN*h.eps) { rejectStep(); return; }
     var n=normalize(h.gap);
     var endGap=-largest(-n*endPoints(f))-largest(n*endPoints(g));
     let startGap=-largest(-n*snapshot(f))-largest(n*snapshot(g));
@@ -60,7 +60,7 @@ fn movingPair(i: u32, j: u32, gap: f32, verify: bool) {
     // normal must still separate both endpoints, even after tunnelling.
     if (lower<gap) {
         let end=measure(f,g,endPoints(f),endPoints(g));
-        if (end.d>4.*end.eps) {
+        if (end.d>MARGIN*end.eps) {
             let m=normalize(end.gap);
             let finish=-largest(-m*endPoints(f))-largest(m*endPoints(g));
             let start=-largest(-m*snapshot(f))-largest(m*snapshot(g));
@@ -69,7 +69,7 @@ fn movingPair(i: u32, j: u32, gap: f32, verify: bool) {
         }
     }
     if (verify) {
-        if (!(lower>=max(4.*h.eps,0.5*gap))) { rejectStep(); return; }
+        if (!(lower>=max(MARGIN*h.eps,0.5*gap))) { rejectStep(); return; }
         // Invert the nonnegative float's bits so zeroed atomicMax records
         // a minimum. Unvisited boxes have separation greater than gap.
         let inverted=~bitcast<u32>(lower);
@@ -82,7 +82,7 @@ fn movingPair(i: u32, j: u32, gap: f32, verify: bool) {
     }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn swept(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i>=s.triangles) { return; }
@@ -99,7 +99,7 @@ fn swept(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn resetProjection(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i==0u) { atomicStore(&heads[s.cloth].first,0u); }
@@ -109,7 +109,7 @@ fn resetProjection(@builtin(global_invocation_id) id: vec3u) {
 
 // Jacobi: take the deepest violated plane, not the sum over triangles
 // (otherwise tessellation changes the impulse). Refresh swept boxes next.
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn correct(@builtin(global_invocation_id) id: vec3u) {
     let i=id.x;
     if (i>=s.cloth) { return; }

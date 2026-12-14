@@ -1,5 +1,6 @@
 //! Fixed topology and one command stream per bake. In particular, neither
 //! broad phase sizes nor convergence require a host-visible counter per step.
+use super::shared::{CONTACT_SHARE, WORKGROUP, prelude};
 use super::{Cloth, Collider, Node, Vec3, press::Hinge};
 use crate::fit::Side;
 use serde::{Deserialize, Serialize};
@@ -42,13 +43,15 @@ fn init() -> Result<Context, String> {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cloth VBD"),
         source: wgpu::ShaderSource::Wgsl(
-            concat!(
+            [
+                &prelude(),
                 include_str!("state.wgsl"),
                 include_str!("geometry.wgsl"),
                 include_str!("contact.wgsl"),
                 include_str!("vbd.wgsl"),
                 include_str!("motion.wgsl"),
-            )
+            ]
+            .concat()
             .into(),
         ),
     });
@@ -176,7 +179,7 @@ impl Context {
     }
 
     fn dispatch(&self, name: &str, count: usize, jobs: &[u32], buffers: &[Buffer]) -> Result<Dispatch<'_>, String> {
-        let count = num(count).div_ceil(64);
+        let count = num(count).div_ceil(WORKGROUP);
         if count > self.device.limits().max_compute_workgroups_per_dimension {
             return Err("cloth dispatch too large for adapter".into());
         }
@@ -383,7 +386,7 @@ impl Scene<'_> {
         let active = c.self_gap.is_some() || !data.rules.is_empty();
         let search = c.search + self.nodes.iter().map(|n| 2. * n.surface.radius).fold(0., f32::max);
         let radius = if active && self.motion.is_none() {
-            0.45 * search
+            CONTACT_SHARE * search
         } else {
             f32::MAX
         };

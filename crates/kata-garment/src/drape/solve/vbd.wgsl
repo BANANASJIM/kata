@@ -4,7 +4,7 @@ fn outer(n: vec3f, k: f32) -> mat3x3f {
     return mat3x3f(n*v.x,n*v.y,n*v.z);
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(WORKGROUP)
 fn sweep(@builtin(global_invocation_id) invocation: vec3u) {
     if (invocation.x >= arrayLength(&jobs)) { return; }
     let i = jobs[invocation.x];

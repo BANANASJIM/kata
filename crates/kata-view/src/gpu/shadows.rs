@@ -2,9 +2,10 @@
 //! Fit to evaluated geometry, independent of the viewing window and its crop.
 use glam::{Mat4, Vec3};
 
-use super::{
-    Buffers, Draw, Error, Material, Mode, Scene, View, ZBUFFER, camera_group, run_pass, texture_descriptor, uniform,
-};
+use super::pass::{Buffers, run_pass};
+use super::textures::texture_descriptor;
+use super::uniforms::{camera_group, uniform};
+use super::{Draw, Error, Material, Mode, Scene, View, ZBUFFER};
 use crate::draw::{hair, value};
 
 pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -168,7 +169,7 @@ impl Maps {
             values.extend(layer.clip.to_cols_array());
             values.extend(layer.scale);
         }
-        let buffer = uniform(device, &values);
+        let buffer = uniform(device, bytemuck::cast_slice(&values));
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("character shadows"),
