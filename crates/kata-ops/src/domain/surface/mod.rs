@@ -3,6 +3,7 @@ mod curve;
 mod loft;
 mod offset;
 mod patch;
+mod relief;
 mod strip;
 mod subd;
 
@@ -364,6 +365,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(curve::SAMPLE, curve::run_sample),
         crate::Op::new(curve::FIT, curve::run_fit),
         crate::Op::new(loft::BASIS, loft::run_basis),
+        crate::Op::new(relief::SPEC, relief::run_relief),
         crate::Op::new(loft::LOFT, loft::run_loft),
         crate::Op::new(offset::OFFSET, offset::run_offset),
         crate::Op::new(offset::SHELL, offset::run_shell),

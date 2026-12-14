@@ -11,13 +11,14 @@ mod skull;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, recipe};
 use design::{Design, Head};
+use kata_lib::loft::step;
 use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, OpSpec, Ty};
 use serde_json::json;
 
 pub(super) const SPEC: OpSpec = op(
     "head_surface_spec",
     "Read the head version, control defaults, skull sections, volume centers and spreads [u,v,sigma_u,sigma_v], \
-     aperture counts, radial spline grids and cage layout in design mm.",
+     aperture counts, radial spline grids and cage layout in design mm. Use relief and ears.relief with surface_relief.",
     &[],
     &[],
 )
@@ -35,7 +36,9 @@ pub(super) const SHAPE: OpSpec = op(
         param(
             "derivatives",
             "Include sparse radial rows [column, weight], names, chart [u,v] and ray directions at limit \
-             stations of the base skin (before appended ear points). A design mm changes the limit in meters by ray * weight * scale / 1000.",
+             stations of the base skin (before appended ear points). A design mm changes the limit in meters by ray * weight * scale / 1000. \
+             For ears, construction gives a surface_loft patch per side in local meters. Multiply rows by row_scale and add center_m. \
+             The first row shares the skin before limit inversion.",
         )
         .of(Ty::Bool)
         .keyword()
@@ -64,6 +67,9 @@ pub(super) fn run_spec(_: &Args<'_>) -> Result<Out, Error> {
     let head: Head = serde_json::from_value(spec.clone()).expect("bundled head");
     spec["ears"] = pinna::specification()?;
     spec["controls"] = json!(head.defaults());
+    for (name, shape) in &head.volumes {
+        spec["relief"][name] = json!({"point":shape,"mirror":head.skull.is_some()});
+    }
     Ok(Out::json(&spec))
 }
 
@@ -82,7 +88,11 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
     let scale = controls["scale"] / f64::from(MM_PER_M);
     let mut net = layout::Net::build(&head, &controls, pinnae.map(|(p, e)| p.window(e)));
     let mut skin = skin::Skin::build(&head, &net, &controls);
-    let patches = pinnae.map(|(p, e)| ears::attach(&mut net, &mut skin.points, e, p));
+    let derivatives = args.json_opt("derivatives")?.unwrap_or_default();
+    let (patches, construction) = pinnae
+        .map(|(p, e)| ears::attach(&mut net, &mut skin.points, e, p, scale, derivatives))
+        .transpose()?
+        .unwrap_or_default();
     let mut mesh = mesh::build(&head.layout, &net, &skin.points, scale);
     let (cage, error) =
         kata_lib::subd::interpolate(&mut mesh, head.layout.inverse_steps, net.uv.len()).map_err(input)?;
@@ -104,7 +114,10 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
         .with("vault_contacts", skin.contacts)
         .with("landmarks_mm", landmarks)
         .with("interpolation_max_m", error);
-    if args.json_opt("derivatives")?.unwrap_or_default() {
+    if derivatives {
+        if !construction.is_null() {
+            receipt = receipt.with("construction", construction);
+        }
         receipt = receipt.with(
             "basis",
             json!({"names":skin.names,"rows":skin.rows,
@@ -113,11 +126,6 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
         );
     }
     Ok(Out::edit(receipt.into_edit(value)))
-}
-
-fn step(a: f64, b: f64, x: f64) -> f64 {
-    let t = ((x - a) / (b - a)).clamp(0., 1.);
-    t * t * t.mul_add(-2., 3.)
 }
 
 pub(super) fn parameters(

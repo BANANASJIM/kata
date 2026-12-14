@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use kata_lib::loft::Grid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -18,13 +19,6 @@ pub(super) struct Head {
     pub prior: Prior,
     pub fields: BTreeMap<String, Grid>,
     pub curves: BTreeMap<String, Curve>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct Grid {
-    pub u: Vec<f64>,
-    pub v: Vec<f64>,
-    pub support: Option<[f64; 6]>,
 }
 
 #[derive(Deserialize)]
@@ -78,13 +72,6 @@ pub(super) struct Design {
     controls: Controls,
     #[serde(default)]
     layers: Vec<Controls>,
-}
-
-impl Grid {
-    pub fn names(&self, name: &str) -> impl Iterator<Item = String> {
-        let width = self.u.len();
-        (0..width * self.v.len()).map(move |i| format!("{name}.{}.{}", i / width, i % width))
-    }
 }
 
 impl Curve {

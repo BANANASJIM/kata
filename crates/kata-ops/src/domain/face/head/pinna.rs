@@ -1,7 +1,10 @@
 use super::{design::Controls, step};
 use crate::{Error, bundled, input};
 use glam::{DVec2, DVec3};
-use kata_lib::loft;
+use kata_lib::{
+    loft,
+    subd::{curve::Curve, relief::Ridge},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,20 +44,35 @@ pub(super) struct Profile {
     crown: Crown,
     pub join: Vec<[f64; 2]>,
     pub roll: Vec<[f64; 2]>,
-    detail: Vec<f64>,
+    #[serde(deserialize_with = "detail_grid")]
+    detail: loft::Grid,
     helix: [f64; 2],
-    ridges: BTreeMap<String, Vec<[f64; 2]>>,
-    spreads: Controls,
+    relief: BTreeMap<String, Ridge>,
     pub marks: BTreeMap<String, [f64; 2]>,
 }
 
+fn detail_grid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<loft::Grid, D::Error> {
+    let knots = Vec::<f64>::deserialize(d)?;
+    Ok(loft::Grid {
+        u: loft::Axis::Open(knots.clone()),
+        v: knots,
+        support: None,
+    })
+}
+
 pub(super) fn specification() -> Result<Value, Error> {
-    bundled("ear", DATA)
+    let mut spec: Value = bundled("ear", DATA)?;
+    let ridges: BTreeMap<String, Vec<[f64; 2]>> = crate::typed("ridges", &spec["ridges"])?;
+    for (name, line) in ridges {
+        let curve = Curve::polyline(line.into_iter().map(|[u, v]| DVec3::new(u, v, 0.)), false);
+        spec["relief"][&name] = serde_json::json!({"curve":curve,"sigma":spec["spreads"][&name]});
+    }
+    Ok(spec)
 }
 
 impl Ears {
     pub fn resolve(&mut self) -> Result<Profile, Error> {
-        let profile: Profile = bundled("ear", DATA)?;
+        let profile: Profile = crate::typed("ear", &specification()?)?;
         let mut controls = profile.mount(self).controls.clone();
         for (key, &value) in &self.controls {
             *controls
@@ -64,7 +82,7 @@ impl Ears {
         if ["width", "height", "thickness"].iter().any(|&k| controls[k] <= 0.) {
             return Err(input("ear dimensions must be positive"));
         }
-        if !self.detail.is_empty() && self.detail.len() != profile.detail.len().pow(2) {
+        if !self.detail.is_empty() && self.detail.len() != profile.detail.width().pow(2) {
             return Err(input("ear detail needs one xyz offset per tensor station"));
         }
         self.controls = controls;
@@ -91,28 +109,15 @@ impl Profile {
 
     fn relief(&self, c: &Controls, p: DVec2, rim: f64) -> f64 {
         let mut h = c["helix"] * rim;
-        for (key, line) in &self.ridges {
-            let d = line
-                .windows(2)
-                .map(|pair| {
-                    let a = DVec2::from_array(pair[0]);
-                    let v = DVec2::from_array(pair[1]) - a;
-                    let r = p - a;
-                    (r - v * (r.dot(v) / v.length_squared()).clamp(0., 1.)).length_squared()
-                })
-                .fold(f64::INFINITY, f64::min);
+        for (key, line) in &self.relief {
             let gain = match key.as_str() {
                 "crus" => c["antihelix"],
                 "concha" => -c["concha"],
                 _ => c[key],
             };
-            h = gain.mul_add((-0.5 * d / self.spreads[key].powi(2)).exp(), h);
+            h = gain.mul_add(line.weight(p.to_array()), h);
         }
         h
-    }
-
-    pub fn weight(&self, p: DVec2) -> Vec<(usize, f64)> {
-        loft::tensor(&self.detail, &self.detail, p.to_array())
     }
 
     pub fn sample(&self, ear: &Ears, unit: DVec2, [a, b]: [f64; 2]) -> (DVec3, DVec2) {
@@ -150,7 +155,7 @@ impl Profile {
             )
         };
         if !ear.detail.is_empty() {
-            for (i, w) in self.weight(uv) {
+            for (i, w) in self.detail.row(uv.to_array()) {
                 point += DVec3::from_array(ear.detail[i]) * w;
             }
         }

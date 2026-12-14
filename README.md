@@ -141,9 +141,26 @@ print(kata.intersecting_faces(skin.positions, skin.indices, touch=0)["crossing"]
 - The derivative receipt describes the radial fine controls at fixed shape and opening curves. For column `j`, sum the weights with that index in `basis["rows"][i]`. Multiply by `basis["rays"][i]` and `scale` to obtain the XYZ change in mm per unit at limit station `i`. Those stations come first in the evaluated skin. The separate `subd_evaluate(..., derivatives=True)` Jacobian maps cage edits to all skin samples.
 - A local `head_surface_preset` is a JSON design. Supply sparse layers in order. The last value wins and the receipt numbers the base controls as writer zero. Save `head.receipt["design"]` for a resolved preset. Keep final point edits on the cage with `with_part`. Change a dimension with `kata.revise(edited, "head.face", "head_surface#0", {"design": {"controls": {"eye.width": 42}}})`. Check the replay for orphans and inspect the cage and skin for crossings after combining controls.
 
+### Inspecting the nose and ears
+
+The head uses the same chart fields and named sections as other surfaces. Pass `derivatives=True` to get the skin coordinates and local ear patches. For the current head version, this reads the same nose weights and rebuilds the left ear sleeve from the example above.
+
+```python
+uv = [[abs(u), v] for u, v in head.receipt["basis"]["uv"]]
+profile = kata.surface_basis(**spec["fields"]["profile"], points=uv)
+tip = kata.surface_relief({"tip": spec["relief"]["nose.tip"]}, uv)["tip"]
+ear = head.receipt["construction"]["ear.L"]
+sleeve = kata.surface_loft(kata.Character(), "ear.L", ear["loft"])
+ridges = kata.surface_relief(spec["ears"]["relief"], head.receipt["ears"]["ear.L"]["uv"])
+```
+
+- The profile rows use local column numbers, starting at `profile.0.0`. Multiply radial weights by the skin rays and scale. The head also applies the skull floor. Check `vault_contacts` before using a local derivative.
+- `surface_relief` returns unit-amplitude Gaussian weights per name. A point takes `[u, v, sigma_u, sigma_v]`, with optional `mirror` about u = 0. A ridge takes a linear structure curve with controls `[u, v, 0]` and a positive `sigma` in the same chart. The head applies the anatomical gains separately.
+- Each ear loft uses local meters. Multiply each row by the corresponding `row_scale` and add `center_m`. The first ring shares the head's skin stations before limit inversion. Subsequent rows map to the corresponding cage rings. The head handles winding and closes the inner disk. The exported patch is a snapshot. Revise the head's design to change the attached ear.
+
 ### Lofting other patches
 
-`surface_basis(u, v, points)` gives sparse rows for fitting or evaluating the same cubic interpolation as `surface_loft`. Open sections use increasing knots. Pass an integer pole count for periodic sections and sample one turn without repeating the seam. Rows and columns are increasing sample coordinates. Changing the density preserves the IDs of retained samples. The cage vertices lie on the loft. Subdivision of that cage can change the shape.
+`surface_basis(u, v, points)` gives sparse rows for fitting or evaluating the same cubic interpolation as `surface_loft`. Open sections use increasing knots. Optional `support=[u_full, u_end, v_start, v_full, v_fade, v_end]` tapers the weights smoothly to zero along high u and both ends of v. Pass an integer pole count for periodic sections and sample one turn without repeating the seam. Rows and columns are increasing sample coordinates. Changing the density preserves the IDs of retained samples. The cage vertices lie on the loft. Subdivision of that cage can change the shape.
 
 ```python
 patch = {
@@ -227,7 +244,7 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 ```
 
 - Use increasing normalized `columns` (u) and `rows` (v), including 0 and 1. Omit 1 on each closed axis. U tangent cross V tangent faces out. Optional `alignment` maps a curve name to `{"marks": {"bend": [0.4, 0.5]}, "reverse": True, "phase": 0.25}`. Interior mark pairs map increasing patch to curve parameters before reversal and closed seam shift in turns. Marks are independent of the sample grid.
-- `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. `surface_coons` takes four open curve names with `bottom` and `top` running along u, `left` and `right` along v. Incompatible corners fail before a mesh is built.
+- `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. Set `ruled=True` to interpolate linearly between each adjacent pair of named sections, including unevenly spaced sections. `surface_coons` takes four open curve names with `bottom` and `top` running along u, `left` and `right` along v. Incompatible corners fail before a mesh is built.
 - `surface_sweep` transports a local profile along the rail with double reflection. The initial frame uses `across` projected perpendicular to the tangent, tangent cross across, and tangent. Optional `law` rows give v, X scale, Y scale and twist in degrees. A closed rail distributes residual roll by length and requires matching scales and twist modulo a turn.
 - `surface_blend` uses four section names in order, `before`, `start`, `end`, `after`. Two positive `scales` multiply the local gap for the Hermite tangent lengths. The support curves specify the incoming and outgoing directions. Check `join` for gaps, estimated normal angles from the first half strip and undefined samples.
 - Default `space="cage"` places controls on the design. Use `"limit"` to solve for a cage interpolating the design at the given stations. The patch receipt separates those errors from the full level-one grid including half steps, with boundary distances in mm, section curvature in inverse mm and cage crossings. Replay notes describe the rebuilt step. Run `surface_inspect` on the final grid after hand edits. Retain edited row and column coordinates when resampling to keep their IDs.

@@ -11,6 +11,7 @@ mod fit;
 pub mod guide;
 mod interpolate;
 pub mod patch;
+pub mod relief;
 mod solve;
 mod view;
 
@@ -398,6 +399,18 @@ pub fn cage(points: &[[f32; 3]], columns: usize, closed: bool) -> Result<Mesh, S
     grid(points, columns, closed, false)
 }
 
+/// Local indices, row major. Consumers can bind a border to an existing loop.
+pub fn quads(columns: usize, rows: usize, closed: bool, wrap_rows: bool) -> impl Iterator<Item = [usize; 4]> {
+    (0..rows.saturating_sub(usize::from(!wrap_rows))).flat_map(move |r| {
+        (0..columns.saturating_sub(usize::from(!closed))).map(move |i| {
+            let j = (i + 1) % columns;
+            let a = r * columns;
+            let b = ((r + 1) % rows) * columns;
+            [a + i, a + j, b + j, b + i]
+        })
+    })
+}
+
 fn grid(points: &[[f32; 3]], columns: usize, closed: bool, wrap_rows: bool) -> Result<Mesh, String> {
     if columns < if closed { 3 } else { 2 }
         || !points.len().is_multiple_of(columns)
@@ -408,16 +421,11 @@ fn grid(points: &[[f32; 3]], columns: usize, closed: bool, wrap_rows: bool) -> R
     if points.iter().flatten().any(|x| !x.is_finite()) {
         return Err("cage rows must contain finite points".into());
     }
-    let size = u32::try_from(points.len()).map_err(|e| e.to_string())?;
-    let width = u32::try_from(columns).map_err(|e| e.to_string())?;
+    u32::try_from(points.len()).map_err(|e| e.to_string())?;
     let mut triangles = Vec::new();
-    for r in (0..if wrap_rows { size } else { size - width }).step_by(columns) {
-        for c in 0..width - u32::from(!closed) {
-            let a = r + c;
-            let b = r + (c + 1) % width;
-            let next = |i: u32| if r + width == size { i - r } else { i + width };
-            triangles.extend([[a, b, next(b)], [a, next(b), next(a)]]);
-        }
+    for face in quads(columns, points.len() / columns, closed, wrap_rows) {
+        let [a, b, c, d] = face.map(|i| u32::try_from(i).expect("checked grid size"));
+        triangles.extend([[a, b, c], [a, c, d]]);
     }
     Ok(Mesh {
         positions: points.to_vec().into(),

@@ -1,5 +1,84 @@
 //! Sparse tensor-product interpolation between nonuniform cross sections.
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Axis {
+    Open(Vec<f64>),
+    Ring(usize),
+}
+
+pub fn check(axis: &[f64], name: &str) -> Result<(), String> {
+    if axis.len() < 2 || axis.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(format!("{name} needs at least two strictly increasing stations"));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Grid {
+    pub u: Axis,
+    pub v: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support: Option<[f64; 6]>,
+}
+
+#[must_use]
+pub fn step(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * t.mul_add(-2., 3.)
+}
+
+impl Grid {
+    #[must_use]
+    pub const fn width(&self) -> usize {
+        match &self.u {
+            Axis::Open(axis) => axis.len(),
+            Axis::Ring(n) => *n,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        check(&self.v, "v")?;
+        match &self.u {
+            Axis::Open(u) => check(u, "u")?,
+            Axis::Ring(n) if *n >= 3 && u32::try_from(*n).is_ok() => {}
+            Axis::Ring(_) => return Err("u needs at least three poles in a ring addressable by u32".into()),
+        }
+        if let Some([a, b, c, d, e, f]) = self.support
+            && (matches!(self.u, Axis::Ring(_)) || a >= b || c >= d || d > e || e >= f)
+        {
+            return Err("support needs an open u axis, u_full < u_end and v_start < v_full <= v_fade < v_end".into());
+        }
+        Ok(())
+    }
+
+    pub fn names(&self, name: &str) -> impl Iterator<Item = String> {
+        let width = self.width();
+        (0..width * self.v.len()).map(move |i| format!("{name}.{}.{}", i / width, i % width))
+    }
+
+    #[must_use]
+    pub fn row(&self, [x, y]: [f64; 2]) -> Vec<(usize, f64)> {
+        let gain = self
+            .support
+            .map_or(1., |[a, b, c, d, e, f]| step(b, a, x) * step(c, d, y) * step(f, e, y));
+        if gain == 0. {
+            return Vec::new();
+        }
+        let rows = section(&self.v, y);
+        let mut weights = match &self.u {
+            Axis::Open(u) => product(&section(u, x), &rows, u.len()),
+            Axis::Ring(n) => product(&periodic(x, *n), &rows, *n),
+        };
+        for (_, w) in &mut weights {
+            *w *= gain;
+        }
+        weights
+    }
+}
+
 /// Cubic Hermite segments with centered secants and stationary ends.
 #[must_use]
 pub fn section(knots: &[f64], x: f64) -> Vec<(usize, f64)> {
@@ -35,13 +114,7 @@ pub(crate) fn hermite(knots: &[f64], x: f64, end_secants: bool) -> Vec<(usize, f
     weights
 }
 
-#[must_use]
-pub fn tensor(u: &[f64], v: &[f64], point: [f64; 2]) -> Vec<(usize, f64)> {
-    product(&section(u, point[0]), &section(v, point[1]), u.len())
-}
-
-#[must_use]
-pub fn product(columns: &[(usize, f64)], rows: &[(usize, f64)], width: usize) -> Vec<(usize, f64)> {
+fn product(columns: &[(usize, f64)], rows: &[(usize, f64)], width: usize) -> Vec<(usize, f64)> {
     rows.iter()
         .flat_map(|&(j, b)| columns.iter().map(move |&(i, a)| (j * width + i, a * b)))
         .collect()

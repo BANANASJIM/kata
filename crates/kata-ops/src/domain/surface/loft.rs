@@ -1,6 +1,7 @@
 use glam::DVec3;
 use kata_lib::{
-    loft, subd,
+    loft::{self, Axis, Grid},
+    subd,
     subd::patch::{identify, station},
 };
 use kata_model::{EDIT_TY, OpSpec, Ty};
@@ -14,7 +15,7 @@ pub(super) const BASIS: OpSpec = op(
     "surface_basis",
     "Evaluate a bicubic loft at paired coordinates. Each row lists [column, weight] for a weighted sum of \
      scalar or XYZ controls flattened with u varying fastest. Centered secant slopes inside, zero slope \
-     and constant extension at the ends. A periodic section uses a uniform cubic B-spline.",
+     and constant extension at the ends before any support taper. A periodic section uses a uniform cubic B-spline.",
     &[
         param(
             "u",
@@ -28,6 +29,15 @@ pub(super) const BASIS: OpSpec = op(
         param("points", "Sample pairs [u, v]. A closed section uses u in turns.")
             .of(Ty::List(&Ty::Tuple(&[Ty::Float, Ty::Float])))
             .unit("u, v"),
+        param(
+            "support",
+            "Optional open-chart taper [u_full, u_end, v_start, v_full, v_fade, v_end]. \
+             Rows fade to zero beyond the full span.",
+        )
+        .of(Ty::List(&Ty::Float))
+        .unit("u, v")
+        .keyword()
+        .optional(),
     ],
     &[],
 )
@@ -37,16 +47,16 @@ pub(super) const BASIS: OpSpec = op(
 
 pub(super) const LOFT: OpSpec = op(
     "surface_loft",
-    "Sample corresponding cubic sections into a quad cage. Column tangent cross row tangent faces out. \
+    "Loft corresponding sections into a quad cage. Column tangent cross row tangent faces out. \
      Rebuild the same surface at different sampling densities. Use surface_basis to fit the poles.",
     &[
         CHARACTER,
         PATH,
         param(
             "patch",
-            "Object with u, v as in surface_basis, poles [len(v), width, 3] in meters, columns \
+            "Object with u, v and optional support as in surface_basis, poles [len(v), width, 3] in meters, columns \
              and rows giving the u and v sample stations. Omit the repeated seam on a closed section. \
-             Or curves {name: Curve or {path, step, optional curve}}, sections {name: v}, optional guides {name: u}. \
+             Or curves {name: Curve or {path, step, optional curve}}, sections {name: v}, optional guides {name: u}. Use ruled=true for linear interpolation between sections. \
              Use increasing columns and rows from 0 to 1, omitting 1 on closed axes. Optional alignment {name: {reverse, \
              phase, marks: {label: [patch_t, curve_t]}}}. space is cage or limit (inverse Catmark). \
              Optional fairness {strength, max_error_m, keep?: [bottom/top/left/right]} smooths cage strips within a station and half-step limit tolerance.",
@@ -60,54 +70,22 @@ pub(super) const LOFT: OpSpec = op(
 .errors(&["invalid_input"])
 .examples(&["skin = kata.surface_loft(character, 'ear.L', patch)"]);
 
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum Axis {
-    Open(Vec<f64>),
-    Ring(usize),
-}
-
-fn check(axis: &[f64], name: &str) -> Result<(), Error> {
-    if axis.len() < 2 || axis.windows(2).any(|w| w[1] <= w[0]) {
-        return Err(input(format!("{name} needs at least two strictly increasing stations")));
-    }
-    Ok(())
-}
-
-impl Axis {
-    fn width(&self, v: &[f64]) -> Result<usize, Error> {
-        check(v, "v")?;
-        match self {
-            Self::Open(axis) => {
-                check(axis, "u")?;
-                Ok(axis.len())
-            }
-            Self::Ring(n) if *n >= 3 && u32::try_from(*n).is_ok() => Ok(*n),
-            Self::Ring(_) => Err(input("u needs at least three poles in a ring addressable by u32")),
-        }
-    }
-
-    fn row(&self, v: &[f64], p: [f64; 2]) -> Vec<(usize, f64)> {
-        match self {
-            Self::Open(u) => loft::tensor(u, v, p),
-            Self::Ring(n) => loft::product(&loft::periodic(p[0], *n), &loft::section(v, p[1]), *n),
-        }
-    }
-}
-
 pub(super) fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
-    let u: Axis = args.json("u")?;
-    let v: Vec<f64> = args.json("v")?;
-    u.width(&v)?;
+    let grid = Grid {
+        u: args.json("u")?,
+        v: args.json("v")?,
+        support: args.json_opt("support")?,
+    };
+    grid.validate().map_err(input)?;
     let points: Vec<[f64; 2]> = args.json("points")?;
-    Ok(Out::json(&points.into_iter().map(|p| u.row(&v, p)).collect::<Vec<_>>()))
+    Ok(Out::json(&points.into_iter().map(|p| grid.row(p)).collect::<Vec<_>>()))
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Patch {
-    u: Axis,
-    v: Vec<f64>,
+    #[serde(flatten)]
+    grid: Grid,
     poles: Vec<Vec<[f64; 3]>>,
     columns: Vec<f64>,
     rows: Vec<f64>,
@@ -121,16 +99,17 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
         return super::patch::generate(args, &LOFT, &raw);
     }
     let patch: Patch = crate::typed("patch", &raw)?;
-    let width = patch.u.width(&patch.v)?;
-    if patch.poles.len() != patch.v.len() || patch.poles.iter().any(|r| r.len() != width) {
+    patch.grid.validate().map_err(input)?;
+    let width = patch.grid.width();
+    if patch.poles.len() != patch.grid.v.len() || patch.poles.iter().any(|r| r.len() != width) {
         return Err(input(format!(
             "expected poles [{}, {width}, 3] in meters",
-            patch.v.len()
+            patch.grid.v.len()
         )));
     }
-    check(&patch.columns, "columns")?;
-    check(&patch.rows, "rows")?;
-    let closed = matches!(patch.u, Axis::Ring(_));
+    loft::check(&patch.columns, "columns").map_err(input)?;
+    loft::check(&patch.rows, "rows").map_err(input)?;
+    let closed = matches!(patch.grid.u, Axis::Ring(_));
     if closed && patch.columns[patch.columns.len() - 1] - patch.columns[0] >= 1. {
         return Err(input("closed columns must span less than one turn"));
     }
@@ -138,8 +117,8 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
     for &v in &patch.rows {
         for &u in &patch.columns {
             let point: DVec3 = patch
-                .u
-                .row(&patch.v, [u, v])
+                .grid
+                .row([u, v])
                 .into_iter()
                 .map(|(k, w)| DVec3::from_array(patch.poles[k / width][k % width]) * w)
                 .sum();
@@ -161,12 +140,13 @@ pub(super) fn parameters(
     _: &[&str],
 ) -> Result<Vec<recipe::replay::Parameter>, Error> {
     let patch: Patch = crate::typed("patch", &step.params["patch"])?;
-    let width = patch.u.width(&patch.v)?;
+    patch.grid.validate().map_err(input)?;
+    let width = patch.grid.width();
     let mut poles = std::collections::BTreeSet::new();
     for &v in &patch.rows {
         for &u in &patch.columns {
             if support.iter().any(|&(id, w)| w != 0. && id == station(u, v)) {
-                for (index, w) in patch.u.row(&patch.v, [u, v]) {
+                for (index, w) in patch.grid.row([u, v]) {
                     if w != 0. {
                         poles.insert(index);
                     }

@@ -26,7 +26,7 @@ pub struct Curve {
 pub struct Path<'a> {
     curve: &'a Curve,
     knots: Vec<f64>,
-    points: Vec<DVec3>,
+    pub(super) points: Vec<DVec3>,
 }
 
 pub fn chord(points: &[[f64; 3]], closed: bool) -> Result<Vec<f64>, String> {
@@ -56,6 +56,23 @@ pub fn chord(points: &[[f64; 3]], closed: bool) -> Result<Vec<f64>, String> {
 }
 
 impl Curve {
+    #[must_use]
+    pub fn polyline(points: impl IntoIterator<Item = DVec3>, closed: bool) -> Self {
+        let (mut order, mut controls) = (Vec::new(), BTreeMap::new());
+        for (i, p) in points.into_iter().enumerate() {
+            let name = i.to_string();
+            controls.insert(name.clone(), p.to_array());
+            order.push(name);
+        }
+        Self {
+            order,
+            controls,
+            closed,
+            linear: true,
+            tangents: None,
+        }
+    }
+
     pub fn path(&self) -> Result<Path<'_>, String> {
         if self.tangents.is_some() && (self.closed || self.linear) {
             return Err("end tangents require an open cubic curve".into());
@@ -88,25 +105,33 @@ impl Curve {
     }
 }
 
+pub(super) fn project_segment(relative: DVec3, edge: DVec3) -> DVec3 {
+    edge * (relative.dot(edge) / edge.length_squared().max(f64::MIN_POSITIVE)).clamp(0., 1.)
+}
+
+pub(super) fn linear(knots: &[f64], t: f64, count: usize) -> Row {
+    let i = span(knots, t);
+    let f = (t - knots[i]) / (knots[i + 1] - knots[i]);
+    vec![(i, 1. - f), ((i + 1) % count, f)]
+}
+
+fn span(knots: &[f64], t: f64) -> usize {
+    knots
+        .partition_point(|&k| k <= t)
+        .saturating_sub(1)
+        .min(knots.len() - 2)
+}
+
 impl Path<'_> {
     #[must_use]
     pub fn row(&self, t: f64) -> Row {
         if self.curve.linear {
-            let i = self.span(t);
-            let f = (t - self.knots[i]) / (self.knots[i + 1] - self.knots[i]);
-            vec![(i, 1. - f), ((i + 1) % self.points.len(), f)]
+            linear(&self.knots, t, self.points.len())
         } else if self.curve.closed {
             super::blend([(1., &loft::periodic(t, self.points.len()).to_vec())])
         } else {
             loft::section(&self.knots, t)
         }
-    }
-
-    fn span(&self, t: f64) -> usize {
-        self.knots
-            .partition_point(|&k| k <= t)
-            .saturating_sub(1)
-            .min(self.knots.len() - 2)
     }
 
     fn offset(&self, t: f64) -> DVec3 {
@@ -142,7 +167,7 @@ impl Path<'_> {
 
     #[must_use]
     pub fn direction(&self, t: f64) -> DVec3 {
-        let (d, dd) = self.derivatives(self.span(t), t);
+        let (d, dd) = self.derivatives(span(&self.knots, t), t);
         if self.curve.tangents.is_none() && !self.curve.closed && !self.curve.linear {
             if t <= 0. {
                 return dd;
@@ -197,7 +222,7 @@ impl Path<'_> {
             return Err("curve t outside [0,1]".into());
         }
         let u = if self.curve.closed && t >= 1. { 0. } else { t };
-        let (d, dd) = self.derivatives(self.span(u), u);
+        let (d, dd) = self.derivatives(span(&self.knots, u), u);
         let speed = d.length();
         let regular = speed > f64::EPSILON.sqrt() * table.length();
         let weights: Vec<_> = self

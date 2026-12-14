@@ -14,9 +14,13 @@ impl Form {
     #[must_use]
     pub fn sites(&self, u: f64, v: f64) -> Vec<(&str, f64)> {
         match self {
-            Self::Loft { sections, guides } => {
+            Self::Loft {
+                sections,
+                guides,
+                ruled,
+            } => {
                 let (knots, names) = ordered(sections);
-                weights(&knots, v)
+                section_weights(&knots, v, *ruled)
                     .into_iter()
                     .filter(|&(_, w)| w != 0.)
                     .map(|(i, _)| (names[i], u))
@@ -56,7 +60,7 @@ impl Form {
             Ok(ring)
         };
         Ok(match self {
-            Self::Loft { sections, guides } => {
+            Self::Loft { sections, guides, .. } => {
                 let (v, names) = ordered(sections);
                 check_axis(&v, false)?;
                 let ring = same(&names)?;
@@ -100,7 +104,11 @@ impl Form {
 
     pub(super) fn sample(&self, w: &Wires<'_>, u: &[f64], v: &[f64], report: &mut Value) -> Result<Vec<DVec3>, String> {
         match self {
-            Self::Loft { sections, guides } => network(w, sections, guides, u, v, report),
+            Self::Loft {
+                sections,
+                guides,
+                ruled,
+            } => network(w, sections, guides, [u, v], *ruled, report),
             Self::Coons {
                 bottom,
                 top,
@@ -111,7 +119,7 @@ impl Form {
                 let guides = Stations::from([(left.clone(), 0.), (right.clone(), 1.)]);
                 check_axis(&ordered(&sections).0, false)?;
                 check_axis(&ordered(&guides).0, false)?;
-                network(w, &sections, &guides, u, v, report)
+                network(w, &sections, &guides, [u, v], false, report)
             }
             Self::Blend {
                 start,
@@ -156,9 +164,9 @@ impl Form {
     }
 }
 
-fn weights(knots: &[f64], t: f64) -> Vec<(usize, f64)> {
-    if knots.len() == 2 {
-        vec![(0, 1. - t), (1, t)]
+fn section_weights(knots: &[f64], t: f64, ruled: bool) -> Vec<(usize, f64)> {
+    if ruled || knots.len() == 2 {
+        super::super::curve::linear(knots, t, knots.len())
     } else {
         loft::hermite(knots, t, true)
     }
@@ -169,13 +177,18 @@ fn network(
     w: &Wires<'_>,
     sections: &Stations,
     guides: &Stations,
-    u: &[f64],
-    v: &[f64],
+    [u, v]: [&[f64]; 2],
+    ruled: bool,
     report: &mut Value,
 ) -> Result<Vec<DVec3>, String> {
     let (rows, names) = ordered(sections);
     let (cols, rails) = ordered(guides);
-    let cross = |x: f64, y: f64| -> DVec3 { weights(&rows, y).into_iter().map(|(i, k)| w[names[i]].at(x) * k).sum() };
+    let cross = |x: f64, y: f64| -> DVec3 {
+        section_weights(&rows, y, ruled)
+            .into_iter()
+            .map(|(i, k)| w[names[i]].at(x) * k)
+            .sum()
+    };
     let mut gap = 0.0_f64;
     for (&x, &rail) in cols.iter().zip(&rails) {
         for &y in &rows {
@@ -215,7 +228,7 @@ fn network(
         for &x in u {
             let mut p = cross(x, y);
             if !rails.is_empty() {
-                for (i, k) in weights(&knots, x) {
+                for (i, k) in section_weights(&knots, x, false) {
                     p += residual[i] * k;
                 }
             }

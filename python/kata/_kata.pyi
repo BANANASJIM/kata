@@ -157,6 +157,7 @@ __all__ = [
     "surface_loft",
     "surface_offset",
     "surface_panels",
+    "surface_relief",
     "surface_review",
     "surface_section",
     "surface_settle",
@@ -811,8 +812,13 @@ def curve_fit(
     closed: bool = False,
 ) -> dict[str, Any]: ...
 def surface_basis(
-    u: Sequence[float] | int, v: Sequence[float], points: Sequence[Sequence[float]]
+    u: Sequence[float] | int,
+    v: Sequence[float],
+    points: Sequence[Sequence[float]],
+    *,
+    support: Sequence[float] | None = None,
 ) -> list[list[tuple[int, float]]]: ...
+def surface_relief(features: Mapping[str, Any], points: Sequence[Sequence[float]]) -> dict[str, Any]: ...
 def surface_loft(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
 def surface_offset(character: Character, path: str, distance_m: float, *, scale: str | None = None) -> Edit: ...
 def surface_shell(

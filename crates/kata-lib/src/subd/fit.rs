@@ -447,8 +447,7 @@ impl Curve {
             for (i, seg) in self.points.windows(2).enumerate() {
                 let a = DVec3::from(seg[0]);
                 let d = DVec3::from(seg[1]) - a;
-                let t = ((p - a).dot(d) / d.length_squared().max(f64::MIN_POSITIVE)).clamp(0., 1.);
-                let q = a + t * d;
+                let q = a + super::curve::project_segment(p - a, d);
                 if q.distance_squared(p) < hit.point.distance_squared(p) {
                     hit.point = q;
                     hit.index = i;

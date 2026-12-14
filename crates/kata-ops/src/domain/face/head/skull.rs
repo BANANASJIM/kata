@@ -68,7 +68,7 @@ impl Skull {
     }
 
     pub fn frame(&self, head: &Head, p: [f64; 2], weights: &[(usize, f64)]) -> (f64, f64) {
-        let n = head.prior.grid.u.len();
+        let n = head.prior.grid.width();
         let level = weights.iter().map(|&(k, w)| self.levels[k / n][k % n] * w).sum();
         let [start, end] = self.pitch_fade;
         let j = self

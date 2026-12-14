@@ -4,10 +4,10 @@ use super::super::{
     solve::{self, Term},
 };
 use glam::{DMat3, DVec3};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub strength: f64,
@@ -16,7 +16,7 @@ pub(super) struct Request {
     keep: Vec<Border>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Border {
     Bottom,

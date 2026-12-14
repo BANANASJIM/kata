@@ -10,11 +10,11 @@ pub use address::{anchor, lining, locate};
 use super::curve::{Curve, Path};
 use glam::DVec3;
 use kata_model::{Mesh, element_id};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Alignment {
     reverse: bool,
@@ -77,13 +77,15 @@ impl<'a> Wire<'a> {
 type Wires<'a> = BTreeMap<String, Wire<'a>>;
 type Stations = BTreeMap<String, f64>;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Form {
     Loft {
         sections: Stations,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         guides: Stations,
+        #[serde(default)]
+        ruled: bool,
     },
     Coons {
         bottom: String,
@@ -107,7 +109,7 @@ pub enum Form {
     },
 }
 
-#[derive(Deserialize, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Space {
     #[default]
@@ -115,15 +117,16 @@ enum Space {
     Limit,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Patch {
     pub curves: BTreeMap<String, Curve>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub alignment: BTreeMap<String, Alignment>,
     pub columns: Vec<f64>,
     pub rows: Vec<f64>,
     #[serde(default)]
     space: Space,
+    #[serde(skip_serializing_if = "Option::is_none")]
     fairness: Option<fair::Request>,
     #[serde(flatten)]
     pub form: Form,
@@ -177,6 +180,23 @@ pub fn identify(mesh: &mut Mesh, columns: &[f64], rows: &[f64]) {
 }
 
 impl Patch {
+    #[must_use]
+    pub const fn ruled(curves: BTreeMap<String, Curve>, sections: Stations, columns: Vec<f64>, rows: Vec<f64>) -> Self {
+        Self {
+            curves,
+            columns,
+            rows,
+            alignment: BTreeMap::new(),
+            space: Space::Cage,
+            fairness: None,
+            form: Form::Loft {
+                sections,
+                guides: Stations::new(),
+                ruled: true,
+            },
+        }
+    }
+
     fn wires(&self) -> Result<Wires<'_>, String> {
         if self.alignment.keys().any(|key| !self.curves.contains_key(key)) {
             return Err("alignment refers to an unknown curve".into());
@@ -211,6 +231,12 @@ impl Patch {
             Form::Blend { .. } => {}
         }
         Ok(())
+    }
+
+    /// Evaluate the design in f64 before stitching it into a larger cage.
+    pub fn stations(&self) -> Result<Vec<DVec3>, String> {
+        let (curves, _) = self.checked()?;
+        self.form.sample(&curves, &self.columns, &self.rows, &mut Value::Null)
     }
 
     pub fn coarse(mut self, stride: usize) -> Result<Value, String> {
