@@ -1,5 +1,7 @@
 //! Shading programs: the ABI, the built-in programs, and checking an agent's own.
 
+mod normals;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -79,6 +81,7 @@ pub fn default_shading() -> Result<Value, Error> {
         "debug":kata_view::DEBUG,
         "face":settings(threshold::FACE,None)?,
         "sweep":settings(SWEEP,None)?,
+        "normals":normals::defaults()?,
         "lights": LIGHTS,
         "default": bundle["options"]["shading"]["program"],
         "programs": programs,
@@ -648,12 +651,15 @@ fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "shading",
     summary: "toon shading programs and the maps, normals and sheets they use",
-    replays: &[],
+    replays: &[
+        crate::recipe::replay::Replay::new(normals::SPEC.name, crate::recipe::replay::call).reads(normals::reads),
+    ],
     ops: &[
         crate::Op::new(DEFAULT_SHADING, run_default_shading),
         crate::Op::new(LOAD_SHADING, run_load_shading),
         crate::Op::new(FACE_THRESHOLD, run_face_threshold),
         crate::Op::new(OUTLINE_NORMALS, run_outline_normals),
+        crate::Op::new(normals::SPEC, normals::run),
         crate::Op::new(LIGHT_SWEEP, run_light_sweep),
         crate::Op::new(EXPORT_PREVIEW, run_export_preview),
         crate::Op::new(SHADING_SHEET, run_shading_sheet),

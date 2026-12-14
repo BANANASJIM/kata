@@ -122,6 +122,7 @@ __all__ = [
     "roll_in",
     "sculpt",
     "sculpt_layers",
+    "shading_normals",
     "shading_sheet",
     "soft_select",
     "sources",
@@ -667,6 +668,9 @@ def default_shading() -> dict[str, Any]: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...
+def shading_normals(
+    character: Character, path: str, *, face: str = "head.face", settings: Mapping[str, Any] | None = None
+) -> Edit: ...
 def light_sweep(
     character: Character,
     path: str,
