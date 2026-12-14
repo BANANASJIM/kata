@@ -1,3 +1,4 @@
+#include "../tissue/cuda/drape.cuh"
 #include "../tissue/cuda/solve.cuh"
 #include "register.cuh"
 #include "basis.cuh"
@@ -18,6 +19,8 @@ int main(int argc, char **argv) {
             job.remove_prefix(prefix.size());
         if (job == "tissue")
             solve();
+        else if (job == "drape")
+            drape::run();
         else if (job == "register")
             register_points(compact);
         else if (job == "basis" || job == "estimate" || job == "spline") {

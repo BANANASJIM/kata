@@ -121,3 +121,28 @@ response, report = kata.anatomy_basis(fit, points, ["width", "pad"])
 A unit of width moves each side out by half a millimetre. A unit of pad moves the positive depth pole out by one millimetre while leaving the opposite pole in place. These are site displacements. Check clearance between sites and across nearby fingers. The support radius controls how far changes extend, and too little overlap can leave visible ridges.
 
 When mixed with explicit pairs, each ring contributes its centre followed by its rim in order after those pairs. The first rim point is at the side vector, and the angle increases toward depth. The recipe stores the original ring declarations. Revise named values individually or replace the `rings` array. To change skin and nails without changing bone size, leave those coefficients zero on the atlas and override just the fitted names on the skin follower. An explicit zero override also masks later changes on its driver.
+
+### Relax skin over registered paths
+
+Use `tissue_drape` to test local support on the current skin. The following example uses a muscle path declared in the atlas registration and a second polyline in world space. All lengths are in metres.
+
+```python
+settings = dict(
+    driver=dict(path="atlas", step=registration_step),
+    length_m=tension_length,
+    iterations=iteration_limit,
+    relative_tolerance=residual_ratio,
+    bands={
+        "belly": dict(path_m=muscle_name, fade_m=falloff, radius_m=radius, lift_m=lift),
+        "attachment": dict(path_m=attachment_points, fade_m=edge, radius_m=0, lift_m=0, anchor=True),
+    },
+)
+edit = kata.tissue_drape(character, "body.skin", settings)
+report = edit.receipt["drape"]
+```
+
+Inspect the traced routes in `report["driver"]["paths_m"]`. A revision of the atlas re-evaluates named routes through its registration chain. Literal points stay in world space. Omit the driver when all paths are literal. The solve welds seam copies by point ID and preserves the mesh topology.
+
+Each band acts by distance to its nearest segment. Influence is one inside the first fade distance and falls smoothly to zero at the second. The strongest support influence sets mobility. The largest positive weighted radius deficit and the sum of weighted lifts set a target offset along the input normal. The strongest anchor reduces mobility and offset together. Points outside the supports and inside anchor cores remain fixed.
+
+The CUDA solve balances these targets against linearized membrane tension using lumped area, cotangent stiffness and a smoothing length equal to the square root of tension divided by foundation stiffness. Set the length to zero to inspect the targets alone. Check displacement and silhouette as the iteration limit increases. The residual describes the scaled linear system. It gives no guarantee about shape quality, volume, clearance or self-contact. Inspect `reversed_face_ids` for local turns of at least 90 degrees or newly collapsed triangles. Check `degenerate_input_face_ids` separately for zero-area input triangles.

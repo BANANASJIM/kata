@@ -1,0 +1,114 @@
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+
+SITES = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0], [0, 0, 0]]) * 0.01
+BAND = {
+    "path_m": [[-0.001, 0, -0.001], [0.001, 0, -0.001]],
+    "fade_m": [0.002, 0.006],
+    "radius_m": 0.004,
+    "lift_m": 0.0005,
+}
+CONFIG: dict[str, Any] = {
+    "bands": {"pad": BAND, "edge": BAND},
+    "length_m": 0.01,
+    "iterations": 10,
+    "relative_tolerance": 1e-5,
+}
+
+
+def panel() -> kata.Character:
+    part = kata.Part(SITES, [[0, 1, 2], [0, 2, 3], [5, 3, 4], [5, 4, 1]], point_ids=[10, 11, 12, 13, 14, 10])
+    return kata.Character().with_part("skin", part)
+
+
+def test_shared_center_balances_tension_and_support() -> None:
+    edit = kata.tissue_drape(panel(), "skin", CONFIG)
+    p = edit.part("skin")
+    report = edit.receipt["drape"]
+    assert report["device"]
+    assert report["converged"]
+    assert not report["reversed_face_ids"]
+    assert report["moved_points"] == 1
+    # Center area is 2/3 of the squared spoke length. All four radial cotangent weights are one.
+    np.testing.assert_allclose(p.positions[[0, 5], 2], 0.004 / 7, atol=1e-8)
+    np.testing.assert_array_equal(p.positions[1:5], SITES[1:5].astype("f"))
+
+
+def test_drape_replays_a_single_band_and_preserves_seams(tmp_path: Path) -> None:
+    original = panel()
+    edit = kata.tissue_drape(original, "skin", {**CONFIG, "length_m": 0})
+    step = kata.recipe(edit, "skin")["steps"][-1]["step"]
+    path = tmp_path / "supported.glb"
+    edit.save(path)
+    saved = kata.load(path)[0]
+    assert saved.part("skin").positions[0, 2] == pytest.approx(0.004)
+    changed = kata.revise(saved, "skin", step, {"settings": {"bands": {"pad": {"lift_m": -0.001}}}})
+    for field in ["point_ids", "face_ids", "indices"]:
+        np.testing.assert_array_equal(getattr(changed.part("skin"), field), getattr(original.part("skin"), field))
+    np.testing.assert_allclose(changed.part("skin").positions[[0, 5], 2], 0.0025)
+
+
+def test_empty_support_has_no_effect() -> None:
+    spec = {**CONFIG, "bands": {"far": {**BAND, "path_m": [[1, 1, 1]]}}}
+    edit = kata.tissue_drape(panel(), "skin", spec)
+    assert edit.receipt["drape"]["iterations"] == 0
+    np.testing.assert_array_equal(edit.part("skin").positions, SITES.astype("f"))
+
+
+@pytest.mark.parametrize(("depth", "expected"), [(0.001, 0.0), (0.004, 0.002 / 4), (0.007, 0.004 / 7)])
+def test_strongest_anchor_attenuates_lift_and_mobility(depth: float, expected: float) -> None:
+    anchor = {**BAND, "anchor": True, "path_m": [[0, 0, depth]], "radius_m": 0, "lift_m": 0}
+    bands = {**CONFIG["bands"], "attachment": anchor, "overlap": anchor}
+    edit = kata.tissue_drape(panel(), "skin", {**CONFIG, "bands": bands})
+    np.testing.assert_allclose(edit.part("skin").positions[[0, 5], 2], expected, atol=1e-8)
+
+
+@pytest.mark.parametrize("change", [{"fade_m": [0, 0]}, {"path_m": []}, {"radius_m": -0.1}, {"anchor": True}])
+def test_invalid_support_names_the_band(change: dict[str, Any]) -> None:
+    with pytest.raises(kata.KataError, match="thenar"):
+        kata.tissue_drape(panel(), "skin", {**CONFIG, "bands": {"thenar": {**BAND, **change}}})
+
+
+def test_existing_zero_area_is_not_a_drape_inversion() -> None:
+    p = kata.Part([[0.0, 0.0, 0.0], [0.0, 0.001, 0.0], [0.0, 0.002, 0.0]], [[0, 1, 2]], face_ids=[151])
+    edit = kata.tissue_drape(kata.Character().with_part("skin", p), "skin", CONFIG)
+    assert edit.receipt["drape"]["degenerate_input_face_ids"] == [151]
+    assert edit.receipt["drape"]["reversed_face_ids"] == []
+
+
+def test_lift_tracks_a_muscle_through_driver_replay(tmp_path: Path) -> None:
+    site = [0, 0, -0.001]
+    fit = {
+        "pairs": [{"source": site, "target": site}],
+        "controls": {"depth": [[0, [0, 0, -0.001]]]},
+        "paths": {"head": [site]},
+        "support_m": 0.02,
+        "probe_m": 1e-5,
+    }
+    skin = panel()
+    rig = skin.with_part("atlas", skin.part("skin"))
+    bones = kata.anatomy_register(rig, "atlas", fit)
+    step = kata.recipe(bones, "atlas")["steps"][-1]["step"]
+    settings = {
+        **CONFIG,
+        "driver": {"path": "atlas", "step": step},
+        "bands": {"pad": {**BAND, "path_m": "head"}},
+        "length_m": 0,
+    }
+    edit = kata.tissue_drape(bones, "skin", settings)
+    np.testing.assert_allclose(edit.receipt["drape"]["driver"]["paths_m"]["head"], [site])
+    assert edit.part("skin").positions[0, 2] == pytest.approx(0.0035)
+    dest = tmp_path / "linked.glb"
+    edit.save(dest)
+    saved = kata.load(dest)[0]
+    deep = kata.revise(saved, "atlas", step, {"values": {"depth": 1}})
+    assert deep.part("skin").positions[0, 2] == pytest.approx(0.0025)
+    back = kata.revise(deep, "atlas", step, {"values": {"depth": 0}})
+    np.testing.assert_array_equal(back.part("skin").positions, edit.part("skin").positions)
+    with pytest.raises(kata.KataError, match="absent"):
+        kata.tissue_drape(bones, "skin", {**settings, "bands": {"pad": {**BAND, "path_m": "absent"}}})

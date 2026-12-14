@@ -3,7 +3,7 @@ use super::{Fit, Map, Point, Site, follow};
 use crate::recipe::replay;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part};
-use kata_model::{JSON_TY, OpSpec, Ty};
+use kata_model::{JSON_TY, OpSpec, PartTree, Ty};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -69,10 +69,16 @@ pub(super) fn collect(
 }
 
 pub fn run_trace(args: &Args<'_>) -> Result<Out, Error> {
-    let tree = args.character("character")?;
-    let path = args.str("path")?;
+    Ok(Out::json(&read(
+        args.character("character")?,
+        args.str("path")?,
+        args.str("step")?,
+    )?))
+}
+
+pub(in crate::domain::body) fn read(tree: &PartTree, path: &str, name: &str) -> Result<serde_json::Value, Error> {
     let mesh = part(tree, path)?;
-    let start = replay::find(mesh, path, args.str("step")?)?;
+    let start = replay::find(mesh, path, name)?;
     let source = &mesh.recipe[start];
     if source.op != super::SPEC.name {
         return Err(input("select an anatomy_register step"));
@@ -101,7 +107,7 @@ pub fn run_trace(args: &Args<'_>) -> Result<Out, Error> {
         }
     }
     let (anchors, paths) = collect(&fit, &mesh.point_keys(), &mesh.positions, &sites)?;
-    Ok(Out::json(&json!({
+    Ok(json!({
         "steps": steps, "frozen": frozen, "unmapped": unmapped, "anchors_m": anchors, "paths_m": paths
-    })))
+    }))
 }

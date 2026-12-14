@@ -1,5 +1,6 @@
 mod design;
 mod digits;
+mod drape;
 mod envelope;
 mod navel;
 mod register;
@@ -62,6 +63,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         register::follow::REPLAY,
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
+        drape::REPLAY,
     ],
     ops: &[
         crate::Op::new(SPEC, run_spec),
@@ -75,6 +77,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(section::FIT, section::run_fit),
         crate::Op::new(section::MESH, section::run_mesh),
         crate::Op::new(tissue::SPEC, tissue::run_tissue),
+        crate::Op::new(drape::SPEC, drape::run_drape),
     ],
 };
 

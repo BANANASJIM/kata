@@ -71,3 +71,21 @@ pub fn run(job: &str, write: impl FnOnce(&mut BufWriter<ChildStdin>) -> io::Resu
     sent.map_err(|e| e.to_string())?;
     Ok(output.stdout)
 }
+
+pub fn response(result: &[u8]) -> Result<(String, &[u8]), String> {
+    let mut rows = result.splitn(2, |b| *b == b'\n');
+    let device = String::from_utf8_lossy(rows.next().expect("first split")).into_owned();
+    Ok((device, rows.next().ok_or("missing CUDA response")?))
+}
+
+pub fn doubles(data: &[u8], count: usize) -> Result<Vec<f64>, String> {
+    let (values, rest) = data.as_chunks::<8>();
+    if !rest.is_empty() || values.len() != count {
+        return Err("invalid CUDA anatomy response size".into());
+    }
+    let rows: Vec<_> = values.iter().copied().map(f64::from_le_bytes).collect();
+    if rows.iter().any(|x| !x.is_finite()) {
+        return Err("nonfinite anatomy solution".into());
+    }
+    Ok(rows)
+}

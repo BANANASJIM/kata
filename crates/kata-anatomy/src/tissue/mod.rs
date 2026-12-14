@@ -3,6 +3,7 @@
 mod audit;
 mod contact;
 mod cuda;
+pub mod drape;
 pub mod section;
 mod shell;
 mod slide;

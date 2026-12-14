@@ -1,0 +1,105 @@
+use crate::recipe::{append, edit::checkpoint, replay};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
+use kata_anatomy::tissue::drape::Drape;
+use kata_model::{EDIT_TY, OpSpec, PartTree, Ty};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub const SPEC: OpSpec = op(
+    "tissue_drape",
+    "Solve a locally supported membrane on a rest mesh on CUDA. Uses the input triangles and welds \
+     seam copies by point ID. The skin relaxes under tension and signed lift along rest normals. \
+     Outside all bands it stays fixed. The drape receipt gives moved_points, peak_m, convergence, \
+     degenerate_input_face_ids (ignored zero-area triangles) and reversed_face_ids (triangles turning at least 90 \
+     degrees). Check bone clearance and self-contact separately. This reduced model has no collision, \
+     volume or sliding constraints.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "settings",
+            "{length_m: nonnegative tension smoothing length, iterations: positive limit, \
+             relative_tolerance: residual ratio in (0,1), bands: {name: {path_m: [XYZ,...], \
+             fade_m: [inner,outer], radius_m: nonnegative support radius, lift_m: signed normal offset}}}. \
+             Optional driver: {path, step} names an anatomy_register declaration on another part. With a \
+             driver, a path_m can also be the name of a traced muscle path. Revising the driver moves \
+             those paths. Literal XYZ stay in world space. Influence falls smoothly from one to zero \
+             between the two distances to the path. Use the strongest influence for mobility, add the \
+             weighted lifts and take the largest weighted positive radius deficit as extra lift. \
+             Set anchor: true on a zero-radius, zero-lift band to attenuate both mobility and offset \
+             by the strongest anchor influence. Its inner zone stays fixed.",
+        )
+        .of(Ty::Object("Drape"))
+        .unit("m"),
+    ],
+    &["{path}/positions", "{path}/normals", "{path}/recipe"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "unknown_name", "bundled_data"]);
+
+pub const REPLAY: replay::Replay =
+    replay::Replay::new(SPEC.name, replay::call).reads(|step| replay::named(step, "/settings/driver/path"));
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Driver {
+    path: String,
+    step: String,
+}
+
+fn resolve(tree: &PartTree, path: &str, mut raw: Value) -> Result<(Drape, Value), Error> {
+    let source = if let Some(value) = raw.as_object_mut().and_then(|obj| obj.remove("driver")) {
+        let driver: Driver = typed("driver", &value)?;
+        if driver.path == path {
+            return Err(input("select a different part for the drape driver"));
+        }
+        let trace = super::register::trace::read(tree, &driver.path, &driver.step)?;
+        let mut routes = serde_json::Map::new();
+        let bands = raw
+            .get_mut("bands")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| input("give named drape bands"))?;
+        for band in bands.values_mut() {
+            if let Some(name) = band["path_m"].as_str() {
+                let route = trace["paths_m"]
+                    .get(name)
+                    .ok_or_else(|| input(format!("unknown traced path {name}")))?;
+                routes.insert(name.into(), route.clone());
+                band["path_m"] = route.clone();
+            }
+        }
+        json!({"paths_m": routes, "steps":trace["steps"], "frozen":trace["frozen"], "unmapped":trace["unmapped"]})
+    } else {
+        Value::Null
+    };
+    Ok((typed("settings", &raw)?, source))
+}
+
+pub fn run_drape(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let path = args.str("path")?;
+    let source = part(tree, path)?;
+    let settings: Value = args.json("settings")?;
+    let (system, driver) = resolve(tree, path, settings.clone())?;
+    let (points, mut info) = system.solve(source).map_err(input)?;
+    if !driver.is_null() {
+        info["driver"] = driver;
+    }
+    let mut mesh = source.clone();
+    mesh.positions = points.into();
+    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    checkpoint(&mut mesh.recipe, source);
+    append(&mut mesh, SPEC.name, json!({"path":path, "settings":settings}));
+    let value = crate::insert_part(tree.clone(), parse(path)?, mesh)?;
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    if info["converged"] == false {
+        receipt.warnings.push("Drape stopped at the iteration limit.".into());
+    }
+    if info["reversed_face_ids"].as_array().is_some_and(|v| !v.is_empty()) {
+        receipt
+            .warnings
+            .push("Inspect drape.reversed_face_ids for local folds.".into());
+    }
+    Ok(Out::edit(receipt.with("drape", info).into_edit(value)))
+}
