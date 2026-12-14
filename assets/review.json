@@ -18,7 +18,37 @@
     "parts": ["*"],
     "regions": {"all": {"select": ["*"]}},
     "rows": [0],
-    "panels": ["clay", "depth_delta", "overlay"]
+    "panels": ["clay", "depth_delta", "overlay"],
+    "face_gap": {
+      "grid": {"width": 440, "height": 340, "pixels_per_e": 200, "top": 1.65},
+      "min_depth": -0.5,
+      "min_facing": 0.25,
+      "bands": {"fine": 2, "broad": 7, "ripple_step": 8, "turn_step": 12},
+      "hotspots": {"radius": 6, "min_samples": 100, "per_sign": 4, "suppress": 0.14, "min_delta": 1e-5},
+      "windows": {
+        "face": {"t": [0, 1.5], "x": [0, 1.1]},
+        "forehead": {"t": [1.2, 1.5], "x": [0, 1.1]},
+        "brow": {"t": [1, 1.2], "x": [0.2, 1.1]},
+        "bridge": {"t": [0.76, 1.2], "x": [0, 0.2]},
+        "under_eye": {"t": [0.71, 1], "x": [0.2, 1.1]},
+        "nose": {"t": [0.54, 0.76], "x": [0, 0.2]},
+        "cheek": {"t": [0.47, 0.71], "x": [0.2, 1.1]},
+        "muzzle": {"t": [0.41, 0.54], "x": [0, 0.2]},
+        "mouth": {"t": [0.26, 0.41], "x": [0, 0.24]},
+        "jaw": {"t": [0.18, 0.47], "x": [0.24, 1.1]},
+        "chin": {"t": [0, 0.26], "x": [0, 1.1]}
+      },
+      "sided": ["brow", "under_eye", "cheek", "jaw"],
+      "openings": {"eye.L": null, "eye.R": null, "mouth": 0},
+      "curves": {
+        "profile": "z",
+        "contour.L": "abs_x",
+        "contour.R": "abs_x",
+        "cheek45.L": "diagonal",
+        "cheek45.R": "diagonal"
+      },
+      "slope_stations": 4
+    }
   },
   "settings": {
     "zebra_cycles": 8.0,
