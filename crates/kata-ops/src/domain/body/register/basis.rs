@@ -20,14 +20,22 @@ pub const POINTS: Param = param("points", "Source points in the rest atlas.")
 pub const SPEC: OpSpec = op(
     "anatomy_basis",
     "Evaluate an anatomy_register model on CUDA at arbitrary rest points. Returns (basis, report). \
-     basis[:, :, 0] gives zero-control positions in metres. Each following column gives the additive \
-     XYZ displacement in metres per coefficient in the requested order. Unlisted controls stay zero. \
+     basis[:, :, 0] gives positions at values in metres. Each following column gives the XYZ derivative \
+     in metres per coefficient in the requested order. For turns this is a local linearization. \
      For a triangle hit, interpolate the three vertex rows with its barycentric weights. \
      The report includes the device and ordered names. No character or recipe is changed.",
     &[
         FIT,
         POINTS,
         param("controls", "Ordered control names for the response columns.").of(Ty::List(&Ty::Str)),
+        param(
+            "values",
+            "Evaluate at these coefficients, including turns in radians. Omitted values are zero.",
+        )
+        .of(Ty::Map(&Ty::Float))
+        .unit("coefficient")
+        .keyword()
+        .optional(),
     ],
     &[],
 )
@@ -35,7 +43,8 @@ pub const SPEC: OpSpec = op(
 .errors(&["invalid_input"]);
 
 pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
-    let fit: Fit = args.json("fit")?;
+    let mut fit: Fit = args.json("fit")?;
+    let coefficients = fit.resolve(args.json_opt("values")?.unwrap_or_default())?;
     let names: Vec<String> = args.json("controls")?;
     let points = args.f32("points")?.rows::<3>("points")?;
     let model = build(&fit, &names, points)?;
@@ -46,7 +55,7 @@ pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
     };
     Ok(Out::Tuple(vec![
         Out::F32(array),
-        Out::json(&json!({"cuda":{"device":device,"samples":points.len()},"controls":names})),
+        Out::json(&json!({"cuda":{"device":device,"samples":points.len()},"controls":names,"values":coefficients})),
     ]))
 }
 

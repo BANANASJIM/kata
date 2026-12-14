@@ -4,6 +4,7 @@ pub mod estimate;
 pub mod follow;
 mod frames;
 pub mod trace;
+mod turns;
 
 use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
@@ -29,8 +30,11 @@ pub const SPEC: OpSpec = op(
             "fit",
             "{pairs: [{source: XYZ, target: XYZ}], probe_m: positive central-difference distance, \
              optional paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
+             turns: [{name, pivot_m: XYZ, axis: XYZ, weights: [[pair index, angle multiplier], ...]}], \
              controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \
-             field: {terms: world-space deform terms}. Default thin-plate interpolation requires four or more distinct noncoplanar sites. \
+             field: {terms: world-space deform terms}}. Turns rotate target sites about fixed world axes \
+             in list order before linear offsets. List distal joints first to carry them with their parents. \
+             Default thin-plate interpolation requires four or more distinct noncoplanar sites. \
              For local displacements, set support_m to a positive Wendland C2 radius in metres. \
              This needs one or more distinct sites. Beyond all support balls the spline is the identity. \
              Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
@@ -39,7 +43,7 @@ pub const SPEC: OpSpec = op(
         .unit("m"),
         param(
             "values",
-            "Named coefficients for fit.controls. Add each coefficient times its offsets to the base targets. Omitted coefficients are zero.",
+            "Named coefficients for turns (radians) and controls (additive offsets). Shared names drive all their entries. Omitted coefficients are zero.",
         )
         .of(Ty::Map(&Ty::Float))
         .unit("coefficient")
@@ -68,6 +72,8 @@ struct Fit {
     #[serde(default)]
     controls: Controls,
     #[serde(default)]
+    turns: Vec<turns::Turn>,
+    #[serde(default)]
     paths: BTreeMap<String, Vec<Point>>,
     #[serde(default)]
     anchors: BTreeMap<String, Site>,
@@ -77,6 +83,7 @@ struct Fit {
 
 impl Fit {
     fn resolve(&mut self, mut values: Values) -> Result<Values, Error> {
+        let derivatives = turns::apply(&self.turns, &mut self.pairs, &mut values)?;
         for (name, offsets) in &self.controls {
             let value = *values.entry(name.clone()).or_default();
             for &(index, delta) in offsets {
@@ -86,6 +93,9 @@ impl Fit {
                     .ok_or_else(|| input(format!("control {name} references missing pair {index}")))?;
                 pair.target = (DVec3::from(pair.target) + DVec3::from(delta) * value).to_array();
             }
+        }
+        for (name, offsets) in derivatives {
+            self.controls.entry(name).or_default().extend(offsets);
         }
         if let Some(name) = values.keys().find(|k| !self.controls.contains_key(*k)) {
             return Err(input(format!("unknown registration control {name}")));

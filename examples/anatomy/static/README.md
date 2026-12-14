@@ -81,3 +81,23 @@ skin = kata.anatomy_follow(bones, "body.skin", "atlas", step, values={"upper.bul
 The pivot moves in the plane perpendicular to the line from start to end. Both segments share the same pivot ring, sampled in the first segment's frame. On each segment, `side` and `depth` translate the cross section. `radius_side` and `radius_depth` change the corresponding radii. Coefficients are in millimetres. At station fraction t the `bulge` response is weighted by `(4*t*(1-t))**2`. The `bias` response multiplies this by `2*t-1` to redistribute the change along the segment. Both vanish at the end rings. Check the interpolated shape between stations and outside the limb wherever support balls overlap other parts.
 
 For fitting, check opposing bearings on several sections. Missing skin on one segment limits the evidence for moving the pivot. Test a local change with the pivot held fixed, compare the adjacent segment and verify bone clearance before keeping the result. Changing the source skeleton later leaves the recorded stations in world space. Rebuild the fit from updated anchors to relocate them.
+
+### Separate rest posture from thickness
+
+Use `turns` for angles and `controls` for additive offsets. Each turn rotates its target sites about a world-space pivot and axis. A weight of one applies the full angle in radians. Half the weight applies half the angle. To couple the two sides, repeat a name and specify the second pivot and axis independently.
+
+```python
+fit["turns"] = [
+    dict(name="flex", pivot_m=joint, axis=across, weights=distal_sites),
+    dict(name="pitch", pivot_m=root, axis=lateral, weights=all_sites),
+]
+values = {"flex": flex_rad, "pitch": pitch_rad}
+response, info = kata.anatomy_basis(fit, samples, ["flex", "pitch"], values=values)
+placed = response[:, :, 0]
+derivatives = response[:, :, 1:]
+registered = kata.anatomy_register(character, "atlas", fit, values=values)
+```
+
+Each weights list contains pairs of zero-based site index and angle multiplier. Turns compose in list order. List the distal joint before the parent so the parent carries both segments. Linear offsets apply last in world space. Sharing a name between an offset and a turn drives the offset per radian. The rotation is exact at fully weighted sites. The interpolation between sites can deform a bone or fold the skin.
+
+With turns, `anatomy_estimate` takes a single Gauss-Newton step. Its `linearized` flag identifies a predicted residual. Check the actual positions with `anatomy_basis(fit, samples, [], values=result["values"])` before taking another step. Update correspondences when fitting a visible surface. Keep the observed pose coefficients separate from the shape parameters in a preset.

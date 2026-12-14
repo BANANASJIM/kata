@@ -11,7 +11,9 @@ pub const SPEC: OpSpec = op(
      Minimize the sum of squared XYZ errors (optionally dotted with directions) plus squared \
      penalty times squared coefficient change from values. Returns values for anatomy_register, \
      delta for the selected names, residual_m per sample (distance or the signed projection of \
-     estimate minus target) and CUDA metadata. Pure query. Verify folds and coverage after applying.",
+     estimate minus target) and CUDA metadata. With turns, takes one Gauss-Newton step at values \
+     and reports the predicted linearized residual. Re-evaluate at the new values before accepting. \
+     Pure query. Verify folds and coverage after applying.",
     &[
         basis::FIT,
         basis::POINTS,
@@ -64,6 +66,7 @@ pub fn run_estimate(args: &Args<'_>) -> Result<Out, Error> {
         *values.get_mut(name).expect("resolved control") += x;
     }
     Ok(Out::json(
-        &json!({"values":values,"delta":delta,"residual_m":solution.residual,"cuda":{"device":solution.device,"samples":points.len()}}),
+        &json!({"values":values,"delta":delta,"residual_m":solution.residual,"linearized":!fit.turns.is_empty(),
+            "cuda":{"device":solution.device,"samples":points.len()}}),
     ))
 }
