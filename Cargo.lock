@@ -776,12 +776,15 @@ dependencies = [
  "kata-model",
  "meshopt",
  "parry3d",
+ "pollster",
+ "rayon",
  "robust",
  "serde",
  "serde_json",
  "spade",
  "thiserror",
  "ufbx",
+ "wgpu",
 ]
 
 [[package]]

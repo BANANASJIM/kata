@@ -1,0 +1,146 @@
+//! A single limit point can have a different UV on each side of a seam.
+//! Duplicate only the output rows whose polygon corners actually differ.
+use kata_model::{Column, Mesh};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use super::{Cage, Surface, float};
+
+type Sources = Vec<(u32, f32)>;
+
+pub struct Evaluation {
+    pub positions: Column<[f32; 3]>,
+    pub rows: Vec<Sources>,
+    pub corners: Vec<Sources>,
+    pub indices: Column<[u32; 3]>,
+    pub parents: Vec<Option<u32>>,
+    pub regions: BTreeMap<String, Column<u32>>,
+    pub info: Value,
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn sources(row: &[(usize, f64)], first: &[usize]) -> Result<Sources, String> {
+    row.iter()
+        .map(|&(i, w)| Ok((u32::try_from(first[i]).map_err(|e| e.to_string())?, w as f32)))
+        .collect()
+}
+
+struct Layout {
+    samples: Vec<usize>,
+    corners: Vec<Sources>,
+    indices: Vec<[u32; 3]>,
+    parents: Vec<Option<u32>>,
+}
+
+impl Layout {
+    fn new(mesh: &Mesh, cage: &Cage, surface: &Surface) -> Result<Self, String> {
+        let polygons = mesh.polygons();
+        let mut indices = surface.triangles()?;
+        let mut samples: Vec<_> = (0..surface.rows.len()).collect();
+        let mut corners = surface
+            .linear
+            .iter()
+            .map(|r| sources(r, &cage.first))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut copies = BTreeMap::new();
+        let mut seen = vec![false; samples.len()];
+        let mut parents = Vec::with_capacity(indices.len());
+        for (face, pair) in surface.parents.iter().zip(indices.as_chunks_mut::<2>().0) {
+            let poly = &polygons[*face];
+            let parent = u32::try_from(poly.triangles.start).map_err(|e| e.to_string())?;
+            parents.extend([Some(parent); 2]);
+            if cage.first.len() == cage.column.len() {
+                continue;
+            }
+            for id in pair.iter_mut().flatten() {
+                let sample = *id as usize;
+                let local: Vec<u32> = surface.linear[sample]
+                    .iter()
+                    .map(|&(control, _)| {
+                        let k = cage.faces[*face]
+                            .iter()
+                            .position(|&i| i == control)
+                            .expect("linear support belongs to parent");
+                        poly.corners[k]
+                    })
+                    .collect();
+                if let Some(&copy) = copies.get(&(sample, local.clone())) {
+                    *id = copy;
+                    continue;
+                }
+                let row = local.iter().zip(&corners[sample]).map(|(&v, &(_, w))| (v, w)).collect();
+                if seen[sample] {
+                    *id = u32::try_from(samples.len()).map_err(|e| e.to_string())?;
+                    samples.push(sample);
+                    corners.push(row);
+                } else {
+                    seen[sample] = true;
+                    corners[sample] = row;
+                }
+                copies.insert((sample, local), *id);
+            }
+        }
+        Ok(Self {
+            samples,
+            corners,
+            indices,
+            parents,
+        })
+    }
+}
+
+pub fn evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<Evaluation, String> {
+    let cage = Cage::new(mesh)?;
+    for (key, m) in &mesh.morphs {
+        if cage
+            .column
+            .iter()
+            .enumerate()
+            .any(|(v, &i)| super::double(m.positions[cage.first[i]]) != super::double(m.positions[v]))
+        {
+            return Err(format!("morph {key} splits a geometric point, align seam deltas first"));
+        }
+    }
+    let surface = cage.surface(level, vec![], true)?;
+    let layout = Layout::new(mesh, &cage, &surface)?;
+    let positions = surface.positions(&cage.positions);
+    let mut info = json!({"level":level,"parents":surface.parents,"controls":cage.first,"columns":cage.column,"samples":layout.samples});
+    if derivatives {
+        let mut offsets = vec![0];
+        let mut indices = Vec::new();
+        let mut weights = Vec::new();
+        for &sample in &layout.samples {
+            for &(col, w) in &surface.rows[sample] {
+                indices.push(col);
+                weights.push(w);
+            }
+            offsets.push(indices.len());
+        }
+        info["jacobian"] = json!({"offsets":offsets,"indices":indices,"weights":weights});
+    }
+    let regions = cage
+        .regions
+        .iter()
+        .map(|(key, ids)| {
+            let selected = (0_u32..)
+                .zip(&surface.parents)
+                .filter(|(_, p)| ids.contains(p))
+                .flat_map(|(i, _)| [2 * i, 2 * i + 1])
+                .collect();
+            (key.clone(), selected)
+        })
+        .collect();
+    Ok(Evaluation {
+        positions: layout.samples.iter().map(|&i| float(positions[i])).collect(),
+        rows: layout
+            .samples
+            .iter()
+            .map(|&i| sources(&surface.rows[i], &cage.first))
+            .collect::<Result<_, _>>()?,
+        corners: layout.corners,
+        indices: layout.indices.into(),
+        parents: layout.parents,
+        regions,
+        info,
+    })
+}

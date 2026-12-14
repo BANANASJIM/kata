@@ -12,11 +12,14 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 bytemuck.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
 glam.workspace = true
 image = { workspace = true, features = ["bmp", "tga"] }
 gltf.workspace = true
 meshopt.workspace = true
 parry3d.workspace = true
+rayon.workspace = true
 robust.workspace = true
 spade = "2.15.1"
 serde.workspace = true

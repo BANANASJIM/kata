@@ -1,3 +1,4 @@
+mod subd;
 use glam::Vec3;
 use kata_garment::Pattern;
 use kata_garment::fit::{self, Collider, Contact, Solve};
@@ -364,5 +365,9 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(SECTION, run_section),
         crate::Op::new(REVIEW, run_review),
         crate::Op::new(SETTLE, run_settle),
+        crate::Op::new(subd::CAGE_ROWS, subd::run_cage),
+        crate::Op::new(subd::EVALUATE, subd::run_evaluate),
+        crate::Op::new(subd::FIT, subd::run_fit),
+        crate::Op::new(subd::MEASURE, subd::run_measure),
     ],
 };

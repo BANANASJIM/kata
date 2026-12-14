@@ -10,4 +10,5 @@ mod pmx;
 pub mod project;
 pub mod section;
 pub mod strip;
+pub mod subd;
 pub mod vrm;

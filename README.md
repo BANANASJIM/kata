@@ -496,6 +496,42 @@ kata model pose in.glb - --pose=look.json | kata deform run - - --controls=edits
 - Proportions are relative to the head height H, from the chin to the crown. The crown is the top of the hair owned by `head`. A head without hair uses the scalp top and the standard's skull fraction; a face alone gives no crown.
 - The `eye.L.upper.*`/`eye.L.lower.*` and `mouth.upper.*`/`mouth.lower.*` landmarks locate the opening; its size and rings come from the face mesh's boundary loop through all of them.
 
+## Fit a subdivision cage
+
+Start with control rows or an existing manifold polygon part in the target's coordinate frame (meters). Choose the edge flow first. Wrap rows with `closed=True` for an eyelid or limb, and add rows through a rim and down its inside wall. The solver changes the control positions while preserving topology, IDs, seams and named regions. Here a plane learns a raised profile from an independently sampled surface.
+
+```python
+import numpy as np
+import kata
+
+x, y = np.meshgrid(*[np.linspace(-0.01, 0.01, 7)] * 2)
+base = kata.subd_cage(np.stack([x, y, 0 * x], axis=-1))
+cage = base.replace(regions={"nose": np.arange(len(base.indices))})
+u, v = np.meshgrid(*[np.linspace(-0.01, 0.01, 41)] * 2)
+z = 0.002 * np.exp(-((u / 0.005) ** 2 + (v / 0.008) ** 2))
+target = kata.subd_cage(np.stack([u, v, z], axis=-1))
+
+midline = list(range(3, 49, 7))
+settings = {
+    "fixed": [0, 6, 42, 48],
+    "slides": [{"vertices": midline, "normal": [1, 0, 0]}],
+    "curves": {"profile": {"vertices": midline, "points": np.stack([u, v, z], -1)[:, 20].tolist()}},
+}
+fitted, fit = kata.subd_fit(cage, target, settings)
+surface, info = kata.subd_evaluate(fitted, 3, derivatives=True)
+audit = kata.subd_measure(fitted, target, settings | {"maps": True, "coverage": {"samples": 4096}}, level=3)
+print(audit["regions"]["nose"]["worst"], audit["curves"]["profile"]["p95_m"])
+print(audit["coverage"]["worst"], fit["crossings"])
+```
+
+Save `fitted`. Its part attribute `subd_level` stores the last solve level, also used by default for evaluation and measurement. Pass the temporary `surface` to geometry consumers such as the renderer. It samples the Catmull-Clark limit at dyadic coordinates with smooth boundary chains. Each level doubles the edge resolution. Normals come from the tessellation. The view uses the shared resampling rules for morph displacements, skinning, landmarks and attributes. Corner data such as UVs follows bilinear subdivision within each island. Seam copies share one geometric sample in `info["samples"]`. See `info["omitted_attributes"]` for skipped custom attributes.
+
+- `info["jacobian"]` is a CSR matrix with `offsets`, `indices` and `weights`. Multiply each XYZ column of `cage.positions[info["controls"]]` by it to get limit positions at that level. Its transpose maps sample gradients to control gradients. Vertices sharing a point ID use one column and must agree in position and morph displacement.
+- Constraints address cage vertex indices. A slide with `direction` allows line motion. A slide with `normal` allows motion in a plane. Both pass through the original control. Pins take precedence. Curve vertices follow adjacent edges. Repeat the first vertex and first polyline point for a loop. Samples slide along the polyline unless `paired=True` pairs the two lists in order.
+- For nearby sheets use e.g. `"regions": {"lid": {"target": "inner_wall"}}` to limit closest points to a target region. Eye, lid, nose, mouth, lip, brow and ear region names get 4× weight and a 0.15 mm tolerance by default. Other regions get 1× and 0.5 mm. Set `feature` explicitly for other names. Weights affect the solve. Tolerances count misses. A marked fan triangle includes its whole polygon.
+- `stages` progress from coarse sampling and strong displacement regularization (`bend`, `stretch`) to fine sampling. Add `fair` to smooth curvature along strips. `backend="auto"` tries Vulkan for at least 16,384 final probes, with a CPU fallback. Force `gpu` or `cpu` to compare. The linear solve and audits run on CPU. Inspect `history` for the projector and stalled steps, and `crossings` for intersecting triangle pairs. Local fold checks cannot guarantee a collision-free result.
+- Region and curve statistics count individual samples. `map` rows give group, name, surface vertex, distance and offset along the target winding normal (zero for curves), all lengths in meters. A worst sample includes its supporting controls, limit weights and the correction each can follow under its constraints. Use `coverage` to sample target area back onto the tessellated fit. Restrict it with `region` if only a patch should be covered. These sampled errors can miss narrow gaps. Measure again at a higher level and inspect silhouettes.
+
 ## Face
 
 For `head.face`, `head.scalp` and their descendants, the renderer orients shading normals using the visible side of each triangle. At grazing angles it reflects only the component crossing the view tangent. This prevents bright seams across smooth cheeks and chins. The geometry normal channel remains unmodified.

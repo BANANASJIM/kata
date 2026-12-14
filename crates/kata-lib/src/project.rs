@@ -1,3 +1,4 @@
+pub(crate) mod gpu;
 use kata_model::{Anchor, Column, Mesh};
 use parry3d::math::Vector;
 use parry3d::query::PointQueryWithLocation;
