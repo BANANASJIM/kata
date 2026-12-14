@@ -22,6 +22,25 @@ impl Tile {
         }
     }
 
+    #[must_use]
+    pub fn filled(size: [u32; 2], color: [u8; 3]) -> Self {
+        let [r, g, b] = color;
+        Self {
+            image: RgbaImage::from_pixel(size[0], size[1], Rgba([r, g, b, u8::MAX])),
+            marks: Vec::new(),
+            lines: Vec::new(),
+        }
+    }
+
+    pub fn png(&self) -> Result<Vec<u8>, Error> {
+        encode_png(
+            [self.image.width(), self.image.height()],
+            png::ColorType::Rgba,
+            png::BitDepth::Eight,
+            self.image.as_raw(),
+        )
+    }
+
     pub fn decode(bytes: &[u8], height: u32) -> Result<(Self, f32), Error> {
         let image = image::load_from_memory(bytes)
             .map_err(|error| Error::Image(error.to_string()))?

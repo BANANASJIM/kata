@@ -756,7 +756,7 @@ fn review_view(render: &Render, drawing: &Drawing, context: &Context) -> Reviewe
         context.settings.expand,
         context.settings,
     );
-    let mut overlay = Tile::new(frame, &picture.rgba);
+    let mut overlay = picture;
     overlay.marks = found
         .iter()
         .filter(|_| shown.is_none())

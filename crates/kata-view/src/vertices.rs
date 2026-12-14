@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use glam::Vec3;
-use kata_model::{Column, Mesh};
+use kata_model::{Column, HAIR_FLOW, HAIR_HIGHLIGHT, Mesh};
 
 use crate::scene::Shown;
 
@@ -52,8 +52,8 @@ pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
         let [dx, dy, dz] = attr(mesh, "_KATA_OUTLINE_NORMAL", i).unwrap_or_else(|| smooth.as_ref().map_or(n, |s| s[i]));
         let [width] = attr(mesh, "_KATA_OUTLINE_WIDTH", i).unwrap_or([1.]);
         let [bias] = attr(mesh, "_KATA_OUTLINE_Z", i).unwrap_or_default();
-        let [fu, fv] = attr(mesh, "_HAIR_FLOW", i).unwrap_or_default();
-        let [hx, hy, hz] = attr(mesh, "_HAIR_HIGHLIGHT", i).unwrap_or_default();
+        let [fu, fv] = attr(mesh, HAIR_FLOW, i).unwrap_or_default();
+        let [hx, hy, hz] = attr(mesh, HAIR_HIGHLIGHT, i).unwrap_or_default();
         let [u1, v1] = attr(mesh, "TEXCOORD_1", i).unwrap_or([u0, v0]);
         out.push([
             x, y, z, nx, ny, nz, u0, v0, ax, ay, az, dx, dy, dz, width, bias, fu, fv, hx, hy, hz, u1, v1,

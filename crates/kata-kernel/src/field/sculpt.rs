@@ -1,9 +1,9 @@
 //! Freeze a field's support at material vertices. Reapply the brush to the current surface.
 use glam::Vec3;
-use kata_model::{Anchor, Mesh, PartTree, SemanticPath};
+use kata_model::{Anchor, Mesh, PartTree, SemanticPath, area_sums_f64};
 use serde::{Deserialize, Serialize};
 
-use super::{FieldError, Term, Tools, carry::areas, geodesic, mean, mirror, referenced, smootherstep};
+use super::{FieldError, Term, Tools, geodesic, mean, mirror, referenced, smootherstep};
 use crate::curves::Graph;
 use crate::spec::{self, Extent, Frame, Point, TermSpec, point, round};
 
@@ -233,7 +233,7 @@ impl Layer {
 }
 
 fn normals(points: &[[f32; 3]], faces: &[[u32; 3]], twins: &[u32]) -> Vec<Vec3> {
-    let sums = areas(faces, points);
+    let sums = area_sums_f64(faces, points);
     twins
         .iter()
         .map(|&v| sums[v as usize].normalize_or_zero().as_vec3())

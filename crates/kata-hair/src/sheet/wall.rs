@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_lib::panels::{Chart, Layout, sheet_normals};
-use kata_model::{Column, Mesh, Values};
+use kata_model::{Column, HAIR_FLOW, Mesh, Values};
 
 use super::{Id, Lock, Point};
 
@@ -61,7 +61,7 @@ pub(super) fn append(
         positions.extend_from_slice(&mesh.positions[range.clone()]);
         offset(&mut positions[start..], columns, thickness);
         uvs.extend_from_slice(&mesh.uvs.as_ref().expect("sheet UVs")[range.clone()]);
-        let sheet_flow = mesh.attributes["_HAIR_FLOW"].as_floats().expect("sheet flow is floats");
+        let sheet_flow = mesh.attributes[HAIR_FLOW].as_floats().expect("sheet flow is floats");
         flow.extend_from_slice(&sheet_flow[2 * range.start..2 * range.end]);
         inner.insert(
             id.clone(),
@@ -91,7 +91,7 @@ pub(super) fn append(
         extend(&mut mesh.indices, &faces);
         extend(&mut mesh.positions, &positions);
         extend(mesh.uvs.as_mut().expect("sheet UVs"), &uvs);
-        if let Values::F32(values) = &mut mesh.attributes.get_mut("_HAIR_FLOW").expect("sheet flow").values {
+        if let Values::F32(values) = &mut mesh.attributes.get_mut(HAIR_FLOW).expect("sheet flow").values {
             extend(values, &flow);
         }
     }

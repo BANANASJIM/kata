@@ -1,9 +1,11 @@
 //! Open sheets with independent UV charts and coincident sewn boundaries.
 use crate::mesh::{position_remap, vertex_normals};
+use crate::polyline::arc_lengths;
 use crate::project::Projector;
 use crate::strip::{Profile, Strip};
+use crate::topology::{average_by_leader, edge_key};
 use glam::{Vec2, Vec3};
-use kata_model::{Attribute, Column, Mesh, SemanticPath};
+use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -125,25 +127,17 @@ fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result
         pairs.extend(x.into_iter().zip(y));
     }
     let parent = leaders(points.len(), pairs);
-    let mut sums = vec![(Vec3::ZERO, 0.0); points.len()];
-    for (i, p) in points.iter().enumerate() {
-        let (sum, n) = &mut sums[parent[i]];
-        *sum += Vec3::from(*p);
-        *n += 1.0;
-    }
-    for (p, i) in points.iter_mut().zip(parent) {
-        *p = (sums[i].0 / sums[i].1).to_array();
+    let mut xyz: Vec<Vec3> = points.iter().map(|&p| p.into()).collect();
+    average_by_leader(&mut xyz, &parent, |_| true);
+    for (p, v) in points.iter_mut().zip(xyz) {
+        *p = v.to_array();
     }
     Ok(())
 }
 
 fn resample(row: &[Point], columns: u16) -> Result<Vec<Point>, String> {
-    let mut lengths = vec![0.0];
-    let mut total = 0.0;
-    for pair in row.windows(2) {
-        total += Vec3::from(pair[0]).distance(pair[1].into());
-        lengths.push(total);
-    }
+    let lengths = arc_lengths(row, |a, b| Vec3::from(a).distance(b.into()));
+    let total = lengths[lengths.len() - 1];
     let Some(&first) = row.first() else {
         return Err("empty row".into());
     };
@@ -308,7 +302,7 @@ pub fn sheets(
         }
     }
     if hair {
-        mesh.attributes.insert("_HAIR_FLOW".into(), Attribute::floats(2, flow));
+        mesh.attributes.insert(HAIR_FLOW.into(), Attribute::floats(2, flow));
     }
     Ok((mesh, layout))
 }
@@ -359,7 +353,7 @@ fn thicken(
         for (u, v) in [(a, b), (b, c), (c, a)] {
             let (first, second) = (twin[u as usize], twin[v as usize]);
             edges
-                .entry((first.min(second), first.max(second)))
+                .entry(edge_key(first, second))
                 .and_modify(|e| *e = None)
                 .or_insert(Some((u, v)));
         }

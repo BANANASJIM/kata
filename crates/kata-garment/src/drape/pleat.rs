@@ -1,6 +1,7 @@
 //! Fold the excess length of each course into a section, then sweep it
 //! through the placed panel. Texture coordinates follow the unrolled cloth.
 use super::{Chart, Edge, Strip, Vec2, Vec3, one};
+use kata_lib::polyline::arc_lengths;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -37,14 +38,6 @@ pub(super) struct Pleat {
 pub struct Construction {
     pub creases: Vec<Vec<usize>>,
     pub stitches: Vec<Edge>,
-}
-
-fn arc<T: Copy + std::ops::Sub<Output = T>>(row: &[T], norm: impl Fn(T) -> f32) -> Vec<f32> {
-    let mut lengths = vec![0.];
-    for pair in row.windows(2) {
-        lengths.push(lengths[lengths.len() - 1] + norm(pair[1] - pair[0]));
-    }
-    lengths
 }
 
 fn segment(arc: &[f32], fraction: f32) -> (usize, f32) {
@@ -232,8 +225,8 @@ impl Pleat {
             let cloth = rest[start..start + cols].to_vec();
             down += prev.distance(cloth[0]);
             prev = cloth[0];
-            let flat = arc(&cloth, Vec2::length);
-            let placed = arc(guide, Vec3::length);
+            let flat = arc_lengths(&cloth, Vec2::distance);
+            let placed = arc_lengths(guide, Vec3::distance);
             if [&flat, &placed].iter().any(|v| v.windows(2).any(|p| p[0] >= p[1])) {
                 return Err(format!("zero width interval in pleat row {row}"));
             }
@@ -256,7 +249,7 @@ impl Pleat {
                 };
                 let length = (available - pitch).mul_add(release, pitch);
                 let section = self.section(pitch, length, spacing, steps, fine)?;
-                let distances = arc(&section.points, Vec2::length);
+                let distances = arc_lengths(&section.points, Vec2::distance);
                 let base = start + first;
                 let ridge = usize::from(repeat) * section.ridges.len();
                 for (k, &index) in section.ridges.iter().enumerate() {

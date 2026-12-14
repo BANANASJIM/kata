@@ -2,10 +2,12 @@ mod attribute;
 mod contract;
 mod ids;
 mod material;
+mod normals;
 mod path;
 mod registry;
 pub mod source;
 pub mod standard;
+mod stats;
 mod toon;
 mod validate;
 
@@ -22,8 +24,10 @@ pub use ids::element_id;
 pub use material::{
     AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
 };
+pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SemanticPath, glob, within};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
+pub use stats::{interpolated_percentile, nearest_rank_quantile};
 pub use toon::{
     ChannelValue, Component, Interpolation, MM_PER_M, Outline, OutlineMode, OutlineUnit, Ramp, RampRow, Stop, Toon,
 };
@@ -158,6 +162,8 @@ pub struct Attachment {
 pub const ANCHOR: &str = "_ANCHOR";
 pub const OFFSET: &str = "_OFFSET";
 pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
+pub const HAIR_FLOW: &str = "_HAIR_FLOW";
+pub const HAIR_HIGHLIGHT: &str = "_HAIR_HIGHLIGHT";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

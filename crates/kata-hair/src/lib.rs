@@ -8,9 +8,10 @@ use kata_kernel::skeleton::append_chains;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{INFLUENCES, pack_row};
 use kata_lib::panels::sheet_normals;
+use kata_lib::polyline::arc_lengths;
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
-use kata_model::{Attribute, Column, Mesh, SemanticPath, Skeleton};
+use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath, Skeleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -75,14 +76,10 @@ impl Curve {
         if points.len() < 2 {
             return Err("need at least two guide points".into());
         }
-        let mut lengths = vec![0.0];
-        for (i, edge) in points.windows(2).enumerate() {
-            let length = edge[0].distance(edge[1]);
-            if length == 0.0 {
-                return Err(format!("points {i} and {} coincide; give a direction", i + 1));
-            }
-            lengths.push(lengths[i] + length);
+        if let Some(i) = points.windows(2).position(|edge| edge[0].distance(edge[1]) == 0.0) {
+            return Err(format!("points {i} and {} coincide; give a direction", i + 1));
         }
+        let mut lengths = arc_lengths(&points, Vec3::distance);
         let total = lengths[points.len() - 1];
         for length in &mut lengths {
             *length /= total;
@@ -298,7 +295,7 @@ pub fn cards(
         ..Mesh::default()
     };
     mesh.attributes.insert(
-        "_HAIR_FLOW".into(),
+        HAIR_FLOW.into(),
         Attribute::floats(2, [0.0, 1.0].repeat(mesh.positions.len())),
     );
     if projector.is_some() {

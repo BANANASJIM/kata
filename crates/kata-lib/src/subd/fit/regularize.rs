@@ -1,5 +1,5 @@
 use super::{Cage, Row, Stage};
-use crate::subd::edge;
+use crate::topology::edge_key;
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -76,7 +76,7 @@ pub(super) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
             guided[i] = true;
         }
         for pair in chain.windows(2) {
-            along.insert(edge(pair[0], pair[1]));
+            along.insert(edge_key(pair[0], pair[1]));
         }
     }
     let opposite = |i: usize, j: usize| {
@@ -85,7 +85,9 @@ pub(super) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
             .copied()
             .filter(|&k| k != j && !rings[i][&j].contains(&k));
         let k = options.next()?;
-        if options.next().is_some() || guided[i] && !(along.contains(&edge(i, j)) && along.contains(&edge(i, k))) {
+        if options.next().is_some()
+            || guided[i] && !(along.contains(&edge_key(i, j)) && along.contains(&edge_key(i, k)))
+        {
             return None;
         }
         Some(k)

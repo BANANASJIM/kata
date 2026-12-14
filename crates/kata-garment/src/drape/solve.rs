@@ -10,6 +10,7 @@ use super::{
     guide::Guide,
 };
 use glam::Mat3;
+use kata_lib::topology::{Opposites, edge_key};
 pub use motion::{MotionReport, MotionSettings, cloth_motion};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -120,6 +121,11 @@ fn outer(n: Vec3, k: f32) -> Mat3 {
 }
 
 impl Node {
+    fn lump(&mut self, area: f32, density: f32, guide: f32, dt: f32) {
+        self.mass += area * density / dt.powi(2);
+        self.guide = area.mul_add(guide, self.guide);
+    }
+
     fn step(&self, xyz: &[Vec3], index: usize, load: Vec3, old: Vec3, limit: &Limit, cloth: &Cloth) -> Vec3 {
         let p = xyz[index];
         let mut diag = self.mass + self.guide + self.diagonal;
@@ -207,21 +213,16 @@ impl Assembly {
     ) -> Result<(), String> {
         let cut = &draft.panels[id];
         let fabric = cut.material(draft)?;
-        let mut opposite = BTreeMap::new();
+        let mut opposite = Opposites::default();
         let cloth = &draft.solve;
         for face in &self.strip.indices[self.faces[id].clone()] {
-            let mut tri = face.map(|i| i as usize);
+            let tri = face.map(|i| i as usize);
             let [root, end, apex] = tri.map(|i| self.rest[i]);
             let share = (end - root).perp_dot(apex - root).abs() / 6.;
-            for _ in 0..3 {
-                let [i, j, tip] = tri;
-                tri.rotate_left(1);
-                let node = &mut nodes[self.leader[i]];
-                node.mass += share * fabric.density / cloth.dt.powi(2);
-                node.guide = share.mul_add(cut.guide.unwrap_or(cloth.guide), node.guide);
-                let key = (i.min(j), i.max(j));
+            for ([i, j, tip], far) in opposite.corners(tri) {
+                nodes[self.leader[i]].lump(share, fabric.density, cut.guide.unwrap_or(cloth.guide), cloth.dt);
                 let edge = self.rest[j] - self.rest[i];
-                if let Some(far) = opposite.insert(key, tip) {
+                if let Some(far) = far {
                     // The line through opposite tips meets the common edge
                     // at the same affine point in the flat pattern.
                     let span = self.rest[far] - self.rest[tip];
@@ -240,7 +241,7 @@ impl Assembly {
                     let target = normal * (-2. * height * across * (1. - across) * (angle * 0.5).sin());
                     curvature(nodes, ids, weights, target, bend);
                 } else {
-                    let length = self.rest_length(cut, i, j, gathered.get(&key).copied().unwrap_or(1.));
+                    let length = self.rest_length(cut, i, j, gathered.get(&edge_key(i, j)).copied().unwrap_or(1.));
                     let axial = cut.stiffness(edge, [fabric.warp, fabric.weft]);
                     let bias = cut.stiffness(edge, [1., 0.]);
                     let stiffness = (fabric.shear - axial).mul_add(4. * bias * (1. - bias), axial);
@@ -259,7 +260,7 @@ impl Assembly {
             let factor = draft.interfaces[id].gather;
             if (factor - 1.0).abs() > f32::EPSILON {
                 for &[i, j] in edges {
-                    gathered.insert((i.min(j), i.max(j)), factor);
+                    gathered.insert(edge_key(i, j), factor);
                 }
             }
         }
@@ -305,7 +306,7 @@ impl Assembly {
                 let below = i != bottom;
                 let right = col + 1 < cols;
                 let mut link = |a: usize, b: usize, k: f32| {
-                    let rest = self.rest_length(cut, a, b, gathered.get(&(a.min(b), a.max(b))).copied().unwrap_or(1.));
+                    let rest = self.rest_length(cut, a, b, gathered.get(&edge_key(a, b)).copied().unwrap_or(1.));
                     let (u, v) = (self.leader[a], self.leader[b]);
                     nodes[u].links.push((v, rest, k));
                     nodes[v].links.push((u, rest, k));
@@ -326,9 +327,7 @@ impl Assembly {
                         return Err(format!("panel {id}: zero material area at row {row}, column {col}"));
                     }
                     for j in [a, b, sw, se] {
-                        let node = &mut nodes[self.leader[j]];
-                        node.mass += area * 0.25 * fabric.density / cloth.dt.powi(2);
-                        node.guide = (area * 0.25).mul_add(guide, node.guide);
+                        nodes[self.leader[j]].lump(area * 0.25, fabric.density, guide, cloth.dt);
                     }
                 }
                 let across = point(i + usize::from(right)) - point(i - usize::from(col > 0));

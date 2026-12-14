@@ -1,5 +1,5 @@
-use glam::{DQuat, DVec3, Vec3};
-use kata_model::{Column, Mesh, Morph};
+use glam::{DQuat, Vec3};
+use kata_model::{Column, Mesh, Morph, area_sums_f64};
 
 use crate::surface::shifted;
 
@@ -14,18 +14,6 @@ pub fn referenced(mesh: &Mesh) -> Vec<bool> {
 
 type Rows = Column<[f32; 3]>;
 
-pub(super) fn areas(faces: &[[u32; 3]], positions: &[[f32; 3]]) -> Vec<DVec3> {
-    let mut result = vec![DVec3::ZERO; positions.len()];
-    for face in faces {
-        let [a, b, c] = face.map(|v| Vec3::from(positions[v as usize]).as_dvec3());
-        let normal = (b - a).cross(c - a);
-        for &v in face {
-            result[v as usize] += normal;
-        }
-    }
-    result
-}
-
 // Rotate authored directions by the change of the local area normal. Keep
 // separate indices separate, including split normals on a hard edge.
 fn transport(
@@ -35,8 +23,8 @@ fn transport(
     authored: &Rows,
     bases: Option<(&Rows, &Rows)>,
 ) -> Rows {
-    let old = areas(faces, before);
-    let new = areas(faces, after);
+    let old = area_sums_f64(faces, before);
+    let new = area_sums_f64(faces, after);
     authored
         .iter()
         .enumerate()

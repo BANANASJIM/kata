@@ -3,8 +3,8 @@
 use super::shared::{FAN_ADVANCE, FAN_STEPS, MARGIN};
 use super::{Cloth, Limit, Node, Vec3, colors, contact::closest, curvature, gpu, order};
 use kata_lib::intersect::surface;
+use kata_lib::topology::Opposites;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -105,21 +105,18 @@ impl MotionSettings {
 
     fn mesh(&self, x: &[Vec3], faces: &[[u32; 3]], cloth: &Cloth) -> Result<Vec<Node>, String> {
         let mut nodes: Vec<_> = (0..x.len()).map(|_| Node::default()).collect();
-        let mut edges = BTreeMap::new();
+        let mut edges = Opposites::default();
         for face in faces {
-            let mut tri = face.map(|i| i as usize);
+            let tri = face.map(|i| i as usize);
             let [origin, end, tip] = tri.map(|i| x[i]);
             let area = (end - origin).cross(tip - origin).length() / 6.;
             if area <= 0. {
                 return Err("degenerate cloth face, weld seams before simulation".into());
             }
-            for _ in 0..3 {
-                let [i, j, k] = tri;
-                tri.rotate_left(1);
-                nodes[i].mass += area * self.density / cloth.dt.powi(2);
-                nodes[i].guide = area.mul_add(self.guide, nodes[i].guide);
+            for ([i, j, k], far) in edges.corners(tri) {
+                nodes[i].lump(area, self.density, self.guide, cloth.dt);
                 nodes[i].surface.friction = self.friction;
-                if let Some(l) = edges.insert((i.min(j), i.max(j)), k) {
+                if let Some(l) = far {
                     // Preserve the placed curvature of an interior edge.
                     let rest = x[k] + x[l] - x[i] - x[j];
                     curvature(&mut nodes, [i, j, k, l], [-1., -1., 1., 1.], rest, self.bend);

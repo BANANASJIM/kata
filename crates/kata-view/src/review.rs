@@ -9,14 +9,14 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
-use kata_model::SemanticPath;
+use image::Rgba;
+use kata_model::{MM_PER_M, SemanticPath, nearest_rank_quantile};
 use serde::{Deserialize, Serialize};
 
-use crate::image::{byte, encode_png};
+use crate::image::byte;
 use crate::scene::matches_name;
+use crate::sheet::Tile;
 use crate::{Error, Render};
-
-const MM: f32 = 1000.0;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -66,30 +66,6 @@ pub struct Relief {
     pub tint: [f32; 3],
 }
 
-#[derive(Clone, Debug)]
-pub struct Picture {
-    pub size: [u32; 2],
-    pub rgba: Vec<[u8; 4]>,
-}
-
-impl Picture {
-    pub fn png(&self) -> Result<Vec<u8>, Error> {
-        encode_png(
-            self.size,
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            self.rgba.as_flattened(),
-        )
-    }
-
-    fn filled(size: [u32; 2], color: [u8; 3]) -> Self {
-        Self {
-            size,
-            rgba: vec![[color[0], color[1], color[2], u8::MAX]; size[0] as usize * size[1] as usize],
-        }
-    }
-}
-
 fn same_camera(target: &Render, fit: &Render) -> Result<(), Error> {
     let aligned = crate::Camera {
         far: target.camera.far,
@@ -136,7 +112,7 @@ impl Difference {
                     && target_labels[t[0] as usize] == fit_labels[f[0] as usize]
                     && facing(target.normal[pixel])
                     && facing(fit.normal[pixel]);
-                let dz = (target.depth[pixel] - fit.depth[pixel]) * MM;
+                let dz = (target.depth[pixel] - fit.depth[pixel]) * MM_PER_M;
                 if paired && dz.abs() < settings.max_jump_mm {
                     dz
                 } else {
@@ -164,9 +140,9 @@ impl Difference {
 
     /// The difference on the fixed colour scale, ±`scale_mm`; striped where a pixel is covered but unpaired.
     #[must_use]
-    pub fn picture(&self, scale_mm: f32, settings: &Settings) -> Picture {
+    pub fn picture(&self, scale_mm: f32, settings: &Settings) -> Tile {
         let [width, _] = self.size;
-        let rgba = self
+        let rgba: Vec<[u8; 4]> = self
             .signed_mm
             .iter()
             .zip(&self.covered)
@@ -184,7 +160,7 @@ impl Difference {
                 [color[0], color[1], color[2], u8::MAX]
             })
             .collect();
-        Picture { size: self.size, rgba }
+        Tile::new(self.size, &rgba)
     }
 }
 
@@ -232,7 +208,7 @@ pub fn mask(render: &Render, patterns: &[String]) -> Vec<bool> {
 /// Target-only, fit-only and shared pixels of a feature, two colours over a panel; `expand` widens only the
 /// differences on screen.
 #[must_use]
-pub fn overlay(target: &[bool], fit: &[bool], size: [u32; 2], expand: u32, settings: &Settings) -> Picture {
+pub fn overlay(target: &[bool], fit: &[bool], size: [u32; 2], expand: u32, settings: &Settings) -> Tile {
     let only = |a: &[bool], b: &[bool]| -> Vec<bool> { a.iter().zip(b).map(|(&a, &b)| a && !b).collect() };
     let (target_only, fit_only) = (only(target, fit), only(fit, target));
     let widen = |grown: &[bool], other: &[bool]| {
@@ -247,8 +223,8 @@ pub fn overlay(target: &[bool], fit: &[bool], size: [u32; 2], expand: u32, setti
             .collect::<Vec<_>>()
     };
     let (target_shown, fit_shown) = (widen(&target_only, &fit_only), widen(&fit_only, &target_only));
-    let mut picture = Picture::filled(size, settings.panel);
-    for (pixel, texel) in picture.rgba.iter_mut().enumerate() {
+    let mut picture = Tile::filled(size, settings.panel);
+    for (pixel, texel) in picture.image.pixels_mut().enumerate() {
         let color = if target_shown[pixel] {
             Some(settings.overlay.target)
         } else if fit_shown[pixel] {
@@ -259,7 +235,7 @@ pub fn overlay(target: &[bool], fit: &[bool], size: [u32; 2], expand: u32, setti
             None
         };
         if let Some([r, g, b]) = color {
-            *texel = [r, g, b, u8::MAX];
+            *texel = Rgba([r, g, b, u8::MAX]);
         }
     }
     picture
@@ -325,10 +301,6 @@ fn centroid(mask: &[bool], width: usize) -> Option<[f32; 2]> {
     (count > 0).then(|| sum.map(|total| (total / count as f64) as f32))
 }
 
-fn quantile(sorted: &[f32], q: f32) -> f32 {
-    sorted[((sorted.len() - 1) as f32 * q).round() as usize]
-}
-
 /// One feature of a view, `unknown` when the reference does not show it at all.
 ///
 /// Coverage overlap, centroid shift in the view plane (right and up, mm), the signed depth difference where both
@@ -370,7 +342,7 @@ pub fn measure(
         .map(|pixel| target.depth[pixel])
         .collect();
     depths.sort_by(f32::total_cmp);
-    let millimetres = target.camera.pixel(quantile(&depths, 0.5)) * MM;
+    let millimetres = target.camera.pixel(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M;
     let shift = centroid(target_mask, width)
         .zip(centroid(fit_mask, width))
         .map(|(t, f)| [(f[0] - t[0]) * millimetres, (t[1] - f[1]) * millimetres]);
@@ -405,8 +377,8 @@ pub fn measure(
         iou: Some(shared as f32 / union as f32),
         centroid_shift_mm: shift,
         paired_pixels: paired.len(),
-        dz_median_mm: (!signed.is_empty()).then(|| quantile(&signed, 0.5)),
-        dz_abs_p95_mm: (!magnitudes.is_empty()).then(|| quantile(&magnitudes, 0.95)),
+        dz_median_mm: (!signed.is_empty()).then(|| nearest_rank_quantile(&signed, 0.5)),
+        dz_abs_p95_mm: (!magnitudes.is_empty()).then(|| nearest_rank_quantile(&magnitudes, 0.95)),
         worst,
         ..empty
     }
@@ -415,7 +387,7 @@ pub fn measure(
 /// Grazing light plus local normal contrast: a clay view that shows relief a flat face hides. Only normals and
 /// coverage are read, so decals and colours play no part.
 #[must_use]
-pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Picture {
+pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Tile {
     let tuning = &settings.relief;
     let (right, up, forward) = (
         Vec3::from(render.camera.right),
@@ -437,17 +409,17 @@ pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Picture
         .map(|pixel| render.depth[pixel])
         .collect();
     depths.sort_by(f32::total_cmp);
-    let pixel_mm = depths
-        .first()
-        .map_or(1.0, |_| render.camera.pixel(quantile(&depths, 0.5)) * MM);
+    let pixel_mm = depths.first().map_or(1.0, |_| {
+        render.camera.pixel(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M
+    });
     let light: Vec<f32> = view
         .iter()
         .map(|[x, y, _]| tuning.light[0].mul_add(*x, tuning.light[1] * y))
         .collect();
     let detail = blur(&light, &weight, render.size, tuning.detail_mm / pixel_mm);
     let context = blur(&light, &weight, render.size, tuning.context_mm / pixel_mm);
-    let mut picture = Picture::filled(render.size, settings.panel);
-    for (pixel, texel) in picture.rgba.iter_mut().enumerate() {
+    let mut picture = Tile::filled(render.size, settings.panel);
+    for (pixel, texel) in picture.image.pixels_mut().enumerate() {
         if !covered[pixel] {
             continue;
         }
@@ -460,7 +432,7 @@ pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Picture
             .facing_gain
             .mul_add(facing, tuning.amplitude.mul_add(swing.tanh(), tuning.offset));
         let [r, g, b] = tuning.tint.map(|tint| byte(tone * tint / 255.0));
-        *texel = [r, g, b, u8::MAX];
+        *texel = Rgba([r, g, b, u8::MAX]);
     }
     picture
 }

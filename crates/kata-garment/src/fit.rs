@@ -1,12 +1,12 @@
 //! Discrete, directed contact against frozen surfaces. Open boundaries have
 //! no intrinsic inside. The caller can explicitly trust the local winding.
-use std::collections::BTreeMap;
 
 use glam::{DVec3, Vec3};
 use kata_lib::intersect::{intersecting_faces, self_intersecting_faces, surface};
 use kata_lib::mesh::position_remap;
 use kata_lib::project::Projector;
 use kata_lib::strip::Profile;
+use kata_lib::topology::Opposites;
 use kata_model::{Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 
@@ -297,7 +297,7 @@ struct Constraint {
 }
 
 fn constraints(rest: &Mesh, twin: &[u32], solve: &Solve) -> Vec<Constraint> {
-    let mut edges = BTreeMap::new();
+    let mut edges = Opposites::default();
     let mut constraints = Vec::new();
     let mut link = |i: usize, j: usize, stiffness| {
         let length = Vec3::from(rest.positions[i]).distance(rest.positions[j].into());
@@ -308,9 +308,8 @@ fn constraints(rest: &Mesh, twin: &[u32], solve: &Solve) -> Vec<Constraint> {
         });
     };
     for face in rest.indices.iter() {
-        let [a, b, c] = face.map(|i| twin[i as usize] as usize);
-        for (u, v, opposite) in [(a, b, c), (b, c, a), (c, a, b)] {
-            if let Some(other) = edges.insert((u.min(v), u.max(v)), opposite) {
+        for ([u, v, opposite], shared) in edges.corners(face.map(|i| twin[i as usize] as usize)) {
+            if let Some(other) = shared {
                 if solve.bend > 0.0 {
                     link(other, opposite, solve.bend);
                 }

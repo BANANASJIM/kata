@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat4, Vec3};
 use kata_lib::panels::{Layout, Panel, sheets};
-use kata_model::{Attribute, Mesh, SemanticPath as Id, Skeleton};
+use kata_lib::polyline::arc_lengths;
+use kata_model::{Attribute, HAIR_HIGHLIGHT, Mesh, SemanticPath as Id, Skeleton};
 use serde::{Deserialize, Serialize};
 
 type Point = [f32; 3];
@@ -169,10 +170,7 @@ impl Lock {
             })
             .collect();
         let spine: Vec<_> = centers.iter().zip(&heights).map(|(a, b)| *a + *b).collect();
-        let mut lengths = vec![0.];
-        for (i, pair) in spine.windows(2).enumerate() {
-            lengths.push(lengths[i] + pair[0].distance(pair[1]));
-        }
+        let lengths = arc_lengths(&spine, Vec3::distance);
         let mut rows = Vec::new();
         let mut uvs = Vec::new();
         let [u0, v0, u1, v1] = self.uv;
@@ -334,7 +332,7 @@ impl Style {
             }
         }
         mesh.attributes
-            .insert("_HAIR_HIGHLIGHT".into(), Attribute::floats(3, highlights));
+            .insert(HAIR_HIGHLIGHT.into(), Attribute::floats(3, highlights));
         Ok(Built {
             mesh,
             charts,

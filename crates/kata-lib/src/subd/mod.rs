@@ -17,12 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::DVec3;
 use kata_model::{Carry, Level, Mesh, Values};
 
-type Row = Vec<(usize, f64)>;
-type Edge = [usize; 2];
+use crate::topology::edge_key;
 
-fn edge(a: usize, b: usize) -> Edge {
-    [a.min(b), a.max(b)]
-}
+type Row = Vec<(usize, f64)>;
+type Edge = (usize, usize);
 
 fn blend<'a>(rows: impl IntoIterator<Item = (f64, &'a Row)>) -> Row {
     let mut out = BTreeMap::new();
@@ -203,10 +201,10 @@ impl Topology {
             for (k, &a) in face.iter().enumerate() {
                 let b = face[(k + 1) % face.len()];
                 rings[a].corners.push((id, k));
-                edges.entry(edge(a, b)).or_default().push(id);
+                edges.entry(edge_key(a, b)).or_default().push(id);
             }
         }
-        for (&[a, b], ids) in &edges {
+        for (&(a, b), ids) in &edges {
             if ids.len() > 2 {
                 return Err(format!("non-manifold edge {a}-{b} has {} incident polygons", ids.len()));
             }
@@ -297,7 +295,7 @@ impl Surface {
             }
         }
         let mut mids = BTreeMap::new();
-        for (&[a, b], ids) in &t.edges {
+        for (&(a, b), ids) in &t.edges {
             let mid = if let &[u, v] = ids.as_slice() {
                 blend([&self.rows[a], &self.rows[b], &next[center + u], &next[center + v]].map(|row| (0.25, row)))
             } else {
@@ -307,14 +305,14 @@ impl Surface {
                 self.linear
                     .push(blend([(0.5, &self.linear[a]), (0.5, &self.linear[b])]));
             }
-            mids.insert([a, b], next.len());
+            mids.insert((a, b), next.len());
             next.push(mid);
         }
         for chain in &mut self.chains {
             let mut refined = vec![chain[0]];
             for pair in chain.windows(2) {
                 let mid = mids
-                    .get(&edge(pair[0], pair[1]))
+                    .get(&edge_key(pair[0], pair[1]))
                     .ok_or_else(|| format!("curve must follow cage edges, missing edge {pair:?}"))?;
                 refined.extend([*mid, pair[1]]);
             }
@@ -325,7 +323,7 @@ impl Surface {
         for (id, face) in self.faces.iter().enumerate() {
             let n = face.len();
             for (k, &a) in face.iter().enumerate() {
-                let mid = |j| mids[&edge(a, face[j % n])];
+                let mid = |j| mids[&edge_key(a, face[j % n])];
                 faces.push(vec![a, mid(k + 1), center + id, mid(k + n - 1)]);
                 parents.push(self.parents[id]);
             }

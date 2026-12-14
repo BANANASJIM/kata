@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use glam::{Vec2, Vec3};
 use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
+use kata_lib::topology::edge_key;
 use kata_model::{Mesh, SemanticPath as Id};
 use serde::{Deserialize, Serialize};
 
@@ -623,7 +624,7 @@ impl Assembly {
         for (index, &corners) in (0_u32..).zip(mesh.indices.iter()) {
             for [p, q] in [[0, 1], [1, 2], [2, 0]] {
                 let (a, b) = (corners[p] as usize, corners[q] as usize);
-                faces.entry((a.min(b), a.max(b))).or_insert(index);
+                faces.entry(edge_key(a, b)).or_insert(index);
             }
         }
         at.iter()
@@ -635,7 +636,7 @@ impl Assembly {
                 let k = ends.partition_point(|&v| v < dist).min(edges.len() - 1);
                 let [i, j] = edges[k];
                 let face = *faces
-                    .get(&(i.min(j), i.max(j)))
+                    .get(&edge_key(i, j))
                     .ok_or_else(|| format!("{id}: missing boundary segment {k}"))?;
                 let start = distance[k];
                 if ends[k] <= start {

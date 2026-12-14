@@ -1,4 +1,6 @@
 use super::{Assembly, Draft, Id, Mesh, Vec2, Vec3};
+use kata_lib::topology::average_by_leader;
+use kata_model::area_sums;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -146,31 +148,20 @@ impl Assembly {
     }
 
     pub(super) fn weld(&self, xyz: &mut [Vec3]) {
-        let mut sums = vec![(Vec3::ZERO, 0.0); xyz.len()];
         let mut fixed = vec![false; xyz.len()];
         for (i, &r) in self.leader.iter().enumerate() {
             fixed[r] |= self.pinned[i];
         }
-        for (i, &r) in self.leader.iter().enumerate() {
-            if self.pinned[i] || !fixed[r] {
-                sums[r].0 += xyz[i];
-                sums[r].1 += 1.0;
-            }
-        }
-        for (i, &r) in self.leader.iter().enumerate() {
-            xyz[i] = sums[r].0 / sums[r].1;
-        }
+        average_by_leader(xyz, &self.leader, |i| self.pinned[i] || !fixed[self.leader[i]]);
     }
 
     pub(super) fn displace(&self, xyz: &mut [Vec3], guides: &[Guide], height: impl Fn(&Guide) -> f32) {
-        let mut normals = vec![Vec3::ZERO; xyz.len()];
-        for &face in &self.strip.indices {
-            let [a, b, c] = face.map(|i| xyz[i as usize]);
-            let normal = (b - a).cross(c - a);
-            for i in face {
-                normals[self.leader[i as usize]] += normal;
-            }
-        }
+        let normals = area_sums(
+            &self.strip.indices,
+            xyz.len(),
+            |i| xyz[i as usize],
+            |i| self.leader[i as usize],
+        );
         for (i, p) in xyz.iter_mut().enumerate() {
             if !self.pinned[i] {
                 *p += normals[self.leader[i]].normalize_or_zero() * height(&guides[i]);

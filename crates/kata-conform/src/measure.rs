@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use kata_lib::mesh::{boundary_loops, position_remap};
 
 use crate::subject::{Got, Point, Subject, merge};
+use kata_model::interpolated_percentile;
 use kata_model::standard::{Band, Metric, Unit};
 
 use crate::{Error, Evidence, Frame, Item, Status};
@@ -39,18 +40,6 @@ struct Face {
 
 fn real(count: usize) -> f64 {
     f64::from(u32::try_from(count).unwrap_or(u32::MAX))
-}
-
-fn percentile(values: &[f64], q: f64) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let last = sorted.len().saturating_sub(1);
-    let rank = q / 100.0 * real(last);
-    let low = (0..=last).rev().find(|&i| real(i) <= rank).unwrap_or(0);
-    let high = (low + 1).min(last);
-    sorted.get(low).map_or(f64::NAN, |&below| {
-        (sorted[high] - below).mul_add(rank - real(low), below)
-    })
 }
 
 fn span(values: impl Iterator<Item = f64>) -> Option<(f64, f64)> {
@@ -96,7 +85,7 @@ fn face(subject: &Subject, evidence: &mut Evidence) -> Got<Face> {
     if points.is_empty() {
         return Err(vec!["face vertices".into()]);
     }
-    let center = percentile(&points.iter().map(|p| p[0]).collect::<Vec<_>>(), 50.0);
+    let center = interpolated_percentile(&points.iter().map(|p| p[0]).collect::<Vec<_>>(), 50.0);
     let width = ptp(points.iter().map(|p| p[0]));
     Ok(Face { points, center, width })
 }
@@ -104,7 +93,7 @@ fn face(subject: &Subject, evidence: &mut Evidence) -> Got<Face> {
 fn chin(subject: &Subject, face: &Face) -> Got<Point> {
     let rule = &subject.geometry.method.chin;
     let depth: Vec<f64> = face.points.iter().map(|p| p[2]).collect();
-    let front = percentile(&depth, rule.front_percentile);
+    let front = interpolated_percentile(&depth, rule.front_percentile);
     let near: Vec<Point> = face
         .points
         .iter()
@@ -155,7 +144,7 @@ fn crown(subject: &Subject, face: &Got<Face>, chin: &Got<Point>, evidence: &mut 
     let face = face.as_ref().map_err(Clone::clone);
     let (head, face) = merge(head, face)?;
     let depth: Vec<f64> = face.points.iter().map(|p| p[2]).collect();
-    let middle = f64::midpoint(head[2], percentile(&depth, rule.front_percentile));
+    let middle = f64::midpoint(head[2], interpolated_percentile(&depth, rule.front_percentile));
     let column: Vec<Point> = cap
         .iter()
         .copied()
@@ -409,7 +398,7 @@ fn widths(subject: &Subject, id: &str, metric: &Metric) -> Got<Measured> {
             (left.len() >= rule.min_points && right.len() >= rule.min_points).then(|| {
                 let depth = row.iter().map(|p| p[2]).sum::<f64>() / real(row.len());
                 (
-                    percentile(&left, rule.percentile) + percentile(&right, rule.percentile),
+                    interpolated_percentile(&left, rule.percentile) + interpolated_percentile(&right, rule.percentile),
                     y,
                     depth,
                 )

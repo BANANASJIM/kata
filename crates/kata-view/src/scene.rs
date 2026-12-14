@@ -91,7 +91,7 @@ impl<'a> Scene<'a> {
                     normals: posed
                         .normals
                         .clone()
-                        .unwrap_or_else(|| vertex_normals(&posed.positions, &mesh.indices)),
+                        .unwrap_or_else(|| kata_model::area_normals(&posed.positions, &mesh.indices)),
                 }
             })
             .collect();
@@ -185,16 +185,4 @@ pub fn matches_name(pattern: &str, text: &str) -> bool {
         .map(|(at, _)| &text[..at])
         .chain([text])
         .any(|prefix| glob(pattern, prefix))
-}
-
-fn vertex_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3]> {
-    let mut sums = vec![Vec3::ZERO; points.len()];
-    for face in faces {
-        let [a, b, c] = face.map(|corner| Vec3::from(points[corner as usize]));
-        let area_normal = (b - a).cross(c - a);
-        for corner in face {
-            sums[*corner as usize] += area_normal;
-        }
-    }
-    sums.into_iter().map(|sum| sum.normalize_or_zero().to_array()).collect()
 }

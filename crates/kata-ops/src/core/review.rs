@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use kata_model::{PartTree, SemanticPath};
-use kata_view::{Backend, Difference, FeatureReport, Picture, Render, ReviewSettings, Tile};
+use kata_view::{Backend, Difference, FeatureReport, Render, ReviewSettings, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -411,7 +411,7 @@ fn relief_picture(
     recipe: &kata_view::Recipe,
     request: &Request,
     bundle: &Bundle,
-) -> Result<Picture, Error> {
+) -> Result<Tile, Error> {
     let mut recipe = recipe.clone();
     recipe.shading = Some(bundle.shading.clone());
     recipe
@@ -437,22 +437,21 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let groups = features(request, &bundle);
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
     for (label, recipe) in labelled(request, &bundle)? {
-        let tile = |picture: &Picture| Tile::new(picture.size, &picture.rgba);
-        tiles.push(tile(&relief_picture(tree, &recipe, request, &bundle)?));
+        tiles.push(relief_picture(tree, &recipe, request, &bundle)?);
         let Some(reference) = request.reference else {
             data.push(json!({"view": label}));
             continue;
         };
         let shot = shoot(tree, reference, &label, &recipe, request, &bundle)?;
-        tiles.push(tile(&shot.difference.picture(scale, &bundle.settings)));
+        tiles.push(shot.difference.picture(scale, &bundle.settings));
         let (target, fit) = union(&shot, &drawn(request, &bundle));
-        tiles.push(tile(&kata_view::overlay(
+        tiles.push(kata_view::overlay(
             &target,
             &fit,
             shot.target.size,
             bundle.settings.expand,
             &bundle.settings,
-        )));
+        ));
         data.push(json!({"view": label, "depth": depth_data(&shot, scale), "features": reports(&shot, groups)}));
     }
     let columns = if request.reference.is_some() { 3 } else { 1 };
