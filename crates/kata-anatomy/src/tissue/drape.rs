@@ -24,9 +24,17 @@ struct Band {
 #[serde(deny_unknown_fields)]
 pub struct Drape {
     length_m: f64,
+    #[serde(default)]
+    fiber_m: [f64; 3],
     iterations: usize,
     relative_tolerance: f64,
     bands: BTreeMap<String, Band>,
+}
+
+pub struct Solution {
+    pub positions: Vec<[f32; 3]>,
+    pub derivatives: Vec<Vec<[f32; 3]>>,
+    pub report: Value,
 }
 
 impl Drape {
@@ -52,7 +60,7 @@ impl Drape {
         Ok(())
     }
 
-    fn send(&self, map: &Sampling, out: &mut impl Write) -> std::io::Result<()> {
+    fn send(&self, map: &Sampling, controls: &[usize], out: &mut impl Write) -> std::io::Result<()> {
         let count = self.bands.values().map(|b| b.path.len()).sum();
         ids(
             out,
@@ -65,6 +73,9 @@ impl Drape {
             ],
         )?;
         floats(out, [self.length_m, self.relative_tolerance])?;
+        floats(out, self.fiber_m)?;
+        ids(out, [controls.len()])?;
+        ids(out, controls.iter().copied())?;
         let mut offset = 0;
         for band in self.bands.values() {
             offset += band.path.len();
@@ -78,55 +89,99 @@ impl Drape {
         out.flush()
     }
 
-    pub fn solve(&self, mesh: &Mesh) -> Result<(Vec<[f32; 3]>, Value), String> {
+    pub fn solve(&self, mesh: &Mesh, names: &[String]) -> Result<Solution, String> {
         self.validate()?;
+        let controls = names
+            .iter()
+            .map(|name| {
+                self.bands
+                    .iter()
+                    .position(|(k, b)| k == name && !b.anchor)
+                    .ok_or_else(|| format!("expected a support band with lift, got {name}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let map = sampling(mesh, 0)?;
-        let data = run("drape", |out| self.send(&map, out))?;
+        let data = run("drape", |out| self.send(&map, &controls, out))?;
         let (device, buffer) = response(&data)?;
-        let (count, body) = buffer.split_first_chunk::<8>().ok_or("missing drape iteration count")?;
-        let iterations = u64::from_le_bytes(*count);
-        let (solution, flags) = body
-            .split_at_checked((1 + map.controls.len() * 3) * 8)
+        let count = map.controls.len();
+        let bytes = (2 + count * 3) * 8;
+        let (columns, flags) = buffer
+            .split_at_checked((1 + names.len()) * bytes)
             .ok_or("incomplete drape solution")?;
         if flags.len() != map.triangles.len() {
             return Err("missing drape orientation data".into());
         }
-        let result = doubles(solution, 1 + map.controls.len() * 3)?;
-        let delta = result[1..].as_chunks::<3>().0;
-        let (mut moved, mut peak) = (0, 0_f64);
-        let points: Vec<_> = map
-            .controls
+        let mut rows = columns.chunks_exact(bytes);
+        let (positions, mut report) = self.column(rows.next().expect("base column"), &map, true)?;
+        report["device"] = json!(device);
+        let (reversed, degenerate) = face_flags(mesh, flags);
+        report["reversed_face_ids"] = json!(reversed);
+        report["degenerate_input_face_ids"] = json!(degenerate);
+        let mut derivatives = Vec::with_capacity(names.len());
+        let mut responses = Vec::with_capacity(names.len());
+        for (name, row) in names.iter().zip(rows) {
+            let (points, mut stats) = self.column(row, &map, false)?;
+            stats["band"] = json!(name);
+            derivatives.push(points);
+            responses.push(stats);
+        }
+        if !responses.is_empty() {
+            report["responses"] = Value::Array(responses);
+        }
+        Ok(Solution {
+            positions,
+            derivatives,
+            report,
+        })
+    }
+
+    fn column(&self, data: &[u8], map: &Sampling, base: bool) -> Result<(Vec<[f32; 3]>, Value), String> {
+        let (count, body) = data.split_first_chunk::<8>().ok_or("missing drape iteration count")?;
+        let iterations = u64::from_le_bytes(*count);
+        let result = doubles(body, 1 + map.controls.len() * 3)?;
+        let mut moved = 0;
+        let mut peak = 0_f64;
+        let points: Vec<_> = result[1..]
+            .as_chunks::<3>()
+            .0
             .iter()
-            .zip(delta)
-            .map(|(&p, &d)| {
-                let q = DVec3::from(d);
-                let new = (p + q).as_vec3();
-                moved += usize::from(new != p.as_vec3());
-                peak = peak.max(q.length());
-                new
+            .zip(&map.controls)
+            .map(|(&d, &p)| {
+                let delta = DVec3::from(d);
+                if !base {
+                    return delta.as_vec3().to_array();
+                }
+                let value = (p + delta).as_vec3();
+                moved += usize::from(value != p.as_vec3());
+                peak = peak.max(delta.length());
+                value.to_array()
             })
             .collect();
-        let faces = mesh.face_keys();
-        let polygons = mesh.triangle_polygons();
-        let mut reversed = Vec::new();
-        let mut degenerate = Vec::new();
-        for (&flag, id) in flags.iter().zip(polygons) {
-            match flag {
-                1 => reversed.push(faces[id as usize]),
-                2 => degenerate.push(faces[id as usize]),
-                _ => (),
-            }
+        let mut report = json!({
+            "iterations":iterations, "relative_residual":result[0],
+            "converged":result[0] <= self.relative_tolerance
+        });
+        if base {
+            report["peak_m"] = json!(peak);
+            report["moved_points"] = json!(moved);
         }
-        reversed.dedup();
-        degenerate.dedup();
-        let positions = map.columns.iter().map(|&i| points[i].to_array()).collect();
-        Ok((
-            positions,
-            json!({
-                "device": device, "iterations":iterations,
-                "relative_residual":result[0], "converged":result[0] <= self.relative_tolerance,
-                "peak_m":peak, "moved_points":moved, "reversed_face_ids":reversed, "degenerate_input_face_ids":degenerate
-            }),
-        ))
+        Ok((map.columns.iter().map(|&i| points[i]).collect(), report))
     }
+}
+
+fn face_flags(mesh: &Mesh, flags: &[u8]) -> (Vec<u64>, Vec<u64>) {
+    let faces = mesh.face_keys();
+    let polygons = mesh.triangle_polygons();
+    let mut reversed = Vec::new();
+    let mut degenerate = Vec::new();
+    for (&flag, id) in flags.iter().zip(polygons) {
+        match flag {
+            1 => reversed.push(faces[id as usize]),
+            2 => degenerate.push(faces[id as usize]),
+            _ => (),
+        }
+    }
+    reversed.dedup();
+    degenerate.dedup();
+    (reversed, degenerate)
 }

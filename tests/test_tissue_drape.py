@@ -39,6 +39,28 @@ def test_shared_center_balances_tension_and_support() -> None:
     np.testing.assert_array_equal(p.positions[1:5], SITES[1:5].astype("f"))
 
 
+@pytest.mark.parametrize(("axis", "factor"), [([0, 0, 1], 7), ([1, 0, 0], 10), ([0, -1, 0], 10), ([1, 1, 0], 13)])
+def test_only_tangential_fiber_tension_contributes(axis: list[int], factor: int) -> None:
+    config = {**CONFIG, "fiber_m": (np.array(axis) * 0.01).tolist()}
+    edit = kata.tissue_drape(panel(), "skin", config)
+    np.testing.assert_allclose(edit.part("skin").positions[[0, 5], 2], 0.004 / factor, atol=1e-8)
+
+
+def test_fiber_transmits_lift_only_along_its_axis() -> None:
+    grid = np.array([[x, y, 0] for x in range(5) for y in range(5)]) * 0.01
+    cells = [i for i in range(20) if i % 5 != 4]
+    faces = [tri for i in cells for tri in ([i, i + 5, i + 1], [i + 1, i + 5, i + 6])]
+    skin = kata.Character().with_part("skin", kata.Part(grid, faces))
+    pad = {**BAND, "path_m": [grid[12].tolist()], "radius_m": 0}
+    bed = {**pad, "lift_m": 0, "fade_m": [0.015, 0.019]}
+    config = {**CONFIG, "length_m": 0, "fiber_m": [0.01, 0, 0], "bands": {"bed": bed, "pad": pad}}
+    result = kata.tissue_drape(skin, "skin", config)
+    z = result.part("skin").positions[:, 2].reshape(5, 5)
+    # Three free nodes with a unit foundation and unit edge stiffness, pinned on either end.
+    np.testing.assert_allclose(z[1:4, 2], np.array([1, 3, 1]) * (0.0005 / 7), atol=1e-8)
+    np.testing.assert_allclose(z[:, [0, 1, 3, 4]], 0, atol=1e-8)
+
+
 def test_drape_replays_a_single_band_and_preserves_seams(tmp_path: Path) -> None:
     original = panel()
     edit = kata.tissue_drape(original, "skin", {**CONFIG, "length_m": 0})
@@ -51,6 +73,8 @@ def test_drape_replays_a_single_band_and_preserves_seams(tmp_path: Path) -> None
     for field in ["point_ids", "face_ids", "indices"]:
         np.testing.assert_array_equal(getattr(changed.part("skin"), field), getattr(original.part("skin"), field))
     np.testing.assert_allclose(changed.part("skin").positions[[0, 5], 2], 0.0025)
+    tense = kata.revise(changed, "skin", step, {"settings": {"fiber_m": [0.01, 0, 0]}})
+    np.testing.assert_allclose(tense.part("skin").positions[[0, 5], 2], 0.0025 / 4)
 
 
 def test_empty_support_has_no_effect() -> None:
@@ -112,3 +136,34 @@ def test_lift_tracks_a_muscle_through_driver_replay(tmp_path: Path) -> None:
     np.testing.assert_array_equal(back.part("skin").positions, edit.part("skin").positions)
     with pytest.raises(kata.KataError, match="absent"):
         kata.tissue_drape(bones, "skin", {**settings, "bands": {"pad": {**BAND, "path_m": "absent"}}})
+
+
+def test_lift_basis_matches_edits_with_fibers_and_anchors() -> None:
+    skin = panel()
+    before = kata.recipe(skin, "skin")
+    anchor = {**BAND, "anchor": True, "path_m": [[0, 0, 0.004]], "radius_m": 0, "lift_m": 0}
+    weak = {**BAND, "path_m": [[0, 0, 0.004]]}
+    config = {**CONFIG, "bands": {"weak": weak, "pad": BAND, "hold": anchor}, "fiber_m": [0.01, 0, 0]}
+    basis, info = kata.tissue_drape_basis(skin, "skin", config, ["weak", "pad"])
+    assert basis.shape == (6, 3, 3)
+    assert [r["band"] for r in info["responses"]] == ["weak", "pad"]
+    assert all(r["converged"] for r in info["responses"])
+    assert kata.recipe(skin, "skin") == before
+    base = kata.tissue_drape(skin, "skin", config)
+    np.testing.assert_array_equal(basis[:, :, 0], base.part("skin").positions)
+    np.testing.assert_allclose(basis[[0, 5], 2, 1:], np.array([[0.25, 0.5]] * 2) / 5.5, atol=1e-7)
+    settings = {
+        **config,
+        "bands": {"weak": {**weak, "lift_m": -0.0005}, "pad": {**BAND, "lift_m": 0.0025}, "hold": anchor},
+    }
+    target = kata.tissue_drape(skin, "skin", settings)
+    np.testing.assert_allclose(basis @ [1, -0.001, 0.002], target.part("skin").positions, atol=1e-8)
+    with pytest.raises(kata.KataError, match="hold"):
+        kata.tissue_drape_basis(skin, "skin", config, ["hold"])
+
+
+def test_basis_with_no_controls_returns_base_only() -> None:
+    basis, info = kata.tissue_drape_basis(panel(), "skin", CONFIG, [])
+    assert basis.shape == (6, 3, 1)
+    assert info["converged"]
+    np.testing.assert_allclose(basis[[0, 5], 2, 0], 0.004 / 7, atol=1e-8)

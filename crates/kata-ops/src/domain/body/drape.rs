@@ -1,10 +1,28 @@
 use crate::recipe::{append, edit::checkpoint, replay};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
+use crate::{Args, Array, Error, Out, Receipt, input, parse, part, typed};
 use kata_anatomy::tissue::drape::Drape;
-use kata_model::{EDIT_TY, OpSpec, PartTree, Ty};
+use kata_model::{EDIT_TY, JSON_TY, OpSpec, Param, PartTree, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
+
+const SETTINGS: Param = param(
+    "settings",
+    "{length_m: nonnegative tension smoothing length, iterations: positive limit, \
+     relative_tolerance: residual ratio in (0,1), bands: {name: {path_m: [XYZ,...], \
+     fade_m: [inner,outer], radius_m: nonnegative support radius, lift_m: signed normal offset}}}. \
+     Optional fiber_m: XYZ vector adds tension along its projection onto each face. Its length \
+     in metres combines in quadrature with length_m along that direction. Without it the \
+     membrane is isotropic. Optional driver: {path, step} names an anatomy_register declaration on another part. With a \
+     driver, a path_m can also be the name of a traced muscle path. Revising the driver moves \
+     those paths. Literal XYZ stay in world space. Influence falls smoothly from one to zero \
+     between the two distances to the path. Use the strongest influence for mobility, add the \
+     weighted lifts and take the largest weighted positive radius deficit as extra lift. \
+     Set anchor: true on a zero-radius, zero-lift band to attenuate both mobility and offset \
+     by the strongest anchor influence. Its inner zone stays fixed.",
+)
+.of(Ty::Object("Drape"))
+.unit("m");
 
 pub const SPEC: OpSpec = op(
     "tissue_drape",
@@ -14,25 +32,7 @@ pub const SPEC: OpSpec = op(
      degenerate_input_face_ids (ignored zero-area triangles) and reversed_face_ids (triangles turning at least 90 \
      degrees). Check bone clearance and self-contact separately. This reduced model has no collision, \
      volume or sliding constraints.",
-    &[
-        CHARACTER,
-        PATH,
-        param(
-            "settings",
-            "{length_m: nonnegative tension smoothing length, iterations: positive limit, \
-             relative_tolerance: residual ratio in (0,1), bands: {name: {path_m: [XYZ,...], \
-             fade_m: [inner,outer], radius_m: nonnegative support radius, lift_m: signed normal offset}}}. \
-             Optional driver: {path, step} names an anatomy_register declaration on another part. With a \
-             driver, a path_m can also be the name of a traced muscle path. Revising the driver moves \
-             those paths. Literal XYZ stay in world space. Influence falls smoothly from one to zero \
-             between the two distances to the path. Use the strongest influence for mobility, add the \
-             weighted lifts and take the largest weighted positive radius deficit as extra lift. \
-             Set anchor: true on a zero-radius, zero-lift band to attenuate both mobility and offset \
-             by the strongest anchor influence. Its inner zone stays fixed.",
-        )
-        .of(Ty::Object("Drape"))
-        .unit("m"),
-    ],
+    &[CHARACTER, PATH, SETTINGS],
     &["{path}/positions", "{path}/normals", "{path}/recipe"],
 )
 .returns(EDIT_TY)
@@ -76,18 +76,69 @@ fn resolve(tree: &PartTree, path: &str, mut raw: Value) -> Result<(Drape, Value)
     Ok((typed("settings", &raw)?, source))
 }
 
+fn solve(
+    tree: &PartTree,
+    path: &str,
+    settings: &Value,
+    names: &[String],
+) -> Result<kata_anatomy::tissue::drape::Solution, Error> {
+    let source = part(tree, path)?;
+    let (system, driver) = resolve(tree, path, settings.clone())?;
+    let mut result = system.solve(source, names).map_err(input)?;
+    if !driver.is_null() {
+        result.report["driver"] = driver;
+    }
+    Ok(result)
+}
+
+pub const BASIS: OpSpec = op(
+    "tissue_drape_basis",
+    "Query a CUDA drape and its response to lift_m on named support bands. Returns (basis, report). \
+     Column zero gives draped positions in metres. Later columns give XYZ change per metre of lift, \
+     in controls order. The membrane response is linear for fixed rest geometry, supports and tension. \
+     Check convergence for the base and each entry in report.responses. No recipe or mesh changes.",
+    &[
+        CHARACTER,
+        PATH,
+        SETTINGS,
+        param("controls", "Ordered support band names, excluding anchors.").of(Ty::List(&Ty::Str)),
+    ],
+    &[],
+)
+.returns(Ty::Tuple(&[Ty::Array("float32", &["N", "3", "C+1"]), JSON_TY]))
+.errors(&["invalid_input", "unknown_part", "unknown_name", "bundled_data"]);
+
+pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let names: Vec<String> = args.json("controls")?;
+    let solution = solve(tree, args.str("path")?, &args.json("settings")?, &names)?;
+    let count = solution.positions.len();
+    let width = 1 + names.len();
+    let mut values = Vec::with_capacity(count * 3 * width);
+    for (i, point) in solution.positions.iter().enumerate() {
+        for (j, &p) in point.iter().enumerate() {
+            values.push(p);
+            values.extend(solution.derivatives.iter().map(|col| col[i][j]));
+        }
+    }
+    Ok(Out::Tuple(vec![
+        Out::F32(Array {
+            shape: vec![count, 3, width],
+            values,
+        }),
+        Out::json(&solution.report),
+    ]))
+}
+
 pub fn run_drape(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
-    let source = part(tree, path)?;
     let settings: Value = args.json("settings")?;
-    let (system, driver) = resolve(tree, path, settings.clone())?;
-    let (points, mut info) = system.solve(source).map_err(input)?;
-    if !driver.is_null() {
-        info["driver"] = driver;
-    }
+    let solution = solve(tree, path, &settings, &[])?;
+    let info = solution.report;
+    let source = part(tree, path)?;
     let mut mesh = source.clone();
-    mesh.positions = points.into();
+    mesh.positions = solution.positions.into();
     mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
     checkpoint(&mut mesh.recipe, source);
     append(&mut mesh, SPEC.name, json!({"path":path, "settings":settings}));

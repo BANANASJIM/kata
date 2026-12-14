@@ -7,27 +7,35 @@ struct Band {
     double inner, outer, radius, lift;
 };
 
+struct Influence {
+    double distance, weight;
+};
+
+__device__ Influence influence(V p, Index i, const Band *bands, const V *path) {
+    Band band = bands[i];
+    Index start = i ? bands[i - 1].end : 0;
+    double d2 = (p - path[start]).square();
+    for (Index j = start + 1; j < band.end; ++j) {
+        V edge = path[j] - path[j - 1], delta = p - path[j - 1];
+        double t = edge.square() ? fmin(1., fmax(0., edge.dot(delta) / edge.square())) : 0.;
+        d2 = fmin(d2, (delta - edge * t).square());
+    }
+    if (d2 >= band.outer * band.outer)
+        return {};
+    double d = sqrt(d2);
+    double t = fmin(1., (band.outer - d) / (band.outer - band.inner));
+    return {d, t * t * (3. - 2. * t)};
+}
+
 struct Load {
-    double mobility, offset;
+    double mobility, offset, free;
 };
 
 __device__ Load pressure(V p, Index count, const Band *bands, const V *path) {
     double mobility = 0, lift = 0, support = 0, free = 1;
-    Index start = 0;
     for (Index i = 0; i < count; ++i) {
         Band band = bands[i];
-        double d2 = (p - path[start]).square();
-        for (Index j = start + 1; j < band.end; ++j) {
-            V edge = path[j] - path[j - 1], delta = p - path[j - 1];
-            double t = edge.square() ? fmin(1., fmax(0., edge.dot(delta) / edge.square())) : 0.;
-            d2 = fmin(d2, (delta - edge * t).square());
-        }
-        start = band.end;
-        if (d2 >= band.outer * band.outer)
-            continue;
-        double d = sqrt(d2);
-        double t = fmin(1., (band.outer - d) / (band.outer - band.inner));
-        double w = t * t * (3. - 2. * t);
+        auto [d, w] = influence(p, i, bands, path);
         if (band.anchor) {
             free = fmin(free, 1. - w);
             continue;
@@ -36,7 +44,7 @@ __device__ Load pressure(V p, Index count, const Band *bands, const V *path) {
         support = fmax(support, w * (band.radius - d));
         lift += w * band.lift;
     }
-    return {mobility * free, (support + lift) * free};
+    return {mobility * free, (support + lift) * free, free};
 }
 
 struct Corner {
@@ -49,6 +57,8 @@ struct System {
     const Index *rows;
     Corner *links;
     double *scale;
+    V fiber;
+    V *response;
 
     __device__ V assemble(Index i, const Index *slots, const Index *indices, const V *x, Load load, double h2) const {
         if (!load.mobility)
@@ -65,6 +75,12 @@ struct System {
                 continue;
             }
             double wb = h2 * v.dot(v - u) / (2. * twice), wc = h2 * u.dot(u - v) / (2. * twice);
+            // Rank-one stiffness from the three barycentric gradients along the fiber.
+            V axis = fiber.cross(cross) * (1. / twice);
+            double db = -axis.dot(v), dc = axis.dot(u);
+            double weight = (db + dc) / (2. * twice);
+            wb += db * weight;
+            wc += dc * weight;
             links[j] = {b, c, wb, wc};
             diagonal += wb + wc;
             laplace = laplace + u * wb + v * wc;
@@ -76,7 +92,10 @@ struct System {
         // Symmetric Jacobi scaling of the mass-lumped membrane with a softer tether in active bands.
         double mass = area / load.mobility;
         scale[i] = rsqrt(mass + diagonal);
-        V target = load.offset ? normal.unit() * (mass * load.offset) : V{};
+        V unit = normal.square() ? normal.unit() : V{};
+        if (response)
+            response[i] = unit * (mass * scale[i] * load.free);
+        V target = unit * (mass * load.offset);
         return (laplace + target) * scale[i];
     }
 
@@ -121,10 +140,21 @@ __device__ V rounded(V p) {
     return {float(p.x), float(p.y), float(p.z)};
 }
 
+void write_column(System system, Buffer<V> &delta, V *r, Index limit, double tolerance) {
+    auto d = ptr(delta);
+    Progress report = balance(system, d, r, limit, tolerance);
+    each(system.n, [=] __device__(Index i) { d[i] = d[i] * system.scale[i]; });
+    thrust::host_vector<V> host = delta;
+    fwrite(&report, sizeof(report), 1, stdout);
+    fwrite(host.data(), sizeof(V), host.size(), stdout);
+}
+
 void run() {
     Index n = read_one<Index>(), corners = read_one<Index>(), count = read_one<Index>();
     Index length = read_one<Index>(), limit = read_one<Index>();
     double h = read_one<double>(), tolerance = read_one<double>();
+    V fiber = read_one<V>();
+    auto controls = read_array<Index>(read_one<Index>());
     Buffer<Band> bands = read_array<Band>(count);
     Buffer<V> path = read_array<V>(length), points = read_array<V>(n);
     auto keys = read_array<Index>(corners);
@@ -132,7 +162,8 @@ void run() {
     Buffer<Index> indices(keys);
     Buffer<Corner> links(corners);
     Buffer<double> scale(n);
-    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale)};
+    Buffer<V> response(controls.empty() ? 0 : n);
+    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, controls.empty() ? nullptr : ptr(response)};
     Buffer<V> residual(n), delta(n);
     auto x = ptr(points), r = ptr(residual), d = ptr(delta), centres = ptr(path);
     auto slots = ptr(neighbors.slots), faces = ptr(indices);
@@ -141,8 +172,7 @@ void run() {
         Load load = pressure(x[i], count, zones, centres);
         r[i] = system.assemble(i, slots, faces, x, load, h * h);
     });
-    Progress report = balance(system, d, r, limit, tolerance);
-    each(n, [=] __device__(Index i) { d[i] = d[i] * system.scale[i]; });
+    write_column(system, delta, r, limit, tolerance);
     Buffer<unsigned char> reversed(corners / 3);
     auto flags = ptr(reversed);
     each(corners / 3, [=] __device__(Index i) {
@@ -153,9 +183,13 @@ void run() {
         flags[i] = before.square() ? before.dot(after) <= 0. : 2;
     });
     thrust::host_vector<unsigned char> labels = reversed;
-    thrust::host_vector<V> host = delta;
-    fwrite(&report, sizeof(report), 1, stdout);
-    fwrite(host.data(), sizeof(V), n, stdout);
+    for (Index band : controls) {
+        each(n, [=] __device__(Index i) {
+            d[i] = {};
+            r[i] = system.response[i] * influence(x[i], band, zones, centres).weight;
+        });
+        write_column(system, delta, r, limit, tolerance);
+    }
     fwrite(labels.data(), sizeof(unsigned char), labels.size(), stdout);
 }
 } // namespace drape

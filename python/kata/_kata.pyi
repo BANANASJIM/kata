@@ -170,6 +170,7 @@ __all__ = [
     "surface_shell",
     "surface_sweep",
     "tissue_drape",
+    "tissue_drape_basis",
     "tissue_fit",
     "tissue_mesh",
     "tissue_solve",
@@ -527,6 +528,9 @@ def tissue_fit(character: Character, path: str, fit: Mapping[str, Any]) -> dict[
 def tissue_mesh(character: Character, path: str, profile: Mapping[str, Any], settings: Mapping[str, Any]) -> Edit: ...
 def tissue_solve(character: Character, path: str, system: Mapping[str, Any], load: Mapping[str, Any]) -> Edit: ...
 def tissue_drape(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
+def tissue_drape_basis(
+    character: Character, path: str, settings: Mapping[str, Any], controls: Sequence[str]
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def triage(
     character: Character,
     report: Mapping[str, Any],
