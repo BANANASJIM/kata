@@ -1,6 +1,6 @@
 # From solved poses to a runtime skin
 
-Use an unposed character with inverse binds and one mesh layout shared by all solved poses. Keep all positions in model space in metres. Save the bind sample as the part's rest positions. A sample pairs a Kata pose with the final positions after skinning, in vertex order. Give each sample a unique pose name. Hold out entire controls or motion planes before fitting.
+For anatomy inputs see the [solve handoff](handoff.md). Use an unposed character with inverse binds and one mesh layout shared by all solved poses. Keep all positions in model space in metres. Save the bind sample as the part's rest positions. A sample pairs a Kata pose with the final positions after skinning, in vertex order. Give each sample a unique pose name. Hold out entire controls or motion planes before fitting.
 
 ## Coupled joints
 
@@ -20,6 +20,12 @@ xyz = kata.evaluate(kata.pose(c, turns))["body.skin"]
 The coordinates are arm elevation from down and plane towards the front, in degrees. Bind is 50° abduction. The first two links use group mean raising curves read from figures 5A and 5C of [Ludewig et al. (2009)](https://doi.org/10.2106/JBJS.G.01483). The three planes are nominal experimental conditions. Manual graph readings have roughly one degree precision. The last link prescribes the requested arm direction with a minimal swing from down. This leaves axial rotation and scapula contact for separate calibration. The data do not describe lowering or elevation beyond 120°.
 
 Each link stores three axes in the model's rest frame and unwrapped angle triples on a rectangular grid, first coordinate varying fastest. Use one knot on a constant axis. Angles interpolate bilinearly. The ordered rotation product at the query times the inverse bind product gives the required total turn. The chain removes the parent's inherited turn before producing a local contribution. Pose a fresh copy of the same bind character for each sample.
+
+## Following a support surface
+
+Add `glide` to a coupling to let its first two links adjust while later links retain their requested total rotations. Supply a fixed support mesh with triangle `indices` and `positions`, and a list of `markers` attached to the second link. Both positions and markers are in bind model space in metres. For a shoulder, use the thorax and landmarks on the medial edge of the scapula.
+
+The solver takes `iterations` Gauss–Newton steps. It penalizes changes in unsigned closest distance from each marker to the surface, plus squared angular corrections from the sampled frames scaled by `prior_m` squared. This positive scale is in metres per radian. Increasing it favors the motion measurements. Recalibrate it when changing marker count or model scale. Only rotations change, so pivots stay connected. Keep markers off the surface where the unsigned normal is undefined. Inspect the remaining blade, mesh boundaries and crossings separately. This soft guide cannot enforce nonpenetration.
 
 ## Skinning and editing
 

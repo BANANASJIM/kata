@@ -141,3 +141,42 @@ def test_shoulder_rule_raises_the_socket_and_changes_plane() -> None:
         np.testing.assert_allclose(
             x[3] - x[2], np.array([np.cos(np.radians(plane)), 0, np.sin(np.radians(plane))]) * 0.3, atol=1e-6
         )
+
+
+def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
+    c = coupled()
+    relations = c.relations
+    rule = relations["couplings"]["lift"]
+    links = rule["chain"]
+    links[1]["joint"] = "UpperArm.L"
+    links.append({**links[1], "joint": "LowerArm.L"})
+    control = {"lift": (1, 0)}
+    free = c.with_relations(relations)
+    rule["glide"] = {
+        "positions": [[-1, 0, -1], [-1, 4, -1], [-1, 2, 2]],
+        "indices": [[0, 1, 2]],
+        "markers": [[0.7, 1.6, 0]],
+        "prior_m": 0.1,
+        "iterations": 10,
+    }
+    file = tmp_path / "glide.glb"
+    c.with_relations(relations).save(file)
+    guided, _ = kata.load(file)
+
+    def frames(rig: kata.Character) -> np.ndarray:
+        return kata.world_matrices(kata.pose(rig, kata.rig_pose(rig, control)))
+
+    rest = kata.world_matrices(c)
+    bind = kata.pose(guided, kata.rig_pose(guided, {"lift": (0, 0)}))
+    np.testing.assert_allclose(kata.world_matrices(bind), rest, atol=1e-6)
+    raw, fitted = frames(free), frames(guided)
+    np.testing.assert_allclose(fitted[5, :3, :3], raw[5, :3, :3], atol=1e-6)
+    for parent, child in ((1, 4), (4, 5)):
+        assert np.linalg.norm(fitted[child, :3, 3] - fitted[parent, :3, 3]) == pytest.approx(
+            np.linalg.norm(rest[child, :3, 3] - rest[parent, :3, 3])
+        )
+    marker = [0.5, 0, 0, 1]
+    assert abs(fitted[4, 0] @ marker - 0.7) < abs(raw[4, 0] @ marker - 0.7) / 4
+    rule["glide"]["prior_m"] = 0
+    with pytest.raises(ValueError, match="prior_m"):
+        kata.rig_pose(c.with_relations(relations), control)

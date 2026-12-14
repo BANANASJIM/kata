@@ -62,7 +62,7 @@ pub fn pose(tree: &PartTree, controls: &BTreeMap<String, [f32; 2]>) -> Result<Po
         let rest = blend(&rule.grid, rule.bind)?;
         let current = blend(&rule.grid, point)?;
         let mut parent = None;
-        let mut inherited = Quat::IDENTITY;
+        let mut frames = Vec::new();
         for link in &rule.chain {
             let joint = &link.joint;
             let id = skeleton.index(joint).ok_or_else(|| format!("unknown link {joint}"))?;
@@ -73,6 +73,15 @@ pub fn pose(tree: &PartTree, controls: &BTreeMap<String, [f32; 2]>) -> Result<Po
                 return Err(format!("{joint} needs one angle triple per grid point"));
             }
             let world = (frame(link, current)? * frame(link, rest)?.inverse()).normalize();
+            frames.push((id, world));
+            parent = Some(id);
+        }
+        if let Some(glide) = &rule.glide {
+            crate::glide::apply(skeleton, &mut frames, glide)?;
+        }
+        let mut inherited = Quat::IDENTITY;
+        for (id, world) in frames {
+            let joint = &skeleton.names[id];
             let q = (inherited.inverse() * world).normalize();
             let (axis, radians) = if q.w < 0. { -q } else { q }.to_axis_angle();
             let turn = Turn {
@@ -83,7 +92,6 @@ pub fn pose(tree: &PartTree, controls: &BTreeMap<String, [f32; 2]>) -> Result<Po
                 return Err(format!("multiple controls drive {joint}"));
             }
             inherited = world;
-            parent = Some(id);
         }
         for surface in &rule.shapes {
             if surface.keys.len() != surface.grid[0].len() * surface.grid[1].len() {

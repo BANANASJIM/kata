@@ -23,6 +23,8 @@ pub struct Coupling {
     pub bind: [f32; 2],
     pub grid: [Vec<f32>; 2],
     pub chain: Vec<Link>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glide: Option<Glide>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<ShapeGrid>,
 }
@@ -42,4 +44,15 @@ pub struct ShapeGrid {
     pub part: SemanticPath,
     pub grid: [Vec<f32>; 2],
     pub keys: Vec<Option<String>>,
+}
+
+/// Bind-space support surface and landmarks carried by the second link.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Glide {
+    pub positions: Vec<[f32; 3]>,
+    pub indices: Vec<[u32; 3]>,
+    pub markers: Vec<[f32; 3]>,
+    pub prior_m: f32,
+    pub iterations: usize,
 }
