@@ -4,6 +4,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import kata
 from kata._contract import Schema, annotation, ops
 
 STUB = Path(__file__).parent.parent / "python" / "kata" / "_kata.pyi"
@@ -48,7 +49,10 @@ def current() -> str:
 
 def main() -> None:
     text = STUB.read_text()
-    STUB.write_text(text[: text.index(MARK)] + generated())
+    start = text.index("__all__ = [")
+    end = text.index("]", start) + 1
+    exports = "__all__ = [\n" + "".join(f'    "{name}",\n' for name in sorted(kata.__all__)) + "]"
+    STUB.write_text(text[:start] + exports + text[end : text.index(MARK)] + generated())
 
 
 if __name__ == "__main__":

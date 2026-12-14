@@ -95,6 +95,49 @@ variant = kata.body_surface(rebuilt, layers=[*source["layers"], {"hip.crest": 3}
 - The skin stays welded. `kata.default_standard()["body_surface"]` names the modules and their interfaces. `body.module` assigns each quad. Each seam contains one or two ordered loops of point IDs following its first module's winding. Use `body.neck` for the head attachment order. `body.chart` carries signed lateral and anterior coordinates, trunk height and support. `body.digit` carries side, dorsal, length fraction and digit code. `body.rest` stores the procedural reference in metres before handle edits. These fields stay on the rest mesh for future pose corrections.
 - The navel inset adds topology. Its footprint follows the local quad spacing. Compare variations at the same subdivision level. The part's recipe stores the base step, ordered layers and resolved values. Rebuild from the base and layers after a native save. Local `body_surface_preset` resources store `surface` (version), `base` and `layers`. Check the version against `body_surface_spec()["version"]` before replaying them.
 
+## A head from sections
+
+Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Eyeballs, brows, ears and a rig are separate work.
+
+```python
+import kata
+
+spec = kata.head_surface_spec()
+design = {
+    "version": spec["version"],
+    "controls": {"eye.width": 44, "nose.tip": 1.2},
+    "layers": [{"mouth.smile": 0.4}, {"eye.width": 43}],
+}
+head = kata.head_surface(kata.Character(), "head.face", design=design, derivatives=True)
+print(head.receipt["overlap"], head.receipt["landmarks_mm"]["nose.tip"])
+cage = head.part("head.face")
+skin, info = kata.subd_evaluate(cage, 2)
+print(kata.intersecting_faces(skin.positions, skin.indices, touch=0)["crossing"])
+```
+
+- Read `spec["form"]` for the absolute dimensions. `scale` converts design mm to real mm. Widths around the head are arc lengths at the chart radius. Positive eye tilt raises the outer corner. A positive smile raises the mouth corners. The volumes add signed radial relief in design mm. Each entry gives the center and two standard deviations in chart coordinates. Check the resulting physical dimensions in `landmarks_mm`.
+- Use `loft.row.column` for cross sections and `profile.row.column` for the tapered central patch. Read the stations from `fields`. The eye outline uses periodic `eye.u.i` and `eye.v.i` poles from the inner corner toward the upper lid. The mirrored lip outline uses `mouth.v.i`. The `eye.r.row.i` and `mouth.r.row.i` poles control relief across the support rings. Row zero joins the surrounding field. The receipt indexes rings from the outer support to the rim. Numbered upper and lower landmarks run from inner to outer canthus, and from right to left across the mouth.
+- The derivative receipt describes the radial fine controls at fixed shape and opening curves. For column `j`, sum the weights with that index in `basis["rows"][i]`. Multiply by `basis["rays"][i]` and `scale` to obtain the XYZ change in mm per unit at limit station `i`. Those stations come first in the evaluated skin. The separate `subd_evaluate(..., derivatives=True)` Jacobian maps cage edits to all skin samples.
+- A local `head_surface_preset` is a JSON design. Supply sparse layers in order. The last value wins and the receipt numbers the base controls as writer zero. Save `head.receipt["design"]` for a resolved preset. Keep final point edits on the cage with `with_part`. Change a dimension with `kata.revise(edited, "head.face", "head_surface#0", {"design": {"controls": {"eye.width": 42}}})`. Check the replay for orphans and inspect the cage and skin for crossings after combining controls.
+
+### Lofting other patches
+
+`surface_basis(u, v, points)` gives sparse rows for fitting or evaluating the same cubic interpolation as `surface_loft`. Open sections use increasing knots. Pass an integer pole count for periodic sections and sample one turn without repeating the seam. Rows and columns are increasing sample coordinates. Changing the density preserves the IDs of retained samples. The cage vertices lie on the loft. Subdivision of that cage can change the shape.
+
+```python
+patch = {
+    "u": [0, 1, 2],
+    "v": [0, 1],
+    "poles": [
+        [[0, 0, 0], [0.01, 0, 0.004], [0.02, 0, 0]],
+        [[0, 0.01, 0], [0.01, 0.01, 0.006], [0.02, 0.01, 0]],
+    ],
+    "columns": [0, 0.5, 1, 1.5, 2],
+    "rows": [0, 0.5, 1],
+}
+sheet = kata.surface_loft(kata.Character(), "sheet", patch)
+```
+
 ## Parametric heads and bodies
 
 Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.

@@ -7,10 +7,12 @@
 mod coverage;
 pub mod crease;
 mod fit;
+mod interpolate;
 mod solve;
 mod view;
 
 pub use fit::{Settings, Smoothing, Stage, fair, fit, is_feature, measure};
+pub use interpolate::interpolate;
 pub use view::{Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};

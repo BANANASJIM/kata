@@ -71,6 +71,8 @@ __all__ = [
     "hair_edit",
     "hair_layout",
     "hair_review",
+    "head_surface",
+    "head_surface_spec",
     "intersecting_faces",
     "layer_bind",
     "layer_check",
@@ -131,7 +133,9 @@ __all__ = [
     "subd_fair",
     "subd_fit",
     "subd_measure",
+    "surface_basis",
     "surface_layer",
+    "surface_loft",
     "surface_panels",
     "surface_review",
     "surface_section",
@@ -510,6 +514,10 @@ def expression_bind(character: Character, path: str, profile: Mapping[str, Any] 
 def expression_check(
     character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
 ) -> dict[str, Any]: ...
+def head_surface_spec() -> dict[str, Any]: ...
+def head_surface(
+    character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any] | None = None
+) -> Edit: ...
 def feature_recipe(
     character: Character, recipe: Mapping[str, Any], *, guide: Mapping[str, Any] | None = None
 ) -> Edit: ...
@@ -704,6 +712,10 @@ def limit_weights(
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
 def profile(value: float | ArrayLike, count: int) -> NDArray[np.float32]: ...
+def surface_basis(
+    u: Sequence[float] | int, v: Sequence[float], points: Sequence[Sequence[float]]
+) -> list[list[tuple[int, float]]]: ...
+def surface_loft(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
 def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...

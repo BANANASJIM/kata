@@ -1,4 +1,5 @@
 mod attach;
+mod loft;
 mod strip;
 mod subd;
 
@@ -344,6 +345,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
     replays: &[
         crate::recipe::replay::Replay::new(subd::FAIR.name, subd::replay_fair),
+        crate::recipe::replay::Replay::new(loft::LOFT.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
             .start()
             .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
@@ -351,6 +353,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),
         crate::Op::new(strip::PROFILE, run_profile),
+        crate::Op::new(loft::BASIS, loft::run_basis),
+        crate::Op::new(loft::LOFT, loft::run_loft),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(REVIEW, run_review),
