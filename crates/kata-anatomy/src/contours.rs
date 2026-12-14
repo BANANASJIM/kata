@@ -1,15 +1,26 @@
 //! Ordered paths along oriented mesh sections.
 use crate::cuda::response;
 use crate::cuda::triangles::index;
-pub use crate::sections::Planes;
-use crate::sections::anchor;
+use crate::sections::{End, Planes, anchor};
+use glam::DVec3;
 use kata_model::{Anchor, Mesh};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cuts {
+    #[serde(flatten)]
+    plane: Planes,
+    #[serde(default)]
+    axes: Vec<[f64; 3]>,
+}
 
 #[derive(Serialize)]
 pub struct Report {
     device: String,
     normal: [f64; 3],
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    axes: Vec<[f64; 3]>,
     rows: Vec<Row>,
 }
 
@@ -26,18 +37,17 @@ struct Contour {
     signed_area_m2: Option<f64>,
     points_m: Vec<[f64; 3]>,
     anchors: Vec<Anchor>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spans: Vec<[End; 2]>,
 }
 
-impl Planes {
+impl Cuts {
     pub fn contours(&self, mesh: &Mesh) -> Result<Report, String> {
-        let cuts = self.cut(mesh, "contours", &[])?;
+        let cuts = self.plane.cut(mesh, "contours", &self.axes)?;
         let (device, bytes) = response(&cuts.data)?;
-        let (words, tail) = bytes.as_chunks::<8>();
-        let (mut records, rest) = words.as_chunks::<10>();
-        if !tail.is_empty() || !rest.is_empty() {
-            return Err("incomplete CUDA contour output".into());
-        }
+        let (mut words, tail) = bytes.as_chunks::<8>();
         let mut rows: Vec<_> = self
+            .plane
             .offsets_m
             .iter()
             .map(|&offset_m| Row {
@@ -45,10 +55,13 @@ impl Planes {
                 contours: Vec::new(),
             })
             .collect();
-        while let Some(&[row, count, cycle, length, area, ..]) = records.first() {
-            let (path, more) = records.split_at(index(count));
-            let closed = index(cycle) != 0;
+        while let &[row, count, cycle, length, area, ..] = words {
+            let (path, more) = words.split_at(index(count) * 10);
+            let (views, more) = more.split_at(cuts.axes.len() * 8);
+            words = more;
             let (points_m, anchors) = path
+                .as_chunks::<10>()
+                .0
                 .iter()
                 .map(|&[_, _, _, _, _, x, y, z, corner, weight]| {
                     (
@@ -57,18 +70,29 @@ impl Planes {
                     )
                 })
                 .unzip();
+            let spans = views
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .zip(&cuts.axes)
+                .map(|(&hit, &axis)| cuts.span(hit, axis))
+                .collect();
             rows[cuts.order[index(row)]].contours.push(Contour {
-                closed,
+                closed: index(cycle) != 0,
                 length_m: f64::from_le_bytes(length),
-                signed_area_m2: closed.then(|| f64::from_le_bytes(area)),
+                signed_area_m2: (index(cycle) != 0).then(|| f64::from_le_bytes(area)),
                 points_m,
                 anchors,
+                spans,
             });
-            records = more;
+        }
+        if !tail.is_empty() || !words.is_empty() {
+            return Err("incomplete CUDA contour output".into());
         }
         Ok(Report {
             device,
             normal: cuts.normal.to_array(),
+            axes: cuts.axes.iter().map(DVec3::to_array).collect(),
             rows,
         })
     }

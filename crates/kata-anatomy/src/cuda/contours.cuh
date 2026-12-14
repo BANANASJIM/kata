@@ -1,5 +1,6 @@
 #pragma once
 #include "sections.cuh"
+#include <thrust/copy.h>
 #include <thrust/sort.h>
 
 namespace contours {
@@ -91,7 +92,48 @@ void walk(Index count, const Node *nodes, Segment *parts, Record *out, V origin,
     });
 }
 
-void trace(sections::Slice slice, Index faces, const Index *start, Index total, const std::vector<V> &) {
+struct Range {
+    sections::Hit low, high;
+};
+
+thrust::host_vector<Range> project(sections::Slice slice, const Record *paths, Index count,
+                                  const std::vector<V> &axes) {
+    if (axes.empty())
+        return {};
+    Buffer<Index> heads(count);
+    auto start = thrust::counting_iterator<Index>(0);
+    auto end = thrust::copy_if(start, start + count, heads.begin(),
+                               [=] __device__(Index i) { return paths[i].count != 0; });
+    Index views = axes.size();
+    Buffer<Range> ranges((end - heads.begin()) * views);
+    Buffer<V> directions = axes;
+    auto lines = ptr(heads);
+    auto data = ptr(ranges);
+    auto view = ptr(directions);
+    each(ranges.size(), [=] __device__(Index i) {
+        V axis = view[i % views];
+        Index head = lines[i / views];
+        auto low = paths[head].point, high = low;
+        for (Index j = 1; j < paths[head].count; ++j) {
+            auto p = paths[head + j].point;
+            if ((p.position - low.position).dot(axis) < 0.)
+                low = p;
+            if ((p.position - high.position).dot(axis) > 0.)
+                high = p;
+        }
+        auto hit = [=](Sample p) {
+            Index edge = p.corner, next = edge / 3 * 3 + (edge + 1) % 3;
+            V a = slice.points[slice.indices[edge]] - slice.origin;
+            V b = slice.points[slice.indices[next]] - slice.origin;
+            double slope = (b - a).dot(axis) / (b.dot(slice.normal) - a.dot(slice.normal));
+            return sections::Hit{(p.position - slice.origin).dot(axis), edge, p.weight, slope};
+        };
+        data[i] = {hit(low), hit(high)};
+    });
+    return ranges;
+}
+
+void trace(sections::Slice slice, Index faces, const Index *start, Index total, const std::vector<V> &axes) {
     Index count = total * 2;
     Buffer<Node> keys(count);
     Buffer<Segment> segments(total);
@@ -118,10 +160,17 @@ void trace(sections::Slice slice, Index faces, const Index *start, Index total, 
     Buffer<Record> output(count);
     walk(count, nodes, parts, ptr(output), slice.origin, slice.normal);
     thrust::host_vector<Record> result(output);
+    auto ranges = project(slice, ptr(output), count, axes);
+    Index offset = 0;
     for (Index i = 0; i < count;) {
         Index size = result[i].count;
-        if (size)
+        if (size) {
             fwrite(result.data() + i, sizeof(Record), size, stdout);
+            if (!axes.empty()) {
+                fwrite(ranges.data() + offset, sizeof(Range), axes.size(), stdout);
+                offset += axes.size();
+            }
+        }
         i += size ? size : 1;
     }
 }

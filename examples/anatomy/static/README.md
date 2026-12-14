@@ -206,6 +206,20 @@ for row in sections["rows"]:
 
 The last point of a closed path connects to the first. Winding sets the area sign. A cavity with reversed winding subtracts area. Intersections contribute algebraically. Select the relevant loop before measuring a body region. The query follows shared indexed edges and leaves open cuts unfilled, with a null area. Triangle regions and unwelded seams can split a loop. Recheck alignment when a cut passes through a joint or a point on the plane.
 
+To measure individual widths when fingers overlap in a view, include `axes=[across, depth]` in the plane. The report adds the normalized in-plane axes. Each path gains one pair of endpoints per axis in that order, even for an open cut.
+
+```python
+sections = kata.surface_contours(character, "body.skin", dict(plane, axes=[across, depth]))
+for row in sections["rows"]:
+    for path in row["contours"]:
+        lateral, dorsal = path["spans"]
+        width_m = lateral[1]["at_m"] - lateral[0]["at_m"]
+        responses, _ = kata.surface_response(character, "body.skin", lateral, motions)
+        width_response = responses[1] - responses[0]
+```
+
+Here `motions` holds XYZ point displacements in columns. A path can move between rows or merge with another. Identify the path from its points or anchors before comparing sections. As with `surface_spans`, remeasure when a different edge takes over an extremum.
+
 ### Projected widths and gaps
 
 Use `surface_spans` to locate the edges of adjacent digits in parallel orthographic slices. Supply a plane origin, normal, transverse measurement axis and offsets along the normal in metres. The query projects and normalizes the axis, then returns all runs of the projected section in increasing order. It accepts open surfaces and an optional triangle region. Rows follow input order even for repeated offsets.

@@ -4,11 +4,7 @@
 #include <thrust/sort.h>
 
 namespace spans {
-struct Hit {
-    double at;
-    Index corner;
-    double weight, slope;
-};
+using sections::Hit;
 
 struct Span {
     Index row;

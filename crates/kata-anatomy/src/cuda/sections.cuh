@@ -4,6 +4,12 @@
 #include <thrust/scan.h>
 
 namespace sections {
+struct Hit {
+    double at;
+    Index corner;
+    double weight, slope;
+};
+
 struct Point {
     V position, derivative;
     Index corner;

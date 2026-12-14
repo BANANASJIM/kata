@@ -3,7 +3,7 @@ use crate::cuda::triangles::{Triangles, Word, index};
 use crate::cuda::{floats, ids, run};
 use glam::DVec3;
 use kata_model::{Anchor, Mesh};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,5 +68,30 @@ pub fn anchor(edge: Word, weight: Word, triangles: &Triangles<'_>) -> Anchor {
     Anchor {
         face: triangles.face(edge / 3),
         barycentric: weights.as_vec3().to_array(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct End {
+    at_m: f64,
+    anchor: Anchor,
+    corner: usize,
+    gradient: [f64; 3],
+}
+
+fn endpoint([at, edge, weight, slope]: [Word; 4], triangles: &Triangles<'_>, axis: DVec3, normal: DVec3) -> End {
+    End {
+        at_m: f64::from_le_bytes(at),
+        anchor: anchor(edge, weight, triangles),
+        corner: index(edge) % 3,
+        // At a fixed cut the intersection slides back along the active edge.
+        gradient: (axis - normal * f64::from_le_bytes(slope)).to_array(),
+    }
+}
+
+impl Sections<'_> {
+    pub(crate) fn span(&self, [lo, el, wl, sl, hi, eh, wh, sh]: [Word; 8], axis: DVec3) -> [End; 2] {
+        let end = |hit| endpoint(hit, &self.triangles, axis, self.normal);
+        [end([lo, el, wl, sl]), end([hi, eh, wh, sh])]
     }
 }

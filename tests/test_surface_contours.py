@@ -86,3 +86,32 @@ def test_isolated_tangent_and_coplanar_faces_are_empty() -> None:
     points = [[0, 0, 0], [1, -1, 0], [-1, -1, 1], [1, 0, 1], [1, 0, 0]]
     model = kata.Character().with_part("skin", kata.Part(points, [[0, 1, 2], [0, 3, 4]]))
     assert kata.surface_contours(model, "skin", PLANE)["rows"][2]["contours"] == []
+
+
+def test_axes_measure_each_path_before_projection_overlap() -> None:
+    model = tubes()
+    result = kata.surface_contours(model, "skin", {**PLANE, "axes": [[3, 2, 0], [0, 0, -1]]})
+    assert result["axes"] == [[1, 0, 0], [0, 0, -1]]
+    assert result["rows"][0] == result["rows"][4]
+    outer, inner = result["rows"][2]["contours"]
+    assert [[p["at_m"] for p in span] for span in outer["spans"]] == [[-13, -10], [7, 9]]
+    assert [[p["at_m"] for p in span] for span in inner["spans"]] == [[-12, -11], [7, 9]]
+    for loop in outer, inner:
+        for pair in loop["spans"]:
+            for point in pair:
+                assert point["anchor"] in loop["anchors"]
+    with pytest.raises(kata.KataError):
+        kata.surface_contours(model, "skin", {**PLANE, "axes": [[0, 1, 0]]})
+
+
+def test_open_path_response_follows_the_crossing_edge() -> None:
+    points = [[0, -1, 0], [2, 1, 0], [6, 1, 0]]
+    model = kata.Character().with_part("skin", kata.Part(points, [[0, 1, 2]]))
+    plane = {**PLANE, "axes": [[1, 0, 0]]}
+    (path,) = kata.surface_contours(model, "skin", plane)["rows"][2]["contours"]
+    (pair,) = path["spans"]
+    assert [p["at_m"] for p in pair] == [-12, -10]
+    assert [p["corner"] for p in pair] == [0, 2]
+    motion = np.tile(np.eye(3, dtype=np.float32), (3, 1, 1))
+    response, _ = kata.surface_response(model, "skin", pair, motion)
+    np.testing.assert_allclose(response, [[1, -1, 0], [1, -3, 0]])

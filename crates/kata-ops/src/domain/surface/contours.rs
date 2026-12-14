@@ -1,6 +1,6 @@
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, part};
-use kata_anatomy::contours::Planes;
+use kata_anatomy::contours::Cuts;
 use kata_model::{JSON_TY, OpSpec, Ty};
 
 pub const SPEC: OpSpec = op(
@@ -16,7 +16,10 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "plane",
-            "{origin, normal, offsets_m, optional region}. Signed offsets along the plane normal in metres.",
+            "{origin, normal, offsets_m, optional region and axes}. Each axis is projected into the plane and normalized. \
+             Supplying axes returns them and adds spans to each contour, one low/high pair per axis in input order. \
+             Endpoints match surface_spans and work with surface_response. Paths stay separate even in projection. \
+             Use signed offsets along the plane normal in metres.",
         )
         .of(Ty::Object("ContourPlanes"))
         .unit("m"),
@@ -28,6 +31,6 @@ pub const SPEC: OpSpec = op(
 
 pub fn run_contours(args: &Args<'_>) -> Result<Out, Error> {
     let mesh = part(args.character("character")?, args.str("path")?)?;
-    let plane: Planes = args.json("plane")?;
+    let plane: Cuts = args.json("plane")?;
     Ok(Out::json(&plane.contours(mesh).map_err(input)?))
 }

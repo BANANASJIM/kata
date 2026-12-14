@@ -1,9 +1,8 @@
 //! Project parallel mesh sections onto transverse measurement axes.
 use crate::cuda::response;
-use crate::cuda::triangles::{Triangles, Word, index};
-use crate::sections::{Planes, anchor};
-use glam::DVec3;
-use kata_model::{Anchor, Mesh};
+use crate::cuda::triangles::index;
+use crate::sections::{End, Planes};
+use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -42,24 +41,6 @@ struct Row {
     spans: Vec<[End; 2]>,
 }
 
-#[derive(Serialize)]
-struct End {
-    at_m: f64,
-    anchor: Anchor,
-    corner: usize,
-    gradient: [f64; 3],
-}
-
-fn endpoint([at, edge, weight, slope]: [Word; 4], triangles: &Triangles<'_>, axis: DVec3, normal: DVec3) -> End {
-    End {
-        at_m: f64::from_le_bytes(at),
-        anchor: anchor(edge, weight, triangles),
-        corner: index(edge) % 3,
-        // At a fixed cut the intersection slides back along the active edge.
-        gradient: (axis - normal * f64::from_le_bytes(slope)).to_array(),
-    }
-}
-
 impl Cuts {
     pub fn measure(&self, mesh: &Mesh) -> Result<Profile, String> {
         let supplied = match (&self.axis, &self.axes) {
@@ -92,14 +73,11 @@ impl Cuts {
                     .collect(),
             })
             .collect();
-        for &[row, a, b, c, d, e, f, g, h] in records {
+        for &[row, pair @ ..] in records {
             let slot = index(row);
             let view = slot / order.len();
             let i = order[slot % order.len()];
-            let end = |hit| endpoint(hit, &cuts.triangles, axes[view], normal);
-            profiles[view].rows[i]
-                .spans
-                .push([end([a, b, c, d]), end([e, f, g, h])]);
+            profiles[view].rows[i].spans.push(cuts.span(pair, axes[view]));
         }
         let views = if self.axis.is_some() {
             Views::One(profiles.remove(0))
