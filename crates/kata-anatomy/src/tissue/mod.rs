@@ -126,6 +126,7 @@ impl System {
         let (reactions, skin_reaction) = load.verify(&mut progress, &x, &problem, potential);
         let report = json!({
             "reactions_n": reactions, "skin_reaction_n": skin_reaction.to_array(),
+            "pin_spans": audit::pin_spans(self, load),
             "geometry": geometry, "cuda":device,
             "progress": progress, "blocks": blocks, "state": vectors(x),
             "skin_m": vectors(p), "anchors_m": vectors(base),

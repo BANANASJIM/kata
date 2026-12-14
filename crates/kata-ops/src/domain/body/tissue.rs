@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 pub const SPEC: OpSpec = op(
     "tissue_solve",
     "Balance tetrahedral tissue and a sliding skin on the input rest cage. Returns solved cage positions. \
+     pin_spans reports edges joining distinct pin groups and fully pinned cells spanning groups by block and zero-based cell index. \
      Receipt equilibrium contains state (nodes then unique controls), skin_m, anchors_m, contact_gaps_m, \
      patch_offsets_m (per face corner [normal gap, slip]), progress, reactions_n by pin group, skin_reaction_n (net forces applied by the constraints), \
      cuda (device, seconds, residual_n, energy_j or null for CPU), and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \

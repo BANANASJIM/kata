@@ -234,3 +234,14 @@ def test_cuda_bonded_matches_host(monkeypatch: pytest.MonkeyPatch) -> None:
         assert accelerated["cuda"][key] == pytest.approx(accelerated["progress"][key])
     for key in ["state", "skin_m", "skin_reaction_n"]:
         np.testing.assert_allclose(accelerated[key], host[key], atol=1e-7)
+
+
+def test_mixed_pin_groups_expose_locked_cells_and_shared_edges() -> None:
+    ch, system, load = slab()
+    load["pins"]["tip"] = [[2, system["nodes"][2]]]
+    eq = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    assert eq["geometry"]["valid"]
+    assert eq["pin_spans"] == {"edges": [[0, 2], [1, 2], [2, 4]], "locked_cells": {"core": [0]}}
+    load["pins"]["base"].extend(load["pins"].pop("tip"))
+    same = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    assert same["pin_spans"] == {"edges": [], "locked_cells": {}}

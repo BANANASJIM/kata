@@ -77,3 +77,40 @@ pub fn geometry(
         "heights_m":heights,
     }))
 }
+
+/// A fully prescribed cell spanning several drivers cannot relax when they separate.
+pub fn pin_spans(system: &super::System, load: &super::Load) -> Value {
+    use std::collections::BTreeSet;
+    let mut group = vec![None; system.nodes.len()];
+    for (name, pins) in &load.pins {
+        for &(node, _) in pins {
+            group[node] = Some(name);
+        }
+    }
+    let mut edges = BTreeSet::new();
+    let mut locked = BTreeMap::new();
+    for (name, block) in &system.blocks {
+        let mut cells = Vec::new();
+        for (i, nodes) in block.cells.iter().enumerate() {
+            let mut spans = false;
+            for (j, &a) in nodes.iter().enumerate() {
+                if group[a].is_none() {
+                    continue;
+                }
+                for &b in &nodes[..j] {
+                    if group[b].is_some() && group[a] != group[b] {
+                        spans = true;
+                        edges.insert(kata_lib::topology::edge_key(a, b));
+                    }
+                }
+            }
+            if spans && nodes.iter().all(|&node| group[node].is_some()) {
+                cells.push(i);
+            }
+        }
+        if !cells.is_empty() {
+            locked.insert(name, cells);
+        }
+    }
+    json!({"edges":edges,"locked_cells":locked})
+}
