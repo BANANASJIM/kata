@@ -14,6 +14,12 @@ pub fn write(tree: &PartTree, built: &mut Built, manifest: &mut Manifest) -> Res
     kata_kernel::driver::apply(rig, &mut rig.clone(), drivers).map_err(Error::Input)?;
     let node = |name: &str| built.joint_nodes[rig.index(name).expect("validated driver joint")];
     for (target, driver) in drivers {
+        if driver.extrapolates() {
+            return Err(Error::Input(format!(
+                "VRM driver {target} extrapolates with weight {}. Bake its animation or supply a weight in [0,1]",
+                driver.weight
+            )));
+        }
         built.root["nodes"][node(target)]["extensions"][constraint::NAME] =
             constraint::encode(node(&driver.source), driver);
         entry(

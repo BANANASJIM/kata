@@ -31,7 +31,7 @@ The solver takes `iterations` Gauss–Newton steps. It penalizes changes in unsi
 
 ## Skinning and editing
 
-A driver in `c.relations["drivers"]` maps a destination joint to `{"source": "upper_arm.L", "weight": 0.5}`. It copies a fraction of local rotation relative to rest. Add `"roll": "X"` to keep only twist around the destination's local X axis. Align the helper's bind axis with its shaft. Define drivers before fitting. Pose resolves dependencies and rejects cycles and direct turns of driven joints.
+A driver in `c.relations["drivers"]` maps a destination joint to `{"source": "upper_arm.L", "weight": 0.5}`. It scales the shortest local rotation relative to rest. Negative factors counter-rotate and factors above one amplify the turn. Native poses list these in `extrapolated_drivers`. VRM node constraints require factors in [0,1]. Add `"roll": "X"` to keep only twist around the destination's local X axis. Align the helper's bind axis with its shaft. Define drivers before fitting. Pose resolves dependencies and rejects cycles and direct turns of driven joints.
 
 ```python
 path = "body.skin"

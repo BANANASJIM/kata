@@ -17,6 +17,13 @@ pub struct Driver {
     pub roll: Option<Axis>,
 }
 
+impl Driver {
+    #[must_use]
+    pub fn extrapolates(&self) -> bool {
+        !(0.0..=1.0).contains(&self.weight)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Coupling {

@@ -46,7 +46,8 @@ const RELATIONS: Param = param(
     "allowed_contacts [{a,b}] cover both paths and descendants, including self contact. \
      rigid_attachments [{part,region?,joint,tolerance}] measure skin drift in meters after morphs. \
      drivers map destination joint to {source,weight,roll?} for local rest-relative rotation. \
-     Weight is in [0,1]. Set roll to X, Y or Z for twist about a local destination axis. \
+     Finite weights outside [0,1] extrapolate in native poses and are reported in extrapolated_drivers. \
+     VRM constraints require weights in [0,1]. Set roll to X, Y or Z for twist about a local destination axis. \
      couplings map control names to the grid and chain described by rig_pose.",
 )
 .of(Ty::Object("Relations"));

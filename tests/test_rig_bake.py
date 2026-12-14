@@ -221,3 +221,23 @@ def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
     samples[0]["positions"] = np.zeros_like(target).tolist()
     with pytest.raises(ValueError, match="nondegenerate"):
         kata.skin_fit(c, PART, samples, names, 0, strain=spec)
+
+
+@pytest.mark.parametrize("weight", [-0.25, 1.2])
+def test_extrapolated_driver_is_native_and_cycles_are_errors(weight: float, tmp_path: Path) -> None:
+    c = coupled()
+    rules = c.relations
+    rules["drivers"]["UpperChest"]["weight"] = weight
+    path = tmp_path / "counter.glb"
+    c.with_relations(rules).save(path)
+    again, _ = kata.load(path)
+    p = {"name": "turn", "joints": {"Head": {"axis": AXES[0], "degrees": 90}}}
+    moved = kata.pose(again, p)
+    assert moved.receipt["extrapolated_drivers"]["UpperChest"]["weight"] == pytest.approx(weight)
+    assert moved.skeleton is not None
+    assert moved.skeleton.rotations[2, 2] == pytest.approx(np.sin(np.radians(45 * weight)), abs=1e-5)
+    with pytest.raises(ValueError, match=r"VRM driver .*extrapolates"):
+        kata.export(again, "vrm1", {"bones": BONES}, META)
+    rules["drivers"]["Head"] = {"source": "UpperChest", "weight": weight}
+    with pytest.raises(ValueError, match="cycle"):
+        kata.pose(c.with_relations(rules), {"name": "cycle"})

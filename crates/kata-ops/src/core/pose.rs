@@ -94,6 +94,15 @@ fn mapped(op: &'static str, before: &PartTree, after: PartTree, mapping: Option<
     if mapping.is_none() {
         receipt.defaults.push(OWN_MAPPING.to_owned());
     }
+    let extrapolated: BTreeMap<_, _> = before
+        .relations
+        .drivers
+        .iter()
+        .filter(|(_, d)| d.extrapolates())
+        .collect();
+    if !extrapolated.is_empty() {
+        receipt = receipt.with("extrapolated_drivers", extrapolated);
+    }
     receipt.into_edit(after)
 }
 

@@ -26,8 +26,8 @@ fn order(skeleton: &Skeleton, drivers: &BTreeMap<String, Driver>) -> Result<Vec<
             return Err(format!("cycle in joint drivers {:?}", pending.keys()));
         };
         let driver = pending.remove(&name).expect("pending driver");
-        if !(0.0..=1.0).contains(&driver.weight) {
-            return Err(format!("driver {name} needs a weight in [0,1]"));
+        if !driver.weight.is_finite() {
+            return Err(format!("driver {name} needs a finite weight"));
         }
         steps.push((id(&name)?, id(&driver.source)?, driver.roll, driver.weight));
     }
