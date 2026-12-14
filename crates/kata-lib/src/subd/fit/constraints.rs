@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, Deserialize)]
 struct Group {
-    points: Vec<(u64, [f32; 3])>,
+    points: Vec<(u64, [f64; 3])>,
     direction: Option<[f64; 3]>,
     normal: Option<[f64; 3]>,
 }
@@ -40,7 +40,7 @@ impl Settings {
                 .into_iter()
                 .map(|i| {
                     let v = cage.first[i];
-                    (keys[v], mesh.positions[v])
+                    (keys[v], double(mesh.positions[v]).to_array())
                 })
                 .collect()
         };
@@ -99,6 +99,39 @@ impl Group {
 }
 
 impl Constraints {
+    pub(in crate::subd) fn guide(
+        pins: &BTreeMap<u64, [f32; 3]>,
+        chain: &[(u64, f64)],
+        plane: Option<([f64; 3], [f64; 3])>,
+    ) -> Self {
+        let mut groups = BTreeMap::new();
+        if !pins.is_empty() {
+            groups.insert(
+                "pins".into(),
+                Group {
+                    points: pins.iter().map(|(&id, &p)| (id, double(p).to_array())).collect(),
+                    direction: None,
+                    normal: None,
+                },
+            );
+        }
+        if let Some((origin, normal)) = plane {
+            groups.insert(
+                "plane".into(),
+                Group {
+                    points: chain.iter().map(|&(id, _)| (id, origin)).collect(),
+                    direction: None,
+                    normal: Some(normal),
+                },
+            );
+        }
+        Self {
+            groups,
+            separate: None,
+            curves: BTreeMap::new(),
+        }
+    }
+
     #[must_use]
     pub fn check(&self, mesh: &Mesh) -> Value {
         let mut positions = BTreeMap::<u64, Vec<usize>>::new();
@@ -120,9 +153,9 @@ impl Constraints {
                 let mut failed = false;
                 for &v in vertices {
                     let point = double(mesh.positions[v]);
-                    let error = group.residual(point - double(origin));
+                    let error = group.residual(point - DVec3::from(origin));
                     let distance = error.length();
-                    let rounding = f64::from(f32::EPSILON) * point.length().max(double(origin).length());
+                    let rounding = f64::from(f32::EPSILON) * point.length().max(DVec3::from(origin).length());
                     failed |= distance > rounding;
                     if max.is_none_or(|m| distance > m) {
                         let curves: Vec<_> = self

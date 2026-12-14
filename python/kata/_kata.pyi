@@ -37,6 +37,9 @@ __all__ = [
     "compare",
     "conform",
     "crease",
+    "curve_bind",
+    "curve_fit",
+    "curve_sample",
     "default_poses",
     "default_recipes",
     "default_shading",
@@ -749,6 +752,21 @@ def limit_weights(
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
 def profile(value: float | ArrayLike, count: int) -> NDArray[np.float32]: ...
+def curve_sample(
+    curve: Mapping[str, Any],
+    *,
+    count: int | None = None,
+    t: Sequence[float] | None = None,
+    s_m: Sequence[float] | None = None,
+    tolerance_m: float = 1e-06,
+) -> dict[str, Any]: ...
+def curve_fit(
+    points: Sequence[Sequence[float]],
+    controls: Sequence[str],
+    *,
+    tangents: Sequence[Sequence[float]] | None = None,
+    closed: bool = False,
+) -> dict[str, Any]: ...
 def surface_basis(
     u: Sequence[float] | int, v: Sequence[float], points: Sequence[Sequence[float]]
 ) -> list[list[tuple[int, float]]]: ...
@@ -770,6 +788,15 @@ def attach(character: Character, path: str, surface: str, region: str | None = N
 def follow(character: Character, path: str, was: Character) -> Edit: ...
 def clearance(
     character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
+) -> Edit: ...
+def curve_bind(
+    character: Character,
+    path: str,
+    name: str,
+    vertices: Sequence[int],
+    curve: Mapping[str, Any],
+    *,
+    settings: Mapping[str, Any] | None = None,
 ) -> Edit: ...
 def subd_adapt(
     cage: Part, target: Part, settings: Mapping[str, Any], trials: Mapping[str, Any]

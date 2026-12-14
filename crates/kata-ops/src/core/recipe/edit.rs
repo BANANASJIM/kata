@@ -49,7 +49,7 @@ fn frame(normal: DVec3, toward: DVec3) -> Frame {
 }
 
 /// Each point's frame: its area-weighted normal and the edge to its neighbor with the smallest ID.
-fn frames(mesh: &Mesh) -> HashMap<u64, Frame> {
+fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error> {
     let keys = mesh.point_keys();
     let mut normals: HashMap<u64, DVec3> = HashMap::new();
     let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();
@@ -73,10 +73,23 @@ fn frames(mesh: &Mesh) -> HashMap<u64, Frame> {
             }
         }
     }
-    normals
+    let mut frames: HashMap<_, _> = normals
         .into_iter()
         .map(|(id, normal)| (id, frame(normal, nearest.get(&id).map_or(DVec3::X, |n| n.1))))
-        .collect()
+        .collect();
+    // Mesh adjacency changes when resampling. The directed curve gives the same material axes across densities.
+    for step in steps.iter().filter(|s| s.op == crate::core::structure::BIND) {
+        let binding = crate::core::structure::Binding::read(step)?;
+        let guide = binding.guide()?;
+        let path = guide.curve.path().map_err(input)?;
+        for (id, t) in guide.chain {
+            if let Some(axes) = frames.get_mut(&id) {
+                let normal = guide.plane.map_or(axes[2], |p| p.normal.into());
+                *axes = frame(normal, path.direction(t));
+            }
+        }
+    }
+    Ok(frames)
 }
 
 fn rotate(frame: &Frame, local: [f64; 3]) -> DVec3 {
@@ -114,8 +127,8 @@ fn anchors(mesh: &Mesh) -> HashMap<usize, (u64, u32, usize)> {
 }
 
 /// The layer that moves `before` to `after`, or None when copies of one point moved apart.
-pub(crate) fn layer_stash(before: &Mesh, after: &Mesh) -> Option<Value> {
-    let frames = frames(before);
+pub(crate) fn layer_stash(before: &Mesh, after: &Mesh, steps: &[Arc<Step>]) -> Option<Value> {
+    let frames = frames(before, steps).ok()?;
     let anchors = anchors(before);
     let mut layer = Layer::default();
     let mut ids = rows_by_id(before).into_iter().collect::<Vec<_>>();
@@ -194,7 +207,7 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let recompute = changed.contains(&"normals");
     let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
         && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
-    let layer = points.then(|| layer_stash(&before, mesh)).flatten();
+    let layer = points.then(|| layer_stash(&before, mesh, &steps)).flatten();
     checkpoint(&mut steps, &before);
     let mut step = layer.map_or_else(
         || Step {
@@ -219,7 +232,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut mesh = tree.parts[path].clone();
     let layer = Layer::deserialize(&step.stash).map_err(input)?;
     let rows = rows_by_id(&mesh);
-    let frames = frames(&mesh);
+    let frames = frames(&mesh, if step.op == EDIT { &mesh.recipe } else { &[] })?;
     let edited: BTreeSet<u64> = layer.ids.iter().copied().collect();
     let faces: HashMap<u64, usize> = mesh.face_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     let polygons = mesh.polygons();
@@ -290,9 +303,8 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
-/// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.
-pub fn hold(mesh: &mut Mesh, output: &Mesh, freeze: &Freeze) -> Result<Value, Error> {
-    let frozen: BTreeSet<u64> = match freeze {
+pub(crate) fn frozen_ids(output: &Mesh, freeze: &Freeze) -> Result<BTreeSet<u64>, Error> {
+    Ok(match freeze {
         Freeze::Ids { ids } => ids.iter().copied().collect(),
         Freeze::Region { region } => {
             let faces = output
@@ -302,8 +314,13 @@ pub fn hold(mesh: &mut Mesh, output: &Mesh, freeze: &Freeze) -> Result<Value, Er
             let keys = output.point_keys();
             output.face_vertices(faces).iter().map(|&v| keys[v as usize]).collect()
         }
-        Freeze::Whole(_) => return Ok(Value::Null),
-    };
+        Freeze::Whole(_) => BTreeSet::new(),
+    })
+}
+
+/// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.
+pub fn hold(mesh: &mut Mesh, output: &Mesh, freeze: &Freeze) -> Result<Value, Error> {
+    let frozen = frozen_ids(output, freeze)?;
     let kept = rows_by_id(output);
     let rows = rows_by_id(mesh);
     let mut positions = mesh.positions.to_vec();

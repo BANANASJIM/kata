@@ -143,6 +143,47 @@ patch = {
 sheet = kata.surface_loft(kata.Character(), "sheet", patch)
 ```
 
+### Bind a structure curve
+
+The curve owns its direction and material coordinates. Cage indices are only inputs at bind time. In the loft above, bind the middle column, edit an inserted point and change both the curve and the density in the same recipe.
+
+```python
+column = [2, 7, 12]
+points = kata.subd_evaluate(sheet.part("sheet"), 1)[0].positions[column].tolist()
+names = ["start", "crest", "end"]
+fit = kata.curve_fit(points, names)
+line = kata.curve_bind(
+    sheet,
+    "sheet",
+    "ridge",
+    column,
+    fit["curve"],
+    settings={
+        "marks": {"middle": 1},
+        "divisions": 2,
+        "t": fit["t"],
+        "plane": {"origin": points[0], "normal": [1, 0, 0]},
+    },
+)
+station = line.receipt["replay"]["notes"]["sheet:ridge"]["stations"][1]
+part = line.part("sheet")
+xyz = part.positions.copy()
+xyz[station["vertex"], 2] += 0.00015
+edited = line.with_part("sheet", part.replace(positions=xyz))
+points[1][2] += 0.0002
+refit = kata.curve_fit(points, names)
+dense = kata.revise(edited, "sheet", "ridge", {"curve": refit["curve"], "divisions": 3})
+print(dense.receipt["constraints"]["sheet:ridge"], dense.receipt["orphans"])
+location = {"curve": "ridge", "t": station["t"]}
+sample = kata.address(dense, "sheet", location, level=2)
+```
+
+- `curve_fit` fits ordered bind-space observations in meters by least squares. Open Hermite sections interpolate the endpoints. Supply two XYZ derivatives with respect to normalized `t` in `tangents`, or use the end secants. With `closed=True`, order points from the seam and omit the closing duplicate. Periodic cubic B-spline poles need not lie on the curve. Reuse control names when refitting. The recipe keeps the curve and its binding, without the observation set.
+- `curve_sample(curve, count=32)` spaces points by approximate arc length. Alternatively give a list of `t` or `s_m` values, or omit all three to subdivide to a chord error tolerance. The arc table uses `tolerance_m`. Each point is the weighted sum of named controls plus the tangent contribution `offset`. A direct curve needs `order` and `controls` (name to XYZ). Set `linear=True` for straight segments. Open cubics without a tangents field have stationary ends.
+- `curve_bind` stores the input chain by point ID within one UV island. Supply increasing `t` per input vertex or use its original normalized chord lengths. A closed chain starts at zero and excludes one. `marks` name offsets in this chain. `pins` fixes named cage points at their bind positions and takes priority over a plane. The plane applies to every station. The solver moves just the chain, minimizing paired distances on the sampled subdivision limit surface. `level` controls the samples per edge. `tolerance_m` is the acceptance threshold.
+- `divisions` splits each input edge in material space, rebuilding the adjacent strips. Lowering it can remove generated points. Edited and selectively frozen fractions stay, so inspect `stations` and `retained` in the step's replay notes. Hand offsets use the directed curve and the plane normal or mesh normal. The fit report precedes hand edits. Check the final `plane`, `pins` and `limit` groups, warnings and omitted attributes. Check the surrounding surface and crossings independently.
+- For another level or density, call `address` again with the same location or with `{"curve": "ridge", "mark": "middle"}`. It interpolates on the current evaluated chain. Pass the returned address to `explain` on a matching review frame. Local control probes follow the strongest supported station. Their ranges describe tested perturbations only.
+
 ## Parametric heads and bodies
 
 Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.

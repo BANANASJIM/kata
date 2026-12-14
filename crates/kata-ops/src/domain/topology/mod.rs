@@ -6,6 +6,7 @@
 )]
 mod adapt;
 mod bridge;
+mod guide;
 mod inspect;
 mod plan;
 mod rotate;
@@ -288,6 +289,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "topology",
     summary: "inspect and edit polygon cages with stable IDs and attribute transfer",
     replays: &[
+        Replay::new(guide::BIND.name, guide::replay).parameters(guide::parameters),
         Replay::new(adapt::ADAPT.name, adapt::replay),
         Replay::new(INSERT.name, replay).parameters(|_, _, _| {
             Ok(vec![crate::recipe::replay::Parameter {
@@ -307,6 +309,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         Replay::new(CREASE.name, replay),
     ],
     ops: &[
+        crate::Op::new(guide::BIND, guide::run_bind),
         crate::Op::new(adapt::ADAPT, adapt::run_adapt),
         crate::Op::new(METRICS, run_metrics),
         crate::Op::new(INSERT, run_insert),

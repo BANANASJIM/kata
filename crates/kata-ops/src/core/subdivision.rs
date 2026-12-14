@@ -11,6 +11,10 @@ pub const FIT: &str = "subd_fit";
 pub const ADAPT: &str = "subd_adapt";
 
 pub fn check(mesh: &Mesh, step: &Step) -> Result<Option<Value>, Error> {
+    if step.op == super::structure::BIND {
+        let binding = super::structure::Binding::read(step)?;
+        return binding.guide()?.check(mesh).map(Some).map_err(input);
+    }
     if !matches!(step.op.as_str(), FIT | ADAPT) {
         return Ok(None);
     }

@@ -18,6 +18,7 @@ pub mod reshape;
 pub mod resources;
 pub mod review;
 pub mod spec;
+pub mod structure;
 pub mod subdivision;
 pub mod validate;
 pub mod verify;

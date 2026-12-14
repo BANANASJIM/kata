@@ -87,6 +87,17 @@ fn transition_ring(plan: &mut Plan<'_>, a: &[u32], b: &[u32], k: usize, parents:
     Ok(())
 }
 
+pub(super) fn validate(plan: &Plan<'_>, edges: &[Edge]) -> Result<(), String> {
+    for &e in edges {
+        for &i in plan.incident(e)? {
+            if !sides(&plan.faces[i].corners).any(|s| s == e || s == [e[1], e[0]]) {
+                return Err("cannot resample a UV seam".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sample_points(
     plan: &mut Plan<'_>,
     row: &[u32],
@@ -94,15 +105,8 @@ fn sample_points(
     count: usize,
     closed: bool,
 ) -> Result<Vec<u32>, String> {
-    let mut path = vec![row[0]];
-    for &e in edges {
-        for &i in plan.incident(e)? {
-            if !sides(&plan.faces[i].corners).any(|s| s == e || s == [e[1], e[0]]) {
-                return Err("cannot resample a UV seam".into());
-            }
-        }
-        path.push(e[1]);
-    }
+    validate(plan, edges)?;
+    let path: Vec<_> = std::iter::once(row[0]).chain(edges.iter().map(|e| e[1])).collect();
     let ends = kata_lib::polyline::arc_lengths(&path, |a, b| {
         Vec3::from(plan.positions[a as usize]).distance(plan.positions[b as usize].into())
     });
@@ -138,7 +142,18 @@ pub fn resample(
     if count < if closed { 3 } else { 2 } {
         return Err("too few samples for this row".into());
     }
-    let mut samples = sample_points(plan, row, &edges, count, closed)?;
+    let samples = sample_points(plan, row, &edges, count, closed)?;
+    rebuild(plan, edges, samples, closed, transition)
+}
+
+pub(super) fn rebuild(
+    plan: &mut Plan<'_>,
+    edges: Vec<Edge>,
+    mut samples: Vec<u32>,
+    closed: bool,
+    transition: Option<usize>,
+) -> Result<(), String> {
+    let count = samples.len();
     let n = count - usize::from(!closed);
     plan.row.clone_from(&samples);
     let mut edges = edges;

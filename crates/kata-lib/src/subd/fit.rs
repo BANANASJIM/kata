@@ -107,7 +107,7 @@ pub struct Settings {
     slides: Vec<Slide>,
     tolerance_m: f64,
     pub feature_m: f64,
-    cg_iterations: usize,
+    pub(super) cg_iterations: usize,
     maps: bool,
 }
 

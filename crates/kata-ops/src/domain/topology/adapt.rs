@@ -174,7 +174,7 @@ pub(super) fn run_adapt(args: &Args<'_>) -> Result<Out, Error> {
     // in each point's local frame without saving target samples or guide curves.
     edit::checkpoint(&mut mesh.recipe, &before);
     let constraints = settings.constraints(&before).map_err(input)?;
-    let mut stash = edit::layer_stash(&before, &mesh).expect("fitted controls agree across seam copies");
+    let mut stash = edit::layer_stash(&before, &mesh, &[]).expect("fitted controls agree across seam copies");
     stash["constraints"] = json!(constraints);
     mesh.recipe.push(
         Step {

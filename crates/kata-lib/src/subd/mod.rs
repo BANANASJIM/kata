@@ -6,7 +6,9 @@
 
 mod coverage;
 pub mod crease;
+pub mod curve;
 mod fit;
+pub mod guide;
 mod interpolate;
 mod solve;
 mod view;

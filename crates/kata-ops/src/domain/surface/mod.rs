@@ -1,4 +1,5 @@
 mod attach;
+mod curve;
 mod loft;
 mod strip;
 mod subd;
@@ -355,6 +356,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),
         crate::Op::new(strip::PROFILE, run_profile),
+        crate::Op::new(curve::SAMPLE, curve::run_sample),
+        crate::Op::new(curve::FIT, curve::run_fit),
         crate::Op::new(loft::BASIS, loft::run_basis),
         crate::Op::new(loft::LOFT, loft::run_loft),
         crate::Op::new(PANELS, run_panels),

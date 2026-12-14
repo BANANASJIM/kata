@@ -65,6 +65,9 @@ pub const REVISE: OpSpec = op(
 ]);
 
 fn summary(step: &Step) -> Value {
+    if step.op == crate::core::structure::BIND {
+        return step.stash.clone();
+    }
     match &step.stash {
         Value::Object(map) if map.contains_key("ids") => json!({"points": map["ids"].as_array().map_or(0, Vec::len)}),
         Value::Object(map) => map.keys().cloned().collect(),
@@ -131,48 +134,12 @@ pub fn revise_edit(
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
     let now = value.parts[&parse(path)?].recipe[index].params.clone();
     let mut receipt = Receipt::new(REVISE.name, tree, &value);
-    let orphans = report.orphans();
-    if orphans > 0 {
-        receipt.warnings.push(format!(
-            "{orphans} edited points are orphans, their point and polygon gone; their layers keep them (see \
-             replay.notes)"
-        ));
-    }
-    for (frozen, hidden) in &report.masked {
-        receipt
-            .warnings
-            .push(format!("{frozen} is frozen and hides {}", hidden.join(", ")));
-    }
-    if !report.upgraded.is_empty() {
-        receipt
-            .warnings
-            .push(format!("ran on newer op versions: {}", report.upgraded.join(", ")));
-    }
-    for (label, check) in &report.constraints {
-        if let Some(reason) = check["unknown"].as_str() {
-            receipt.warnings.push(format!("{label}: {reason}"));
-        }
-        for (name, group) in check["groups"].as_object().expect("constraint groups") {
-            if let Some(reason) = group["unknown"].as_str() {
-                receipt.warnings.push(format!("{label} {name}: {reason}"));
-            } else if group["violated"] != 0 || group["missing_ids"] != json!([]) {
-                receipt.warnings.push(format!(
-                    "{label} {name}: {} violated, {} missing, max {} mm",
-                    group["violated"],
-                    group["missing_ids"].as_array().expect("IDs").len(),
-                    group["max_mm"]
-                ));
-            }
-        }
-    }
+    report.annotate(&mut receipt);
     let receipt = receipt
-        .with("constraints", &report.constraints)
         .with("step", step)
         .with("was", was)
         .with("now", now)
-        .with("orphans", orphans)
-        .with("dry_run", dry_run)
-        .with("replay", &report);
+        .with("dry_run", dry_run);
     Ok(receipt.into_edit(if dry_run { tree.clone() } else { value }))
 }
 

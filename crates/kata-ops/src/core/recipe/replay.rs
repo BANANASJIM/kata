@@ -207,6 +207,47 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    pub fn annotate(&self, receipt: &mut crate::Receipt) {
+        let orphans = self.orphans();
+        if orphans > 0 {
+            receipt.warnings.push(format!(
+                "{orphans} edited points are orphans, their point and polygon gone; their layers keep them (see \
+             replay.notes)"
+            ));
+        }
+        for (frozen, hidden) in &self.masked {
+            receipt
+                .warnings
+                .push(format!("{frozen} is frozen and hides {}", hidden.join(", ")));
+        }
+        if !self.upgraded.is_empty() {
+            receipt
+                .warnings
+                .push(format!("ran on newer op versions: {}", self.upgraded.join(", ")));
+        }
+        for (label, check) in &self.constraints {
+            if let Some(reason) = check["unknown"].as_str() {
+                receipt.warnings.push(format!("{label}: {reason}"));
+            }
+            for (name, group) in check["groups"].as_object().expect("constraint groups") {
+                if let Some(reason) = group["unknown"].as_str() {
+                    receipt.warnings.push(format!("{label} {name}: {reason}"));
+                } else if group["violated"] != 0 || group["missing_ids"] != json!([]) {
+                    receipt.warnings.push(format!(
+                        "{label} {name}: {} violated, {} missing, max {} mm",
+                        group["violated"],
+                        group["missing_ids"].as_array().expect("IDs").len(),
+                        group["max_mm"]
+                    ));
+                }
+            }
+        }
+
+        receipt.extras.insert("constraints".into(), json!(self.constraints));
+        receipt.extras.insert("orphans".into(), json!(orphans));
+        receipt.extras.insert("replay".into(), json!(self));
+    }
+
     #[must_use]
     pub fn orphans(&self) -> usize {
         self.notes
@@ -487,6 +528,9 @@ pub fn revise(
             step.output = Some(Arc::new(after.bare()));
         }
         step.freeze = freeze;
+    }
+    if step.op == crate::core::structure::BIND && was["divisions"] != step.params["divisions"] {
+        crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
     let mut steps = vec![Arc::new(step)];
     steps.extend(mesh.recipe[index + 1..].iter().cloned());

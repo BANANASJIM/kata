@@ -18,6 +18,28 @@ pub struct Basis {
 }
 
 impl Basis {
+    pub fn edge_anchor(&self, view: &Mesh, samples: [usize; 2], fraction: f64) -> Result<kata_model::Anchor, String> {
+        for (face, tri) in (0u32..).zip(view.indices.iter()) {
+            let ids = tri.map(|v| self.samples[v as usize]);
+            if samples.iter().all(|id| ids.contains(id)) {
+                let [a, b, _] = float(glam::DVec3::new(1. - fraction, fraction, 0.));
+                return Ok(kata_model::Anchor {
+                    face,
+                    barycentric: ids.map(|id| {
+                        if id == samples[0] {
+                            a
+                        } else if id == samples[1] {
+                            b
+                        } else {
+                            0.
+                        }
+                    }),
+                });
+            }
+        }
+        Err("no evaluated edge between curve samples".into())
+    }
+
     #[must_use]
     pub fn info(&self, derivatives: bool) -> Value {
         let mut info = json!({"level":self.level,"parents":self.parents,"controls":self.controls,"columns":self.columns,"samples":self.samples});
