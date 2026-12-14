@@ -237,3 +237,51 @@ def test_zero_lift_weight_preserves_radius_and_mobility() -> None:
     basis, _ = kata.tissue_drape_basis(panel(), "skin", settings, ["pad"])
     np.testing.assert_allclose(basis[[0, 5], 2, 0], 0.003 / 7, atol=1e-8)
     np.testing.assert_array_equal(basis[:, :, 1], 0)
+
+
+def test_coupled_profiles_drive_multiple_material_paths(tmp_path: Path) -> None:
+    path = [{"point_weights": [[13, 1]]}, {"point_weights": [[11, 1]]}]
+    ridge = {
+        **BAND,
+        "path_m": path,
+        "radius_m": 0,
+        "lift_weights": [2, -1],
+        "profiles": {"tilt": [1, -1], "fullness": [0, 2]},
+    }
+    pad = {**BAND, "radius_m": 0, "path_m": [[0, 0, 0]], "profiles": {"fullness": [-0.5]}}
+    spec = {**CONFIG, "bands": {"ridge": ridge, "pad": pad}, "length_m": 0, "values_m": {"tilt": 0.002}}
+    original = panel()
+    controls = ["fullness", "ridge", "tilt", "pad"]
+    basis, report = kata.tissue_drape_basis(original, "skin", spec, controls)
+    assert report["values_m"] == {"fullness": 0, "tilt": 0.002}
+    assert [r.get("profile", r.get("band")) for r in report["responses"]] == controls
+    np.testing.assert_allclose(
+        basis[[0, 1, 3], 2],
+        [[0.00075, 0.5, 0.5, 0, 1], [-0.0025, 2, -1, -1, 0], [0.003, 0, 2, 1, 0]],
+        atol=1e-8,
+    )
+    edit = kata.tissue_drape(original, "skin", spec)
+    step = kata.recipe(edit, "skin")["steps"][-1]["step"]
+    dest = tmp_path / "shared.glb"
+    edit.save(dest)
+    saved = kata.load(dest)[0]
+    changes = {"values_m": {"fullness": 0.001, "tilt": -0.001}}
+    revised = kata.revise(saved, "skin", step, {"settings": changes})
+    target = basis @ [1, 0.001, 0, -0.003, 0]
+    np.testing.assert_allclose(revised.part("skin").positions, target, atol=1e-8)
+    np.testing.assert_array_equal(revised.part("skin").point_ids, original.part("skin").point_ids)
+
+
+@pytest.mark.parametrize(
+    ("band", "values", "error"),
+    [
+        ({"profiles": {"wave": [1]}}, {}, "wave"),
+        ({"profiles": {"pad": [1, 1]}}, {}, "conflicts"),
+        ({"profiles": {"wave": [1, 1]}, "anchor": True, "radius_m": 0, "lift_m": 0}, {}, "non-anchor"),
+        ({}, {"unknown": 0}, "unknown"),
+    ],
+)
+def test_invalid_lift_profile(band: dict[str, Any], values: dict[str, float], error: str) -> None:
+    config = {**CONFIG, "bands": {"pad": {**BAND, **band}}, "values_m": values}
+    with pytest.raises(kata.KataError, match=error):
+        kata.tissue_drape(panel(), "skin", config)

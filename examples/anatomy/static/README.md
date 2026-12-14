@@ -184,13 +184,22 @@ Each band acts by distance to its nearest segment. Influence is one inside the f
 
 To taper a lift along a continuous path, supply one signed `lift_weights` multiplier per site. For example, `[0, 1, 0]` on a three-site path puts full lift at the middle site and zero lift at the ends. The nearest segment interpolates the multipliers linearly. Exact ties use the earliest segment. The multipliers leave the support radius and mobility unchanged. Omit them for uniform lift. Anchors have no lift profile.
 
-Use multiple bands on the same path with different profiles to solve for independent amplitudes. Profiles that sum to one at every site reproduce a uniform lift when all amplitudes are equal. Each column from `tissue_drape_basis` includes the corresponding profile.
+To control several parts of one path independently, give each band a `profiles` map. Each entry supplies one signed gain per site. Reuse a profile name on several paths to drive them with a single value in metres. For example, on two three-site paths running in the same direction, a shared rise can coexist with a tilt that reverses across the two sides.
+
+```python
+for side, sign in [("left", 1), ("right", -1)]:
+    settings["bands"][side]["profiles"] = {"rise": [0, 1, 0], "tilt": [-sign, 0, sign]}
+settings["values_m"] = {"rise": rise_m, "tilt": tilt_m}
+basis, report = kata.tissue_drape_basis(character, "body.skin", settings, ["rise", "tilt"])
+```
+
+The solver adds the sum of profile gains times their values to the site's weighted band lift. Omitted profile values default to zero. Inspect `report["values_m"]` for the resolved controls. A profile name must differ from every band name. To change both sides of a saved drape, revise `settings.values_m` on its recipe step.
 
 The CUDA solve balances these targets against linearized membrane tension using lumped area and cotangent stiffness. The smoothing length is the square root of tension divided by foundation stiffness. An optional world vector `fiber_m` adds directional tension. Its projection onto each triangle contributes the outer product of the projected vector with itself to the isotropic tensor. For example, set the direction along a finger to relax sharp turns along the shaft while keeping less tension around its circumference. Use separate solves for areas with different directions. Set both lengths to zero to inspect the targets alone.
 
 Check displacement and silhouette as the iteration limit increases. The residual describes the scaled linear system. It gives no guarantee about shape quality, volume, clearance or self-contact. Inspect `reversed_face_ids` for local turns of at least 90 degrees or newly collapsed triangles. Check `degenerate_input_face_ids` separately for zero-area input triangles.
 
-To identify which support moves a surface feature, use `basis, report = kata.tissue_drape_basis(character, "body.skin", settings, band_names)` on the input skin. The query reuses the CUDA stiffness matrix. Column zero contains the draped XYZ positions. The remaining columns give XYZ response per metre of signed lift, in the order requested. Interpolate across the three corners for a surface hit. Check the base solve and each entry in `report["responses"]` for convergence when requesting bands.
+To identify which support moves a surface feature, pass band and profile names in the desired order. The query reuses the CUDA stiffness matrix. Column zero contains the draped XYZ positions. The remaining columns give XYZ response per metre of signed lift, in the order requested. Interpolate across the three corners for a surface hit. Check the base solve and each entry in `report["responses"]` for convergence.
 
 For lift changes in metres, `basis[:, :, 0] + basis[:, :, 1:] @ changes` predicts the supported skin up to solver tolerance and rounding. Recompute after changing a path, influence zone, anchor, radius, tension or the underlying mesh. Use `tissue_drape` for the actual edit and check the resulting faces and clearance.
 

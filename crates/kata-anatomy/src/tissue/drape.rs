@@ -1,4 +1,5 @@
 //! Linearized tension over a skin with local elastic support.
+mod lift;
 mod sites;
 
 use crate::cuda::{doubles, floats, ids, response, run};
@@ -20,6 +21,8 @@ struct Band {
     lift_m: f64,
     lift_weights: Option<Vec<f64>>,
     #[serde(default)]
+    profiles: BTreeMap<String, Vec<f64>>,
+    #[serde(default)]
     anchor: bool,
 }
 
@@ -32,6 +35,8 @@ pub struct Drape {
     iterations: usize,
     relative_tolerance: f64,
     bands: BTreeMap<String, Band>,
+    #[serde(default)]
+    values_m: BTreeMap<String, f64>,
 }
 
 pub struct Solution {
@@ -74,7 +79,7 @@ impl Drape {
         &self,
         map: &Sampling,
         paths: &sites::Paths,
-        controls: &[usize],
+        lift: &lift::Lift,
         out: &mut impl Write,
     ) -> std::io::Result<()> {
         ids(
@@ -89,22 +94,15 @@ impl Drape {
         )?;
         floats(out, [self.length_m, self.relative_tolerance])?;
         floats(out, self.fiber_m)?;
-        ids(out, [controls.len()])?;
-        ids(out, controls.iter().copied())?;
+        lift.send(out)?;
         let mut offset = 0;
         for band in self.bands.values() {
             offset += band.path.len();
             ids(out, [offset, usize::from(band.anchor)])?;
             floats(out, band.fade_m)?;
-            floats(out, [band.radius_m, band.lift_m])?;
+            floats(out, [band.radius_m])?;
         }
-        for (name, path) in paths {
-            let weights = &self.bands[*name].lift_weights;
-            for (i, &point) in path.iter().enumerate() {
-                floats(out, point)?;
-                floats(out, [weights.as_ref().map_or(1., |w| w[i])])?;
-            }
-        }
+        floats(out, paths.values().flatten().flatten().copied())?;
         floats(out, map.controls.iter().flat_map(DVec3::to_array))?;
         ids(out, map.triangles.iter().flatten().copied())?;
         out.flush()
@@ -112,18 +110,10 @@ impl Drape {
 
     pub fn solve(&self, mesh: &Mesh, names: &[String]) -> Result<Solution, String> {
         self.validate()?;
-        let controls = names
-            .iter()
-            .map(|name| {
-                self.bands
-                    .iter()
-                    .position(|(k, b)| k == name && !b.anchor)
-                    .ok_or_else(|| format!("expected a support band with lift, got {name}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let lift = lift::resolve(self, names)?;
         let map = sampling(mesh, 0)?;
         let paths = sites::resolve(&self.bands, mesh, &map)?;
-        let data = run("drape", |out| self.send(&map, &paths, &controls, out))?;
+        let data = run("drape", |out| self.send(&map, &paths, &lift, out))?;
         let (device, buffer) = response(&data)?;
         let count = map.controls.len();
         let bytes = (2 + count * 3) * 8;
@@ -137,6 +127,7 @@ impl Drape {
         let (positions, mut report) = self.column(rows.next().expect("base column"), &map, true)?;
         report["device"] = json!(device);
         report["paths_m"] = json!(paths);
+        report["values_m"] = json!(lift.values);
         let (reversed, degenerate) = face_flags(mesh, flags);
         report["reversed_face_ids"] = json!(reversed);
         report["degenerate_input_face_ids"] = json!(degenerate);
@@ -144,7 +135,11 @@ impl Drape {
         let mut responses = Vec::with_capacity(names.len());
         for (name, row) in names.iter().zip(rows) {
             let (points, mut stats) = self.column(row, &map, false)?;
-            stats["band"] = json!(name);
+            stats[if self.bands.contains_key(name) {
+                "band"
+            } else {
+                "profile"
+            }] = json!(name);
             derivatives.push(points);
             responses.push(stats);
         }

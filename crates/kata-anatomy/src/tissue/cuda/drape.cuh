@@ -4,30 +4,28 @@
 namespace drape {
 struct Band {
     Index end, anchor;
-    double inner, outer, radius, lift;
+    double inner, outer, radius;
 };
 
-struct Site {
-    V position;
-    double lift_weight;
+struct Term {
+    Index band, offset;
 };
 
 struct Influence {
     double distance, weight, lift_weight;
 };
 
-__device__ Influence influence(V p, Index i, const Band *bands, const Site *path) {
+__device__ Influence influence(V p, Index i, const Band *bands, const V *path, const double *weights) {
     Band band = bands[i];
     Index start = i ? bands[i - 1].end : 0;
-    double d2 = (p - path[start].position).square(), lift = path[start].lift_weight;
+    double d2 = (p - path[start]).square(), lift = weights[0];
     for (Index j = start + 1; j < band.end; ++j) {
-        Site a = path[j - 1], b = path[j];
-        V edge = b.position - a.position, delta = p - a.position;
+        V a = path[j - 1], edge = path[j] - a, delta = p - a;
         double t = edge.square() ? fmin(1., fmax(0., edge.dot(delta) / edge.square())) : 0.;
         double candidate = (delta - edge * t).square();
         if (candidate < d2) {
             d2 = candidate;
-            lift = (1. - t) * a.lift_weight + t * b.lift_weight;
+            lift = (1. - t) * weights[j - start - 1] + t * weights[j - start];
         }
     }
     if (d2 >= band.outer * band.outer)
@@ -42,18 +40,19 @@ struct Load {
     double mobility, offset, free;
 };
 
-__device__ Load pressure(V p, Index count, const Band *bands, const Site *path) {
+__device__ Load pressure(V p, Index count, const Band *bands, const V *path, const double *weights) {
     double mobility = 0, lift = 0, support = 0, free = 1;
     for (Index i = 0; i < count; ++i) {
         Band band = bands[i];
-        auto [d, w, amplitude] = influence(p, i, bands, path);
+        Index first = i ? bands[i - 1].end : 0;
+        auto [d, w, amplitude] = influence(p, i, bands, path, weights + first);
         if (band.anchor) {
             free = fmin(free, 1. - w);
             continue;
         }
         mobility = fmax(mobility, w);
         support = fmax(support, w * (band.radius - d));
-        lift += amplitude * band.lift;
+        lift += amplitude;
     }
     return {mobility * free, (support + lift) * free, free};
 }
@@ -165,24 +164,29 @@ void run() {
     Index length = read_one<Index>(), limit = read_one<Index>();
     double h = read_one<double>(), tolerance = read_one<double>();
     V fiber = read_one<V>();
-    auto controls = read_array<Index>(read_one<Index>());
+    Index columns = read_one<Index>(), entries = read_one<Index>(), size = read_one<Index>();
+    auto ends = read_array<Index>(columns);
+    Buffer<Term> terms = read_array<Term>(entries);
+    Buffer<double> weights = read_array<double>(size);
+    auto rows = ptr(terms);
+    auto gains = ptr(weights);
     Buffer<Band> bands = read_array<Band>(count);
-    Buffer<Site> path = read_array<Site>(length);
+    Buffer<V> path = read_array<V>(length);
     Buffer<V> points = read_array<V>(n);
     auto keys = read_array<Index>(corners);
     Gather neighbors(n, keys);
     Buffer<Index> indices(keys);
     Buffer<Corner> links(corners);
     Buffer<double> scale(n);
-    Buffer<V> response(controls.empty() ? 0 : n);
-    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, controls.empty() ? nullptr : ptr(response)};
+    Buffer<V> response(ends.empty() ? 0 : n);
+    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, ends.empty() ? nullptr : ptr(response)};
     Buffer<V> residual(n), delta(n);
     auto x = ptr(points), r = ptr(residual), d = ptr(delta);
     auto centres = ptr(path);
     auto slots = ptr(neighbors.slots), faces = ptr(indices);
     auto zones = ptr(bands);
     each(n, [=] __device__(Index i) {
-        Load load = pressure(x[i], count, zones, centres);
+        Load load = pressure(x[i], count, zones, centres, gains);
         r[i] = system.assemble(i, slots, faces, x, load, h * h);
     });
     write_column(system, delta, r, limit, tolerance);
@@ -196,12 +200,19 @@ void run() {
         flags[i] = before.square() ? before.dot(after) <= 0. : 2;
     });
     thrust::host_vector<unsigned char> labels = reversed;
-    for (Index band : controls) {
+    Index first = 0;
+    for (Index end : ends) {
         each(n, [=] __device__(Index i) {
             d[i] = {};
-            r[i] = system.response[i] * influence(x[i], band, zones, centres).lift_weight;
+            double amplitude = 0.;
+            for (Index j = first; j < end; ++j) {
+                Term row = rows[j];
+                amplitude += influence(x[i], row.band, zones, centres, gains + row.offset).lift_weight;
+            }
+            r[i] = system.response[i] * amplitude;
         });
         write_column(system, delta, r, limit, tolerance);
+        first = end;
     }
     fwrite(labels.data(), sizeof(unsigned char), labels.size(), stdout);
 }

@@ -23,7 +23,11 @@ const SETTINGS: Param = param(
      weighted lifts and take the largest weighted positive radius deficit as extra lift. \
      Optional lift_weights gives a signed multiplier per path site on a support. Interpolate \
      along the closest segment, preferring the earliest on ties. Omit for uniform lift. \
-     Weights affect only lift_m and its response, leaving mobility and radius unchanged. \
+     Optional profiles on a non-anchor band maps each named control to one signed gain per site. \
+     Share a name across bands to drive them together. Names must differ from band names. \
+     Set values_m at the top level to control these profiles (omitted values are zero). \
+     A site's lift is lift_m times its lift weight plus the sum of gain times value across profiles. \
+     Neither kind of weight affects mobility or radius. The report includes resolved values_m. \
      Set anchor: true on a zero-radius, zero-lift band to attenuate both mobility and offset \
      by the strongest anchor influence. Its inner zone stays fixed.",
 )
@@ -99,7 +103,7 @@ fn solve(
 
 pub const BASIS: OpSpec = op(
     "tissue_drape_basis",
-    "Query a CUDA drape and its response to lift_m on named support bands. Returns (basis, report). \
+    "Query a CUDA drape and its response to band lift_m and profile values_m. Returns (basis, report). \
      Column zero gives draped positions in metres. Later columns give XYZ change per metre of lift, \
      in controls order. The membrane response is linear for fixed rest geometry, supports and tension. \
      Check convergence for the base and each entry in report.responses. No recipe or mesh changes.",
@@ -107,7 +111,7 @@ pub const BASIS: OpSpec = op(
         CHARACTER,
         PATH,
         SETTINGS,
-        param("controls", "Ordered support band names, excluding anchors.").of(Ty::List(&Ty::Str)),
+        param("controls", "Ordered support band or profile names, excluding anchors.").of(Ty::List(&Ty::Str)),
     ],
     &[],
 )
