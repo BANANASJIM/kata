@@ -1,5 +1,5 @@
 mod compress;
-pub use compress::{Packed, compress};
+pub use compress::{Packed, compress, discarded};
 use std::collections::BTreeMap;
 
 use kata_model::{Anchor, Column, Mesh};

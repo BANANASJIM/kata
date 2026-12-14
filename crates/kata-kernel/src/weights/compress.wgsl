@@ -37,3 +37,27 @@ fn compress(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) siz
     if(retained>0.){out.weights/=retained;}
     packed[i]=out;
 }
+
+@group(0) @binding(3) var<storage,read> fitted:array<Influence>;
+@group(0) @binding(4) var<storage,read_write> dropped:array<f32>;
+
+// A joint outside the ranked support may re-enter during a pose fit.
+@compute @workgroup_size(LANES)
+fn loss(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) size:vec3u){
+    let i=linear(id,size);
+    let n=arrayLength(&dropped);
+    if(i>=n){return;}
+    let width=arrayLength(&source)/n;
+    let slots=arrayLength(&fitted)/n;
+    var total=0.;
+    for(var j=0u;j<width;j++){
+        let s=source[i*width+j];
+        var kept=false;
+        for(var k=0u;k<slots;k++){
+            let f=fitted[i*slots+k];
+            kept=kept || (s.joint==f.joint && f.weight>0.);
+        }
+        if(!kept){total+=s.weight;}
+    }
+    dropped[i]=total;
+}

@@ -800,7 +800,13 @@ def shading_sheet(
 def skin_report(
     character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
 ) -> dict[str, Any]: ...
-def skin_compress(character: Character, path: str, poses: Sequence[Mapping[str, Any]], limit: int = 4) -> Edit: ...
+def skin_compress(
+    character: Character,
+    path: str,
+    poses: Sequence[Mapping[str, Any]],
+    limit: int = 4,
+    refit: Mapping[str, Any] | None = None,
+) -> Edit: ...
 def skin_paint(character: Character, path: str, rows: Sequence[Mapping[str, Any]]) -> Edit: ...
 def skin_fit(
     character: Character,

@@ -9,7 +9,8 @@ pub const SPEC: OpSpec = op(
     "Create a four-slot skin for a runtime. Sum repeated joints before keeping the strongest limit (ties by \
      joint index), normalize retained weights and pad unused slots with zero. Zero rows stay zero. The receipt \
      lists point_ids, original mass, dropped mass before normalization and pose_errors with errors_m by vertex, \
-     p95_m, max_m and worst_point_id. Poses include drivers and morphs.",
+     p95_m, max_m and worst_point_id. Poses include drivers and morphs. With refit, dropped counts source \
+     mass on joints absent from the fitted support. ranked_pose_errors gives the original packing error.",
     &[
         CHARACTER,
         PATH,
@@ -19,6 +20,13 @@ pub const SPEC: OpSpec = op(
         )
         .of(Ty::List(&Ty::Object("Pose"))),
         LIMIT,
+        param(
+            "refit",
+            "Optional {poses,joints,prior_m,strain?} as in skin_fit. Train on joint-only poses of the \
+            full source. The ranked skin supplies the prior. Keep evaluation poses separate to test generalization.",
+        )
+        .of(Ty::Object("SkinRefit"))
+        .optional(),
     ],
     &["{path}/joints", "{path}/weights", "{path}/recipe"],
 )
@@ -71,11 +79,31 @@ pub fn run_compress(args: &Args<'_>) -> Result<Out, Error> {
     );
     mesh.weights = Some(rows.iter().map(|row| row.weights).collect());
     let ids = source.point_keys();
-    let errors = measure(tree, &parse(path)?, &mesh, &ids, &poses)?;
-    let params = json!({"path":path,"poses":poses,"limit":limit});
+    let id = parse(path)?;
+    let refit: Option<super::samples::Refit> = args.json_opt("refit")?;
+    let mut dropped: Vec<_> = rows.iter().map(|row| row.dropped).collect();
+    let mut params = json!({"path":path,"poses":poses,"limit":limit});
+    let mut comparison = None;
+    if let Some(settings) = refit {
+        if let Some(i) = rows.iter().position(|row| row.mass == 0.) {
+            return Err(input(format!("refit needs positive source mass at vertex {i}")));
+        }
+        let baseline = measure(tree, &id, &mesh, &ids, &poses)?;
+        let fit = super::samples::refit(tree, source, &mesh, &settings, limit)?;
+        comparison = Some((baseline, fit.sweeps, fit.movement));
+        mesh = fit.mesh;
+        dropped = weights::discarded(source, &mesh).map_err(input)?;
+        params["refit"] = json!(settings);
+    }
+    let errors = measure(tree, &id, &mesh, &ids, &poses)?;
     let gpu = &gpu::context().map_err(input)?.name;
     super::samples::finish(tree, path, SPEC.name, mesh, params, |mut r| {
-        let dropped: Vec<_> = rows.iter().map(|row| row.dropped).collect();
+        if let Some((baseline, sweeps, movement)) = comparison {
+            r = r
+                .with("ranked_pose_errors", baseline)
+                .with("sweeps", sweeps)
+                .with("movement_m", movement);
+        }
         let affected = dropped.iter().filter(|&&w| w > 0.).count();
         if affected > 0 {
             let peak = dropped.iter().copied().fold(0., f32::max);

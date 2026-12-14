@@ -141,3 +141,21 @@ def test_missing_mass_and_error_are_distinct() -> None:
     assert np.asarray(edit.part(PATH).weights)[0].sum() == 0
     with pytest.raises(ValueError, match="skin_compress"):
         kata.skin_fit(c, PATH, [{"pose": turn(1), "positions": c.part(PATH).positions.tolist()}], ["fin1"], 0)
+
+
+def test_compression_can_refit_on_separate_poses_and_replay(tmp_path: Path) -> None:
+    c = source()
+    training = {"poses": [turn(4), turn(2)], "joints": ["root", "fin2", "fin4"], "prior_m": 0.0}
+    test = {"name": "combine", "joints": {**turn(2)["joints"], **turn(4)["joints"]}}
+    edit = kata.skin_compress(c, PATH, [test], refit=training)
+    assert edit.receipt["ranked_pose_errors"][0]["max_m"] > 0.01
+    assert edit.receipt["pose_errors"][0]["max_m"] < 1e-5
+    np.testing.assert_allclose(edit.receipt["dropped"], 0.4, atol=1e-5)
+    file = tmp_path / "refit.glb"
+    edit.value.save(file)
+    saved, _ = kata.load(file)
+    step = kata.recipe(saved, PATH)["steps"][-1]
+    revised = kata.revise(saved, PATH, step["step"], {"refit": None})
+    assert np.asarray(revised.part(PATH).joints)[0].tolist() == [0, 1, 2, 3]
+    with pytest.raises(ValueError, match="at least one pose"):
+        kata.skin_compress(c, PATH, [test], refit={**training, "poses": []})

@@ -13,7 +13,6 @@ pub struct Packed {
 }
 
 pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
-    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
     super::check_limit(limit).map_err(|e| e.to_string())?;
     let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
         return Err("skin_compress needs an existing skin".into());
@@ -32,14 +31,10 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
     for row in slots.chunks_exact_mut(joints.width) {
         row.sort_by_key(|slot| slot[0]);
     }
-    let program = CACHE
-        .get_or_init(|| Program::new(&[crate::lbs::INFLUENCE, include_str!("compress.wgsl")], &["compress"]))
-        .as_ref()
-        .map_err(Clone::clone)?;
     let ctx = gpu::context()?;
     let out = ctx.array::<Packed>(joints.len())?;
     ctx.run(
-        &[program.bind(
+        &[program()?.bind(
             "compress",
             joints.len(),
             &[
@@ -48,6 +43,36 @@ pub fn compress(mesh: &Mesh, limit: usize) -> Result<Vec<Packed>, String> {
                 (2, &ctx.upload(&[gpu::index(limit)])?),
             ],
         )],
+        1,
+    );
+    ctx.read(&out)
+}
+
+fn program() -> Result<&'static Program, String> {
+    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            Program::new(
+                &[crate::lbs::INFLUENCE, include_str!("compress.wgsl")],
+                &["compress", "loss"],
+            )
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub fn discarded(source: &Mesh, fitted: &Mesh) -> Result<Vec<f32>, String> {
+    let ctx = gpu::context()?;
+    let upload = |mesh: &Mesh| {
+        let (Some(j), Some(w)) = (&mesh.joints, &mesh.weights) else {
+            return Err("missing skin".to_owned());
+        };
+        ctx.upload(&crate::lbs::entries(j, w))
+    };
+    let n = source.positions.len();
+    let out = ctx.array::<f32>(n)?;
+    ctx.run(
+        &[program()?.bind("loss", n, &[(0, &upload(source)?), (3, &upload(fitted)?), (4, &out)])],
         1,
     );
     ctx.read(&out)

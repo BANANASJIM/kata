@@ -58,6 +58,19 @@ packed.value.save("runtime.glb")
 
 The input stays intact. For each vertex, repeated joints are combined, the largest `limit` weights are retained (default four, ties favor lower joint indices), and the survivors are normalized. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` in the receipt for original and discarded mass before normalization. Each frame has `errors_m` in the same order. Both skins see the same posed skeleton and morphs. These distances isolate compression from the error against a tissue solve. Use `revise` on the recorded step to change poses or limit.
 
+### Refitting a runtime skin over many poses
+
+Set `refit` to fit the compressed rows to motion of the full source skin. Supply a local list of joint names and joint-only training poses. The initial ranked rows provide the weight prior. The optional `strain` fields are the same as for `skin_fit`.
+
+```python
+refit = {"poses": training, "joints": candidates, "prior_m": prior_m, "strain": strain}
+packed = kata.skin_compress(c, path, held_out, refit=refit)
+for key in ("ranked_pose_errors", "pose_errors"):
+    print(key, [row["p95_m"] for row in packed.receipt[key]])
+```
+
+`dropped` sums the original mass on joints absent from the final positive support. It can increase when pose error decreases. A refit needs a nonzero skin on every point. Revising a prior step regenerates the training targets from the current source. Set `refit` to `None` to recover the ranking comparison alone.
+
 ### Reducing folds in a weight-only rig
 
 Independent point fits can introduce abrupt changes in error across short edges. To penalize those changes, pass a `strain` mapping to `skin_fit`. Keep the target poses and candidates unchanged when comparing the two fits.

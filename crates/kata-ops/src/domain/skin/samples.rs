@@ -133,23 +133,37 @@ pub(super) fn candidates(tree: &PartTree, names: &[String]) -> Result<Vec<u16>, 
         .collect()
 }
 
-pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
-    let tree = args.character("character")?;
-    let path = args.str("path")?;
-    let mesh = part(tree, path)?;
-    let samples = samples(args, mesh)?;
-    let names: Vec<String> = args.json("joints")?;
-    let ids = candidates(tree, &names)?;
-    let strain: Option<Strain> = args.json_opt("strain")?;
-    let prior: f32 = args.json("prior_m")?;
-    let limit = args.json("limit")?;
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Refit {
+    poses: Vec<Pose>,
+    #[serde(flatten)]
+    fit: Settings,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Settings {
+    joints: Vec<String>,
+    prior_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strain: Option<Strain>,
+}
+
+fn solve(
+    tree: &PartTree,
+    mesh: &Mesh,
+    samples: &[Sample],
+    settings: &Settings,
+    region: Option<&str>,
+    limit: usize,
+) -> Result<kata_kernel::fit::Fit, Error> {
+    let ids = candidates(tree, &settings.joints)?;
     if samples
         .iter()
         .any(|sample| !sample.pose.morphs.is_empty() || !sample.pose.expressions.is_empty())
     {
         return Err(input("fit from joint motion before adding morphs"));
     }
-    let region = args.str_opt("region")?;
     let keys = mesh.point_keys();
     let selection = region
         .map(|name| {
@@ -165,7 +179,8 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .iter()
         .map(|s| crate::pose(tree, &s.pose, None).map(|t| kata_kernel::skinning(&t)))
         .collect::<Result<_, _>>()?;
-    let seed = strain
+    let seed = settings
+        .strain
         .as_ref()
         .and_then(|s| s.seed.as_ref())
         .map(|names| candidates(tree, names))
@@ -183,13 +198,47 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
             .collect(),
         candidates: &ids,
         seed: seed.as_deref(),
-        prior_m: prior,
+        prior_m: settings.prior_m,
         limit,
     };
-    let fit = layout.weights(mesh, &data, strain.as_ref())?;
+    layout.weights(mesh, &data, settings.strain.as_ref())
+}
+
+pub(super) fn refit(
+    tree: &PartTree,
+    source: &Mesh,
+    packed: &Mesh,
+    settings: &Refit,
+    limit: usize,
+) -> Result<kata_kernel::fit::Fit, Error> {
+    let mut samples = Vec::new();
+    for pose in &settings.poses {
+        let frame = crate::pose(tree, pose, None)?;
+        samples.push(Sample {
+            pose: pose.clone(),
+            positions: kata_kernel::skin_points(source, &kata_kernel::skinning(&frame)).to_vec(),
+            importance: None,
+        });
+    }
+    solve(tree, packed, &samples, &settings.fit, None, limit)
+}
+
+pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let path = args.str("path")?;
+    let mesh = part(tree, path)?;
+    let samples = samples(args, mesh)?;
+    let limit = args.json("limit")?;
+    let region = args.str_opt("region")?;
+    let settings = Settings {
+        joints: args.json("joints")?,
+        prior_m: args.json("prior_m")?,
+        strain: args.json_opt("strain")?,
+    };
+    let fit = solve(tree, mesh, &samples, &settings, region, limit)?;
     let params = json!({
-        "path":path, "samples":samples, "joints":names, "prior_m":prior,
-        "limit":limit, "region":region, "strain":strain,
+        "path":path, "samples":samples, "joints":settings.joints, "prior_m":settings.prior_m,
+        "limit":limit, "region":region, "strain":settings.strain,
     });
     finish(tree, path, FIT.name, fit.mesh, params, |r| {
         r.with("errors_m", fit.errors)
