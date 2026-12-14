@@ -1,6 +1,7 @@
 mod cuda;
 mod frame;
 mod openings;
+pub mod rays;
 pub mod registration;
 pub mod spans;
 mod surface;

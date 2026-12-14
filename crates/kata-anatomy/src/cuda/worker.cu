@@ -3,6 +3,7 @@
 #include "register.cuh"
 #include "basis.cuh"
 #include "spans.cuh"
+#include "rays.cuh"
 #include <string_view>
 
 int main(int argc, char **argv) {
@@ -22,6 +23,8 @@ int main(int argc, char **argv) {
             solve();
         else if (job == "spans")
             spans::run();
+        else if (job == "rays")
+            rays::run();
         else if (job == "drape")
             drape::run();
         else if (job == "register")

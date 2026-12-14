@@ -1,4 +1,5 @@
 //! Project parallel mesh sections onto transverse measurement axes.
+use crate::cuda::triangles::{Triangles, Word, index};
 use crate::cuda::{floats, ids, response, run};
 use glam::DVec3;
 use kata_model::{Anchor, Mesh};
@@ -50,16 +51,10 @@ struct End {
     gradient: [f64; 3],
 }
 
-type Word = [u8; 8];
-
-fn index(word: Word) -> usize {
-    usize::try_from(u64::from_le_bytes(word)).expect("index into input array")
-}
-
-fn endpoint([at, edge, weight, slope]: [Word; 4], selected: Option<&[u32]>, axis: DVec3, normal: DVec3) -> End {
+fn endpoint([at, edge, weight, slope]: [Word; 4], triangles: &Triangles<'_>, axis: DVec3, normal: DVec3) -> End {
     let edge = index(edge);
     let corner = edge % 3;
-    let face = selected.map_or_else(|| u32::try_from(edge / 3).expect("mesh index"), |s| s[edge / 3]);
+    let face = triangles.face(edge / 3);
     let mut weights = DVec3::ZERO;
     let t = f64::from_le_bytes(weight);
     weights[corner] = 1. - t;
@@ -95,31 +90,17 @@ impl Cuts {
                     .ok_or("give each axis a nonzero projection into the plane")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let selected = self
-            .region
-            .as_ref()
-            .map(|name| {
-                mesh.regions
-                    .get(name)
-                    .map(|r| &r[..])
-                    .ok_or_else(|| format!("no region {name}"))
-            })
-            .transpose()?;
+        let triangles = Triangles::new(mesh, self.region.as_deref())?;
         let mut order: Vec<_> = (0..self.offsets_m.len()).collect();
         order.sort_unstable_by(|&a, &b| self.offsets_m[a].total_cmp(&self.offsets_m[b]));
         let data = run("spans", |out| {
-            let count = selected.map_or(mesh.indices.len(), <[u32]>::len);
-            ids(out, [mesh.positions.len(), count, order.len()])?;
+            ids(out, [mesh.positions.len(), triangles.count(), order.len()])?;
             floats(out, self.origin)?;
             floats(out, normal.to_array())?;
             ids(out, [axes.len()])?;
             floats(out, axes.iter().flat_map(DVec3::to_array))?;
             floats(out, order.iter().map(|&i| self.offsets_m[i]))?;
-            floats(out, mesh.positions.iter().flatten().copied().map(f64::from))?;
-            ids(
-                out,
-                (0..count).flat_map(|i| mesh.indices[selected.map_or(i, |s| s[i] as usize)].map(|x| x as usize)),
-            )
+            triangles.write(out)
         })?;
         let (device, bytes) = response(&data)?;
         let (words, tail) = bytes.as_chunks::<8>();
@@ -145,7 +126,7 @@ impl Cuts {
             let slot = index(row);
             let view = slot / order.len();
             let i = order[slot % order.len()];
-            let end = |hit| endpoint(hit, selected, axes[view], normal);
+            let end = |hit| endpoint(hit, &triangles, axes[view], normal);
             profiles[view].rows[i]
                 .spans
                 .push([end([a, b, c, d]), end([e, f, g, h])]);

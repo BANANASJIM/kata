@@ -3,6 +3,7 @@ mod curve;
 mod loft;
 mod offset;
 mod patch;
+mod rays;
 mod relief;
 mod spans;
 mod strip;
@@ -376,6 +377,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(patch::INSPECT, patch::run_inspect),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
+        crate::Op::new(rays::SPEC, rays::run_rays),
         crate::Op::new(spans::SPEC, spans::run_spans),
         crate::Op::new(REVIEW, run_review),
         crate::Op::new(SETTLE, run_settle),

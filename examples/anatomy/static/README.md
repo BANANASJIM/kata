@@ -179,3 +179,19 @@ response = end["gradient"] @ motion
 ```
 
 The response is in metres per parameter unit. Subtract two endpoint responses to predict a width or gap change. The derivative describes the active edge only. It can be steep near a grazing cut and non-unique at a tie or a vertex. Measure again after each step, including after a silhouette switches to a different surface.
+
+### Local depth and support
+
+Use paired first hits to distinguish an outer contour change from a change in the depth of a local groove. Supply one origin in metres and one world direction per ray. Both sides of a triangle can be hit. A miss stays in its input slot.
+
+```python
+probes = {"origins_m": origins.tolist(), "directions": directions.tolist()}
+measurement = kata.surface_rays(character, "body.skin", probes)
+for hit in measurement["hits"]:
+    if hit is None:
+        continue
+    sample = kata.address(character, "body.skin", hit["anchor"])
+    depth = hit["distance_m"]
+```
+
+For a stationary ray of unit direction `d` hitting a triangle with winding normal `n`, the depth gradient is `n / dot(n, d)`. Use it in the endpoint response calculation above. Remeasure when a nearer surface moves across a ray. Grazing hits have large sensitivities. Check visibility separately when probing a named region, since excluded faces cannot occlude it. Two opposing hits give an outer extent, which can include gaps between separate surfaces.

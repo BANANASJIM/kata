@@ -1,4 +1,5 @@
 //! Shared worker protocol. Little-endian u64 indices and binary64 coefficients.
+pub mod triangles;
 use std::{
     io::{self, BufWriter, Write},
     path::Path,
