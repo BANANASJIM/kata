@@ -41,7 +41,16 @@ For a family of shapes, put sparse named responses in `fit["controls"]`. Each en
 
 Use `basis, report = kata.anatomy_basis(fit, rest_points, controls)` to estimate a revision or fit many measurements without rebuilding the character. The CUDA worker factors the normalized interpolation system once with pivoted LU in cuBLAS and solves for all requested directions together. Check the landmark residuals after revising large or closely spaced sets of sites. For a linear registration, `basis @ [1, *coefficients]` gives world positions in metres in the requested control order. The first column includes the static target offsets. A post-registration field changes this relationship and must be evaluated separately.
 
-For a hit from `kata.explain`, match the three `point_ids` to their positions in the registration input. Combine their three basis rows with the hit's barycentric weights. Project each displacement onto the desired direction to find relevant controls. Recheck the revised mesh for collisions, folds and downstream edits. This query measures the registration step alone.
+Use `surface_response` to map measured spans, ray depths or a custom directional measurement to the controls. Evaluate the basis on the source points of the registration. Take hits on the resulting surface with the same topology. Omit misses and flatten layers before projecting.
+
+```python
+basis, _ = kata.anatomy_basis(fit, rest_points, names, values=current)
+hits = kata.surface_rays(body, "body.skin", probes)["hits"]
+samples = [hit for hit in hits if hit is not None]
+response, report = kata.surface_response(body, "body.skin", samples, basis[:, :, 1:])
+```
+
+Each column predicts a scalar change per unit of its control. For a triangle from `kata.explain`, resolve the point order and supply `{"anchor": anchor, "gradient": normal}` to measure motion along a normal. The query interpolates the three XYZ motions at the anchor before projecting them. It requires at least one sample. Remeasure after an edit to check face switches, visibility and downstream deformations.
 
 For the inverse problem, `kata.anatomy_estimate(fit, rest_points, targets, penalties, values=prior)` estimates only the named controls in the positive penalty map. A penalty expresses metres of residual per unit of coefficient change. Fixed controls retain their input values. The CUDA worker uses a regularized QR solve. Supply `directions` for point-to-plane samples, for instance when precise correspondence along a limb is unknown. Omit occluded samples. Inspect `residual_m` and check the result on different observations. Pass the returned `values` to `anatomy_register` to record the fitted shape without storing the observation cloud in the recipe.
 

@@ -3,7 +3,7 @@ mod spline;
 
 pub use spline::{Basis, Pair, Spline};
 
-use crate::cuda::{doubles, floats, ids, response, run};
+use crate::cuda::{doubles, floats, ids, response, run, singles};
 use glam::DVec3;
 use std::io::Write;
 
@@ -48,21 +48,12 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
 }
 
 pub fn basis(model: &Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
-    let columns = model.columns();
     let result = run(&job("basis", model.compact), |out| {
         send_basis(out, model, points)?;
         out.flush()
     })?;
     let (device, data) = response(&result)?;
-    let (values, rest) = data.as_chunks::<4>();
-    if !rest.is_empty() || values.len() != columns * points.len() {
-        return Err("invalid CUDA basis size".into());
-    }
-    let rows: Vec<_> = values.iter().copied().map(f32::from_le_bytes).collect();
-    if rows.iter().any(|x| !x.is_finite()) {
-        return Err("nonfinite CUDA registration basis".into());
-    }
-    Ok((device, rows))
+    Ok((device, singles(data, model.columns() * points.len())?))
 }
 
 fn send_basis(out: &mut impl Write, model: &Basis, points: &[[f32; 3]]) -> std::io::Result<()> {

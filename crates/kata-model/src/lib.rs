@@ -92,6 +92,17 @@ pub struct Anchor {
     pub barycentric: [f32; 3],
 }
 
+impl Anchor {
+    pub fn validate_weights(&self) -> Result<(), &'static str> {
+        let weights = self.barycentric;
+        if weights.iter().any(|&w| !(0.0..=1.).contains(&w)) || (weights.iter().sum::<f32>() - 1.).abs() > f32::EPSILON
+        {
+            return Err("sample barycentric weights must be nonnegative and sum to one");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Skeleton {
     pub names: Column<String>,

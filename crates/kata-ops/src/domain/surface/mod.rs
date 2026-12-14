@@ -5,6 +5,7 @@ mod offset;
 mod patch;
 mod rays;
 mod relief;
+mod response;
 mod spans;
 mod strip;
 mod subd;
@@ -378,6 +379,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(rays::SPEC, rays::run_rays),
+        crate::Op::new(response::SPEC, response::run_response),
         crate::Op::new(spans::SPEC, spans::run_spans),
         crate::Op::new(REVIEW, run_review),
         crate::Op::new(SETTLE, run_settle),

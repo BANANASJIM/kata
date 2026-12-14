@@ -90,3 +90,15 @@ pub fn doubles(data: &[u8], count: usize) -> Result<Vec<f64>, String> {
     }
     Ok(rows)
 }
+
+pub fn singles(data: &[u8], count: usize) -> Result<Vec<f32>, String> {
+    let (values, rest) = data.as_chunks::<4>();
+    if !rest.is_empty() || values.len() != count {
+        return Err("invalid CUDA float32 response size".into());
+    }
+    let rows: Vec<_> = values.iter().copied().map(f32::from_le_bytes).collect();
+    if rows.iter().any(|x| !x.is_finite()) {
+        return Err("nonfinite CUDA float32 response".into());
+    }
+    Ok(rows)
+}

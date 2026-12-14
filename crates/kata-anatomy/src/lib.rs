@@ -3,6 +3,7 @@ mod frame;
 mod openings;
 pub mod rays;
 pub mod registration;
+pub mod response;
 pub mod spans;
 mod surface;
 pub mod tissue;

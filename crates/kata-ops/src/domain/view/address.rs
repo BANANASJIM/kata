@@ -44,12 +44,7 @@ impl Address {
     }
 
     pub(super) fn validate(&self) -> Result<(), Error> {
-        let weights = self.anchor.barycentric;
-        if weights.iter().any(|&w| !(0.0..=1.).contains(&w)) || (weights.iter().sum::<f32>() - 1.).abs() > f32::EPSILON
-        {
-            return Err(input("sample barycentric weights must be nonnegative and sum to one"));
-        }
-        Ok(())
+        self.anchor.validate_weights().map_err(input)
     }
 }
 

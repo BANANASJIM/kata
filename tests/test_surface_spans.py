@@ -135,9 +135,8 @@ def test_anchor_gradient_predicts_a_support_revision() -> None:
 
     start = float(CONFIG["bands"]["pad"]["lift_m"])
     peak = top(start)
-    anchor = peak["anchor"]
-    support = basis[c.part("skin").indices[anchor["face"]], :, 1]
-    response = peak["gradient"] @ (anchor["barycentric"] @ support)
+    predicted, _ = kata.surface_response(c, "skin", [peak], basis[:, :, 1:])
+    response = float(predicted[0, 0])
     assert response > 0
     delta = 0.001
     assert top(start + delta)["at_m"] == pytest.approx(peak["at_m"] + response * delta)
