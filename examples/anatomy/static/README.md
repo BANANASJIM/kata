@@ -262,6 +262,16 @@ if matched:
 
 Each distance is unsigned. Its gradient points from the query to the measured point, including on edges and corners. At contact the op reports a zero gradient. To measure displacement along a particular direction instead, pass that direction as the gradient of the anchored sample. Revisit correspondences after a move. A small distance alone says nothing about occlusion or whether the selected face belongs to the intended surface.
 
+When the same controls move the inner layer, supply its displacement at each matched probe. Use the same control order and units for both fields. A translation shared by both layers then has zero effect on the gap.
+
+```python
+if matched:
+    probes = bone_fields[[i for i, _ in matched]]
+    gap_response, info = kata.surface_response(character, "body.skin", rows, fields, query_motions=probes)
+```
+
+Compare the response with the requested change and the available range of each control. A small deficit at a thin site with little leverage can demand a large shape change elsewhere. For a preservation constraint, cap the minimum gap at the measured starting gap. Check intersections separately after applying the controls.
+
 ### Shared visibility
 
 Use the same triangle rows and barycentric weights on successive poses of a part. Directions point from the surface towards the camera. Include clothing and other blockers even when measuring just one skin region.

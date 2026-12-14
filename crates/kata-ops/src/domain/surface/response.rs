@@ -1,5 +1,5 @@
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Array, Error, Out, input, part};
+use crate::{Arg, Args, Array, Error, Out, input, part};
 use kata_anatomy::response::{Sample, project};
 use kata_model::{JSON_TY, OpSpec, Ty};
 use serde_json::json;
@@ -7,8 +7,9 @@ use serde_json::json;
 pub(super) const SPEC: OpSpec = op(
     "surface_response",
     "Project point motions onto scalar measurements on CUDA. Supply surface_spans endpoints, \
-     surface_rays hits or custom {anchor, gradient} records from this topology. For each hit and \
-     column, interpolate XYZ at the triangle anchor, then dot with gradient. Returns (response, report) \
+     surface_nearest or surface_rays hits, or custom {anchor, gradient} records from this topology. \
+     Interpolate XYZ at the triangle anchor, subtract query motion if supplied and dot the relative \
+     displacement with the gradient. Returns (response, report) \
      in sample and column order. For anatomy_basis pass basis[:, :, 1:] on the posed sample topology. \
      The response is local to the measured face. Remeasure when visibility or active edges change.",
     &[
@@ -22,6 +23,14 @@ pub(super) const SPEC: OpSpec = op(
         )
         .of(Ty::Array("float32", &["N", "3", "C"]))
         .unit("m per control unit"),
+        param(
+            "query_motions",
+            "XYZ motion per sample in the same control columns, e.g. moving bone probes or fixed-direction ray origins.",
+        )
+        .of(Ty::Array("float32", &["S", "3", "C"]))
+        .unit("m per control unit")
+        .keyword()
+        .optional(),
     ],
     &[],
 )
@@ -38,7 +47,12 @@ pub(super) fn run_response(args: &Args<'_>) -> Result<Out, Error> {
     if n != mesh.positions.len() {
         return Err(input("motions needs one row per point"));
     }
-    let (device, values) = project(mesh, &samples, &motions.values, columns).map_err(input)?;
+    let queries = match args.get("query_motions") {
+        Arg::None => None,
+        Arg::F32(q) if q.shape == [samples.len(), 3, columns] => Some(q.values.as_slice()),
+        _ => return Err(input("query_motions needs shape (S,3,C) matching samples and motions")),
+    };
+    let (device, values) = project(mesh, &samples, &motions.values, columns, queries).map_err(input)?;
     Ok(Out::Tuple(vec![
         Out::F32(Array {
             shape: vec![samples.len(), columns],

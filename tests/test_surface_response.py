@@ -44,3 +44,27 @@ def test_response_rejects_wrong_topology_and_invalid_samples() -> None:
     for anchor in ({"face": 8, "barycentric": [1, 0, 0]}, {"face": 1, "barycentric": [1, 1, 0]}):
         with pytest.raises(kata.KataError):
             kata.surface_response(model, "skin", [{**hit, "anchor": anchor}], field)
+    for shape in ((2, 3, 1), (1, 3, 2), (1, 1, 3)):
+        with pytest.raises(kata.KataError, match="query_motions"):
+            kata.surface_response(model, "skin", [hit], field, query_motions=np.zeros(shape, dtype="f"))
+
+
+def test_moving_probes_measure_relative_gap_at_face_and_edge() -> None:
+    mesh = kata.Part([[3, 3, 0], [0, 0, 0], [0, 1, 0], [1, 0, 0]], [[1, 3, 2]])
+    model = kata.Character().with_part("skin", mesh)
+    points = np.array([[0.25, 0.5, -1], [0.25, -0.5, 0]], dtype="f")
+    fields = np.zeros((len(mesh.positions), 3, 2), dtype="f")
+    fields[:, :, 0] = [3, -2, 1]
+    fields[3, :, 1] = [0, 2, 4]
+    probes = np.zeros((len(points), 3, 2), dtype="f")
+    probes[:, :, 0] = fields[0, :, 0]
+    probes[:, :, 1] = [[0, 0, 1.25], [0, -1, 0]]
+    hits = kata.surface_nearest(model, "skin", points)["hits"]
+    response, _ = kata.surface_response(model, "skin", hits, fields, query_motions=probes)
+    np.testing.assert_allclose(response, [[0, -0.25], [0, 1.5]])
+    step = 0.0001
+    moved = kata.Part(mesh.positions + fields[:, :, 1] * step, mesh.indices)
+    new_points = points + probes[:, :, 1] * step
+    after = kata.surface_nearest(model.with_part("skin", moved), "skin", new_points)["hits"]
+    observed = [y["distance_m"] - x["distance_m"] for x, y in zip(hits, after, strict=True)]
+    np.testing.assert_allclose(observed, response[:, 1] * step, atol=1e-7)

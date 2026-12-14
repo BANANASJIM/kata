@@ -899,7 +899,12 @@ def surface_visibility(
     character: Character, path: str, faces: ArrayLike, barycentric: ArrayLike, views: Mapping[str, Any]
 ) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
 def surface_response(
-    character: Character, path: str, samples: Sequence[Mapping[str, Any]], motions: ArrayLike
+    character: Character,
+    path: str,
+    samples: Sequence[Mapping[str, Any]],
+    motions: ArrayLike,
+    *,
+    query_motions: ArrayLike | None = None,
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def surface_spans(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_contours(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
