@@ -1,4 +1,4 @@
-use super::{Cage, Surface, Topology, float};
+use super::{Cage, Topology, float};
 use kata_model::Mesh;
 
 /// Invert the Catmark vertex limit masks on a welded quad net by iterative refinement.
@@ -8,14 +8,8 @@ pub fn interpolate(mesh: &mut Mesh, iterations: usize) -> Result<f64, String> {
     if cage.faces.iter().any(|f| f.len() != 4) || cage.positions.len() != mesh.positions.len() {
         return Err("limit interpolation needs a welded all-quad cage".into());
     }
+    let surface = cage.base(Vec::new(), false);
     let target = cage.positions;
-    let surface = Surface {
-        rows: (0..target.len()).map(|i| vec![(i, 1.)]).collect(),
-        faces: cage.faces,
-        parents: Vec::new(),
-        chains: Vec::new(),
-        linear: Vec::new(),
-    };
     let topology = Topology::new(&surface)?;
     topology.check_fans(&surface, &cage.first)?;
     let masks: Vec<_> = topology
