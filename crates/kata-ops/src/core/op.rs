@@ -41,7 +41,7 @@ impl Op {
         let run = self
             .run
             .ok_or_else(|| Error::Input(format!("{} is served by its front end, not by name", self.spec.name)))?;
-        run(args)
+        run(args).map_err(|error| error.suggest(format!("kata.spec({:?})", self.spec.name)))
     }
 }
 

@@ -150,14 +150,19 @@ def test_inner_wall_uses_its_own_lock_chart_and_skin() -> None:
     assert "custom skin" in swapped.receipt.losses[0]
 
 
-def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None:
-    path = "sheet"
+def skinned_sheet(tmp_path: Path, path: str) -> tuple[kata.Character, kata.Part]:
     ch = kata.hair_layout(sample(), path, pair())
     part = ch.part(path)
     n = len(part.positions)
     skin = part.replace(joints=[[2, 0, 0, 0]] * n, weights=[[1, 0, 0, 0]] * n)
     ch.with_part(path, skin).save(tmp_path / "skin.glb")
     base, _ = kata.load(tmp_path / "skin.glb")
+    return base, skin
+
+
+def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None:
+    path = "sheet"
+    base, skin = skinned_sheet(tmp_path, path)
     frame = kata.render(base, "front", part=path, isolate=True, size=(240, 240))
     info = kata.explain(frame, delta=(3, 0), behind=0)
     assert len(info["groups"]) == 2
@@ -179,14 +184,77 @@ def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None
     relaid = kata.hair_edit(base, path, {"relayout": {"locks": {"inner": inner}}})
     assert "custom skin" in relaid.receipt.losses[0]
     assert relaid.part(path).weights is None
-    # Moved points stay an edit layer over the layout, which hair_edit cannot rebuild under them.
+
+
+def test_hand_edit_keeps_the_skinned_layout_live_until_sculpt(tmp_path: Path) -> None:
+    path = "sheet"
+    base, skin = skinned_sheet(tmp_path, path)
     baked = base.with_part(path, skin.replace(positions=skin.positions + np.array([0, 0, 0.01])))
     frame = kata.render(baked, "front", part=path, isolate=True, size=(120, 120))
     hit = kata.explain(frame, delta=(3, 0), behind=0)["groups"][0]["sample"]
     assert hit["edits"] == ["edit#1"]
     assert hit["recipe"] == ["edit", "hair_layout"]
-    assert "hair_edit" not in hit
+    assert hit["layout_live"]
+    patched = kata.hair_edit(baked, **hit["hair_edit"])
+    assert not patched.receipt["orphans"]
+    np.testing.assert_array_equal(patched.part(path).joints, skin.joints)
     assert "sculpt" in hit
+    sculpted = kata.sculpt(baked, name="lift", **hit["sculpt"])
+    after, _ = kata.preview(frame, sculpted)
+    blocked = kata.explain(after, delta=(3, 0), behind=0)["groups"][0]["sample"]
+    assert not blocked["layout_live"]
+    assert "hair_edit" not in blocked
+    assert "sculpt" in blocked
+
+
+def test_pixel_to_patch_replays_hand_offsets_and_fields(tmp_path: Path) -> None:
+    base = kata.hair_layout(kata.Character(), "hair", pair())
+    part = base.part("hair")
+    chart = base.receipt["charts"]["sweep"]
+    vertex = chart["start"] + chart["rows"] * chart["columns"] // 2
+    positions = part.positions.copy()
+    positions[vertex, 2] += 0.001
+    assert part.uvs is not None
+    uvs = part.uvs.copy()
+    uvs[vertex, 0] += 0.1
+    base.with_part("hair", part.replace(positions=positions, uvs=uvs)).save(tmp_path / "hand.glb")
+    hand, _ = kata.load(tmp_path / "hand.glb")
+    plan = kata.compare(hand, base, plan={"size": [120, 120], "samples": 512})["plan"]
+    frame = kata.review_frame(hand, 0, plan=plan)
+    pixel = frame.project(positions[[vertex]])[0, :2].round().astype(int).tolist()
+    query = kata.explain(frame, [pixel], delta=(0, -4), behind=0)
+    hit = query["hits"][0]["visible"]
+    assert hit["layout_live"]
+    assert hit["handles"]["lock"] == "sweep"
+    lo, hi = query["groups"][0]["control_span"]
+    assert lo <= hit["handles"]["index"] <= hi
+    assert hit["steps"][1]["edited_points"][0][0] == part.point_ids[vertex]
+    edit = kata.hair_edit(hand, **hit["hair_edit"])
+    clean = kata.hair_edit(base, **hit["hair_edit"])
+    assert not edit.receipt.warnings
+    offset = edit.part("hair").positions - clean.part("hair").positions
+    assert np.linalg.norm(offset[vertex]) == pytest.approx(0.001, abs=1e-7)
+    np.testing.assert_array_equal(edit.part("hair").uvs, uvs)
+    after, _ = kata.preview(frame, edit)
+    point = kata.explain(after, sample=hit)["sample"]["bind_point"]
+    np.testing.assert_allclose(np.subtract(point, hit["bind_point"]), hit["hair_response"]["bind_delta_m"], atol=1e-7)
+
+
+def test_pixel_patch_on_mismatched_hair_ids_keeps_the_sculpt_option() -> None:
+    sheet = kata.hair_layout(kata.Character(), "hair", pair()).part("hair")
+    legacy = kata.Part(sheet.positions, sheet.indices, uvs=sheet.uvs, regions=sheet.regions, recipe=sheet.recipe)
+    base = kata.Character().with_part("hair", legacy)
+    positions = legacy.positions.copy()
+    positions[22, 2] += 0.001
+    hand = base.with_part("hair", legacy.replace(positions=positions))
+    frame = kata.render(hand, "front", size=(120, 120))
+    hit = kata.explain(frame, delta=(0, -4), behind=0)["groups"][0]["sample"]
+    assert "hair_edit" not in hit
+    assert "sculpt" in hit["hair_response"]["unknown"]
+    edit = kata.sculpt(hand, name="lift", **hit["sculpt"]).part("hair")
+    clean = kata.sculpt(base, name="lift", **hit["sculpt"]).part("hair")
+    np.testing.assert_array_equal(edit.point_ids, legacy.point_ids)
+    np.testing.assert_allclose(edit.positions - clean.positions, positions - legacy.positions, atol=1e-7)
 
 
 def test_garment_and_sheet_sources() -> None:

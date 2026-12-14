@@ -137,7 +137,7 @@ impl<'a> Inspector<'a> {
 
     pub(super) fn control_span(&self, element: super::Element, faces: &BTreeSet<u32>) -> Option<[usize; 2]> {
         let mesh = &self.frame.tree.parts[element.path];
-        let source = mesh.top().filter(|s| s.op == "hair_layout")?;
+        let source = handles::live_layout(mesh)?;
         let chart = handles::chart(element, &source.params["style"])?;
         let mut span = [usize::MAX, 0];
         for &face in faces {
@@ -261,12 +261,7 @@ impl<'a> Inspector<'a> {
                 .collect();
             result["review_regions"] = json!(regions);
         }
-        if let Some(edit) = result.get("hair_edit") {
-            result["hair_response"] = match influence::hair(tree, mesh, anchor, &edit["batch"]) {
-                Ok(delta) => json!({"bind_delta_m":delta.to_array(),"distance_m":delta.length()}),
-                Err(reason) => json!({"unknown":reason}),
-            };
-        }
+        influence::hair_response(tree, path, anchor, &mut result);
         result
     }
 }

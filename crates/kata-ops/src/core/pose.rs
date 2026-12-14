@@ -121,7 +121,14 @@ pub fn bake_rest_pose_edit(tree: &PartTree, pose: &Pose, mapping: Option<&Mappin
 
 pub(super) fn run_pose(args: &Args<'_>) -> Result<Out, Error> {
     let mapping: Option<Mapping> = args.json_opt("mapping")?;
-    pose_edit(args.character("character")?, &args.json("pose")?, mapping.as_ref()).map(Out::edit)
+    pose_edit(
+        args.character("character")?,
+        &args
+            .json("pose")
+            .map_err(|e| e.suggest("kata.default_poses()['poses']"))?,
+        mapping.as_ref(),
+    )
+    .map(Out::edit)
 }
 
 pub(super) fn run_bake_rest_pose(args: &Args<'_>) -> Result<Out, Error> {

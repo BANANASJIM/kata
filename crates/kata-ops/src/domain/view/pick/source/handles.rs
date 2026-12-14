@@ -1,7 +1,8 @@
 //! Source-specific coordinates and callable edit arguments. Geometry remains editable without provenance.
 use super::super::Element;
+use crate::recipe::{HAIR_LAYOUT, replay};
 use glam::{Mat4, Vec3};
-use kata_model::{Anchor, Mesh, PartTree};
+use kata_model::{Anchor, Mesh, PartTree, Step};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -151,6 +152,16 @@ fn surface(mesh: &Mesh, anchor: Anchor, pattern: &Value, name: &str) -> Option<V
     None
 }
 
+pub(super) fn live_layout(mesh: &Mesh) -> Option<&Step> {
+    let edits = replay::local_edits(mesh, HAIR_LAYOUT);
+    mesh.recipe
+        .iter()
+        .rev()
+        .nth(edits.len())
+        .map(AsRef::as_ref)
+        .filter(|s| s.op == HAIR_LAYOUT)
+}
+
 pub(super) struct Chart<'a> {
     pub id: &'a str,
     outer: usize,
@@ -296,10 +307,11 @@ pub(super) fn describe(
                 out["replaced"] = json!({"op":params["was"],"changed":params["changed"]});
             }
             "edit" => edits.push(step.name(index)),
-            "hair_layout" => {
-                out["layout_live"] = json!(stack.len() == 1);
+            HAIR_LAYOUT => {
+                let live = live_layout(mesh).is_some();
+                out["layout_live"] = json!(live);
                 out["skin_override"] = json!(params["skin_override"] == true);
-                let delta = if stack.len() == 1 { grab } else { None };
+                let delta = if live { grab } else { None };
                 handles = lock(tree, element, anchor, &params["style"], delta, out).unwrap_or_default();
             }
             "hair_cards" => {

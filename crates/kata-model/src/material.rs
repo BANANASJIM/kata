@@ -117,6 +117,31 @@ pub struct Image {
 }
 
 impl Material {
+    /// Slot keys distinguish core textures from toon channels with the same semantic.
+    pub fn texture_slots_mut(&mut self) -> impl Iterator<Item = (String, &mut Option<TextureRef>)> {
+        [
+            ("normalTexture", &mut self.normal_texture),
+            ("occlusionTexture", &mut self.occlusion_texture),
+            ("emissiveTexture", &mut self.emissive_texture),
+        ]
+        .into_iter()
+        .chain(self.pbr_metallic_roughness.iter_mut().flat_map(|pbr| {
+            [
+                ("pbrMetallicRoughness.baseColorTexture", &mut pbr.base_color_texture),
+                (
+                    "pbrMetallicRoughness.metallicRoughnessTexture",
+                    &mut pbr.metallic_roughness_texture,
+                ),
+            ]
+        }))
+        .map(|(key, slot)| (key.to_owned(), slot))
+        .chain(self.toon.iter_mut().flat_map(|toon| {
+            toon.channels
+                .iter_mut()
+                .map(|(key, channel)| (format!("toon.channels.{key}.texture"), &mut channel.texture))
+        }))
+    }
+
     /// Every texture with the registry channel it carries, so its encoding follows from its meaning.
     pub fn bindings(&self) -> impl Iterator<Item = (&str, &TextureRef)> {
         let pbr = self.pbr_metallic_roughness.iter();

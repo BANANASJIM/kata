@@ -32,10 +32,11 @@ pub const REVISE: OpSpec = op(
      part that reads it. A step that cannot run again passes its kept output on. Edit layers find their points by stable ID and move them in each point's local frame; a \
      point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
      is reported. For garments and hair, impact.transfers and replay.notes[step].transfer identify the panel or lock, \
-     wall, rail segment and normalized stations. Check impact.invalidated for predicted orphans. Local fields \
+     wall, rail segment and normalized stations. On refined panels, new samples inside fully edited edges or quads \
+     inherit bilinear displacements on that wall. Isolated edits stay on their exact points. Check impact.invalidated for predicted orphans. Local fields \
      replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
      paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \
-     under masked. Dry runs return the original character. Only exact dry runs measure what \
+     under masked. Dry runs return the original character. Follow receipt.next with the same character to preview, apply or inspect a blocked step. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
         CHARACTER,
@@ -127,6 +128,12 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
     Ok(json!({"parts": parts, "reads": reads}))
 }
 
+fn revision(path: &str, step: &str, changes: &Value, freeze: Option<&Freeze>, dry_run: impl serde::Serialize) -> Value {
+    json!({"op": REVISE.name, "args": {
+        "path":path, "step":step, "params":changes, "freeze":freeze, "dry_run":dry_run
+    }})
+}
+
 pub fn revise_edit(
     tree: &PartTree,
     path: &str,
@@ -135,16 +142,22 @@ pub fn revise_edit(
     freeze: Option<Freeze>,
     exact_preview: bool,
 ) -> Result<Edit, Error> {
+    let apply = exact_preview.then(|| revision(path, step, changes, freeze.as_ref(), false));
     let (value, report, was) = revise(tree, path, step, changes, freeze)?;
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
     let now = value.parts[&parse(path)?].recipe[index].params.clone();
     let mut receipt = Receipt::new(REVISE.name, tree, &value);
     report.annotate(&mut receipt);
-    let receipt = receipt
+    receipt = receipt
         .with("step", step)
         .with("was", was)
         .with("now", now)
         .with("dry_run", exact_preview);
+    if !receipt.warnings.is_empty() {
+        receipt = receipt.with("next", json!({"op": RECIPE.name, "args": {"path":path}}));
+    } else if let Some(next) = apply {
+        receipt = receipt.with("next", next);
+    }
     Ok(receipt.into_edit(if exact_preview { tree.clone() } else { value }))
 }
 

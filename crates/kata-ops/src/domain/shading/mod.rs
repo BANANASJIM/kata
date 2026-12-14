@@ -1,6 +1,9 @@
 //! Shading programs: the ABI, the built-in programs, and checking an agent's own.
 
 mod normals;
+mod relink;
+
+pub use relink::relink_textures;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -655,6 +658,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(normals::SPEC.name, crate::recipe::replay::call).reads(normals::reads),
     ],
     ops: &[
+        crate::Op::new(relink::SPEC, relink::run),
         crate::Op::new(DEFAULT_SHADING, run_default_shading),
         crate::Op::new(LOAD_SHADING, run_load_shading),
         crate::Op::new(FACE_THRESHOLD, run_face_threshold),

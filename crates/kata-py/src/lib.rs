@@ -151,8 +151,8 @@ fn ids<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str) -> 
         .transpose()
 }
 
-/// An array of rows (floats, one per point), or a dict with `values` and optional `level`, `carry` and `edges`.
-fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
+/// Bare rows replace the values of an existing column. A dict defines its schema afresh.
+fn attribute(name: &str, item: &Bound<'_, PyAny>, prior: Option<&Attribute>) -> PyResult<Attribute> {
     let label = format!("attributes[{name:?}]");
     let spec = item.cast::<PyDict>().ok();
     let given = |key: &str| spec.map(|spec| spec.get_item(key)).transpose().map(Option::flatten);
@@ -161,17 +161,38 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
         None => item.clone(),
     };
     let values = item.py().import("numpy")?.call_method1("asarray", (values,))?;
-    let width = columns(&values)?.unwrap_or_default();
-    let ints = spec.is_some()
-        && matches!(
+    let shape = values.getattr("shape")?.extract::<Vec<usize>>()?;
+    let width = match shape.as_slice() {
+        [_] => 1,
+        [_, width] if *width > 0 => *width,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "{label} needs shape (N,) or (N, width) with width >= 1; got {shape:?}"
+            )));
+        }
+    };
+    let ints = if spec.is_some() {
+        matches!(
             values.getattr("dtype")?.getattr("kind")?.extract::<String>()?.as_str(),
             "i" | "u"
-        );
-    let values = if ints {
-        Values::I32(array(&values, &label, "int32", &[width])?.into())
+        )
     } else {
-        Values::F32(array(&values, &label, "float32", &[width])?.into())
+        prior.is_some_and(|a| matches!(a.values, Values::I32(_)))
     };
+    let values = if ints {
+        Values::I32(array(&values, &label, "int32", &shape[1..])?.into())
+    } else {
+        Values::F32(array(&values, &label, "float32", &shape[1..])?.into())
+    };
+    if spec.is_none()
+        && let Some(previous) = prior
+    {
+        return Ok(Attribute {
+            width,
+            values,
+            ..previous.clone()
+        });
+    }
     let level = given("level")?
         .map(|level| from_python(&level, "level"))
         .transpose()?
@@ -181,6 +202,7 @@ fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
         .transpose()?
         .unwrap_or(if ints { Carry::Majority } else { Carry::Linear });
     let edges = given("edges")?
+        .filter(|edges| !edges.is_none())
         .map(|edges| column(&edges, "edges", "uint64"))
         .transpose()?;
     Ok(Attribute {
@@ -236,7 +258,10 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         "attributes" => {
             mesh.attributes = entries(value)?
                 .into_iter()
-                .map(|(name, item)| Ok((name.clone(), attribute(&name, &item)?)))
+                .map(|(name, item)| {
+                    let column = attribute(&name, &item, mesh.attributes.get(&name))?;
+                    Ok((name, column))
+                })
                 .collect::<PyResult<_>>()?;
         }
         "morphs" => {
@@ -690,8 +715,8 @@ impl Character {
     }
 
     fn with_material(&self, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let material: Material = serde_json::from_str(&dumps(material)?)
-            .map_err(|cause| PyValueError::new_err(format!("material {name}: {cause}")))?;
+        let material: Material = kata_ops::from_json(&format!("material {name}"), &dumps(material)?)
+            .map_err(|cause| error(cause.suggest("kata.spec('with_material')")))?;
         kata_ops::with_material(&self.0, name, material)
             .map(Self)
             .map_err(error)
@@ -775,6 +800,8 @@ impl Character {
 struct Report {
     defaults: Vec<String>,
     losses: Vec<String>,
+    texture_manifest: Py<PyAny>,
+    next: Py<PyAny>,
 }
 
 #[pymethods]
@@ -997,10 +1024,6 @@ fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
 
 fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("loads", (text,))
-}
-
-fn columns(array: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
-    Ok(array.getattr("shape")?.extract::<Vec<usize>>()?.get(1).copied())
 }
 
 fn from_python_opt<T: serde::de::DeserializeOwned>(
@@ -1431,6 +1454,9 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
             Report {
                 defaults: report.defaults,
                 losses: report.losses,
+                texture_manifest: to_python(py, &kata_model::compact(serde_json::json!(report.texture_manifest)))?
+                    .unbind(),
+                next: to_python(py, &report.next)?.unbind(),
             },
         )?
         .into_any(),

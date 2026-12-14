@@ -81,10 +81,8 @@ impl Impact {
         if matches!(step.op.as_str(), edit::EDIT | subdivision::ADAPT) {
             let ids: Vec<u64> = typed("edit ids", &step.stash["ids"])?;
             self.edits.insert(key.into(), ids.len());
-            if let Some(transfer) = step.stash.get("transfer") {
-                self.transfers.insert(key.into(), transfer.clone());
-            } else if grid.charts.is_some() {
-                self.transfers.insert(key.into(), stations::legacy());
+            if let Some(transfer) = stations::transfer(step, grid.charts.is_some()) {
+                self.transfers.insert(key.into(), transfer);
             }
             let charts;
             let keys = if let Some(grids) = &grid.charts {
@@ -151,7 +149,7 @@ impl Impact {
         }
         if kept {
             if replay::of(&step.op).is_none() && step.op != edit::BASE {
-                self.conflicts.push(format!("{key}: {}", replay::KEPT));
+                self.conflicts.push(format!("{key}: {}", edit::kept_reason(step)));
             }
             self.kept.push(key.into());
         }
@@ -249,6 +247,7 @@ pub(super) fn preview(
     let mesh = part(tree, path)?;
     let index = replay::find(mesh, path, name)?;
     let old = &mesh.recipe[index];
+    let next = super::revision(path, name, changes, freeze.as_ref(), "exact");
     let proposed = replay::prepare(old, changes, freeze);
     let reads = replay::reads(&proposed);
     let mut impact = Impact::default();
@@ -276,6 +275,7 @@ pub(super) fn preview(
     }
     .with("step", name)
     .with("dry_run", true)
+    .with("next", next)
     .with("changes", changes)
     .with("stride", stride)
     .with("freeze", &proposed.freeze)
@@ -285,6 +285,11 @@ pub(super) fn preview(
     .with("constraints", Value::Null)
     .with("orphans", Value::Null);
     receipt.warnings = impact.conflicts;
+    for (step, transfer) in &impact.transfers {
+        if let Some(how) = transfer["recovery"].as_str() {
+            receipt.warnings.push(format!("{step}: check dry_run='exact'. {how}"));
+        }
+    }
     for key in impact
         .unknown_edits
         .keys()

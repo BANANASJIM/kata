@@ -1,8 +1,6 @@
 use glam::Vec3;
-use kata_hair::sheet::{Batch, Style};
 use kata_kernel::spec::point;
-use kata_model::{Anchor, Mesh, PartTree};
-use serde::Deserialize;
+use kata_model::{Anchor, Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 
 use crate::recipe::{replay, sculpt};
@@ -44,12 +42,28 @@ pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
     Value::Array(rows)
 }
 
-// Forks and curved rails make a control's actual response nonlinear.
-pub(super) fn hair(tree: &PartTree, mesh: &Mesh, anchor: Anchor, batch: &Value) -> Result<Vec3, String> {
-    let original = Style::deserialize(&mesh.top().expect("live hair").params["style"]).map_err(|e| e.to_string())?;
-    let edit = Batch::deserialize(batch).map_err(|e| e.to_string())?;
-    let (_, built) = original.edited(&edit, mesh, tree.skeleton.as_ref())?;
-    Ok(point(&built.mesh, &built.mesh.positions, anchor) - point(mesh, &mesh.positions, anchor))
+pub(super) fn hair_response(tree: &PartTree, path: &SemanticPath, anchor: Anchor, result: &mut Value) {
+    if let Some(edit) = result.get("hair_edit") {
+        result["hair_response"] = match hair(tree, path, anchor, edit) {
+            Ok(delta) => json!({"bind_delta_m":delta.to_array(),"distance_m":delta.length()}),
+            Err(reason) => {
+                result.as_object_mut().expect("sample fields").remove("hair_edit");
+                json!({"unknown":reason.to_string()})
+            }
+        };
+    }
+}
+
+// Replaying the proposal accounts for forks and for hand offsets rotating with their local frames.
+fn hair(tree: &PartTree, path: &SemanticPath, anchor: Anchor, edit: &Value) -> Result<Vec3, crate::Error> {
+    let mesh = &tree.parts[path];
+    let built = replay::call(tree, path, &Step::new("hair_edit", edit.clone()))?;
+    if built.mesh.point_keys() != mesh.point_keys() {
+        return Err(crate::input(
+            "hair_edit would replace the point IDs. Use kata.sculpt(character, name='lift', **hit['sculpt']) to preserve hand edits",
+        ));
+    }
+    Ok(point(mesh, &built.mesh.positions, anchor) - point(mesh, &mesh.positions, anchor))
 }
 
 pub(super) fn station(

@@ -58,7 +58,7 @@ pub const LOAD: OpSpec = op(
         "Read a ",
         formats!(),
         " file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a report of defaults used and of \
-         what the file had that Kata does not keep"
+         what the file had that Kata does not keep. External glTF images are deferred. Inspect report.texture_manifest and call kata.relink_textures(character, **report.next['args']) when report.next is present."
     ),
     &[SOURCE, MMD_UNIT],
     &[],
@@ -199,7 +199,7 @@ pub const WITH_MATERIAL: OpSpec = op(
         NAME,
         param(
             "material",
-            "glTF PBR fields plus a toon object, the KATA_materials_toon extension: {class, channels: {NAME: {value, \
+            "glTF PBR fields under pbrMetallicRoughness (including baseColorFactor) plus a toon object, the KATA_materials_toon extension: {class, channels: {NAME: {value, \
              baseTint, texture, component, scale, offset}}, ramp: {stops: [{at, color: CHANNEL, cool: CHANNEL}], rows: \
              {ID: {stops, interpolation}}, interpolation: linear | smooth | step}, outline: {mode: none | hull, width, unit: screen_ratio | world_mm}}. \
              Channel names, types, ranges, units, defaults and texture encodings are \
@@ -266,11 +266,16 @@ pub const WITH_RELATIONS: OpSpec = op(
 .method();
 
 pub fn parse(path: &str) -> Result<SemanticPath, Error> {
-    path.parse().map_err(|error| Error::Input(format!("{error}")))
+    path.parse()
+        .map_err(|error| input(error).suggest(format!("kata.part_path({})", json!(path))))
 }
 
 pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
     load_with(file, ImportOptions::default())
+}
+
+pub fn relink_step(manifest: &kata_model::TextureManifest, root: &Path) -> Value {
+    json!({"op":"relink_textures","args":{"manifest":kata_model::compact(json!(manifest)), "root":root}})
 }
 
 pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Report), Error> {
@@ -284,7 +289,14 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
     } else {
         bytes = std::fs::read(file).map_err(io)?;
     }
-    let loaded = import::read(&bytes, file.parent(), options)?;
+    let mut loaded = import::read(&bytes, file.parent(), options)?;
+    if !loaded.1.texture_manifest.is_empty() {
+        let root = file
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        loaded.1.next = Some(relink_step(&loaded.1.texture_manifest, root));
+    }
     loaded
         .0
         .skeleton
@@ -319,7 +331,7 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     tree.parts.get(&parse(path)?).ok_or_else(|| {
         let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
         let message = format!("no part {path}; parts: {}", known.join(", "));
-        Error::unknown("unknown_part", path, known, message)
+        Error::unknown("unknown_part", path, known, message).suggest("character.parts()")
     })
 }
 

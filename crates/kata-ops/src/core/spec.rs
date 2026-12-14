@@ -82,7 +82,7 @@ pub fn lookup(name: &str) -> Result<&'static Op, Error> {
         .ok_or_else(|| {
             let known: Vec<&str> = ops().map(|op| op.name).collect();
             let message = format!("no op {name}; spec() lists them: {}", known.join(", "));
-            Error::unknown("unknown_name", name, known, message)
+            Error::unknown("unknown_name", name, known, message).suggest("kata.spec()")
         })
 }
 

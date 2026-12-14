@@ -104,7 +104,7 @@ enum Action {
 fn change(mesh: &Mesh, name: &str, raw: &Value) -> Result<(Mesh, Value), Error> {
     let action: Action = typed("edit", &json!({(name):raw}))?;
     subd::validate_cage(mesh).map_err(input)?;
-    let (out, mut report) = build(mesh, name, action).map_err(input)?;
+    let (out, mut report) = build(mesh, name, action).map_err(|e| input(e).suggest("kata.cage_topology(cage)"))?;
     subd::validate_cage(&out).map_err(input)?;
     report["before"] = inspect::metrics(mesh);
     report["after"] = inspect::metrics(&out);

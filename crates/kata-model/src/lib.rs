@@ -191,6 +191,24 @@ pub struct RigidAttachment {
 pub struct Report {
     pub defaults: Vec<String>,
     pub losses: Vec<String>,
+    #[serde(skip_serializing_if = "TextureManifest::is_empty")]
+    pub texture_manifest: TextureManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureManifest {
+    pub images: BTreeMap<String, String>,
+    pub bindings: BTreeMap<String, BTreeMap<String, TextureRef>>,
+}
+
+impl TextureManifest {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty() && self.bindings.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

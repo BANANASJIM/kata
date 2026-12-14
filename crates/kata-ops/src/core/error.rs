@@ -87,6 +87,22 @@ impl Error {
         }))
     }
 
+    /// Supply a call the agent can make without guessing more input.
+    #[must_use]
+    pub fn suggest(self, call: impl Into<String>) -> Self {
+        match self {
+            Self::Input(_) => Self::Problem(Box::new(Problem {
+                suggestion: Some(call.into()),
+                ..self.problem()
+            })),
+            Self::Problem(mut problem) => {
+                problem.suggestion.get_or_insert_with(|| call.into());
+                Self::Problem(problem)
+            }
+            other => other,
+        }
+    }
+
     /// Any error in the structured form.
     #[must_use]
     pub fn problem(&self) -> Problem {

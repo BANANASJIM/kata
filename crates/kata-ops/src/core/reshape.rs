@@ -89,7 +89,7 @@ fn spec(request: &Request, set: &ControlSet) -> Result<(FieldSpec, Vec<String>),
     let Some(values) = request.controls else {
         return Ok((spec, Vec::new()));
     };
-    let (more, hints) = controls(&set.controls, values).map_err(input)?;
+    let (more, hints) = controls(&set.controls, values).map_err(|e| input(e).suggest("kata.deform_controls()"))?;
     spec.terms.extend(more.terms);
     spec.changes.extend(more.changes);
     spec.joints = spec.joints.or(more.joints);

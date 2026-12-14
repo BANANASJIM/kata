@@ -82,7 +82,10 @@ pub fn overrides(args: &Args<'_>) -> Result<crate::Overrides, Error> {
     })
 }
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
-    serde_json::from_str(text).map_err(|error| Error::Input(format!("{what}: {error}")))
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let value = serde_path_to_error::deserialize(&mut reader).map_err(|error| field_error(what, &error))?;
+    reader.end().map_err(|error| Error::Input(format!("{what}: {error}")))?;
+    Ok(value)
 }
 
 /// An enum variant given by its name, like a backend.
@@ -90,5 +93,20 @@ pub fn from_name<T: DeserializeOwned>(what: &str, name: &str) -> Result<T, Error
     from_json(what, &json!(name).to_string())
 }
 pub fn typed<T: DeserializeOwned>(flag: &str, raw: &Value) -> Result<T, Error> {
-    T::deserialize(raw).map_err(|e| Error::Input(format!("{flag}: {e}")))
+    serde_path_to_error::deserialize(raw).map_err(|error| field_error(flag, &error))
+}
+
+fn field_error(what: &str, error: &serde_path_to_error::Error<serde_json::Error>) -> Error {
+    let path = error.path().to_string();
+    let target = match path.as_str() {
+        "." => what.to_owned(),
+        _ if path.starts_with('[') => format!("{what}{path}"),
+        _ => format!("{what}.{path}"),
+    };
+    Error::Problem(Box::new(crate::Problem {
+        code: "invalid_input",
+        message: format!("{what}: {}", error.inner()),
+        target: Some(target),
+        ..crate::Problem::default()
+    }))
 }

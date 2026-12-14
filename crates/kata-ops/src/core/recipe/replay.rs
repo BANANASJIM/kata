@@ -233,12 +233,16 @@ impl Replayed {
             ));
         }
         for (key, notes) in &self.notes {
+            if let Some(how) = notes["transfer"]["recovery"].as_str() {
+                let count = notes["orphans"].as_array().map_or(0, Vec::len);
+                receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
+            }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.warnings.push(format!("{key}: {reason}"));
             }
         }
         for (frozen, hidden) in &self.masked {
-            let state = if self.notes.get(frozen).is_some_and(|notes| notes["blocked"] == KEPT) {
+            let state = if self.kept.contains(frozen) && self.notes.contains_key(frozen) {
                 "kept output"
             } else {
                 "frozen step"
@@ -304,6 +308,7 @@ pub fn find(mesh: &Mesh, path: &str, name: &str) -> Result<usize, Error> {
                 .collect();
             let message = format!("{path} has no step {name}; steps: {}", known.join(", "));
             Error::unknown("unknown_name", name, known, message)
+                .suggest(format!("kata.recipe(character, {})", json!(path)))
         })
 }
 
@@ -413,7 +418,9 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
                 if replay.is_none() && step.op != super::edit::BASE {
-                    report.notes.insert(name.clone(), json!({"blocked": KEPT}));
+                    report
+                        .notes
+                        .insert(name.clone(), json!({"blocked": super::edit::kept_reason(&step)}));
                 }
                 report.kept.push(name.clone());
                 output.as_ref().clone()

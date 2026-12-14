@@ -533,6 +533,34 @@ fn clean(value: &mut Value, dropped: &dyn Fn(&Value) -> bool, lost: &mut BTreeSe
     }
 }
 
+fn read_textures(document: &Document, root: &Value, image_names: &[Option<String>]) -> Vec<Texture> {
+    document
+        .textures()
+        .map(|texture| {
+            let image = image_names[texture.source().index()].clone()?;
+            Some((image, read_sampler(root, texture.index())))
+        })
+        .collect()
+}
+
+fn defer_textures(material: &mut Material, name: &str, report: &mut Report) {
+    let manifest = &mut report.texture_manifest;
+    if !manifest.images.is_empty() {
+        let mut slots = BTreeMap::new();
+        for (key, slot) in material.texture_slots_mut() {
+            if let Some(texture) = slot.take_if(|texture| manifest.images.contains_key(&texture.image)) {
+                slots.insert(key, texture);
+            }
+        }
+        if !slots.is_empty() {
+            manifest.bindings.insert(name.to_owned(), slots);
+            report.losses.push(format!(
+                "deferred textures of images stored by uri inside material {name:?}"
+            ));
+        }
+    }
+}
+
 fn read_library(
     root: &Value,
     edge: Option<&vrm::Edge>,
@@ -541,13 +569,7 @@ fn read_library(
     report: &mut Report,
 ) -> Result<Library, Error> {
     let (images, image_names) = read_images(document, buffers, report);
-    let textures: Vec<Texture> = document
-        .textures()
-        .map(|texture| {
-            let image = image_names[texture.source().index()].clone()?;
-            Some((image, read_sampler(root, texture.index())))
-        })
-        .collect();
+    let textures = read_textures(document, root, &image_names);
     let texture_names: Vec<Option<&String>> = textures
         .iter()
         .map(|texture| texture.as_ref().map(|(image, _)| image))
@@ -619,6 +641,7 @@ fn read_library(
         if let Some(migration) = &migration {
             migrate(migration, index, &mut material, &texture_names, report).then(|| migrated.push(name.clone()));
         }
+        defer_textures(&mut material, &name, report);
         kept_extensions.extend(extension_names(&material));
         materials.insert(name.clone(), material);
         names.push(name);
@@ -704,12 +727,23 @@ fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut
     let mut image_names: Vec<Option<String>> = Vec::new();
     for image in document.images() {
         let name = taken.unique(image.name().unwrap_or_default(), "image", image.index(), report);
-        let Source::View { view, mime_type } = image.source() else {
-            report.losses.push(format!(
-                "dropped image {name:?}: stored by uri; Kata reads images embedded in a GLB"
-            ));
-            image_names.push(None);
-            continue;
+        let (view, mime_type) = match image.source() {
+            Source::View { view, mime_type } => (view, mime_type),
+            Source::Uri { uri, .. } => {
+                if uri.starts_with("data:") {
+                    report
+                        .losses
+                        .push(format!("dropped image {name:?}: stored by uri (inline data)"));
+                    image_names.push(None);
+                } else {
+                    report
+                        .losses
+                        .push(format!("image {name:?} stored by uri {uri:?}; see texture_manifest"));
+                    report.texture_manifest.images.insert(name.clone(), uri.to_owned());
+                    image_names.push(Some(name));
+                }
+                continue;
+            }
         };
         let start = view.offset();
         let data = &buffers[view.buffer().index()][start..start + view.length()];

@@ -7,11 +7,12 @@ use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Render, Target, Tile};
 use serde_json::{Value, json};
 
-use crate::measure::face_rig;
+use self::available::{available, has_iris};
 use crate::reshape::{ControlSet, Request, SET_PARAM, deform};
 use crate::spec::{CHARACTER, param};
 use crate::{Error, OpSpec, Overrides, Param, input, render_recipe};
 
+mod available;
 mod eyes;
 pub mod features;
 mod head;
@@ -21,7 +22,8 @@ pub use kata_face::{Expression, Rig};
 const FACE_RIG: Param = param(
     "rig",
     "the face rig: features built from landmarks and regions of the character, the expressions to read and which \
-     must close, and the readback settings; a JSON file in the CLI; None is face_rig",
+     must close, and the readback settings; a JSON file in the CLI. None uses the bundled rig and skips unavailable \
+     features, reporting missing_features, missing_parts and missing_irises. An explicit rig is strict",
 )
 .of(Ty::Object("FaceRig"))
 .optional();
@@ -69,7 +71,7 @@ pub const MEASURE: OpSpec = crate::spec::op(
      mark's interior from the second mark's line: the blink gap when closed), plus spans such as the inner eye gap; \
      meters, world space after skinning. unclosed lists closures whose opening is above the rig's closure, a \
      fraction of the feature's neutral opening (ratio); missing lists expressions the character cannot pose. \
-     The bundled rig skips missing_features; an explicit rig is strict. For annotated eye boundaries, eyes \
+     For annotated eye boundaries, eyes \
      reports rest geometry per side in horizontal opening widths, except *_m (meters), corner_recess and \
      ball_depth (fractions of horizontal eye center spacing). sclera_band_down estimates the gap above the iris \
      in opening widths at the configured downward pitch. upper_cover estimates the fraction of iris height \
@@ -86,7 +88,8 @@ pub const SHEET: OpSpec = crate::spec::op(
     "Render a PNG grid: one row per expression, one column per (edit, view), all with the same fixed camera; each \
      edit applies deform with those controls. Also \
      returns per cell its origin in the sheet, every rig mark in cell pixels with depth and whether it is visible, \
-     iris pixels and the visible fraction of each iris, and the face measures of that cell",
+     iris pixels and the visible fraction of each iris, and the face measures of that cell. The bundled rig lists \
+     rows without morphs in missing and gives a next call for the available rows",
     &[
         CHARACTER,
         param(
@@ -172,49 +175,12 @@ fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> 
     kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)).map_err(input)
 }
 
-fn available(tree: &PartTree, rig: &mut Rig) -> Result<Vec<String>, Error> {
-    let face = rig.part(tree).map_err(input)?;
-    rig.features.retain(|_, f| {
-        f.marks
-            .iter()
-            .all(|m| !kata_kernel::spec::landmarks(face, m).is_empty())
-            && f.regions
-                .iter()
-                .all(|(path, region)| tree.parts.get(path).is_some_and(|p| p.regions.contains_key(region)))
-    });
-    let frames: Vec<_> = rig.features.keys().cloned().collect();
-    rig.features
-        .retain(|_, f| f.frame.as_ref().is_none_or(|k| frames.contains(k)));
-    let missing: Vec<_> = rig
-        .measured
-        .iter()
-        .filter(|k| !rig.features.contains_key(*k))
-        .cloned()
-        .collect();
-    rig.measured.retain(|k| rig.features.contains_key(k));
-    if rig.measured.is_empty() {
-        return Err(input("face has none of the bundled rig's marks or regions"));
-    }
-    rig.spans
-        .retain(|_, pair| pair.iter().all(|k| rig.features.contains_key(k)));
-    for features in rig.closures.values_mut() {
-        features.retain(|k| rig.features.contains_key(k));
-    }
-    Ok(missing)
-}
-
 pub fn measure(
     tree: &PartTree,
     expressions: Option<&BTreeMap<String, Expression>>,
     explicit: Option<Rig>,
 ) -> Result<Value, Error> {
-    let bundled = explicit.is_none();
-    let mut rig = face_rig(explicit)?;
-    let missing_features = if bundled {
-        available(tree, &mut rig)?
-    } else {
-        Vec::new()
-    };
+    let (rig, mut report) = available(tree, explicit)?;
     let expressions = expressions.unwrap_or(&rig.expressions);
     let mut out = serde_json::Map::new();
     let mut unclosed = Vec::new();
@@ -236,13 +202,20 @@ pub fn measure(
         }
         out.insert(name.clone(), json!(measures));
     }
-    let mut report = json!({"expressions": out, "unclosed": unclosed, "missing": missing, "closure": rig.closure});
-    report["missing_features"] = json!(missing_features);
+    report["expressions"] = Value::Object(out);
+    report["unclosed"] = Value::Array(unclosed);
+    report["missing"] = json!(missing);
+    report["closure"] = json!(rig.closure);
     eyes::measure::append(&mut report, tree, &rig)?;
     Ok(report)
 }
 
 fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Error> {
+    if rig.framing.is_empty() {
+        return Err(input(
+            "no face features to frame; give a rig with framing features present on the face",
+        ));
+    }
     let resolved = kata_face::resolve(rig, tree, &kata_kernel::evaluate(tree)).map_err(input)?;
     let points: Vec<Vec3> = rig
         .framing
@@ -292,20 +265,36 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
             (name, (at, visible))
         })
         .collect();
-    let irises: Vec<(&String, &SemanticPath)> = rig
+    let iris = iris_visibility(&posed, rig, recipe, overrides, &render)?;
+    let measures = kata_face::measure(rig, &posed, &positions).map_err(input)?;
+    let data = json!({
+        "marks": marks.iter().map(|(name, (at, visible))| (name.clone(), json!({"at": [at[0], at[1]], "depth": at[2], "visible": visible}))).collect::<serde_json::Map<_, _>>(),
+        "iris": iris,
+        "measures": measures,
+    });
+    Ok(Cell { render, marks, data })
+}
+
+fn iris_visibility(
+    posed: &PartTree,
+    rig: &Rig,
+    recipe: &Recipe,
+    overrides: &Overrides,
+    render: &Render,
+) -> Result<BTreeMap<String, Value>, Error> {
+    let irises: Vec<_> = rig
         .features
         .iter()
         .filter_map(|(name, feature)| Some((name, feature.iris.as_ref()?)))
         .collect();
+    if irises.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let alone = PartTree {
         parts: posed
             .parts
             .iter()
-            .filter(|(path, mesh)| {
-                irises
-                    .iter()
-                    .any(|(_, iris)| path.is_within(iris) || mesh.regions.contains_key(iris.as_str()))
-            })
+            .filter(|(path, mesh)| irises.iter().any(|(_, iris)| has_iris(path, mesh, iris)))
             .map(|(path, mesh)| (path.clone(), mesh.clone()))
             .collect(),
         ..posed.clone()
@@ -317,22 +306,15 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
             .filter(|seen| *seen)
             .count()
     };
-    let iris: BTreeMap<&String, Value> = irises
-        .iter()
+    Ok(irises
+        .into_iter()
         .map(|(name, path)| {
-            let (seen, whole) = (pixels(&render, path), pixels(&bare, path));
+            let (seen, whole) = (pixels(render, path), pixels(&bare, path));
             #[allow(clippy::cast_precision_loss)]
             let fraction = (whole > 0).then(|| seen as f32 / whole as f32);
-            (*name, json!({"pixels": seen, "visible": fraction}))
+            (name.clone(), json!({"pixels": seen, "visible": fraction}))
         })
-        .collect();
-    let measures = kata_face::measure(rig, &posed, &positions).map_err(input)?;
-    let data = json!({
-        "marks": marks.iter().map(|(name, (at, visible))| (name.clone(), json!({"at": [at[0], at[1]], "depth": at[2], "visible": visible}))).collect::<serde_json::Map<_, _>>(),
-        "iris": iris,
-        "measures": measures,
-    });
-    Ok(Cell { render, marks, data })
+        .collect())
 }
 
 fn overrides(size: Option<[u32; 2]>, backend: Option<kata_view::Backend>, rig: &Rig) -> Overrides {
@@ -345,14 +327,34 @@ fn overrides(size: Option<[u32; 2]>, backend: Option<kata_view::Backend>, rig: &
 
 pub struct Sheet<'a> {
     pub edits: &'a [BTreeMap<String, f64>],
-    pub set: &'a ControlSet,
+    pub set: Option<ControlSet>,
     pub rows: Option<Vec<String>>,
     pub views: Option<&'a [Recipe]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
 }
 
-pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Value), Error> {
+fn variants(tree: &PartTree, request: &Sheet) -> Result<Vec<PartTree>, Error> {
+    let set = match &request.set {
+        Some(set) => set,
+        None => &crate::reshape::control_set(None)?,
+    };
+    request
+        .edits
+        .iter()
+        .map(|edits| {
+            let controls = Request {
+                controls: Some(edits),
+                ..Request::default()
+            };
+            Ok(deform(tree, &controls, set)?.value)
+        })
+        .collect()
+}
+
+pub fn sheet(tree: &PartTree, request: &Sheet, explicit: Option<Rig>) -> Result<(Vec<u8>, Value), Error> {
+    let skip_missing = explicit.is_none();
+    let (ref rig, mut report) = available(tree, explicit)?;
     let overrides = overrides(request.size, request.backend, rig);
     let bundled = rig
         .sheet
@@ -366,17 +368,7 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
         .iter()
         .map(|recipe| framed(tree, rig, recipe.clone()))
         .collect::<Result<Vec<_>, _>>()?;
-    let edited = request
-        .edits
-        .iter()
-        .map(|edits| {
-            let controls = Request {
-                controls: Some(edits),
-                ..Request::default()
-            };
-            Ok(deform(tree, &controls, request.set)?.value)
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
+    let edited = variants(tree, request)?;
     let rows = request.rows.as_deref().unwrap_or(&rig.sheet.rows);
     let columns = request.edits.len() * views.len();
     if columns == 0 || rows.is_empty() {
@@ -386,9 +378,19 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
     }
     let mut tiles = Vec::new();
     let mut cells = Vec::new();
+    let mut missing = Vec::new();
+    let mut drawn = Vec::new();
     let mut top = 0;
     for name in rows {
-        let pose = crate::expression_pose(tree, name, named(rig, name)?)?;
+        let pose = match crate::expression_pose(tree, name, named(rig, name)?) {
+            Ok(pose) => pose,
+            Err(_) if skip_missing => {
+                missing.push(name);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        drawn.push(name);
         let mut left = 0;
         let mut tallest = 0;
         for (column, (character, edits)) in edited.iter().zip(request.edits).enumerate() {
@@ -417,8 +419,23 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
         }
         top += tallest;
     }
+    if drawn.is_empty() {
+        let first = first(&rig.sheet.rows, "row")?;
+        return Err(input(format!(
+            "no morphs for requested face rows {missing:?}; give rows=[{first:?}]"
+        )));
+    }
+    if !missing.is_empty() {
+        report["next"] = json!({"op": SHEET.name, "args": {
+            "rows": drawn, "views": request.views, "size": request.size, "backend": request.backend,
+            "edits": request.edits, "control_set": request.set
+        }});
+    }
+    report["missing"] = json!(missing);
+    report["cells"] = Value::Array(cells);
+    report["views"] = json!(views);
     let png = kata_view::sheet(&tiles, columns, rig.markers.size)?;
-    Ok((png, json!({"cells": cells, "views": views})))
+    Ok((png, report))
 }
 
 pub struct Comparison<'a> {
@@ -436,7 +453,7 @@ fn first<'a>(list: &'a [String], what: &str) -> Result<&'a str, Error> {
         .ok_or_else(|| Error::Input(format!("give a {what}; the face rig's sheet lists none")))
 }
 
-pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Option<Vec<u8>>, Value), Error> {
+fn check_reference(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(), Error> {
     let mesh = rig.part(tree).map_err(input)?;
     if let Some(name) = request
         .reference
@@ -455,6 +472,16 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
             "give at least two reference landmarks to fit scale and shift".into(),
         ));
     }
+    Ok(())
+}
+
+pub fn compare(
+    tree: &PartTree,
+    request: &Comparison,
+    explicit: Option<Rig>,
+) -> Result<(Option<Vec<u8>>, Value), Error> {
+    let (ref rig, mut report) = available(tree, explicit)?;
+    check_reference(tree, request, rig)?;
     let name = request
         .expression
         .map_or_else(|| first(&rig.sheet.rows, "expression"), Ok)?;
@@ -511,13 +538,11 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
             }),
         );
     }
-    let report = json!({
-        "scale": scale,
-        "shift": shift.to_array(),
-        "rms": (squares / count).sqrt(),
-        "marks": marks,
-        "camera": render.camera,
-    });
+    report["scale"] = json!(scale);
+    report["shift"] = json!(shift.to_array());
+    report["rms"] = json!((squares / count).sqrt());
+    report["marks"] = Value::Object(marks);
+    report["camera"] = json!(render.camera);
     let png = request
         .image
         .map(|bytes| {
@@ -555,18 +580,16 @@ fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let edits: Vec<BTreeMap<String, f64>> = args.json_opt("edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-    let set = crate::reshape::control_set(args.json_opt("control_set")?)?;
     let views = crate::args::recipes(args, "views")?;
     let request = Sheet {
         edits: &edits,
-        set: &set,
+        set: args.json_opt("control_set")?,
         rows: args.json_opt("rows")?,
         views: views.as_deref(),
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
-    let rig = face_rig(args.json_opt("rig")?)?;
-    sheet(args.character("character")?, &request, &rig).map(crate::Out::picture)
+    sheet(args.character("character")?, &request, args.json_opt("rig")?).map(crate::Out::picture)
 }
 
 fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -579,8 +602,7 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
-    let rig = face_rig(args.json_opt("rig")?)?;
-    let (png, report) = compare(args.character("character")?, &request, &rig)?;
+    let (png, report) = compare(args.character("character")?, &request, args.json_opt("rig")?)?;
     Ok(crate::Out::Tuple(vec![
         png.map_or(crate::Out::None, crate::Out::Bytes),
         crate::Out::json(&report),

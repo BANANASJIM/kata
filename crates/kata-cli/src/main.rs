@@ -407,6 +407,12 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
+        words: "model relink",
+        ops: &["relink_textures", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["manifest", "root"],
+    },
+    Verb {
         words: "model export",
         ops: &["export", "load"],
         positional: &["file", "out"],
@@ -744,6 +750,9 @@ fn read_character(file: &str, options: ImportOptions) -> Result<PartTree, Failur
             eprintln!("{}", json!({ kind: note }));
         }
     }
+    if let Some(next) = report.next {
+        eprintln!("{}", json!({"next": next}));
+    }
     Ok(tree)
 }
 
@@ -786,6 +795,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             emit(positional[1], &kata_ops::glb(&tree)?)?;
             json!(report)
         }
+        "model relink" => relink(&load(positional[0])?, positional[1], &flags)?,
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model annotate" | "model mapping" => standardize(verb.words, &load(positional[0])?, &positional, &flags)?,
         "model sources" => kata_ops::sources(),
@@ -1208,16 +1218,15 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 })
                 .transpose()?;
             let edits: Vec<BTreeMap<String, f64>> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-            let set = kata_ops::reshape::control_set(json_flag(flags, "control_set")?)?;
             let request = domain::face::Sheet {
                 edits: &edits,
-                set: &set,
+                set: json_flag(flags, "control_set")?,
                 rows: json_flag(flags, "rows")?,
                 views: views.as_deref(),
                 size,
                 backend,
             };
-            let (png, cells) = domain::face::sheet(tree, &request, &kata_ops::measure::face_rig(rig)?)?;
+            let (png, cells) = domain::face::sheet(tree, &request, rig)?;
             write(files[1], &png)?;
             Ok(cells)
         }
@@ -1240,7 +1249,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 size,
                 backend,
             };
-            let (png, report) = domain::face::compare(tree, &request, &kata_ops::measure::face_rig(rig)?)?;
+            let (png, report) = domain::face::compare(tree, &request, rig)?;
             match (png, flags.get("png")) {
                 (Some(png), Some(file)) => write(file, &png)?,
                 (None, Some(_)) => {
@@ -1278,6 +1287,14 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
         ..request
     };
     written(files[1], &kata_ops::reshape::deform(tree, &request, &set)?)
+}
+
+fn relink(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let root = flags
+        .get("root")
+        .ok_or_else(|| Failure::Usage("model relink needs --root=DIR".into()))?;
+    let manifest = needed(flags, "manifest", "model relink")?;
+    written(out, &domain::shading::relink_textures(tree, manifest, Path::new(root))?)
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {

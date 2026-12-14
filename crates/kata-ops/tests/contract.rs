@@ -54,5 +54,5 @@ fn spec_by_name_is_one_compact_op_and_the_catalog_lists_them_all() {
         (problem.code, problem.target.as_deref()),
         ("unknown_name", Some("deforn"))
     );
-    assert_eq!(problem.suggestion, None);
+    assert_eq!(problem.suggestion.as_deref(), Some("kata.spec()"));
 }

@@ -115,10 +115,27 @@ def test_errors_are_data(sample_glb: Path) -> None:
     error = caught.value
     assert isinstance(error, ValueError)
     assert (error.code, error.target, error.expected) == ("unknown_part", "hair.fringe", character.parts())
-    assert error.suggestion is None
+    assert error.suggestion == "character.parts()"
     with pytest.raises(kata.KataError) as caught:
         character.part("hair")
     assert caught.value.suggestion == "did you mean hair.bangs?"
     with pytest.raises(kata.KataError) as caught:
         kata.pose(character, {"name": 3})
-    assert (caught.value.code, caught.value.target) == ("invalid_input", None)
+    assert (caught.value.code, caught.value.target) == ("invalid_input", "pose.name")
+
+
+def test_errors_point_to_the_relevant_input_and_inspection_call() -> None:
+    with pytest.raises(kata.KataError) as caught:
+        kata.Character().with_material("ink", {"pbrMetallicRoughness": {"baseColorFactor": [1, 0, "x", 1]}})
+    assert caught.value.target == "material ink.pbrMetallicRoughness.baseColorFactor[2]"
+    assert caught.value.suggestion == "kata.spec('with_material')"
+    with pytest.raises(kata.KataError) as caught:
+        kata.Character().part("hair/blue")
+    assert caught.value.suggestion == 'kata.part_path("hair/blue")'
+    with pytest.raises(kata.KataError) as caught:
+        kata.head_surface(kata.Character(), "head.face", design={"controls": {"nose.tpi": 0.5}})
+    assert caught.value.suggestion == "kata.head_surface_spec()"
+    with pytest.raises(kata.KataError) as caught:
+        kata.surface_loft(kata.Character(), "sheet", {"u": [0, 1]})
+    assert caught.value.target == "patch"
+    assert caught.value.suggestion == 'kata.spec("surface_loft")'

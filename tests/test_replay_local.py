@@ -6,7 +6,7 @@ import pytest
 
 import kata
 from tests.test_eye_layers import FACE
-from tests.test_garment import gathered
+from tests.test_garment import gathered, panel
 from tests.test_hair import pair
 
 LOFT = "surface_loft#0"
@@ -82,7 +82,8 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
         e = kata.revise(unfrozen, "sheet", LOFT, {"patch": {"rows": [0, 2]}}, dry_run=mode)
         assert e.receipt[key]["masked"] == {"sheet:agent#1": ["sheet:" + LOFT]}
         assert any(
-            "agent#1" in w and "kept but not replayable" in w and "Part.replace" in w for w in e.receipt.warnings
+            "agent#1" in w and "kept but not replayable" in w and "Part.replace" in w and "normals" in w
+            for w in e.receipt.warnings
         )
 
 
@@ -149,6 +150,58 @@ def test_skirt_hem_stays_on_its_panel_and_wall_after_refinement(tmp_path: Path) 
         change = {"pattern": {"panels": {"skirt": {"resolution": [11, cols]}}}}
         station = compare(skirt, hand, "skirt", change, at)
         assert station == {"name": "skirt", "wall": "inner", "u": 0.5, "v": 1.0}
+
+
+def test_refined_hem_interpolates_adjacent_edits_without_bridging_gaps_or_orphans(tmp_path: Path) -> None:
+    pattern = {"panels": {"front": {**panel(), "resolution": [2, 5]}}, "solve": {"steps": 0}}
+    skirt = kata.garment_drape(kata.Character(), "skirt", pattern).value
+    part = skirt.part("skirt")
+    xyz = part.positions.copy()
+    xyz[-5:, 2] += [0.006, 0.008, 0.0065, 0, 0.004]
+    hand = reload(skirt.with_part("skirt", part.replace(positions=xyz)), tmp_path)
+    dense = kata.revise(hand, "skirt", DRAPE, {"pattern": {"panels": {"front": {"resolution": [2, 9]}}}})
+    note = dense.receipt["replay"]["notes"]["skirt:edit#1"]
+    assert note["applied"] == 4
+    assert note["interpolation"] == {"method": "bilinear", "count": 2}
+    np.testing.assert_allclose(dense.part("skirt").positions[-9:, 2] * 1000, [6, 7, 8, 7.25, 6.5, 0, 0, 0, 4])
+    uneven = kata.revise(
+        reload(dense, tmp_path), "skirt", DRAPE, {"pattern": {"panels": {"front": {"resolution": [2, 7]}}}}
+    )
+    note = uneven.receipt["replay"]["notes"]["skirt:edit#1"]
+    assert note["transfer"]["panel_resolution"] == {"front": [2, 5]}
+    assert note["interpolation"]["count"] == 0
+    assert len(note["orphans"]) == 1
+    np.testing.assert_allclose(uneven.part("skirt").positions[-7:, 2] * 1000, [6, 0, 0, 6.5, 0, 0, 4])
+
+
+def test_refined_quad_uses_current_displacements_only_on_its_panel_and_wall(tmp_path: Path) -> None:
+    panels = {name: {**panel(z), "resolution": [3, 3]} for name, z in (("back", 0.02), ("front", 0.0))}
+    pattern = {"panels": panels, "thickness": 0.001, "solve": {"steps": 0}}
+    skirt = kata.garment_drape(kata.Character(), "skirt", pattern).value
+    part = skirt.part("skirt")
+    xyz = part.positions.copy()
+    xyz[9:18, 2] += [0.002, 0.005, 0, 0.003, 0.009, 0, 0, 0, 0.007]
+    hand = reload(skirt.with_part("skirt", part.replace(positions=xyz)), tmp_path)
+    turned = [[[0, y, -x] for x, y, _ in row] for row in panel()["rows"]]
+    change = {"pattern": {"panels": {"front": {"resolution": [5, 7], "rows": turned}, "back": {"resolution": [5, 7]}}}}
+    plan = kata.revise(hand, "skirt", DRAPE, change, dry_run=True)
+    exact = kata.revise(hand, "skirt", DRAPE, change, dry_run="exact")
+    dense = kata.revise(hand, "skirt", DRAPE, change)
+    assert exact.receipt["replay"] == dense.receipt["replay"]
+    note = dense.receipt["replay"]["notes"]["skirt:edit#1"]
+    assert plan.receipt["impact"]["transfers"]["skirt:edit#1"] == note["transfer"]
+    assert note["applied"] == 5
+    assert note["interpolation"] == {"method": "bilinear", "count": 8}
+    plain = kata.revise(skirt, "skirt", DRAPE, change)
+    delta = (dense.part("skirt").positions - plain.part("skirt").positions).reshape(2, 2, 5, 7, 3)
+    front = delta[0, 1]
+    assert front[2, 3, 0] == pytest.approx(0.009)
+    expected = np.zeros_like(delta)
+    expected[0, 1, :3, :4] = np.linspace(
+        np.linspace(front[0, 0], front[0, 3], 4), np.linspace(front[2, 0], front[2, 3], 4), 3
+    )
+    expected[0, 1, 4, 6] = front[4, 6]
+    np.testing.assert_allclose(delta, expected, atol=1e-7)
 
 
 def test_bangs_transfer_by_name_and_rail_station_or_remain_orphaned(tmp_path: Path) -> None:
@@ -229,3 +282,39 @@ def test_same_size_resampling_blocks_stale_landmarks_and_paint_then_recovers(tmp
     assert restored.part("sheet").material == painted.part("sheet").material
     assert restored.images == painted.images
     np.testing.assert_array_equal(restored.part("sheet").uvs, painted.part("sheet").uvs)
+
+
+def test_plan_to_exact_to_apply_preserves_arguments() -> None:
+    base = sheet()
+    patch = {"patch": {"columns": [0, 0.5, 1, 1.5, 2]}}
+    plan = kata.revise(base, "sheet", LOFT, patch, freeze=False, dry_run=True)
+    preview = plan.receipt["next"]
+    assert preview["args"]["dry_run"] == "exact"
+    exact = getattr(kata, preview["op"])(base, **preview["args"])
+    apply = exact.receipt["next"]
+    assert apply["args"]["freeze"] is False
+    assert apply["args"]["dry_run"] is False
+    result = getattr(kata, apply["op"])(base, **apply["args"])
+    assert len(exact.part("sheet").positions) == 9
+    assert len(result.part("sheet").positions) == 15
+    assert result.receipt["diff"] == exact.receipt["diff"]
+
+
+def test_unlocated_hair_edit_names_the_step_and_how_to_reapply(tmp_path: Path) -> None:
+    ch = kata.hair_layout(kata.Character(), "hair", pair())
+    p = ch.part("hair")
+    old = kata.Part(p.positions, p.indices, recipe=p.recipe)
+    hand = reload(offset(ch.without_part("hair").with_part("hair", old), "hair", 22), tmp_path)
+    plan = kata.revise(hand, "hair", LAYOUT, dry_run=True)
+    exact = kata.revise(hand, "hair", LAYOUT, dry_run="exact")
+    real = kata.revise(hand, "hair", LAYOUT)
+    for result in (plan, exact, real):
+        assert any("hair:edit#1" in w and "reapply" in w and "Part.replace" in w for w in result.receipt.warnings)
+    for result in (exact, real):
+        [row] = result.receipt["replay"]["notes"]["hair:edit#1"]["orphans"]
+        assert row["id"] == old.point_ids[22]
+        np.testing.assert_allclose(row["at"], p.positions[22])
+        np.testing.assert_allclose(row["world"], [0, 0, 0.008], atol=1e-7)
+        inspect = result.receipt["next"]
+        steps = getattr(kata, inspect["op"])(result, **inspect["args"])["steps"]
+        assert steps[1]["step"] == "edit#1"

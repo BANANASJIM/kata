@@ -125,9 +125,9 @@ impl Head {
         let mut writers = BTreeMap::<String, Vec<usize>>::new();
         for (i, layer) in std::iter::once(design.controls).chain(design.layers).enumerate() {
             for (key, value) in layer {
-                *values
-                    .get_mut(&key)
-                    .ok_or_else(|| input(format!("unknown control {key}, see head_surface_spec")))? = value;
+                *values.get_mut(&key).ok_or_else(|| {
+                    input(format!("unknown control {key}, see head_surface_spec")).suggest("kata.head_surface_spec()")
+                })? = value;
                 writers.entry(key).or_default().push(i);
             }
         }

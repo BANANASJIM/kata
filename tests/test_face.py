@@ -214,6 +214,75 @@ def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base
         kata.face_compare(base, reference, rig={**RIG, "sheet": {**RIG["sheet"], "views": []}})
 
 
+def test_blink_review_uses_the_features_present_before_brows_are_built() -> None:
+    eyes = kata.eye_layers(kata.head_surface(kata.Character(), RIG["part"]))
+    rows = ["neutral", "eye.blink"]
+    png, sheet = kata.face_sheet(eyes, rows=rows, views=["front"], size=[64, 64])
+    assert png.startswith(PNG_MAGIC)
+    assert [cell["row"] for cell in sheet["cells"]] == rows
+    assert sheet["missing"] == []
+    neutral, blink = sheet["cells"]
+    assert blink["measures"]["features"]["eye.L"]["opening"] < neutral["measures"]["features"]["eye.L"]["opening"]
+    reference = {name: blink["marks"][name]["at"] for name in ["eye.L.upper.00", "eye.R.upper.00"]}
+    _, comparison = kata.face_compare(eyes, reference, expression="eye.blink", view="front", size=[64, 64])
+    assert comparison["rms"] < 1e-2
+    for report in (sheet, comparison, kata.face_measure(eyes)):
+        assert report["missing_features"] == ["brow.L", "brow.R"]
+        assert report["missing_parts"] == ["brow"]
+        assert report["missing_irises"] == []
+    with pytest.raises(kata.KataError, match="brow"):
+        kata.face_sheet(eyes, rows=rows, rig=RIG)
+    with pytest.raises(kata.KataError, match="brow"):
+        kata.face_compare(eyes, reference, rig=RIG)
+    with pytest.raises(kata.KataError, match="no expression"):
+        kata.face_sheet(eyes, rows=["typo"])
+
+
+def test_sheet_omits_only_features_and_spans_dependent_on_a_missing_landmark_chain(base: kata.Character) -> None:
+    skin = base.part(RIG["part"])
+    marks = {name: value for name, value in skin.landmarks.items() if not name.startswith("eye.L.upper")}
+    partial_face = base.with_part(RIG["part"], skin.replace(landmarks=marks))
+    _, sheet = kata.face_sheet(partial_face, rows=["eye.blink"], views=["front"], size=[64, 64])
+    assert sheet["missing_features"] == ["eye.L", "brow.L"]
+    assert sheet["missing_parts"] == []
+    measures = sheet["cells"][0]["measures"]
+    assert "eye_gap" not in measures["spans"]
+    assert set(measures["features"]) == {"eye.R", "brow.R", "mouth", "nose"}
+
+
+def test_head_sheet_reports_missing_rows_and_returns_a_runnable_selection(
+    tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
+    head = kata.head_surface(kata.Character(), RIG["part"])
+    head.save(tmp_path / "head.glb")
+    controls = {**SET, "controls": {"tilt": CONTROLS["eye_tilt"]}}
+    edits = [{}, {"tilt": 0.1}]
+    (tmp_path / "controls.json").write_text(json.dumps(controls))
+    (tmp_path / "edits.json").write_text(json.dumps(edits))
+    sheet = cli_json(
+        "face",
+        "sheet",
+        "head.glb",
+        "out.png",
+        '--views=["front"]',
+        "--size=[64,64]",
+        "--edits=edits.json",
+        "--control_set=controls.json",
+        cwd=tmp_path,
+    )
+    assert sheet["missing"] == [name for name in RIG["sheet"]["rows"] if name != "neutral"]
+    assert sheet["missing_irises"] == ["eye.L.iris", "eye.R.iris"]
+    assert sheet["cells"][0]["iris"] == {}
+    assert sheet["next"]["op"] == "face_sheet"
+    assert sheet["next"]["args"]["rows"] == ["neutral"]
+    png, retry = kata.face_sheet(head, **sheet["next"]["args"])
+    assert png.startswith(PNG_MAGIC)
+    assert [cell["edits"] for cell in retry["cells"]] == edits
+    assert retry["missing"] == []
+    with pytest.raises(kata.KataError, match=r"eye\.blink.*neutral"):
+        kata.face_sheet(head, rows=["eye.blink"])
+
+
 def test_cli_edits_measures_and_draws_the_face(
     base: kata.Character,
     tmp_path: Path,

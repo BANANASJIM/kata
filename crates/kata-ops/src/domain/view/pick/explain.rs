@@ -50,7 +50,8 @@ pub const EXPLAIN: OpSpec = op(
         param(
             "delta",
             "optional [dx,dy] right/down. Propose sculpt and live hair_edit keyword arguments at the sample depth \
-             using inverse blended skinning. Approximate for flexible surfaces and morphs. Point sculpt moves one \
+             using inverse blended skinning. hair_response measures bind motion after replaying local edits. \
+             Approximate for flexible surfaces and morphs. Point sculpt moves one \
              triangle and can spike. Group sculpt moves all selected faces. Use selection={} to move a whole part",
         )
         .of(Ty::Tuple(&[Ty::Float, Ty::Float]))

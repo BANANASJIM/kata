@@ -4,7 +4,9 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 A Rust kernel with a Python API and a Unix CLI over the same ops: `kata.spec()` (`kata spec`) lists them one line each, and `kata.spec("deform")` (`kata spec --name=deform`) gives one op's contract: signature, input and output schema with units and defaults, footprint, error codes and examples. Docstrings, `kata/_kata.pyi` (`pixi run stubs`) and CLI help come from that contract.
 
 `kata.resources(kind=None, *, index=None)` (`kata resources --kind=KIND`) lists local templates, component libraries, bases and reference characters with name, kind, absolute path, description and provenance. It reads the JSON index named by `index` or the `KATA_LOCAL_INDEX` environment variable: `{"resources": [{name, kind, path, description, provenance}]}`, paths relative to the index file. The index stays with the local assets, not in this repository.
-Every op that changes a character returns an `Edit`: the new character (it passes wherever a `Character` does; `edit.value` is the character alone) with `edit.receipt`, one shape for every op: `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
+Modeling operations return an `Edit` that passes wherever a `Character` does. Read the character alone from `edit.value`. Its `edit.receipt` contains `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
+The low-level `Character.with_*` and `without_*` methods return a `Character` directly. Use `kata.diff(before, after)` to inspect changes. `part.replace(attributes=part.attributes)` preserves column types, levels, carry rules and edge IDs. To set a schema explicitly, combine each entry of `part.attribute_specs` with its `values`. Scalar columns accept shape `(N,)` and read back as `(N, 1)`.
+
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR plus the `KATA_materials_toon` semantic channels, registered in `kata.default_standard()["materials"]`) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 Start with [From pixels to edits](#from-pixels-to-edits) to trace a render back to controls and compare a candidate in the same view.
@@ -28,6 +30,20 @@ edited.save("out.glb")
 kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
+
+### Relinking external textures
+
+`load` defers external glTF images. Read `report.texture_manifest` for the image names, relative URIs and material slots with their samplers and UV settings. The proposed call in `report.next` uses the model directory as its root. Inspect it before reading files.
+
+```python
+character, report = kata.load("scene.gltf")
+if report.next:
+    linked = kata.relink_textures(character, **report.next["args"])
+    print(linked.receipt["missing"])
+    character = linked.value
+```
+
+Only PNG and JPEG files inside the selected directory are eligible. On a partial result, correct the URIs or root in `linked.receipt["next"]["args"]` and call `kata.relink_textures` on the result to retry just the missing files. For the CLI, save the `texture_manifest` field from `kata model convert scene.gltf scene.glb` as JSON and run `kata model relink scene.glb linked.glb --manifest=manifest.json --root=.`.
 
 ## The Kata standard
 
@@ -812,6 +828,7 @@ The fit uses bounded steps from neutral. `protect` adds soft targets for unchang
 
 - Eye controls carry their side's terms in the eye's own frame (inner to outer corner, up, their cross product) and let only the eye joints follow; the other face controls move no joints. Terms whose reach overlaps, such as both eyes at the bridge of the nose, blend by weight.
 - `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure`, `face_sheet` and `face_compare` use: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
+- The bundled rig measures and draws the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. If some requested expressions lack morphs, `sheet["missing"]` lists them and `kata.face_sheet(base, **sheet["next"]["args"])` repeats the available rows. Explicit rigs keep strict checks.
 - `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
 - `face_sheet` draws one row per expression and one column per set of deform controls and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
 - `param_tune` and `deform` compose: param controls set the global head or body shape, deform controls refine it locally, in either order. Each adds a step to the driver's recipe, and `param_tune` finds its saved shape among those steps.
@@ -1084,7 +1101,10 @@ row["params"]["layers"][0]["brush"]["grab"] = [0, 0.003, 0]
 preview = kata.revise(edited, "head.face", row["step"], {"layers": row["params"]["layers"]}, dry_run=True)
 impact = preview.receipt["impact"]
 print(impact["would_rebuild"], impact["conflicts"], impact["invalidated"], impact["unknown_edits"])
-revised = kata.revise(edited, "head.face", row["step"], {"layers": row["params"]["layers"]})
+exact = kata.revise(edited, **preview.receipt["next"]["args"])
+action = exact.receipt["next"]
+# A clean preview proposes applying the patch. Warnings point to recipe inspection.
+result = getattr(kata, action["op"])(edited, **action["args"])
 ```
 
 - `revise` applies a JSON merge patch to one step's parameters, then replays the part's later steps and every part that reads it, drivers first. All dry runs return the original character.
@@ -1093,6 +1113,7 @@ revised = kata.revise(edited, "head.face", row["step"], {"layers": row["params"]
 - To measure the actual diff, constraints, edit transport and orphans before applying, use `dry_run="exact"`. This performs the full replay previously selected by `True`.
 - Moving points of data a step made, through `Part.replace` or `with_part`, records an edit layer: offsets by stable point ID in each point's local frame. On replay a point that remains takes its offset in its new frame, one that is gone carries it to its polygon if that remains, and otherwise the entry stays in the layer as an orphan, listed in `replay.notes` and counted in `orphans`. Restoring the upstream brings it back.
 - Garment and hair points carry the panel or lock name, outer or inner wall and normalized material coordinates. Hair records the rail segment and fraction within it. Changing a texture island has no effect on these IDs. Check `impact.transfers` and `impact.invalidated` in a plan, then `replay.notes["path:edit#1"]["transfer"]` and `orphans` in an exact preview or applied edit. For outlines and seams redistributed by arc length, use an exact preview when the plan lists `unknown_edits`.
+- On regular panels, new samples within an edited edge or quad interpolate the surviving corners' displacements on the same panel and wall. The whole edge or quad must be edited. Isolated point edits stay discrete. Check `replay.notes[step]["interpolation"]` for the method and count. If older edits lack source resolution or named stations, follow `transfer.recovery`. Rebuild the original part and reapply the flagged stroke. Each orphan records its old ID, position (`at`) and displacement (`world`) in meters.
 - Local attributes, regions, landmarks, UVs and morphs replay as a `fields` step on matching topology. A changed topology skips those assignments and retains them for restoration. Check `replay.notes[step].blocked` before reapplying them to a different sampling. Material and layer stay on the part across geometric revisions. Saved planar paint projects again on the rebuilt surface.
 - Other replacements record an `agent` step that keeps the supplied geometry. A warning marks a kept but not replayable step even after unfreezing. To let upstream changes through, restore the recipe before that step and reapply the intended edits.
 - `freeze=True` keeps a step's current output whatever its inputs do, `{"ids": [...]}` or `{"region": name}` keeps only those points and reports the jump at their border, and `False` reruns a replayable step. `replay.masked` lists the earlier steps a frozen or unreplayable output hides.

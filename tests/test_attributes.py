@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kata
+from kata import body
 from tests.helpers import BONES, META, humanoid, unchanged
 
 
@@ -47,6 +48,33 @@ def test_attributes_keep_level_carry_and_type_through_a_native_save(tmp_path: Pa
     assert first.read_bytes() == second.read_bytes()
     changed = part.replace(attributes={"crease": {"values": [[0.5]], "level": "edge", "edges": [[1, 2]]}})
     assert "head.face/attributes.crease" in kata.diff(character, humanoid().with_part("head.face", changed)).changed
+
+
+def test_reading_and_replacing_attributes_is_lossless() -> None:
+    for ch, path in [(humanoid().with_part("head.face", typed()), "head.face"), (body.generate(level=0), "body.skin")]:
+        part = ch.part(path)
+        rows = part.attributes
+        direct = part.replace(attributes=rows)
+        assert unchanged(kata.diff(ch, ch.with_part(path, direct)))
+        described = part.replace(
+            attributes={name: spec | {"values": rows[name]} for name, spec in part.attribute_specs.items()}
+        )
+        assert unchanged(kata.diff(ch, ch.with_part(path, described)))
+
+
+def test_replacing_scalar_values_keeps_their_schema_and_new_masks_default_to_float() -> None:
+    part = typed()
+    attrs = part.attributes
+    attrs["material_id"] = np.array([8, 9], dtype=np.int32)
+    attrs["crease"] = np.array([0.75], dtype=np.float32)
+    attrs["mask"] = np.arange(4, dtype=np.int32)
+    changed = part.replace(attributes=attrs)
+    assert changed.attribute_specs["material_id"] == part.attribute_specs["material_id"]
+    np.testing.assert_array_equal(changed.attributes["material_id"], [[8], [9]])
+    np.testing.assert_array_equal(changed.attribute_specs["crease"]["edges"], [[1, 2]])
+    assert changed.attribute_specs["crease"]["carry"] == "edge_split"
+    assert changed.attributes["mask"].dtype == np.float32
+    assert changed.attributes["mask"].shape == (4, 1)
 
 
 def test_export_writes_vertex_floats_and_lists_the_rest() -> None:

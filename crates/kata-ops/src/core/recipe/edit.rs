@@ -1,4 +1,6 @@
 //! Edit layers: hand edits kept as offsets of stable points in their local frames, and frozen elements.
+mod panel;
+
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -219,6 +221,14 @@ fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
     steps.push(Arc::new(step));
 }
 
+#[must_use]
+pub fn kept_reason(step: &Step) -> String {
+    step.params.get("changed").map_or_else(
+        || replay::KEPT.to_owned(),
+        |fields| format!("{}. Reapply these fields: {fields}", replay::KEPT),
+    )
+}
+
 /// Separate point displacements from local columns even when supplied in one replacement.
 pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let (fields, geometry): (Vec<_>, Vec<_>) = changed
@@ -281,11 +291,11 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let polygons = mesh.polygons();
     let keys = mesh.point_keys().into_owned();
     let mut positions = mesh.positions.to_vec();
-    let (mut applied, mut transported, mut orphans) = (0, Vec::new(), Vec::new());
-    let mut moved: Vec<(usize, DVec3)> = Vec::new();
+    let (mut applied, mut transported, mut orphans) = (HashMap::new(), Vec::new(), Vec::new());
+    let mut moved = Vec::new();
     for (i, &id) in layer.ids.iter().enumerate() {
         let world = DVec3::from_array(layer.world[i]);
-        if let Some(rows) = rows.get(&id) {
+        if rows.contains_key(&id) {
             let frame = frames.get(&id).copied().unwrap_or([DVec3::X, DVec3::Y, DVec3::Z]);
             let turned = rotate(&frame, layer.local[i]);
             let offset = if (turned - world).length() <= SAME_FRAME * world.length() {
@@ -293,8 +303,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             } else {
                 turned
             };
-            moved.extend(rows.iter().map(|&row| (row, offset)));
-            applied += 1;
+            applied.insert(id, offset);
             continue;
         }
         let corners = faces
@@ -302,7 +311,9 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             .and_then(|&polygon| polygons[polygon].triangles.clone().nth(layer.triangles[i] as usize))
             .map(|triangle| mesh.indices[triangle]);
         let Some(corners) = corners else {
-            orphans.push(json!({"id": id, "at": layer.at[i], "reason": "point and polygon gone"}));
+            orphans.push(
+                json!({"id": id, "at": layer.at[i], "world": layer.world[i], "reason": "point and polygon gone"}),
+            );
             continue;
         };
         let p = corners.map(|v| dvec(mesh.positions[v as usize]));
@@ -314,23 +325,29 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             if weight == 0.0 || edited.contains(&target) {
                 continue;
             }
-            moved.extend(rows[&target].iter().map(|&row| (row, offset * f64::from(weight))));
+            moved.push((target, offset * f64::from(weight)));
             to.push(target);
         }
         transported.push(json!({"id": id, "to": to}));
     }
-    for (row, offset) in moved {
-        positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
+    let mut notes = json!({"applied": applied.len(), "transported": transported, "orphans": orphans});
+    if let Some(resolution) = layer.transfer.get("panel_resolution") {
+        let inferred = panel::interpolate(&mesh, resolution, &applied)?;
+        let direct = applied.len();
+        applied.extend(inferred.into_iter().filter(|(id, _)| rows.contains_key(id)));
+        notes["interpolation"] = json!({"method":"bilinear", "count":applied.len() - direct});
     }
-    let mut notes = json!({"applied": applied, "transported": transported, "orphans": orphans});
-    if !layer.transfer.is_null() {
-        notes["transfer"] = layer.transfer;
-    } else if mesh
+    for (id, offset) in applied.into_iter().chain(moved) {
+        for &row in &rows[&id] {
+            positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
+        }
+    }
+    let sampled = mesh
         .recipe
         .iter()
-        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE))
-    {
-        notes["transfer"] = super::stations::legacy();
+        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE));
+    if let Some(transfer) = super::stations::transfer(step, sampled) {
+        notes["transfer"] = transfer;
     }
     if let Some((vertex, offset)) = positions
         .iter()
