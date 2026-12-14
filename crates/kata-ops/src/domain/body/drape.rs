@@ -13,7 +13,7 @@ const SETTINGS: Param = param(
      fade_m: [inner,outer], radius_m: nonnegative support radius, lift_m: signed normal offset}}}. \
      Optional fiber_m: XYZ vector adds tension along its projection onto each face. Its length \
      in metres combines in quadrature with length_m along that direction. Without it the \
-     membrane is isotropic. Optional driver: {path, step} names an anatomy_register declaration on another part. With a \
+     membrane is isotropic. Optional driver: {path, step} names an anatomy_register or anatomy_warp declaration on another part. With a \
      driver, a path_m can also be the name of a traced muscle path. Revising the driver moves \
      those paths. Literal XYZ stay in world space. Influence falls smoothly from one to zero \
      between the two distances to the path. Use the strongest influence for mobility, add the \

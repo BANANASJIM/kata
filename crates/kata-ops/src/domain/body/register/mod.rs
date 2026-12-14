@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 pub const SPEC: OpSpec = op(
     "anatomy_register",
     "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
-     Interpolate landmarks on CUDA, then apply optional world-space corrections. \
+     Interpolate landmarks on CUDA, then apply optional world-space corrections. Joint axes follow the polar rotation of the local map. \
      The registration receipt gives cuda.device and cuda.samples, resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
      Use anatomy_trace for later maps. Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
     &[
@@ -46,7 +46,7 @@ pub const SPEC: OpSpec = op(
              Each optional falloff_m pair defines parallel rest planes through the points, normal to \
              end minus start. Spline displacement blends from zero at start to full at end by \
              clamped smoothstep. Weights multiply before applying field. Residuals include this blend. \
-             Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
+             Use an unposed mesh without morphs.",
         )
         .of(Ty::Object("AnatomyFit"))
         .unit("m"),
@@ -67,6 +67,28 @@ pub const SPEC: OpSpec = op(
 pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
     .apply(frames::sync)
     .recapture(frames::capture);
+
+pub const WARP: OpSpec = op(
+    "anatomy_warp",
+    "Apply a CUDA registration to one rest mesh, its paths and anchors while keeping the skeleton fixed. \
+     Uses the fit, coefficients and registration receipt of anatomy_register. Inspect folded_point_ids. \
+     Revise the fit or values to replay the part and its readers. Use anatomy_follow to share this map.",
+    SPEC.params,
+    &[
+        "{path}/positions",
+        "{path}/normals",
+        "{path}/recipe",
+        "<dependent layers>/*",
+    ],
+)
+.returns(EDIT_TY)
+.errors(SPEC.errors);
+
+pub const WARP_REPLAY: Replay = Replay::new(WARP.name, rebuild);
+
+fn declares_fit(op: &str) -> bool {
+    op == SPEC.name || op == WARP.name
+}
 
 type Point = [f32; 3];
 type Controls = BTreeMap<String, Vec<(usize, [f64; 3])>>;
@@ -268,11 +290,20 @@ fn transform(tree: &PartTree, path: &SemanticPath, registration: &Map) -> Result
 
 pub fn run_register(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
-    let fit: Value = args.json("fit")?;
-    let values: Values = args.json_opt("values")?.unwrap_or_default();
-    let mut step = Step::new(SPEC.name, json!({"fit":fit,"values":values}));
+    let mut step = declaration(args, SPEC.name)?;
     step.stash = frames::capture(tree);
     append(tree, args.str("path")?, SPEC.name, step)
+}
+
+pub fn run_warp(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    append(tree, args.str("path")?, WARP.name, declaration(args, WARP.name)?)
+}
+
+fn declaration(args: &Args<'_>, op: &'static str) -> Result<Step, Error> {
+    let fit: Value = args.json("fit")?;
+    let values: Values = args.json_opt("values")?.unwrap_or_default();
+    Ok(Step::new(op, json!({"fit":fit,"values":values})))
 }
 
 fn append(tree: &PartTree, path: &str, op: &'static str, step: Step) -> Result<Out, Error> {

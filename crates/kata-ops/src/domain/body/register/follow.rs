@@ -19,7 +19,7 @@ pub const SPEC: OpSpec = op(
         param("driver", "Path of the part carrying the registration.").of(Ty::Str),
         param(
             "step",
-            "Name of its anatomy_register or anatomy_follow step as listed by recipe.",
+            "Name of its anatomy_register, anatomy_warp or anatomy_follow step as listed by recipe.",
         )
         .of(Ty::Str),
         param(
@@ -80,7 +80,7 @@ pub(super) fn resolve(tree: &PartTree, path: &SemanticPath, step: &Step) -> Resu
         for (key, value) in values_of(source)? {
             values.entry(key).or_insert(value);
         }
-        if source.op == super::SPEC.name {
+        if super::declares_fit(&source.op) {
             break;
         }
         if source.op != SPEC.name {

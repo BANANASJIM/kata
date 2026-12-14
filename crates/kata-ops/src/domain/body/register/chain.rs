@@ -9,7 +9,7 @@ use serde_json::json;
 
 pub const SPEC: OpSpec = op(
     "anatomy_chain",
-    "Build an editable local fit for anatomy_register, anatomy_basis or anatomy_estimate. \
+    "Build an editable local fit for anatomy_register, anatomy_warp, anatomy_basis or anatomy_estimate. \
      Each segment has bulge and bias controls for transverse centre and radius changes. \
      Both vanish at its ends. The second segment names a shared pivot displacement. \
      Coefficients are in mm. Reuse names across chains to tie their values. Pure query.",

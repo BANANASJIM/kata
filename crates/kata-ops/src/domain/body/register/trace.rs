@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 pub const SPEC: OpSpec = op(
     "anatomy_trace",
-    "Read paths_m and anchors_m declared in one anatomy_register step after applying its map and all \
+    "Read paths_m and anchors_m declared in one anatomy_register or anatomy_warp step after applying its map and all \
      later registrations and followers on that part, including their fields. Later declarations \
      with the same names do not replace these sites. Vertex anchors use final point IDs. \
      Inspect steps, frozen and unmapped. Frozen maps use their declared parameters and unrelated \
@@ -20,7 +20,7 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "step",
-            "Name of the anatomy_register step containing the paths and anchors.",
+            "Name of the anatomy_register or anatomy_warp step containing the paths and anchors.",
         )
         .of(Ty::Str),
     ],
@@ -80,8 +80,8 @@ pub(in crate::domain::body) fn read(tree: &PartTree, path: &str, name: &str) -> 
     let mesh = part(tree, path)?;
     let start = replay::find(mesh, path, name)?;
     let source = &mesh.recipe[start];
-    if source.op != super::SPEC.name {
-        return Err(input("select an anatomy_register step"));
+    if !super::declares_fit(&source.op) {
+        return Err(input("select an anatomy_register or anatomy_warp step"));
     }
     let fit = super::fit_of(source)?;
     let mut sites: Vec<_> = points(&fit).collect();
@@ -93,7 +93,7 @@ pub(in crate::domain::body) fn read(tree: &PartTree, path: &str, name: &str) -> 
         if !step.freeze.is_off() {
             frozen.push(name.clone());
         }
-        let registration = if step.op == super::SPEC.name {
+        let registration = if super::declares_fit(&step.op) {
             Map::read(step)?
         } else if step.op == follow::SPEC.name {
             follow::resolve(tree, &parse(path)?, step)?

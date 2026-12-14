@@ -27,6 +27,7 @@ __all__ = [
     "anatomy_register",
     "anatomy_standard",
     "anatomy_trace",
+    "anatomy_warp",
     "annotate",
     "append_chains",
     "attach",
@@ -511,6 +512,9 @@ def anatomy_chain(
     chains: Sequence[Mapping[str, Any]], *, intervals: int, sides: int, support_m: float, probe_m: float
 ) -> dict[str, Any]: ...
 def anatomy_register(
+    character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
+) -> Edit: ...
+def anatomy_warp(
     character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
 ) -> Edit: ...
 def anatomy_follow(
