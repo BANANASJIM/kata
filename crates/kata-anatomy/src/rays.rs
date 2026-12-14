@@ -81,17 +81,24 @@ fn nearest(triangles: &Triangles<'_>, directions: &[DVec3], words: &[Word]) -> R
     Ok(Hits::First(hits))
 }
 
+pub(crate) fn normalized(directions: &[[f64; 3]]) -> Result<Vec<DVec3>, String> {
+    directions
+        .iter()
+        .map(|&v| {
+            DVec3::from(v)
+                .try_normalize()
+                .ok_or_else(|| "give nonzero ray directions".to_owned())
+        })
+        .collect()
+}
+
 impl Rays {
     pub fn measure(&self, mesh: &Mesh) -> Result<Measurements, String> {
         let count = self.origins_m.len();
         if self.directions.len() != count {
             return Err("give one direction per ray origin".into());
         }
-        let directions = self
-            .directions
-            .iter()
-            .map(|&v| DVec3::from(v).try_normalize().ok_or("give nonzero ray directions"))
-            .collect::<Result<Vec<_>, _>>()?;
+        let directions = normalized(&self.directions)?;
         let triangles = Triangles::new(mesh, self.region.as_deref())?;
         let job = if self.all_hits { "ray_layers" } else { "rays" };
         let data = run(job, |out| {

@@ -129,7 +129,7 @@ struct Tree {
     Index base, count;
 
     template <bool all>
-    __device__ Index trace(Ray ray, Index i, Hit &hit, Sample *out) const {
+    __device__ Index trace(Ray ray, Index i, Hit &hit, Sample *out, Index ignore) const {
         Index n = 0, node = 1;
         while (node) {
             if (boxes[node].intersects(ray.origin, ray.direction, hit.distance)) {
@@ -138,7 +138,8 @@ struct Tree {
                     continue;
                 }
                 Index face = ids[node - base];
-                ray.test(face, mesh.triangles + 3 * face, mesh.points, hit);
+                if (face != ignore)
+                    ray.test(face, mesh.triangles + 3 * face, mesh.points, hit);
                 if (all && hit.face != count) {
                     if (out)
                         out[n] = {i, hit};
@@ -154,15 +155,15 @@ struct Tree {
         return n;
     }
 
-    __device__ Hit nearest(Ray ray) const {
+    __device__ Hit nearest(Ray ray, Index ignore = ~Index{0}) const {
         Hit hit{count, INFINITY, {}, {}};
-        trace<false>(ray, 0, hit, nullptr);
+        trace<false>(ray, 0, hit, nullptr, ignore);
         return hit;
     }
 
     __device__ Index collect(Ray ray, Index i, Sample *out) const {
         Hit hit{count, INFINITY, {}, {}};
-        return trace<true>(ray, i, hit, out);
+        return trace<true>(ray, i, hit, out, count);
     }
 };
 
@@ -187,16 +188,11 @@ void layers(Tree tree, const V *o, const V *d, Index size) {
     write_hits(hits);
 }
 
-void run(bool all) {
-    Index n = read_one<Index>(), count = read_one<Index>(), size = read_one<Index>();
-    Buffer<V> origins = read_array<V>(size), directions = read_array<V>(size);
-    Buffer<V> points = read_array<V>(n);
-    Buffer<Index> triangles = read_array<Index>(count * 3);
-    if (!size || !count)
-        return;
+Tree build(Buffer<V> &points, Buffer<Index> &triangles, Buffer<Index> &faces, Buffer<Bounds> &boxes) {
+    Index count = triangles.size() / 3;
     Mesh mesh{ptr(points), ptr(triangles)};
     Buffer<unsigned> codes(count);
-    Buffer<Index> faces(count);
+    faces.resize(count);
     auto key = ptr(codes);
     auto ids = ptr(faces);
     auto range = thrust::transform_reduce(points.begin(), points.end(),
@@ -212,7 +208,7 @@ void run(bool all) {
     Index base = 1;
     while (base < count)
         base *= 2;
-    Buffer<Bounds> boxes(2 * base);
+    boxes.resize(2 * base);
     auto tree = ptr(boxes);
     each(base, [=] __device__(Index i) {
         V empty{INFINITY, INFINITY, INFINITY};
@@ -223,7 +219,19 @@ void run(bool all) {
             Index j = level + i;
             tree[j] = tree[2 * j].join(tree[2 * j + 1]);
         });
-    Tree index{mesh, ids, tree, base, count};
+    return {mesh, ids, tree, base, count};
+}
+
+void run(bool all) {
+    Index n = read_one<Index>(), count = read_one<Index>(), size = read_one<Index>();
+    Buffer<V> origins = read_array<V>(size), directions = read_array<V>(size);
+    Buffer<V> points = read_array<V>(n);
+    Buffer<Index> triangles = read_array<Index>(count * 3);
+    if (!size || !count)
+        return;
+    Buffer<Index> leaves;
+    Buffer<Bounds> boxes;
+    auto index = build(points, triangles, leaves, boxes);
     auto o = ptr(origins), d = ptr(directions);
     if (all)
         return layers(index, o, d, size);

@@ -9,6 +9,7 @@ mod sections;
 pub mod spans;
 mod surface;
 pub mod tissue;
+pub mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 

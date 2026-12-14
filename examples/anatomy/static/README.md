@@ -211,6 +211,23 @@ response = end["gradient"] @ motion
 
 The response is in metres per parameter unit. Subtract two endpoint responses to predict a width or gap change. The derivative describes the active edge only. It can be steep near a grazing cut and non-unique at a tie or a vertex. Measure again after each step, including after a silhouette switches to a different surface.
 
+### Shared visibility
+
+Use the same triangle rows and barycentric weights on successive poses of a part. Directions point from the surface towards the camera. Include clothing and other blockers even when measuring just one skin region.
+
+```python
+views = {"directions": eyes, "occluders": ["coat"], "min_abs_cos": incidence, "offset_m": contact_gap}
+codes, report = kata.surface_visibility(character, "body.skin", faces, weights, views)
+seen = codes == 0
+grazing = codes == report["grazing"]
+for part in report["parts"]:
+    start = part["first_code"]
+    blocked = (codes >= start) & (codes < start + part["triangles"])
+    triangles = codes[blocked] - start
+```
+
+Visibility belongs to a point and direction. A visible corner gives no evidence for the covered end of the same triangle. When comparing two meshes, test each point and its counterpart in the same directions, then intersect the masks. Use `offset_m` to skip a known contact layer. A large offset can skip thin clothing too.
+
 ### Local depth and support
 
 Use paired first hits to distinguish an outer contour change from a change in the depth of a local groove. Supply one origin in metres and one world direction per ray. Both sides of a triangle can be hit. A miss stays in its input slot.

@@ -37,10 +37,18 @@ impl<'a> Triangles<'a> {
     }
 
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        floats(out, self.mesh.positions.iter().flatten().copied().map(f64::from))?;
+        self.write_points(out)?;
+        self.write_indices(out, 0)
+    }
+
+    pub fn write_points(&self, out: &mut impl Write) -> io::Result<()> {
+        floats(out, self.mesh.positions.iter().flatten().copied().map(f64::from))
+    }
+
+    pub fn write_indices(&self, out: &mut impl Write, start: usize) -> io::Result<()> {
         ids(
             out,
-            (0..self.count()).flat_map(|i| self.mesh.indices[self.face(i) as usize].map(|x| x as usize)),
+            (0..self.count()).flat_map(|i| self.mesh.indices[self.face(i) as usize].map(|x| start + x as usize)),
         )
     }
 }
