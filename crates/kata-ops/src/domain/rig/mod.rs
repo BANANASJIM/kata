@@ -229,7 +229,7 @@ pub fn rig_refit(tree: &PartTree, anchors: &BTreeMap<String, kata_kernel::spec::
     let mut value = tree.clone();
     kata_rig::refit(&mut value, anchors).map_err(crate::input)?;
     Ok(Receipt::new("rig_refit", tree, &value)
-        .with("joints", crate::deform::joints(tree, &value, 0.0))
+        .with("joints", crate::reshape::joints(tree, &value, 0.0))
         .into_edit(value))
 }
 

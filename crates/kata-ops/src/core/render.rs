@@ -60,12 +60,17 @@ pub fn recipe_arg(value: &Value) -> Result<Recipe, Error> {
     value.as_str().map_or_else(|| recipe_value(value.clone()), recipe)
 }
 
-pub fn view(tree: &PartTree, recipe: Recipe, overrides: &Overrides, pose: Option<&Pose>) -> Result<Render, Error> {
-    view_through(tree, recipe, overrides, pose, None)
+pub fn render_recipe(
+    tree: &PartTree,
+    recipe: Recipe,
+    overrides: &Overrides,
+    pose: Option<&Pose>,
+) -> Result<Render, Error> {
+    render_through(tree, recipe, overrides, pose, None)
 }
 
-/// [`view`] from the camera of another render, so the two compare pixel for pixel; a bone target is not resolved then.
-pub fn view_through(
+/// [`render_recipe`] from the camera of another render, so the two compare pixel for pixel; a bone target is not resolved then.
+pub fn render_through(
     tree: &PartTree,
     mut recipe: Recipe,
     overrides: &Overrides,

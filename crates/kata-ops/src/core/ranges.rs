@@ -6,8 +6,9 @@ use kata_model::{JSON_TY, OpSpec, Param, PartTree, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::measure::{anatomy_standard, conform, extract, face_rig};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, anatomy, conform, deform, face, input};
+use crate::{Error, input};
 
 pub const GUIDE: Param = param(
     "guide",
@@ -38,7 +39,7 @@ pub struct Guide {
     style: Option<String>,
     bands: BTreeMap<String, Band>,
     measures: BTreeMap<String, Measure>,
-    rig: Option<face::Rig>,
+    rig: Option<kata_face::Rig>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,7 +106,7 @@ impl Report {
     }
 
     fn anatomy(&mut self, tree: &PartTree, guide: &Guide) -> Result<(), Error> {
-        let standard = anatomy::standard(None)?;
+        let standard = anatomy_standard(None)?;
         let head = &standard.targets["head"];
         let bands = &head.bands;
         let dist = match &guide.style {
@@ -115,7 +116,7 @@ impl Report {
                 .get(style)
                 .ok_or_else(|| input(format!("unknown anatomy style {style}, see anatomy_standard")))?,
         };
-        let found = anatomy::extract(tree, "head", None, &anatomy::Hints::default(), &standard).ok();
+        let found = extract(tree, "head", None, &kata_anatomy::Hints::default(), &standard).ok();
         for (name, spec) in &head.metrics {
             let value = found
                 .as_ref()
@@ -151,7 +152,7 @@ impl Report {
     }
 
     fn features(&mut self, tree: &PartTree, guide: &Guide) -> Result<(), Error> {
-        let rig = face::rig(guide.rig.clone())?;
+        let rig = face_rig(guide.rig.clone())?;
         let positions = kata_kernel::evaluate(tree);
         let mut starts = BTreeMap::new();
         for name in &rig.measured {
@@ -199,7 +200,7 @@ pub fn ranges(tree: &PartTree, guide: &Guide) -> Result<Value, Error> {
     let mut report = Report::default();
     report.anatomy(tree, guide)?;
     report.features(tree, guide)?;
-    let set = deform::control_set(None)?;
+    let set = crate::reshape::control_set(None)?;
     for (prefix, measures) in [("deform", &set.measures), ("extra", &guide.measures)] {
         for (name, spec) in measures {
             let value = measure(tree, &tree.mapping.bones, spec).ok().map(f64::from);

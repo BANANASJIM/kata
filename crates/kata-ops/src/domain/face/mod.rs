@@ -3,19 +3,18 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use kata_face::Measures;
 use kata_kernel::Pose;
-use kata_model::{JSON_TY, MorphBind, PartTree, SemanticPath, Ty};
+use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
 use kata_view::{Recipe, Render, Target, Tile};
 use serde_json::{Value, json};
 
-use crate::deform::{ControlSet, Request, SET_PARAM, deform};
+use crate::measure::face_rig;
+use crate::reshape::{ControlSet, Request, SET_PARAM, deform};
 use crate::spec::{CHARACTER, param};
-use crate::{Error, OpSpec, Overrides, Param, input, view};
+use crate::{Error, OpSpec, Overrides, Param, input, render_recipe};
 
 pub mod features;
 
 pub use kata_face::{Expression, Rig};
-
-pub const RIG: &str = include_str!("../../../../../assets/face.json");
 
 const FACE_RIG: Param = param(
     "rig",
@@ -149,41 +148,6 @@ pub const COMPARE: OpSpec = crate::spec::op(
 .returns(Ty::Tuple(&[Ty::Union(&[Ty::Bytes, Ty::Nothing]), JSON_TY]))
 .errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
-pub fn rig(rig: Option<Rig>) -> Result<Rig, Error> {
-    rig.map_or_else(|| crate::bundled("bundled face rig", RIG), Ok)
-}
-
-pub fn expression(tree: &PartTree, name: &str, weights: &Expression) -> Result<Pose, Error> {
-    let mut expressions = BTreeMap::new();
-    let mut morphs = Vec::new();
-    for (morph, &weight) in weights {
-        if tree.mapping.expressions.contains_key(morph) {
-            expressions.insert(morph.clone(), weight);
-            continue;
-        }
-        let before = morphs.len();
-        morphs.extend(
-            tree.parts
-                .iter()
-                .filter(|(_, mesh)| mesh.morphs.iter().any(|(known, _)| known == morph))
-                .map(|(path, _)| MorphBind {
-                    part: path.clone(),
-                    morph: morph.clone(),
-                    weight,
-                }),
-        );
-        if morphs.len() == before {
-            return Err(Error::Input(format!("expression {name}: no part has morph {morph}")));
-        }
-    }
-    Ok(Pose {
-        name: name.to_owned(),
-        expressions,
-        morphs,
-        ..Pose::default()
-    })
-}
-
 fn named<'a>(rig: &'a Rig, name: &str) -> Result<&'a Expression, Error> {
     rig.expressions.get(name).ok_or_else(|| {
         let known: Vec<_> = rig.expressions.keys().map(String::as_str).collect();
@@ -207,7 +171,7 @@ pub fn measure(tree: &PartTree, expressions: Option<&BTreeMap<String, Expression
     let mut missing = Vec::new();
     let neutral = measured(tree, rig, &Pose::default())?;
     for (name, weights) in expressions {
-        let Ok(pose) = expression(tree, name, weights) else {
+        let Ok(pose) = crate::expression_pose(tree, name, weights) else {
             missing.push(name);
             continue;
         };
@@ -251,7 +215,7 @@ pub struct Cell {
 
 fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose: &Pose) -> Result<Cell, Error> {
     let posed = crate::pose(tree, pose, None)?;
-    let render = view(&posed, recipe.clone(), overrides, None)?;
+    let render = render_recipe(&posed, recipe.clone(), overrides, None)?;
     let positions = kata_kernel::evaluate(&posed);
     let mesh = rig.part(&posed).map_err(input)?;
     let names = rig.marks(mesh);
@@ -293,7 +257,7 @@ fn cell(tree: &PartTree, rig: &Rig, recipe: &Recipe, overrides: &Overrides, pose
             .collect(),
         ..posed.clone()
     };
-    let bare = view(&alone, recipe.clone(), overrides, None)?;
+    let bare = render_recipe(&alone, recipe.clone(), overrides, None)?;
     let pixels = |render: &Render, path: &SemanticPath| {
         kata_view::mask(render, &[path.to_string()])
             .into_iter()
@@ -371,7 +335,7 @@ pub fn sheet(tree: &PartTree, request: &Sheet, rig: &Rig) -> Result<(Vec<u8>, Va
     let mut cells = Vec::new();
     let mut top = 0;
     for name in rows {
-        let pose = expression(tree, name, named(rig, name)?)?;
+        let pose = crate::expression_pose(tree, name, named(rig, name)?)?;
         let mut left = 0;
         let mut tallest = 0;
         for (column, (character, edits)) in edited.iter().zip(request.edits).enumerate() {
@@ -441,14 +405,14 @@ pub fn compare(tree: &PartTree, request: &Comparison, rig: &Rig) -> Result<(Opti
     let name = request
         .expression
         .map_or_else(|| first(&rig.sheet.rows, "expression"), Ok)?;
-    let pose = expression(tree, name, named(rig, name)?)?;
+    let pose = crate::expression_pose(tree, name, named(rig, name)?)?;
     let recipe = request
         .view
         .clone()
         .map_or_else(|| crate::recipe(first(&rig.sheet.views, "view")?), Ok)?;
     let recipe = framed(tree, rig, recipe)?;
     let posed = crate::pose(tree, &pose, None)?;
-    let render = view(&posed, recipe, &overrides(request.size, request.backend, rig), None)?;
+    let render = render_recipe(&posed, recipe, &overrides(request.size, request.backend, rig), None)?;
     let positions = kata_kernel::evaluate(&posed);
     let mesh = rig.part(&posed).map_err(input)?;
     let names: Vec<&String> = request.reference.keys().collect();
@@ -528,13 +492,13 @@ fn run_recipe(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let expressions: Option<BTreeMap<String, Expression>> = args.json_opt("expressions")?;
-    let rig = rig(args.json_opt("rig")?)?;
+    let rig = face_rig(args.json_opt("rig")?)?;
     measure(args.character("character")?, expressions.as_ref(), &rig).map(|report| crate::Out::json(&report))
 }
 
 fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let edits: Vec<BTreeMap<String, f64>> = args.json_opt("edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-    let set = crate::deform::control_set(args.json_opt("control_set")?)?;
+    let set = crate::reshape::control_set(args.json_opt("control_set")?)?;
     let views = crate::args::recipes(args, "views")?;
     let request = Sheet {
         edits: &edits,
@@ -544,7 +508,7 @@ fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
-    let rig = rig(args.json_opt("rig")?)?;
+    let rig = face_rig(args.json_opt("rig")?)?;
     sheet(args.character("character")?, &request, &rig).map(crate::Out::picture)
 }
 
@@ -558,7 +522,7 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
-    let rig = rig(args.json_opt("rig")?)?;
+    let rig = face_rig(args.json_opt("rig")?)?;
     let (png, report) = compare(args.character("character")?, &request, &rig)?;
     Ok(crate::Out::Tuple(vec![
         png.map_or(crate::Out::None, crate::Out::Bytes),
@@ -571,7 +535,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "the face rig: edit, measure and compare facial features",
     ops: &[
         crate::Op::new(features::RECIPE, run_recipe),
-        crate::Op::new(FACE, |_| Ok(crate::Out::Json(RIG.to_owned()))),
+        crate::Op::new(FACE, |_| Ok(crate::Out::Json(crate::measure::RIG.to_owned()))),
         crate::Op::new(MEASURE, run_measure),
         crate::Op::new(SHEET, run_sheet),
         crate::Op::new(COMPARE, run_compare),

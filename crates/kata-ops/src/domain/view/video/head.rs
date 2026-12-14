@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use super::sequence::Frame;
 use super::{Cell, require};
-use crate::{Error, anatomy};
+use crate::Error;
+use crate::measure::{anatomy_standard, extract};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -90,7 +91,7 @@ impl Orbit {
 
     #[allow(clippy::cast_possible_truncation)]
     pub(super) fn register(&self, cells: &[Cell], recipes: &mut [Recipe]) -> Result<(), Error> {
-        let standard = anatomy::standard(None)?;
+        let standard = anatomy_standard(None)?;
         for (cell, recipe) in cells.iter().zip(recipes) {
             require(
                 self.padding == 0. || recipe.projection == kata_view::Projection::Orthographic,
@@ -103,7 +104,7 @@ impl Orbit {
                 )?;
                 continue;
             }
-            let report = anatomy::extract(cell.tree, "head", None, &anatomy::Hints::default(), &standard);
+            let report = extract(cell.tree, "head", None, &kata_anatomy::Hints::default(), &standard);
             let Some(scale) = report.as_ref().ok().and_then(|r| r.scale.known()) else {
                 return Err(Error::Input(format!(
                     "cannot register head for {}: check anatomy on head.face or give a recipe with target.point (at and radius)",

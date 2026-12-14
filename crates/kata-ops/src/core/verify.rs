@@ -5,8 +5,8 @@ use kata_model::{CHARACTER_TY, Ty, glob};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::deform::{ControlSet, SET_PARAM};
 use crate::receipt::DIGITS;
+use crate::reshape::{ControlSet, SET_PARAM};
 use crate::spec::{op, param};
 use crate::{CheckReport, Error, OpSpec, PartTree, diff, fingerprint};
 
@@ -449,7 +449,7 @@ pub fn verify(
 
 pub fn run_verify(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let check: Option<crate::CheckReport> = args.json_opt("check")?;
-    let set = crate::deform::control_set(args.json_opt("control_set")?)?;
+    let set = crate::reshape::control_set(args.json_opt("control_set")?)?;
     crate::verify(
         args.character("old")?,
         args.character("new")?,

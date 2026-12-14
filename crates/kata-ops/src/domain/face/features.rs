@@ -8,8 +8,10 @@ use kata_model::{EDIT_TY, Material, OpSpec, PartTree, SemanticPath, TextureRef, 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::reshape::{self, FieldSpec};
+use crate::source::{self, stamp};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, deform, expression, input, layer, part, ranges, source::stamp, with_material};
+use crate::{Edit, Error, Receipt, input, part, ranges, with_material};
 
 pub const RECIPE: OpSpec = op(
     "feature_recipe",
@@ -44,7 +46,7 @@ struct Sculpt {
 #[serde(default, deny_unknown_fields)]
 pub struct Recipe {
     controls: BTreeMap<String, f64>,
-    field: Option<deform::FieldSpec>,
+    field: Option<FieldSpec>,
     sculpts: BTreeMap<SemanticPath, Sculpt>,
     expressions: BTreeMap<SemanticPath, Value>,
     layers: BTreeMap<SemanticPath, Value>,
@@ -61,13 +63,13 @@ fn shape(tree: &PartTree, recipe: &Recipe) -> Result<Edit, Error> {
         shifts.insert(path.to_string(), deltas);
         residual.insert(path, error);
     }
-    let request = deform::Request {
+    let request = reshape::Request {
         field: recipe.field.as_ref(),
         controls: (!recipe.controls.is_empty()).then_some(&recipe.controls),
         displacements: (!shifts.is_empty()).then_some(&shifts),
         ..Default::default()
     };
-    let mut edit = deform::deform(tree, &request, &deform::control_set(None)?)?;
+    let mut edit = reshape::deform(tree, &request, &reshape::control_set(None)?)?;
     edit.receipt = edit.receipt.with("solver_residual_m", residual);
     Ok(edit)
 }
@@ -137,7 +139,7 @@ fn sources(tree: &mut PartTree, recipe: &Recipe) {
         let sculpt = recipe.sculpts.get(path);
         if let Some(source) = &mut mesh.source
             && source.params.is_object()
-            && (source.op == layer::BIND.name || (source.op == RECIPE.name && sculpt.is_none()))
+            && (source.op == source::LAYER_BIND || (source.op == RECIPE.name && sculpt.is_none()))
         {
             Arc::make_mut(source).params["paint"] = json!(paint);
         } else {
@@ -157,7 +159,7 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
         value = edit.value;
     }
     for (path, profile) in &recipe.expressions {
-        let edit = expression::bind(&value, path.as_str(), Some(profile))?;
+        let edit = source::expression::bind(&value, path.as_str(), Some(profile))?;
         steps.push(edit.receipt.with("path", path));
         value = edit.value;
     }
@@ -167,7 +169,7 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
             .iter()
             .find(|(_, l)| l["driver"].as_str().is_none_or(|p| !pending.contains_key(p)))
             .ok_or_else(|| input(format!("cycle in layer drivers: {:?}", pending.keys())))?;
-        let edit = layer::bind(&value, path, Some(source))?;
+        let edit = source::layer::bind(&value, path, Some(source))?;
         steps.push(edit.receipt.with("path", path));
         value = edit.value;
         pending.remove(path);

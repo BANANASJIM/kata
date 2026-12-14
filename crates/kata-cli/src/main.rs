@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kata_model::{Mesh, PartTree};
-use kata_ops::{Error, ImportOptions, ops};
+use kata_ops::{Error, ImportOptions, domain, ops};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -751,7 +751,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
             Value::Array(records)
         }
         "part get" => part_field(&load(positional[0])?, &flags)?,
-        "expression check" => kata_ops::expression::check(&load(positional[0])?, json_flag(&flags, "expressions")?),
+        "expression check" => domain::expression::check(&load(positional[0])?, json_flag(&flags, "expressions")?),
         words if MODELING.contains(&words) => modeling(words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
@@ -765,11 +765,11 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
-        "view shading" => kata_ops::shading::default_shading()?,
-        "view shading-check" => json!(kata_ops::shading::load_file(Path::new(positional[0]))?),
+        "view shading" => domain::shading::default_shading()?,
+        "view shading-check" => json!(domain::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(load(positional[0])?, positional[1], &flags, load)?,
         "view video" | "review head" => video(&load, &positional, &flags, verb.words == "review head")?,
-        "view video-defaults" => kata_ops::bundled("bundled video", kata_ops::video::VIDEO)?,
+        "view video-defaults" => kata_ops::bundled("bundled video", domain::view::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
         "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
@@ -777,7 +777,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check run" => return check(&load(positional[0])?, &flags, format, &load),
         "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
-        "check layers" => kata_ops::param::layer_check(
+        "check layers" => domain::param::layer_check(
             &load(positional[0])?,
             &needed(&flags, "layers", verb.words)?,
             &json_flag::<Vec<_>>(&flags, "poses")?.unwrap_or_default(),
@@ -785,17 +785,17 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
-        "face rig" => kata_ops::bundled("bundled face rig", kata_ops::face::RIG)?,
+        "face rig" => kata_ops::bundled("bundled face rig", kata_ops::measure::RIG)?,
         "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
             param(verb.words, &positional, &flags, &load)?
         }
-        "deform controls" => kata_ops::bundled("bundled control set", kata_ops::deform::SET)?,
+        "deform controls" => kata_ops::bundled("bundled control set", kata_ops::reshape::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
             refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
-        "anatomy standard" => kata_ops::anatomy::bundled()?,
+        "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
         "review ranges" => {
             kata_ops::ranges::ranges(&load(positional[0])?, &json_flag(&flags, "guide")?.unwrap_or_default())?
         }
@@ -872,7 +872,7 @@ fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failu
             let count = flags
                 .get("count")
                 .ok_or_else(|| Failure::Usage("missing --count=N".into()))?;
-            Ok(json!(kata_ops::profile(
+            Ok(json!(domain::surface::profile(
                 &needed(flags, "value", verb)?,
                 number("count", count)?
             )?))
@@ -886,7 +886,7 @@ fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failu
         "skin merge" => {
             let joints: Vec<_> = needed(flags, "joints", verb)?;
             let weights: Vec<_> = needed(flags, "weights", verb)?;
-            let (joints, weights) = kata_ops::merge_weights(&joints, &weights)?;
+            let (joints, weights) = domain::skin::merge_weights(&joints, &weights)?;
             Ok(json!({"joints":joints,"weights":weights}))
         }
         _ => {
@@ -895,7 +895,7 @@ fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failu
             let limit = flags
                 .get("limit")
                 .map_or(Ok(kata_ops::INFLUENCES), |s| number("limit", s))?;
-            Ok(records(&kata_ops::blend_weights(&joints, &weights, limit)?))
+            Ok(records(&domain::skin::blend_weights(&joints, &weights, limit)?))
         }
     }
 }
@@ -935,24 +935,24 @@ fn sculpt(
     flags: &BTreeMap<&str, String>,
 ) -> Result<Value, Failure> {
     match verb {
-        "sculpt select" => Ok(json!(kata_ops::sculpt::soft_select(
+        "sculpt select" => Ok(json!(domain::sculpt::soft_select(
             tree,
             path,
             &needed(flags, "selection", verb)?
         )?)),
-        "sculpt layers" => Ok(json!(kata_ops::sculpt::layers(tree, path)?)),
+        "sculpt layers" => Ok(json!(domain::sculpt::layers(tree, path)?)),
         _ => {
             let name = flags
                 .get("name")
                 .ok_or_else(|| Failure::Usage("sculpt edit needs --name=LAYER".into()))?;
-            let change = kata_ops::sculpt::Change {
+            let change = domain::sculpt::Change {
                 brush: name_or_json(flags, "brush")?,
                 selection: json_flag(flags, "selection")?,
                 scale: json_flag(flags, "scale")?,
                 enabled: json_flag(flags, "enabled")?,
                 remove: json_flag(flags, "remove")?.unwrap_or_default(),
             };
-            written(files[1], &kata_ops::sculpt::sculpt(tree, path, name, change)?)
+            written(files[1], &domain::sculpt::sculpt(tree, path, name, change)?)
         }
     }
 }
@@ -961,7 +961,7 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     if verb == "feature recipe" {
         let recipe = needed(flags, "recipe", verb)?;
         let guide = json_flag(flags, "guide")?.unwrap_or_default();
-        return written(files[1], &kata_ops::features::apply(tree, &recipe, &guide)?);
+        return written(files[1], &domain::face::features::apply(tree, &recipe, &guide)?);
     }
     let path = flags
         .get("path")
@@ -971,18 +971,18 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         "surface panels" => {
             return written(
                 files[1],
-                &kata_ops::surface::surface_panels(tree, path, &needed(flags, "pattern", verb)?)?,
+                &domain::surface::surface_panels(tree, path, &needed(flags, "pattern", verb)?)?,
             );
         }
         "surface section" => {
-            return Ok(kata_ops::surface::surface_section(
+            return Ok(domain::surface::surface_section(
                 tree,
                 path,
                 &needed(flags, "plane", verb)?,
             )?);
         }
         "surface review" => {
-            return Ok(kata_ops::surface::surface_review(
+            return Ok(domain::surface::surface_review(
                 tree,
                 path,
                 &needed(flags, "review", verb)?,
@@ -991,34 +991,34 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         "surface settle" => {
             return written(
                 files[1],
-                &kata_ops::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
+                &domain::surface::surface_settle(tree, path, &needed(flags, "settings", verb)?)?,
             );
         }
         "garment drape" => {
             return written(
                 files[1],
-                &kata_ops::garment::drape(tree, path, &needed(flags, "pattern", verb)?)?,
+                &domain::garment::drape(tree, path, &needed(flags, "pattern", verb)?)?,
             );
         }
         "garment edit" => {
             return written(
                 files[1],
-                &kata_ops::garment::edit(tree, path, &needed(flags, "edit", verb)?)?,
+                &domain::garment::edit(tree, path, &needed(flags, "edit", verb)?)?,
             );
         }
         "garment review" => {
-            return Ok(kata_ops::garment::review(tree, path, &needed(flags, "review", verb)?)?);
+            return Ok(domain::garment::review(tree, path, &needed(flags, "review", verb)?)?);
         }
         "expression bind" => {
             return written(
                 files[1],
-                &kata_ops::expression::bind(tree, path, json_flag(flags, "profile")?.as_ref())?,
+                &kata_ops::source::expression::bind(tree, path, json_flag(flags, "profile")?.as_ref())?,
             );
         }
         "layer bind" => {
             return written(
                 files[1],
-                &kata_ops::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
+                &kata_ops::source::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
             );
         }
         "hair layout" => "style",
@@ -1031,16 +1031,16 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
             return if verb == "surface closest" {
                 Ok(records(&kata_ops::closest_points(tree, path, &points, region)?))
             } else {
-                Ok(records(&kata_ops::transfer_weights(tree, path, &points, region)?))
+                Ok(records(&domain::skin::transfer_weights(tree, path, &points, region)?))
             };
         }
     };
     let raw: Value = needed(flags, flag, verb)?;
     let edit = match flag {
-        "style" => kata_ops::hair::layout(tree, path, &raw)?,
-        "batch" => kata_ops::hair::edit(tree, path, &raw)?,
-        "group" => kata_ops::hair_cards(tree, path, &raw)?,
-        _ => kata_ops::garment_shell(tree, path, &raw)?,
+        "style" => domain::hair::layout(tree, path, &raw)?,
+        "batch" => domain::hair::edit(tree, path, &raw)?,
+        "group" => domain::hair::hair_cards(tree, path, &raw)?,
+        _ => domain::garment::garment_shell(tree, path, &raw)?,
     };
     written(files[1], &edit)
 }
@@ -1068,7 +1068,7 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
     let expect = needed(flags, "expect", "model verify")?;
-    let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
+    let set = kata_ops::reshape::control_set(json_flag(flags, "control_set")?)?;
     let verdict = kata_ops::verify(
         old,
         new,
@@ -1094,14 +1094,14 @@ fn param(
     let template = Path::new(positional[0]);
     let poses: Vec<_> = json_flag(flags, "poses")?.unwrap_or_default();
     Ok(match verb {
-        "param spec" => kata_ops::param::spec(
+        "param spec" => domain::param::spec(
             template,
             flags.get("character").map(|file| load(file)).transpose()?.as_ref(),
         )?,
-        "param check" => kata_ops::param::check(&load(positional[1])?, template, &poses)?,
+        "param check" => domain::param::check(&load(positional[1])?, template, &poses)?,
         "param generate" => written(
             positional[1],
-            &kata_ops::param::generate(
+            &domain::param::generate(
                 template,
                 &json_flag(flags, "params")?.unwrap_or_default(),
                 json_flag(flags, "detail")?.unwrap_or(true),
@@ -1110,7 +1110,7 @@ fn param(
         )?,
         "param fit" => written(
             positional[2],
-            &kata_ops::param::fit(
+            &domain::param::fit(
                 &load(positional[1])?,
                 template,
                 json_flag(flags, "detail")?.unwrap_or(true),
@@ -1119,7 +1119,7 @@ fn param(
         )?,
         "param tune" => written(
             positional[2],
-            &kata_ops::param::tune(
+            &domain::param::tune(
                 &load(positional[1])?,
                 template,
                 &json_flag(flags, "params")?.unwrap_or_default(),
@@ -1151,9 +1151,9 @@ fn review(
             .transpose()?;
         return written_png(
             files[2],
-            kata_ops::turnaround::review(
+            domain::turnaround::review(
                 tree,
-                &kata_ops::turnaround::Request {
+                &domain::turnaround::Request {
                     turnaround: Path::new(files[1]),
                     views: views.as_deref(),
                     backend: named(flags, "backend")?,
@@ -1211,7 +1211,7 @@ fn review(
     Ok(match words {
         "hair review" => written_png(
             files[1],
-            kata_ops::hair::review::review(
+            domain::hair::review::review(
                 tree,
                 flags
                     .get("path")
@@ -1238,9 +1238,9 @@ fn exposure(tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> 
     let hide: Option<Vec<String>> = json_flag(flags, "hide")?;
     written_png(
         files[1],
-        kata_ops::garment::expose::review(
+        domain::garment::expose::review(
             tree,
-            &kata_ops::garment::expose::Request {
+            &domain::garment::expose::Request {
                 views: views.as_deref(),
                 size: json_flag(flags, "size")?,
                 backend: named(flags, "backend")?,
@@ -1258,12 +1258,12 @@ fn written_png(file: &str, (png, data): (Vec<u8>, Value)) -> Result<Value, Failu
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let standard = kata_ops::anatomy::standard(json_flag(flags, "standard")?)?;
+    let standard = kata_ops::measure::anatomy_standard(json_flag(flags, "standard")?)?;
     if words == "anatomy extract" {
         let parts: Option<Vec<String>> = json_flag(flags, "parts")?;
         let target = flags.get("target").map_or("head", String::as_str);
         let hints = json_flag(flags, "hints")?.unwrap_or_default();
-        return Ok(json!(kata_ops::anatomy::extract(
+        return Ok(json!(kata_ops::measure::extract(
             tree, target, parts, &hints, &standard
         )?));
     }
@@ -1272,18 +1272,18 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     let views = views
         .map(|views| views.iter().map(kata_ops::recipe_arg).collect::<Result<Vec<_>, _>>())
         .transpose()?;
-    let request = kata_ops::anatomy::Overlay {
+    let request = domain::anatomy::Overlay {
         views: views.as_deref(),
         size: json_flag(flags, "size")?,
         backend: named(flags, "backend")?,
     };
-    let (png, data) = kata_ops::anatomy::overlay(tree, &report, &request, &standard)?;
+    let (png, data) = domain::anatomy::overlay(tree, &report, &request, &standard)?;
     write(files[1], &png)?;
     Ok(data)
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let rig = kata_ops::face::rig(json_flag(flags, "rig")?)?;
+    let rig = kata_ops::measure::face_rig(json_flag(flags, "rig")?)?;
     let size = json_flag(flags, "size")?;
     let backend = named(flags, "backend")?;
     let recipe = |text: &str| {
@@ -1294,7 +1294,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
         }
     };
     match words {
-        "face measure" => Ok(kata_ops::face::measure(
+        "face measure" => Ok(domain::face::measure(
             tree,
             json_flag(flags, "expressions")?.as_ref(),
             &rig,
@@ -1310,8 +1310,8 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 })
                 .transpose()?;
             let edits: Vec<BTreeMap<String, f64>> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-            let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
-            let request = kata_ops::face::Sheet {
+            let set = kata_ops::reshape::control_set(json_flag(flags, "control_set")?)?;
+            let request = domain::face::Sheet {
                 edits: &edits,
                 set: &set,
                 rows: json_flag(flags, "rows")?,
@@ -1319,7 +1319,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 size,
                 backend,
             };
-            let (png, cells) = kata_ops::face::sheet(tree, &request, &rig)?;
+            let (png, cells) = domain::face::sheet(tree, &request, &rig)?;
             write(files[1], &png)?;
             Ok(cells)
         }
@@ -1334,7 +1334,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                     })
                 })
                 .transpose()?;
-            let request = kata_ops::face::Comparison {
+            let request = domain::face::Comparison {
                 reference: &reference,
                 view: flags.get("view").map(|view| recipe(view)).transpose()?,
                 expression: flags.get("expression").map(String::as_str),
@@ -1342,7 +1342,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 size,
                 backend,
             };
-            let (png, report) = kata_ops::face::compare(tree, &request, &rig)?;
+            let (png, report) = domain::face::compare(tree, &request, &rig)?;
             match (png, flags.get("png")) {
                 (Some(png), Some(file)) => write(file, &png)?,
                 (None, Some(_)) => {
@@ -1358,28 +1358,28 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
 }
 
 fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let set = kata_ops::deform::control_set(json_flag(flags, "control_set")?)?;
-    let field: Option<kata_ops::deform::FieldSpec> = json_flag(flags, "field")?;
+    let set = kata_ops::reshape::control_set(json_flag(flags, "control_set")?)?;
+    let field: Option<kata_ops::reshape::FieldSpec> = json_flag(flags, "field")?;
     let controls: Option<BTreeMap<String, f64>> = json_flag(flags, "controls")?;
     let mapping: Option<kata_model::Mapping> = json_flag(flags, "mapping")?;
-    let request = kata_ops::deform::Request {
+    let request = kata_ops::reshape::Request {
         field: field.as_ref(),
         controls: controls.as_ref(),
         mapping: mapping.as_ref(),
-        ..kata_ops::deform::Request::default()
+        ..kata_ops::reshape::Request::default()
     };
     if words == "deform displace" {
         let points: Vec<[f32; 3]> = needed(flags, "points", words)?;
         let path = flags.get("path").map(String::as_str);
-        return Ok(json!(kata_ops::deform::displace(tree, &points, &request, path, &set)?));
+        return Ok(json!(kata_ops::reshape::displace(tree, &points, &request, path, &set)?));
     }
-    let displacements: Option<kata_ops::deform::Displacements> = json_flag(flags, "displacements")?;
-    let request = kata_ops::deform::Request {
+    let displacements: Option<kata_ops::reshape::Displacements> = json_flag(flags, "displacements")?;
+    let request = kata_ops::reshape::Request {
         displacements: displacements.as_ref(),
         transport: named(flags, "transport")?,
         ..request
     };
-    written(files[1], &kata_ops::deform::deform(tree, &request, &set)?)
+    written(files[1], &kata_ops::reshape::deform(tree, &request, &set)?)
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {
@@ -1402,12 +1402,12 @@ fn refit(
     };
     let region = flags.get("region").map(String::as_str);
     let edit = match words {
-        "surface attach" => kata_ops::surface::attach(tree, flag("path")?, flag("surface")?, region)?,
-        "surface follow" => kata_ops::surface::follow(tree, flag("path")?, &load(flag("was")?)?)?,
+        "surface attach" => domain::surface::attach(tree, flag("path")?, flag("surface")?, region)?,
+        "surface follow" => domain::surface::follow(tree, flag("path")?, &load(flag("was")?)?)?,
         _ => {
             let clearance = json_flag(flags, "clearance")?
                 .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;
-            kata_ops::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
+            domain::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
         }
     };
     written(out, &edit)
@@ -1485,7 +1485,7 @@ fn view(
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
     let pose = json_flag(flags, "pose")?;
     let frame = kata_ops::Frame {
-        render: kata_ops::view(&tree, recipe, &overrides, pose.as_ref())?,
+        render: kata_ops::render_recipe(&tree, recipe, &overrides, pose.as_ref())?,
         tree,
         overrides,
         pose,
@@ -1504,24 +1504,24 @@ fn view(
         return Err(Failure::Usage(format!("give mask shape [{h},{w}]")));
     }
     let mask = mask.map(|rows| rows.into_iter().flatten().collect::<Vec<_>>());
-    let area = kata_ops::pick::Area {
+    let area = domain::view::pick::Area {
         rect,
         mask: mask.as_deref(),
     };
     if ["behind", "mask", "delta"].iter().any(|&key| flags.contains_key(key)) {
-        let query = kata_ops::pick::Query {
+        let query = domain::view::pick::Query {
             pixels: &pixels,
             area,
             behind: json_flag(flags, "behind")?.unwrap_or(3),
             delta: json_flag(flags, "delta")?,
         };
-        summary["explain"] = kata_ops::pick::explain(&frame, &query)?;
+        summary["explain"] = domain::view::pick::explain(&frame, &query)?;
     } else if flags.contains_key("pixels") || flags.contains_key("rect") {
-        summary["pick"] = kata_ops::pick::pick(render, &pixels, rect)?;
+        summary["pick"] = domain::view::pick::pick(render, &pixels, rect)?;
     }
     let candidate;
     let output = if let Some(file) = flags.get("compare") {
-        let (after, report) = kata_ops::pick::preview(&frame, &load(file)?, area)?;
+        let (after, report) = domain::view::pick::preview(&frame, &load(file)?, area)?;
         summary["preview"] = report;
         summary["candidate"] = json!(after.summary());
         candidate = after;
@@ -1570,19 +1570,19 @@ fn video(
         .collect::<Result<Vec<_>, Failure>>()?;
     let cells: Vec<_> = trees
         .iter()
-        .map(|(label, tree, recipe)| kata_ops::video::Cell {
+        .map(|(label, tree, recipe)| domain::view::video::Cell {
             label: label.clone(),
             tree,
             recipe: recipe.clone(),
         })
         .collect();
     let sequence = if head {
-        kata_ops::video::Sequence::Head(json_flag(flags, "orbit")?.unwrap_or_default())
+        domain::view::video::Sequence::Head(json_flag(flags, "orbit")?.unwrap_or_default())
     } else {
         json_flag(flags, "sequence")?
             .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?
     };
-    let options = kata_ops::video::Options {
+    let options = domain::view::video::Options {
         recipe: recipe_flag(flags)?,
         fps: json_flag(flags, "fps")?,
         size: json_flag(flags, "size")?,
@@ -1596,7 +1596,7 @@ fn video(
         label: json_flag(flags, "label")?,
         columns: json_flag(flags, "columns")?,
     };
-    Ok(json!(kata_ops::video::render_video(
+    Ok(json!(domain::view::video::render_video(
         &cells,
         &sequence,
         &options,
@@ -1623,16 +1623,16 @@ fn check(
     };
     let baseline = earlier
         .as_ref()
-        .map(kata_ops::Baseline::Character)
-        .or_else(|| earlier_report.as_ref().map(kata_ops::Baseline::Report));
-    let report = kata_ops::check(
+        .map(domain::check::Baseline::Character)
+        .or_else(|| earlier_report.as_ref().map(domain::check::Baseline::Report));
+    let report = domain::check::check(
         tree,
         json_flag(flags, "poses")?.as_ref(),
         json_flag(flags, "mapping")?.as_ref(),
         json_flag(flags, "relations")?.as_ref(),
         json_flag(flags, "touch")?,
         baseline,
-        kata_ops::Show {
+        domain::check::Show {
             top: json_flag(flags, "top")?,
             detail: json_flag(flags, "detail")?.unwrap_or_default(),
         },
@@ -1650,7 +1650,7 @@ fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format
         json_flag(flags, "mapping")?,
         json_flag::<Vec<String>>(flags, "views")?,
     );
-    let request = kata_ops::TriageRequest {
+    let request = domain::check::triage::Request {
         poses: poses.as_ref(),
         mapping: mapping.as_ref(),
         views: views.as_deref(),
@@ -1658,7 +1658,7 @@ fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format
         backend: named(flags, "backend")?,
     };
     reported(
-        &kata_ops::triage(tree, &kata_ops::from_json("report", &report)?, &request)?,
+        &domain::check::triage::triage(tree, &kata_ops::from_json("report", &report)?, &request)?,
         format,
     )
 }
@@ -1693,15 +1693,15 @@ fn edit_skeleton(
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let edit = match words {
-        "skeleton refit" => kata_ops::rig_refit(tree, &needed(flags, "anchors", words)?)?,
-        "skeleton prune" => kata_ops::prune_joints_edit(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
-        "skeleton rename" => kata_ops::rename_joints_edit(tree, &needed(flags, "names", words)?)?,
+        "skeleton refit" => domain::rig::rig_refit(tree, &needed(flags, "anchors", words)?)?,
+        "skeleton prune" => domain::rig::prune_joints_edit(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
+        "skeleton rename" => domain::rig::rename_joints_edit(tree, &needed(flags, "names", words)?)?,
         "skeleton append" => {
             let parent = flags
                 .get("parent")
                 .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
             let chains: Vec<_> = needed(flags, "chains", words)?;
-            kata_ops::append_chains_edit(tree, parent, &chains)?
+            domain::rig::append_chains_edit(tree, parent, &chains)?
         }
         _ => {
             let target = flags
@@ -1710,7 +1710,7 @@ fn edit_skeleton(
             let skeleton = load(target)?.skeleton.ok_or_else(|| {
                 Failure::Usage(format!("--skeleton={target} has no skeleton; give a GLB with a skin"))
             })?;
-            kata_ops::retarget_edit(tree, &skeleton, json_flag(flags, "joints")?.as_ref())?
+            domain::rig::retarget_edit(tree, &skeleton, json_flag(flags, "joints")?.as_ref())?
         }
     };
     let moves = edit.receipt.extras.get("moves").cloned();
@@ -1744,7 +1744,7 @@ fn shading_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Shadi
     if !Path::new(text).is_file() {
         return Ok(Some(kata_ops::ShadingChoice::Named(text.clone())));
     }
-    let program = kata_ops::shading::load_file(Path::new(text))?;
+    let program = domain::shading::load_file(Path::new(text))?;
     Ok(Some(kata_ops::from_json(
         "--shading",
         &json!({"manifest": program.manifest, "source": program.source}).to_string(),
@@ -1839,7 +1839,7 @@ fn conform(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Res
     let profile = flags
         .get("profile")
         .ok_or_else(|| Failure::Usage("check conform needs --profile=NAME (check standard lists them)".into()))?;
-    let report = kata_ops::conform(tree, profile, json_flag(flags, "mapping")?.as_ref())?;
+    let report = kata_ops::measure::conform(tree, profile, json_flag(flags, "mapping")?.as_ref())?;
     let data = if format == "json" {
         records(&report)
     } else {

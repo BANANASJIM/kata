@@ -13,7 +13,7 @@ use kata_view::Crossing;
 use serde_json::{Value, json};
 
 use super::{Frame, Index};
-use crate::{Error, deform};
+use crate::{Error, reshape};
 
 struct Probe {
     name: String,
@@ -70,7 +70,7 @@ impl<'a> Inspector<'a> {
             .map(|p| crate::pose(tree, p, Some(mapping)))
             .transpose()?;
         let skin = kata_kernel::skinning(posed.as_ref().unwrap_or(tree));
-        let set = deform::control_set(None)?;
+        let set = reshape::control_set(None)?;
         let mut probes = Vec::new();
         for (name, control) in &set.controls {
             let step = match control.unit.as_str() {
@@ -106,7 +106,7 @@ impl<'a> Inspector<'a> {
             let offsets = probe
                 .offsets
                 .entry(path.clone())
-                .or_insert_with(|| probe.field.sample(path, mesh, deform::TOOLS).unwrap_or_default());
+                .or_insert_with(|| probe.field.sample(path, mesh, reshape::TOOLS).unwrap_or_default());
             if offsets.is_empty() {
                 continue;
             }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Args, Error, Overrides, bundled, from_name, recipe_arg, view, view_through};
+use crate::{Args, Error, Overrides, bundled, from_name, recipe_arg, render_recipe, render_through};
 
 pub const REVIEW: &str = include_str!("../../../../assets/review.json");
 
@@ -274,8 +274,8 @@ fn shoot(
     bundle: &Bundle,
 ) -> Result<Shot, Error> {
     let overrides = overrides(request, bundle);
-    let target = view(reference, recipe.clone(), &overrides, None)?;
-    let fit = view_through(tree, recipe.clone(), &overrides, None, Some(&target.camera))?;
+    let target = render_recipe(reference, recipe.clone(), &overrides, None)?;
+    let fit = render_through(tree, recipe.clone(), &overrides, None, Some(&target.camera))?;
     let difference = Difference::new(&target, &fit, &layer_of(request.layers), &bundle.settings)?;
     Ok(Shot {
         label: label.to_owned(),
@@ -417,7 +417,7 @@ fn relief_picture(
     recipe
         .hide
         .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-    let render = view(tree, recipe, &overrides(request, bundle), None)?;
+    let render = render_recipe(tree, recipe, &overrides(request, bundle), None)?;
     let covered: Vec<bool> = render.id.iter().map(|id| id[0] >= 0).collect();
     Ok(kata_view::relief(&render, &covered, &bundle.settings))
 }

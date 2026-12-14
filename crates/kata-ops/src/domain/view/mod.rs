@@ -179,7 +179,7 @@ pub const RENDER: OpSpec = op(
              name and reads, and coverage per material the data it leaves unread (losses) and the defaults its \
              inputs take (value and source: class, manifest or registry)",
         )
-        .of(Ty::Union(&[Ty::Str, crate::shading::PROGRAM_TY]))
+        .of(Ty::Union(&[Ty::Str, crate::spec::PROGRAM_TY]))
         .optional()
         .keyword(),
     ],

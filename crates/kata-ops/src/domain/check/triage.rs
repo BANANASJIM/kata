@@ -6,9 +6,9 @@ use kata_check::{Finding, rank};
 use kata_model::{OpSpec, PartTree, Ty};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{
-    CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, Show, bundled, check, recipe, shorten, thresholds, view,
-};
+use crate::{CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, bundled, recipe, render_recipe, thresholds};
+
+use super::{Show, check, shorten};
 
 pub const TRIAGE: OpSpec = op(
     "triage",
@@ -130,7 +130,7 @@ pub fn triage(tree: &PartTree, report: &CheckReport, request: &Request) -> Resul
             at.dedup();
         }
         for recipe in &recipes {
-            let render = view(tree, recipe.clone(), &overrides, Some(spec))?;
+            let render = render_recipe(tree, recipe.clone(), &overrides, Some(spec))?;
             let mut counts = vec![0; issues.len()];
             for &[part, face] in &render.id {
                 let Ok(part) = usize::try_from(part) else { continue };

@@ -8,18 +8,14 @@ use kata_garment::{
     fit::Contact,
 };
 use kata_kernel::Pose;
-use kata_model::{EDIT_TY, JSON_TY, Mesh, OpSpec, PartTree, Ty};
+use kata_model::{EDIT_TY, JSON_TY, OpSpec, PartTree, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::garment_shell;
 
-use crate::{
-    Edit, Error, input, layer, parse, part,
-    source::{attached, defaults, generated, generation_receipt},
-    spec::{CHARACTER, PATH, op, param},
-    surface::{colliders, frame},
-    typed,
-};
+use crate::source::{attached, defaults, garment_pattern, generated, generation_receipt};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Edit, Error, colliders, input, parse, part, typed};
 
 const CHANGES: &[&str] = &[
     "<path>/*",
@@ -29,7 +25,7 @@ const CHANGES: &[&str] = &[
 ];
 
 pub const DRAPE: OpSpec = op(
-    "garment_drape",
+    crate::source::GARMENT_DRAPE,
     "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
      Receipt charts, fit and last_step_m measure the result. Use garment_review for contact and pose reports.",
     &[
@@ -130,21 +126,6 @@ fn edit_defaults() -> Value {
     json!(Change::default())
 }
 
-pub(crate) fn source(mesh: &Mesh) -> Result<&Value, Error> {
-    let s = mesh.source.as_ref().ok_or_else(|| input("give a garment_drape part"))?;
-    if s.op == DRAPE.name {
-        return Ok(&s.params["pattern"]);
-    }
-    let mut prior = &s.params["on"];
-    while let Some(op) = prior.get("op") {
-        if op == DRAPE.name {
-            return Ok(&prior["params"]["pattern"]);
-        }
-        prior = &prior["params"]["on"];
-    }
-    Err(input("give a garment_drape part with its saved pattern"))
-}
-
 fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&Region>) -> Result<Edit, Error> {
     let draft: Draft = typed("pattern", raw)?;
     let key = parse(path)?;
@@ -159,7 +140,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         .map_err(input)?;
     if op.name == EDIT.name && draft.body.is_none() && draft.blend.is_none() {
         let before = part(tree, path)?;
-        let saved = source(before)?;
+        let saved = garment_pattern(before)?;
         if saved["body"].is_null()
             && saved["blend"].is_null()
             && before.indices == built.mesh.indices
@@ -178,7 +159,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         &DRAPE,
         &draft,
     )?;
-    layer::refresh_from(&mut edited, &key)?;
+    crate::source::layer::refresh_from(&mut edited, &key)?;
     let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?
         .with("charts", assembly.layout)
         .with("construction", assembly.construction)
@@ -225,7 +206,7 @@ fn merge(target: &mut Value, patch: serde_json::Map<String, Value>) {
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let change: Change = typed("edit", raw)?;
     let mesh = part(tree, path)?;
-    let mut pattern = source(mesh)?.clone();
+    let mut pattern = garment_pattern(mesh)?.clone();
     let old: Draft = typed("source.pattern", &pattern)?;
     pattern["material"] = json!(mesh.material);
     pattern["layer"] = json!(mesh.layer);
@@ -253,7 +234,7 @@ struct Query {
 pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
     let query: Query = typed("review", raw)?;
     let mesh = part(tree, path)?;
-    let draft: Draft = typed("source.pattern", source(mesh)?)?;
+    let draft: Draft = typed("source.pattern", garment_pattern(mesh)?)?;
     let assembly = draft.assemble().map_err(input)?;
     let rules = query.contacts.as_deref().unwrap_or(&draft.contacts);
     let poses = query
@@ -261,7 +242,7 @@ pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> 
         .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
     let mut frames = Vec::new();
     for pose in &poses {
-        let current = frame(tree, pose.as_ref())?;
+        let current = crate::posed(tree, pose.as_ref())?;
         let report = assembly
             .review(
                 &draft,

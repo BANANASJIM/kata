@@ -12,10 +12,9 @@ use serde_json::{Map, Value, json};
 
 use crate::spec::{CHARACTER, MAPPING, PATH, op, param};
 use crate::{
-    Edit, Error, Overrides, RECIPES, Receipt, bundled, input, part, view_through, with_image, with_material, with_part,
+    Edit, Error, Overrides, RECIPES, Receipt, bundled, input, part, render_through, with_image, with_material,
+    with_part,
 };
-
-pub const PROGRAM_TY: Ty = Ty::Object("ShadingProgram");
 
 pub const DEFAULT_SHADING: OpSpec = op(
     "default_shading",
@@ -58,7 +57,7 @@ pub const LOAD_SHADING: OpSpec = op(
     &[MANIFEST, SOURCE],
     &[],
 )
-.returns(PROGRAM_TY)
+.returns(crate::spec::PROGRAM_TY)
 .errors(&["invalid_input", "io"])
 .examples(&[
     "rim = kata.load_shading(\"examples/shading/rim.json\")\nr = kata.render(c, \"closeup\", shading=rim)\nprint(r.summary[\"coverage\"])",
@@ -377,12 +376,12 @@ pub fn light_sweep(
                 .ok_or_else(|| input("lighting needs a key light"))?
                 .direction = Aim::Angles { yaw, pitch };
             request.lighting = Some(LightingChoice::Given(rig.clone()));
-            let image = view_through(tree, recipe.clone(), &request, None, camera.as_ref())?;
+            let image = render_through(tree, recipe.clone(), &request, None, camera.as_ref())?;
             let camera = camera.get_or_insert(image.camera);
             tiles.push(Tile::new(image.size, &image.color));
             let mut debug = recipe.clone();
             debug.shading = Some("debug.shadow".into());
-            let weights = view_through(tree, debug, &request, None, Some(camera))?;
+            let weights = render_through(tree, debug, &request, None, Some(camera))?;
             let mut sum = 0.;
             let mut pixels = 0u32;
             for (id, rgb) in weights.id.iter().zip(&weights.linear) {
@@ -441,11 +440,11 @@ pub fn export_preview(
         target: preview,
     } = crate::export::distribution(tree, profile, mapping.as_deref(), meta)?;
     let (back, import) = kata_lib::gltf::read(&bytes, None)?;
-    let native = crate::view(&posed, recipe.clone(), &request, None)?;
+    let native = crate::render_recipe(&posed, recipe.clone(), &request, None)?;
     let program = if profile == kata_export::CORE { "pbr" } else { "mtoon" };
     request.shading = Some(crate::ShadingChoice::Named(program.into()));
-    let mapped = view_through(&preview, recipe.clone(), &request, None, Some(&native.camera))?;
-    let readback = view_through(&back, recipe, &request, None, Some(&native.camera))?;
+    let mapped = render_through(&preview, recipe.clone(), &request, None, Some(&native.camera))?;
+    let readback = render_through(&back, recipe, &request, None, Some(&native.camera))?;
     let tiles = [&native, &mapped, &readback].map(|image| Tile::new(image.size, &image.color));
     let changed = |a: &crate::Render, b: &crate::Render| a.color.iter().zip(&b.color).filter(|(x, y)| x != y).count();
     let materials = |a, b| {
@@ -517,7 +516,7 @@ pub fn shading_sheet(
     for view in views {
         let recipe = crate::recipe_arg(view)?;
         let draw = |character, camera| {
-            let image = view_through(character, recipe.clone(), request, None, camera)?;
+            let image = render_through(character, recipe.clone(), request, None, camera)?;
             let pixels = if channel == "present" {
                 image.present().into_owned()
             } else {

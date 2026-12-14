@@ -93,19 +93,19 @@ fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let poses: Option<crate::PoseSet> = args.json_opt("poses")?;
     let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
     let views: Option<Vec<String>> = args.json_opt("views")?;
-    let request = crate::TriageRequest {
+    let request = triage::Request {
         poses: poses.as_ref(),
         mapping: mapping.as_ref(),
         views: views.as_deref(),
         top: args.json_opt("top")?,
         backend: crate::args::backend(args)?,
     };
-    crate::triage(args.character("character")?, &report, &request).map(|triaged| crate::Out::json(&triaged))
+    triage::triage(args.character("character")?, &report, &request).map(|triaged| crate::Out::json(&triaged))
 }
 
 fn run_conform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
-    crate::conform(args.character("character")?, args.str("profile")?, mapping.as_ref())
+    crate::measure::conform(args.character("character")?, args.str("profile")?, mapping.as_ref())
         .map(|report| crate::Out::json(&report))
 }
 
@@ -121,13 +121,13 @@ fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         .character_opt("baseline")
         .ok()
         .flatten()
-        .map(crate::Baseline::Character)
-        .or_else(|| report.as_ref().map(crate::Baseline::Report));
-    let show = crate::Show {
+        .map(Baseline::Character)
+        .or_else(|| report.as_ref().map(Baseline::Report));
+    let show = Show {
         top: args.json_opt("top")?,
         detail: args.json("detail")?,
     };
-    crate::check(
+    check(
         args.character("character")?,
         poses.as_ref(),
         mapping.as_ref(),
@@ -224,6 +224,7 @@ pub struct Show {
 }
 
 /// The first `top` issues, all of them for 0, with the rest counted in `omitted`.
+#[must_use]
 pub fn shorten(mut report: CheckReport, top: usize) -> CheckReport {
     if top > 0 && report.issues.len() > top {
         report.omitted = report.issues.len() - top;

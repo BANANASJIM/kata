@@ -32,6 +32,8 @@ pub const MAPPING: Param = param(
     ),
 )
 .of(Ty::Object("Mapping"));
+/// A toon shading program, as `load_shading` and the shading options take it.
+pub const PROGRAM_TY: Ty = Ty::Object("ShadingProgram");
 pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
 pub const TOUCH: Param = param(
     "touch",

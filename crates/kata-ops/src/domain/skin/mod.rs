@@ -1,6 +1,5 @@
 use kata_kernel::weights::{self, Weights, transfer};
-use kata_lib::project::{Projection, Projector};
-use kata_model::{CHARACTER_TY, FACES_TY, Mesh, OpSpec, POINTS_TY, Param, PartTree, Ty};
+use kata_model::{CHARACTER_TY, FACES_TY, OpSpec, POINTS_TY, Param, PartTree, Ty};
 
 use crate::spec::{CHARACTER, LIMIT, PATH, op, param};
 use crate::{Error, Skin, input, part};
@@ -46,27 +45,27 @@ pub const PACK_WEIGHTS: OpSpec = op(
 fn run_merge(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let joints = args.u16("joints")?.rows::<4>("joints")?;
     let weights = args.f32("weights")?.rows::<4>("weights")?;
-    crate::merge_weights(joints, weights).map(|skin| crate::args::skin(&skin))
+    merge_weights(joints, weights).map(|skin| crate::args::skin(&skin))
 }
 
 fn run_blend(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let joints: Vec<Vec<u16>> = args.json("joints")?;
     let weights: Vec<Vec<f32>> = args.json("weights")?;
-    crate::blend_weights(&joints, &weights, args.json("limit")?).map(|rows| crate::args::weight_columns(&rows))
+    blend_weights(&joints, &weights, args.json("limit")?).map(|rows| crate::args::weight_columns(&rows))
 }
 
 fn run_closest(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let points = args.f32("points")?.rows::<3>("points")?;
     let region = args.str_opt("region")?;
     let hits = if let crate::Arg::Character(tree) = args.get("character") {
-        crate::closest_points(tree, args.str("path")?, points, region)?
+        crate::geometry::closest_points(tree, args.str("path")?, points, region)?
     } else {
         let surface = kata_model::Mesh {
             positions: args.f32("character")?.rows::<3>("positions")?.into(),
             indices: args.u32("path")?.rows::<3>("faces")?.into(),
             ..kata_model::Mesh::default()
         };
-        crate::project_points(&surface, "surface", points, region)?
+        crate::geometry::project_points(&surface, "surface", points, region)?
     };
     let point: Vec<[f32; 3]> = hits.iter().map(|row| row.point).collect();
     let barycentric: Vec<[f32; 3]> = hits.iter().map(|row| row.anchor.barycentric).collect();
@@ -90,7 +89,7 @@ fn run_closest(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_transfer(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let points = args.f32("points")?.rows::<3>("points")?;
-    crate::transfer_weights(
+    transfer_weights(
         args.character("character")?,
         args.str("path")?,
         points,
@@ -102,7 +101,7 @@ fn run_transfer(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 fn run_limit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let joints = args.u16("joints")?.rows::<4>("joints")?;
     let weights = args.f32("weights")?.rows::<4>("weights")?;
-    crate::limit_weights(joints, weights, args.json("limit")?).map(|skin| crate::args::skin(&skin))
+    limit_weights(joints, weights, args.json("limit")?).map(|skin| crate::args::skin(&skin))
 }
 
 fn run_pack(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -115,7 +114,7 @@ fn run_pack(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
             ));
         }
     };
-    crate::pack_weights(&dense.values, width, args.json("limit")?).map(|skin| crate::args::skin(&skin))
+    pack_weights(&dense.values, width, args.json("limit")?).map(|skin| crate::args::skin(&skin))
 }
 
 const POINTS: Param = param("points", "query points (N, 3), a JSON file in the CLI")
@@ -191,29 +190,6 @@ pub const BLEND: OpSpec = op(
 )
 .returns(Ty::Map(&Ty::Array("any", &["N", "4"])))
 .errors(&["invalid_input"]);
-fn projector(mesh: &Mesh, path: &str, region: Option<&str>) -> Result<Projector, Error> {
-    Projector::new(mesh, region).map_err(|e| Error::Input(format!("{path}: {e}")))
-}
-
-pub fn closest_points(
-    tree: &PartTree,
-    path: &str,
-    points: &[[f32; 3]],
-    region: Option<&str>,
-) -> Result<Vec<Projection>, Error> {
-    project_points(part(tree, path)?, path, points, region)
-}
-
-pub fn project_points(
-    mesh: &Mesh,
-    path: &str,
-    points: &[[f32; 3]],
-    region: Option<&str>,
-) -> Result<Vec<Projection>, Error> {
-    let surface = projector(mesh, path, region)?;
-    Ok(points.iter().map(|&p| surface.closest(p)).collect())
-}
-
 pub fn transfer_weights(
     tree: &PartTree,
     path: &str,
@@ -221,7 +197,7 @@ pub fn transfer_weights(
     region: Option<&str>,
 ) -> Result<Vec<Weights>, Error> {
     let mesh = part(tree, path)?;
-    let surface = projector(mesh, path, region)?;
+    let surface = crate::geometry::projector(mesh, path, region)?;
     points
         .iter()
         .enumerate()

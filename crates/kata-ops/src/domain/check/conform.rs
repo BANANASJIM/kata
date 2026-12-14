@@ -1,9 +1,7 @@
-use kata_conform::Report;
-use kata_model::standard::standard;
 use kata_model::{CHARACTER_TY, JSON_TY, Ty};
 
+use crate::OpSpec;
 use crate::spec::{op, param};
-use crate::{Error, Mapping, OpSpec, PartTree, input};
 
 pub use kata_model::standard::STANDARD;
 
@@ -45,7 +43,3 @@ pub const DEFAULT_STANDARD: OpSpec = op(
 )
 .returns(JSON_TY)
 .errors(&["bundled_data"]);
-
-pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<Report, Error> {
-    kata_conform::conform(tree, standard(), profile, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)
-}

@@ -1073,7 +1073,7 @@ fn render(
         },
     )?;
     let render = py
-        .detach(|| kata_ops::view(&character.0, recipe, &overrides, pose.as_ref()))
+        .detach(|| kata_ops::render_recipe(&character.0, recipe, &overrides, pose.as_ref()))
         .map_err(error)?;
     render_value(
         py,
@@ -1192,7 +1192,7 @@ fn review_head<'py>(
     label: Option<bool>,
     columns: Option<u32>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let sequence = kata_ops::video::Sequence::Head(from_python_opt(orbit, "orbit")?.unwrap_or_default());
+    let sequence = kata_ops::domain::view::video::Sequence::Head(from_python_opt(orbit, "orbit")?.unwrap_or_default());
     write_video(
         py, character, sequence, out, recipe, fps, size, backend, mapping, channel, label, columns,
     )
@@ -1202,7 +1202,7 @@ fn review_head<'py>(
 fn write_video<'py>(
     py: Python<'py>,
     character: &Bound<'py, PyAny>,
-    sequence: kata_ops::video::Sequence,
+    sequence: kata_ops::domain::view::video::Sequence,
     out: PathBuf,
     recipe: Option<&Bound<'py, PyAny>>,
     fps: Option<u32>,
@@ -1216,13 +1216,13 @@ fn write_video<'py>(
     let held = video_cells(character)?;
     let cells: Vec<_> = held
         .iter()
-        .map(|(label, character, recipe)| kata_ops::video::Cell {
+        .map(|(label, character, recipe)| kata_ops::domain::view::video::Cell {
             label: label.clone(),
             tree: &character.get().0,
             recipe: recipe.clone(),
         })
         .collect();
-    let options = kata_ops::video::Options {
+    let options = kata_ops::domain::view::video::Options {
         recipe: recipe.map(recipe_value).transpose()?,
         fps,
         size,
@@ -1235,7 +1235,7 @@ fn write_video<'py>(
         columns,
     };
     let summary = py
-        .detach(move || kata_ops::video::render_video(&cells, &sequence, &options, &out))
+        .detach(move || kata_ops::domain::view::video::render_video(&cells, &sequence, &options, &out))
         .map_err(error)?;
     to_python(py, &summary)
 }

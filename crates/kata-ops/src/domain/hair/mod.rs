@@ -13,7 +13,7 @@ use crate::typed;
 use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
 
 pub const LAYOUT: OpSpec = op(
-    "hair_layout",
+    crate::source::HAIR_LAYOUT,
     "Loft editable two-rail locks into one hair sheet with one region and UV island per ID. \
      Optionally start with masses or a fan. Source stores the expanded controls.",
     &[

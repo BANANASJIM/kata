@@ -8,7 +8,8 @@ use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Edit, Error, Receipt, deform, fingerprint, input, load, part, sculpt, source::stamp};
+use crate::source::{sculpt, stamp};
+use crate::{Edit, Error, Receipt, fingerprint, input, load, part, reshape};
 pub use kata_param::Params;
 pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
 
@@ -129,7 +130,7 @@ impl Asset {
         let mut applied = requested.clone();
         let mut rejected = None;
         if !eyes.crossings.is_empty() {
-            let policy = deform::control_set(None)?.folds;
+            let policy = reshape::control_set(None)?.folds;
             let mut factor = 1.0;
             for attempt in 0..=policy.attempts {
                 factor *= if attempt == policy.attempts {
@@ -188,7 +189,7 @@ impl Asset {
     ) -> Edit {
         let path = &self.template.driver;
         let driver = value.parts.get_mut(path).expect("shape driver");
-        if let Some(source) = driver.source.as_mut().filter(|s| s.op == sculpt::SCULPT.name) {
+        if let Some(source) = driver.source.as_mut().filter(|s| s.op == crate::source::SCULPT) {
             std::sync::Arc::make_mut(source).params["on"] = json!({"op": op, "params":state});
         } else {
             stamp(driver, op, json!(state));
@@ -208,7 +209,7 @@ impl Asset {
         }
         let before = &baseline;
         if !self.template.definition.joint_anchors.is_empty() {
-            receipt = receipt.with("joints", deform::joints(before, &value, 0.0));
+            receipt = receipt.with("joints", reshape::joints(before, &value, 0.0));
         }
         let size = |c: &PartTree| {
             let [lo, hi] = bounds(c.parts[path].positions.iter().copied());

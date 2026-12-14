@@ -72,11 +72,11 @@ pub const INTERSECTING_FACES: OpSpec = op(
 fn run_vertex_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let positions = args.f32("positions")?.rows::<3>("positions")?;
     let faces = args.u32("faces")?.rows::<3>("faces")?;
-    crate::vertex_normals(positions, faces).map(|normals| crate::Out::rows(&normals))
+    vertex_normals(positions, faces).map(|normals| crate::Out::rows(&normals))
 }
 
 fn run_weld(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let (mesh, remap, report) = crate::weld(args.part("part")?);
+    let (mesh, remap, report) = weld(args.part("part")?);
     Ok(crate::Out::Tuple(vec![
         crate::Out::Part(Box::new(mesh)),
         crate::args::u32_vector(remap.to_vec()),
@@ -87,7 +87,7 @@ fn run_weld(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 fn run_boundary_loops(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let positions = args.f32("positions")?.rows::<3>("positions")?;
     let faces = args.u32("faces")?.rows::<3>("faces")?;
-    let loops = crate::boundary_loops(positions, faces)?;
+    let loops = boundary_loops(positions, faces)?;
     Ok(crate::Out::List(
         loops.into_iter().map(crate::args::u32_vector).collect(),
     ))
@@ -110,7 +110,7 @@ fn run_intersecting_faces(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
             args.u32("b_faces")?.rows::<3>("b_faces")?,
         )),
     };
-    let hits = crate::intersecting_faces(a, b, args.json_opt("touch")?)?;
+    let hits = intersecting_faces(a, b, args.json_opt("touch")?)?;
     Ok(crate::Out::Map(vec![
         ("crossing".to_owned(), crate::args::u32_rows(&hits.crossing)),
         ("touching".to_owned(), crate::args::u32_rows(&hits.touching)),

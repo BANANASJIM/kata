@@ -15,7 +15,7 @@ use serde_json::Value;
 
 pub use sequence::Sequence;
 
-use crate::{Backend, Error, Overrides, Recipe, recipe, view};
+use crate::{Backend, Error, Overrides, Recipe, recipe, render_recipe};
 use encode::{Build, Encoder, Settings};
 use sequence::{Bundled, Frame, PoseDefaults, Resolved, SweepDefaults, Turntable};
 
@@ -287,7 +287,7 @@ fn fixed_framing(
     }
     if plan.head {
         // Independent metric targets. A union across characters would reintroduce stature differences.
-        let probe = view(cells[0].tree, recipes[0].clone(), &overrides(options, PROBE), None)?;
+        let probe = render_recipe(cells[0].tree, recipes[0].clone(), &overrides(options, PROBE), None)?;
         return Ok((recipes, probe.options.shading.background));
     }
     let leader: Vec<usize> = (0..recipes.len())
@@ -304,7 +304,7 @@ fn fixed_framing(
             continue;
         }
         for (at, cell) in cells.iter().enumerate() {
-            let probed = view(
+            let probed = render_recipe(
                 cell.tree,
                 recipes[at].clone(),
                 &overrides(options, PROBE),
@@ -360,7 +360,7 @@ fn draw(
         let mut visible = Vec::new();
         let mut canvas = Canvas::new(plan.canvas_size, *background);
         for (position, member) in cells.iter().enumerate() {
-            let render = view(
+            let render = render_recipe(
                 member.tree,
                 frame_recipe(&recipes[position], frame),
                 &overrides(options, plan.cell_size),

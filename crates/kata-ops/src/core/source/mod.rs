@@ -1,11 +1,41 @@
-//! How a part records the op and parameters that made it, and what the receipt says about them.
+//! How a part records the op and parameters that made it, and how derived parts replay from it.
+pub mod expression;
+pub mod layer;
+pub mod sculpt;
+
 use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Source};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+use crate::input;
 use crate::receipt::Receipt;
 use crate::{Error, insert_part, part};
 
+/// The ops whose sources other ops read back and replay.
+pub const DEFORM: &str = "deform";
+pub const SCULPT: &str = "sculpt";
+pub const LAYER_BIND: &str = "layer_bind";
+pub const EXPRESSION_BIND: &str = "expression_bind";
+pub const GARMENT_DRAPE: &str = "garment_drape";
+pub const HAIR_LAYOUT: &str = "hair_layout";
+
+/// The pattern a draped garment part was made from, through any later sources wrapped around it.
+pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
+    let s = mesh.source.as_ref().ok_or_else(|| input("give a garment_drape part"))?;
+    if s.op == GARMENT_DRAPE {
+        return Ok(&s.params["pattern"]);
+    }
+    let mut prior = &s.params["on"];
+    while let Some(op) = prior.get("op") {
+        if op == GARMENT_DRAPE {
+            return Ok(&prior["params"]["pattern"]);
+        }
+        prior = &prior["params"]["on"];
+    }
+    Err(input("give a garment_drape part with its saved pattern"))
+}
+
+#[must_use]
 pub fn attached(mut tree: PartTree, path: &SemanticPath, surface: Option<&SemanticPath>) -> PartTree {
     tree.relations.attachments.retain(|attachment| attachment.part != *path);
     if let Some(surface) = surface {
@@ -63,7 +93,7 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     {
         // Hair controls address chart vertices independently of their skin. Record a
         // skin override so edits can keep those rows and disclose a sampling change.
-        if was.op == crate::hair::LAYOUT.name
+        if was.op == HAIR_LAYOUT
             && was.params.is_object()
             && changed.iter().all(|key| matches!(**key, "joints" | "weights"))
         {
@@ -73,7 +103,7 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
             return;
         }
         let mut params = json!({"changed": changed, "was": was.op});
-        if crate::garment::source(old).is_ok() {
+        if garment_pattern(old).is_ok() {
             params["on"] = json!(was);
         }
         stamp(mesh, "agent", params);
@@ -130,6 +160,7 @@ pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     }
 }
 
+#[must_use]
 pub fn defaults_used(input: &Value, resolved: &Value) -> Value {
     let mut defaults = serde_json::Map::new();
     if let Value::Object(object) = resolved {
@@ -149,6 +180,7 @@ pub fn defaults_used(input: &Value, resolved: &Value) -> Value {
     Value::Object(defaults)
 }
 
+#[must_use]
 pub fn defaults<T: Serialize + DeserializeOwned>(input: &Value) -> Value {
     let resolved: T = serde_json::from_value(input.clone()).expect("required parameters");
     defaults_used(input, &json!(resolved))

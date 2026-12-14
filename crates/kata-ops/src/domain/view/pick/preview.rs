@@ -49,7 +49,7 @@ impl Changes {
 pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Render, Value), Error> {
     let before = &frame.render;
     let selected = area.selection(before, &[])?;
-    let after = crate::view_through(
+    let after = crate::render_through(
         candidate,
         before.recipe.clone(),
         &frame.overrides,

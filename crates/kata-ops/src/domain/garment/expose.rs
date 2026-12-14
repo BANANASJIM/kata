@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::review::{BACKEND, SIZE, VIEWS};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Overrides, Pose, bundled, input, recipe_arg, view};
+use crate::{Error, Overrides, Pose, bundled, input, recipe_arg, render_recipe};
 
 pub const EXPOSURE: &str = include_str!("../../../../../assets/exposure.json");
 
@@ -440,7 +440,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
                 .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
             let name = value.as_str().map_or_else(|| format!("view {index}"), str::to_owned);
             let label = pose.map_or_else(|| name.clone(), |pose| format!("{name}@{}", pose.name));
-            let render = view(tree, recipe, &overrides, None)?;
+            let render = render_recipe(tree, recipe, &overrides, None)?;
             let shot = Shot::new(&render);
             let backs = shot.backs(tree, &positions, bundle.facing_min);
             let mut found = BTreeMap::new();

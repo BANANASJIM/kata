@@ -3,23 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use glam::{DMat3, DVec3};
 
 use kata_anatomy::{Found, Report};
-use kata_model::{JSON_TY, PartTree, SemanticPath, Ty};
+use kata_model::{JSON_TY, PartTree, Ty};
 use kata_view::{Recipe, Target, Tile};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, param};
-use crate::{Error, OpSpec, Overrides, Param, input, parse, view};
+use crate::{Error, OpSpec, Overrides, Param, render_recipe};
 
 pub use kata_anatomy::{Hints, Standard};
-
-#[derive(serde::Deserialize)]
-struct Bundle {
-    anatomy: Value,
-}
-
-pub fn bundled() -> Result<Value, Error> {
-    Ok(crate::bundled::<Bundle>("bundled standard", crate::STANDARD)?.anatomy)
-}
 
 const STANDARD_PARAM: Param = param(
     "standard",
@@ -109,38 +100,6 @@ pub const OVERLAY: OpSpec = crate::spec::op(
 #[allow(clippy::cast_possible_truncation)]
 fn single(p: [f64; 3]) -> [f32; 3] {
     p.map(|c| c as f32)
-}
-
-pub fn standard(standard: Option<Value>) -> Result<Standard, Error> {
-    let mut value = standard.map_or_else(bundled, Ok)?;
-    if let Some(section) = value.get_mut("anatomy") {
-        value = section.take();
-    }
-    serde_json::from_value(value).map_err(|error| Error::Input(format!("anatomy standard: {error}")))
-}
-
-pub fn extract(
-    tree: &PartTree,
-    target: &str,
-    parts: Option<Vec<String>>,
-    hints: &Hints,
-    standard: &Standard,
-) -> Result<Report, Error> {
-    let parts = parts
-        .map(|parts| {
-            parts
-                .iter()
-                .map(|path| parse(path))
-                .collect::<Result<Vec<SemanticPath>, _>>()
-        })
-        .transpose()?;
-    let parts = kata_anatomy::parts(tree, standard, target, parts.as_deref()).map_err(input)?;
-    let positions = tree
-        .parts
-        .iter()
-        .map(|(path, mesh)| (path.clone(), mesh.positions.clone()))
-        .collect();
-    kata_anatomy::extract(tree, &positions, standard, target, &parts, hints).map_err(input)
 }
 
 #[derive(serde::Deserialize)]
@@ -284,7 +243,7 @@ pub fn overlay(
         recipe.direction = orient(local.direction);
         recipe.up = orient(local.up);
         recipe.target = Target::Bounds { min, max };
-        let render = view(&rest, recipe.clone(), &overrides, None)?;
+        let render = render_recipe(&rest, recipe.clone(), &overrides, None)?;
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves
             .iter()
@@ -326,14 +285,14 @@ pub fn overlay(
 }
 
 fn run_standard(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    Ok(crate::Out::json(&bundled()?))
+    Ok(crate::Out::json(&crate::measure::bundled_anatomy()?))
 }
 
 fn run_extract(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let hints: Hints = args.json_opt("hints")?.unwrap_or_default();
-    let standard = standard(args.json_opt("standard")?)?;
+    let standard = crate::measure::anatomy_standard(args.json_opt("standard")?)?;
     let parts = args.json_opt("parts")?;
-    extract(
+    crate::measure::extract(
         args.character("character")?,
         args.str("target")?,
         parts,
@@ -351,7 +310,7 @@ fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
-    let standard = standard(args.json_opt("standard")?)?;
+    let standard = crate::measure::anatomy_standard(args.json_opt("standard")?)?;
     overlay(args.character("character")?, &report, &request, &standard).map(crate::Out::picture)
 }
 

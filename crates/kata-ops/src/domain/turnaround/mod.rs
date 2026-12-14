@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Overrides, bundled, view};
+use crate::{Error, Overrides, bundled, render_recipe};
 use shape::{Signed, boundary, pieces, quantile, silhouette};
 
 pub const TURNAROUND: &str = include_str!("../../../../../assets/turnaround.json");
@@ -906,7 +906,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
             backend: request.backend,
             ..Overrides::default()
         };
-        let render = view(tree, recipe, &overrides, None)?;
+        let render = render_recipe(tree, recipe, &overrides, None)?;
         let reviewed = review_view(&render, drawing, &context);
         views.push(reviewed.data);
         rows.push(reviewed.rows);

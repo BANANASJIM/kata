@@ -3,16 +3,17 @@ mod strip;
 mod subd;
 
 pub use attach::{attach, clearance, follow};
+pub use strip::profile;
+
 use glam::Vec3;
 use kata_garment::Pattern;
-use kata_garment::fit::{self, Collider, Contact, Solve};
+use kata_garment::fit::{self, Contact, Solve};
 use kata_kernel::{Pose, surface};
 use kata_lib::panels::sheet_normals;
 use kata_lib::section::section;
 use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub use strip::{profile, strip};
 
 use crate::source::{attached, defaults, defaults_used, flatten, generated, stamp};
 use crate::spec::{CHARACTER, PATH, op, param};
@@ -197,29 +198,6 @@ fn solve_defaults() -> Value {
     defaults::<Settings>(&json!({"solve":{"iterations":0,"contacts":[]}}))
 }
 
-pub(crate) fn colliders<'a>(tree: &'a PartTree, path: &str, rules: &'a [Contact]) -> Result<Vec<Collider<'a>>, Error> {
-    rules
-        .iter()
-        .map(|rule| {
-            if rule.part.as_str() == path {
-                return Err(input(
-                    "self crossings are already measured, name a different contact part",
-                ));
-            }
-            Collider::new(rule, part(tree, rule.part.as_str())?).map_err(|e| input(format!("{}: {e}", rule.part)))
-        })
-        .collect()
-}
-
-pub(crate) fn frame(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
-    let Some(pose) = pose else { return Ok(tree.clone()) };
-    let mut posed = crate::pose(tree, pose, None)?;
-    for (key, positions) in crate::evaluate(&posed) {
-        posed.parts.get_mut(&key).expect("evaluated part").positions = positions;
-    }
-    Ok(posed)
-}
-
 pub fn surface_review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
     let audit: Audit = typed("review", raw)?;
     let rest = part(tree, path)?;
@@ -228,8 +206,8 @@ pub fn surface_review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value,
         .poses
         .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
     for pose in &poses {
-        let current = frame(tree, pose.as_ref())?;
-        let colliders = colliders(&current, path, &audit.contacts)?;
+        let current = crate::posed(tree, pose.as_ref())?;
+        let colliders = crate::colliders(&current, path, &audit.contacts)?;
         let report = fit::review(rest, part(&current, path)?, &colliders).map_err(input)?;
         let mut row = json!(report);
         row["pose"] = json!(pose.as_ref().map(|p| &p.name));
@@ -262,9 +240,9 @@ pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
     if settings.pose.is_some() != settings.morph.is_some() {
         return Err(input("give both pose and morph or neither"));
     }
-    let current = frame(tree, settings.pose.as_ref())?;
+    let current = crate::posed(tree, settings.pose.as_ref())?;
     let initial = part(&current, path)?;
-    let contacts = colliders(&current, path, &settings.solve.contacts)?;
+    let contacts = crate::colliders(&current, path, &settings.solve.contacts)?;
     let before = fit::review(rest, initial, &contacts).map_err(input)?;
     let mut mesh = fit::settle(rest, initial, &contacts, &settings.solve).map_err(input)?;
     let delta: Vec<_> = mesh
@@ -302,7 +280,7 @@ pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
         stamp(&mut mesh, SETTLE.name, params);
     }
     let edited = insert_part(tree.clone(), key, mesh)?;
-    let actual = frame(&edited, corrected.as_ref())?;
+    let actual = crate::posed(&edited, corrected.as_ref())?;
     let after = fit::review(rest, part(&actual, path)?, &contacts).map_err(input)?;
     let mut receipt = Receipt::new(SETTLE.name, tree, &edited)
         .with("pose", corrected)
@@ -349,12 +327,12 @@ fn run_strip(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     if v.shape.len() != 1 {
         return Err(Error::Input(format!("v needs shape (N); got {:?}", v.shape)));
     }
-    crate::strip(&rows, &v.values).map(|part| crate::Out::Part(Box::new(part)))
+    crate::geometry::strip(&rows, &v.values).map(|part| crate::Out::Part(Box::new(part)))
 }
 
 fn run_profile(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let count: usize = args.json("count")?;
-    let values = crate::profile(&args.json("value")?, count)?;
+    let values = profile(&args.json("value")?, count)?;
     Ok(crate::Out::F32(crate::Array {
         values,
         shape: vec![count],

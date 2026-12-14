@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, labelled, overrides};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Error, bundled, input, part, view, view_through};
+use crate::{Error, bundled, input, part, render_recipe, render_through};
 
 pub const SPEC: OpSpec = op(
     "hair_review",
@@ -236,14 +236,14 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
         if request.views.is_none() {
             recipe.target = kata_view::Target::Part(crate::parse(path)?);
         }
-        let render = view(tree, recipe.clone(), &options, None)?;
+        let render = render_recipe(tree, recipe.clone(), &options, None)?;
         let mut entry = json!({"view":label, "features":features(&render)});
         let mut masks = BTreeMap::new();
         if let Some(reference) = request.reference {
             if !recipe.isolate {
                 recipe.target = kata_view::Target::Whole;
             }
-            let target = view_through(reference, recipe, &options, None, Some(&render.camera))?;
+            let target = render_through(reference, recipe, &options, None, Some(&render.camera))?;
             before.push(Tile::new(target.size, &target.color));
             let mut counts = BTreeMap::new();
             for (name, group) in request.features.into_iter().flatten() {

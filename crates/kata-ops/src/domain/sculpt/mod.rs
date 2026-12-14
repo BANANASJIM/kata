@@ -1,170 +1,16 @@
 //! A native detail stack lives above the source it modifies. Only changed rows need a rest copy.
 mod spec;
 
-use std::borrow::Cow;
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
+use kata_kernel::field::sculpt::Layer;
 pub use kata_kernel::field::sculpt::{Brush, Selection};
-use kata_kernel::field::sculpt::{Layer, offsets};
-use kata_lib::mesh::position_remap;
-use kata_model::{Column, Field, Mesh, PartTree, SemanticPath};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Edit, Error, deform, expression, input, parse, part, source::stamp};
+use crate::source::sculpt::{peel, read, replay};
+use kata_model::PartTree;
+
+use crate::reshape;
+use crate::{Edit, Error, input, parse, part};
 pub use spec::{LAYERS, SCULPT, SELECT};
-
-type Rest = BTreeMap<String, Vec<(usize, [f32; 3])>>;
-pub(crate) type Stacks = BTreeMap<SemanticPath, Vec<Layer>>;
-
-fn rest(before: &Mesh, after: &Mesh) -> Rest {
-    before
-        .fields()
-        .into_iter()
-        .zip(after.fields())
-        .filter_map(|((key, old), (_, new))| {
-            let (Field::Points(a), Field::Points(b)) = (old, new) else {
-                return None;
-            };
-            let rows: Vec<_> = a
-                .iter()
-                .copied()
-                .enumerate()
-                .filter(|(v, row)| row.map(f32::to_bits) != b[*v].map(f32::to_bits))
-                .collect();
-            (!rows.is_empty()).then_some((key, rows))
-        })
-        .collect()
-}
-
-fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
-    let mut put = |key: &str, rows: &mut Column<[f32; 3]>| -> Result<(), Error> {
-        if let Some(patch) = rest.remove(key) {
-            let rows = Arc::make_mut(rows);
-            for (v, p) in patch {
-                *rows
-                    .get_mut(v)
-                    .ok_or_else(|| input(format!("sculpt: missing {key} vertex {v}")))? = p;
-            }
-        }
-        Ok(())
-    };
-    put("positions", &mut mesh.positions)?;
-    if let Some(n) = &mut mesh.normals {
-        put("normals", n)?;
-    }
-    for (name, target) in &mut mesh.morphs {
-        put(&format!("morphs.{name}.positions"), &mut target.positions)?;
-        if let Some(n) = &mut target.normals {
-            put(&format!("morphs.{name}.normals"), n)?;
-        }
-    }
-    if !rest.is_empty() {
-        return Err(input(format!("sculpt: missing columns {:?}", rest.keys())));
-    }
-    Ok(())
-}
-
-// A subsequent expression_bind or attach can wrap the stack in another source.
-fn saved(mesh: &Mesh) -> Option<&Value> {
-    let source = mesh.source.as_ref()?;
-    let (mut op, mut params) = (source.op.as_str(), &source.params);
-    while op != SCULPT.name {
-        let on = params.get("on")?;
-        op = on.get("op")?.as_str()?;
-        params = on.get("params")?;
-    }
-    Some(params)
-}
-
-pub(crate) fn has_layers(mesh: &Mesh) -> bool {
-    saved(mesh).is_some()
-}
-
-fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
-    let Some(params) = saved(mesh) else {
-        return Ok(Vec::new());
-    };
-    let layers = Vec::<Layer>::deserialize(&params["layers"]).map_err(input)?;
-    for layer in &layers {
-        if layer.mask.iter().any(|&(v, _, _)| v >= mesh.positions.len()) {
-            return Err(input(format!(
-                "sculpt layer {} needs its original topology",
-                layer.name
-            )));
-        }
-    }
-    Ok(layers)
-}
-
-pub(crate) fn peel(tree: &PartTree) -> Result<(Cow<'_, PartTree>, Stacks), Error> {
-    let mut base = Cow::Borrowed(tree);
-    let mut stacks = Stacks::new();
-    for (path, mesh) in &tree.parts {
-        let Some(params) = saved(mesh) else { continue };
-        stacks.insert(path.clone(), read(mesh)?);
-        let mut source = json!(mesh.source);
-        let mut at = &mut source;
-        while at["op"] != SCULPT.name {
-            at = &mut at["params"]["on"];
-        }
-        *at = at["params"]["on"].take();
-        let clean = base.to_mut().parts.get_mut(path).expect("existing part");
-        clean.source = serde_json::from_value(source).map_err(input)?;
-        restore(clean, Rest::deserialize(&params["rest"]).map_err(input)?)?;
-    }
-    if !stacks.is_empty() {
-        expression::refresh(base.to_mut())?;
-    }
-    Ok((base, stacks))
-}
-
-// A bound part needs its driver's finished surface before its own details.
-// Let layer_bind do the actual rebuilding, once between successive depths.
-fn depth<'a>(tree: &'a PartTree, mut mesh: &'a Mesh) -> Result<usize, Error> {
-    let mut depth = 0;
-    while let Some(source) = mesh.source.as_ref().filter(|s| s.op == crate::layer::BIND.name) {
-        let driver = source.params["layer"]["driver"]
-            .as_str()
-            .ok_or_else(|| input("missing layer driver"))?;
-        mesh = part(tree, driver)?;
-        depth += 1;
-        if depth > tree.parts.len() {
-            return Err(input("cycle in layer drivers"));
-        }
-    }
-    Ok(depth)
-}
-
-pub(crate) fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
-    let mut by_depth = BTreeMap::new();
-    for path in stacks.keys() {
-        by_depth
-            .entry(depth(tree, &tree.parts[path])?)
-            .or_insert_with(Vec::new)
-            .push(path);
-    }
-    let mut transport = json!({});
-    for (depth, paths) in by_depth {
-        if depth > 0 {
-            expression::refresh(tree)?;
-        }
-        for path in paths {
-            let original = tree.parts[path].clone();
-            let rows = offsets(&original, &position_remap(&original.positions), &stacks[path])?;
-            if rows.iter().flatten().any(|&d| d != 0.) {
-                let arrays = deform::Displacements::from([(path.to_string(), rows)]);
-                transport[path.as_str()] = deform::displace_parts(tree, &arrays, deform::Transport::Surface, 1.)?;
-            }
-            let mesh = tree.parts.get_mut(path).expect("existing part");
-            let params = json!({"layers": stacks[path], "rest":rest(&original, mesh), "on": original.source});
-            stamp(mesh, SCULPT.name, params);
-        }
-    }
-    expression::refresh(tree)?;
-    Ok(transport)
-}
 
 pub fn soft_select(tree: &PartTree, path: &str, selection: &Selection) -> Result<Vec<f32>, Error> {
     let mesh = part(tree, path)?;
@@ -173,7 +19,7 @@ pub fn soft_select(tree: &PartTree, path: &str, selection: &Selection) -> Result
         layer.protect(&mut free);
     }
     let mut weights = vec![0.; free.len()];
-    for (v, w, _) in selection.select(tree, &parse(path)?, deform::TOOLS)? {
+    for (v, w, _) in selection.select(tree, &parse(path)?, reshape::TOOLS)? {
         weights[v] = w * free[v];
     }
     Ok(weights)
@@ -225,7 +71,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         }
     } else {
         let (selection, mask) = if let Some(selection) = change.selection {
-            let mask = selection.select(tree, &key, deform::TOOLS)?;
+            let mask = selection.select(tree, &key, reshape::TOOLS)?;
             (selection, mask)
         } else {
             let old = previous.expect("known layer");
@@ -252,8 +98,8 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     }
     let mut value = base.into_owned();
     let transport = replay(&mut value, &stacks)?;
-    let set = deform::control_set(None)?;
-    let mut receipt = deform::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
+    let set = reshape::control_set(None)?;
+    let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
     receipt.op = SCULPT.name;
     let mut folds = kata_kernel::fold::Samples::default();
     folds.displacement(key.clone());
