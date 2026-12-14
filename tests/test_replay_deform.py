@@ -35,6 +35,8 @@ def test_controls_and_field_replay_with_their_inputs_and_hand_layers(tmp_path: P
     dense = kata.revise(tuned, "sheet", LOFT, {"patch": {"rows": [0, 0.5, 1, 1.5, 2]}})
     assert dense.part("sheet").positions[7, 2] == pytest.approx(0.0065)
     assert dense.receipt["replay"]["rebuilt"] == [f"sheet:{LOFT}", KEY, "sheet:edit#2"]
+    assert dense.receipt["scope"]["rebuilt"] == dense.receipt["replay"]["rebuilt"]
+    assert dense.receipt["checks"][0] == moved.receipt["checks"][0] | {"step": KEY}
 
 
 def test_displacements_replay_in_order_or_explain_changed_sampling(tmp_path: Path) -> None:
@@ -52,6 +54,7 @@ def test_displacements_replay_in_order_or_explain_changed_sampling(tmp_path: Pat
     for mode in ("exact", False):
         shifted = kata.revise(loaded, "sheet", LOFT, change, dry_run=mode)
         assert "kata.deform" in shifted.receipt["replay"]["notes"][KEY]["blocked"]
+        assert shifted.receipt["scope"]["blocked"][KEY] == shifted.receipt["replay"]["notes"][KEY]["blocked"]
         assert any(KEY in warning and "topology" in warning for warning in shifted.receipt.warnings)
     shifted = kata.revise(loaded, "sheet", LOFT, change)
     np.testing.assert_array_equal(
@@ -66,9 +69,15 @@ def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -
     both = base.with_part("lining", base.part("sheet"))
     moved = kata.deform(both, lift(0.001) | {"parts": None})
     assert "multiple parts" in moved.receipt["blocked"][KEY]
+    assert moved.receipt["scope"]["blocked"] == moved.receipt["blocked"]
+    assert not moved.receipt["scope"]["parts"]["sheet"]["step"]["replayable"]
+    assert moved.receipt["next"]["inputs"] == ["original"]
+    assert moved.receipt["next"] == moved.receipt.to_dict()["next"]
+    assert moved.receipt["next"]["args"] == moved.receipt["repeat"]["args"]
     loaded = reload(moved.value, tmp_path)
     plan = kata.revise(loaded, "sheet", LOFT, {}, dry_run=True)
     assert KEY in plan.receipt["impact"]["kept"]
+    assert "multiple parts" in plan.receipt["scope"]["blocked"][KEY]
     assert any(KEY in reason and "kata.deform" in reason for reason in plan.receipt.warnings)
     kept = kata.revise(loaded, "sheet", LOFT, {"patch": {"columns": [0, 2]}})
     assert KEY in kept.receipt["replay"]["kept"]

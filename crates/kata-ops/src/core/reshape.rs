@@ -119,6 +119,18 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     apply(tree, &base, request, set, Some(&stacks))
 }
 
+fn report_guard(receipt: &mut Receipt, folds: &kata_kernel::fold::Report) {
+    receipt.warnings.extend(crate::receipt::folded(folds));
+    receipt.readings.effect("strength", 1., folds.factor, "ratio");
+    receipt.readings.check(
+        "requested without folds",
+        crate::receipt::Status::tested(folds.requested.is_none()),
+        true,
+        folds.requested.is_none(),
+        "bool",
+    );
+}
+
 fn apply(
     tree: &PartTree,
     base: &PartTree,
@@ -176,15 +188,12 @@ fn apply(
             ));
         }
     }
-    if !blocked.is_empty() {
-        receipt = receipt.with("blocked", blocked).with(
-            "next",
-            json!({"op":"deform", "on":"pre-deform character", "args":record::params(request, set)}),
-        );
+    if stacks.is_some() {
+        record::annotate(&mut receipt, request, set, blocked);
     }
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());
-    receipt.warnings.extend(crate::receipt::folded(&folds));
+    report_guard(&mut receipt, &folds);
     if !info.joint_skin_mismatch.is_empty() {
         receipt.warnings.push(format!(
             "joints that left their skin by more than tolerance: {} (see joint_skin_mismatch)",

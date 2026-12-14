@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_lib::strip::Profile;
@@ -117,7 +117,7 @@ impl Style {
         Ok(())
     }
 
-    pub(super) fn relayout(&mut self, layout: &Relayout) -> Result<(), String> {
+    pub(super) fn relayout(&mut self, layout: &Relayout, requested: &mut BTreeSet<Id>) -> Result<(), String> {
         let mut proposed = layout.locks.clone();
         Mass::expand(&layout.masses, &self.scalp, &mut proposed)?;
         if let Some(fan) = &layout.fan {
@@ -125,6 +125,7 @@ impl Style {
                 proposed.entry(Fan::name(i)).or_insert(fan.lock(&self.scalp, i)?);
             }
         }
+        requested.extend(proposed.keys().cloned());
         proposed.retain(|id, _| self.locks.get(id).is_none_or(|lock| !lock.frozen));
         for (name, candidate) in &proposed {
             let old = self

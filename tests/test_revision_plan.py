@@ -37,9 +37,11 @@ def test_plan_names_lost_edits_on_material_grid_and_lining(*, shell: bool) -> No
     edit = impact["would_rebuild"][-1]
     assert impact["edits"] == {edit: 2}
     assert impact["invalidated"] == {edit: [int(part.point_ids[-13])]}
+    assert plan.receipt["scope"]["invalidated"] == exact.receipt["scope"]["invalidated"] == impact["invalidated"]
     assert exact.receipt["orphans"] == 1
     assert not impact["unknown_edits"]
     held = kata.revise(hand, "sheet", STEP, changes, freeze={"ids": [int(part.point_ids[12])]}, dry_run=True)
+    assert held.receipt["next"]["op"] == "recipe"
     assert "missing frozen point" in held.receipt["impact"]["conflicts"][0]
 
 
@@ -59,6 +61,7 @@ def test_plan_follows_curve_readers_and_reports_masking_and_bad_inputs() -> None
     assert impact["would_rebuild"] == exact.receipt["replay"]["rebuilt"]
     assert impact["kept"] == ["sheet:" + shell]
     assert impact["masked"] == {"sheet:" + shell: [KEY]}
+    assert plan.receipt["scope"]["masked"] == exact.receipt["scope"]["masked"] == impact["masked"]
     coarse = impact["coarse"][KEY]
     assert coarse["rows"] == coarse["columns"] == [0, 0.5, 1]
     assert len(coarse["positions"]) == 9

@@ -190,8 +190,12 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         edited = replay::reapply(edited, &key, &prior, edits, &mut receipt)?;
     }
     crate::recipe::layer::refresh_from(&mut edited, &key)?;
-    receipt.diff = crate::diff(tree, &edited);
+    receipt.refresh(tree, &edited);
     let fit = assembly.measures(&draft, &edited.parts[&key]).map_err(input)?;
+    let selected = built.active.iter().filter(|&&v| v).count();
+    receipt
+        .readings
+        .effect("selected samples", Value::Null, selected, "samples");
     let mut receipt = receipt
         .with("charts", assembly.layout)
         .with("construction", assembly.construction)
@@ -200,7 +204,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         .with("sewing_backend", built.sewing_backend)
         .with("fit", fit)
         .with("backend", built.backend)
-        .with("selected", built.active.iter().filter(|&&v| v).count())
+        .with("selected", selected)
         .with("last_step_m", built.last_step_m);
     if let Some(old) = tree.parts.get(&key) {
         if old.joints.is_some() && part(&edited, path)?.joints.is_none() {
@@ -218,7 +222,9 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
 }
 
 pub fn drape(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
-    build(tree, path, raw, &DRAPE, None)
+    let mut result = build(tree, path, raw, &DRAPE, None)?;
+    result.receipt.repeat_with(json!({"path":path,"pattern":raw}));
+    Ok(result)
 }
 
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
@@ -250,7 +256,9 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
             fold_patch,
         })
     };
-    build(tree, path, &pattern, &EDIT, region.as_ref())
+    let mut result = build(tree, path, &pattern, &EDIT, region.as_ref())?;
+    result.receipt.repeat_with(json!({"path":path,"edit":raw}));
+    Ok(result)
 }
 
 #[derive(Deserialize)]

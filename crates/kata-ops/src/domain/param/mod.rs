@@ -298,7 +298,7 @@ pub fn spec(file: &Path, tree: Option<&PartTree>) -> Result<Value, Error> {
 fn with_next(mut edit: Edit, file: &Path, poses: &[Pose]) -> Edit {
     if let Some(template) = file.to_str() {
         let args = json!({"template":template, "params":edit.receipt.extras["params"], "poses":poses});
-        edit.receipt = edit.receipt.with("next", json!({"op":TUNE.name,"args":args}));
+        edit.receipt.next = json!({"op":TUNE.name,"inputs":["candidate"],"args":args});
     }
     edit
 }

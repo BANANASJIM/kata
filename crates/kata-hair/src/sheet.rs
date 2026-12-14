@@ -238,8 +238,9 @@ impl Style {
         let mut style = self.clone();
         style.material.clone_from(&mesh.material);
         style.layer = mesh.layer;
-        style.edit(batch)?;
-        let built = style.build(skeleton, Some((self, mesh)))?;
+        let requested = style.edit(batch)?;
+        let mut built = style.build(skeleton, Some((self, mesh)))?;
+        built.requested = requested;
         Ok((style, built))
     }
 
@@ -389,6 +390,7 @@ impl Style {
             mesh,
             charts,
             inner,
+            requested: self.locks.keys().cloned().collect(),
             rebuilt,
         })
     }
@@ -398,5 +400,6 @@ pub struct Built {
     pub mesh: Mesh,
     pub charts: Layout,
     pub inner: Layout,
+    pub requested: BTreeSet<Id>,
     pub rebuilt: BTreeSet<Id>,
 }

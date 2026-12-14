@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+mod scope;
+mod summary;
 
 use kata_model::{Diff, PartTree};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// How a receipt or report says the call used the character's own mapping.
@@ -13,12 +13,106 @@ const SHOWN: usize = 6;
 /// Decimal places of measures in a summary.
 pub const DIGITS: usize = 4;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    #[default]
+    Candidate,
+    Plan,
+    Coarse,
+    Exact,
+    Report,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pass,
+    Fail,
+    Unknown,
+}
+
+impl Status {
+    #[must_use]
+    pub const fn tested(pass: bool) -> Self {
+        if pass { Self::Pass } else { Self::Fail }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reading {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    step: Option<String>,
+    name: String,
+    requested: Value,
+    actual: Value,
+    unit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<Status>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Readings {
+    pub effects: Vec<Reading>,
+    pub checks: Vec<Reading>,
+}
+
+impl Readings {
+    pub fn effect(&mut self, name: &str, requested: impl Serialize, actual: impl Serialize, unit: &str) {
+        self.effects.push(Reading {
+            name: name.into(),
+            step: None,
+            requested: json!(requested),
+            actual: json!(actual),
+            unit: unit.into(),
+            status: None,
+        });
+    }
+
+    pub fn check(
+        &mut self,
+        name: &str,
+        status: Status,
+        requested: impl Serialize,
+        actual: impl Serialize,
+        unit: &'static str,
+    ) {
+        self.checks.push(Reading {
+            name: name.into(),
+            step: None,
+            requested: json!(requested),
+            actual: json!(actual),
+            unit: unit.into(),
+            status: Some(status),
+        });
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.effects.is_empty() && self.checks.is_empty()
+    }
+
+    pub fn include(&mut self, step: &str, mut rows: Self) {
+        for row in rows.effects.iter_mut().chain(&mut rows.checks) {
+            row.step = Some(step.into());
+        }
+        self.effects.extend(rows.effects);
+        self.checks.extend(rows.checks);
+    }
+}
+
 /// What one op did to a character, in the same shape for every op that returns one.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Receipt {
     pub op: &'static str,
     /// Field paths created, changed bit for bit, or removed, as `kata.diff` gives them.
     pub diff: Diff,
+    pub mode: Mode,
+    pub scope: scope::Scope,
+    #[serde(flatten)]
+    pub readings: Readings,
+    pub repeat: Value,
+    pub preview: Value,
+    pub next: Value,
     /// Values the op chose because the call gave none.
     pub defaults: Vec<String>,
     /// What the result could not keep.
@@ -42,11 +136,43 @@ pub struct Edit {
 impl Receipt {
     #[must_use]
     pub fn new(op: &'static str, before: &PartTree, after: &PartTree) -> Self {
-        Self {
-            op,
-            diff: crate::diff(before, after),
-            ..Self::default()
+        let mut receipt = Self { op, ..Self::default() };
+        receipt.refresh(before, after);
+        receipt
+    }
+
+    pub fn refresh(&mut self, before: &PartTree, after: &PartTree) {
+        self.diff = crate::diff(before, after);
+        self.scope.parts = scope::measure(&self.diff, before, after);
+        let changed = !self.diff.created.is_empty() || !self.diff.removed.is_empty() || !self.diff.changed.is_empty();
+        self.preview = if !changed || (before.parts.is_empty() && after.parts.is_empty()) {
+            Value::Null
+        } else {
+            let mut plan = json!({"framing":"union"});
+            if !self.scope.parts.is_empty() {
+                plan["parts"] = json!(self.scope.parts.keys().collect::<Vec<_>>());
+            }
+            plan
+        };
+        self.next = if self.preview.is_null() {
+            Value::Null
+        } else {
+            json!({"op":crate::review::REVIEW_NAME,"inputs":["candidate","original"],"args":{"plan":self.preview}})
+        };
+    }
+
+    #[must_use]
+    pub fn replay_notes(&self, mut notes: Value) -> Value {
+        if !self.readings.is_empty() {
+            notes["readings"] = json!(self.readings);
+            notes["warnings"] = json!(self.warnings);
         }
+        notes
+    }
+
+    pub fn repeat_with(&mut self, args: Value) {
+        self.repeat = json!({"op":self.op,"inputs":["original"]});
+        self.repeat["args"] = args;
     }
 
     #[must_use]
@@ -59,36 +185,6 @@ impl Receipt {
     pub const fn into_edit(self, value: PartTree) -> Edit {
         Edit { value, receipt: self }
     }
-
-    /// A few lines an agent can read at a glance; the receipt's fields hold the rest.
-    #[must_use]
-    pub fn summary(&self) -> String {
-        let mut out = format!("{}: {}", self.op, changes(&self.diff));
-        for (name, change) in self.measures.iter().take(SHOWN) {
-            let _ = write!(out, "\n  measure {name} {}", measure(change));
-        }
-        if self.measures.len() > SHOWN {
-            let _ = write!(out, "\n  +{} more measures", self.measures.len() - SHOWN);
-        }
-        for (label, items) in [
-            ("warnings", &self.warnings),
-            ("losses", &self.losses),
-            ("defaults", &self.defaults),
-        ] {
-            if items.is_empty() {
-                continue;
-            }
-            let _ = write!(
-                out,
-                "\n{label}: {}",
-                items.iter().take(SHOWN).cloned().collect::<Vec<_>>().join("; ")
-            );
-            if items.len() > SHOWN {
-                let _ = write!(out, "; +{} more", items.len() - SHOWN);
-            }
-        }
-        out
-    }
 }
 
 /// A warning when a fold guard scaled the edit down.
@@ -100,47 +196,4 @@ pub fn folded(report: &kata_kernel::fold::Report) -> Option<String> {
             report.factor, report.backtracks
         )
     })
-}
-
-fn changes(diff: &Diff) -> String {
-    let mut groups: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (mark, paths) in [("+", &diff.created), ("", &diff.changed), ("-", &diff.removed)] {
-        for path in paths {
-            let (group, field) = path.split_once('/').unwrap_or((path, ""));
-            groups.entry(group).or_default().push(format!("{mark}{field}"));
-        }
-    }
-    if groups.is_empty() {
-        return "nothing changed".to_owned();
-    }
-    groups
-        .into_iter()
-        .map(|(group, mut fields)| {
-            let more = fields.len().saturating_sub(SHOWN);
-            fields.truncate(SHOWN);
-            let tail = if more > 0 { format!(" +{more}") } else { String::new() };
-            format!("{group} ({}{tail})", fields.join(", "))
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-fn number(value: &Value) -> Option<Vec<f64>> {
-    match value {
-        Value::Number(number) => number.as_f64().map(|x| vec![x]),
-        Value::Array(items) => items.iter().map(Value::as_f64).collect(),
-        _ => None,
-    }
-}
-
-fn measure(change: &Value) -> String {
-    let pair = change.as_array().filter(|pair| pair.len() == 2);
-    let Some((was, now)) = pair.and_then(|pair| Some((number(&pair[0])?, number(&pair[1])?))) else {
-        return change.to_string();
-    };
-    if let ([was], [now]) = (was.as_slice(), now.as_slice()) {
-        return format!("{was:.DIGITS$} -> {now:.DIGITS$} ({:+.DIGITS$})", now - was);
-    }
-    let moved = was.iter().zip(&now).map(|(a, b)| (b - a).powi(2)).sum::<f64>().sqrt();
-    format!("moved {moved:.DIGITS$}")
 }

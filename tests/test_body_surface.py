@@ -106,6 +106,16 @@ def test_surface_revise_folds_sparse_controls_into_layers_and_checks_version() -
     controls = {"rib.angle": 11.0, "waist.oblique": 5.0}
     changed = kata.revise(surface, "body.skin", "body_surface#1", {"controls": controls})
     assert changed.receipt["now"]["layers"] == [*layers, controls]
+    assert surface.receipt["repeat"]["args"] == {"layers": layers}
+    effects = {row["name"]: row for row in changed.receipt["effects"]}
+    assert effects["body_surface#1"]["actual"] == {"controls": controls}
+    assert effects["rib.angle"] == {
+        "step": "body.skin:body_surface#1",
+        "name": "rib.angle",
+        "unit": "deg",
+        "requested": 11,
+        "actual": 11,
+    }
     assert not kata.diff(changed, kata.body_surface(base, layers=[*layers, controls])).changed
     reset = kata.revise(changed, "body.skin", "body_surface#1", {"layers": None})
     assert not kata.diff(reset, kata.body_surface(base)).changed
@@ -139,6 +149,8 @@ def test_body_generator_and_legacy_surface_name_the_missing_input_and_rebuild_pa
         assert "body.generate" in row["blocked"]
         preview = kata.revise(character, "body.skin", row["step"], changes, dry_run=True)
         assert any("body.generate" in warning for warning in preview.receipt["warnings"])
+        assert "body.generate" in preview.receipt["scope"]["blocked"]["body.skin:" + row["step"]]
+        assert preview.receipt["next"]["op"] == "recipe"
         for mode in ("exact", False):
             with pytest.raises(kata.KataError, match=r"body\.generate"):
                 kata.revise(character, "body.skin", row["step"], changes, dry_run=mode)

@@ -98,12 +98,15 @@ def test_external_template_recovery_survives_reload_and_retains_detail(tmp_path:
         patch = {"params": {"width": 0.75}}
         plan = kata.revise(loaded, "body.skin", row["step"], patch, dry_run=True)
         assert any(key in message and "param_tune" in message for message in plan.receipt["impact"]["conflicts"])
-        assert plan.receipt["next"] == {"op": "recipe", "args": {"path": "body.skin"}}
+        assert plan.receipt["next"] == {"op": "recipe", "inputs": ["original"], "args": {"path": "body.skin"}}
+        assert key in plan.receipt["scope"]["blocked"]["body.skin:" + row["step"]]
         for change in (patch, {}):
             with pytest.raises(kata.KataError, match="param_tune"):
                 kata.revise(loaded, "body.skin", row["step"], change, dry_run="exact")
         next_step = shape.receipt["next"]
         assert next_step["op"] == "param_tune"
+        assert next_step["inputs"] == ["candidate"]
+        assert next_step == shape.receipt.to_dict()["next"]
         tuned = kata.param_tune(loaded, **(next_step["args"] | patch))
         np.testing.assert_array_equal(tuned.part("body.skin").positions, [[0, 0, 0], [1.5, 0, 0], [0, 1.125, 0]])
 

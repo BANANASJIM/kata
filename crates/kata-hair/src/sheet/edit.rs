@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -131,10 +131,12 @@ impl Style {
         }
     }
 
-    pub fn edit(&mut self, batch: &Batch) -> Result<(), String> {
+    pub fn edit(&mut self, batch: &Batch) -> Result<BTreeSet<Id>, String> {
+        let mut requested = BTreeSet::new();
         self.validate()?;
         for edit in &batch.edits {
             let id = &edit.id;
+            requested.insert(id.clone());
             let lock = self
                 .locks
                 .get_mut(id)
@@ -151,8 +153,8 @@ impl Style {
             self.share(Some(id), None);
         }
         if let Some(layout) = &batch.relayout {
-            self.relayout(layout)?;
+            self.relayout(layout, &mut requested)?;
         }
-        Ok(())
+        Ok(requested)
     }
 }

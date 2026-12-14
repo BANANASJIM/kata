@@ -154,6 +154,6 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
         receipt.defaults.extend_from_slice(&step.defaults);
     }
     receipt.op = RECIPE.name;
-    receipt.diff = crate::diff(tree, &value);
+    receipt.refresh(tree, &value);
     Ok(receipt.with("steps", steps).with("ranges", after).into_edit(value))
 }

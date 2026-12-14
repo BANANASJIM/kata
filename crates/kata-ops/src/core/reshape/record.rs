@@ -27,12 +27,27 @@ struct Inputs {
     mapping: Option<Mapping>,
 }
 
-pub(super) fn params(request: &Request, set: &ControlSet) -> Value {
+fn params(request: &Request, set: &ControlSet) -> Value {
     json!({
         "field": request.field, "controls": request.controls,
         "control_set": (!set.bundled).then_some(set), "mapping": request.mapping,
         "displacements": request.displacements, "transport": request.transport,
     })
+}
+
+pub(super) fn annotate(
+    receipt: &mut crate::Receipt,
+    request: &Request,
+    set: &ControlSet,
+    blocked: BTreeMap<String, String>,
+) {
+    receipt.repeat_with(params(request, set));
+    if !blocked.is_empty() {
+        receipt.extras.insert("blocked".into(), json!(blocked));
+        receipt.scope.blocked = blocked;
+        receipt.next = receipt.repeat.clone();
+        receipt.next["on"] = json!("pre-deform character");
+    }
 }
 
 fn reads(step: &Step) -> Vec<SemanticPath> {
@@ -159,10 +174,9 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
     }
     let mut ran = Ran::from(result.value.parts.remove(path).expect("deformed mesh"));
     expression::refresh_mesh(&mut ran.mesh)?;
-    ran.notes = json!({
+    ran.notes = result.receipt.replay_notes(json!({
         "folds": result.receipt.extras["folds"],
-        "warnings": result.receipt.warnings,
         "transport": result.receipt.extras.get("transport"),
-    });
+    }));
     Ok(ran)
 }

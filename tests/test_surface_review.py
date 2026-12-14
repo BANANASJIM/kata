@@ -181,3 +181,9 @@ def test_kept_fit_rechecks_pins_lines_and_clearance_on_final_geometry() -> None:
     assert groups["fixed"]["max_mm"] == pytest.approx(0.1, abs=1e-6)
     assert groups["slides.0"]["max_mm"] == pytest.approx(0.1, abs=1e-6)
     assert groups["separate"]["violated"] > 0
+    checks = {c["name"]: c for c in revision.receipt["checks"]}
+    for group in ("fixed", "slides.0", "separate"):
+        row = checks[f"patch:{fit['step']}/{group}"]
+        assert row["status"] == "fail"
+        assert row["unit"] == "mm"
+        assert row["actual"] == groups[group]["max_mm"]

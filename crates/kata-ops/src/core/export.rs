@@ -88,6 +88,7 @@ pub fn export_receipt(
 ) -> Result<(Vec<u8>, Receipt), Error> {
     let (bytes, manifest) = export(tree, profile, mapping, meta)?;
     let mut receipt = Receipt::new("export", tree, tree);
+    receipt.mode = crate::receipt::Mode::Report;
     for entry in &manifest {
         let line = format!("{}: {}", entry.subject, entry.note);
         match entry.kind {

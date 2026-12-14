@@ -100,7 +100,8 @@ pub fn relink_textures(tree: &PartTree, mut manifest: TextureManifest, root: &Pa
             "{} missing images: correct the URIs or root in receipt['next']['args'] and retry",
             missing.len()
         ));
-        receipt = receipt.with("next", relink_step(&manifest, &root));
+        receipt.next = relink_step(&manifest, &root);
+        receipt.next["inputs"] = serde_json::json!(["candidate"]);
     }
     Ok(receipt.into_edit(value))
 }

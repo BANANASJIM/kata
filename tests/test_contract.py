@@ -91,7 +91,7 @@ def test_an_edit_is_the_character_its_value_and_its_receipt(sample_glb: Path) ->
     assert receipt["diff"]["changed"] == receipt.diff.changed
     assert "skeleton (rotations" in receipt.summary()
     assert str(receipt) == receipt.summary()
-    assert receipt == receipt.to_dict() == dict(receipt.items())
+    assert receipt == receipt.to_dict() == dict(receipt.items()) == dict(receipt)
     assert list(receipt) == list(receipt.keys())
     assert len(receipt) == len(receipt.to_dict())
     with pytest.raises(KeyError, match="receipt has no moved; keys: op, diff"):

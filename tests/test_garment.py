@@ -278,6 +278,11 @@ def test_local_boundary_survives_replay_on_both_walls_and_can_move(tmp_path: Pat
     for edit in (applied, revised):
         held = edit.receipt["replay"]["notes"]["dress:garment_drape#0"]["frozen"]
         assert held["held"] == frozen.sum()
+        check = next(c for c in edit.receipt["checks"] if c["name"] == "frozen points")
+        assert check["status"] == "pass"
+        assert check["actual"] == frozen.sum()
+        selected = next(row for row in edit.receipt["effects"] if row["name"] == "selected samples")
+        assert selected["actual"] == applied.receipt["selected"]
         np.testing.assert_array_equal(edit.part("dress").positions[frozen], base.part("dress").positions[frozen])
     assert np.any(revised.part("dress").positions != loaded.part("dress").positions)
     changed = kata.garment_edit(revised, "dress", {"local": {"panel": "sleeve"}})

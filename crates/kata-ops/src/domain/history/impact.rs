@@ -17,6 +17,8 @@ struct Impact {
     kept: Vec<String>,
     masked: BTreeMap<String, Vec<String>>,
     conflicts: Vec<String>,
+    #[serde(skip)]
+    blocked: BTreeMap<String, String>,
     invalidated: BTreeMap<String, Vec<u64>>,
     transfers: BTreeMap<String, Value>,
     unknown_edits: BTreeMap<String, Vec<u64>>,
@@ -153,6 +155,11 @@ impl Impact {
         }
     }
 
+    fn block(&mut self, key: &str, reason: String) {
+        self.conflicts.push(format!("{key}: {reason}"));
+        self.blocked.insert(key.into(), reason);
+    }
+
     fn runs(&mut self, key: &str, step: &Step, begin: usize) -> bool {
         let kept = step.freeze == Freeze::Whole(true) || replay::passes(step);
         if (kept || !step.freeze.is_off()) && begin < self.would_rebuild.len() {
@@ -163,7 +170,7 @@ impl Impact {
         }
         let available = replay::available(step).is_some();
         if !(available || kept && step.op == edit::BASE) {
-            self.conflicts.push(format!("{key}: {}", replay::reason(step)));
+            self.block(key, replay::reason(step));
         }
         !kept && available
     }
@@ -189,7 +196,7 @@ impl Impact {
             if index == start
                 && let Some(why) = replay::missing_input(mesh, index)
             {
-                self.conflicts.push(format!("{key}: {why}"));
+                self.block(&key, why.into());
                 continue;
             }
             if !self.runs(&key, step, begin) {
@@ -247,6 +254,53 @@ impl Impact {
     }
 }
 
+impl Impact {
+    fn annotate(self, receipt: &mut Receipt, path: &str, coarse: bool) {
+        for label in &self.recheck {
+            receipt.readings.check(
+                label,
+                crate::receipt::Status::Unknown,
+                Value::Null,
+                Value::Null,
+                "pending",
+            );
+        }
+        if !self.conflicts.is_empty() {
+            super::inspect(receipt, path);
+        }
+        receipt.warnings = self.conflicts;
+        for (step, transfer) in &self.transfers {
+            if let Some(how) = transfer["recovery"].as_str() {
+                receipt.warnings.push(format!("{step}: check dry_run='exact'. {how}"));
+            }
+        }
+        for key in self
+            .unknown_edits
+            .keys()
+            .filter(|key| self.transfers.contains_key(*key))
+        {
+            receipt.warnings.push(format!(
+                "{key}: material stations unresolved, use dry_run='exact' to check orphans"
+            ));
+        }
+        for (step, ids) in &self.invalidated {
+            receipt.warnings.push(format!(
+                "{step}: {} edits would be orphaned. Restore their samples or inspect dry_run='exact'",
+                ids.len()
+            ));
+        }
+        if coarse && self.coarse.is_empty() {
+            receipt.warnings.push("no curve-built patch to preview".into());
+        }
+        receipt.scope.blocked = self.blocked;
+        receipt.scope.rebuilt = self.would_rebuild;
+        receipt.scope.kept = self.kept;
+        receipt.scope.masked = self.masked;
+        receipt.scope.unknown_edits = self.unknown_edits;
+        receipt.scope.invalidated = self.invalidated;
+    }
+}
+
 pub(super) fn preview(
     tree: &PartTree,
     path: &str,
@@ -262,18 +316,17 @@ pub(super) fn preview(
     let mesh = part(tree, path)?;
     let index = replay::find(mesh, path, name)?;
     let old = &mesh.recipe[index];
-    let next = if replay::available(old).is_none() || replay::missing_input(mesh, index).is_some() {
-        json!({"op":super::RECIPE.name, "args":{"path":path}})
-    } else {
-        super::revision(path, name, changes, freeze.as_ref(), "exact")
-    };
+    let next = super::revision(path, name, changes, freeze.as_ref(), "exact");
+    let mode = stride.map_or(Value::Bool(true), |n| json!({"stride":n}));
+    let repeat = super::revision(path, name, changes, freeze.as_ref(), mode);
     let proposed = replay::prepare(old, changes, freeze).map_err(|e| input(format!("{path}:{name}: {e}")))?;
     let reads = replay::reads(&proposed);
     let mut impact = Impact::default();
     if old.op == edit::BASE && old.params != proposed.params {
-        impact
-            .conflicts
-            .push(format!("{path}:{name} cannot run again. {}", replay::reason(old)));
+        impact.block(
+            &format!("{path}:{name}"),
+            format!("cannot run again. {}", replay::reason(old)),
+        );
     }
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
@@ -290,11 +343,17 @@ pub(super) fn preview(
     let proposed = &draft.parts[&key].recipe[index];
     let mut receipt = Receipt {
         op: super::REVISE.name,
+        mode: if stride.is_some() {
+            crate::receipt::Mode::Coarse
+        } else {
+            crate::receipt::Mode::Plan
+        },
+        next,
+        repeat,
         ..Receipt::default()
     }
     .with("step", name)
     .with("dry_run", true)
-    .with("next", next)
     .with("changes", changes)
     .with("stride", stride)
     .with("freeze", &proposed.freeze)
@@ -303,29 +362,10 @@ pub(super) fn preview(
     .with("evaluation", if stride.is_some() { "coarse_patches" } else { "plan" })
     .with("constraints", Value::Null)
     .with("orphans", Value::Null);
-    receipt.warnings = impact.conflicts;
-    for (step, transfer) in &impact.transfers {
-        if let Some(how) = transfer["recovery"].as_str() {
-            receipt.warnings.push(format!("{step}: check dry_run='exact'. {how}"));
-        }
+    if replay::available(old).is_none() {
+        super::inspect(&mut receipt, path);
     }
-    for key in impact
-        .unknown_edits
-        .keys()
-        .filter(|key| impact.transfers.contains_key(*key))
-    {
-        receipt.warnings.push(format!(
-            "{key}: material stations unresolved, use dry_run='exact' to check orphans"
-        ));
-    }
-    for (step, ids) in &impact.invalidated {
-        receipt.warnings.push(format!(
-            "{step}: {} edits would be orphaned. Restore their samples or inspect dry_run='exact'",
-            ids.len()
-        ));
-    }
-    if stride.is_some() && impact.coarse.is_empty() {
-        receipt.warnings.push("no curve-built patch to preview".into());
-    }
+    impact.annotate(&mut receipt, path, stride.is_some());
+    super::describe(&mut receipt, path, name, changes, None);
     Ok(receipt.into_edit(tree.clone()))
 }

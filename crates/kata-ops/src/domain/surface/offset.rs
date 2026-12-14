@@ -57,7 +57,30 @@ fn apply(args: &Args<'_>, op: &'static str, mut params: Value) -> Result<Out, Er
     let index = recipe.len() - 1;
     let mut receipt = Receipt::new(op, tree, &value).with("step", recipe[index].name(index));
     report.annotate(&mut receipt);
+    let step = &recipe[index];
+    let mut args = step.params.clone();
+    args["path"] = json!(path);
+    receipt.repeat_with(args);
     Ok(Out::edit(receipt.into_edit(value)))
+}
+
+fn readings(note: &Value) -> crate::receipt::Readings {
+    let mut rows = crate::receipt::Readings::default();
+    let gap = &note["front_to_offset"]["worst"];
+    rows.effect("worst front separation", &gap["requested_mm"], &gap["actual_mm"], "mm");
+    for field in ["flipped", "collapsed"] {
+        let count = note[field].as_array().expect("triangle indices").len();
+        rows.check(field, crate::receipt::Status::tested(count == 0), 0, count, "triangles");
+    }
+    let crossings = &note["crossings"]["count"];
+    rows.check(
+        "crossings",
+        crate::receipt::Status::tested(crossings == 0),
+        0,
+        crossings,
+        "pairs",
+    );
+    rows
 }
 
 fn normal(points: &[[f32; 3]], tri: [u32; 3]) -> DVec3 {
@@ -262,6 +285,7 @@ pub(super) fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Resu
     if solid {
         notes["limit"] = limit_thickness(&mesh).map_err(input)?;
     }
+    notes["readings"] = json!(readings(&notes));
     Ok(Ran {
         mesh,
         notes,

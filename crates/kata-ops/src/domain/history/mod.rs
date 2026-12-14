@@ -36,7 +36,7 @@ pub const REVISE: OpSpec = op(
      inherit bilinear displacements on that wall. Isolated edits stay on their exact points. Check impact.invalidated for predicted orphans. Local fields \
      replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
      paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \
-     under masked. Dry runs return the original character. Follow receipt.next with the same character to preview, apply or inspect a blocked step. Only exact dry runs measure what \
+     under masked. Dry runs return the original character. receipt['next'] lists positional inputs (original or candidate) and keyword args to inspect, continue or review. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
         CHARACTER,
@@ -129,9 +129,59 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
 }
 
 fn revision(path: &str, step: &str, changes: &Value, freeze: Option<&Freeze>, dry_run: impl serde::Serialize) -> Value {
-    json!({"op": REVISE.name, "args": {
+    json!({"op": REVISE.name, "inputs":["original"], "args": {
         "path":path, "step":step, "params":changes, "freeze":freeze, "dry_run":dry_run
     }})
+}
+
+// Return only the requested leaves of a resolved recipe, which may contain entire meshes.
+fn selected(patch: &Value, resolved: &Value, notes: &Value) -> Value {
+    match patch {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        selected(v, resolved.get(k).unwrap_or_else(|| &notes[k]), &Value::Null),
+                    )
+                })
+                .collect(),
+        ),
+        _ => resolved.clone(),
+    }
+}
+
+fn inspect(receipt: &mut Receipt, path: &str) {
+    let role = if receipt.mode == crate::receipt::Mode::Candidate {
+        "candidate"
+    } else {
+        "original"
+    };
+    receipt.next = json!({"op": RECIPE.name, "inputs":[role], "args":{"path":path}});
+}
+
+fn describe(receipt: &mut Receipt, path: &str, name: &str, changes: &Value, resolved: Option<&Step>) {
+    let freeze = &receipt.repeat["args"]["freeze"];
+    if !freeze.is_null() {
+        receipt
+            .readings
+            .effect("freeze", freeze, resolved.map(|s| &s.freeze), "selection");
+    }
+    if changes != &json!({}) {
+        let key = format!("{path}:{name}");
+        let kept = receipt.scope.kept.contains(&key);
+        if kept && !receipt.scope.blocked.contains_key(&key) {
+            let reason = "kept output prevents evaluating the new parameters. Inspect the recipe and use freeze=False to rerun a frozen step";
+            receipt.scope.blocked.insert(key.clone(), reason.into());
+            receipt.warnings.push(format!("{key}: {reason}"));
+            inspect(receipt, path);
+        }
+        let actual = resolved.filter(|_| !receipt.scope.blocked.contains_key(&key)).map(|s| {
+            let notes = &receipt.extras["replay"]["notes"][&key];
+            selected(changes, &s.params, notes)
+        });
+        receipt.readings.effect(name, changes, actual, "parameters");
+    }
 }
 
 pub fn revise_edit(
@@ -142,21 +192,31 @@ pub fn revise_edit(
     freeze: Option<Freeze>,
     exact_preview: bool,
 ) -> Result<Edit, Error> {
-    let apply = exact_preview.then(|| revision(path, step, changes, freeze.as_ref(), false));
+    let mut repeat = revision(path, step, changes, freeze.as_ref(), false);
+    if exact_preview {
+        repeat["args"]["dry_run"] = json!("exact");
+    }
     let (value, report, was) = revise(tree, path, step, changes, freeze)?;
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
-    let now = value.parts[&parse(path)?].recipe[index].params.clone();
+    let resolved = &value.parts[&parse(path)?].recipe[index];
+    let now = &resolved.params;
     let mut receipt = Receipt::new(REVISE.name, tree, &value);
     report.annotate(&mut receipt);
+    receipt.repeat = repeat;
+    if exact_preview {
+        receipt.mode = crate::receipt::Mode::Exact;
+        receipt.preview = Value::Null;
+        receipt.next = receipt.repeat.clone();
+        receipt.next["args"]["dry_run"] = json!(false);
+    }
+    describe(&mut receipt, path, step, changes, Some(resolved));
     receipt = receipt
         .with("step", step)
         .with("was", was)
         .with("now", now)
         .with("dry_run", exact_preview);
     if !receipt.warnings.is_empty() {
-        receipt = receipt.with("next", json!({"op": RECIPE.name, "args": {"path":path}}));
-    } else if let Some(next) = apply {
-        receipt = receipt.with("next", next);
+        inspect(&mut receipt, path);
     }
     Ok(receipt.into_edit(if exact_preview { tree.clone() } else { value }))
 }

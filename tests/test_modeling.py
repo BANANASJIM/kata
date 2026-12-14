@@ -122,6 +122,10 @@ def test_shell_behind_an_open_body_is_reported_short() -> None:
         {"points": [[0, 1.5, -0.02], [0.1, 1.5, -0.02]], "clearance": [0.02, 0.03]},
     ]
     edit = kata.garment_shell(ch.with_part("body", body), "dress", {**SHELL, "region": "panel", "rows": rows})
+    shortage, unverified = edit.receipt["checks"]
+    assert shortage["status"] == "fail"
+    assert shortage["actual"] == pytest.approx(edit.receipt["clearance"]["margin"] * 1000)
+    assert unverified["status"] == "unknown"
     unknown, short = edit.receipt.warnings
     assert "4 of them lie behind" in unknown
     assert "4 of 4 vertices are closer to body than their clearance or behind it" in short

@@ -104,9 +104,10 @@ fn replay_surface(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<R
         .parts
         .remove(path)
         .ok_or_else(|| input(format!("{} made no part {path}", SHAPE.name)))?;
+    let notes = Value::Object(std::mem::take(&mut edit.receipt.extras));
     Ok(Ran {
         params: mesh.top().map(|step| step.params.clone()),
-        notes: Value::Object(edit.receipt.extras),
+        notes: edit.receipt.replay_notes(notes),
         mesh,
     })
 }
@@ -196,7 +197,14 @@ fn surface(tree: &PartTree, layers: &[Layer], version: Option<&str>) -> Result<E
     );
     let mut value = tree.clone();
     value.parts.insert(crate::parse(&standard.skin)?, out);
-    Ok(Receipt::new(SHAPE.name, tree, &value)
+    let mut receipt = Receipt::new(SHAPE.name, tree, &value);
+    receipt.repeat_with(json!({"layers":layers}));
+    for (name, actual) in &controls {
+        if let Some(requested) = layers.iter().rev().find_map(|layer| layer.get(name)) {
+            receipt.readings.effect(name, requested, actual, design.unit(name));
+        }
+    }
+    Ok(receipt
         .with("controls", controls)
         .with("overlap", overlap)
         .with("seams", seams)

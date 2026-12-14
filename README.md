@@ -31,6 +31,37 @@ kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
 
+### Reading an edit and trying it on
+
+Every `Edit` has the same receipt keys in Python and CLI JSON. Keep the original character until you decide whether to adopt the candidate.
+
+```python
+import kata
+
+before = kata.head_surface(kata.Character(), "head.face")
+candidate = kata.revise(before, "head.face", "head_surface#0", {"design": {"controls": {"nose.tip": 2}}})
+r = candidate.receipt
+print(r.summary())
+print(r["effects"], r["checks"], r["scope"]["invalidated"])
+if r["mode"] == "candidate" and r["preview"] is not None:
+    sheet, study = kata.review(candidate, before, plan=r["preview"])
+    gap = kata.compare(candidate, before, plan=study["plan"])
+    assert study["inputs"] == gap["inputs"]
+    # After inspecting the sheet, checks, warnings and gap, keep this exact result.
+    accepted = candidate.value
+```
+
+- `mode` distinguishes a `candidate` from a `revise` dry run. A `plan` predicts the replay. A `coarse` run also samples isolated patches. An `exact` run measures a hypothetical candidate. **All three return the input** and have no renderable preview. Export has mode `report`.
+- `diff` lists field changes. `scope.parts[path]` gives before and after counts, the final recipe step and bind-space motion. `motion` counts distinct matched, added and removed points. `max_mm` and `point_id` locate the largest retained-point move. Matching uses explicit point IDs or, for unchanged implicit topology, row numbers. Missing correspondence gives null. Pose and shading still need visual review.
+- `scope.rebuilt`, `kept` and `masked` describe replay, predicted in a plan or coarse run. `invalidated` groups orphaned point IDs by layer. Check `unknown_edits` for unresolved IDs and `blocked` for skipped steps. Warnings, losses and domain evidence such as `impact`, `replay`, `equilibrium` and `folds` remain available.
+- `effects` and `checks` contain `name`, `requested`, `actual` and `unit`. Checks add `status` (`pass`, `fail`, `unknown`). Rows with `step` were measured at that recipe step. Saved shape constraints are rechecked on the final bind mesh. An empty list makes no quality claim. A null actual value is unmeasured or absent. Revising a fully frozen step can store a parameter without evaluating it. Inspect `scope.blocked` before unfreezing.
+- `preview` is a starting review plan framing the union of the selected inputs, or null for no visual comparison. Override views, parts or subdivision before review. Use the returned plan for fixed cameras, including `review_frame` and pixel-level `preview`. An addition with no reference can show extra pixels while distance stays unknown.
+- `repeat` is a JSON call on the same original input, including dry-run mode. When present, use `getattr(kata, call["op"])(before, **call["args"])` with `call = r["repeat"]`. This is separate from the part's saved recipe and may include large input arrays. `next` suggests a follow-up. Both calls list positional roles in `inputs` and keyword arguments in `args`. Review takes the candidate and original, dry-run continuations take the original, and texture retries take the result. Inspect the suggestion before calling it.
+
+The first domains to supply explicit readings and repeat calls are deformation, body surfaces, hair layout and editing, garment drapes, edits and shells, tissue solves, surface offsets and shells, and recipe revision. Other edits share the envelope and can leave readings empty and `repeat` null.
+
+For a frozen hair lock or local garment solve, read the frozen point count under `checks` and the boundary jump in mm under `effects`. The garment's selected sample count refers to the pattern, while the frozen point count includes both walls. For a coupled deformation, `scope.blocked` explains why individual steps cannot replay. Follow `next` on the original character to rerun the full edit.
+
 ### Relinking external textures
 
 `load` defers external glTF images. Read `report.texture_manifest` for the image names, relative URIs and material slots with their samplers and UV settings. The proposed call in `report.next` uses the model directory as its root. Inspect it before reading files.

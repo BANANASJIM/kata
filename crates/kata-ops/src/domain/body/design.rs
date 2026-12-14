@@ -16,6 +16,10 @@ pub struct Design {
 }
 
 impl Design {
+    pub fn unit(&self, name: &str) -> &str {
+        &self.controls[name].1
+    }
+
     pub fn resolve(&self, layers: &[Layer]) -> Result<(Layer, BTreeMap<String, Vec<usize>>), Error> {
         let mut values: Layer = self.controls.iter().map(|(name, (v, _))| (name.clone(), *v)).collect();
         let mut writers = BTreeMap::<String, Vec<usize>>::new();

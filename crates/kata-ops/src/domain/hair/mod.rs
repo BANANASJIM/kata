@@ -143,7 +143,10 @@ fn finish(
     let mut receipt = Receipt::new(op, tree, &value)
         .with("charts", built.charts)
         .with("inner", built.inner)
-        .with("rebuilt", built.rebuilt);
+        .with("rebuilt", &built.rebuilt);
+    receipt
+        .readings
+        .effect("rebuilt locks", built.requested, built.rebuilt, "lock IDs");
     if lost_skin {
         receipt.losses.push(format!(
             "{path}: different chart samples, reverted custom skin to the layout binding"
@@ -158,7 +161,9 @@ pub fn layout(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let used = defaults_used(raw, &json!(style));
     style.resolve().map_err(input)?;
     let built = style.build(tree.skeleton.as_ref(), None).map_err(input)?;
-    finish(tree, path, &style, built, None, &used)
+    let mut result = finish(tree, path, &style, built, None, &used)?;
+    result.receipt.repeat_with(json!({"path":path,"style":raw}));
+    Ok(result)
 }
 
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
@@ -184,7 +189,8 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
         &defaults_used(raw, &json!(batch)),
     )?;
     edit.value = replay::reapply(edit.value, &key, mesh, edits, &mut edit.receipt)?;
-    edit.receipt.diff = crate::diff(tree, &edit.value);
+    edit.receipt.refresh(tree, &edit.value);
+    edit.receipt.repeat_with(json!({"path":path,"batch":raw}));
     Ok(edit)
 }
 

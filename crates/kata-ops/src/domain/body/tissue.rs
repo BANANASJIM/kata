@@ -1,5 +1,5 @@
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Error, Receipt, input, parse, part, recipe::append};
+use crate::{Error, Receipt, input, parse, part, receipt::Status, recipe::append};
 use kata_anatomy::tissue::{Load, System};
 use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::{Value, json};
@@ -75,15 +75,35 @@ pub fn run_tissue(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     append(&mut mesh, SPEC.name, json!({"path":path,"system":system,"load":load}));
     let value = crate::insert_part(tree.clone(), parse(path)?, mesh)?;
     let invalid = solution.report["geometry"]["valid"] == false;
-    let mut receipt = Receipt::new(SPEC.name, tree, &value).with("equilibrium", solution.report);
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    let progress = &solution.report["progress"];
+    receipt.readings.effect(
+        "iterations",
+        model.solver.iterations,
+        &progress["iterations"],
+        "iterations",
+    );
+    receipt.readings.check(
+        "free residual",
+        Status::tested(solution.converged),
+        model.solver.tolerance_n,
+        &progress["residual_n"],
+        "N",
+    );
+    receipt
+        .readings
+        .check("valid geometry", Status::tested(!invalid), true, !invalid, "bool");
+    receipt.repeat_with(json!({"path":path,"system":system,"load":load}));
+    receipt = receipt.with("equilibrium", solution.report);
     if invalid {
-        receipt.warnings.push(
-            "Invalid geometry. Inspect equilibrium.geometry for crossing faces and nonpositive interface heights."
-                .into(),
-        );
+        receipt
+            .warnings
+            .push("Invalid geometry. Check for crossing faces and nonpositive interface heights.".into());
     }
     if !solution.converged {
-        receipt.warnings.push("Free residual exceeds tolerance. Inspect equilibrium.progress and supply a closer start or more iterations.".into());
+        receipt
+            .warnings
+            .push("Free residual exceeds tolerance. Supply a closer start or more iterations.".into());
     }
     Ok(crate::Out::edit(receipt.into_edit(value)))
 }

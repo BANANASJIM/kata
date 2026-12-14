@@ -169,7 +169,7 @@ pub fn call(tree: &PartTree, _: &SemanticPath, step: &Step) -> Result<Ran, Error
         .ok_or_else(|| input(format!("{} made no part {path}", step.op)))?;
     Ok(Ran {
         params: mesh.top().map(|step| step.params.clone()),
-        notes: Value::Null,
+        notes: edit.receipt.replay_notes(Value::Null),
         mesh,
     })
 }
@@ -222,6 +222,9 @@ pub struct Replayed {
 
 impl Replayed {
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
+        receipt.scope.rebuilt.clone_from(&self.rebuilt);
+        receipt.scope.kept.clone_from(&self.kept);
+        receipt.scope.masked.clone_from(&self.masked);
         let orphans = self.orphans();
         if orphans > 0 {
             receipt.warnings.push(format!(
@@ -229,15 +232,7 @@ impl Replayed {
              replay.notes)"
             ));
         }
-        for (key, notes) in &self.notes {
-            if let Some(how) = notes["transfer"]["recovery"].as_str() {
-                let count = notes["orphans"].as_array().map_or(0, Vec::len);
-                receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
-            }
-            if let Some(reason) = notes["blocked"].as_str() {
-                receipt.warnings.push(format!("{key}: {reason}"));
-            }
-        }
+        self.report_steps(receipt);
         for (frozen, hidden) in &self.masked {
             let state = if self.kept.contains(frozen) && self.notes.contains_key(frozen) {
                 "kept output"
@@ -253,13 +248,67 @@ impl Replayed {
                 .warnings
                 .push(format!("ran on newer op versions: {}", self.upgraded.join(", ")));
         }
+        self.report_constraints(receipt);
+        receipt.extras.insert("constraints".into(), json!(self.constraints));
+        receipt.extras.insert("orphans".into(), json!(orphans));
+        receipt.extras.insert("replay".into(), json!(self));
+    }
+
+    fn report_steps(&self, receipt: &mut crate::Receipt) {
+        for (key, notes) in &self.notes {
+            if let Some(rows) = notes.get("readings") {
+                receipt
+                    .readings
+                    .include(key, serde_json::from_value(rows.clone()).expect("step readings"));
+                if let Some(warnings) = notes["warnings"].as_array() {
+                    receipt
+                        .warnings
+                        .extend(warnings.iter().filter_map(Value::as_str).map(|w| format!("{key}: {w}")));
+                }
+            }
+            if let Some(frozen) = notes.get("frozen") {
+                let mut rows = crate::receipt::Readings::default();
+                rows.check(
+                    "frozen points",
+                    crate::receipt::Status::tested(frozen["held"] == frozen["requested"]),
+                    &frozen["requested"],
+                    &frozen["held"],
+                    "points",
+                );
+                let jump = frozen["seam_m"].as_f64().expect("seam jump") * f64::from(kata_model::MM_PER_M);
+                rows.effect("freeze boundary jump", Value::Null, jump, "mm");
+                receipt.readings.include(key, rows);
+            }
+            if let Some(rows) = notes["orphans"].as_array().filter(|rows| !rows.is_empty()) {
+                receipt
+                    .scope
+                    .invalidated
+                    .insert(key.clone(), rows.iter().filter_map(|row| row["id"].as_u64()).collect());
+            }
+            if let Some(how) = notes["transfer"]["recovery"].as_str() {
+                let count = notes["orphans"].as_array().map_or(0, Vec::len);
+                receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
+            }
+            if let Some(reason) = notes["blocked"].as_str() {
+                receipt.scope.blocked.insert(key.clone(), reason.into());
+                receipt.warnings.push(format!("{key}: {reason}"));
+            }
+        }
+    }
+
+    fn report_constraints(&self, receipt: &mut crate::Receipt) {
+        use crate::receipt::Status;
         for (label, check) in &self.constraints {
             if let Some(reason) = check["unknown"].as_str() {
+                receipt
+                    .readings
+                    .check(label, Status::Unknown, Value::Null, Value::Null, "mm");
                 receipt.warnings.push(format!("{label}: {reason}"));
             }
             for (name, group) in check["groups"].as_object().expect("constraint groups") {
-                if let Some(reason) = group["unknown"].as_str() {
+                let status = if let Some(reason) = group["unknown"].as_str() {
                     receipt.warnings.push(format!("{label} {name}: {reason}"));
+                    Status::Unknown
                 } else if group["violated"] != 0 || group["missing_ids"] != json!([]) {
                     receipt.warnings.push(format!(
                         "{label} {name}: {} violated, {} missing, max {} mm",
@@ -267,13 +316,16 @@ impl Replayed {
                         group["missing_ids"].as_array().expect("IDs").len(),
                         group["max_mm"]
                     ));
-                }
+                    Status::Fail
+                } else {
+                    Status::Pass
+                };
+                let tolerance = group["tolerance_m"].as_f64().unwrap_or_default() * f64::from(kata_model::MM_PER_M);
+                receipt
+                    .readings
+                    .check(&format!("{label}/{name}"), status, tolerance, &group["max_mm"], "mm");
             }
         }
-
-        receipt.extras.insert("constraints".into(), json!(self.constraints));
-        receipt.extras.insert("orphans".into(), json!(orphans));
-        receipt.extras.insert("replay".into(), json!(self));
     }
 
     #[must_use]

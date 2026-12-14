@@ -31,7 +31,7 @@ pub struct System {
     #[serde(default)]
     rigid_faces: BTreeMap<String, Vec<[usize; 3]>>,
     skin: Skin,
-    solver: Settings,
+    pub solver: Settings,
 }
 
 #[derive(Deserialize)]

@@ -17,6 +17,7 @@ const PLAN: Param = param(
     "Shared orthographic review. Pass {} to start or reuse the returned plan unchanged. \
      views: [[yaw,pitch],...] in degrees, 'sphere' or {steps,pitches} as in review_head. \
      at [x,y,z], radius and padding_m in registered meters default to framing the selected reference. \
+     Use framing='union' to include additions and removals across all inputs. Reuse the resolved plan for a fixed camera. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \
      each {scale,offset} maps evaluated meters to scale * point + offset. Default identity. \
      subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
@@ -61,7 +62,7 @@ const ROWS: Param = param(
 .optional();
 
 pub(super) const REVIEW: OpSpec = op(
-    "review",
+    review::REVIEW_NAME,
     "With plan, render reference, optional baseline and candidate in fixed cameras. Returns (sheet PNG, {plan, inputs, columns, views}). \
      Reuse plan in compare and review_frame. Without a plan or comparison options, keep the relief, depth and feature review.",
     &[

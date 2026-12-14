@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use crate::recipe::{attached, defaults, generated, generation_receipt};
 use crate::spec::{CHARACTER, PATH, param};
-use crate::{Edit, Error, parse, part, typed};
+use crate::{Edit, Error, parse, part, receipt::Status, typed};
 
 pub const GARMENT: OpSpec = OpSpec::new(
     "garment_shell",
@@ -56,6 +56,23 @@ pub fn garment_shell(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, E
         part(&edited, path)?,
     )
     .map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    receipt.repeat_with(json!({"path":path,"shell":raw}));
+    let margin = audit.margin * kata_model::MM_PER_M;
+    let status = if audit.short > 0 {
+        Status::Fail
+    } else if audit.unknown > 0 {
+        Status::Unknown
+    } else {
+        Status::Pass
+    };
+    receipt
+        .readings
+        .check("minimum clearance margin", status, 0., margin, "mm");
+    if audit.unknown > 0 {
+        receipt
+            .readings
+            .check("unverified clearance", Status::Unknown, 0, audit.unknown, "vertices");
+    }
     let body = &shell_value.body;
     if audit.unknown > 0 {
         receipt.warnings.push(format!(
@@ -67,9 +84,7 @@ pub fn garment_shell(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, E
     if audit.short > 0 {
         receipt.warnings.push(format!(
             "{path}: {} of {} vertices are closer to {body} than their clearance or behind it, by up to {:.2} mm",
-            audit.short,
-            audit.vertices,
-            -audit.margin * 1000.0
+            audit.short, audit.vertices, -margin
         ));
     }
     Ok(receipt.with("clearance", audit).into_edit(edited))

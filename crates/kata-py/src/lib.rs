@@ -1,3 +1,6 @@
+mod receipt;
+use receipt::Receipt;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -5,7 +8,7 @@ use kata_model::{Anchor, Attribute, Carry, Column, Image, Material, Mesh, PartTr
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyKeyError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
@@ -829,120 +832,6 @@ impl Diff {
             "Diff(created={:?}, changed={:?}, removed={:?})",
             self.created, self.changed, self.removed
         )
-    }
-}
-
-/// What one op did to a character: diff, defaults, losses, warnings, measures and the op's own details.
-#[pyclass(frozen, module = "kata")]
-struct Receipt(kata_ops::Receipt);
-
-#[pymethods]
-impl Receipt {
-    #[getter]
-    const fn op(&self) -> &str {
-        self.0.op
-    }
-
-    #[getter]
-    fn diff(&self) -> Diff {
-        Diff::from(self.0.diff.clone())
-    }
-
-    #[getter]
-    fn defaults(&self) -> Vec<String> {
-        self.0.defaults.clone()
-    }
-
-    #[getter]
-    fn losses(&self) -> Vec<String> {
-        self.0.losses.clone()
-    }
-
-    #[getter]
-    fn warnings(&self) -> Vec<String> {
-        self.0.warnings.clone()
-    }
-
-    #[getter]
-    fn measures<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.0.measures)
-    }
-
-    #[getter]
-    fn extras<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.0.extras)
-    }
-
-    /// A few lines to read at a glance; the fields hold the rest.
-    fn summary(&self) -> String {
-        self.0.summary()
-    }
-
-    /// Every field as one dict, extras at the top level, as the CLI prints it.
-    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.0)
-    }
-
-    fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.to_dict(py)?.call_method0("keys")
-    }
-
-    #[pyo3(signature = (key, default=None))]
-    fn get<'py>(&self, py: Python<'py>, key: &str, default: Option<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
-        let fallback = default.unwrap_or_else(|| py.None().into_bound(py));
-        self.to_dict(py)?.call_method1("get", (key, fallback))
-    }
-
-    fn __getitem__<'py>(&self, py: Python<'py>, key: &str) -> PyResult<Bound<'py, PyAny>> {
-        let dict = self.to_dict(py)?;
-        if dict.contains(key)? {
-            return dict.get_item(key);
-        }
-        let keys: Vec<String> = dict
-            .call_method0("keys")?
-            .try_iter()?
-            .map(|key| key?.extract())
-            .collect::<PyResult<_>>()?;
-        Err(PyKeyError::new_err(format!(
-            "receipt has no {key}; keys: {}",
-            keys.join(", ")
-        )))
-    }
-
-    fn __contains__(&self, py: Python<'_>, key: &str) -> PyResult<bool> {
-        self.to_dict(py)?.contains(key)
-    }
-
-    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.to_dict(py)?.try_iter().map(Bound::into_any)
-    }
-
-    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
-        self.to_dict(py)?.len()
-    }
-
-    fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.to_dict(py)?.call_method0("items")
-    }
-
-    fn values<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        self.to_dict(py)?.call_method0("values")
-    }
-
-    fn __eq__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
-        let other = match other.cast::<Self>() {
-            Ok(receipt) => receipt.get().to_dict(py)?,
-            Err(_) => other.clone(),
-        };
-        self.to_dict(py)?.eq(other)
-    }
-
-    fn __str__(&self) -> String {
-        self.0.summary()
-    }
-
-    fn __repr__(&self) -> String {
-        format!("Receipt(op={:?}, warnings={})", self.0.op, self.0.warnings.len())
     }
 }
 

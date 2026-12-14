@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::receipt::{Edit, Receipt};
 use crate::recipe::{append, attached};
 use crate::spec::{CHARACTER, PATH, param};
-use crate::{Error, diff, input, parse, part};
+use crate::{Error, input, parse, part};
 
 const REGION: Param = param("region", "a face region of surface; None uses every face")
     .of(Ty::Str)
@@ -123,7 +123,7 @@ pub fn attach(tree: &PartTree, path: &str, surface: &str, region: Option<&str>) 
     let edit = stamped(tree, &key, attached_mesh, ATTACH.name, params)?;
     let value = attached(edit.value, &key, Some(&parse(surface)?));
     let mut receipt = edit.receipt;
-    receipt.diff = diff(tree, &value);
+    receipt.refresh(tree, &value);
     Ok(receipt.into_edit(value))
 }
 

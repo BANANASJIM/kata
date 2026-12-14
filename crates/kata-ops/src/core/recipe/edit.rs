@@ -442,5 +442,5 @@ pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>) -> Result<Va
     }
     mesh.positions = positions.into();
     mesh.normals = normals.map(Into::into);
-    Ok(json!({"held": held, "seam_m": seam}))
+    Ok(json!({"requested": frozen.len(), "held": held, "seam_m": seam}))
 }

@@ -96,10 +96,21 @@ fn heads(inputs: &[(Role, PartTree)]) -> Result<Value, Error> {
     Ok(registrations)
 }
 
-fn frame(raw: &mut serde_json::Map<String, Value>, reference: &PartTree) -> Result<(), Error> {
+fn frame(raw: &mut serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) -> Result<(), Error> {
     let parts: Vec<String> = typed("plan.parts", &raw["parts"])?;
-    let transform: Registration = typed("registration.reference", &raw["registration"]["reference"])?;
-    let positions = transform.positions(reference);
+    let framed = match raw.remove("framing") {
+        None => &inputs[..1],
+        Some(v) if v == "union" => inputs,
+        _ => return Err(input("framing must be 'union' or omitted")),
+    };
+    if ["at", "radius", "padding_m"].iter().all(|k| raw.contains_key(*k)) {
+        return Ok(());
+    }
+    let mut positions = Vec::new();
+    for (role, tree) in framed {
+        let transform: Registration = typed("registration", &raw["registration"][role.name()])?;
+        positions.extend(transform.positions(tree));
+    }
     let mut points = positions
         .iter()
         .filter(|(path, _)| parts.iter().any(|p| kata_view::selects(p, path)))
@@ -175,7 +186,7 @@ impl Plan {
                 }
             }
         }
-        frame(&mut raw, &inputs[0].1)?;
+        frame(&mut raw, inputs)?;
         let plan: Self = typed("plan", &Value::Object(raw))?;
         plan.validate()?;
         Ok(plan)

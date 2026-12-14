@@ -12,6 +12,8 @@ use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Error, Overrides, bundled, from_name, recipe_arg, render_recipe, render_through};
 
+pub const REVIEW_NAME: &str = "review";
+
 pub const REVIEW: &str = include_str!("../../../../assets/review.json");
 
 #[derive(Deserialize)]

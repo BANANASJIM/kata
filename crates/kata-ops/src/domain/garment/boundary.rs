@@ -78,6 +78,8 @@ pub(super) fn replay(tree: &PartTree, path: &SemanticPath, step: &Step) -> Resul
     Ok(replay::Ran {
         mesh,
         params: Some(params),
-        notes: json!({"local":local,"selected":edit.receipt.extras["selected"]}),
+        notes: edit
+            .receipt
+            .replay_notes(json!({"local":local,"selected":edit.receipt.extras["selected"]})),
     })
 }

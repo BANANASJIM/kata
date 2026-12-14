@@ -101,6 +101,10 @@ def test_lock_region_freeze_covers_both_walls_and_collapsed_tips_after_reload(tm
     for changed in (revise, edit):
         assert kata.recipe(changed, PATH)["steps"][0]["freeze"] == lock
         assert changed.receipt["replay"]["notes"][f"{PATH}:{step}"]["frozen"]["held"] == len(before) - start
+        held = next(c for c in changed.receipt["checks"] if c["name"] == "frozen points")
+        assert held["step"] == f"{PATH}:{step}"
+        assert held["status"] == "pass"
+        assert held["requested"] == held["actual"] == len(before) - start
         positions = changed.part(PATH).positions
         np.testing.assert_array_equal(positions[start:], before[start:])
         np.testing.assert_allclose(positions[start - 1], tips["inner"]["tip"])
@@ -111,6 +115,9 @@ def test_lock_region_freeze_covers_both_walls_and_collapsed_tips_after_reload(tm
     gap = np.linalg.norm(charts[1, :rows, -1] - charts[0, :rows, 0], axis=1).max()
     assert gap > 0
     assert split.receipt["replay"]["notes"][f"{PATH}:{step}"]["frozen"]["seam_m"] == pytest.approx(gap)
+    jump = next(r for r in split.receipt["effects"] if r["name"] == "freeze boundary jump")
+    assert jump["unit"] == "mm"
+    assert jump["actual"] == pytest.approx(gap * 1000)
     edit.save(file)
     loaded, _ = kata.load(file)
     thawed = kata.revise(loaded, PATH, step, freeze=False)
