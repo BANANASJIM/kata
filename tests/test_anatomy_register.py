@@ -77,3 +77,28 @@ def test_register_diagnostics() -> None:
         kata.anatomy_register(atlas(), "bones", trial)
     with pytest.raises(kata.KataError, match="anchor point ID"):
         kata.anatomy_register(atlas(), "bones", {**fit(POINTS), "anchors": {"tip": {"point_id": 2}}})
+
+
+def test_shared_registration_controls(tmp_path: Path) -> None:
+    trial = fit(POINTS)
+    trial["controls"] = {
+        "length": [[i, [1, 0, 0]] for i in (1, 4)],
+        "depth": [[i, [0, 0, 1]] for i in (3, 4)],
+    }
+    edit = kata.anatomy_register(atlas(), "bones", trial, values={"length": 0.2})
+    notes = edit.receipt["registration"]
+    assert notes["values"] == {"length": 0.2, "depth": 0}
+    np.testing.assert_allclose(notes["targets_m"], POINTS * [1.2, 1, 1])
+    np.testing.assert_allclose(notes["paths_m"]["flexor"], POINTS[:2] * [1.2, 1, 1], atol=1e-6)
+    file = tmp_path / "controlled.glb"
+    edit.save(file)
+    loaded = kata.load(file)[0]
+    step = kata.recipe(loaded, "bones")["steps"][-1]["step"]
+    changed = kata.revise(loaded, "bones", step, {"values": {"depth": -0.15}})
+    np.testing.assert_allclose(changed.part("bones").positions, POINTS * [1.2, 1, 0.85], atol=1e-6)
+    np.testing.assert_allclose(kata.world_matrices(changed.value), kata.world_matrices(loaded), atol=1e-6)
+    with pytest.raises(kata.KataError, match="unknown registration control"):
+        kata.anatomy_register(atlas(), "bones", trial, values={"typo": 1})
+    trial["controls"]["depth"][0][0] = len(POINTS)
+    with pytest.raises(kata.KataError, match="missing pair"):
+        kata.anatomy_register(atlas(), "bones", trial)

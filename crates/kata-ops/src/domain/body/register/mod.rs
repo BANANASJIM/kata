@@ -17,7 +17,7 @@ pub const SPEC: OpSpec = op(
     "anatomy_register",
     "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
      Interpolate affine plus thin-plate radial terms, then apply optional world-space corrections. \
-     The registration receipt gives paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
+     The registration receipt gives resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
      Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
     &[
         CHARACTER,
@@ -26,11 +26,20 @@ pub const SPEC: OpSpec = op(
             "fit",
             "{pairs: [{source: XYZ, target: XYZ}], probe_m: positive central-difference distance, \
              optional paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
+             controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \
              field: {terms: world-space deform terms}. Supply four or more distinct noncoplanar sites. \
              Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
         )
         .of(Ty::Object("AnatomyFit"))
         .unit("m"),
+        param(
+            "values",
+            "Named coefficients for fit.controls. Add each coefficient times its offsets to the base targets. Omitted coefficients are zero.",
+        )
+        .of(Ty::Map(&Ty::Float))
+        .unit("coefficient")
+        .keyword()
+        .optional(),
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "skeleton/*"],
 )
@@ -40,6 +49,7 @@ pub const SPEC: OpSpec = op(
 pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).apply(frames::sync);
 
 type Point = [f64; 3];
+type Values = BTreeMap<String, f64>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,11 +57,40 @@ struct Fit {
     pairs: Vec<Pair>,
     probe_m: f64,
     #[serde(default)]
+    controls: BTreeMap<String, Vec<(usize, Point)>>,
+    #[serde(default)]
     paths: BTreeMap<String, Vec<Point>>,
     #[serde(default)]
     anchors: BTreeMap<String, Site>,
     #[serde(default)]
     field: FieldSpec,
+}
+
+impl Fit {
+    fn resolve(&mut self, step: &Step) -> Result<Values, Error> {
+        let mut values: Values = step
+            .params
+            .get("values")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(input)?
+            .unwrap_or_default();
+        for (name, offsets) in &self.controls {
+            let value = *values.entry(name.clone()).or_default();
+            for &(index, delta) in offsets {
+                let pair = self
+                    .pairs
+                    .get_mut(index)
+                    .ok_or_else(|| input(format!("control {name} references missing pair {index}")))?;
+                pair.target = (DVec3::from(pair.target) + DVec3::from(delta) * value).to_array();
+            }
+        }
+        if let Some(name) = values.keys().find(|k| !self.controls.contains_key(*k)) {
+            return Err(input(format!("unknown registration control {name}")));
+        }
+        Ok(values)
+    }
 }
 
 #[derive(Deserialize)]
@@ -63,13 +102,15 @@ enum Site {
 
 struct Map {
     fit: Fit,
+    values: Values,
     spline: Spline,
     field: kata_kernel::field::Field,
 }
 
 impl Map {
     fn read(step: &Step) -> Result<Self, Error> {
-        let fit: Fit = serde_json::from_value(step.params["fit"].clone()).map_err(input)?;
+        let mut fit: Fit = serde_json::from_value(step.params["fit"].clone()).map_err(input)?;
+        let values = fit.resolve(step)?;
         if fit.probe_m <= 0. {
             return Err(input("provide a positive probe_m"));
         }
@@ -90,7 +131,12 @@ impl Map {
             &BTreeMap::new(),
             reshape::control_set(None)?.tolerance,
         )?;
-        Ok(Self { fit, spline, field })
+        Ok(Self {
+            fit,
+            values,
+            spline,
+            field,
+        })
     }
 
     fn function(&self) -> impl Fn(DVec3) -> DVec3 + '_ {
@@ -154,6 +200,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         .iter()
         .map(|(name, row)| (name, row.iter().map(|&p| map(p.into()).to_array()).collect()))
         .collect();
+    let targets_m: Vec<_> = fit.pairs.iter().map(|p| p.target).collect();
     let residual_m: Vec<_> = fit
         .pairs
         .iter()
@@ -164,7 +211,10 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     Ok(Ran {
         mesh,
         params: None,
-        notes: json!({"anchors_m":anchors_m,"paths_m":paths_m,"residual_m":residual_m,"min_determinant":minimum,"folded_point_ids":folded}),
+        notes: json!({
+            "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
+            "residual_m":residual_m, "min_determinant":minimum, "folded_point_ids":folded
+        }),
     })
 }
 
@@ -174,7 +224,8 @@ pub fn run_register(args: &Args<'_>) -> Result<Out, Error> {
     let key = parse(path)?;
     part(tree, path)?;
     let fit: Value = args.json("fit")?;
-    let mut step = Step::new(SPEC.name, json!({"fit":fit}));
+    let values: Values = args.json_opt("values")?.unwrap_or_default();
+    let mut step = Step::new(SPEC.name, json!({"fit":fit,"values":values}));
     step.stash = frames::capture(tree);
     let (value, report) = replay::append_step(tree, &key, step)?;
     let mesh = &value.parts[&key];
