@@ -51,10 +51,7 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Err
     let mesh = &tree.parts[path];
     let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(mesh)?;
-    let centers = std::array::from_fn(|i| {
-        let eye = Eye::new(&positions, &[], &openings[i], &d, &data);
-        eye.center + eye.scale * eye.pivot()
-    });
+    let centers = std::array::from_fn(|i| Eye::new(&positions, &[], &openings[i], &d, &data).world_pivot());
     gaze::pivots(tree, &data, centers, d.toe_out)?;
     let head = super::joint(tree, &data.joints.fixed)?;
     let face = tree.parts.get_mut(path).expect("fitted face");

@@ -104,6 +104,7 @@ pub(super) struct Ribbon {
     pub rows: Vec<[f64; 2]>,
     pub v: Vec<f64>,
     pub clearance: Clearance,
+    pub sweep: f64,
 }
 
 #[derive(Deserialize)]
@@ -115,12 +116,11 @@ pub(super) struct WingUv {
 
 #[derive(Deserialize)]
 pub(super) struct Wing {
-    pub upper: Vec<[f64; 4]>,
-    pub lower: Vec<[f64; 4]>,
+    pub upper: Vec<[f64; 5]>,
+    pub lower: Vec<[f64; 5]>,
     pub steps: usize,
     pub curl: [f64; 2],
     pub taper: f64,
-    pub lift: f64,
     pub uv: WingUv,
 }
 
@@ -144,6 +144,7 @@ pub(super) struct Glint {
 #[derive(Deserialize)]
 pub(super) struct Motion {
     pub pitch: f64,
+    pub relax: kata_kernel::curves::Relaxation,
     pub spread: f64,
     pub closure: f64,
     pub retract: f64,

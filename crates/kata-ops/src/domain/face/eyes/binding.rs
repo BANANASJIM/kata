@@ -67,7 +67,13 @@ pub(super) fn layer(tree: &mut PartTree, path: &SemanticPath, face: &SemanticPat
             }
         }
     }
-    if has("eye.pupil_small") {
-        bind(tree, path, "eye.pupil_small", &[("eye.pupil_small", 1.)]);
+    let controls = super::opening::SIDES
+        .into_iter()
+        .flat_map(|(side, _)| super::motion::yaw_controls(side))
+        .chain(["eye.pupil_small".to_owned()]);
+    for key in controls {
+        if tree.parts[path].morphs.iter().any(|(name, _)| name == &key) {
+            bind(tree, path, &key, &[(&key, 1.)]);
+        }
     }
 }

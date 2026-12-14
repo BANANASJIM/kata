@@ -99,3 +99,35 @@ def test_nonuniform_parent_scale_cannot_silently_shear_the_rest_skin() -> None:
     scales[0] = [2.0, 1.0, 0.5]
     with pytest.raises(ValueError, match="shear"):
         kata.eye_layers(base.with_skeleton(rig.replace(scales=scales)), design={"toe_out": 7.0})
+
+
+@pytest.mark.parametrize("yaw", [-15.0, 15.0])
+def test_flatten_changes_iris_tilt_without_moving_the_gaze_pole(yaw: float) -> None:
+    head = kata.head_surface(kata.Character(), "head.face")
+    flat = 0.7
+    built = kata.eye_layers(head, design={"ball_flatten": flat})
+    spherical = kata.revise(built, "head.face", "eye_rig#1", {"design": {"ball_flatten": 1.0}})
+    for model, ratio in ((built, flat), (spherical, 1.0)):
+        gaze = kata.eye_gaze(model, yaw=yaw)
+        if ratio == 1.0:
+            assert gaze["expressions"] == {}
+        turned = kata.evaluate(kata.pose(model, gaze))["eye.iris"]
+        rigid = kata.evaluate(kata.pose(model, {**gaze, "expressions": {}}))["eye.iris"]
+        for rest, actual, rotated in zip(
+            np.split(model.part("eye.iris").positions, 2), np.split(turned, 2), np.split(rigid, 2), strict=True
+        ):
+            np.testing.assert_allclose(actual[0], rotated[0], atol=1e-7)
+            delta = (rotated - rotated[0]) * ratio**2 + (rest - rest[0]) * (1 - ratio**2)
+            np.testing.assert_allclose(actual - actual[0], delta, atol=1e-7)
+
+
+def test_target_uses_each_eyes_own_azimuth() -> None:
+    built = kata.eye_layers(face(), design={"toe_out": 5.0})
+    rest = kata.world_matrices(built)[1:3]
+    target = rest[:, :3, 3].mean(axis=0) + np.array([0.01, 0.0, 0.25])
+    gaze = kata.eye_gaze(built, target=target.tolist())
+    for side, frame in zip(("L", "R"), rest, strict=True):
+        direction = target - frame[:3, 3]
+        turn = np.arctan2(direction[0], direction[2]) - np.arctan2(frame[0, 2], frame[2, 2])
+        assert gaze["expressions"][f"eye.yaw_sin.{side}"] == pytest.approx(-np.sin(turn))
+        assert gaze["expressions"][f"eye.yaw_arc.{side}"] == pytest.approx(1 - np.cos(turn))

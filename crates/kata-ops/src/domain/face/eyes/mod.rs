@@ -60,8 +60,8 @@ const DESIGN: kata_model::Param = param(
 pub(super) const SPEC: OpSpec = op(
     "eye_layers",
     "Install eye_rig and generate paired layers from the face openings. Iris, pupil, cornea and highlights \
-     rotate with the eye joints. Sclera blends into the socket. The lids, lashes, shadows and fold follow the \
-     head. Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
+     follow the eye joints. Sclera blends into the socket. Lashes sweep with the lids around the globe. \
+     Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
      and the face's morphs carried over, and the material eyes.<layer>. The openings come from the \
      face's eye.<side>.inner and outer corner landmarks on its open boundary. The step reads the face, so \
      revising the head rebuilds the layers and keeps hand edits",
@@ -227,10 +227,11 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
     let design = data.resolve(Some(&shared))?;
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
-    let built: Vec<_> = openings
+    let frames: Vec<_> = openings
         .iter()
-        .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, &data).layers(&groups))
+        .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, &data))
         .collect();
+    let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
     let resolved = json!({
         "prefix": prefix,
@@ -241,17 +242,21 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
     });
     let mut made = Vec::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
-        let eyes = openings
+        let eyes = frames
             .iter()
             .zip(&built)
-            .map(|(o, layers)| {
-                let side = o.side;
+            .map(|(eye, layers)| {
+                let side = eye.o.side;
                 let name = if data.moving.contains(role) {
                     format!("{}{side}", data.joints.moving)
                 } else {
                     data.joints.fixed.clone()
                 };
-                Ok((side, joint(tree, &name)?, layers[at].1.as_slice()))
+                Ok(assemble::Layer {
+                    eye,
+                    joint: joint(tree, &name)?,
+                    patches: &layers[at].1,
+                })
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let name = format!("eyes.{role}");
@@ -259,14 +264,7 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
         let path: SemanticPath = parse(&format!("{prefix}.{role}"))?;
         let mut params = resolved.clone();
         if data.moving.contains(role) {
-            motion::optics(
-                &mut mesh,
-                role,
-                &openings,
-                &data,
-                &design,
-                joint(tree, &data.joints.fixed)?,
-            );
+            motion::optics(&mut mesh, role, &frames, joint(tree, &data.joints.fixed)?);
         }
         params["design"] = overrides.clone();
         params["path"] = json!(path);

@@ -154,10 +154,13 @@ pub fn reversals(before: &Mesh, after: &Mesh) -> Vec<(usize, f64)> {
 
 // Each step is the least-norm correction of the linearized constraint.
 // Conflicting constraints may remain.
-fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32) -> bool {
+fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32, free: impl Fn(usize) -> bool) -> bool {
     let mut changed = false;
     for face in mesh.indices.iter() {
         let ids = face.map(|v| v as usize);
+        if !ids.iter().any(|&i| free(i)) || ids.iter().all(|&i| Vec3::from(shifts[i]) == Vec3::ZERO) {
+            continue;
+        }
         let rest = ids.map(|v| Vec3::from(mesh.positions[v]).as_dvec3());
         let delta = ids.map(|v| Vec3::from(shifts[v]).as_dvec3());
         let Some((area, at, signed)) = minimum(rest, delta) else {
@@ -166,7 +169,12 @@ fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32) -> bool {
         let deficit = f64::from(ratio).mul_add(area.length(), -signed);
         if deficit > 0. && at > 0. {
             let [x, y, z]: [_; 3] = std::array::from_fn(|i| rest[i] + delta[i] * at);
-            let gradient = [y - z, z - x, x - y].map(|edge| edge.cross(area.normalize()) * at);
+            let mut gradient = [y - z, z - x, x - y].map(|edge| edge.cross(area.normalize()) * at);
+            for (id, g) in ids.into_iter().zip(&mut gradient) {
+                if !free(id) {
+                    *g = DVec3::ZERO;
+                }
+            }
             let den: f64 = gradient.iter().map(|g| g.length_squared()).sum();
             if den > 0. {
                 for (id, g) in ids.into_iter().zip(gradient) {
@@ -177,6 +185,13 @@ fn area_pass(mesh: &Mesh, shifts: &mut [[f32; 3]], ratio: f32) -> bool {
         }
     }
     changed
+}
+
+#[derive(Deserialize)]
+pub struct Relaxation {
+    pub smooth: usize,
+    pub min_area_ratio: f32,
+    pub iterations: usize,
 }
 
 pub struct Graph(pub(crate) Vec<Vec<usize>>);
@@ -199,6 +214,30 @@ impl Graph {
             }
         }
         Self(edges)
+    }
+
+    fn average(&self, shifts: &[[f32; 3]], next: &mut [[f32; 3]], free: impl Fn(usize) -> bool) {
+        for (i, neighbors) in self.0.iter().enumerate() {
+            if free(i) && !neighbors.is_empty() {
+                next[i] = mean(neighbors.iter().map(|&j| Vec3::from(shifts[j]))).to_array();
+            }
+        }
+    }
+
+    /// Smooth an existing field away from its pins, then project area constraints
+    /// over the entire linear blend without moving the pins.
+    pub fn relax(&self, mesh: &Mesh, shifts: &mut Vec<[f32; 3]>, pinned: &[bool], settings: &Relaxation) {
+        let free = |i: usize| !pinned[i];
+        let mut next = shifts.clone();
+        for _ in 0..settings.smooth {
+            self.average(shifts, &mut next, free);
+            std::mem::swap(shifts, &mut next);
+        }
+        for _ in 0..settings.iterations {
+            if !area_pass(mesh, shifts, settings.min_area_ratio, free) {
+                break;
+            }
+        }
     }
 
     /// Jacobi relaxation of a harmonic extension, projecting the barycentric constraints after every pass.
@@ -226,9 +265,7 @@ impl Graph {
             project(mesh, &pins, &mut shifts);
             let mut next = shifts.clone();
             for _ in 0..iterations {
-                for (i, neighbors) in self.0.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
-                    next[i] = mean(neighbors.iter().map(|&j| Vec3::from(shifts[j]))).to_array();
-                }
+                self.average(&shifts, &mut next, |_| true);
                 project(mesh, &pins, &mut next);
                 std::mem::swap(&mut next, &mut shifts);
             }
@@ -265,7 +302,7 @@ impl Graph {
             .collect();
         if let Some(ratio) = target.min_area_ratio {
             for _ in 0..iterations {
-                if !area_pass(mesh, &mut shifts, ratio) {
+                if !area_pass(mesh, &mut shifts, ratio, |_| true) {
                     break;
                 }
                 project(mesh, &goals, &mut shifts);

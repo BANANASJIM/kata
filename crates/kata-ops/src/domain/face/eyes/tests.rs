@@ -166,7 +166,14 @@ fn optics_turn_with_the_eyes_and_the_rest_follows_the_face() {
     let iris = mesh(&tree, "iris");
     let right = iris.joints.as_ref().expect("skin").last().expect("a vertex")[0];
     assert_eq!(right, 2);
-    assert_eq!(iris.morphs.len(), 2);
+    for (side, _) in super::opening::SIDES {
+        for key in super::motion::yaw_controls(side)
+            .into_iter()
+            .chain([format!("retract.{side}")])
+        {
+            assert!(iris.morphs.iter().any(|(name, _)| name == &key));
+        }
+    }
     let lashes = mesh(&tree, "lashes");
     let blink = &lashes
         .morphs
@@ -264,4 +271,41 @@ fn a_hand_edit_survives_a_revised_head() {
     let (now, base) = (mesh(&after, "lashes"), mesh(&plain, "lashes"));
     assert!((now.positions[3][1] - base.positions[3][1] - 0.002).abs() < 1e-6);
     assert_eq!(now.positions[4], base.positions[4]);
+}
+
+#[test]
+fn upper_lashes_roll_with_the_lid_without_losing_thickness() {
+    let tree = made();
+    let data = super::data::data().expect("eyes");
+    let lashes = mesh(&tree, "lashes");
+    let front = data.ribbon.samples / 2;
+    let back = front + data.ribbon.samples * data.ribbon.rows.len();
+    let axis = |positions: &[[f32; 3]]| glam::Vec3::from(positions[front]) - glam::Vec3::from(positions[back]);
+    let original = axis(&lashes.positions);
+    let blink = |name: &str| {
+        let morph = &lashes.morphs.iter().find(|(key, _)| key == name).expect("blink").1;
+        original + axis(&morph.positions)
+    };
+    let closed = blink("eye.blink");
+    assert!(closed.y < original.y);
+    assert!((original.length() - closed.length()).abs() < 1e-7);
+    assert_eq!(closed, blink("eye.blink.L"));
+    assert_eq!(original, blink("eye.blink.R"));
+}
+
+#[test]
+fn the_raised_liner_reaches_back_to_the_skin() {
+    let tree = made();
+    let data = super::data::data().expect("eyes");
+    let d = data.resolve(None).expect("default design");
+    let lashes = mesh(&tree, "lashes");
+    let columns = data.ribbon.samples;
+    let rows = data.ribbon.rows.len();
+    let front = (rows - 1) * columns + columns / 2;
+    let back = front + rows * columns;
+    let depth = lashes.positions[front][2] - lashes.positions[back][2];
+    let socket = mesh(&tree, "lid");
+    let width = socket.positions[..RING].iter().map(|p| p[0]).fold(f32::MIN, f32::max)
+        - socket.positions[..RING].iter().map(|p| p[0]).fold(f32::MAX, f32::min);
+    assert!(f64::from(depth / width) > d.liner * data.ribbon.sweep);
 }

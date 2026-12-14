@@ -54,7 +54,7 @@ impl Eye<'_> {
                     Edge::Lower => {
                         let [low, high, at, sigma] = r.lower.scale;
                         let scale = low + high * (-(((t - at) / sigma).powi(2))).exp();
-                        (start * scale, end * scale + d.wing * r.reach * corner)
+                        (start * scale, end * scale + d.wing * r.reach * corner.powi(2))
                     }
                     Edge::Upper => (start, end + d.wing * r.reach * corner),
                     Edge::Fold => (start, end),
@@ -147,6 +147,22 @@ impl Eye<'_> {
         }
     }
 
+    // Project the outer edge forward but return its backing to the skin.
+    // Extruding a constant depth leaves a slit above the iris in oblique views.
+    fn sweep(&self, upper: &mut Ribbon) {
+        let r = &self.t.ribbon;
+        let n = upper.patch.xyz.len();
+        upper.patch.thicken(self.d.lid_depth);
+        let (front, back) = upper.patch.xyz.split_at_mut(n);
+        for (i, (a, b)) in front.iter_mut().zip(back).enumerate() {
+            let t = upper.t[i % upper.columns];
+            let [f, _] = r.rows[i / upper.columns];
+            let rise = f * (t / r.corner).min(1.);
+            a.z += rise * r.sweep * self.d.liner * (std::f64::consts::PI * t).sin();
+            b.z -= rise * r.clearance.upper;
+        }
+    }
+
     /// Anchor each pair of roots to the curved liner so the wing follows closure.
     fn wing(&self, ribbon: &Ribbon, lower: bool) -> Patch {
         let w = &self.t.wing;
@@ -157,18 +173,19 @@ impl Eye<'_> {
         };
         let blades = if lower { &w.lower } else { &w.upper };
         let (mut points, mut weights, mut triangles): (Vec<DVec3>, Vec<Vec<f64>>, Vec<[u32; 3]>) = Default::default();
-        for &[at, span, length, height] in blades {
+        for &[at, span, length, height, reach] in blades {
             let j = ribbon.t.partition_point(|&v| v < at + span).min(edge.len() - 1);
             let i = ribbon.t.partition_point(|&v| v < at - span).min(j - 1);
-            let root = (edge[i] + edge[j]) / 2.;
+            let roots = [edge[i], ribbon.row(self.t.ribbon.rows.len() / 2)[j]];
+            let root = (roots[0] + roots[1]) / 2.;
             let count = points.len();
             for k in 0..w.steps {
                 let f = k as f64 / (w.steps - 1) as f64;
                 let xy = DVec2::new(length, height * w.curl[1].mul_add(f, w.curl[0])) * (size * f);
-                for index in [i, j] {
-                    let taper = (1. - f).powf(w.taper);
-                    let delta = xy.extend(xy.dot(self.slope) + w.lift * f);
-                    points.push(root + (edge[index] - root) * taper + delta);
+                let taper = (1. - f).powf(w.taper);
+                let delta = xy.extend(xy.dot(self.slope) + size * reach * f);
+                for (index, point) in [i, j].into_iter().zip(roots) {
+                    points.push(root + (point - root) * taper + delta);
                     weights.push(
                         (0..ids.len())
                             .map(|c| {
@@ -274,6 +291,7 @@ impl Eye<'_> {
             }
             lashes.push(lower.patch);
         }
+        self.sweep(&mut upper);
         if self.d.wing != 0. {
             tail.push(self.wing(&upper, false));
         }
@@ -281,11 +299,11 @@ impl Eye<'_> {
         if self.d.fold_width != 0. {
             result.insert("line", vec![self.ribbon(Edge::Fold).patch]);
         }
-        lashes.splice(0..0, [upper.patch]);
         lashes.extend(tail);
         for patch in &mut lashes {
             patch.thicken(self.d.lid_depth);
         }
+        lashes.insert(0, upper.patch);
         result.insert("lashes", lashes);
         result
     }

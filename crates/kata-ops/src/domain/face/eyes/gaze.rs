@@ -15,7 +15,8 @@ use crate::{Args, Error, Out, input};
 pub(in crate::domain::face) const GAZE: OpSpec = op(
     "eye_gaze",
     "Make an editable pose for pose(). Turn both eyes from their resting directions or converge on a world \
-     point. The mapped lids track vertical gaze and fade to the blink shape at full closure.",
+     point. For flattened eyes the pose includes signed morph weights to reduce iris tilt on horizontal \
+     turns. The mapped lids track vertical gaze and fade to the blink shape at full closure.",
     &[
         CHARACTER,
         param("yaw", "Horizontal turn toward +X.")
@@ -172,7 +173,13 @@ pub(super) fn gaze(
     let mut bones = BTreeMap::new();
     let mut joints = BTreeMap::new();
     let mut vertical = 0.;
-    for key in eyes(data) {
+    let mut expressions = BTreeMap::new();
+    let mut apply = |name: &str, weight: f64| {
+        if weight != 0. && tree.mapping.expressions.contains_key(name) {
+            expressions.insert(name.to_owned(), weight as f32);
+        }
+    };
+    for (key, (side, _)) in eyes(data).into_iter().zip(SIDES) {
         let rest = matrix(&world[usize::from(joint(tree, &key)?)]).as_dmat4();
         let forward = rest
             .z_axis
@@ -191,6 +198,14 @@ pub(super) fn gaze(
             let tilt = (elevation(forward) + pitch).to_radians();
             DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z
         };
+        let turn = if target.is_some() {
+            direction.x.atan2(direction.z) - forward.x.atan2(forward.z)
+        } else {
+            yaw.to_radians()
+        };
+        let [sin, arc] = super::motion::yaw_controls(side);
+        apply(&sin, -turn.sin());
+        apply(&arc, 1. - turn.cos());
         let (axis, angle) = DQuat::from_rotation_arc(forward, direction).to_axis_angle();
         if angle != 0. {
             let turns = if tree.mapping.bones.contains_key(&key) {
@@ -209,16 +224,14 @@ pub(super) fn gaze(
     }
     let angle = vertical / SIDES.len() as f64;
     let follow = (1. - blink) * angle.abs() / data.motion.pitch;
-    let expressions: BTreeMap<_, _> = [
-        ("eye.blink", blink),
-        ("eye.blink_arc", 4. * blink * (1. - blink)),
-        (if angle > 0. { "eye.look_up" } else { "eye.look_down" }, follow),
-        ("eye.lower_lift", if angle > 0. { follow } else { 0. }),
-    ]
-    .into_iter()
-    .filter(|&(name, weight)| weight != 0. && tree.mapping.expressions.contains_key(name))
-    .map(|(name, weight)| (name.to_owned(), weight as f32))
-    .collect();
+    apply("eye.blink", blink);
+    apply("eye.blink_arc", 4. * blink * (1. - blink));
+    if angle > 0. {
+        apply("eye.look_up", follow);
+        apply("eye.lower_lift", follow);
+    } else {
+        apply("eye.look_down", follow);
+    }
     Ok(Pose {
         name: "gaze".into(),
         bones,

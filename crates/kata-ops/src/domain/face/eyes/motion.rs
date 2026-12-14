@@ -101,7 +101,7 @@ impl Eye<'_> {
                 };
                 add(control, DVec3::Y * lift * taper.powi(2));
                 for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
-                    let angle = sign * gain * motion.pitch.to_radians() * taper.sqrt();
+                    let angle = sign * gain * motion.pitch.to_radians() * taper;
                     let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
                     add(name, DVec3::new(0., dy, sweep(p, p.y + dy)));
                 }
@@ -148,27 +148,70 @@ pub(super) fn fit(
     mesh.positions = positions.iter().map(|p| p.as_vec3().to_array()).collect();
     mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
     let mut morphs = BTreeMap::new();
+    let mut pinned = vec![true; rest.len()];
+    for row in fields.iter().flatten() {
+        pinned[row.vertex] = false;
+    }
     for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
         let eye = Eye::new(&positions, &[], o, d, data);
         if !eye.valid_pivot() {
             return Err(crate::input("ball_depth must place the pivot behind the iris and lids"));
         }
+        for id in o.ring() {
+            pinned[id] = true;
+        }
         eye.motions(field, &mut morphs);
     }
     mesh.morphs.retain(|(name, _)| !morphs.contains_key(name));
-    mesh.morphs
-        .extend(morphs.into_iter().map(|(key, value)| (key, morph(value))));
+    let graph = kata_kernel::curves::Graph::new(mesh);
+    for (name, delta) in morphs {
+        let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
+        graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
+        mesh.morphs.push((
+            name,
+            Morph {
+                positions: shifts.into(),
+                normals: None,
+            },
+        ));
+    }
     Ok(())
 }
 
-pub(super) fn optics(mesh: &mut Mesh, role: &str, openings: &[Opening], data: &Data, d: &Design, head: u16) {
+pub(super) fn yaw_controls(side: &str) -> [String; 2] {
+    [format!("eye.yaw_sin.{side}"), format!("eye.yaw_arc.{side}")]
+}
+
+fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
     let n = mesh.positions.len();
-    for (i, o) in openings.iter().enumerate() {
-        let mut delta = vec![DVec3::ZERO; n];
-        let axis = glam::DQuat::from_rotation_y(o.sign * d.toe_out.to_radians()) * DVec3::Z;
-        delta[i * n / 2..(i + 1) * n / 2].fill(-axis * (data.motion.retract * o.width));
-        mesh.morphs.push((format!("retract.{}", o.side), morph(delta)));
+    let range = side * n / 2..(side + 1) * n / 2;
+    let mut delta = vec![DVec3::ZERO; n];
+    let axis = glam::DQuat::from_rotation_y(eye.o.sign * eye.d.toe_out.to_radians()) * DVec3::Z;
+    delta[range.clone()].fill(-axis * (eye.t.motion.retract * eye.o.width));
+    mesh.morphs.push((format!("retract.{}", eye.o.side), morph(delta)));
+
+    // The pole follows the joint. At the pole, sag curvature is flatten² times
+    // spherical curvature. Blend the remaining tilt back toward the socket frame.
+    let gain = 1. - eye.d.ball_flatten.powi(2);
+    if gain == 0. {
+        return;
     }
+    let pole = eye.pole();
+    let weights = mesh.weights.as_ref().expect("eye skin");
+    let mut tangent = vec![DVec3::ZERO; n];
+    let mut radial = vec![DVec3::ZERO; n];
+    for i in range {
+        let offset = DVec3::from(mesh.positions[i].map(f64::from)) - pole;
+        tangent[i] = DVec3::Y.cross(offset) * (gain * f64::from(weights[i][0]));
+        radial[i] = DVec3::Y.cross(tangent[i]);
+    }
+    let [sin, arc] = yaw_controls(eye.o.side);
+    mesh.morphs.extend([(sin, morph(tangent)), (arc, morph(radial))]);
+}
+
+pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
+    let n = mesh.positions.len();
+    let data = eyes[0].t;
     if role == "sclera" {
         // The limbus turns with the globe. Anchor the periphery inside the socket.
         let joints = std::sync::Arc::make_mut(mesh.joints.as_mut().expect("eye skin"));
@@ -179,6 +222,9 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, openings: &[Opening], data: &D
             j[1] = head;
             *w = [1. - t, t, 0., 0.];
         }
+    }
+    for (i, eye) in eyes.iter().enumerate() {
+        turn(mesh, eye, i);
     }
     if role == "pupil" {
         let delta = mesh

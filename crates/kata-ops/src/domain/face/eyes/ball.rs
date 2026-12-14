@@ -11,6 +11,14 @@ impl Eye<'_> {
         DVec2::new(self.d.iris_out, self.d.iris_up)
     }
 
+    pub fn pole(&self) -> DVec3 {
+        self.center + self.scale * self.iris(DVec2::ZERO)
+    }
+
+    pub fn world_pivot(&self) -> DVec3 {
+        self.center + self.scale * self.pivot()
+    }
+
     pub fn pivot(&self) -> DVec3 {
         let at = self.at();
         let z = self.surface(at) - self.d.ball_depth * self.o.spacing / self.o.width;
