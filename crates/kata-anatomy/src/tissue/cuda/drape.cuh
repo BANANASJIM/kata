@@ -68,6 +68,7 @@ struct System {
     Corner *links;
     double *scale;
     V fiber;
+    bool preserve_rest;
     V *response;
 
     __device__ V assemble(Index i, const Index *slots, const Index *indices, const V *x, Load load, double h2) const {
@@ -106,7 +107,8 @@ struct System {
         if (response)
             response[i] = unit * (mass * scale[i] * load.free);
         V target = unit * (mass * load.offset);
-        return (laplace + target) * scale[i];
+        // At equilibrium the input already balances its own tension. Penalize displacement gradients only.
+        return (preserve_rest ? target : laplace + target) * scale[i];
     }
 
     __device__ V apply(Index i, const V *p) const {
@@ -162,6 +164,7 @@ void write_column(System system, Buffer<V> &delta, V *r, Index limit, double tol
 void run() {
     Index n = read_one<Index>(), corners = read_one<Index>(), count = read_one<Index>();
     Index length = read_one<Index>(), limit = read_one<Index>();
+    bool preserve_rest = read_one<Index>();
     double h = read_one<double>(), tolerance = read_one<double>();
     V fiber = read_one<V>();
     Index columns = read_one<Index>(), entries = read_one<Index>(), size = read_one<Index>();
@@ -179,7 +182,8 @@ void run() {
     Buffer<Corner> links(corners);
     Buffer<double> scale(n);
     Buffer<V> response(ends.empty() ? 0 : n);
-    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, ends.empty() ? nullptr : ptr(response)};
+    System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, preserve_rest,
+                  ends.empty() ? nullptr : ptr(response)};
     Buffer<V> residual(n), delta(n);
     auto x = ptr(points), r = ptr(residual), d = ptr(delta);
     auto centres = ptr(path);

@@ -39,6 +39,28 @@ def test_shared_center_balances_tension_and_support() -> None:
     np.testing.assert_array_equal(p.positions[1:5], SITES[1:5].astype("f"))
 
 
+def test_equilibrated_input_keeps_curvature_and_spreads_new_lift() -> None:
+    raised = kata.tissue_drape(panel(), "skin", {**CONFIG, "length_m": 0})
+    pad = {**BAND, "path_m": [[0, 0, 0.004]], "radius_m": 0, "lift_m": 0}
+    settings = {**CONFIG, "bands": {"pad": pad}, "fiber_m": [0.01, 0, 0]}
+    relaxed, info = kata.tissue_drape_basis(raised, "skin", settings, ["pad"])
+    assert not info["preserve_rest"]
+    assert relaxed[0, 2, 0] < raised.part("skin").positions[0, 2]
+
+    settings["preserve_rest"] = True
+    basis, report = kata.tissue_drape_basis(raised, "skin", settings, ["pad"])
+    assert report["preserve_rest"]
+    np.testing.assert_array_equal(basis[:, :, 0], raised.part("skin").positions)
+    np.testing.assert_allclose(basis[:, :, 1], relaxed[:, :, 1])
+    step = kata.recipe(raised, "skin")["steps"][-1]["step"]
+    supported = kata.tissue_drape(raised, "skin", settings)
+    assert supported.receipt["drape"]["moved_points"] == 0
+    assert 0 < basis[0, 2, 1] < 1
+    result = kata.revise(supported, "skin", step, {"settings": {"length_m": CONFIG["length_m"]}})
+    expected = kata.tissue_drape(panel(), "skin", CONFIG)
+    np.testing.assert_allclose(result.part("skin").positions, expected.part("skin").positions)
+
+
 @pytest.mark.parametrize(("axis", "factor"), [([0, 0, 1], 7), ([1, 0, 0], 10), ([0, -1, 0], 10), ([1, 1, 0], 13)])
 def test_only_tangential_fiber_tension_contributes(axis: list[int], factor: int) -> None:
     config = {**CONFIG, "fiber_m": (np.array(axis) * 0.01).tolist()}

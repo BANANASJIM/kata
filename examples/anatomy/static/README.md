@@ -170,6 +170,8 @@ report = edit.receipt["drape"]
 
 Inspect the resolved support paths in `report["paths_m"]`. A revision of the atlas re-evaluates named routes through its registration chain. Omit the driver when no band names an atlas route. The solve welds seam copies by point ID and preserves the mesh topology.
 
+By default the membrane relaxes the input shape inside active bands even with zero lift. For a second layer of support on an already balanced shape, set `settings["preserve_rest"] = True`. Tension then smooths changes to the surface. With zero lift and no radius deficit the input stays fixed. The same option applies to `tissue_drape_basis`. It changes the base solution and leaves lift derivatives unchanged for the same input.
+
 For support that travels with the input skin, use material sites in a band's `path_m`. Each site combines point IDs on this part with signed weights, normalized by their nonzero sum. A sample from `surface_spans` can locate the edge of a finger web.
 
 ```python

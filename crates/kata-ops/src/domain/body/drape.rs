@@ -14,6 +14,8 @@ const SETTINGS: Param = param(
      A site is a fixed XYZ or {point_weights: [[point_id, weight], ...]} on the input skin. \
      Signed weights are divided by their nonzero sum. Replays resolve these sites before the \
      solve. See paths_m in the report for the resolved band paths. \
+     By default tension relaxes the surface itself. Set preserve_rest: true to treat the input \
+     as equilibrated and smooth only the support displacement. The report records this choice. \
      Optional fiber_m: XYZ vector adds tension along its projection onto each face. Its length \
      in metres combines in quadrature with length_m along that direction. Without it the \
      membrane is isotropic. Optional driver: {path, step} names an anatomy_register or anatomy_warp declaration on another part. With a \

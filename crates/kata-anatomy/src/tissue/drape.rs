@@ -31,6 +31,8 @@ struct Band {
 pub struct Drape {
     length_m: f64,
     #[serde(default)]
+    preserve_rest: bool,
+    #[serde(default)]
     fiber_m: [f64; 3],
     iterations: usize,
     relative_tolerance: f64,
@@ -90,6 +92,7 @@ impl Drape {
                 self.bands.len(),
                 paths.values().map(Vec::len).sum(),
                 self.iterations,
+                usize::from(self.preserve_rest),
             ],
         )?;
         floats(out, [self.length_m, self.relative_tolerance])?;
@@ -126,6 +129,7 @@ impl Drape {
         let mut rows = columns.chunks_exact(bytes);
         let (positions, mut report) = self.column(rows.next().expect("base column"), &map, true)?;
         report["device"] = json!(device);
+        report["preserve_rest"] = json!(self.preserve_rest);
         report["paths_m"] = json!(paths);
         report["values_m"] = json!(lift.values);
         let (reversed, degenerate) = face_flags(mesh, flags);
