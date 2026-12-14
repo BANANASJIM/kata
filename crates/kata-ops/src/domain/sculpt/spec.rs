@@ -12,7 +12,7 @@ const SELECTION: Param = param(
      falloff [full, none] defaults to [0,1] in multiples of extent. Exact position seams share weights",
 )
 .of(Ty::Object("Selection"))
-.defaults(|| crate::source::defaults::<super::Selection>(&serde_json::json!({})))
+.defaults(|| crate::recipe::defaults::<super::Selection>(&serde_json::json!({})))
 .unit("m, falloff and shape in ratios");
 
 pub const SELECT: OpSpec = op(
@@ -26,7 +26,7 @@ pub const SELECT: OpSpec = op(
 pub const LAYERS: OpSpec = op(
     "sculpt_layers",
     "List a part's ordered detail layers with name, brush, selection recipe, enabled, scale and selected vertex count. \
-     The frozen sparse mask and exact rest rows live in the part source",
+     The frozen sparse mask and exact rest rows live in the part's sculpt step",
     &[CHARACTER, PATH],
     &[],
 )
@@ -34,7 +34,7 @@ pub const LAYERS: OpSpec = op(
 .errors(&["invalid_input", "unknown_part"]);
 
 pub const SCULPT: OpSpec = op(
-    crate::source::SCULPT,
+    crate::recipe::SCULPT,
     "Add or revise one named detail layer. Freeze its selection at material vertices. Replay brushes in order \
      after param and deform changes, then carry morphs by surface and refresh expressions and bound layers. \
      See sculpt_layers for names and soft_select for a preview. Reports moved, bound, measures, folds and unclosed",
@@ -55,7 +55,7 @@ pub const SCULPT: OpSpec = op(
         param("remove", "delete this layer and replay the rest").of(Ty::Bool).keyword().or("False"),
     ], &[],
 ).footprint(Footprint {
-    changes: &["<path>/positions", "<path>/normals", "<path>/morphs", "<path>/source", "<bound layers>/*", "mapping/expressions"],
+    changes: &["<path>/positions", "<path>/normals", "<path>/morphs", "<path>/recipe", "<bound layers>/*", "mapping/expressions"],
     knock_on: &["joints and attached parts stay put. Inspect transport by part and use follow for attachments"],
     side_effects: &["folds report the requested result without reducing layer strength. Later brushes see earlier changes"],
 }).returns(EDIT_TY).errors(&["invalid_input", "unknown_name", "unknown_part", "bundled_data"])

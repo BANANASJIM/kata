@@ -581,9 +581,8 @@ fn intersections(
             let allowed = (a == b
                 && parts[a]
                     .1
-                    .source
-                    .as_ref()
-                    .is_some_and(|source| limits.self_contact.contains(&source.op)))
+                    .top()
+                    .is_some_and(|step| limits.self_contact.contains(&step.op)))
                 || contacts.iter().any(|contact| {
                     let within = |path: &SemanticPath, prefix| path.is_within(prefix);
                     (within(a_path, &contact.a) && within(b_path, &contact.b))

@@ -62,7 +62,7 @@ def test_fit_keeps_only_cage_and_level_and_respects_constraints(tmp_path: Path) 
     part = grid().replace(regions={"eye.L.lid": [10, 11]})
     p = part.positions.copy()
     p[:, 2] = p[:, 0] / 4
-    target = part.replace(positions=p, source={"op": "private", "params": {}})
+    target = part.replace(positions=p, recipe={"op": "private", "params": {}})
     settings = {
         "fixed": [0, 5],
         "slides": [{"vertices": [24], "direction": [0, 0, 1]}, {"vertices": [12], "normal": [1, 0, 0]}],
@@ -80,7 +80,7 @@ def test_fit_keeps_only_cage_and_level_and_respects_constraints(tmp_path: Path) 
     assert new.positions[24, 2] > 0.001
     assert np.array_equal(new.face_ids, part.face_ids)
     assert np.array_equal(new.point_ids, part.point_ids)
-    assert new.source == {"op": "subd_fit", "params": {"level": 3, "on": part.source}}
+    assert new.recipe == {"op": "subd_fit", "params": {"level": 3, "on": part.recipe}}
     path = tmp_path / "cage.glb"
     kata.Character().with_part("skin", new).save(path)
     loaded = kata.load(path)[0].part("skin")

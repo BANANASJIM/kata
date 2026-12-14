@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::garment_shell;
 
-use crate::source::{attached, defaults, garment_pattern, generated, generation_receipt};
+use crate::recipe::{attached, defaults, garment_pattern, generated, generation_receipt};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Edit, Error, colliders, input, parse, part, typed};
 
@@ -25,7 +25,7 @@ const CHANGES: &[&str] = &[
 ];
 
 pub const DRAPE: OpSpec = op(
-    crate::source::GARMENT_DRAPE,
+    crate::recipe::GARMENT_DRAPE,
     "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
      Receipt charts, fit and last_step_m measure the result. Use garment_review for contact and pose reports.",
     &[
@@ -159,7 +159,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         &DRAPE,
         &draft,
     )?;
-    crate::source::layer::refresh_from(&mut edited, &key)?;
+    crate::recipe::layer::refresh_from(&mut edited, &key)?;
     let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?
         .with("charts", assembly.layout)
         .with("construction", assembly.construction)
@@ -277,6 +277,14 @@ fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
     summary: "garments sewn from named panels, their exposure, and cloth baked against a moving body",
+    replays: &[
+        crate::recipe::replay::Replay::new(crate::recipe::GARMENT_DRAPE, crate::recipe::replay::call)
+            .start()
+            .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
+        crate::recipe::replay::Replay::new(shell::GARMENT.name, crate::recipe::replay::call)
+            .start()
+            .reads(|step| crate::recipe::replay::named(step, "/shell/body")),
+    ],
     ops: &[
         crate::Op::new(shell::GARMENT, shell::run_shell),
         crate::Op::new(DRAPE, run_drape),

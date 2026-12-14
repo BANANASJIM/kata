@@ -32,7 +32,7 @@ def template(tmp_path: Path, kind: str = "body") -> Path:
             "param.D": kata.Morph(np.array([[0, 0, 0], [0, 0, 0], [0, 0.125, 0]])),
             "blink": kata.Morph([[0, -0.01, 0]] * 3),
         },
-        source={"op": "param_template", "params": params},
+        recipe={"op": "param_template", "params": params},
     )
     tree = kata.Character().with_part(driver, part)
     if kind == "head":
@@ -83,7 +83,7 @@ def test_fit_recovers_parameters_and_transports_independent_sculpt(tmp_path: Pat
     part = kata.Part([[0, 0, 0.5], [1.25, 0, 0.5], [0, 1.5, 0.5]], [[0, 1, 2]])
     target = kata.Character().with_part("body.skin", part).with_part("hair", part)
     fit = kata.param_fit(target, file)
-    assert fit.receipt.diff.changed == ["body.skin/source"]
+    assert fit.receipt.diff.changed == ["body.skin/recipe"]
     assert fit.receipt.diff.created == ["body.skin/landmarks.a", "body.skin/landmarks.b"]
     assert fit.receipt.measures["span_m"] == [1.25, 1.25]
     assert fit.receipt["params"] == pytest.approx({"width": 0.5, "depth": 0.5})
@@ -97,10 +97,10 @@ def test_fit_recovers_parameters_and_transports_independent_sculpt(tmp_path: Pat
     skin = fit.part("body.skin")
     shaded = fit.with_material("m", {"doubleSided": True})
     shaded = shaded.with_part("body.skin", skin.replace(material="m"))
-    assert shaded.part("body.skin").source == skin.source
+    assert shaded.part("body.skin").recipe == skin.recipe
     assert kata.param_tune(shaded, file, delta={"depth": 0.25}).part("body.skin").material == "m"
     sculpted = fit.with_part("body.skin", skin.replace(positions=skin.positions + 1))
-    assert sculpted.part("body.skin").source == {
+    assert sculpted.part("body.skin").recipe == {
         "op": "agent",
         "params": {"changed": ["positions"], "was": "param_fit"},
     }
@@ -170,7 +170,7 @@ def test_bad_control_and_stale_source_give_kata_errors(tmp_path: Path, sample_gl
     shape = kata.param_generate(file)
     original = kata.load(file)[0]
     part = original.part("body.skin")
-    changed = part.replace(positions=part.positions * 2, source=part.source)
+    changed = part.replace(positions=part.positions * 2, recipe=part.recipe)
     modified = kata.Character().with_part("body.skin", changed)
     modified.save(file)
     with pytest.raises(kata.KataError, match="needs template"):
@@ -266,13 +266,13 @@ def test_fit_and_tune_rigged_v2_base(base: str) -> None:
     target = kata.load(next((root.parent / "bases/v2").glob(f"*-{base}/base.glb")))[0]
     path = root / f"body-{base.lower()}.glb"
     fit = kata.param_fit(target, path)
-    assert fit.receipt.diff.changed == ["body.skin/source"]
+    assert fit.receipt.diff.changed == ["body.skin/recipe"]
     assert fit.receipt.extras["fit"]["correspondence"] == ("vertex" if base == "Belle" else "surface")
     assert fit.receipt.measures["fit_rms_m"][1] == 0
     assert "biceps_m" in fit.receipt.measures
     assert "clavicle.L" in fit.part("body.skin").landmarks
     edit = kata.param_tune(fit, path, delta={"biceps": 0.2})
-    assert set(edit.receipt.diff.changed) == {"body.skin/positions", "body.skin/normals", "body.skin/source"}
+    assert set(edit.receipt.diff.changed) == {"body.skin/positions", "body.skin/normals", "body.skin/recipe"}
     part = edit.part("body.skin")
     assert len(kata.intersecting_faces(part.positions, part.indices)["crossing"]) == 0
 
@@ -293,12 +293,12 @@ def test_param_and_deform_compose_in_either_order(tmp_path: Path) -> None:
     widened = refined.part("body.skin").positions.copy()
     widened[1, 0] += 0.5
     np.testing.assert_allclose(skin.positions, widened)
-    assert skin.source is not None
-    assert (skin.source["op"], skin.source["params"]["on"]["op"]) == ("param_tune", "deform")
+    assert skin.recipe is not None
+    assert (skin.recipe["op"], skin.recipe["params"]["on"]["op"]) == ("param_tune", "deform")
     again = kata.param_tune(kata.deform(tuned, lift([0, 0, 0])).value, file, delta={"width": -0.5})
-    source = again.part("body.skin").source
+    source = again.part("body.skin").recipe
     assert source is not None
-    assert source["params"]["on"]["params"]["on"] == skin.source
+    assert source["params"]["on"]["params"]["on"] == skin.recipe
 
 
 def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path: Path) -> None:

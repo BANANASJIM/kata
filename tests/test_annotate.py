@@ -39,14 +39,14 @@ def test_annotate_names_parts_and_joints_in_the_standard_and_says_how_it_knows()
     assert {item["status"] for item in report["joints"]} == {"inferred", "missing"}
     assert all(set(item) >= {"name", "status", "confidence", "evidence"} for item in report["landmarks"])
     assert report["facing"]["turned"] is False
-    assert annotated.part("body.skin").source == {"op": "annotate", "params": {"from": "body", "source": "generic"}}
+    assert annotated.part("body.skin").recipe == {"op": "annotate", "params": {"from": "body", "source": "generic"}}
 
 
 def test_semantics_survive_an_edit_and_a_save(tmp_path: Path) -> None:
     annotated, _ = kata.annotate(sample())
     skin = annotated.part("body.skin")
     edited = annotated.with_part("body.skin", skin.replace(positions=skin.positions + 0.01))
-    assert edited.part("body.skin").source == {"op": "agent", "params": {"changed": ["positions"], "was": "annotate"}}
+    assert edited.part("body.skin").recipe == {"op": "agent", "params": {"changed": ["positions"], "was": "annotate"}}
     assert edited.mapping == annotated.mapping
     assert edited.part("body.skin").regions.keys() == skin.regions.keys()
     assert edited.part("body.skin").landmarks == skin.landmarks

@@ -132,7 +132,7 @@ def source_springs(source: Path) -> set[str]:
 def annotate(character: kata.Character) -> kata.Character:
     for number, path in enumerate(character.parts()):
         part = character.part(path)
-        role = (part.source or {}).get("params", {}).get("role")
+        role = (part.recipe or {}).get("params", {}).get("role")
         target = PARTS["roles"].get(role)
         if role == "eye":
             lower = path.lower()

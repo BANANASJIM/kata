@@ -189,9 +189,9 @@ def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: 
     changed = {field.split("/")[0] for field in kata.diff(character, edited).changed}
     assert changed == set(receipt["moved"]) | {"skeleton"}
     body, was = edited.part(SKIN), character.part(SKIN)
-    assert body.source == {
+    assert body.recipe == {
         "op": "deform",
-        "params": {"field": None, "controls": controls, "displacements": None, "transport": None, "on": was.source},
+        "params": {"field": None, "controls": controls, "displacements": None, "transport": None, "on": was.recipe},
     }
     assert receipt["bound"] == pytest.approx(0.01, abs=1e-6)
     for region in ("face", "scalp", "foot.L"):
@@ -270,7 +270,7 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(character: 
     followed, report = kata.follow(edited, "hair.lock", was=character)
     step = followed.part("hair.lock").positions - hair.positions
     assert np.allclose(step, [0, 0.005, 0], atol=2e-4)
-    assert report["diff"]["changed"] == ["hair.lock/positions", "hair.lock/source"]
+    assert report["diff"]["changed"] == ["hair.lock/positions", "hair.lock/recipe"]
     attached, _ = kata.attach(character, "hair.lock", SKIN)
     assert len({tuple(row) for row in attached.part("hair.lock").attributes["_ANCHOR"]}) > 1
     with pytest.raises(ValueError, match=f"{SKIN} is attached to no surface; attach it first"):

@@ -138,9 +138,9 @@ def build(
     dst = face.positions.copy()
     use = lateral * reach > 0
     dst[use] = v[use] * frame.e + [frame.x, frame.y, frame.z]
-    params = {"design": asdict(design), "frame": asdict(frame), "levels": levels, "input": face.source}
+    params = {"design": asdict(design), "frame": asdict(frame), "levels": levels, "input": face.recipe}
     return face.replace(
-        positions=dst, normals=kata.vertex_normals(dst, face.indices), source={"op": "nose.build", "params": params}
+        positions=dst, normals=kata.vertex_normals(dst, face.indices), recipe={"op": "nose.build", "params": params}
     )
 
 

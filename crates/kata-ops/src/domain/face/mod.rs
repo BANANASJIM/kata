@@ -533,6 +533,7 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "face",
     summary: "the face rig: edit, measure and compare facial features",
+    replays: &[],
     ops: &[
         crate::Op::new(features::RECIPE, run_recipe),
         crate::Op::new(FACE, |_| Ok(crate::Out::Json(crate::measure::RIG.to_owned()))),

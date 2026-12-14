@@ -1,4 +1,4 @@
-//! Editable, per-part expression sources. Native targets stay available when a mapping changes.
+//! Editable, per-part expression profiles, kept as recipe steps. Native targets stay available when a mapping changes.
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 type Mixes = BTreeMap<String, kata_face::Expression>;
 
 use crate::Error;
-use crate::source::expression::bind;
+use crate::recipe::expression::bind;
 use crate::spec::{CHARACTER, PATH, op, param};
 
 pub const BIND: OpSpec = op(
-    crate::source::EXPRESSION_BIND,
+    crate::recipe::EXPRESSION_BIND,
     "Bake a part's semantic expression profile to named morph targets. Keep original targets, replace the binding on \
      this part per authored control and flatten optional mixes. Param and deform edits solve the curves again",
     &[CHARACTER,PATH,param("profile",
@@ -26,7 +26,7 @@ pub const BIND: OpSpec = op(
          projected area along the blend from rest. Inspect reversed and residual_m for unresolved constraints. \
          Keys update the saved profile by name. None replays it")
          .of(Ty::Object("ExpressionProfile")).unit("move and offsets in m, scale and amount in ratios").optional()],
-    &["<path>/morphs","<path>/source","mapping/expressions","<dependent layers>/*"],
+    &["<path>/morphs","<path>/recipe","mapping/expressions","<dependent layers>/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
 .examples(&["edit = kata.expression_bind(character, 'head.face', {'iterations': 12, 'controls': {'shut': {'curves': {'eye.L.upper': {'toward': 'eye.L.lower', 'amount': 1}}}}})"]);
 
@@ -133,5 +133,9 @@ fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "expression",
     summary: "bake and audit semantic expression profiles as morph targets",
+    replays: &[crate::recipe::replay::Replay::new(
+        crate::recipe::EXPRESSION_BIND,
+        crate::recipe::expression::run,
+    )],
     ops: &[crate::Op::new(BIND, run_bind), crate::Op::new(CHECK, run_check)],
 };

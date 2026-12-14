@@ -52,7 +52,7 @@ def test_repainting_a_saved_pupil_leaves_everything_else_alone(tmp_path: Path) -
     path = tmp_path / "iris.glb"
     styled.save(path)
     loaded = kata.load(path)[0]
-    source = loaded.part(IRIS).source
+    source = loaded.part(IRIS).recipe
     assert source is not None
     paint = source["params"]["paint"]
     assert unchanged(kata.diff(loaded, kata.feature_recipe(loaded, {"paint": {IRIS: paint}})))
@@ -93,7 +93,7 @@ def test_paint_and_layer_sources_survive_param_history(tmp_path: Path) -> None:
     tuned = kata.param_tune(edit, file, {"depth": 0.01})
     assert unchanged(kata.diff(tuned, kata.layer_bind(tuned, "mark")))
     assert tuned.images == edit.images
-    layer = tuned.part("mark").source
+    layer = tuned.part("mark").recipe
     assert layer is not None
     assert layer["params"]["paint"]["strokes"][0]["name"] == "dot"
     np.testing.assert_allclose(tuned.part("mark").positions, tuned.part(SKIN).positions, atol=1e-7)

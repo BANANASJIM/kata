@@ -86,6 +86,7 @@ __all__ = [
     "profile",
     "prune_joints",
     "range_guide",
+    "recipe",
     "rename_joints",
     "render",
     "render_video",
@@ -99,6 +100,7 @@ __all__ = [
     "review_overlay",
     "review_relief",
     "review_turnaround",
+    "revise",
     "rig_refit",
     "sculpt",
     "sculpt_layers",
@@ -156,7 +158,7 @@ class Part:
         landmarks: Mapping[str, _Anchor] | None = None,
         material: str | None = None,
         layer: int | None = None,
-        source: Mapping[str, Any] | None = None,
+        recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     ) -> Self: ...
     def replace(
         self,
@@ -176,7 +178,7 @@ class Part:
         landmarks: Mapping[str, _Anchor] | None = ...,
         material: str | None = ...,
         layer: int | None = ...,
-        source: Mapping[str, Any] | None = ...,
+        recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = ...,
     ) -> Part: ...
     @property
     def positions(self) -> _Floats: ...
@@ -213,7 +215,7 @@ class Part:
     @property
     def layer(self) -> int | None: ...
     @property
-    def source(self) -> dict[str, Any] | None: ...
+    def recipe(self) -> Any: ...  # noqa: ANN401
 
 @final
 class Skeleton:
@@ -566,6 +568,10 @@ def hair_review(
     backend: str | None = None,
     features: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def recipe(character: Character, path: str | None = None) -> dict[str, Any]: ...
+def revise(
+    character: Character, path: str, step: str, params: Mapping[str, Any] | None = None, *, dry_run: bool = False
+) -> Edit: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
 def vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
 def weld(part: Part) -> tuple[Part, NDArray[np.uint32], dict[str, Any]]: ...

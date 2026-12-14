@@ -11,6 +11,8 @@ use crate::{Edit, Error, Receipt, from_json};
 pub struct Domain {
     pub name: &'static str,
     pub summary: &'static str,
+    /// How the domain's recorded steps run again.
+    pub replays: &'static [crate::recipe::replay::Replay],
     pub ops: &'static [Op],
 }
 

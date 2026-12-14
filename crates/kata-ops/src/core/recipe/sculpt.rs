@@ -1,19 +1,20 @@
-//! A sculpt stack lives above the source it modifies. Only changed rows need a rest copy.
+//! A sculpt stack is one step of named detail layers. Only changed rows need a rest copy.
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kata_kernel::field::sculpt::{Layer, offsets};
 use kata_lib::mesh::position_remap;
-use kata_model::{Column, Field, Mesh, PartTree, SemanticPath};
+use kata_model::{Column, Field, Mesh, PartTree, SemanticPath, Step};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::stamp;
+use super::replay::Ran;
 use crate::{Error, input, part};
 
 type Rest = BTreeMap<String, Vec<(usize, [f32; 3])>>;
-pub type Stacks = BTreeMap<SemanticPath, Vec<Layer>>;
+/// The detail steps taken off each part, to put back after reshaping what lies under them.
+pub type Stacks = BTreeMap<SemanticPath, Vec<Arc<Step>>>;
 
 fn rest(before: &Mesh, after: &Mesh) -> Rest {
     before
@@ -63,54 +64,48 @@ fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
     Ok(())
 }
 
-// A subsequent expression_bind or attach can wrap the stack in another source.
-fn saved(mesh: &Mesh) -> Option<&Value> {
-    let source = mesh.source.as_ref()?;
-    let (mut op, mut params) = (source.op.as_str(), &source.params);
-    while op != super::SCULPT {
-        let on = params.get("on")?;
-        op = on.get("op")?.as_str()?;
-        params = on.get("params")?;
-    }
-    Some(params)
-}
-
 #[must_use]
 pub fn has_layers(mesh: &Mesh) -> bool {
-    saved(mesh).is_some()
+    mesh.step(super::SCULPT).is_some()
 }
 
-pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
-    let Some(params) = saved(mesh) else {
-        return Ok(Vec::new());
-    };
-    let layers = Vec::<Layer>::deserialize(&params["layers"]).map_err(input)?;
-    for layer in &layers {
-        if layer.mask.iter().any(|&(v, _, _)| v >= mesh.positions.len()) {
-            return Err(input(format!(
-                "sculpt layer {} needs its original topology",
-                layer.name
-            )));
-        }
+pub fn layers(step: &Step, rows: usize) -> Result<Vec<Layer>, Error> {
+    let layers = Vec::<Layer>::deserialize(&step.params["layers"]).map_err(input)?;
+    if let Some(layer) = layers.iter().find(|l| l.mask.iter().any(|&(v, _, _)| v >= rows)) {
+        return Err(input(format!(
+            "sculpt layer {} needs its original topology",
+            layer.name
+        )));
     }
     Ok(layers)
 }
 
+pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
+    mesh.step(super::SCULPT)
+        .map_or_else(|| Ok(Vec::new()), |step| layers(step, mesh.positions.len()))
+}
+
+/// Where the detail steps at the top of a part begin: its sculpt stack.
+#[must_use]
+pub fn details(mesh: &Mesh) -> usize {
+    mesh.recipe
+        .iter()
+        .rposition(|step| step.op != super::SCULPT)
+        .map_or(0, |below| below + 1)
+}
+
+/// The tree with every part's detail steps taken off, and those steps by part.
 pub fn peel(tree: &PartTree) -> Result<(Cow<'_, PartTree>, Stacks), Error> {
     let mut base = Cow::Borrowed(tree);
     let mut stacks = Stacks::new();
     for (path, mesh) in &tree.parts {
-        let Some(params) = saved(mesh) else { continue };
-        stacks.insert(path.clone(), read(mesh)?);
-        let mut source = json!(mesh.source);
-        let mut at = &mut source;
-        while at["op"] != super::SCULPT {
-            at = &mut at["params"]["on"];
+        let from = details(mesh);
+        if from == mesh.recipe.len() {
+            continue;
         }
-        *at = at["params"]["on"].take();
-        let clean = base.to_mut().parts.get_mut(path).expect("existing part");
-        clean.source = serde_json::from_value(source).map_err(input)?;
-        restore(clean, Rest::deserialize(&params["rest"]).map_err(input)?)?;
+        stacks.insert(path.clone(), mesh.recipe[from..].to_vec());
+        let clean = super::replay::rewind(tree, path, from)?;
+        base.to_mut().parts.insert(path.clone(), clean);
     }
     if !stacks.is_empty() {
         super::expression::refresh(base.to_mut())?;
@@ -118,12 +113,40 @@ pub fn peel(tree: &PartTree) -> Result<(Cow<'_, PartTree>, Stacks), Error> {
     Ok((base, stacks))
 }
 
+/// Runs a sculpt stack over the part the tree holds and carries morphs by surface.
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let original = &tree.parts[path];
+    let stack = layers(step, original.positions.len())?;
+    let rows = offsets(original, &position_remap(&original.positions), &stack)?;
+    let mut work = tree.clone();
+    let transport = if rows.iter().flatten().any(|&d| d != 0.) {
+        let arrays = crate::reshape::Displacements::from([(path.to_string(), rows)]);
+        crate::reshape::displace_parts(&mut work, &arrays, crate::reshape::Transport::Surface, 1.)?
+    } else {
+        Value::Null
+    };
+    let mesh = work.parts.remove(path).expect("existing part");
+    let params = json!({"layers": stack, "rest": rest(original, &mesh)});
+    Ok(Ran {
+        notes: json!({"transport": transport}),
+        params: Some(params),
+        mesh,
+    })
+}
+
+/// The part as a sculpt stack found it: its rest rows put back.
+pub fn undo(output: &Mesh, step: &Step) -> Result<Mesh, Error> {
+    let mut mesh = output.clone();
+    restore(&mut mesh, Rest::deserialize(&step.params["rest"]).map_err(input)?)?;
+    Ok(mesh)
+}
+
 // A bound part needs its driver's finished surface before its own details.
 // Let layer_bind do the actual rebuilding, once between successive depths.
 fn depth<'a>(tree: &'a PartTree, mut mesh: &'a Mesh) -> Result<usize, Error> {
     let mut depth = 0;
-    while let Some(source) = mesh.source.as_ref().filter(|s| s.op == super::LAYER_BIND) {
-        let driver = source.params["layer"]["driver"]
+    while let Some(step) = mesh.top().filter(|s| s.op == super::LAYER_BIND) {
+        let driver = step.params["layer"]["driver"]
             .as_str()
             .ok_or_else(|| input("missing layer driver"))?;
         mesh = part(tree, driver)?;
@@ -135,6 +158,7 @@ fn depth<'a>(tree: &'a PartTree, mut mesh: &'a Mesh) -> Result<usize, Error> {
     Ok(depth)
 }
 
+/// Puts each part's detail steps back on, drivers before the layers bound to them.
 pub fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
     let mut by_depth = BTreeMap::new();
     for path in stacks.keys() {
@@ -149,16 +173,13 @@ pub fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
             super::expression::refresh(tree)?;
         }
         for path in paths {
-            let original = tree.parts[path].clone();
-            let rows = offsets(&original, &position_remap(&original.positions), &stacks[path])?;
-            if rows.iter().flatten().any(|&d| d != 0.) {
-                let arrays = crate::reshape::Displacements::from([(path.to_string(), rows)]);
-                transport[path.as_str()] =
-                    crate::reshape::displace_parts(tree, &arrays, crate::reshape::Transport::Surface, 1.)?;
+            let mut report = super::replay::Replayed::default();
+            *tree = super::replay::extend(std::mem::take(tree), path, &stacks[path], &mut report)?;
+            for notes in report.notes.values() {
+                if !notes["transport"].is_null() {
+                    transport[path.as_str()] = notes["transport"].clone();
+                }
             }
-            let mesh = tree.parts.get_mut(path).expect("existing part");
-            let params = json!({"layers": stacks[path], "rest":rest(&original, mesh), "on": original.source});
-            stamp(mesh, super::SCULPT, params);
         }
     }
     super::expression::refresh(tree)?;

@@ -1,15 +1,16 @@
-//! Editable, per-part expression sources. Native targets stay available when a mapping changes.
+//! Editable, per-part expression profiles, kept as recipe steps. Native targets stay available when a mapping changes.
 use std::collections::BTreeMap;
 
 use kata_kernel::{
     curves::{Graph, Target},
     field::morph_target,
 };
-use kata_model::{Mesh, MorphBind, PartTree};
+use kata_model::{Mesh, MorphBind, PartTree, SemanticPath, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::stamp;
+use super::append;
+use super::replay::Ran;
 use crate::{Edit, Error, Receipt, input, parse, part};
 
 type Mixes = BTreeMap<String, kata_face::Expression>;
@@ -25,15 +26,7 @@ struct Profile {
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {
-    let source = mesh.source.as_ref()?;
-    let mut op = source.op.as_str();
-    let mut params = &source.params;
-    while op != super::EXPRESSION_BIND {
-        let on = params.get("on")?;
-        op = on.get("op")?.as_str()?;
-        params = on.get("params")?;
-    }
-    params.get("profile")
+    mesh.params(super::EXPRESSION_BIND)?.get("profile")
 }
 
 fn bake(mesh: &mut Mesh, profile: &Profile) -> Result<BTreeMap<String, f32>, Error> {
@@ -74,7 +67,7 @@ pub fn refresh(tree: &mut PartTree) -> Result<(), Error> {
 pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Error> {
     let key = parse(path)?;
     let old = part(tree, path)?;
-    if old.source.as_ref().is_some_and(|s| s.op == super::LAYER_BIND) {
+    if old.top().is_some_and(|s| s.op == super::LAYER_BIND) {
         return Err(input(format!(
             "use responses on the bound layer {path} or edit its driver"
         )));
@@ -96,14 +89,10 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     let mesh = value.parts.get_mut(&key).expect("part exists");
     let residual = bake(mesh, &profile)?;
     if raw.is_some() {
-        let on = old.source.as_ref().map(|s| {
-            if s.op == super::EXPRESSION_BIND {
-                s.params["on"].clone()
-            } else {
-                json!(s)
-            }
-        });
-        stamp(mesh, super::EXPRESSION_BIND, json!({"profile":profile,"on":on}));
+        if old.top().is_some_and(|s| s.op == super::EXPRESSION_BIND) {
+            mesh.recipe.pop();
+        }
+        append(mesh, super::EXPRESSION_BIND, json!({"profile":profile}));
     }
     let mut replaced = Vec::new();
     for name in profile.controls.keys() {
@@ -143,4 +132,12 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         receipt = receipt.with("replaced", replaced);
     }
     Ok(receipt.into_edit(value))
+}
+
+/// Solves an expression profile step again on the part as the tree holds it.
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let profile = Profile::deserialize(&step.params["profile"]).map_err(input)?;
+    let mut mesh = tree.parts[path].clone();
+    bake(&mut mesh, &profile)?;
+    Ok(mesh.into())
 }

@@ -956,5 +956,6 @@ fn run_review_turnaround(args: &crate::Args<'_>) -> Result<crate::Out, crate::Er
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "turnaround",
     summary: "review a character against a 2D design turnaround",
+    replays: &[],
     ops: &[crate::Op::new(TURNAROUND_OP, run_review_turnaround)],
 };

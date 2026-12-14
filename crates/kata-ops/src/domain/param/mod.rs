@@ -3,12 +3,14 @@ mod spec;
 use std::path::Path;
 
 use kata_kernel::{Pose, spec::measure};
-use kata_model::{PartTree, bounds};
+use kata_model::{PartTree, Recipe, Step, bounds};
 use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::source::{sculpt, stamp};
+use std::sync::Arc;
+
+use crate::recipe::sculpt;
 use crate::{Edit, Error, Receipt, fingerprint, input, load, part, reshape};
 pub use kata_param::Params;
 pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
@@ -20,23 +22,21 @@ struct State {
     detail: bool,
     #[serde(default, skip_serializing_if = "Transfer::is_empty")]
     transfer: Transfer,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    on: Option<Value>,
+    /// The steps the shape sits on.
+    #[serde(skip)]
+    history: Recipe,
 }
 
 const SHAPED: [&str; 3] = ["param_generate", "param_fit", "param_tune"];
 
-// Edits stamp the source they replaced under params.on, so the saved shape
-// sits at the first param stamp down that chain. Params are absolute, so a
-// new stamp supersedes the earlier one and keeps only the other edits.
-fn history(tree: &PartTree, path: &str) -> Result<Option<Value>, Error> {
-    Ok(part(tree, path)?.source.as_ref().and_then(|source| {
-        if SHAPED.contains(&source.op.as_str()) {
-            source.params.get("on").cloned()
-        } else {
-            Some(json!(source))
-        }
-    }))
+// The saved shape is the latest param step. Params are absolute, so a new
+// step supersedes the one at the top and keeps the steps under it.
+fn history(tree: &PartTree, path: &str) -> Result<Recipe, Error> {
+    let steps = &part(tree, path)?.recipe;
+    Ok(match steps.split_last() {
+        Some((top, below)) if SHAPED.contains(&top.op.as_str()) => below.to_vec(),
+        _ => steps.clone(),
+    })
 }
 
 struct Asset {
@@ -55,17 +55,18 @@ impl Asset {
     fn state(&self, tree: &PartTree) -> Result<State, Error> {
         let path = self.template.driver.as_str();
         let mesh = part(tree, path)?;
-        let mut source = mesh.source.as_ref().map(|source| json!(source));
-        while let Some(at) = source.take_if(|at| !SHAPED.iter().any(|op| at["op"] == *op)) {
-            source = at["params"].get("on").cloned();
-        }
-        let source = source.ok_or_else(|| {
-            input(format!(
-                "{path} has no saved shape (source {:?}), run param_fit first",
-                mesh.source
-            ))
-        })?;
-        let state: State = serde_json::from_value(source["params"].clone()).map_err(input)?;
+        let step = mesh
+            .recipe
+            .iter()
+            .rev()
+            .find(|step| SHAPED.contains(&step.op.as_str()))
+            .ok_or_else(|| {
+                input(format!(
+                    "{path} has no saved shape (recipe {}), run param_fit first",
+                    kata_model::recipe::describe(&mesh.recipe)
+                ))
+            })?;
+        let state: State = serde_json::from_value(step.params.clone()).map_err(input)?;
 
         if state.template != self.id || state.params.keys().ne(self.template.definition.controls.keys()) {
             return Err(input(format!(
@@ -123,7 +124,7 @@ impl Asset {
             .as_ref()
             .map_or((None, &empty), |(base, stacks)| (Some(base.as_ref()), stacks));
         if let Some(base) = base {
-            state.on = history(base, self.template.driver.as_str())?;
+            state.history = history(base, self.template.driver.as_str())?;
         }
         let mut result = self.apply(base, &state, &requested, stacks)?;
         let mut eyes = self.template.eyes(&result, poses);
@@ -189,11 +190,15 @@ impl Asset {
     ) -> Edit {
         let path = &self.template.driver;
         let driver = value.parts.get_mut(path).expect("shape driver");
-        if let Some(source) = driver.source.as_mut().filter(|s| s.op == crate::source::SCULPT) {
-            std::sync::Arc::make_mut(source).params["on"] = json!({"op": op, "params":state});
+        let mut steps = state.history.clone();
+        let shape = if steps.is_empty() {
+            Step::new(op, json!(state))
         } else {
-            stamp(driver, op, json!(state));
-        }
+            Step::linked(op, json!(state))
+        };
+        steps.push(Arc::new(shape));
+        steps.extend(driver.recipe[sculpt::details(driver)..].iter().cloned());
+        driver.recipe = steps;
         let empty = PartTree::default();
         let mut receipt = Receipt::new(op, tree.unwrap_or(&empty), &value)
             .with("params", &state.params)
@@ -276,7 +281,7 @@ pub fn generate(file: &Path, params: &Params, detail: bool, poses: &[Pose]) -> R
         params: asset.template.defaults(),
         detail: detail && asset.template.has_detail(),
         transfer: Transfer::new(),
-        on: None,
+        history: Recipe::new(),
     };
     asset.change(None, state, params, &Params::new(), poses)
 }
@@ -327,7 +332,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         params: fitted.params,
         detail: kept,
         transfer: fitted.transfer,
-        on: history(&base, asset.template.driver.as_str())?,
+        history: history(&base, asset.template.driver.as_str())?,
     };
     let mut edit = asset.finish(FIT.name, Some(tree), &state, value, &eyes);
     edit.receipt.measures.insert(
@@ -429,6 +434,7 @@ fn run_layer_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "param",
     summary: "parametric heads and bodies: generate, fit, tune and check",
+    replays: &[],
     ops: &[
         crate::Op::new(SPEC, run_spec),
         crate::Op::new(GENERATE, run_generate),

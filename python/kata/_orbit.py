@@ -144,5 +144,5 @@ def orbit(face: kata.Part, design: Orbit = Orbit()) -> kata.Part:
         },
         regions=regions,
         landmarks=marks,
-        source={"op": "eyes.orbit", "params": {"design": asdict(design), "input": face.source}},
+        recipe={"op": "eyes.orbit", "params": {"design": asdict(design), "input": face.recipe}},
     )

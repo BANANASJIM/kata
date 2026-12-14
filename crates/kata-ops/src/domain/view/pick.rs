@@ -188,8 +188,7 @@ fn name_shell_faces<'a>(mesh: &'a Mesh, names: &mut [Vec<&'a str>]) {
     let (Some(lining), Some(rim)) = (mesh.regions.get("lining"), mesh.regions.get("rim")) else {
         return;
     };
-    let mut source = mesh.source.as_ref().map(|s| (s.op.as_str(), &s.params));
-    while let Some((op, params)) = source {
+    for (op, params) in mesh.recipe.iter().rev().map(|s| (s.op.as_str(), &s.params)) {
         if matches!(op, "surface_panels" | "garment_drape")
             && params["pattern"]["thickness"].as_f64().is_some_and(|d| d > 0.)
         {
@@ -218,7 +217,5 @@ fn name_shell_faces<'a>(mesh: &'a Mesh, names: &mut [Vec<&'a str>]) {
             }
             return;
         }
-        let on = &params["on"];
-        source = on["op"].as_str().map(|op| (op, &on["params"]));
     }
 }

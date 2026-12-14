@@ -317,6 +317,7 @@ fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "anatomy",
     summary: "read a character's anatomy and draw it over renders",
+    replays: &[],
     ops: &[
         crate::Op::new(DEFINITIONS, run_standard),
         crate::Op::new(EXTRACT, run_extract),

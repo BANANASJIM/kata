@@ -1,0 +1,397 @@
+//! Replaying a part's steps from one of them onward, and the parts that read it after.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use kata_model::{Mesh, PartTree, SemanticPath, Step};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::{Error, input, parse, part};
+
+/// What one step made when it ran again.
+pub struct Ran {
+    pub mesh: Mesh,
+    /// What the step has to say about the run, such as an edit layer's orphans.
+    pub notes: Value,
+    /// The parameters as the run resolved them, such as a sculpt stack's rest rows or a generator's defaults.
+    pub params: Option<Value>,
+}
+
+impl From<Mesh> for Ran {
+    fn from(mesh: Mesh) -> Self {
+        Self {
+            mesh,
+            notes: Value::Null,
+            params: None,
+        }
+    }
+}
+
+/// Runs a step again on the tree, which holds the part as the step finds it.
+pub type Run = fn(&PartTree, &SemanticPath, &Step) -> Result<Ran, Error>;
+/// The other parts a step reads, from its parameters.
+pub type Reads = fn(&Step) -> Vec<SemanticPath>;
+/// The part as a step found it, from what the step left.
+pub type Undo = fn(&Mesh, &Step) -> Result<Mesh, Error>;
+
+/// How an op's steps run again.
+#[derive(Clone, Copy)]
+pub struct Replay {
+    pub op: &'static str,
+    pub version: u32,
+    pub run: Run,
+    /// The step makes the part whatever it found, so nothing below it needs to run.
+    pub start: bool,
+    pub undo: Option<Undo>,
+    pub reads: Option<Reads>,
+}
+
+impl Replay {
+    #[must_use]
+    pub const fn new(op: &'static str, run: Run) -> Self {
+        Self {
+            op,
+            version: 1,
+            run,
+            start: false,
+            undo: None,
+            reads: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn reads(self, reads: Reads) -> Self {
+        Self {
+            reads: Some(reads),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn start(self) -> Self {
+        Self { start: true, ..self }
+    }
+
+    #[must_use]
+    pub const fn undo(self, undo: Undo) -> Self {
+        Self {
+            undo: Some(undo),
+            ..self
+        }
+    }
+}
+
+/// The replay of an op's steps.
+#[must_use]
+pub fn of(op: &str) -> Option<&'static Replay> {
+    crate::spec::domains()
+        .flat_map(|domain| domain.replays)
+        .find(|replay| replay.op == op)
+}
+
+/// Runs a step by calling its op again with the step's parameters as arguments.
+pub fn call(tree: &PartTree, _: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let op = crate::lookup(&step.op)?;
+    let mut args = crate::Args::default();
+    for param in op.spec.params {
+        let value = &step.params[param.name];
+        let arg = match (param.name, value) {
+            ("character", _) => crate::Arg::Character(tree),
+            (_, Value::Null) => crate::Arg::None,
+            (_, Value::String(text)) => crate::Arg::Str(text.clone()),
+            (_, value) => crate::Arg::Json(value.to_string()),
+        };
+        args.push(param.name, arg);
+    }
+    let crate::Out::Edit(edit) = op.call(&args)? else {
+        return Err(input(format!("{} does not return a character", step.op)));
+    };
+    let path = parse(step.params["path"].as_str().unwrap_or_default())?;
+    let mesh = edit
+        .value
+        .parts
+        .get(&path)
+        .cloned()
+        .ok_or_else(|| input(format!("{} made no part {path}", step.op)))?;
+    Ok(Ran {
+        params: mesh.top().map(|step| step.params.clone()),
+        notes: Value::Null,
+        mesh,
+    })
+}
+
+/// The part named at this JSON pointer of a step's parameters.
+#[must_use]
+pub fn named(step: &Step, pointer: &str) -> Vec<SemanticPath> {
+    step.params
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .and_then(|path| parse(path).ok())
+        .into_iter()
+        .collect()
+}
+
+/// The parts a step read: those it names, and those its op reads from its parameters.
+#[must_use]
+pub fn reads(step: &Step) -> Vec<SemanticPath> {
+    let mut reads = step.reads.clone();
+    for read in of(&step.op)
+        .and_then(|replay| replay.reads)
+        .map_or_else(Vec::new, |f| f(step))
+    {
+        if !reads.contains(&read) {
+            reads.push(read);
+        }
+    }
+    reads
+}
+
+/// What a replay did, part by part.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Replayed {
+    /// Steps that ran again, as `path:step`.
+    pub rebuilt: Vec<String>,
+    /// Steps that passed their kept output on instead, because they cannot run.
+    pub kept: Vec<String>,
+    /// Steps whose op moved to a newer major version since they were recorded.
+    pub upgraded: Vec<String>,
+    /// Per step, what it reported, such as where a sculpt stack could not carry morphs.
+    pub notes: BTreeMap<String, Value>,
+}
+
+/// The index of the step with this name.
+pub fn find(mesh: &Mesh, path: &str, name: &str) -> Result<usize, Error> {
+    mesh.recipe
+        .iter()
+        .enumerate()
+        .position(|(index, step)| step.name(index) == name)
+        .ok_or_else(|| {
+            let known: Vec<String> = mesh
+                .recipe
+                .iter()
+                .enumerate()
+                .map(|(index, step)| step.name(index))
+                .collect();
+            let message = format!("{path} has no step {name}; steps: {}", known.join(", "));
+            Error::unknown("unknown_name", name, known, message)
+        })
+}
+
+fn with_steps(mesh: &Mesh, steps: &[Arc<Step>]) -> Mesh {
+    Mesh {
+        recipe: steps.to_vec(),
+        ..mesh.clone()
+    }
+}
+
+/// The part as step `index` found it, with the steps before it.
+pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh, Error> {
+    let mesh = &tree.parts[path];
+    let steps = &mesh.recipe;
+    if index >= steps.len() {
+        return Ok(mesh.clone());
+    }
+    if let Some(before) = &steps[index].before {
+        return Ok(with_steps(before, &steps[..index]));
+    }
+    if passes(&steps[index]) || of(&steps[index].op).is_some_and(|replay| replay.start) {
+        return Ok(with_steps(mesh, &steps[..index]));
+    }
+    if let Some(undo) = of(&steps[index].op).and_then(|replay| replay.undo) {
+        let output = if index + 1 == steps.len() {
+            Some(mesh.bare())
+        } else {
+            steps[index].output.as_deref().cloned()
+        };
+        if let Some(output) = output {
+            return Ok(with_steps(&undo(&output, &steps[index])?, &steps[..index]));
+        }
+    }
+    let from = (0..index)
+        .rev()
+        .find(|&at| {
+            steps[at].output.is_some() || steps[at].before.is_some() || of(&steps[at].op).is_some_and(|r| r.start)
+        })
+        .ok_or_else(|| {
+            input(format!(
+                "cannot rewind {path} to {}: no earlier step keeps its output or starts the part",
+                steps[index].name(index)
+            ))
+        })?;
+    let start = if let Some(output) = &steps[from].output {
+        let mut tree = tree.clone();
+        let state = with_steps(output, &steps[..=from]);
+        tree.parts.insert(path.clone(), state);
+        tree
+    } else {
+        let mut tree = tree.clone();
+        tree.parts.insert(path.clone(), rewind(&tree, path, from)?);
+        run(tree, path, &steps[from..=from], &mut Replayed::default())?
+    };
+    let tree = run(start, path, &steps[from + 1..index], &mut Replayed::default())?;
+    Ok(tree.parts[path].clone())
+}
+
+/// The step hands on the output it keeps rather than running.
+fn passes(step: &Step) -> bool {
+    step.output.is_some() && of(&step.op).is_none()
+}
+
+/// Runs these steps over the part in the tree, appending each to its recipe.
+fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mut Replayed) -> Result<PartTree, Error> {
+    for step in steps {
+        let state = tree.parts[path].clone();
+        let index = state.recipe.len();
+        let mut step = step.as_ref().clone();
+        step.before = Some(Arc::new(state.bare()));
+        let replay = of(&step.op);
+        let name = format!("{path}:{}", step.name(index));
+        let mut mesh = match (&step.output, replay) {
+            (Some(output), _) if passes(&step) => {
+                report.kept.push(name);
+                output.as_ref().clone()
+            }
+            (_, Some(replay)) => {
+                if step.version < replay.version {
+                    report.upgraded.push(name.clone());
+                    step.version = replay.version;
+                }
+                let ran = (replay.run)(&tree, path, &step)?;
+                if let Some(params) = ran.params {
+                    step.params = params;
+                }
+                if !ran.notes.is_null() {
+                    report.notes.insert(name.clone(), ran.notes);
+                }
+                report.rebuilt.push(name);
+                ran.mesh
+            }
+            (_, None) => {
+                return Err(input(format!(
+                    "{name} cannot run again: {} has no replay and the step keeps no output",
+                    step.op
+                )));
+            }
+        };
+        if step.output.is_some() {
+            step.output = Some(Arc::new(mesh.bare()));
+        }
+        mesh.recipe = state.recipe.iter().cloned().chain([Arc::new(step)]).collect();
+        tree.parts.insert(path.clone(), mesh);
+    }
+    Ok(tree)
+}
+
+/// Runs these steps over the part as the tree holds it, appending each, without replaying readers.
+pub fn extend(
+    tree: PartTree,
+    path: &SemanticPath,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    run(tree, path, steps, report)
+}
+
+/// Runs the part's steps from `index` with `steps` in place of the ones there, then every part that reads it.
+pub fn replay(
+    tree: &PartTree,
+    path: &SemanticPath,
+    index: usize,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let mut work = tree.clone();
+    work.parts.insert(path.clone(), rewind(tree, path, index)?);
+    let work = run(work, path, steps, report)?;
+    downstream(work, BTreeSet::from([path.clone()]), report)
+}
+
+/// Replays every part that reads a changed part, drivers first, from the first step that reads one.
+pub fn downstream(
+    mut tree: PartTree,
+    changed: BTreeSet<SemanticPath>,
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let first = |tree: &PartTree, path: &SemanticPath, changed: &BTreeSet<SemanticPath>| {
+        tree.parts[path]
+            .recipe
+            .iter()
+            .position(|step| reads(step).iter().any(|read| changed.contains(read)))
+    };
+    let mut reached = changed.clone();
+    loop {
+        let more: Vec<_> = tree
+            .parts
+            .keys()
+            .filter(|path| !reached.contains(*path) && first(&tree, path, &reached).is_some())
+            .cloned()
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reached.extend(more);
+    }
+    let mut pending: BTreeSet<_> = reached.difference(&changed).cloned().collect();
+    let mut done = changed;
+    while !pending.is_empty() {
+        let next = pending
+            .iter()
+            .find(|path| {
+                tree.parts[*path]
+                    .recipe
+                    .iter()
+                    .flat_map(|step| reads(step))
+                    .all(|read| !pending.contains(&read) || read == **path)
+            })
+            .cloned()
+            .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
+        pending.remove(&next);
+        let index = first(&tree, &next, &done).expect("a reading step");
+        let steps = tree.parts[&next].recipe[index..].to_vec();
+        let mut work = tree.clone();
+        work.parts.insert(next.clone(), rewind(&tree, &next, index)?);
+        tree = run(work, &next, &steps, report)?;
+        done.insert(next);
+    }
+    Ok(tree)
+}
+
+/// Changes the parameters of one step and replays from it; with `dry_run` the character stays as it was.
+pub fn revise(tree: &PartTree, path: &str, name: &str, changes: &Value) -> Result<(PartTree, Replayed, Value), Error> {
+    let key = parse(path)?;
+    let mesh = part(tree, path)?;
+    let index = find(mesh, path, name)?;
+    let mut step = mesh.recipe[index].as_ref().clone();
+    let was = step.params.clone();
+    merge(&mut step.params, changes);
+    if of(&step.op).is_none() && step.params != was {
+        return Err(input(format!(
+            "{path}:{name} cannot run again ({} has no replay); revise a later step or record a new one",
+            step.op
+        )));
+    }
+    let mut steps = vec![Arc::new(step)];
+    steps.extend(mesh.recipe[index + 1..].iter().cloned());
+    let mut report = Replayed::default();
+    let value = replay(tree, &key, index, &steps, &mut report)?;
+    Ok((value, report, was))
+}
+
+/// RFC 7386 merge patch: objects merge by key, null removes, anything else replaces.
+pub fn merge(target: &mut Value, patch: &Value) {
+    let Value::Object(changes) = patch else {
+        target.clone_from(patch);
+        return;
+    };
+    if !target.is_object() {
+        *target = json!({});
+    }
+    let map = target.as_object_mut().expect("an object");
+    for (key, value) in changes {
+        if value.is_null() {
+            map.remove(key);
+        } else {
+            merge(map.entry(key.clone()).or_insert(Value::Null), value);
+        }
+    }
+}

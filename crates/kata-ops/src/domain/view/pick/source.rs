@@ -133,7 +133,7 @@ impl<'a> Inspector<'a> {
 
     pub(super) fn control_span(&self, element: super::Element, faces: &BTreeSet<u32>) -> Option<[usize; 2]> {
         let mesh = &self.frame.tree.parts[element.path];
-        let source = mesh.source.as_ref().filter(|s| s.op == "hair_layout")?;
+        let source = mesh.top().filter(|s| s.op == "hair_layout")?;
         let chart = handles::chart(element, &source.params["style"])?;
         let mut span = [usize::MAX, 0];
         for &face in faces {

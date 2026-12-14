@@ -1012,13 +1012,13 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         "expression bind" => {
             return written(
                 files[1],
-                &kata_ops::source::expression::bind(tree, path, json_flag(flags, "profile")?.as_ref())?,
+                &kata_ops::recipe::expression::bind(tree, path, json_flag(flags, "profile")?.as_ref())?,
             );
         }
         "layer bind" => {
             return written(
                 files[1],
-                &kata_ops::source::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
+                &kata_ops::recipe::layer::bind(tree, path, json_flag(flags, "layer")?.as_ref())?,
             );
         }
         "hair layout" => "style",

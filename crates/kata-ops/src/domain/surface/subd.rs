@@ -3,7 +3,7 @@ use kata_lib::subd;
 use kata_model::{JSON_TY, Mesh, OpSpec, Param, Ty};
 use serde_json::{Value, json};
 
-use crate::source::stamp;
+use crate::recipe::{append, stamp};
 use crate::spec::{op, param};
 use crate::typed;
 use crate::{Args, Error, Out, input};
@@ -114,7 +114,7 @@ pub(super) const FIT: OpSpec = op(
         "<cage>/positions",
         "<cage>/normals",
         "<cage>/attributes.subd_level",
-        "<cage>/source",
+        "<cage>/recipe",
     ],
 )
 .returns(Ty::Tuple(&[PART, JSON_TY]))
@@ -168,7 +168,7 @@ pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
     view.positions = eval.positions;
     view.regions = eval.regions;
     view.attributes.remove(subd::LEVEL_KEY);
-    view.source = None;
+    view.recipe.clear();
     view.normals = Some(kata_lib::mesh::vertex_normals(&view.positions, &view.indices));
     Ok(Out::Tuple(vec![Out::Part(Box::new(view)), Out::json(&info)]))
 }
@@ -176,7 +176,8 @@ pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
 pub(super) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let mesh = args.part("cage")?;
     let (mut result, report) = subd::fit(mesh, args.part("target")?, &settings(args)?).map_err(input)?;
-    stamp(&mut result, FIT.name, json!({"level":report["level"],"on":mesh.source}));
+    result.recipe.clone_from(&mesh.recipe);
+    append(&mut result, FIT.name, json!({"level":report["level"]}));
     Ok(Out::Tuple(vec![Out::Part(Box::new(result)), Out::json(&report)]))
 }
 

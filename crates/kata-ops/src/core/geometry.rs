@@ -5,7 +5,7 @@ use kata_model::{Mesh, PartTree};
 
 use crate::{Error, part};
 
-/// The op a strip's source names.
+/// The op of a strip's recipe step.
 pub const STRIP: &str = "strip";
 
 pub fn strip(rows: &[Vec<[f32; 3]>], v: &[f32]) -> Result<Mesh, Error> {
@@ -19,7 +19,7 @@ pub fn strip(rows: &[Vec<[f32; 3]>], v: &[f32]) -> Result<Mesh, Error> {
             .map_err(|e| Error::Input(format!("row {i}: {e}")))?;
     }
     let mut mesh = strip.finish();
-    crate::source::stamp(&mut mesh, STRIP, serde_json::json!({"rows":rows,"v":v}));
+    crate::recipe::stamp(&mut mesh, STRIP, serde_json::json!({"rows":rows,"v":v}));
     Ok(mesh)
 }
 

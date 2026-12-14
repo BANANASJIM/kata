@@ -69,8 +69,8 @@ def test_nose_hits_design_without_moving_boundaries() -> None:
     tip = face_shape.anchor(result, "nose.tip")
     assert tip[1] == pytest.approx(frame.y + d.tip_y * frame.e)
     assert tip[2] == pytest.approx(frame.z + d.projection * frame.e)
-    assert result.source
-    assert result.source["params"]["design"] == asdict(d)
+    assert result.recipe
+    assert result.recipe["params"]["design"] == asdict(d)
     assert not len(kata.intersecting_faces(result.positions, result.indices)["crossing"])
     assert nose.measure(skin)["projection"] < 0.1
 
@@ -126,7 +126,7 @@ def test_shape_refinement_and_rim_are_composable(tmp_path: Path) -> None:
     saved = kata.load(tmp_path / "head.glb")[0]
     result = saved.part("head.face")
     assert result.landmarks == skin.landmarks
-    assert result.source == shaded.source
+    assert result.recipe == shaded.recipe
     np.testing.assert_array_equal(result.positions, skin.positions)
     assert len(saved.part("eye.lid").positions) == 2 * sum(len(o.ring) for o in pre)
     assert len(openings(result)) == 2

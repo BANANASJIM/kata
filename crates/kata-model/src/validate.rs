@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::{Anchor, Attribute, Mesh, Skeleton, Source, Values};
+use crate::{Anchor, Attribute, Mesh, Skeleton, Step, Values};
 
 /// One named field of a part, borrowed.
 pub enum Field<'a> {
@@ -19,7 +19,7 @@ pub enum Field<'a> {
     Anchor(&'a Anchor),
     Layer(i32),
     Material(&'a str),
-    Source(&'a Source),
+    Recipe(&'a [std::sync::Arc<Step>]),
 }
 
 impl Field<'_> {
@@ -44,7 +44,7 @@ impl Field<'_> {
             Field::Anchor(anchor) => json!(anchor),
             Field::Layer(layer) => json!(layer),
             Field::Material(name) => json!(name),
-            Field::Source(source) => json!(source),
+            Field::Recipe(steps) => crate::recipe::describe(steps),
         }
     }
 
@@ -97,8 +97,8 @@ impl Mesh {
         if let Some(layer) = self.layer {
             put("layer".into(), Field::Layer(layer));
         }
-        if let Some(source) = &self.source {
-            put("source".into(), Field::Source(source));
+        if !self.recipe.is_empty() {
+            put("recipe".into(), Field::Recipe(&self.recipe));
         }
         for (name, attribute) in &self.attributes {
             put(format!("attributes.{name}"), Field::Attribute(attribute));

@@ -1,7 +1,7 @@
 use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Ty};
 use serde_json::{Value, json};
 
-use crate::source::{attached, defaults, generated, generation_receipt};
+use crate::recipe::{attached, defaults, generated, generation_receipt};
 use crate::spec::{CHARACTER, PATH, param};
 use crate::{Edit, Error, parse, part, typed};
 

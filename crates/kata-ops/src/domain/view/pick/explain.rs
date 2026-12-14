@@ -11,11 +11,11 @@ use crate::{Error, input};
 
 pub const EXPLAIN: OpSpec = op(
     "explain",
-    "Resolve pixels to editable sources. hits follows explicit pixels as {visible, behind}. groups ranks visible \
+    "Resolve pixels to editable steps. hits follows explicit pixels as {visible, behind}. groups ranks visible \
      (path, regions) by unique pixels, with faces for sculpt and a central sample. occluded ranks elements behind \
      them with blocked_by counts (each element once per ray). Coverage uses the union of points and area, full window \
      if omitted. ID measures geometry. Hidden intersections ignore alpha, shading, outlines and hidden parts. \
-     Samples include posed point, bind anchor, UV, material, source chain, handles, nearby landmarks and local deform \
+     Samples include posed point, bind anchor, UV, material, recipe ops, handles, nearby landmarks and local deform \
      responses before constraints. All samples include the polygon index and the same stable face_id and point_ids as pick. \
      Use preview to measure a real edit",
     &[

@@ -68,7 +68,9 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
         }
         Field::Layer(layer) => Cow::Owned(layer.to_ne_bytes().to_vec()),
         Field::Material(name) => Cow::Borrowed(name.as_bytes()),
-        Field::Source(source) => Cow::Owned(serde_json::to_vec(source).expect("source serializes")),
+        Field::Recipe(steps) => {
+            Cow::Owned(serde_json::to_vec(&kata_model::recipe::describe(steps)).expect("recipes serialize"))
+        }
     }
 }
 

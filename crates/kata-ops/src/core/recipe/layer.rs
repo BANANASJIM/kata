@@ -8,10 +8,11 @@ use kata_kernel::{
     weights,
 };
 use kata_lib::mesh::vertex_normals;
-use kata_model::{Anchor, Attribute, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath};
+use kata_model::{Anchor, Attribute, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::replay::Ran;
 use super::{attached, generation_receipt, stamp};
 use crate::geometry::{closest_points, strip};
 use crate::{Edit, Error, input, parse, part};
@@ -281,18 +282,15 @@ fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: 
     {
         params["on"] = json!({"op":super::GARMENT_DRAPE,"params":{"path":path,"pattern":pattern}});
     }
-    if let Some(paint) = old
-        .and_then(|m| m.source.as_ref()?.params.get("paint"))
-        .filter(|p| p.is_object())
-    {
+    if let Some(paint) = old.and_then(|m| m.top()?.params.get("paint")).filter(|p| p.is_object()) {
         params["paint"] = paint.clone();
     }
     stamp(mesh, super::LAYER_BIND, params);
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {
-    let source = mesh.source.as_ref()?;
-    (source.op == super::LAYER_BIND).then(|| &source.params["layer"])
+    let step = mesh.top()?;
+    (step.op == super::LAYER_BIND).then(|| &step.params["layer"])
 }
 
 // Drivers precede their children even when lexical order puts lashes before skin.
@@ -353,4 +351,17 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         ));
     }
     Ok(receipt.into_edit(value))
+}
+
+/// Bakes a bound layer step again from its saved recipe.
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let layer = Layer::deserialize(&step.params["layer"]).map_err(input)?;
+    let mut work = tree.clone();
+    bake(&mut work, path, layer)?;
+    let mesh = work.parts.remove(path).expect("baked layer");
+    Ok(Ran {
+        params: mesh.top().map(|step| step.params.clone()),
+        notes: Value::Null,
+        mesh,
+    })
 }

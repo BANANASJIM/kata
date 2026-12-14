@@ -15,7 +15,7 @@ print(receipt.measures["face.eye.L.opening"])
 print(receipt["ranges"]["items"]["face.eye.L.tilt"])
 
 # Change a single pupil parameter on the result, even after native GLB reload.
-iris = styled.part("eye.iris").source["params"]["paint"]
+iris = styled.part("eye.iris").recipe["params"]["paint"]
 iris["irises"][0]["power"] = 1
 diamond = kata.feature_recipe(styled, {"paint": {"eye.iris": iris}})
 print(diamond.receipt.diff)

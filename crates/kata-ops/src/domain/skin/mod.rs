@@ -250,6 +250,7 @@ pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "skin",
     summary: "skin weights: merge, blend, limit, pack and transfer",
+    replays: &[],
     ops: &[
         crate::Op::new(MERGE, run_merge),
         crate::Op::new(BLEND, run_blend),

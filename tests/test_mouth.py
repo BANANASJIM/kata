@@ -109,8 +109,8 @@ def test_seam_is_exact_after_skinning_save_and_reload(tmp_path: Path) -> None:
     assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()
     loaded, _ = kata.load(tmp_path / "first.glb")
     strip = loaded.part("mouth.lining")
-    assert strip.source
-    assert mouth.Design(**strip.source["params"]["design"]) == d
+    assert strip.recipe
+    assert mouth.Design(**strip.recipe["params"]["design"]) == d
     assert not any(mouth.seal(loaded).values())
     assert set(strip.morphs) == {"mouth.aa"}
     again = mouth.build(loaded)

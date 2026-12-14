@@ -605,7 +605,7 @@ def build(
             "op": "eyes.build",
             "params": {"design": asdict(design), "groups": sorted(groups), "materials": dict(materials)},
         }
-        character = character.with_part(path, part.replace(source=source))
+        character = character.with_part(path, part.replace(recipe=source))
         if role not in _MOVING:
             layers[path] = set(part.morphs)
     result = _expressions(character, layers, optics="optics" in groups)

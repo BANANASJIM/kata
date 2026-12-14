@@ -32,7 +32,7 @@ def test_sheet_parameters_are_advisory_and_measured_from_geometry() -> None:
     draft, final = whale.design(kata.Character(), sheet, stats)
     assert "fringe.cross" not in draft.part(PATH).regions
     assert "fringe.cross" in final.part(PATH).regions
-    assert draft.part(PATH).source
+    assert draft.part(PATH).recipe
     first = measure(draft, PATH, frame)
     assert hints(first, stats)["lowest"]["outside"]
     assert first["lowest"] == pytest.approx(sheet["targets"]["lowest"], rel=0.01)
@@ -62,7 +62,7 @@ def test_draw_and_replay_on_mapped_bases(tmp_path: Path) -> None:
         edit = {"id": "fringe.cross", "delta": {"tip": [0.001, 0, 0]}}
         new = kata.hair_edit(loaded, PATH, {"edits": [edit]})
         assert new.receipt["rebuilt"] == ["fringe.cross"]
-        src = new.part(PATH).source
+        src = new.part(PATH).recipe
         assert src
         replay = kata.hair_layout(new, PATH, src["params"]["style"])
         assert not kata.diff(new, replay).changed

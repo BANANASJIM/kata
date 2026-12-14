@@ -50,7 +50,7 @@ def test_surface_rebuild_replays_layers_and_keeps_handles(tmp_path: Path) -> Non
     path = tmp_path / "built.glb"
     edit.value.save(path)
     loaded = kata.load(path)[0]
-    source = loaded.part("body.skin").source
+    source = loaded.part("body.skin").recipe
     assert source is not None
     assert source["op"] == "body_surface"
     params = source["params"]

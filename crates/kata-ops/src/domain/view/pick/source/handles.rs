@@ -285,9 +285,8 @@ pub(super) fn describe(
 ) {
     let mesh = &tree.parts[element.path];
     let mut stack = Vec::new();
-    let mut source = mesh.source.as_ref().map(|s| (s.op.as_str(), &s.params));
     let mut handles = Value::Null;
-    while let Some((op, params)) = source {
+    for (op, params) in mesh.recipe.iter().rev().map(|s| (s.op.as_str(), &s.params)) {
         stack.push(op);
         let name = element.regions.first().copied().unwrap_or_default();
         match op {
@@ -320,10 +319,8 @@ pub(super) fn describe(
             "sculpt" => out["layers"] = json!(array(&params["layers"]).iter().map(|l| &l["name"]).collect::<Vec<_>>()),
             _ => {}
         }
-        let on = &params["on"];
-        source = on["op"].as_str().map(|op| (op, &on["params"]));
     }
-    out["source"] = json!(stack);
+    out["recipe"] = json!(stack);
     out["handles"] = handles;
     out["attachments"] = json!(
         tree.relations

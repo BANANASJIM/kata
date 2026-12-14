@@ -4,6 +4,7 @@ mod ids;
 mod material;
 mod normals;
 mod path;
+pub mod recipe;
 mod registry;
 pub mod source;
 pub mod standard;
@@ -26,6 +27,7 @@ pub use material::{
 };
 pub use normals::{area_normals, area_sums, area_sums_f64};
 pub use path::{PathError, SemanticPath, glob, within};
+pub use recipe::{Freeze, Recipe, Source, Step, StepFile};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
 pub use stats::{interpolated_percentile, nearest_rank_quantile};
 pub use toon::{
@@ -72,14 +74,7 @@ pub struct Mesh {
     pub landmarks: BTreeMap<String, Anchor>,
     pub material: Option<String>,
     pub layer: Option<i32>,
-    pub source: Option<Arc<Source>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Source {
-    pub op: String,
-    pub params: serde_json::Value,
+    pub recipe: Recipe,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -244,7 +239,10 @@ pub struct KataExtras {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<Arc<Source>>,
+    pub source: Option<Source>,
+    /// Steps old files cannot nest in `source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Vec<StepFile>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<String, Column<u32>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

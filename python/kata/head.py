@@ -175,7 +175,7 @@ class Cage:
             self.faces,
             normals=kata.vertex_normals(self.rest, self.faces),
             morphs={f"param.{name}": kata.Morph(self.basis[:, :, j]) for j, name in enumerate(self.names)},
-            source={"op": "param_template", "params": params},
+            recipe={"op": "param_template", "params": params},
         )
         return kata.Character().with_part(driver, part)
 

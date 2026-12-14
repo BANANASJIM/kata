@@ -42,7 +42,7 @@ def test_liner_compiles_skin_morphs_and_responses_then_rebinds_after_shape_edits
     assert not kata.diff(loaded, ch).changed
     for edit in [loaded, kata.deform(loaded, controls={"eye_size": 0.1})]:
         assert edit.part(INK).material == "ink"
-        source = edit.part(INK).source
+        source = edit.part(INK).recipe
         assert source is not None
         assert source["op"] == "layer_bind"
         assert not kata.diff(edit, kata.layer_bind(edit, INK)).changed
@@ -57,7 +57,7 @@ def test_surface_binding_survives_param_tune_and_detects_cycles(tmp_path: Path) 
     ch = kata.param_generate(file).value
     ch = ch.with_part("glint", ch.part("eye.iris"))
     bound = kata.layer_bind(ch, "glint", {"driver": DRIVER})
-    source = bound.part("glint").source
+    source = bound.part("glint").recipe
     assert source is not None
     assert len(source["params"]["layer"]["anchors"]) == 3
     edit = kata.param_tune(bound, file, {"depth": 0.01})

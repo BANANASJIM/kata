@@ -149,6 +149,7 @@ pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Opt
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "mesh",
     summary: "geometry on raw arrays: normals, welds, boundaries and crossings",
+    replays: &[],
     ops: &[
         crate::Op::new(VERTEX_NORMALS, run_vertex_normals),
         crate::Op::new(WELD, run_weld),

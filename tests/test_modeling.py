@@ -89,15 +89,15 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
     part = first.part("dress")
     check_strip(part, 4, 2)
     assert part.layer == 2
-    assert part.source is not None
-    assert part.source["params"]["shell"]["region"] == "panel"
+    assert part.recipe is not None
+    assert part.recipe["params"]["shell"]["region"] == "panel"
     points = kata.closest_points(ch, "body", part.positions, "panel")
     assert np.isnan(points["signed_distance"]).all()
     np.testing.assert_allclose(points["distance"], [0.01, 0.01, 0.02, 0.03])
     assert part.joints is not None
     assert part.joints[:, 0].tolist() == [2, 1, 0, 1]
     assert part.attributes["_DROPPED_WEIGHT"].sum() == 0
-    assert part.replace(source=None).source is None
+    assert part.replace(recipe=None).recipe is None
     (unknown,) = first.receipt.warnings
     assert "clearance unverified for 4 of 4 vertices" in unknown
     assert "0 of them lie behind" in unknown
@@ -105,9 +105,9 @@ def test_shell_clearance_skin_and_writable_provenance(tmp_path: Path) -> None:
     assert unchanged(kata.diff(first, first.with_part("dress", part)))
     edited = first.with_part("dress", part.replace(layer=-2))
     assert kata.diff(first, edited).changed == ["dress/layer"]
-    assert edited.part("dress").source == part.source
+    assert edited.part("dress").recipe == part.recipe
     custom = {"op": "tailor", "params": {"fold": 2}}
-    assert first.with_part("dress", part.replace(source=custom)).part("dress").source == custom
+    assert first.with_part("dress", part.replace(recipe=custom)).part("dress").recipe == custom
     for name, character in [("first", first), ("second", second)]:
         kata.hair_cards(character, "hair.new", GROUP).save(tmp_path / f"{name}.glb")
     assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()
@@ -184,7 +184,7 @@ def test_cli_and_python_agree(
         (tmp_path / f"{flag}.json").write_text(json.dumps(value))
     receipt = cli_json(*args, f"--group={tmp_path}/group.json")
     assert receipt == kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP).receipt.to_dict()
-    assert "hair.new/source" in receipt["diff"]["created"]
+    assert "hair.new/recipe" in receipt["diff"]["created"]
     assert [line for line in receipt["defaults"] if line.startswith("group.guides.outer.")] == [
         "group.guides.outer.thickness: 0.0",
         "group.guides.outer.twist: 0.0",
@@ -287,12 +287,12 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
     params = {**SHELL, "blend": blend}
     result = kata.garment_shell(ch, "panel", params)
     part = result.part("panel")
-    assert part.source is not None
+    assert part.recipe is not None
     assert part.weights is not None
     assert part.joints is not None
     np.testing.assert_array_equal(part.joints[:, 0], [2, 2, 0, 1])
     np.testing.assert_allclose(part.weights[:, 0], [1, 1, 0.5, 0.75])
-    resolved = part.source["params"]["shell"]
+    resolved = part.recipe["params"]["shell"]
     assert unchanged(kata.diff(result, kata.garment_shell(ch, "panel", resolved)))
     resolved["blend"]["amount"] = [1, 0, 1, 0]
     sample_part = kata.garment_shell(ch, "panel", resolved).part("panel")
@@ -325,17 +325,17 @@ def test_building_blocks_and_provenance() -> None:
     assert new.skeleton is not None
     assert new.skeleton.parents.tolist()[-2:] == [2, 3]
     original = new.part("locks")
-    assert original.source is not None
-    guide = original.source["params"]["group"]["guides"]["s"]
+    assert original.recipe is not None
+    guide = original.recipe["params"]["group"]["guides"]["s"]
     defaults = kata.spec("hair_cards")["input_schema"]["properties"]["group"]["defaults"]["guides"]["*"]
     assert defaults.items() <= guide.items()
     agent = {"op": "agent", "params": {}}
-    assert original.replace(positions=original.positions + 1).source == {
+    assert original.replace(positions=original.positions + 1).recipe == {
         "op": "agent",
         "params": {"changed": ["positions"], "was": "hair_cards"},
     }
-    assert new.with_part("copy", original).part("copy").source == agent
-    assert original.source["op"] == "hair_cards"
+    assert new.with_part("copy", original).part("copy").recipe == agent
+    assert original.recipe["op"] == "hair_cards"
 
 
 def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
@@ -349,7 +349,7 @@ def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable
     rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
     strip = cli_json("surface", "strip", *inputs(rows=rows, v=[0, 1]))
     assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
-    assert strip["source"]["op"] == "strip"
+    assert strip["recipe"]["op"] == "strip"
     flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
     assert cli_json("skin", "merge", *flags)["weights"] == [[0.75, 0.25, 0, 0]]
     assert cli_json("skin", "blend", *flags, "--limit=1")[0]["dropped"] == 0.25
@@ -370,7 +370,7 @@ def test_sources_survive_appearance_edits_and_geometry_edits_record_why() -> Non
     character = kata.garment_shell(kata.hair_cards(character, "hair.new", GROUP), "dress", SHELL)
     for path, op in [("hair.new", "hair_cards"), ("dress", "garment_shell")]:
         part = character.part(path)
-        for edit in ({"material": "m"}, {"material": "m", "source": part.source}, {"layer": 3}):
-            assert (swap(character, path, **edit).part(path).source or {}).get("op") == op
-        moved = swap(character, path, positions=part.positions + 1).part(path).source
+        for edit in ({"material": "m"}, {"material": "m", "recipe": part.recipe}, {"layer": 3}):
+            assert (swap(character, path, **edit).part(path).recipe or {}).get("op") == op
+        moved = swap(character, path, positions=part.positions + 1).part(path).recipe
         assert moved == {"op": "agent", "params": {"changed": ["positions"], "was": op}}

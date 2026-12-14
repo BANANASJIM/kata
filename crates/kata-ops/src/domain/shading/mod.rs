@@ -155,7 +155,7 @@ pub const OUTLINE_NORMALS: OpSpec = op(
             .optional()
             .keyword(),
     ],
-    &["<path>/attributes.*", "<path>/source"],
+    &["<path>/attributes.*", "<path>/recipe"],
 )
 .returns(EDIT_TY)
 .errors(&["unknown_part", "invalid_input"]);
@@ -648,6 +648,7 @@ fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "shading",
     summary: "toon shading programs and the maps, normals and sheets they use",
+    replays: &[],
     ops: &[
         crate::Op::new(DEFAULT_SHADING, run_default_shading),
         crate::Op::new(LOAD_SHADING, run_load_shading),

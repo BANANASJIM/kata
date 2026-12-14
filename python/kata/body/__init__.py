@@ -203,7 +203,7 @@ def generate(*layers: Mapping[str, Any], level: int | None = None) -> kata.Chara
         weights=values,
         regions=_regions(dense, names, triangles),
         attributes=_attributes(cage, steps),
-        source={"op": "body", "params": params},
+        recipe={"op": "body", "params": params},
     )
     result = kata.Character().with_skeleton(rig, {SKIN: skin}).with_mapping({"bones": {n: n for n in names}})
     return kata.annotate(result, rest=False).value
@@ -211,7 +211,7 @@ def generate(*layers: Mapping[str, Any], level: int | None = None) -> kata.Chara
 
 def recipe(character: kata.Character) -> Recipe:
     """Recover the replayable construction recipe, including defaults, after native save/load."""
-    source = character.part(SKIN).source
+    source = character.part(SKIN).recipe
     if not source or source["op"] != "body":
         msg = "Expected a generated body. Keep the recipe before applying external edits."
         raise ValueError(msg)

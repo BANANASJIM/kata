@@ -347,6 +347,7 @@ fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
     summary: "render images and videos from camera recipes, and read renders back",
+    replays: &[],
     ops: &[
         crate::Op::new(pick::PICK, run_pick),
         crate::Op::new(pick::EXPLAIN, run_explain),

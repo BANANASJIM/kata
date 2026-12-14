@@ -158,5 +158,5 @@ def subdivide(part: kata.Part, vertices: ArrayLike | None = None, *, smooth: flo
         weights=mass,
         regions={k: np.flatnonzero(np.isin(split.parents, v)) for k, v in part.regions.items()},
         landmarks=_anchors(part, split),
-        source={"op": "subdivide", "params": {"smooth": smooth, "selected": int(active.sum()), "input": part.source}},
+        recipe={"op": "subdivide", "params": {"smooth": smooth, "selected": int(active.sum()), "input": part.recipe}},
     )

@@ -201,7 +201,7 @@ const PART_FIELDS: [&str; 16] = [
     "landmarks",
     "material",
     "layer",
-    "source",
+    "recipe",
 ];
 
 fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -247,7 +247,11 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         }
         "material" => mesh.material = value.extract()?,
         "layer" => mesh.layer = value.extract()?,
-        "source" => mesh.source = from_python(value, "source")?,
+        "recipe" => {
+            mesh.recipe = kata_model::recipe::parse(&from_python(value, "recipe")?)
+                .map_err(kata_ops::input)
+                .map_err(error)?;
+        }
         _ => {
             return Err(PyTypeError::new_err(format!(
                 "Part has no field {field}; fields: {}",
@@ -264,7 +268,7 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
+    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, recipe=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
@@ -282,7 +286,7 @@ impl Part {
         landmarks: Option<&Bound<'_, PyAny>>,
         material: Option<&Bound<'_, PyAny>>,
         layer: Option<&Bound<'_, PyAny>>,
-        source: Option<&Bound<'_, PyAny>>,
+        recipe: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut mesh = Mesh::default();
         kata_ops::mark_edited(&mut mesh);
@@ -302,7 +306,7 @@ impl Part {
             landmarks,
             material,
             layer,
-            source,
+            recipe,
         ];
         for (field, value) in PART_FIELDS.iter().zip(values) {
             if let Some(value) = value {
@@ -328,7 +332,7 @@ impl Part {
         if given("face_ids")? {
             mesh.face_ids = ids.1;
         }
-        if !given("source")? {
+        if !given("recipe")? {
             kata_ops::invalidate(&self.0, &mut mesh);
         }
         mesh.validate().map_err(kata_ops::input).map_err(error)?;
@@ -469,8 +473,8 @@ impl Part {
     }
 
     #[getter]
-    fn source<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        to_python(py, &self.0.source)
+    fn recipe<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_python(py, &kata_model::recipe::describe(&self.0.recipe))
     }
 
     fn __repr__(&self) -> String {

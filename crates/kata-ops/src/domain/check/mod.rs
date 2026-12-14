@@ -235,6 +235,7 @@ pub fn shorten(mut report: CheckReport, top: usize) -> CheckReport {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "check",
     summary: "pose a character through pose sets and report what crosses, drifts or departs from the standard",
+    replays: &[],
     ops: &[
         crate::Op::new(triage::TRIAGE, run_triage),
         crate::Op::new(conform::CONFORM, run_conform),

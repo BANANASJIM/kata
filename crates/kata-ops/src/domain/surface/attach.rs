@@ -8,7 +8,7 @@ use kata_model::{CHARACTER_TY, EDIT_TY, Footprint, Mesh, OpSpec, Param, PartTree
 use serde_json::{Value, json};
 
 use crate::receipt::{Edit, Receipt};
-use crate::source::{attached, stamp};
+use crate::recipe::{append, attached};
 use crate::spec::{CHARACTER, PATH, param};
 use crate::{Error, diff, input, parse, part};
 
@@ -53,7 +53,7 @@ pub const FOLLOW: OpSpec = crate::spec::op(
     &[],
 )
 .footprint(Footprint {
-    changes: &["<path>/positions", "<path>/normals", "<path>/source"],
+    changes: &["<path>/positions", "<path>/normals", "<path>/recipe"],
     knock_on: &["morph deltas stay as they are"],
     side_effects: &[
         "joints are not moved, a hair chain's included; deform moves them with the field",
@@ -81,7 +81,7 @@ pub const CLEARANCE: OpSpec = crate::spec::op(
     &[],
 )
 .footprint(Footprint {
-    changes: &["<path>/positions", "<path>/normals", "<path>/source"],
+    changes: &["<path>/positions", "<path>/normals", "<path>/recipe"],
     knock_on: &["attachments keep their old offsets; attach again to record the new ones"],
     side_effects: &["only pushes out; points already clear stay bit for bit"],
 })
@@ -95,11 +95,8 @@ fn stamped(
     op: &'static str,
     params: Value,
 ) -> Result<Edit, Error> {
-    let before = &tree.parts[path];
-    let on = before.source.as_ref().map(|source| json!(source));
-    let mut params = params;
-    params["on"] = json!(on);
-    stamp(&mut mesh, op, params);
+    mesh.recipe.clone_from(&tree.parts[path].recipe);
+    append(&mut mesh, op, params);
     let mut edited = tree.clone();
     edited.parts.insert(path.clone(), mesh);
     let receipt = Receipt::new(op, tree, &edited).with("moved", crate::reshape::moved(tree, &edited)?);

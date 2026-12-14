@@ -49,8 +49,8 @@ const EDIT: &[&str] = &[
 ];
 const SHAPE: Footprint = Footprint {
     changes: &[
-        "<driver>/source",
-        "<sculpted parts>/source",
+        "<driver>/recipe",
+        "<sculpted parts>/recipe",
         "<driver>/landmarks (fit fills missing anchors)",
         "<basis parts>/positions",
         "<basis parts>/normals",

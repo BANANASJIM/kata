@@ -46,7 +46,7 @@ fn diff_reports_fields_bit_for_bit() {
             "hair.bangs/indices",
             "hair.bangs/joints",
             "hair.bangs/positions",
-            "hair.bangs/source",
+            "hair.bangs/recipe",
             "hair.bangs/weights"
         ])
     );

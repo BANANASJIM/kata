@@ -183,9 +183,9 @@ def shape(character: kata.Character, form: Form, *, frame: Frame | None = None) 
                 v[rim] = part.positions[rim]
             source = {
                 "op": "face_shape.shape",
-                "params": {"frame": asdict(frame), "form": asdict(form), "input": part.source},
+                "params": {"frame": asdict(frame), "form": asdict(form), "input": part.recipe},
             }
-            edited = part.replace(positions=v, normals=kata.vertex_normals(v, part.indices), source=source)
+            edited = part.replace(positions=v, normals=kata.vertex_normals(v, part.indices), recipe=source)
             character = character.with_part(name, edited)
     return character
 
@@ -227,8 +227,8 @@ def shade(face: kata.Part, design: Shading = Shading(), *, frame: Frame | None =
     frame = frame or Frame.from_face(face)
     attrs = face.attributes
     attrs["_KATA_SHADING_NORMAL"] = design.normals(face, frame).astype(np.float32)
-    params = {"frame": asdict(frame), "design": asdict(design), "input": face.source}
-    return face.replace(attributes=attrs, source={"op": "face_shape.shade", "params": params})
+    params = {"frame": asdict(frame), "design": asdict(design), "input": face.recipe}
+    return face.replace(attributes=attrs, recipe={"op": "face_shape.shade", "params": params})
 
 
 def _planes(xyz: Array, area: Array, radius: float) -> Array:
@@ -297,7 +297,7 @@ def fair(face: kata.Part, *, frame: Frame | None = None, radius: float = 0.055, 
     target = _planes(local[selected], mass[selected], radius)
     dst = face.positions.copy()
     dst[selected, 2] += frame.e * strength * weight[selected] * (target - z[selected])
-    params = {"frame": asdict(frame), "radius": radius, "strength": strength, "input": face.source}
+    params = {"frame": asdict(frame), "radius": radius, "strength": strength, "input": face.recipe}
     return face.replace(
-        positions=dst, normals=kata.vertex_normals(dst, tri), source={"op": "face_shape.fair", "params": params}
+        positions=dst, normals=kata.vertex_normals(dst, tri), recipe={"op": "face_shape.fair", "params": params}
     )

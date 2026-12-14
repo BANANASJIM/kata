@@ -12,11 +12,11 @@ pub mod op;
 pub mod pose;
 pub mod ranges;
 pub mod receipt;
+pub mod recipe;
 pub mod render;
 pub mod reshape;
 pub mod resources;
 pub mod review;
-pub mod source;
 pub mod spec;
 pub mod validate;
 pub mod verify;
@@ -31,6 +31,7 @@ use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
 pub const CORE: Domain = Domain {
     name: "core",
     summary: "characters and their parts, files, discovery, poses, diffs, verification and review",
+    replays: &[],
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),

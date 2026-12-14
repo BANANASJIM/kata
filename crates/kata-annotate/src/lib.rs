@@ -12,7 +12,7 @@ use std::sync::Arc;
 use kata_kernel::joint_positions;
 use kata_model::source::{SourceMap, sources};
 use kata_model::standard::standard;
-use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath, Source};
+use kata_model::{Mapping, Mesh, MorphBind, PartTree, SemanticPath, Step};
 pub use report::{Annotation, Facing, Item, Part, Rest, Status};
 use serde_json::json;
 
@@ -208,14 +208,14 @@ fn renamed_parts(
             regions.extend(found.regions.clone());
             let new = renamed[&found.from].clone();
             let provenance = (new != found.from).then(|| {
-                Arc::new(Source {
-                    op: "annotate".into(),
-                    params: json!({"from": found.from.as_str(), "source": source}),
-                })
+                vec![Arc::new(Step::new(
+                    "annotate",
+                    json!({"from": found.from.as_str(), "source": source}),
+                ))]
             });
             let mesh = Mesh {
                 regions,
-                source: provenance.or_else(|| mesh.source.clone()),
+                recipe: provenance.unwrap_or_else(|| mesh.recipe.clone()),
                 ..mesh.clone()
             };
             (new, mesh)

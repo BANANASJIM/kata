@@ -1,9 +1,12 @@
-//! How a part records the op and parameters that made it, and how derived parts replay from it.
+//! A part's recipe: the steps that made it, how ops record them, and how derived parts replay from them.
 pub mod expression;
 pub mod layer;
+pub mod replay;
 pub mod sculpt;
 
-use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Source};
+use std::sync::Arc;
+
+use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Source, Step};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -11,28 +14,23 @@ use crate::input;
 use crate::receipt::Receipt;
 use crate::{Error, insert_part, part};
 
-/// The ops whose sources other ops read back and replay.
+/// The ops whose steps other ops read back and replay.
 pub const DEFORM: &str = "deform";
 pub const SCULPT: &str = "sculpt";
 pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const GARMENT_DRAPE: &str = "garment_drape";
 pub const HAIR_LAYOUT: &str = "hair_layout";
+pub const AGENT: &str = "agent";
 
-/// The pattern a draped garment part was made from, through any later sources wrapped around it.
+/// The pattern a draped garment part was made from, through any later steps.
 pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
-    let s = mesh.source.as_ref().ok_or_else(|| input("give a garment_drape part"))?;
-    if s.op == GARMENT_DRAPE {
-        return Ok(&s.params["pattern"]);
+    if mesh.recipe.is_empty() {
+        return Err(input("give a garment_drape part"));
     }
-    let mut prior = &s.params["on"];
-    while let Some(op) = prior.get("op") {
-        if op == GARMENT_DRAPE {
-            return Ok(&prior["params"]["pattern"]);
-        }
-        prior = &prior["params"]["on"];
-    }
-    Err(input("give a garment_drape part with its saved pattern"))
+    mesh.params(GARMENT_DRAPE)
+        .map(|params| &params["pattern"])
+        .ok_or_else(|| input("give a garment_drape part with its saved pattern"))
 }
 
 #[must_use]
@@ -59,17 +57,29 @@ pub fn generated(
     insert_part(tree, path, mesh)
 }
 
+/// Starts the recipe over with this step, and the steps nested under `params.on` as old files keep them.
 pub fn stamp(mesh: &mut Mesh, op: &str, params: Value) {
-    mesh.source = Some(Source { op: op.into(), params }.into());
+    mesh.recipe = kata_model::recipe::flatten(&Source { op: op.into(), params });
+}
+
+/// Adds a step over the part's earlier ones.
+pub fn append(mesh: &mut Mesh, op: &str, params: Value) {
+    let step = if mesh.recipe.is_empty() {
+        Step::new(op, params)
+    } else {
+        Step::linked(op, params)
+    };
+    mesh.recipe.push(Arc::new(step));
 }
 
 pub fn mark_edited(mesh: &mut Mesh) {
-    stamp(mesh, "agent", json!({}));
+    stamp(mesh, AGENT, json!({}));
 }
 
-/// A source owns the data its op produced; appearance (material, layer) and the source itself stay editable.
+/// A recipe owns the data its steps produced; appearance (material, layer) and the recipe itself stay editable.
 ///
-/// Replacing owned data under an unchanged generator source turns it into `agent`, recording what changed.
+/// Replacing owned data under an unchanged generator step starts the recipe over with an `agent` step, recording
+/// what changed.
 pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     let owned = [
         ("positions", old.positions == mesh.positions),
@@ -86,27 +96,27 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
         ("regions", old.regions == mesh.regions),
         ("landmarks", old.landmarks == mesh.landmarks),
     ];
-    let changed: Vec<_> = owned.iter().filter(|(_, same)| !same).map(|(name, _)| name).collect();
-    if let Some(was) = old.source.as_ref().filter(|source| source.op != "agent")
-        && !changed.is_empty()
-        && mesh.source == old.source
+    let changed: Vec<_> = owned.iter().filter(|(_, same)| !same).map(|(name, _)| *name).collect();
+    let Some(was) = old.top().filter(|step| step.op != AGENT) else {
+        return;
+    };
+    if changed.is_empty() || mesh.recipe != old.recipe {
+        return;
+    }
+    // Hair controls address chart vertices independently of their skin. Record a
+    // skin override so edits can keep those rows and disclose a sampling change.
+    if was.op == HAIR_LAYOUT && was.params.is_object() && changed.iter().all(|key| matches!(*key, "joints" | "weights"))
     {
-        // Hair controls address chart vertices independently of their skin. Record a
-        // skin override so edits can keep those rows and disclose a sampling change.
-        if was.op == HAIR_LAYOUT
-            && was.params.is_object()
-            && changed.iter().all(|key| matches!(**key, "joints" | "weights"))
-        {
-            let mut source = was.as_ref().clone();
-            source.params["skin_override"] = json!(true);
-            mesh.source = Some(source.into());
-            return;
-        }
-        let mut params = json!({"changed": changed, "was": was.op});
-        if garment_pattern(old).is_ok() {
-            params["on"] = json!(was);
-        }
-        stamp(mesh, "agent", params);
+        let mut step = was.clone();
+        step.params["skin_override"] = json!(true);
+        *mesh.recipe.last_mut().expect("hair step") = Arc::new(step);
+        return;
+    }
+    let params = json!({"changed": changed, "was": was.op});
+    if garment_pattern(old).is_ok() {
+        append(mesh, AGENT, params);
+    } else {
+        stamp(mesh, AGENT, params);
     }
 }
 
@@ -120,11 +130,10 @@ pub fn generation_receipt(
 ) -> Result<Receipt, Error> {
     let mut receipt = Receipt::new(op, tree, edited);
     let mesh = part(edited, path)?;
-    let source = mesh
-        .source
-        .as_ref()
-        .ok_or_else(|| Error::Input(format!("{path} has no source")))?;
-    flatten(flag, &defaults_used(raw, &source.params[flag]), &mut receipt.defaults);
+    let step = mesh
+        .top()
+        .ok_or_else(|| Error::Input(format!("{path} has no recipe")))?;
+    flatten(flag, &defaults_used(raw, &step.params[flag]), &mut receipt.defaults);
     if let Some(loss) = mesh.attributes.get(kata_model::DROPPED_WEIGHT) {
         let unweighted = mesh
             .weights

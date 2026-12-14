@@ -10,7 +10,7 @@ use kata_model::{
 };
 use serde_json::{Value, json};
 
-use crate::source::{invalidate, mark_edited};
+use crate::recipe::{invalidate, mark_edited};
 use crate::spec::{PATH, mapping_shape, op, param};
 use crate::validate::{check_material, check_skin};
 use crate::{Args, Error, Out, Problem, input};
@@ -323,10 +323,11 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
 
 pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
     let path = parse(path)?;
-    if mesh
-        .source
-        .as_ref()
-        .is_none_or(|source| source.params.get("path").is_some_and(|p| p != path.as_str()))
+    if mesh.recipe.is_empty()
+        || mesh
+            .recipe
+            .iter()
+            .any(|step| step.params.get("path").is_some_and(|p| p != path.as_str()))
     {
         mark_edited(&mut mesh);
     } else if let Some(old) = tree.parts.get(&path) {

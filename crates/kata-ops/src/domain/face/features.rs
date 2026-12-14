@@ -8,8 +8,8 @@ use kata_model::{EDIT_TY, Material, OpSpec, PartTree, SemanticPath, TextureRef, 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::recipe::{self, append};
 use crate::reshape::{self, FieldSpec};
-use crate::source::{self, stamp};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Edit, Error, Receipt, input, part, ranges, with_material};
 
@@ -137,15 +137,14 @@ fn sources(tree: &mut PartTree, recipe: &Recipe) {
         let mesh = tree.parts.get_mut(path).expect("edited part");
         let paint = recipe.paint.get(path);
         let sculpt = recipe.sculpts.get(path);
-        if let Some(source) = &mut mesh.source
-            && source.params.is_object()
-            && (source.op == source::LAYER_BIND || (source.op == RECIPE.name && sculpt.is_none()))
+        if let Some(top) = mesh.recipe.last_mut()
+            && top.params.is_object()
+            && (top.op == recipe::LAYER_BIND || (top.op == RECIPE.name && sculpt.is_none()))
         {
-            Arc::make_mut(source).params["paint"] = json!(paint);
+            Arc::make_mut(top).params["paint"] = json!(paint);
         } else {
             // Keep driver history reachable by expression_bind and param_tune.
-            let params = json!({"path":path,"paint":paint,"sculpt":sculpt,"on":mesh.source});
-            stamp(mesh, RECIPE.name, params);
+            append(mesh, RECIPE.name, json!({"path":path,"paint":paint,"sculpt":sculpt}));
         }
     }
 }
@@ -159,7 +158,7 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
         value = edit.value;
     }
     for (path, profile) in &recipe.expressions {
-        let edit = source::expression::bind(&value, path.as_str(), Some(profile))?;
+        let edit = recipe::expression::bind(&value, path.as_str(), Some(profile))?;
         steps.push(edit.receipt.with("path", path));
         value = edit.value;
     }
@@ -169,7 +168,7 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
             .iter()
             .find(|(_, l)| l["driver"].as_str().is_none_or(|p| !pending.contains_key(p)))
             .ok_or_else(|| input(format!("cycle in layer drivers: {:?}", pending.keys())))?;
-        let edit = source::layer::bind(&value, path, Some(source))?;
+        let edit = recipe::layer::bind(&value, path, Some(source))?;
         steps.push(edit.receipt.with("path", path));
         value = edit.value;
         pending.remove(path);

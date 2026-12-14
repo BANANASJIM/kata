@@ -1,6 +1,8 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::sync::Arc;
 
 use glam::Mat4;
 use gltf::accessor::{Dimensions, Iter};
@@ -14,7 +16,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, StoredAttribute, ValueType, Values, Wrap, registry,
+    Skeleton, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,8 +130,9 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 &mesh_extras
             };
             let mut part = read_primitive(primitive, &path, names, data, &mut report)?;
-            match (node.skin(), &part.joints) {
-                (Some(skin), Some(joints)) => part.joints = Some(remapped(joints, &remaps[skin.index()], &path)?),
+            let remap = node.skin().map(|skin| remaps[skin.index()].as_slice());
+            match (remap, &part.joints) {
+                (Some(remap), Some(joints)) => part.joints = Some(remapped(joints, remap, &path)?),
                 (None, Some(_)) => {
                     (part.joints, part.weights) = (None, None);
                     report.losses.push(format!(
@@ -140,14 +143,13 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
             }
             part.material = primitive.material().index().map(|index| library.names[index].clone());
             if let Some(kata) = &extras {
-                part.layer = kata.layer;
-                part.source.clone_from(&kata.source);
-                part.regions.clone_from(&kata.regions);
-                part.landmarks.clone_from(&kata.landmarks);
-                part.polygon_sizes.clone_from(&kata.polygon_sizes);
-                part.point_ids = kata.point_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
-                part.face_ids = kata.face_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
-                apply_attributes(&mut part, &path, &kata.attributes, &document, &buffers)?;
+                let stored = Stored {
+                    document: &document,
+                    buffers: &buffers,
+                    materials: &library.names,
+                    remap,
+                };
+                stored.apply(&mut part, &path, kata, &mut report)?;
             }
             tree.parts.insert(path, part);
         }
@@ -1059,28 +1061,30 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     let joint_nodes: Vec<usize> = (0..nodes.len()).collect();
     let mut meshes = Vec::new();
     let mut part_nodes = BTreeMap::new();
+    let mut kept = Vec::new();
     for (path, mesh) in &tree.parts {
-        let mut node = json!({"name": path, "mesh": meshes.len(), "extras": node_extras(path, mesh, &mut out)?});
+        let outputs = mesh.recipe.iter().any(|step| step.output.is_some());
+        if outputs {
+            out.shared = Some(HashMap::new());
+        }
+        let extras = node_extras(path, mesh, &mut out, &mut |out, step| {
+            let index = tree.parts.len() + kept.len();
+            let mut stored = out.mesh(path, step, material(tree, path, step)?);
+            stored["extras"]["kata"] = serde_json::to_value(kata_extras_of(path, step, out))?;
+            kept.push(stored);
+            Ok(index)
+        })?;
+        let mut node = json!({"name": path, "mesh": meshes.len(), "extras": extras});
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);
         }
-        let material = mesh
-            .material
-            .as_ref()
-            .map(|name| {
-                tree.materials.keys().position(|known| known == name).ok_or_else(|| {
-                    let known: Vec<_> = tree.materials.keys().collect();
-                    Error::Unsupported(format!(
-                        "part {path} uses material {name:?}; materials: {known:?} (add it with with_material)"
-                    ))
-                })
-            })
-            .transpose()?;
-        meshes.push(out.mesh(path, mesh, material));
+        meshes.push(out.mesh(path, mesh, material(tree, path, mesh)?));
+        out.shared = None;
         scene.push(nodes.len());
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
     }
+    meshes.extend(kept);
     let library = library_json(tree, &mut out)?;
     let mut root = json!({
         "asset": {"version": "2.0", "generator": concat!("kata ", env!("CARGO_PKG_VERSION"))},
@@ -1119,6 +1123,20 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
         joint_nodes,
         part_nodes,
     })
+}
+
+fn material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<Option<usize>, Error> {
+    mesh.material
+        .as_ref()
+        .map(|name| {
+            tree.materials.keys().position(|known| known == name).ok_or_else(|| {
+                let known: Vec<_> = tree.materials.keys().collect();
+                Error::Unsupported(format!(
+                    "part {path} uses material {name:?}; materials: {known:?} (add it with with_material)"
+                ))
+            })
+        })
+        .transpose()
 }
 
 fn file_extras(tree: &PartTree) -> Option<FileExtras> {
@@ -1168,6 +1186,61 @@ fn ids(document: &Document, buffers: &[gltf::buffer::Data], view: usize) -> Resu
         .into_iter()
         .map(u64::from_le_bytes)
         .collect())
+}
+
+/// What reading a part's Kata extras needs from the file.
+struct Stored<'a> {
+    document: &'a Document,
+    buffers: &'a [gltf::buffer::Data],
+    materials: &'a [String],
+    remap: Option<&'a [u16]>,
+}
+
+impl Stored<'_> {
+    fn apply(&self, part: &mut Mesh, path: &SemanticPath, kata: &KataExtras, report: &mut Report) -> Result<(), Error> {
+        part.layer = kata.layer;
+        part.regions.clone_from(&kata.regions);
+        part.landmarks.clone_from(&kata.landmarks);
+        part.polygon_sizes.clone_from(&kata.polygon_sizes);
+        part.point_ids = kata
+            .point_ids
+            .map(|view| ids(self.document, self.buffers, view))
+            .transpose()?;
+        part.face_ids = kata
+            .face_ids
+            .map(|view| ids(self.document, self.buffers, view))
+            .transpose()?;
+        apply_attributes(part, path, &kata.attributes, self.document, self.buffers)?;
+        part.recipe = match (&kata.recipe, &kata.source) {
+            (Some(steps), _) => steps
+                .iter()
+                .map(|step| {
+                    let output = step.output.map(|mesh| self.output(mesh, path, report)).transpose()?;
+                    Ok(Arc::new(Step::from_file(step.clone(), output.map(Arc::new))))
+                })
+                .collect::<Result<_, Error>>()?,
+            (None, Some(source)) => recipe::flatten(source),
+            (None, None) => Vec::new(),
+        };
+        Ok(())
+    }
+
+    fn output(&self, index: usize, path: &SemanticPath, report: &mut Report) -> Result<Mesh, Error> {
+        let missing = || Error::Unsupported(format!("part {path}: a step keeps mesh {index}, which does not exist"));
+        let mesh = self.document.meshes().nth(index).ok_or_else(missing)?;
+        let primitive = mesh.primitives().next().ok_or_else(missing)?;
+        let names: MeshExtras = parse_extras(mesh.extras())?;
+        let data = |buffer: gltf::Buffer| Some(&*self.buffers[buffer.index()]);
+        let mut part = read_primitive(&primitive, path, &names, data, report)?;
+        if let (Some(remap), Some(joints)) = (self.remap, &part.joints) {
+            part.joints = Some(remapped(joints, remap, path)?);
+        }
+        part.material = primitive.material().index().map(|index| self.materials[index].clone());
+        if let Some(kata) = kata_extras(mesh.extras())? {
+            self.apply(&mut part, path, &kata, report)?;
+        }
+        Ok(part)
+    }
 }
 
 fn apply_attributes(
@@ -1237,47 +1310,67 @@ pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
     attribute.is_vertex_floats() && semantic(name).is_some()
 }
 
-fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> Result<Value, Error> {
-    Ok(serde_json::to_value(Extras {
-        kata: Some(KataExtras {
-            schema: EXTRAS_SCHEMA,
-            path: path.clone(),
-            source: mesh.source.clone(),
-            layer: mesh.layer,
-            regions: mesh.regions.clone(),
-            landmarks: mesh.landmarks.clone(),
-            polygon_sizes: mesh.polygon_sizes.clone(),
-            point_ids: mesh.point_ids.as_deref().map(|ids| out.ids(ids)),
-            face_ids: mesh.face_ids.as_deref().map(|ids| out.ids(ids)),
-            attributes: mesh
-                .attributes
+type Keep<'a> = dyn FnMut(&mut Out, &Mesh) -> Result<usize, Error> + 'a;
+
+fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out, keep: &mut Keep<'_>) -> Result<Value, Error> {
+    let (source, recipe) = match recipe::nest(&mesh.recipe) {
+        Some(source) => (Some(source), None),
+        None if mesh.recipe.is_empty() => (None, None),
+        None => {
+            let steps = mesh
+                .recipe
                 .iter()
-                .filter_map(|(name, attribute)| {
-                    let stored = (!vertex_attribute(name, attribute)).then(|| StoredAttribute {
-                        kind: match attribute.values {
-                            Values::F32(_) => ValueType::F32,
-                            Values::I32(_) => ValueType::I32,
-                        },
-                        width: attribute.width,
-                        values: match &attribute.values {
-                            Values::F32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
-                            Values::I32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
-                        },
-                        edges: attribute.edges.as_deref().map(|edges| out.ids(edges.as_flattened())),
-                    });
-                    let default = (attribute.level, attribute.carry) == (Level::Point, Carry::Linear);
-                    (stored.is_some() || !default).then(|| {
-                        let kept = AttributeExtras {
-                            level: attribute.level,
-                            carry: attribute.carry,
-                            stored,
-                        };
-                        (name.clone(), kept)
-                    })
+                .map(|step| Ok(step.file(step.output.as_deref().map(|kept| keep(out, kept)).transpose()?)))
+                .collect::<Result<_, Error>>()?;
+            (None, Some(steps))
+        }
+    };
+    let mut kata = kata_extras_of(path, mesh, out);
+    kata.source = source;
+    kata.recipe = recipe;
+    Ok(serde_json::to_value(Extras { kata: Some(kata) })?)
+}
+
+fn kata_extras_of(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> KataExtras {
+    KataExtras {
+        schema: EXTRAS_SCHEMA,
+        path: path.clone(),
+        source: None,
+        recipe: None,
+        layer: mesh.layer,
+        regions: mesh.regions.clone(),
+        landmarks: mesh.landmarks.clone(),
+        polygon_sizes: mesh.polygon_sizes.clone(),
+        point_ids: mesh.point_ids.as_deref().map(|ids| out.ids(ids)),
+        face_ids: mesh.face_ids.as_deref().map(|ids| out.ids(ids)),
+        attributes: mesh
+            .attributes
+            .iter()
+            .filter_map(|(name, attribute)| {
+                let stored = (!vertex_attribute(name, attribute)).then(|| StoredAttribute {
+                    kind: match attribute.values {
+                        Values::F32(_) => ValueType::F32,
+                        Values::I32(_) => ValueType::I32,
+                    },
+                    width: attribute.width,
+                    values: match &attribute.values {
+                        Values::F32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
+                        Values::I32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
+                    },
+                    edges: attribute.edges.as_deref().map(|edges| out.ids(edges.as_flattened())),
+                });
+                let default = (attribute.level, attribute.carry) == (Level::Point, Carry::Linear);
+                (stored.is_some() || !default).then(|| {
+                    let kept = AttributeExtras {
+                        level: attribute.level,
+                        carry: attribute.carry,
+                        stored,
+                    };
+                    (name.clone(), kept)
                 })
-                .collect(),
-        }),
-    })?)
+            })
+            .collect(),
+    }
 }
 
 #[derive(Default)]
@@ -1285,10 +1378,33 @@ struct Out {
     bin: Vec<u8>,
     accessors: Vec<Value>,
     views: Vec<Value>,
+    /// Views by content hash, with where their bytes start, while a part and the meshes its steps keep share
+    /// what they can.
+    shared: Option<HashMap<u64, Vec<(usize, usize)>>>,
 }
 
 impl Out {
     fn view(&mut self, bytes: &[u8]) -> usize {
+        let Some(mut shared) = self.shared.take() else {
+            return self.write(bytes);
+        };
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let candidates = shared.entry(hasher.finish()).or_default();
+        let found = candidates
+            .iter()
+            .find(|&&(_, start)| self.bin.get(start..start + bytes.len()) == Some(bytes))
+            .map(|&(view, _)| view);
+        let view = found.unwrap_or_else(|| {
+            let view = self.write(bytes);
+            candidates.push((view, self.bin.len() - bytes.len()));
+            view
+        });
+        self.shared = Some(shared);
+        view
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> usize {
         self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         self.views
             .push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()}));

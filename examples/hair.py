@@ -392,7 +392,7 @@ def design(c: kata.Character, *, rose: bool) -> kata.Edit:
 
 def longer(bob: kata.Character, waves: kata.Character) -> kata.Edit:
     """Try the other design's sweep and back on the same head. The frozen fringe stays put."""
-    source = waves.part(PATH).source
+    source = waves.part(PATH).recipe
     if source is None:
         message = "Use the editable waves before baking"
         raise ValueError(message)

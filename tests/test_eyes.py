@@ -70,7 +70,7 @@ def test_build_preserves_input_and_round_trips_controls(tmp_path: Path) -> None:
     eyes.build(base, design).save(tmp_path / "two.glb")
     assert (tmp_path / "one.glb").read_bytes() == (tmp_path / "two.glb").read_bytes()
     disk, _ = kata.load(tmp_path / "one.glb")
-    source = disk.part("eye.iris").source
+    source = disk.part("eye.iris").recipe
     assert source
     assert eyes.Design.from_dict(source["params"]["design"]) == design
     for data in eyes.measure(disk).values():

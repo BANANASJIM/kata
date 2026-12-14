@@ -570,13 +570,7 @@ fn issues_group_poses_rank_by_data_and_part_sources_mark_self_contact() {
     assert_eq!(report.totals.issues.values().sum::<usize>(), report.issues.len());
 
     let folded = Mesh {
-        source: Some(
-            kata_model::Source {
-                op: "hair_cards".into(),
-                params: serde_json::Value::Null,
-            }
-            .into(),
-        ),
+        recipe: vec![kata_model::Step::new("hair_cards", serde_json::Value::Null).into()],
         ..lids()
     };
     let (frown, mapping) = expressions(&[("frown", "face.lids", "frown")]);

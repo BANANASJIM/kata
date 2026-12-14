@@ -7,15 +7,15 @@ use kata_hair::sheet::{Batch, Built, Fan, Lock, Mass, Style};
 use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::{Value, json};
 
-use crate::source::{attached, defaults, defaults_used, flatten, generated};
+use crate::recipe::{attached, defaults, defaults_used, flatten, generated};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::typed;
 use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
 
 pub const LAYOUT: OpSpec = op(
-    crate::source::HAIR_LAYOUT,
+    crate::recipe::HAIR_LAYOUT,
     "Loft editable two-rail locks into one hair sheet with one region and UV island per ID. \
-     Optionally start with masses or a fan. Source stores the expanded controls.",
+     Optionally start with masses or a fan. The recipe step stores the expanded controls.",
     &[
         CHARACTER,
         PATH,
@@ -56,7 +56,7 @@ pub const LAYOUT: OpSpec = op(
 pub const EDIT: OpSpec = op(
     "hair_edit",
     "Edit hair_layout controls in order, resample changed locks, refresh sheet normals and flow. \
-     Read receipt['rebuilt'] for resampled IDs and part.source for the new layout. \
+     Read receipt['rebuilt'] for resampled IDs and part.recipe for the new layout. \
      Manual joints and weights persist on the same grid. Changing row counts or adding or removing walls restores the layout skin and reports a loss.",
     &[
         CHARACTER,
@@ -121,13 +121,13 @@ fn finish(
     let mut lost_skin = false;
     if let Some(prior) = previous
         && let Some(old) = tree.parts.get(&key)
-        && old.source.as_ref().is_some_and(|s| s.params["skin_override"] == true)
+        && old.top().is_some_and(|s| s.params["skin_override"] == true)
     {
         let mesh = value.parts.get_mut(&key).expect("generated hair");
         if style.same_grid(prior) && old.positions.len() == mesh.positions.len() {
             mesh.joints.clone_from(&old.joints);
             mesh.weights.clone_from(&old.weights);
-            std::sync::Arc::make_mut(mesh.source.as_mut().expect("generated source")).params["skin_override"] =
+            std::sync::Arc::make_mut(mesh.recipe.last_mut().expect("generated step")).params["skin_override"] =
                 json!(true);
         } else {
             lost_skin = true;
@@ -163,8 +163,7 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let batch: Batch = typed("batch", raw)?;
     let mesh = part(tree, path)?;
     let source = mesh
-        .source
-        .as_ref()
+        .top()
         .filter(|src| src.op == LAYOUT.name)
         .ok_or_else(|| input(format!("{path}: edit the hair_layout value before baking or binding")))?;
     let old: Style = typed("source.style", &source.params["style"])?;
@@ -208,6 +207,12 @@ fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "hair",
     summary: "editable hair sheets and hair cards",
+    replays: &[
+        crate::recipe::replay::Replay::new(crate::recipe::HAIR_LAYOUT, crate::recipe::replay::call).start(),
+        crate::recipe::replay::Replay::new(cards::HAIR.name, crate::recipe::replay::call)
+            .start()
+            .reads(|step| crate::recipe::replay::named(step, "/group/surface/part")),
+    ],
     ops: &[
         crate::Op::new(cards::HAIR, run_cards),
         crate::Op::new(LAYOUT, run_layout),

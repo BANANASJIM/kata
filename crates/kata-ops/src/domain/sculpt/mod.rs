@@ -1,12 +1,14 @@
-//! A native detail stack lives above the source it modifies. Only changed rows need a rest copy.
+//! A native detail stack is a recipe step over the steps it modifies. Only changed rows need a rest copy.
 mod spec;
 
 use kata_kernel::field::sculpt::Layer;
 pub use kata_kernel::field::sculpt::{Brush, Selection};
 use serde_json::{Value, json};
 
-use crate::source::sculpt::{peel, read, replay};
-use kata_model::PartTree;
+use std::sync::Arc;
+
+use crate::recipe::sculpt::{peel, read, replay};
+use kata_model::{Mesh, PartTree, Step};
 
 use crate::reshape;
 use crate::{Edit, Error, input, parse, part};
@@ -23,6 +25,10 @@ pub fn soft_select(tree: &PartTree, path: &str, selection: &Selection) -> Result
         weights[v] = w * free[v];
     }
     Ok(weights)
+}
+
+fn read_step(step: &Step, mesh: &Mesh) -> Result<Vec<Layer>, Error> {
+    crate::recipe::sculpt::layers(step, mesh.positions.len())
 }
 
 pub fn layers(tree: &PartTree, path: &str) -> Result<Vec<Value>, Error> {
@@ -46,11 +52,26 @@ pub struct Change {
     pub remove: bool,
 }
 
+/// Writes the stack into its step, adding the step over the others when there is none and dropping it when empty.
+fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bool) {
+    let params = json!({"layers": stack});
+    match at {
+        Some(at) if stack.is_empty() => {
+            steps.remove(at);
+        }
+        Some(at) => Arc::make_mut(&mut steps[at]).params = params,
+        None if first && steps.is_empty() => steps.push(Arc::new(Step::new(crate::recipe::SCULPT, params))),
+        None => steps.push(Arc::new(Step::linked(crate::recipe::SCULPT, params))),
+    }
+}
+
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
-    part(tree, path)?;
+    let mesh = part(tree, path)?;
     let key = parse(path)?;
     let (base, mut stacks) = peel(tree)?;
-    let stack = stacks.entry(key.clone()).or_default();
+    let steps = stacks.entry(key.clone()).or_default();
+    let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);
+    let mut stack = at.map_or_else(|| Ok(Vec::new()), |at| read_step(&steps[at], mesh))?;
     let slot = stack.iter().position(|l| l.name == name);
     let previous = slot.map(|i| &stack[i]);
     if previous.is_none() && (change.remove || change.brush.is_none() || change.selection.is_none()) {
@@ -66,9 +87,6 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
             return Err(input("remove a layer or revise it in separate calls"));
         }
         stack.remove(slot.expect("known layer"));
-        if stack.is_empty() {
-            stacks.remove(&key);
-        }
     } else {
         let (selection, mask) = if let Some(selection) = change.selection {
             let mask = selection.select(tree, &key, reshape::TOOLS)?;
@@ -96,6 +114,10 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
             stack.push(layer);
         }
     }
+    put(steps, at, &stack, base.parts[&key].recipe.is_empty());
+    if steps.is_empty() {
+        stacks.remove(&key);
+    }
     let mut value = base.into_owned();
     let transport = replay(&mut value, &stacks)?;
     let set = reshape::control_set(None)?;
@@ -110,7 +132,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
             folds.inverted, folds.collapsed
         ));
     }
-    if let Some(layer) = stacks.get(&key).and_then(|s| s.iter().find(|l| l.name == name))
+    if let Some(layer) = read(part(&value, path)?)?.into_iter().find(|l| l.name == name)
         && layer.mask.is_empty()
     {
         receipt.warnings.push(format!(
@@ -158,6 +180,10 @@ fn run_sculpt(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "sculpt",
     summary: "named detail layers over soft selections",
+    replays: &[
+        crate::recipe::replay::Replay::new(crate::recipe::SCULPT, crate::recipe::sculpt::run)
+            .undo(crate::recipe::sculpt::undo),
+    ],
     ops: &[
         crate::Op::new(SELECT, run_select),
         crate::Op::new(LAYERS, run_layers),

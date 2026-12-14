@@ -11,7 +11,7 @@ use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, Mesh, OpSpec, PartTree, Ty};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, bundled, input, part, source::stamp};
+use crate::{Edit, Error, Receipt, bundled, input, part, recipe::append};
 use design::{Base, Design, Layer, Standard};
 use envelope::Surface;
 
@@ -51,6 +51,7 @@ const SHAPE: OpSpec = op(
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
     summary: "Anatomical body surfaces and module seams",
+    replays: &[],
     ops: &[crate::Op::new(SPEC, run_spec), crate::Op::new(SHAPE, run_surface)],
 };
 
@@ -101,8 +102,7 @@ fn surface(tree: &PartTree, layers: &[Layer]) -> Result<Edit, Error> {
     let (controls, overlap) = design.resolve(layers)?;
     let mesh = part(tree, &standard.skin)?;
     let source = mesh
-        .source
-        .as_ref()
+        .top()
         .filter(|s| s.op == "body")
         .ok_or_else(|| input("Start with body.generate(level=2) before body_surface"))?;
     let base: Base = serde_json::from_value(source.params.clone()).map_err(input)?;
@@ -131,10 +131,11 @@ fn surface(tree: &PartTree, layers: &[Layer]) -> Result<Edit, Error> {
     };
     let mut out = shape(mesh, &skin, dorsal, &design)?;
     let seams = seams::collect(&out, &standard)?;
-    stamp(
+    out.recipe.clone_from(&mesh.recipe);
+    append(
         &mut out,
         SHAPE.name,
-        json!({"version": design.version, "on": source, "layers": layers, "controls": controls}),
+        json!({"version": design.version, "layers": layers, "controls": controls}),
     );
     let mut value = tree.clone();
     value.parts.insert(crate::parse(&standard.skin)?, out);

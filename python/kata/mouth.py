@@ -492,7 +492,7 @@ def build(
         msg = f"Add the lining material {material!r} with with_material before building"
         raise ValueError(msg)
     strip = lining(face, ring=ring, inset=design.inset, material=material)
-    strip = strip.replace(source={"op": "mouth.build", "params": params})
+    strip = strip.replace(recipe={"op": "mouth.build", "params": params})
     mapping = c.mapping
     names = set(strip.morphs)
     for binds in mapping.get("expressions", {}).values():

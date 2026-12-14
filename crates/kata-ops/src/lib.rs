@@ -20,13 +20,13 @@ pub use crate::core::op::{Arg, Args, Array, Domain, Frame, Op, Out};
 pub use crate::core::pose::{bake_rest_pose, bake_rest_pose_edit, evaluate, pose, pose_edit, world_matrices};
 pub(crate) use crate::core::pose::{expression_pose, posed};
 pub use crate::core::receipt::{Edit, OWN_MAPPING, Receipt};
+pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
 pub use crate::core::render::{Overrides, recipe, recipe_arg, recipe_value, render_recipe, render_through};
 pub use crate::core::resources::{INDEX_ENV, resources};
-pub use crate::core::source::{generation_receipt, invalidate, mark_edited};
 pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 use crate::core::{assets, export, geometry, receipt, render, spec, validate};
-pub use crate::core::{measure, ranges, reshape, review, source};
+pub use crate::core::{measure, ranges, recipe, reshape, review};
 pub use crate::domain::DOMAINS;
 pub use kata_model::standard::STANDARD;
 

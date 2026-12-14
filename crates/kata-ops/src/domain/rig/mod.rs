@@ -271,6 +271,7 @@ pub fn append_chains_edit(tree: &PartTree, parent: &str, chains: &[Vec<(String, 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
     summary: "skeleton edits: append, refit, prune, rename and retarget",
+    replays: &[],
     ops: &[
         crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),

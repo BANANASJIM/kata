@@ -123,7 +123,7 @@ def design(base: kata.Character, sheet: Data, stats: Data) -> tuple[kata.Edit, k
                 underside["bulge"] *= scale
     initial = kata.hair_layout(c, PATH, style)
     draft = fit(initial, PATH, frame, targets)
-    source = draft.part(PATH).source
+    source = draft.part(PATH).recipe
     if source is None:
         msg = "Missing editable style after fit"
         raise ValueError(msg)

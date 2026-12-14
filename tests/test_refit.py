@@ -39,11 +39,11 @@ def test_param_refits_after_detail_fit_and_tune(tmp_path: Path) -> None:
     path = template(tmp_path)
     tree = kata.load(path)[0].with_skeleton(skeleton(bound(sample())))
     mesh = tree.part("body.skin")
-    source = mesh.source
+    source = mesh.recipe
     assert source
     anchor = {"mix": [[{"landmark": ["body.skin", key]}, 0.5] for key in ("c", "b")]}
     source["params"]["joint_anchors"] = {"spine": anchor}
-    tree.with_part("body.skin", mesh.replace(landmarks=mesh.landmarks | {"c": (0, (0, 0, 1))}, source=source)).save(
+    tree.with_part("body.skin", mesh.replace(landmarks=mesh.landmarks | {"c": (0, (0, 0, 1))}, recipe=source)).save(
         path
     )
     assert kata.param_spec(path)["joint_anchors"]["spine"] == anchor

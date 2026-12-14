@@ -330,7 +330,7 @@ def template(character: kata.Character, style: Profile = Profile()) -> kata.Char
     if mesh.normals is not None:
         fixed = (free == 0) | np.all(positions == mesh.positions, axis=1)
         normals[fixed] = mesh.normals[fixed]
-    source = mesh.source
+    source = mesh.recipe
     definition: Definition = (
         source["params"]
         if source and source["op"] == "param_template"
@@ -357,7 +357,7 @@ def template(character: kata.Character, style: Profile = Profile()) -> kata.Char
     marked = anchors(shaped, style, size, definition)
     fitted = kata.rig_refit(marked, definition["joint_anchors"])
     skin = weights(fitted, free, style.support)
-    return fitted.with_part(SKIN, skin.replace(source={"op": "param_template", "params": definition}))
+    return fitted.with_part(SKIN, skin.replace(recipe={"op": "param_template", "params": definition}))
 
 
 def quat(turn: Definition) -> Array:

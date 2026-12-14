@@ -139,7 +139,7 @@ pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
         &mut manifest,
         Kind::Dropped,
         "Kata extras",
-        "node metadata, sources, relations and mapping",
+        "node metadata, recipes, relations and mapping",
     );
     Ok(Distribution {
         bytes: distribution(&mut copy)?.to_glb()?,
@@ -200,7 +200,7 @@ pub fn vrm(
         &mut manifest,
         Kind::Dropped,
         "node extras",
-        "Kata paths, regions, landmarks, polygons, element IDs, layers and sources live in node extras; node names keep \
+        "Kata paths, regions, landmarks, polygons, element IDs, layers and recipes live in node extras; node names keep \
          the part paths",
     );
     mtoon::write(materials, &mut built, &mut manifest)?;
@@ -662,6 +662,7 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         if mesh.face_ids.take().is_some() {
             notes.push("face_ids (polygon IDs)".into());
         }
+        mesh.recipe.clear();
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
         }

@@ -4,11 +4,11 @@ use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::Value;
 
 use crate::Error;
-use crate::source::layer::bind;
+use crate::recipe::layer::bind;
 use crate::spec::{CHARACTER, PATH, op, param};
 
 pub const BIND: OpSpec = op(
-    crate::source::LAYER_BIND,
+    crate::recipe::LAYER_BIND,
     "Bind a UV strip along landmark curves or bind an existing mesh to a driver surface. Keeps material and layer. \
      Replaces skin by default, morphs and expression binds on path. Rebuilds from the saved recipe on deform and param edits",
     &[CHARACTER, PATH, param("layer",
@@ -20,7 +20,7 @@ pub const BIND: OpSpec = op(
          to place there. Optional seat: {axis: outward XYZ, clearance in m} slides the complete mesh as a unit to first contact \
          with the driver or its region on every bind. Recomputes anchors after drape. Responses add a local morph per expression, one delta per vertex or one for all. \
          On existing geometry, keep_skin: true preserves authored joints and weights through all rebinds. \
-         Optional morphs lists driver targets to inherit, default all. None replays part.source.params.layer")
+         Optional morphs lists driver targets to inherit, default all. None replays the layer_bind step in part.recipe")
         .of(Ty::Object("Layer")).unit("offsets and deltas in model-space m, v in UV units").optional()],
     &["<path>/*","mapping/expressions","<dependent layers>/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
@@ -34,5 +34,10 @@ fn run_bind(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "layer",
     summary: "layers bound along landmark curves or to a driver mesh",
+    replays: &[
+        crate::recipe::replay::Replay::new(crate::recipe::LAYER_BIND, crate::recipe::layer::run)
+            .start()
+            .reads(|step| crate::recipe::replay::named(step, "/layer/driver")),
+    ],
     ops: &[crate::Op::new(BIND, run_bind)],
 };

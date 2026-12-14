@@ -68,8 +68,8 @@ impl Template {
             .parts
             .iter()
             .filter_map(|(path, mesh)| {
-                let source = mesh.source.as_ref()?;
-                (source.op == "param_template").then_some((path.clone(), &source.params))
+                let step = mesh.top()?;
+                (step.op == "param_template").then_some((path.clone(), &step.params))
             })
             .collect();
         let [(driver, params)] = sources.as_slice() else {

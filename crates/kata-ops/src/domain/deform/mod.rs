@@ -38,7 +38,7 @@ const CONTROLS: Param = param(
 .optional();
 
 pub const DEFORM: OpSpec = OpSpec::new(
-    crate::source::DEFORM,
+    crate::recipe::DEFORM,
     "Reshape the rest shape of an assembled character with a field (and controls) or per-vertex displacements. Each \
      term moves, scales or turns points about its pivot in its frame, fully within falloff[0] reaches of at and \
      fading smoothly to nothing at falloff[1], where reach is extent times shape. Morph targets go through the same \
@@ -78,7 +78,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
         "<covered parts>/positions",
         "<covered parts>/normals",
         "<covered parts>/morphs",
-        "<covered parts>/source",
+        "<covered parts>/recipe",
         "<bound layers>/*",
         "mapping/expressions",
         "skeleton/translations",
@@ -212,6 +212,7 @@ fn run_displace(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "deform",
     summary: "reshape the rest shape with fields and controls",
+    replays: &[],
     ops: &[
         crate::Op::new(DEFORM, run_deform),
         crate::Op::new(DISPLACE, run_displace),

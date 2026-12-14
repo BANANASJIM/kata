@@ -15,7 +15,7 @@ use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::source::{attached, defaults, defaults_used, flatten, generated, stamp};
+use crate::recipe::{append, attached, defaults, defaults_used, flatten, generated};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::typed;
 use crate::{Edit, Error, OpSpec, PartTree, Receipt, generation_receipt, input, insert_part, parse, part};
@@ -170,7 +170,7 @@ pub const SETTLE: OpSpec = op(
         "<path>/normals",
         "<path>/morphs/*",
         "<path>/attributes/_OFFSET",
-        "<path>/source",
+        "<path>/recipe",
     ],
 )
 .returns(EDIT_TY)
@@ -276,8 +276,8 @@ pub fn surface_settle(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
         update_offsets(tree, path, &mut mesh)?;
     }
     if mesh != *rest {
-        let params = json!({"path":path,"settings":settings,"on":rest.source});
-        stamp(&mut mesh, SETTLE.name, params);
+        mesh.recipe.clone_from(&rest.recipe);
+        append(&mut mesh, SETTLE.name, json!({"path":path,"settings":settings}));
     }
     let edited = insert_part(tree.clone(), key, mesh)?;
     let actual = crate::posed(&edited, corrected.as_ref())?;
@@ -342,6 +342,11 @@ fn run_profile(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
     summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
+    replays: &[
+        crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
+            .start()
+            .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
+    ],
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),
         crate::Op::new(strip::PROFILE, run_profile),
