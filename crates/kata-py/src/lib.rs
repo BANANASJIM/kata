@@ -1083,6 +1083,7 @@ fn render(
     render_value(
         py,
         kata_ops::Frame {
+            sources: BTreeMap::new(),
             render,
             tree: character.0.clone(),
             overrides,

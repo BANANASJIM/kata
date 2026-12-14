@@ -21,6 +21,8 @@ const SAME_FRAME: f64 = 1e-9;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    constraints: Option<kata_lib::subd::Constraints>,
     ids: Vec<u64>,
     /// Offsets in each point's frame: tangent, bitangent, normal.
     local: Vec<[f64; 3]>,
@@ -264,11 +266,23 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     for (row, offset) in moved {
         positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
     }
+    let mut notes = json!({"applied": applied, "transported": transported, "orphans": orphans});
+    if let Some((vertex, offset)) = positions
+        .iter()
+        .zip(mesh.positions.iter())
+        .enumerate()
+        .map(|(i, (&new, &old))| (i, dvec(new) - dvec(old)))
+        .filter(|(_, d)| *d != DVec3::ZERO)
+        .max_by(|a, b| a.1.length_squared().total_cmp(&b.1.length_squared()))
+    {
+        let delta = offset * f64::from(kata_model::MM_PER_M);
+        notes["largest_move"] =
+            json!({"vertex":vertex,"point_id":keys[vertex],"delta_mm":delta.to_array(),"length_mm":delta.length()});
+    }
     mesh.positions = positions.into();
     if step.params["normals"] == "recompute" {
         mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
     }
-    let notes = json!({"applied": applied, "transported": transported, "orphans": orphans});
     Ok(Ran {
         mesh,
         notes,

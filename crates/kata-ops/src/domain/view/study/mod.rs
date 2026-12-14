@@ -19,6 +19,7 @@ const PLAN: Param = param(
      at [x,y,z], radius and padding_m in registered meters default to framing the selected reference. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \
      each {scale,offset} maps evaluated meters to scale * point + offset. Default identity. \
+     subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
      parts: part patterns to isolate. regions: {name: {select: part or region patterns, optional bounds: [min,max] \
      in registered meters, tolerance_mm}}. samples: area probe count or {view: index} for visible pixels. Also size, backend, lighting, scale_mm, \
      layers as in review_depth. Read the resolved settings in plan.",
@@ -103,35 +104,42 @@ pub(super) const FRAME: OpSpec = op(
 .errors(&["invalid_input", "unknown_name", "bundled_data", "render"])
 .examples(&["frame = kata.review_frame(character, 0, plan=gap['plan'])\nhit = kata.explain(frame, [(x,y)])"]);
 
-struct Study<'a> {
+struct Study {
+    originals: Vec<String>,
     plan: Plan,
     settings: ReviewSettings,
     clay: String,
-    inputs: Vec<(Role, &'a PartTree)>,
+    inputs: Vec<(Role, PartTree)>,
 }
 
-impl<'a> Study<'a> {
-    fn read(args: &Args<'a>, defaults: &review::Bundle) -> Result<Self, Error> {
+impl Study {
+    fn read(args: &Args<'_>, defaults: &review::Bundle) -> Result<Self, Error> {
         let reference = args.character("reference")?;
         let mut inputs = vec![(Role::Reference, reference)];
         if let Some(before) = args.character_opt("baseline")? {
             inputs.push((Role::Baseline, before));
         }
         inputs.push((Role::Candidate, args.character("character")?));
-        let plan = Plan::resolve(args, defaults, &inputs)?;
+        let originals = inputs.iter().map(|(_, tree)| crate::fingerprint(tree)).collect();
+        let mut inputs: Vec<_> = inputs.into_iter().map(|(role, tree)| (role, tree.clone())).collect();
+        let plan = Plan::resolve(args, defaults, &mut inputs)?;
         Ok(Self {
             plan,
             settings: defaults.settings.clone(),
             clay: defaults.shading.clone(),
             inputs,
+            originals,
         })
     }
 
     fn receipt(&self) -> Value {
         let mut inputs = json!({});
-        for &(role, tree) in &self.inputs {
+        for ((role, tree), fingerprint) in self.inputs.iter().zip(&self.originals) {
             let parts: Vec<_> = tree.parts.keys().filter(|p| self.plan.includes(p)).collect();
-            inputs[role.name()] = json!({"fingerprint":crate::fingerprint(tree),"parts":parts});
+            inputs[role.name()] = json!({"fingerprint":fingerprint,"parts":parts});
+            if self.plan.subdivision.contains_key(role) {
+                inputs[role.name()]["evaluated_fingerprint"] = json!(crate::fingerprint(tree));
+            }
         }
         json!({"inputs":inputs,"plan":self.plan,"pairing":{"min_facing":self.settings.min_facing,"max_jump_mm":self.settings.max_jump_mm}})
     }
@@ -140,7 +148,7 @@ impl<'a> Study<'a> {
         let recipe = self.plan.recipe(view, clay.then(|| self.clay.clone()))?;
         self.inputs
             .iter()
-            .map(|&(role, tree)| crate::render_recipe(tree, recipe.clone(), &self.plan.options(role), None))
+            .map(|(role, tree)| crate::render_recipe(tree, recipe.clone(), &self.plan.options(*role), None))
             .collect()
     }
 
@@ -186,11 +194,18 @@ pub(super) fn run_frame(args: &Args<'_>) -> Result<Out, Error> {
     }
     let mut overrides = plan.options(role);
     overrides.review_regions = plan.regions.clone();
-    let tree = args.character("character")?;
-    let render = crate::render_recipe(tree, plan.recipe(args.json("view")?, None)?, &overrides, None)?;
+    let mut tree = args.character("character")?.clone();
+    let sources = plan
+        .subdivision
+        .get(&role)
+        .map(|levels| crate::core::subdivision::apply(&mut tree, levels))
+        .transpose()?
+        .unwrap_or_default();
+    let render = crate::render_recipe(&tree, plan.recipe(args.json("view")?, None)?, &overrides, None)?;
     Ok(Out::Render(Box::new(crate::Frame {
         render,
-        tree: tree.clone(),
+        tree,
+        sources,
         overrides,
         pose: None,
         channels: crate::Channel::DEFAULT.to_vec(),

@@ -21,7 +21,7 @@ fn covered(image: &Render) -> Vec<bool> {
 }
 
 struct Panels<'a> {
-    study: &'a Study<'a>,
+    study: &'a Study,
     palette: Vec<[u8; 3]>,
     reference: Option<kata_lib::project::Projector>,
 }

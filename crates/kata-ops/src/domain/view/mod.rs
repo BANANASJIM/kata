@@ -333,15 +333,7 @@ fn run_explain(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let frame = args.frame("render")?;
-    let tree = args.character("character")?;
-    let (render, report) = pick::preview(frame, tree, area(args, frame.render.size)?)?;
-    let after = crate::Frame {
-        render,
-        tree: tree.clone(),
-        overrides: frame.overrides.clone(),
-        pose: frame.pose.clone(),
-        channels: frame.channels.clone(),
-    };
+    let (after, report) = pick::preview(frame, args.character("character")?, area(args, frame.render.size)?)?;
     Ok(crate::Out::Tuple(vec![
         crate::Out::Render(Box::new(after)),
         crate::Out::json(&report),

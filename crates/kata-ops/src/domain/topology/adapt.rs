@@ -10,10 +10,10 @@ use crate::spec::{op, param};
 use crate::{Args, Error, Out, input, typed};
 
 pub(super) const ADAPT: OpSpec = op(
-    "subd_adapt",
+    crate::core::subdivision::ADAPT,
     "Fit the unchanged cage and named alternatives, retaining the crossing-free fit with lowest worst-group error. \
     Returns a cage and {selected, trials, fit}. Compare groups by (P95 + max) / tolerance, including reverse coverage at feature tolerance when requested. \
-    Replay applies the winning edits and fitted point offsets without retaining the target.",
+    Replay applies the winning edits and fitted point offsets without retaining the target. constraints rechecks the winning pins, slides and clearance.",
     &[
         CAGE,
         param("target", "Registered target Part for fitting and measurement only.").of(PART),
@@ -165,16 +165,20 @@ pub(super) fn run_adapt(args: &Args<'_>) -> Result<Out, Error> {
             "crossings":fit["crossings"],"separation":fit["separation"],"after":after});
         if eligible && error < best {
             best = error;
-            winner = Some((name, mesh, fitted, fit));
+            winner = Some((name, mesh, fitted, fit, settings));
         }
     }
-    let (name, before, mut mesh, fit) = winner.ok_or_else(|| input(format!("all trials crossed: {results}")))?;
+    let (name, before, mut mesh, fit, settings) =
+        winner.ok_or_else(|| input(format!("all trials crossed: {results}")))?;
     // The registered target is evaluation-only. Replay the winning displacement
     // in each point's local frame without saving target samples or guide curves.
     edit::checkpoint(&mut mesh.recipe, &before);
+    let constraints = settings.constraints(&before).map_err(input)?;
+    let mut stash = edit::layer_stash(&before, &mesh).expect("fitted controls agree across seam copies");
+    stash["constraints"] = json!(constraints);
     mesh.recipe.push(
         Step {
-            stash: edit::layer_stash(&before, &mesh).expect("fitted controls agree across seam copies"),
+            stash,
             ..Step::new(
                 ADAPT.name,
                 json!({"selected":name,"level":fit["level"],"normals":"recompute"}),
@@ -182,14 +186,16 @@ pub(super) fn run_adapt(args: &Args<'_>) -> Result<Out, Error> {
         }
         .into(),
     );
+    let checks = constraints.check(&mesh);
     Ok(Out::Tuple(vec![
         Out::Part(Box::new(mesh)),
-        Out::json(&json!({"selected":name,"trials":results,"fit":fit})),
+        Out::json(&json!({"selected":name,"trials":results,"fit":fit,"constraints":checks})),
     ]))
 }
 
 pub(super) fn replay(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let mut ran = edit::run(tree, path, step)?;
+    ran.notes["method"] = json!("transport_offsets");
     subd::set_level(&mut ran.mesh, typed("level", &step.params["level"])?).map_err(input)?;
     Ok(ran)
 }

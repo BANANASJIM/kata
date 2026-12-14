@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::recipe::{replay, sculpt};
 
-pub(super) fn steps(mesh: &Mesh, anchor: Anchor, point_ids: [u64; 3]) -> Value {
-    let vertices = mesh.indices[anchor.face as usize];
+pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
+    let point_ids = mesh.point_keys();
     let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate() {
         let mut row = replay::lineage(index, step);
@@ -16,10 +16,9 @@ pub(super) fn steps(mesh: &Mesh, anchor: Anchor, point_ids: [u64; 3]) -> Value {
             && let Ok(layers) = sculpt::layers(step, mesh.positions.len())
         {
             for layer in layers {
-                let weight: f32 = vertices
-                    .into_iter()
-                    .zip(anchor.barycentric)
-                    .map(|(v, b)| layer.mask.iter().find(|e| e.0 == v as usize).map_or(0., |e| b * e.1))
+                let weight: f64 = support
+                    .iter()
+                    .map(|&(v, b)| layer.mask.iter().find(|e| e.0 == v).map_or(0., |e| b * f64::from(e.1)))
                     .sum();
                 if weight > 0. {
                     row["sculpt"][layer.name] = json!({"mask":weight,"enabled":layer.enabled,"scale":layer.scale});
@@ -29,9 +28,9 @@ pub(super) fn steps(mesh: &Mesh, anchor: Anchor, point_ids: [u64; 3]) -> Value {
         if step.op == crate::recipe::edit::EDIT
             && let Some(ids) = step.stash["ids"].as_array()
         {
-            let weights: Vec<_> = point_ids
-                .into_iter()
-                .zip(anchor.barycentric)
+            let weights: Vec<_> = support
+                .iter()
+                .map(|&(v, w)| (point_ids[v], w))
                 .filter(|(id, _)| ids.iter().any(|v| v == id))
                 .collect();
             row["edited_points"] = json!(weights);

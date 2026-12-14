@@ -9,12 +9,14 @@ use crate::{Error, input};
 
 struct Surface<'a> {
     tree: &'a PartTree,
+    role: Role,
+    levels: Option<&'a crate::core::subdivision::Levels>,
     mesh: Mesh,
     source: Vec<(&'a SemanticPath, u32)>,
 }
 
 impl<'a> Surface<'a> {
-    fn new(tree: &'a PartTree, role: Role, plan: &Plan, region: Option<&Region>) -> Result<Self, Error> {
+    fn new(tree: &'a PartTree, role: Role, plan: &'a Plan, region: Option<&Region>) -> Result<Self, Error> {
         let evaluated = plan.registration[&role].positions(tree);
         let mut positions = Vec::new();
         let mut indices = Vec::new();
@@ -36,6 +38,8 @@ impl<'a> Surface<'a> {
         }
         Ok(Self {
             tree,
+            role,
+            levels: plan.subdivision.get(&role),
             mesh: Mesh {
                 positions: positions.into(),
                 indices: indices.into(),
@@ -94,6 +98,10 @@ impl<'a> Surface<'a> {
         let (path, face) = self.source[triangle];
         let part = &self.tree.parts[path];
         let mut sample = json!(Address::new(path, part, Anchor { face, barycentric }));
+        if let Some(level) = self.levels.and_then(|levels| levels.get(path)) {
+            sample["level"] = json!(level);
+            sample["role"] = json!(self.role);
+        }
         sample["point"] = json!(point);
         sample
     }
@@ -107,7 +115,7 @@ impl<'a> Surface<'a> {
 }
 
 pub(super) fn reference(study: &Study) -> Result<Projector, Error> {
-    Surface::new(study.inputs[0].1, Role::Reference, &study.plan, None)?
+    Surface::new(&study.inputs[0].1, Role::Reference, &study.plan, None)?
         .project()?
         .ok_or_else(|| input("error needs reference triangles"))
 }
@@ -151,12 +159,12 @@ pub(super) fn compare(study: &Study, images: &[kata_view::Render]) -> Result<Val
     let plan = &study.plan;
     let mut report = json!({});
     for (name, region) in &plan.regions {
-        let reference = Surface::new(study.inputs[0].1, Role::Reference, plan, Some(region))?;
+        let reference = Surface::new(&study.inputs[0].1, Role::Reference, plan, Some(region))?;
         let target = reference.project()?;
         let probes = reference.sample(region, plan.samples, images, 0)?;
         let mut row = json!({"tolerance_mm":region.tolerance_mm});
-        for (index, &(role, tree)) in study.inputs.iter().enumerate().skip(1) {
-            let fit = Surface::new(tree, role, plan, Some(region))?;
+        for (index, (role, tree)) in study.inputs.iter().enumerate().skip(1) {
+            let fit = Surface::new(tree, *role, plan, Some(region))?;
             let forward = distances(
                 &fit,
                 &reference,

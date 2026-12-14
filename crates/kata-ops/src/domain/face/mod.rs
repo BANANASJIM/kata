@@ -536,7 +536,9 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "face",
     summary: "build a head from sections, edit, measure and compare facial features",
     replays: &[
-        crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call).start(),
+        crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call)
+            .start()
+            .parameters(head::parameters),
         eyes::REPLAY,
     ],
     ops: &[

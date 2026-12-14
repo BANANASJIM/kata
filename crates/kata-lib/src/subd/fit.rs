@@ -1,3 +1,5 @@
+mod constraints;
+pub use constraints::Constraints;
 mod fair;
 mod hinge;
 pub use fair::{Smoothing, fair};
@@ -153,12 +155,7 @@ impl Settings {
     fn motion(&self, cage: &Cage) -> Result<Vec<DMat3>, String> {
         let mut free = vec![DMat3::IDENTITY; cage.first.len()];
         for slide in &self.slides {
-            let axis = match (slide.direction, slide.normal) {
-                (Some(v), None) | (None, Some(v)) => {
-                    DVec3::from(v).try_normalize().ok_or("give a nonzero slide vector")?
-                }
-                _ => return Err("slide needs exactly one of direction (line) or normal (plane)".into()),
-            };
+            let axis = slide.axis()?;
             let p = outer(axis);
             for i in cage.controls(&slide.vertices)? {
                 if free[i] != DMat3::IDENTITY {

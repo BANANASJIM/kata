@@ -23,6 +23,7 @@ pub(crate) struct Bundle {
     pub views: Vec<String>,
     pub settings: ReviewSettings,
     pub study: Value,
+    pub probe: BTreeMap<String, f64>,
 }
 
 pub(crate) const REFERENCE: Param = param(

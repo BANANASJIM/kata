@@ -31,7 +31,7 @@ pub const REVISE: OpSpec = op(
      point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
      is reported. A frozen step passes its kept output on unchanged, and the earlier steps it hides are reported \
      under masked. Returns the replayed character, or with dry_run the character unchanged and the receipt of what \
-     the replay would do",
+     the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
         CHARACTER,
         PATH,
@@ -148,7 +148,25 @@ pub fn revise_edit(
             .warnings
             .push(format!("ran on newer op versions: {}", report.upgraded.join(", ")));
     }
+    for (label, check) in &report.constraints {
+        if let Some(reason) = check["unknown"].as_str() {
+            receipt.warnings.push(format!("{label}: {reason}"));
+        }
+        for (name, group) in check["groups"].as_object().expect("constraint groups") {
+            if let Some(reason) = group["unknown"].as_str() {
+                receipt.warnings.push(format!("{label} {name}: {reason}"));
+            } else if group["violated"] != 0 || group["missing_ids"] != json!([]) {
+                receipt.warnings.push(format!(
+                    "{label} {name}: {} violated, {} missing, max {} mm",
+                    group["violated"],
+                    group["missing_ids"].as_array().expect("IDs").len(),
+                    group["max_mm"]
+                ));
+            }
+        }
+    }
     let receipt = receipt
+        .with("constraints", &report.constraints)
         .with("step", step)
         .with("was", was)
         .with("now", now)

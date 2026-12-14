@@ -8,14 +8,60 @@ use super::{Cage, Surface, float};
 
 type Sources = Vec<(u32, f32)>;
 
+pub struct Basis {
+    pub level: u32,
+    pub parents: Vec<usize>,
+    controls: Vec<usize>,
+    columns: Vec<usize>,
+    samples: Vec<usize>,
+    rows: Vec<super::Row>,
+}
+
+impl Basis {
+    #[must_use]
+    pub fn info(&self, derivatives: bool) -> Value {
+        let mut info = json!({"level":self.level,"parents":self.parents,"controls":self.controls,"columns":self.columns,"samples":self.samples});
+        if derivatives {
+            let mut offsets = vec![0];
+            let mut indices = Vec::new();
+            let mut weights = Vec::new();
+            for &sample in &self.samples {
+                for &(col, w) in &self.rows[sample] {
+                    indices.push(col);
+                    weights.push(w);
+                }
+                offsets.push(indices.len());
+            }
+            info["jacobian"] = json!({"offsets":offsets,"indices":indices,"weights":weights});
+        }
+        info
+    }
+
+    /// Combine corner rows before mapping seam copies to their shared control.
+    #[must_use]
+    pub fn support(&self, vertices: [u32; 3], weights: [f32; 3]) -> Vec<(usize, f64)> {
+        let rows = vertices
+            .into_iter()
+            .zip(weights)
+            .map(|(v, w)| (f64::from(w), &self.rows[self.samples[v as usize]]));
+        let mut support: Vec<_> = super::blend(rows)
+            .into_iter()
+            .filter(|&(_, w)| w != 0.)
+            .map(|(i, w)| (self.controls[i], w))
+            .collect();
+        support.sort_by(|a, b| b.1.total_cmp(&a.1));
+        support
+    }
+}
+
 pub struct Evaluation {
+    pub basis: Basis,
     pub positions: Column<[f32; 3]>,
     pub rows: Vec<Sources>,
     pub corners: Vec<Sources>,
     pub indices: Column<[u32; 3]>,
     pub parents: Vec<Option<u32>>,
     pub regions: BTreeMap<String, Column<u32>>,
-    pub info: Value,
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -89,7 +135,7 @@ impl Layout {
     }
 }
 
-pub fn evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<Evaluation, String> {
+pub fn evaluate(mesh: &Mesh, level: u32) -> Result<Evaluation, String> {
     let cage = Cage::new(mesh)?;
     for (key, m) in &mesh.morphs {
         if cage
@@ -104,20 +150,6 @@ pub fn evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<Evaluation
     let surface = cage.surface(level, vec![], true)?;
     let layout = Layout::new(mesh, &cage, &surface)?;
     let positions = surface.positions(&cage.positions);
-    let mut info = json!({"level":level,"parents":surface.parents,"controls":cage.first,"columns":cage.column,"samples":layout.samples});
-    if derivatives {
-        let mut offsets = vec![0];
-        let mut indices = Vec::new();
-        let mut weights = Vec::new();
-        for &sample in &layout.samples {
-            for &(col, w) in &surface.rows[sample] {
-                indices.push(col);
-                weights.push(w);
-            }
-            offsets.push(indices.len());
-        }
-        info["jacobian"] = json!({"offsets":offsets,"indices":indices,"weights":weights});
-    }
     let regions = cage
         .regions
         .iter()
@@ -137,11 +169,18 @@ pub fn evaluate(mesh: &Mesh, level: u32, derivatives: bool) -> Result<Evaluation
             .iter()
             .map(|&i| sources(&surface.rows[i], &cage.first))
             .collect::<Result<_, _>>()?,
+        basis: Basis {
+            level,
+            parents: surface.parents,
+            controls: cage.first,
+            columns: cage.column,
+            samples: layout.samples,
+            rows: surface.rows,
+        },
         corners: layout.corners,
         indices: layout.indices.into(),
         parents: layout.parents,
         regions,
-        info,
     })
 }
 

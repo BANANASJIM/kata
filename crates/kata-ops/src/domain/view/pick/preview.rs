@@ -2,7 +2,6 @@
 use std::collections::BTreeMap;
 
 use kata_model::{OpSpec, PartTree, Ty};
-use kata_view::Render;
 use serde_json::{Value, json};
 
 use super::{Area, Frame, Index, MASK, RECT, RENDER};
@@ -46,18 +45,26 @@ impl Changes {
     }
 }
 
-pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Render, Value), Error> {
+pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Frame, Value), Error> {
+    let mut tree = candidate.clone();
+    let levels = frame
+        .sources
+        .iter()
+        .map(|(path, source)| (path.clone(), source.basis.level))
+        .collect();
+    let sources = crate::core::subdivision::apply(&mut tree, &levels)?;
+
     let before = &frame.render;
     let selected = area.selection(before, &[])?;
     let after = crate::render_through(
-        candidate,
+        &tree,
         before.recipe.clone(),
         &frame.overrides,
         frame.pose.as_ref(),
         Some(&before.camera),
     )?;
     let old = Index::new(before, &frame.tree);
-    let new = Index::new(&after, candidate);
+    let new = Index::new(&after, &tree);
     let width = before.size[0] as usize;
     let mut counts = [Changes::default(), Changes::default()];
     let mut transitions = [BTreeMap::new(), BTreeMap::new()];
@@ -95,5 +102,13 @@ pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Rende
         })
     };
     let (inside, outside) = (report(1), report(0));
+    let after = crate::Frame {
+        render: after,
+        tree,
+        sources,
+        overrides: frame.overrides.clone(),
+        pose: frame.pose.clone(),
+        channels: frame.channels.clone(),
+    };
     Ok((after, json!({"inside":inside,"outside":outside})))
 }

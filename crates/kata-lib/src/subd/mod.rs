@@ -11,9 +11,9 @@ mod interpolate;
 mod solve;
 mod view;
 
-pub use fit::{Settings, Smoothing, Stage, fair, fit, is_feature, measure};
+pub use fit::{Constraints, Settings, Smoothing, Stage, fair, fit, is_feature, measure};
 pub use interpolate::interpolate;
-pub use view::{Evaluation, Sampling, evaluate, sampling};
+pub use view::{Basis, Evaluation, Sampling, evaluate, sampling};
 
 use std::collections::{BTreeMap, BTreeSet};
 

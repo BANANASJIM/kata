@@ -533,7 +533,7 @@ const VERBS: &[Verb] = &[
         words: "view address",
         ops: &["address", "load"],
         positional: &["file"],
-        flags: &["path", "anchor"],
+        flags: &["path", "anchor", "level"],
     },
     Verb {
         words: "view render",
@@ -1379,6 +1379,7 @@ fn view(
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
     let pose = json_flag(flags, "pose")?;
     let frame = kata_ops::Frame {
+        sources: BTreeMap::new(),
         render: kata_ops::render_recipe(&tree, recipe, &overrides, pose.as_ref())?,
         tree,
         overrides,
@@ -1435,8 +1436,8 @@ fn inspect(
     let output = if let Some(file) = flags.get("compare") {
         let (after, report) = domain::view::pick::preview(frame, &load(file)?, area)?;
         summary["preview"] = report;
-        summary["candidate"] = json!(after.summary());
-        candidate = after;
+        summary["candidate"] = json!(after.render.summary());
+        candidate = after.render;
         &candidate
     } else {
         render

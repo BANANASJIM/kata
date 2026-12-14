@@ -289,7 +289,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "inspect and edit polygon cages with stable IDs and attribute transfer",
     replays: &[
         Replay::new(adapt::ADAPT.name, adapt::replay),
-        Replay::new(INSERT.name, replay),
+        Replay::new(INSERT.name, replay).parameters(|_, _, _| {
+            Ok(vec![crate::recipe::replay::Parameter {
+                pointer: "/edit/fraction".into(),
+                unit: "fraction",
+            }])
+        }),
         Replay::new(REMOVE.name, replay),
         Replay::new(RESAMPLE.name, replay),
         Replay::new(RING.name, replay),

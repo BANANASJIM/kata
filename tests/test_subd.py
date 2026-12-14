@@ -58,7 +58,7 @@ def test_dyadic_samples_are_limit_points() -> None:
     assert np.array_equal(two.point_ids[: len(one.positions)], one.point_ids)
 
 
-def test_fit_keeps_only_cage_and_level_and_respects_constraints(tmp_path: Path) -> None:
+def test_fit_keeps_cage_constraints_without_the_external_target_or_guides(tmp_path: Path) -> None:
     part = grid().replace(regions={"eye.L.lid": [10, 11]})
     p = part.positions.copy()
     p[:, 2] = p[:, 0] / 4
@@ -80,11 +80,20 @@ def test_fit_keeps_only_cage_and_level_and_respects_constraints(tmp_path: Path) 
     assert new.positions[24, 2] > 0.001
     assert np.array_equal(new.face_ids, part.face_ids)
     assert np.array_equal(new.point_ids, part.point_ids)
-    assert new.recipe == {"op": "subd_fit", "params": {"level": 3, "on": part.recipe}}
+    assert new.recipe[:-1] == [part.recipe]
+    step = new.recipe[-1]
+    assert step["op"] == "subd_fit"
+    assert step["params"] == {"level": 3}
+    rules = step["stash"]["constraints"]
+    assert rules["curves"] == {"ridge": sorted(map(int, part.point_ids[10:15]))}
+    assert set(rules["groups"]) == {"fixed", "slides.0", "slides.1"}
+    assert "private" not in str(new.recipe)
+    assert fit["constraints"]["satisfied"]
     path = tmp_path / "cage.glb"
     kata.Character().with_part("skin", new).save(path)
     loaded = kata.load(path)[0].part("skin")
     assert len(loaded.positions) == len(part.positions)
+    assert loaded.recipe[-1]["stash"]["constraints"] == rules
     assert kata.subd_evaluate(loaded)[1]["level"] == 3
     edited = loaded.replace(positions=loaded.positions + 0.01)
     assert kata.subd_evaluate(edited)[1]["level"] == 3

@@ -18,7 +18,11 @@ pub const EXPLAIN: OpSpec = op(
      if omitted. ID measures geometry. Hidden intersections ignore alpha, shading, outlines and hidden parts. \
      Samples include posed point, bind anchor, UV, material, recipe ops, handles, nearby landmarks and local deform \
      responses before constraints. All samples include the polygon index and the same stable face_id and point_ids as pick. \
-     Use preview to measure a real edit",
+     Subdivision adds level and cage {polygon, face_id, controls: [vertex, point_id, weight]}. parameters lists local \
+     recipe probes for ring fractions, loft poles and head dimensions. pointer addresses step params. d_bind_m is the \
+     fixed-anchor XYZ change per unit by replay difference. safe_range bounds tested endpoints with stable IDs, \
+     oriented cage triangles, no orphans and satisfied stored constraints. Null if neither endpoint passes. \
+     Intermediate values, collisions and external fit are unchecked. Use preview to measure a real edit",
     &[
         RENDER,
         param("pixels", "[x,y] samples, ordered, top left of the returned image")
@@ -202,12 +206,15 @@ fn address(frame: &Frame, q: &Query, address: &Address) -> Result<Value, Error> 
         .position(|path| *path == address.path)
         .ok_or_else(|| input(format!("{} is absent from this render", address.path)))?;
     let anchor = address.anchor;
-    if !image
-        .element_ids(part, anchor.face)
-        .is_some_and(|(_, face, points)| face == address.face_id && points == address.point_ids)
+    if address
+        .level
+        .is_some_and(|level| frame.sources.get(&address.path).is_none_or(|s| s.basis.level != level))
+        || !image
+            .element_ids(part, anchor.face)
+            .is_some_and(|(_, face, points)| face == address.face_id && points == address.point_ids)
     {
         return Err(input(
-            "stale surface sample: triangle IDs changed, compare again on this topology",
+            "stale surface sample: subdivision level or triangle IDs changed, compare again on this topology",
         ));
     }
     address.validate()?;

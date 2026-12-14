@@ -133,7 +133,7 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
                 .into_iter()
                 .map(|(k, w)| DVec3::from_array(patch.poles[k / width][k % width]) * w)
                 .sum();
-            ids.push(element_id(&[u.to_bits(), v.to_bits()]));
+            ids.push(station(u, v));
             points.push(point.as_vec3().to_array());
         }
     }
@@ -155,4 +155,38 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
         .with("shape", json!([patch.rows.len(), patch.columns.len()]))
         .with("closed", closed);
     Ok(Out::edit(receipt.into_edit(value)))
+}
+
+fn station(u: f64, v: f64) -> u64 {
+    element_id(&[u.to_bits(), v.to_bits()])
+}
+
+pub(super) fn parameters(
+    step: &kata_model::Step,
+    support: &[(u64, f64)],
+    _: &[&str],
+) -> Result<Vec<recipe::replay::Parameter>, Error> {
+    let patch: Patch = crate::typed("patch", &step.params["patch"])?;
+    let width = patch.u.width(&patch.v)?;
+    let mut poles = std::collections::BTreeSet::new();
+    for &v in &patch.rows {
+        for &u in &patch.columns {
+            if support.iter().any(|&(id, w)| w != 0. && id == station(u, v)) {
+                for (index, w) in patch.u.row(&patch.v, [u, v]) {
+                    if w != 0. {
+                        poles.insert(index);
+                    }
+                }
+            }
+        }
+    }
+    Ok(poles
+        .into_iter()
+        .flat_map(|i| {
+            (0..3).map(move |axis| recipe::replay::Parameter {
+                pointer: format!("/patch/poles/{}/{}/{axis}", i / width, i % width),
+                unit: "m",
+            })
+        })
+        .collect())
 }

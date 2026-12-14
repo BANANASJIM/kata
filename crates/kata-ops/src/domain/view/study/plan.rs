@@ -48,6 +48,8 @@ pub(super) struct Plan {
     lighting: Option<LightingChoice>,
     pub parts: Vec<String>,
     pub regions: BTreeMap<String, Region>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub subdivision: BTreeMap<Role, crate::core::subdivision::Levels>,
     pub registration: BTreeMap<Role, Registration>,
     at: [f32; 3],
     radius: f32,
@@ -76,11 +78,11 @@ fn angles(value: &Value) -> Result<Vec<[f32; 2]>, Error> {
 }
 
 #[allow(clippy::cast_possible_truncation)]
-fn heads(inputs: &[(Role, &PartTree)]) -> Result<Value, Error> {
+fn heads(inputs: &[(Role, PartTree)]) -> Result<Value, Error> {
     let standard = crate::measure::anatomy_standard(None)?;
     let mut registrations = json!({});
     let mut reference = None;
-    for &(role, tree) in inputs {
+    for (role, tree) in inputs {
         let anatomy = crate::measure::extract(tree, "head", None, &kata_anatomy::Hints::default(), &standard)?;
         let frame = anatomy
             .scale
@@ -122,7 +124,7 @@ fn frame(raw: &mut serde_json::Map<String, Value>, reference: &PartTree) -> Resu
 }
 
 impl Plan {
-    pub fn resolve(args: &Args<'_>, defaults: &Bundle, inputs: &[(Role, &PartTree)]) -> Result<Self, Error> {
+    pub fn resolve(args: &Args<'_>, defaults: &Bundle, inputs: &mut [(Role, PartTree)]) -> Result<Self, Error> {
         let mut raw = args
             .json_opt::<serde_json::Map<String, Value>>("plan")?
             .unwrap_or_default();
@@ -161,11 +163,19 @@ impl Plan {
         } else {
             BTreeMap::new()
         };
-        for &(role, _) in inputs {
+        for &(role, _) in inputs.iter() {
             registrations.entry(role).or_default();
         }
         raw.insert("registration".into(), json!(registrations));
-        frame(&mut raw, inputs[0].1)?;
+        if let Some(raw_levels) = raw.get("subdivision") {
+            let levels: BTreeMap<Role, crate::core::subdivision::Levels> = typed("plan.subdivision", raw_levels)?;
+            for (role, tree) in inputs.iter_mut() {
+                if let Some(parts) = levels.get(role) {
+                    crate::core::subdivision::apply(tree, parts)?;
+                }
+            }
+        }
+        frame(&mut raw, &inputs[0].1)?;
         let plan: Self = typed("plan", &Value::Object(raw))?;
         plan.validate()?;
         Ok(plan)

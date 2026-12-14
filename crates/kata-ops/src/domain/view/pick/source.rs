@@ -1,6 +1,7 @@
 //! Resolve only the explicit points and group representatives. Never guess a generator from a part name.
 mod handles;
 mod influence;
+mod parameters;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +31,7 @@ pub(super) struct Inspector<'a> {
     skin: Vec<Mat4>,
     delta: Option<[f32; 2]>,
     probes: Vec<Probe>,
+    parameters: parameters::Probes,
 }
 
 fn mix_skin(mesh: &Mesh, vertices: [u32; 3], skin: &[Mat4]) -> [Mat3; 3] {
@@ -97,6 +99,7 @@ impl<'a> Inspector<'a> {
             skin,
             delta,
             probes,
+            parameters: parameters::Probes::new(frame)?,
         })
     }
 
@@ -196,7 +199,8 @@ impl<'a> Inspector<'a> {
             "polygon":polygon,"face_id":face_id,"point_ids":point_ids,
             "point":xyz, "depth_m":depth, "bind_point":bind.to_array(), "uv":uv,"material":mesh.material,
             "landmarks":nearby(mesh,bind),"deform":controls});
-        let grab = self.delta.and_then(|[dx, dy]| {
+        let source = self.frame.sources.get(path);
+        let grab = self.delta.filter(|_| source.is_none()).and_then(|[dx, dy]| {
             let scale = image.camera.pixel(depth);
             let shift = (Vec3::from(image.camera.right) * dx - Vec3::from(image.camera.up) * dy) * scale;
             let skin = weights
@@ -212,8 +216,33 @@ impl<'a> Inspector<'a> {
                 json!({"path":path,"brush":{"grab":grab.to_array()},"selection":{"faces":[anchor.face]}});
             Some(grab)
         });
-        handles::describe(tree, element, anchor, uv, grab, &mut result);
-        result["steps"] = influence::steps(mesh, anchor, point_ids);
+        let (cage, support) = if let Some(source) = source {
+            let cage = &source.cage;
+            let basis = &source.basis;
+            let parent = basis.parents[polygon as usize];
+            let support = basis.support(vertices, anchor.barycentric);
+            let ids = cage.point_keys();
+            let controls: Vec<_> = support
+                .iter()
+                .map(|&(v, w)| json!({"vertex":v,"point_id":ids[v],"weight":w}))
+                .collect();
+            result["level"] = json!(basis.level);
+            result["cage"] = json!({"polygon":parent,"face_id":cage.face_keys()[parent],"controls":controls});
+            result["recipe"] = json!(cage.recipe.iter().rev().map(|step| &step.op).collect::<Vec<_>>());
+            (cage, support)
+        } else {
+            handles::describe(tree, element, anchor, uv, grab, &mut result);
+            (
+                mesh,
+                vertices
+                    .into_iter()
+                    .zip(anchor.barycentric)
+                    .map(|(v, w)| (v as usize, f64::from(w)))
+                    .collect(),
+            )
+        };
+        result["steps"] = influence::steps(cage, &support);
+        result["parameters"] = json!(self.parameters.describe(path, element.regions, &support));
         if !self.frame.overrides.review_regions.is_empty() {
             let regions: Vec<_> = self
                 .frame

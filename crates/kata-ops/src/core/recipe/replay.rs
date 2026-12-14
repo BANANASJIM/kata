@@ -34,12 +34,22 @@ pub type Reads = fn(&Step) -> Vec<SemanticPath>;
 /// The part as a step found it, from what the step left.
 pub type Undo = fn(&Mesh, &Step) -> Result<Mesh, Error>;
 
+/// A continuous coordinate in this step's resolved parameters, as a JSON pointer.
+pub struct Parameter {
+    pub pointer: String,
+    pub unit: &'static str,
+}
+
+/// Find the design variables near a hit using stable control IDs and region names.
+pub type Parameters = fn(&Step, &[(u64, f64)], &[&str]) -> Result<Vec<Parameter>, Error>;
+
 /// How an op's steps run again.
 #[derive(Clone, Copy)]
 pub struct Replay {
     pub op: &'static str,
     pub version: u32,
     pub run: Run,
+    pub parameters: Option<Parameters>,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
     pub undo: Option<Undo>,
@@ -55,10 +65,19 @@ impl Replay {
             op,
             version: 1,
             run,
+            parameters: None,
             start: false,
             undo: None,
             reads: None,
             surface: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn parameters(self, parameters: Parameters) -> Self {
+        Self {
+            parameters: Some(parameters),
+            ..self
         }
     }
 
@@ -172,6 +191,8 @@ pub fn lineage(index: usize, step: &Step) -> Value {
 /// What a replay did, part by part.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
+    #[serde(skip)]
+    pub constraints: BTreeMap<String, Value>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
     /// Steps that passed their kept output on instead, because they are frozen or cannot run.
@@ -310,7 +331,7 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                     && !step.freeze.is_off()
                 {
                     let seam = super::edit::hold(&mut mesh, output, &step.freeze)?;
-                    report.notes.insert(name, json!({"frozen": seam}));
+                    report.notes.entry(name).or_insert_with(|| json!({}))["frozen"] = seam;
                 }
                 mesh
             }
@@ -326,6 +347,12 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         }
         mesh.recipe = state.recipe.iter().cloned().chain([Arc::new(step)]).collect();
         tree.parts.insert(path.clone(), mesh);
+    }
+    let mesh = &tree.parts[path];
+    for (i, step) in mesh.recipe.iter().enumerate() {
+        if let Some(check) = crate::core::subdivision::check(mesh, step)? {
+            report.constraints.insert(label(path, &mesh.recipe, i), check);
+        }
     }
     // A frozen fit masks the attachment of an earlier generator as well as its geometry.
     let attachment = steps.iter().rev().find_map(|step| Some((step, of(&step.op)?.surface?)));

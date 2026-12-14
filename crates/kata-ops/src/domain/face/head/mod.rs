@@ -119,3 +119,39 @@ fn step(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * t.mul_add(-2., 3.)
 }
+
+pub(super) fn parameters(
+    step: &kata_model::Step,
+    _: &[(u64, f64)],
+    regions: &[&str],
+) -> Result<Vec<recipe::replay::Parameter>, Error> {
+    let design = &step.params["design"];
+    let head: Head = crate::typed("head", &skull::specification(design["version"].as_str())?)?;
+    let mut params = Vec::new();
+    for &region in regions {
+        let name = region.split('.').next().expect("region");
+        let prefix = format!("{name}.");
+        for key in head
+            .form
+            .keys()
+            .chain(head.volumes.keys())
+            .filter(|k| k.starts_with(&prefix))
+        {
+            params.push(recipe::replay::Parameter {
+                pointer: format!("/design/controls/{key}"),
+                unit: "design_mm",
+            });
+        }
+        if name == "ear"
+            && let Some(controls) = design["ears"]["controls"].as_object()
+        {
+            for key in controls.keys() {
+                params.push(recipe::replay::Parameter {
+                    pointer: format!("/design/ears/controls/{key}"),
+                    unit: "design_mm",
+                });
+            }
+        }
+    }
+    Ok(params)
+}

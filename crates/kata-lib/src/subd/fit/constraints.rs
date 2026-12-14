@@ -1,0 +1,152 @@
+//! Keep the affine constraints of a fit in the original bind frame. Targets and guide samples stay external.
+use super::{Cage, DVec3, Mesh, Settings, Slide, double};
+use kata_model::MM_PER_M;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Serialize, Deserialize)]
+struct Group {
+    points: Vec<(u64, [f32; 3])>,
+    direction: Option<[f64; 3]>,
+    normal: Option<[f64; 3]>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Constraints {
+    groups: BTreeMap<String, Group>,
+    separate: Option<super::separation::Separation>,
+    curves: BTreeMap<String, BTreeSet<u64>>,
+}
+
+impl Slide {
+    pub(super) fn axis(&self) -> Result<DVec3, String> {
+        match (self.direction, self.normal) {
+            (Some(v), None) | (None, Some(v)) => DVec3::from(v)
+                .try_normalize()
+                .ok_or_else(|| "give a nonzero slide vector".into()),
+            _ => Err("slide needs exactly one of direction (line) or normal (plane)".into()),
+        }
+    }
+}
+
+impl Settings {
+    pub fn constraints(&self, mesh: &Mesh) -> Result<Constraints, String> {
+        let cage = Cage::new(mesh)?;
+        let keys = mesh.point_keys();
+        let fixed: BTreeSet<_> = cage.controls(&self.fixed)?.into_iter().collect();
+        let points = |indices: BTreeSet<usize>| {
+            indices
+                .into_iter()
+                .map(|i| {
+                    let v = cage.first[i];
+                    (keys[v], mesh.positions[v])
+                })
+                .collect()
+        };
+        let mut groups = BTreeMap::new();
+        if !fixed.is_empty() {
+            groups.insert(
+                "fixed".into(),
+                Group {
+                    points: points(fixed.clone()),
+                    direction: None,
+                    normal: None,
+                },
+            );
+        }
+        for (i, slide) in self.slides.iter().enumerate() {
+            let axis = slide.axis()?.to_array();
+            let selected = cage
+                .controls(&slide.vertices)?
+                .into_iter()
+                .filter(|v| !fixed.contains(v))
+                .collect();
+            groups.insert(
+                format!("slides.{i}"),
+                Group {
+                    points: points(selected),
+                    direction: slide.direction.map(|_| axis),
+                    normal: slide.normal.map(|_| axis),
+                },
+            );
+        }
+        let mut curves = BTreeMap::new();
+        for (name, curve) in &self.curves {
+            let ids = cage
+                .controls(&curve.vertices)?
+                .into_iter()
+                .map(|v| keys[cage.first[v]])
+                .collect();
+            curves.insert(name.clone(), ids);
+        }
+        Ok(Constraints {
+            groups,
+            curves,
+            separate: self.separate.clone(),
+        })
+    }
+}
+
+impl Group {
+    fn residual(&self, offset: DVec3) -> DVec3 {
+        match (self.normal, self.direction) {
+            (Some(axis), _) => offset.project_onto_normalized(axis.into()),
+            (_, Some(axis)) => offset.reject_from_normalized(axis.into()),
+            _ => offset,
+        }
+    }
+}
+
+impl Constraints {
+    #[must_use]
+    pub fn check(&self, mesh: &Mesh) -> Value {
+        let mut positions = BTreeMap::<u64, Vec<usize>>::new();
+        for (v, &id) in mesh.point_keys().iter().enumerate() {
+            positions.entry(id).or_default().push(v);
+        }
+        let mut groups = json!({});
+        let mut ok = true;
+        for (name, group) in &self.groups {
+            let mut missing = Vec::new();
+            let mut violated = 0;
+            let mut worst = Value::Null;
+            let mut max = None;
+            for &(id, origin) in &group.points {
+                let Some(vertices) = positions.get(&id) else {
+                    missing.push(id);
+                    continue;
+                };
+                let mut failed = false;
+                for &v in vertices {
+                    let point = double(mesh.positions[v]);
+                    let error = group.residual(point - double(origin));
+                    let distance = error.length();
+                    let rounding = f64::from(f32::EPSILON) * point.length().max(double(origin).length());
+                    failed |= distance > rounding;
+                    if max.is_none_or(|m| distance > m) {
+                        let curves: Vec<_> = self
+                            .curves
+                            .iter()
+                            .filter(|(_, ids)| ids.contains(&id))
+                            .map(|(n, _)| n)
+                            .collect();
+                        max = Some(distance);
+                        worst = json!({"point_id":id,"vertex":v,"curves":curves,
+                            "residual_mm":(error * f64::from(MM_PER_M)).to_array(),"rounding_m":rounding});
+                    }
+                }
+                violated += usize::from(failed);
+            }
+            ok &= missing.is_empty() && violated == 0;
+            groups[name] = json!({"points":group.points.len(),"normal":group.normal,"direction":group.direction,
+                "violated":violated,"missing_ids":missing,"max_mm":max.map(|m| m*f64::from(MM_PER_M)),"worst":worst});
+        }
+        if let Some(rule) = &self.separate {
+            let check = rule.check(mesh).unwrap_or_else(|reason| json!({"unknown":reason}));
+            ok &= check["violated"] == 0;
+            groups["separate"] = check;
+        }
+        json!({"satisfied":ok,"groups":groups,"target":"unknown","guide_distances":"unknown"})
+    }
+}

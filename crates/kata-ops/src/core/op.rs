@@ -63,6 +63,7 @@ impl<T: Copy> Array<T> {
 
 /// The immutable inputs needed to resolve sources and to repeat the shot.
 pub struct Frame {
+    pub sources: super::subdivision::Sources,
     pub tree: PartTree,
     pub render: Render,
     pub overrides: crate::Overrides,

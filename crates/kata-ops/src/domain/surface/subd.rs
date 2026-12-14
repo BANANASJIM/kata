@@ -1,4 +1,3 @@
-use kata_kernel::resample::{Stencil, resample};
 use kata_lib::subd;
 use kata_model::{JSON_TY, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -105,9 +104,9 @@ pub(super) const EVALUATE: OpSpec = op(
 .examples(&["surface, info = kata.subd_evaluate(cage, 2, derivatives=True)"]);
 
 pub(super) const FIT: OpSpec = op(
-    "subd_fit",
+    crate::core::subdivision::FIT,
     "Fit a registered polygon cage to a target surface and structure curves by robust nonrigid ICP. \
-     Returns an editable cage and {level, before, history, after, crossings}. Only the cage and level persist. \
+     Returns an editable cage and {level, before, history, after, crossings}. Affine constraints persist by point ID. Targets and guides stay external. \
      Stages relax penalties on displacement Laplacians and edge changes. tangent blends plane to point distance. \
      fair penalizes changes in curvature along cage strips, stopping across structure curves.",
     &[CAGE, TARGET, SETTINGS],
@@ -146,42 +145,21 @@ fn settings(args: &Args<'_>) -> Result<subd::Settings, Error> {
 
 pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
     let mesh = args.part("cage")?;
-    let eval = subd::evaluate(mesh, level(args, mesh)?, args.json("derivatives")?).map_err(input)?;
-    let mut info = eval.info;
-    let stencil = Stencil {
-        placement: None,
-        step: u64::from_le_bytes(*b"subdview"),
-        origins: Some(
-            eval.corners
-                .iter()
-                .map(|row| row.iter().map(|&(i, _)| i).collect())
-                .collect(),
-        ),
-        rows: eval.rows,
-        corners: Some(eval.corners),
-        polygon_sizes: Some(vec![4; eval.indices.len() / 2].into()),
-        indices: eval.indices,
-        parents: eval.parents,
-    };
-    let sampled = resample(mesh, &stencil).map_err(input)?;
-    info["omitted_attributes"] = json!(sampled.dropped);
-    let mut view = sampled.mesh;
-    // Round the f64 limit evaluation only once, exactly as in the fit audit.
-    view.positions = eval.positions;
-    view.regions = eval.regions;
-    for name in [subd::LEVEL_KEY, subd::crease::EDGE_KEY, subd::crease::CORNER_KEY] {
-        view.attributes.remove(name);
-    }
-    view.recipe.clear();
-    view.normals = Some(kata_lib::mesh::vertex_normals(&view.positions, &view.indices));
+    let (view, basis, dropped) = crate::core::subdivision::evaluate(mesh, level(args, mesh)?)?;
+    let mut info = basis.info(args.json("derivatives")?);
+    info["omitted_attributes"] = json!(dropped);
     Ok(Out::Tuple(vec![Out::Part(Box::new(view)), Out::json(&info)]))
 }
 
 pub(super) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let mesh = args.part("cage")?;
-    let (mut result, report) = subd::fit(mesh, args.part("target")?, &settings(args)?).map_err(input)?;
+    let settings = settings(args)?;
+    let (mut result, mut report) = subd::fit(mesh, args.part("target")?, &settings).map_err(input)?;
+    let constraints = settings.constraints(mesh).map_err(input)?;
+    report["constraints"] = constraints.check(&result);
     result.recipe.clone_from(&mesh.recipe);
     append(&mut result, FIT.name, json!({"level":report["level"]}));
+    std::sync::Arc::make_mut(result.recipe.last_mut().expect("fit step")).stash = json!({"constraints":constraints});
     Ok(Out::Tuple(vec![Out::Part(Box::new(result)), Out::json(&report)]))
 }
 

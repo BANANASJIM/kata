@@ -11,6 +11,7 @@ pub(super) const ADDRESS: OpSpec = op(
         CHARACTER,
         PATH,
         param("anchor", "Triangle index and corner weights as {face, barycentric}.").of(Ty::Object("SurfaceAnchor")),
+        param("level","Resolve this triangle on the cage evaluated at this subdivision level.").of(Ty::Int).keyword().optional().unit("subdivisions"),
     ],
     &[],
 )
@@ -22,6 +23,8 @@ pub(super) const ADDRESS: OpSpec = op(
 pub struct Address {
     pub path: SemanticPath,
     pub anchor: Anchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u32>,
     pub face_id: u64,
     pub point_ids: [u64; 3],
 }
@@ -34,6 +37,7 @@ impl Address {
         Self {
             path: path.clone(),
             anchor,
+            level: None,
             face_id: mesh.face_keys()[polygon as usize],
             point_ids: mesh.indices[face].map(|v| ids[v as usize]),
         }
@@ -52,11 +56,15 @@ impl Address {
 pub(super) fn run_address(args: &Args<'_>) -> Result<Out, Error> {
     let path = args.str("path")?;
     let part = crate::part(args.character("character")?, path)?;
+    let level = args.json_opt("level")?;
+    let view = level.map(|n| crate::core::subdivision::evaluate(part, n)).transpose()?;
+    let part = view.as_ref().map_or(part, |(mesh, _, _)| mesh);
     let anchor: Anchor = args.json("anchor")?;
     if anchor.face as usize >= part.indices.len() {
         return Err(input(format!("no triangle {} on {path}", anchor.face)));
     }
-    let address = Address::new(&crate::parse(path)?, part, anchor);
+    let mut address = Address::new(&crate::parse(path)?, part, anchor);
+    address.level = level;
     address.validate()?;
     Ok(Out::json(&serde_json::json!(address)))
 }
