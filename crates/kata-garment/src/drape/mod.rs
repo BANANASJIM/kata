@@ -17,6 +17,7 @@ pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_m
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
+use kata_lib::panels::station::{self, Grid, Station, Wall};
 use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
 use kata_lib::topology::edge_key;
@@ -414,6 +415,37 @@ impl Draft {
         Err("cyclic seam refinement: match interface counts with resolution or split the seams".into())
     }
 
+    fn walls(&self) -> impl Iterator<Item = Wall> {
+        std::iter::once(Wall::Outer).chain((self.thickness > 0.).then_some(Wall::Inner))
+    }
+
+    /// Outlines and seams redistributed by arc length need the assembled material coordinates.
+    pub fn grids(&self) -> Result<Option<Vec<Grid>>, String> {
+        let sizes = self.sizes()?;
+        if self.panels.values().any(|cut| matches!(cut.rest, Rest::Shape(_)))
+            || self
+                .seams
+                .values()
+                .flatten()
+                .any(|id| self.interfaces[id].edges.len() > 1)
+        {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.walls()
+                .flat_map(|wall| {
+                    sizes.iter().map(move |(name, &[rows, columns])| Grid {
+                        name: name.clone(),
+                        wall,
+                        segments: None,
+                        steps: rows - 1,
+                        columns,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
     pub fn assemble(&self) -> Result<Assembly, String> {
         let sizes = self.sizes()?;
         let mut strip = Strip::default();
@@ -538,6 +570,23 @@ impl Draft {
             .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
             .transpose()?;
         let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
+        let samples = self.walls().flat_map(|wall| {
+            a.layout.iter().flat_map(move |(name, c)| {
+                a.strip.uvs[c.start..c.start + c.rows * c.columns]
+                    .iter()
+                    .map(move |&[u, v]| {
+                        Station {
+                            name: name.clone(),
+                            wall,
+                            segment: None,
+                            u,
+                            v,
+                        }
+                        .id()
+                    })
+            })
+        });
+        station::identify(&mut mesh, samples);
         mesh.layer = self.layer;
         mesh.material.clone_from(&self.material);
         let count = xyz.len();

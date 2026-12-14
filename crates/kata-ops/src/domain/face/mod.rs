@@ -594,6 +594,10 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call)
             .start()
             .parameters(head::parameters),
+        crate::recipe::replay::Replay::new(features::RECIPE.name, |tree, path, _| {
+            Ok(tree.parts[path].clone().into())
+        })
+        .apply(crate::recipe::paint::replay),
         eyes::RIG_REPLAY,
         eyes::REPLAY,
     ],

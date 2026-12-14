@@ -28,7 +28,7 @@ impl From<Mesh> for Ran {
 }
 
 /// Synchronize tree state such as skeletons and bindings with replayed geometry.
-pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<(), Error>;
+pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<Option<String>, Error>;
 /// Runs a step again on the tree, which holds the part as the step finds it.
 pub type Run = fn(&PartTree, &SemanticPath, &Step) -> Result<Ran, Error>;
 /// The other parts a step reads, from its parameters.
@@ -232,10 +232,20 @@ impl Replayed {
              replay.notes)"
             ));
         }
+        for (key, notes) in &self.notes {
+            if let Some(reason) = notes["blocked"].as_str() {
+                receipt.warnings.push(format!("{key}: {reason}"));
+            }
+        }
         for (frozen, hidden) in &self.masked {
+            let state = if self.notes.get(frozen).is_some_and(|notes| notes["blocked"] == KEPT) {
+                "kept output"
+            } else {
+                "frozen step"
+            };
             receipt
                 .warnings
-                .push(format!("{frozen} is frozen and hides {}", hidden.join(", ")));
+                .push(format!("{frozen} ({state}) hides {}", hidden.join(", ")));
         }
         if !self.upgraded.is_empty() {
             receipt
@@ -352,9 +362,43 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     Ok(tree.parts[path].clone())
 }
 
+pub const KEPT: &str = "kept but not replayable. Unfreezing cannot regenerate this output. Restore the recipe before this step and reapply the local edit with Part.replace";
+
 /// The step hands on the output it keeps rather than running.
-fn passes(step: &Step) -> bool {
+pub(crate) fn passes(step: &Step) -> bool {
     step.output.is_some() && (step.freeze == Freeze::Whole(true) || of(&step.op).is_none())
+}
+
+/// A generator-specific edit must not cache already displaced points and then displace them again.
+#[must_use]
+pub fn local_edits<'a>(mesh: &'a Mesh, generator: &str) -> &'a [Arc<Step>] {
+    let Some((first, rest)) = mesh.recipe.split_first() else {
+        return &[];
+    };
+    if first.op == generator
+        && rest
+            .iter()
+            .all(|s| matches!(s.op.as_str(), super::edit::EDIT | super::fields::FIELDS))
+    {
+        rest
+    } else {
+        &[]
+    }
+}
+
+pub fn reapply(
+    tree: PartTree,
+    path: &SemanticPath,
+    edits: &[Arc<Step>],
+    receipt: &mut crate::Receipt,
+) -> Result<PartTree, Error> {
+    if edits.is_empty() {
+        return Ok(tree);
+    }
+    let mut report = Replayed::default();
+    let tree = extend(tree, path, edits, &mut report)?;
+    report.annotate(receipt);
+    Ok(tree)
 }
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
@@ -368,7 +412,10 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         let name = format!("{path}:{}", step.name(index));
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
-                report.kept.push(name);
+                if replay.is_none() && step.op != super::edit::BASE {
+                    report.notes.insert(name.clone(), json!({"blocked": KEPT}));
+                }
+                report.kept.push(name.clone());
                 output.as_ref().clone()
             }
             (_, Some(replay)) => {
@@ -389,13 +436,13 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                     && !step.freeze.is_off()
                 {
                     let seam = super::edit::hold(&mut mesh, output, &step.freeze)?;
-                    report.notes.entry(name).or_insert_with(|| json!({}))["frozen"] = seam;
+                    report.notes.entry(name.clone()).or_insert_with(|| json!({}))["frozen"] = seam;
                 }
                 mesh
             }
             (_, None) => {
                 return Err(input(format!(
-                    "{name} cannot run again: {} has no replay and the step keeps no output",
+                    "{name} cannot run again: {} has no replay and the step keeps no output. Restore the preceding recipe and reapply this step",
                     step.op
                 )));
             }
@@ -408,8 +455,9 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         tree.parts.insert(path.clone(), mesh);
         if !passes(&step)
             && let Some(apply) = replay.and_then(|r| r.apply)
+            && let Some(reason) = apply(&mut tree, path, &step)?
         {
-            apply(&mut tree, path, &step)?;
+            report.notes.entry(name).or_insert_with(|| json!({}))["blocked"] = json!(reason);
         }
     }
     let mesh = &tree.parts[path];
@@ -454,6 +502,44 @@ pub fn extend(
     run(tree, path, steps, report)
 }
 
+/// Appearance lives on the part, independently of its recipe. Only explicit changes to
+/// generator inputs supersede the part's material and draw order.
+fn rebuild(
+    tree: &PartTree,
+    path: &SemanticPath,
+    index: usize,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let prior = &tree.parts[path];
+    let mut work = tree.clone();
+    work.parts.insert(path.clone(), rewind(tree, path, index)?);
+    let mut work = run(work, path, steps, report)?;
+    let mesh = work.parts.get_mut(path).expect("replayed part");
+    if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
+        let changed = |field: &str| {
+            (field != "layer" && old.params[field] != new.params[field])
+                || old.params.as_object().is_some_and(|map| {
+                    map.iter()
+                        .any(|(key, value)| value.get(field) != new.params[key].get(field))
+                })
+        };
+        let painted = steps.iter().any(|step| {
+            step.params["paint_slot"]
+                .as_str()
+                .is_some_and(|slot| Some(slot) == prior.material.as_deref())
+        });
+        if !changed("material") && !changed("materials") && (!painted || mesh.material.is_none()) {
+            mesh.material.clone_from(&prior.material);
+        }
+        if !changed("layer") {
+            mesh.layer = prior.layer;
+        }
+    }
+    masked(mesh, path, report);
+    Ok(work)
+}
+
 /// Runs the part's steps from `index` with `steps` in place of the ones there, then every part that reads it.
 pub fn replay(
     tree: &PartTree,
@@ -462,10 +548,7 @@ pub fn replay(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
-    let mut work = tree.clone();
-    work.parts.insert(path.clone(), rewind(tree, path, index)?);
-    let work = run(work, path, steps, report)?;
-    masked(&work.parts[path], path, report);
+    let work = rebuild(tree, path, index, steps, report)?;
     downstream(work, BTreeSet::from([path.clone()]), report)
 }
 
@@ -477,10 +560,7 @@ pub fn downstream(
 ) -> Result<PartTree, Error> {
     for (next, index) in schedule(&tree, changed)? {
         let steps = tree.parts[&next].recipe[index..].to_vec();
-        let mut work = tree.clone();
-        work.parts.insert(next.clone(), rewind(&tree, &next, index)?);
-        tree = run(work, &next, &steps, report)?;
-        masked(&tree.parts[&next], &next, report);
+        tree = rebuild(&tree, &next, index, &steps, report)?;
     }
     Ok(tree)
 }
@@ -532,7 +612,7 @@ pub(crate) fn schedule(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Resu
 fn masked(mesh: &Mesh, path: &SemanticPath, report: &mut Replayed) {
     let steps = &mesh.recipe;
     for (at, step) in steps.iter().enumerate() {
-        if step.freeze.is_off() {
+        if step.freeze.is_off() && !passes(step) {
             continue;
         }
         let hidden: Vec<_> = report

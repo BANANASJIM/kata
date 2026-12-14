@@ -289,8 +289,12 @@ fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: 
     {
         params["on"] = json!({"op":super::GARMENT_DRAPE,"params":{"path":path,"pattern":pattern}});
     }
-    if let Some(paint) = old.and_then(|m| m.top()?.params.get("paint")).filter(|p| p.is_object()) {
-        params["paint"] = paint.clone();
+    if let Some(top) = old.and_then(Mesh::top) {
+        for key in ["paint", "paint_slot"] {
+            if let Some(value) = top.params.get(key) {
+                params[key] = value.clone();
+            }
+        }
     }
     stamp(mesh, super::LAYER_BIND, params);
 }
@@ -374,8 +378,10 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut work = tree.clone();
     bake(&mut work, path, layer)?;
     let mesh = work.parts.remove(path).expect("baked layer");
+    let mut params = step.params.clone();
+    params["layer"] = mesh.top().expect("baked layer").params["layer"].clone();
     Ok(Ran {
-        params: mesh.top().map(|step| step.params.clone()),
+        params: Some(params),
         notes: Value::Null,
         mesh,
     })

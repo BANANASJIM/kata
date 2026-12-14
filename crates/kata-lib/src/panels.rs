@@ -1,4 +1,5 @@
 //! Open sheets with independent UV charts and coincident sewn boundaries.
+pub mod station;
 use crate::mesh::{position_remap, vertex_normals};
 use crate::polyline::arc_lengths;
 use crate::project::Projector;

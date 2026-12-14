@@ -39,7 +39,7 @@ pub enum Carry {
     Recompute,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Values {
     F32(Column<f32>),
     I32(Column<i32>),
@@ -95,7 +95,7 @@ impl Values {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attribute {
     pub level: Level,
     pub carry: Carry,

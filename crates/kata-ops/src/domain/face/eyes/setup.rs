@@ -45,7 +45,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
-fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Error> {
+fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
     let data = data()?;
     let d = data.resolve(Some(&step.params["design"]))?;
     let mesh = &tree.parts[path];
@@ -60,7 +60,7 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Err
         face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
     }
     binding::face(tree, path, &data);
-    Ok(())
+    Ok(None)
 }
 
 pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay::new(RIG.name, rebuild).apply(sync);

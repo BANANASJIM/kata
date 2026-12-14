@@ -1,0 +1,103 @@
+//! Sparse overrides of named columns. Never use a row from a different topology.
+use std::collections::BTreeMap;
+
+use kata_model::{Mesh, PartTree, SemanticPath, Step, element_id};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::replay::Ran;
+use crate::{Error, input, typed};
+
+pub const FIELDS: &str = "fields";
+
+fn topology(mesh: &Mesh) -> u64 {
+    let faces = mesh.indices.iter().fold(0, |id, &[a, b, c]| {
+        element_id(&[id, u64::from(a), u64::from(b), u64::from(c)])
+    });
+    element_id(&[element_id(&mesh.point_keys()), element_id(&mesh.face_keys()), faces])
+}
+
+fn changes<'a, T: PartialEq + Serialize + 'a>(
+    old: impl IntoIterator<Item = (&'a String, &'a T)>,
+    new: impl IntoIterator<Item = (&'a String, &'a T)>,
+) -> Value {
+    let old: BTreeMap<_, _> = old.into_iter().collect();
+    let mut patch = serde_json::Map::new();
+    for key in old.keys() {
+        patch.insert((*key).clone(), Value::Null);
+    }
+    for (key, value) in new {
+        if old.get(key) == Some(&value) {
+            patch.shift_remove(key);
+        } else {
+            patch.insert(key.clone(), json!(value));
+        }
+    }
+    Value::Object(patch)
+}
+
+#[must_use]
+pub fn record(old: &Mesh, new: &Mesh, changed: &[&str]) -> Step {
+    let mut step = Step::new(FIELDS, json!({"changed":changed}));
+    for &field in changed {
+        step.stash[field] = match field {
+            "attributes" => changes(&old.attributes, &new.attributes),
+            "landmarks" => changes(&old.landmarks, &new.landmarks),
+            "regions" => changes(&old.regions, &new.regions),
+            "uvs" => json!(new.uvs),
+            "morphs" => changes(
+                old.morphs.iter().map(|(k, v)| (k, v)),
+                new.morphs.iter().map(|(k, v)| (k, v)),
+            ),
+            _ => unreachable!("local fields"),
+        };
+    }
+    step.stash["topology"] = json!(topology(old));
+    step
+}
+
+fn apply<T: DeserializeOwned>(map: &mut BTreeMap<String, T>, patch: &Value) -> Result<(), Error> {
+    for (key, value) in typed::<BTreeMap<String, Option<T>>>("field changes", patch)? {
+        if let Some(value) = value {
+            map.insert(key, value);
+        } else {
+            map.remove(&key);
+        }
+    }
+    Ok(())
+}
+
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let mut mesh = tree.parts[path].clone();
+    let data = step
+        .stash
+        .as_object()
+        .ok_or_else(|| input("fields needs saved changes"))?;
+    if data.get("topology") != Some(&json!(topology(&mesh))) {
+        let mut ran = Ran::from(mesh);
+        let fields = step.params["changed"].to_string();
+        ran.notes = json!({"blocked":format!("topology changed, skipped {fields}. Restore the original sampling or reapply these fields with Part.replace on the revised mesh")});
+        return Ok(ran);
+    }
+    for (key, value) in data {
+        match key.as_str() {
+            "topology" => {}
+            "attributes" => apply(&mut mesh.attributes, value)?,
+            "landmarks" => apply(&mut mesh.landmarks, value)?,
+            "regions" => apply(&mut mesh.regions, value)?,
+            "uvs" => mesh.uvs = typed(key, value)?,
+            "morphs" => {
+                let mut targets: BTreeMap<_, _> = mesh.morphs.iter().cloned().collect();
+                apply(&mut targets, value)?;
+                mesh.morphs = mesh
+                    .morphs
+                    .into_iter()
+                    .filter_map(|(k, _)| targets.remove(&k).map(|v| (k, v)))
+                    .collect();
+                mesh.morphs.extend(targets);
+            }
+            _ => return Err(input(format!("unknown local field {key}"))),
+        }
+    }
+    Ok(mesh.into())
+}

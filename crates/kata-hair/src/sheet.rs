@@ -11,6 +11,7 @@ pub use mass::Mass;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{Mat4, Vec3};
+use kata_lib::panels::station::{self, Grid, Wall};
 use kata_lib::panels::{Layout, Panel, sheets};
 use kata_lib::polyline::arc_lengths;
 use kata_model::{Attribute, HAIR_HIGHLIGHT, Mesh, SemanticPath as Id, Skeleton};
@@ -271,6 +272,21 @@ impl Style {
                 .eq(other.locks.iter().map(|(id, l)| (id, l.left.len(), l.thickness > 0.)))
     }
 
+    pub fn grids(&self) -> impl Iterator<Item = Grid> {
+        [Wall::Outer, Wall::Inner].into_iter().flat_map(move |wall| {
+            self.locks
+                .iter()
+                .filter(move |(_, lock)| wall == Wall::Outer || lock.thickness > 0.)
+                .map(move |(name, lock)| Grid {
+                    name: name.clone(),
+                    wall,
+                    segments: Some(lock.left.len()),
+                    steps: self.steps,
+                    columns: self.columns,
+                })
+        })
+    }
+
     /// Reuse unchanged sampled charts. Assembly and seam normals use all charts,
     /// since even a local edit can change the face count and smooth neighbours.
     pub fn build(&self, skeleton: Option<&Skeleton>, cache: Option<(&Self, &Mesh)>) -> Result<Built, String> {
@@ -321,6 +337,8 @@ impl Style {
         // Rails are already identical along every shared interval. Keep split UVs.
         let (mut mesh, charts) = sheets(&panels, &[], None, 0., true)?;
         let inner = wall::append(&mut mesh, &charts, &self.locks, self.columns)?;
+        let grids: Vec<_> = self.grids().collect();
+        station::identify(&mut mesh, grids.iter().flat_map(Grid::samples).map(|p| p.id()));
         let n = mesh.positions.len();
         mesh.joints = head.map(|j| vec![[j, 0, 0, 0]; n].into());
         mesh.weights = head.map(|_| vec![[1., 0., 0., 0.]; n].into());

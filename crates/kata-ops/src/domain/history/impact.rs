@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::core::{patch, structure, subdivision};
-use crate::recipe::{edit, replay};
+use crate::recipe::{GARMENT_DRAPE, HAIR_LAYOUT, edit, fields, replay, stations};
 use crate::{Edit, Error, Receipt, input, parse, part, typed};
 
 #[derive(Default, Serialize)]
@@ -18,6 +18,7 @@ struct Impact {
     masked: BTreeMap<String, Vec<String>>,
     conflicts: Vec<String>,
     invalidated: BTreeMap<String, Vec<u64>>,
+    transfers: BTreeMap<String, Value>,
     unknown_edits: BTreeMap<String, Vec<u64>>,
     unchecked_freezes: Vec<String>,
     edits: BTreeMap<String, usize>,
@@ -28,6 +29,7 @@ struct Impact {
 
 #[derive(Default)]
 struct Grid {
+    charts: Option<Vec<kata_lib::panels::station::Grid>>,
     axes: Option<(Vec<f64>, Vec<f64>)>,
     shell: bool,
     keys: Option<BTreeSet<u64>>,
@@ -79,7 +81,19 @@ impl Impact {
         if matches!(step.op.as_str(), edit::EDIT | subdivision::ADAPT) {
             let ids: Vec<u64> = typed("edit ids", &step.stash["ids"])?;
             self.edits.insert(key.into(), ids.len());
-            if let Some(keys) = grid.points() {
+            if let Some(transfer) = step.stash.get("transfer") {
+                self.transfers.insert(key.into(), transfer.clone());
+            } else if grid.charts.is_some() {
+                self.transfers.insert(key.into(), stations::legacy());
+            }
+            let charts;
+            let keys = if let Some(grids) = &grid.charts {
+                charts = stations::survivors(grids, step)?;
+                charts.as_ref()
+            } else {
+                grid.points()
+            };
+            if let Some(keys) = keys {
                 // Each generated quad ID hashes its corner IDs. A missing point also loses its old quad.
                 let gone: Vec<_> = ids.into_iter().filter(|id| !keys.contains(id)).collect();
                 if !gone.is_empty() {
@@ -130,6 +144,20 @@ impl Impact {
         }
     }
 
+    fn kept(&mut self, key: &str, step: &Step, begin: usize) -> bool {
+        let kept = step.freeze == Freeze::Whole(true) || replay::passes(step);
+        if (kept || !step.freeze.is_off()) && begin < self.would_rebuild.len() {
+            self.masked.insert(key.into(), self.would_rebuild[begin..].to_vec());
+        }
+        if kept {
+            if replay::of(&step.op).is_none() && step.op != edit::BASE {
+                self.conflicts.push(format!("{key}: {}", replay::KEPT));
+            }
+            self.kept.push(key.into());
+        }
+        kept
+    }
+
     fn visit(
         &mut self,
         tree: &PartTree,
@@ -148,12 +176,7 @@ impl Impact {
                 continue;
             }
             let key = format!("{path}:{}", step.name(index));
-            let kept = step.freeze == Freeze::Whole(true) || replay::of(&step.op).is_none() && step.output.is_some();
-            if !step.freeze.is_off() && begin < self.would_rebuild.len() {
-                self.masked.insert(key.clone(), self.would_rebuild[begin..].to_vec());
-            }
-            if kept {
-                self.kept.push(key);
+            if self.kept(&key, step, begin) {
                 grid = Grid::default();
                 continue;
             }
@@ -175,6 +198,13 @@ impl Impact {
                 };
             } else {
                 match step.op.as_str() {
+                    HAIR_LAYOUT | GARMENT_DRAPE => {
+                        grid = Grid::default();
+                        match stations::grids(step) {
+                            Ok(charts) => grid.charts = charts,
+                            Err(e) => self.conflicts.push(format!("{key}: {e}")),
+                        }
+                    }
                     patch::OFFSET | patch::SHELL => {
                         if let Err(e) = patch::offset(step) {
                             self.conflicts.push(format!("{key}: {e}"));
@@ -188,6 +218,7 @@ impl Impact {
                         }
                     }
                     edit::EDIT | subdivision::ADAPT | subdivision::FAIR => {}
+                    fields::FIELDS => self.recheck.push(key.clone()),
                     structure::BIND => {
                         self.binding(&key, step, &mut grid);
                         grid = Grid::default();
@@ -254,8 +285,20 @@ pub(super) fn preview(
     .with("constraints", Value::Null)
     .with("orphans", Value::Null);
     receipt.warnings = impact.conflicts;
-    if !impact.invalidated.is_empty() {
-        receipt.warnings.push("edited point IDs would be lost".into());
+    for key in impact
+        .unknown_edits
+        .keys()
+        .filter(|key| impact.transfers.contains_key(*key))
+    {
+        receipt.warnings.push(format!(
+            "{key}: material stations unresolved, use dry_run='exact' to check orphans"
+        ));
+    }
+    for (step, ids) in &impact.invalidated {
+        receipt.warnings.push(format!(
+            "{step}: {} edits would be orphaned. Restore their samples or inspect dry_run='exact'",
+            ids.len()
+        ));
     }
     if stride.is_some() && impact.coarse.is_empty() {
         receipt.warnings.push("no curve-built patch to preview".into());

@@ -78,7 +78,7 @@ pub struct Mesh {
     pub recipe: Recipe,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Morph {
     pub positions: Column<[f32; 3]>,
     pub normals: Option<Column<[f32; 3]>>,

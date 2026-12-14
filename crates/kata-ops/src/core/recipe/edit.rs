@@ -23,6 +23,8 @@ const SAME_FRAME: f64 = 1e-9;
 struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     constraints: Option<kata_lib::subd::Constraints>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    transfer: Value,
     ids: Vec<u64>,
     /// Offsets in each point's frame: tangent, bitangent, normal.
     local: Vec<[f64; 3]>,
@@ -48,8 +50,11 @@ fn frame(normal: DVec3, toward: DVec3) -> Frame {
     [t, n.cross(t), n]
 }
 
-/// Each point's frame: its area-weighted normal and the edge to its neighbor with the smallest ID.
+/// Orient the area-weighted normal by material direction on a chart, otherwise by the lowest-ID neighbor.
 fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error> {
+    let chart = steps
+        .iter()
+        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE));
     let keys = mesh.point_keys();
     let mut normals: HashMap<u64, DVec3> = HashMap::new();
     let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();
@@ -66,6 +71,15 @@ fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error
                 (here, next, p[(corner + 1) % 3] - p[corner]),
                 (next, here, p[corner] - p[(corner + 1) % 3]),
             ] {
+                // On a sheet, adjacent columns point along increasing material u at any density.
+                let (b, edge) = if chart {
+                    let i = triangle[corner];
+                    let j = triangle[(corner + 1) % 3];
+                    let forward = (i < j) == (a == here);
+                    (u64::from(i.abs_diff(j)), if forward { edge } else { -edge })
+                } else {
+                    (b, edge)
+                };
                 let best = nearest.entry(a).or_insert((b, edge));
                 if b < best.0 {
                     *best = (b, edge);
@@ -156,6 +170,13 @@ pub(crate) fn layer_stash(before: &Mesh, after: &Mesh, steps: &[Arc<Step>]) -> O
         layer.triangles.push(triangle);
         layer.barycentric.push(weights);
     }
+    if let Some(source) = steps
+        .iter()
+        .rev()
+        .find(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE))
+    {
+        layer.transfer = super::stations::basis(source, &layer.ids);
+    }
     Some(serde_json::to_value(layer).expect("layers serialize"))
 }
 
@@ -192,24 +213,48 @@ pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
     }
 }
 
-/// Records what changed from `old` to `mesh` as a step: an edit layer when only points moved, otherwise an
-/// `agent` step that keeps what it was given. Consecutive edit layers merge into one.
+fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
+    step.id = Some(fresh_id(steps, &step.op));
+    step.before = Some(Arc::new(before));
+    steps.push(Arc::new(step));
+}
+
+/// Separate point displacements from local columns even when supplied in one replacement.
 pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
+    let (fields, geometry): (Vec<_>, Vec<_>) = changed
+        .iter()
+        .copied()
+        .partition(|key| matches!(*key, "attributes" | "regions" | "landmarks" | "uvs" | "morphs"));
+    if !fields.is_empty() && geometry.iter().all(|key| matches!(*key, "positions" | "normals")) {
+        let mut base = old.clone();
+        base.positions.clone_from(&mesh.positions);
+        base.normals.clone_from(&mesh.normals);
+        if !geometry.is_empty() {
+            record(old, &mut base, &geometry);
+        }
+        let mut steps = base.recipe.clone();
+        checkpoint(&mut steps, &base);
+        push(&mut steps, super::fields::record(&base, mesh, &fields), base.bare());
+        mesh.recipe = steps;
+        return;
+    }
     let mut steps = old.recipe.clone();
-    let before = if let Some(top) = old.top().filter(|step| step.op == EDIT && step.freeze.is_off())
+    let recompute = changed.contains(&"normals");
+    let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
+        && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
+    let before = if points
+        && let Some(top) = old.top().filter(|step| step.op == EDIT && step.freeze.is_off())
         && let Some(under) = &top.before
+        && top.stash.get("transfer").is_none()
     {
         steps.pop();
         under.as_ref().clone()
     } else {
         old.bare()
     };
-    let recompute = changed.contains(&"normals");
-    let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
-        && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
     let layer = points.then(|| layer_stash(&before, mesh, &steps)).flatten();
     checkpoint(&mut steps, &before);
-    let mut step = layer.map_or_else(
+    let step = layer.map_or_else(
         || Step {
             output: Some(Arc::new(mesh.bare())),
             freeze: Freeze::Whole(true),
@@ -220,9 +265,7 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
             ..Step::new(EDIT, json!({"normals": if recompute { "recompute" } else { "kept" }}))
         },
     );
-    step.id = Some(fresh_id(&steps, &step.op));
-    step.before = Some(Arc::new(before));
-    steps.push(Arc::new(step));
+    push(&mut steps, step, before);
     mesh.recipe = steps;
 }
 
@@ -280,6 +323,15 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
     }
     let mut notes = json!({"applied": applied, "transported": transported, "orphans": orphans});
+    if !layer.transfer.is_null() {
+        notes["transfer"] = layer.transfer;
+    } else if mesh
+        .recipe
+        .iter()
+        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE))
+    {
+        notes["transfer"] = super::stations::legacy();
+    }
     if let Some((vertex, offset)) = positions
         .iter()
         .zip(mesh.positions.iter())

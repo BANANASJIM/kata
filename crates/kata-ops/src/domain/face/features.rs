@@ -2,16 +2,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_face::paint::{self, Paint};
+use kata_face::paint::Paint;
 use kata_kernel::curves::{Graph, Target};
-use kata_model::{EDIT_TY, Material, OpSpec, PartTree, SemanticPath, TextureRef, Ty};
+use kata_model::{EDIT_TY, Material, OpSpec, PartTree, SemanticPath, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::recipe::{self, append};
 use crate::reshape::{self, FieldSpec};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, input, part, ranges, with_material};
+use crate::{Edit, Error, Receipt, input, part, ranges};
 
 pub const RECIPE: OpSpec = op(
     "feature_recipe",
@@ -74,77 +74,32 @@ fn shape(tree: &PartTree, recipe: &Recipe) -> Result<Edit, Error> {
     Ok(edit)
 }
 
-// Leave other users of the old material and texture untouched, including on a second edit.
-fn slot(tree: &PartTree, path: &SemanticPath) -> String {
-    let mut name = format!("feature.{path}");
-    let mut index = 0;
-    while tree
-        .parts
-        .iter()
-        .any(|(p, m)| p != path && m.material.as_ref() == Some(&name))
-        || tree
-            .materials
-            .iter()
-            .any(|(key, m)| key != &name && m.textures().any(|t| t.image == name))
-        || (tree.parts[path].material.as_ref() != Some(&name)
-            && (tree.images.contains_key(&name) || tree.materials.contains_key(&name)))
-    {
-        index += 1;
-        name = format!("feature.{path}.{index}");
-    }
-    name
-}
-
-fn appearance(tree: &mut PartTree, recipe: &Recipe, receipt: &mut Receipt) -> Result<(), Error> {
-    let paths: BTreeSet<_> = recipe.materials.keys().chain(recipe.paint.keys()).collect();
-    for path in paths {
-        let mut mesh = part(tree, path.as_str())?.clone();
-        let name = slot(tree, path);
-        let mut material = recipe
-            .materials
-            .get(path)
-            .or_else(|| tree.materials.get(mesh.material.as_ref()?))
-            .cloned()
-            .unwrap_or_default();
-        if let Some(paint) = recipe.paint.get(path) {
-            let (uvs, image) = paint::bake(&mesh, paint).map_err(|e| input(format!("{path}: {e}")))?;
-            if mesh.uvs.as_ref().is_some_and(|old| old != &uvs) {
-                receipt
-                    .losses
-                    .push(format!("{path}: replaced UVs with rest XY projection"));
-            }
-            mesh.uvs = Some(uvs);
-            tree.images.insert(name.clone(), image);
-            let pbr = material.pbr_metallic_roughness.get_or_insert_default();
-            if let Some(old) = pbr.base_color_texture.replace(TextureRef::new(name.clone()))
-                && old.image != name
-            {
-                receipt
-                    .losses
-                    .push(format!("{path}: replaced base texture {}", old.image));
-            }
-        }
-        *tree = with_material(tree, &name, material)?;
-        mesh.material = Some(name);
-        tree.parts.insert(path.clone(), mesh);
-    }
-    Ok(())
-}
-
 fn sources(tree: &mut PartTree, recipe: &Recipe) {
-    let paths: BTreeSet<_> = recipe.sculpts.keys().chain(recipe.paint.keys()).collect();
+    let paths: BTreeSet<_> = recipe
+        .sculpts
+        .keys()
+        .chain(recipe.paint.keys())
+        .chain(recipe.materials.keys())
+        .collect();
     for path in paths {
         let mesh = tree.parts.get_mut(path).expect("edited part");
         let paint = recipe.paint.get(path);
         let sculpt = recipe.sculpts.get(path);
+        let slot = mesh.material.clone();
         if let Some(top) = mesh.recipe.last_mut()
             && top.params.is_object()
             && (top.op == recipe::LAYER_BIND || (top.op == RECIPE.name && sculpt.is_none()))
         {
-            Arc::make_mut(top).params["paint"] = json!(paint);
+            let params = &mut Arc::make_mut(top).params;
+            params["paint"] = json!(paint);
+            params["paint_slot"] = json!(slot);
         } else {
             // Keep driver history reachable by expression_bind and param_tune.
-            append(mesh, RECIPE.name, json!({"path":path,"paint":paint,"sculpt":sculpt}));
+            append(
+                mesh,
+                RECIPE.name,
+                json!({"path":path,"paint":paint,"paint_slot":slot,"sculpt":sculpt}),
+            );
         }
     }
 }
@@ -174,7 +129,16 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
         pending.remove(path);
     }
     let mut receipt = Receipt::default();
-    appearance(&mut value, recipe, &mut receipt)?;
+    let paths: BTreeSet<_> = recipe.materials.keys().chain(recipe.paint.keys()).collect();
+    for path in paths {
+        recipe::paint::bake(
+            &mut value,
+            path,
+            recipe.materials.get(path),
+            recipe.paint.get(path),
+            &mut receipt,
+        )?;
+    }
     sources(&mut value, recipe);
     let before = ranges::ranges(tree, guide)?;
     let after = ranges::ranges(&value, guide)?;

@@ -71,7 +71,7 @@ pub const DRAPE: OpSpec = op(
 
 pub const EDIT: OpSpec = op(
     "garment_edit",
-    "Patch a saved pattern by name. Rebuild from placement or freeze all but a local region. Refresh attached layers.",
+    "Patch a saved pattern by name. Rebuild from placement or freeze all but a local region. Replay hand edits by panel, wall and material UV. Refresh attached layers.",
     &[
         CHARACTER,
         PATH,
@@ -158,7 +158,6 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
             built.mesh.weights.clone_from(&before.weights);
         }
     }
-    let fit = assembly.measures(&draft, &built.mesh).map_err(input)?;
     let mut edited = generated(
         attached(tree.clone(), &key, draft.body.as_ref()),
         key.clone(),
@@ -166,8 +165,24 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         &DRAPE,
         &draft,
     )?;
+    let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?;
+    if op.name == EDIT.name {
+        let old = part(tree, path)?;
+        let edits = replay::local_edits(old, DRAPE.name);
+        if edits.is_empty() {
+            for (index, step) in old.recipe.iter().enumerate().skip(1) {
+                receipt.warnings.push(format!(
+                    "{path}:{} was replaced by the new drape. Use revise on the original garment_drape step to retain later steps",
+                    step.name(index)
+                ));
+            }
+        }
+        edited = replay::reapply(edited, &key, edits, &mut receipt)?;
+    }
     crate::recipe::layer::refresh_from(&mut edited, &key)?;
-    let mut receipt = generation_receipt(op.name, tree, &edited, path, "pattern", raw)?
+    receipt.diff = crate::diff(tree, &edited);
+    let fit = assembly.measures(&draft, &edited.parts[&key]).map_err(input)?;
+    let mut receipt = receipt
         .with("charts", assembly.layout)
         .with("construction", assembly.construction)
         .with("threads", assembly.tracks)
@@ -183,7 +198,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
                 .losses
                 .push(format!("{path}: dropped previous skin, bind again or supply body"));
         }
-        if !old.morphs.is_empty() {
+        if !old.morphs.is_empty() && edited.parts[&key].morphs.is_empty() {
             receipt
                 .losses
                 .push(format!("{path}: reapply {} morphs to the new drape", old.morphs.len()));
@@ -206,6 +221,13 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let fold_patch =
         matches!(change.local, Some(Local::Fold(_))) && change.patch.len() == 1 && change.patch.contains_key("folds");
     replay::merge(&mut pattern, &Value::Object(change.patch));
+    let base;
+    let mesh = if change.local.is_some() && !replay::local_edits(mesh, DRAPE.name).is_empty() {
+        base = replay::rewind(tree, &parse(path)?, 1)?;
+        &base
+    } else {
+        mesh
+    };
     let region = change.local.as_ref().map(|local| Region {
         old: &old,
         mesh,

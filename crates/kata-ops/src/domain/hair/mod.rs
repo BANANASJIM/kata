@@ -7,7 +7,7 @@ use kata_hair::sheet::{Batch, Built, Fan, Lock, Mass, Style};
 use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::{Value, json};
 
-use crate::recipe::{attached, defaults, defaults_used, flatten, generated};
+use crate::recipe::{attached, defaults, defaults_used, flatten, generated, replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::typed;
 use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
@@ -56,7 +56,7 @@ pub const LAYOUT: OpSpec = op(
 pub const EDIT: OpSpec = op(
     "hair_edit",
     "Edit hair_layout controls in order, resample changed locks, refresh sheet normals and flow. \
-     Read receipt['rebuilt'] for resampled IDs and part.recipe for the new layout. \
+     Read receipt['rebuilt'] for resampled IDs, recipe for the new layout and replay.notes for hand edits by lock, wall and rail station. \
      Manual joints and weights persist on the same grid. Changing row counts or adding or removing walls restores the layout skin and reports a loss.",
     &[
         CHARACTER,
@@ -121,7 +121,7 @@ fn finish(
     let mut lost_skin = false;
     if let Some(prior) = previous
         && let Some(old) = tree.parts.get(&key)
-        && old.top().is_some_and(|s| s.params["skin_override"] == true)
+        && old.step(LAYOUT.name).is_some_and(|s| s.params["skin_override"] == true)
     {
         let mesh = value.parts.get_mut(&key).expect("generated hair");
         if style.same_grid(prior) && old.positions.len() == mesh.positions.len() {
@@ -162,20 +162,28 @@ pub fn layout(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let batch: Batch = typed("batch", raw)?;
     let mesh = part(tree, path)?;
-    let source = mesh
+    let key = parse(path)?;
+    let edits = replay::local_edits(mesh, LAYOUT.name);
+    let mut base = replay::rewind(tree, &key, mesh.recipe.len() - edits.len())?;
+    base.material.clone_from(&mesh.material);
+    base.layer = mesh.layer;
+    let source = base
         .top()
         .filter(|src| src.op == LAYOUT.name)
         .ok_or_else(|| input(format!("{path}: edit the hair_layout value before baking or binding")))?;
     let old: Style = typed("source.style", &source.params["style"])?;
-    let (style, built) = old.edited(&batch, mesh, tree.skeleton.as_ref()).map_err(input)?;
-    finish(
+    let (style, built) = old.edited(&batch, &base, tree.skeleton.as_ref()).map_err(input)?;
+    let mut edit = finish(
         tree,
         path,
         &style,
         built,
         Some(&old),
         &defaults_used(raw, &json!(batch)),
-    )
+    )?;
+    edit.value = replay::reapply(edit.value, &key, edits, &mut edit.receipt)?;
+    edit.receipt.diff = crate::diff(tree, &edit.value);
+    Ok(edit)
 }
 
 fn run_layout(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

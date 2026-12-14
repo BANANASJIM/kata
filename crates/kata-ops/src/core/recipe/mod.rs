@@ -1,9 +1,12 @@
 //! A part's recipe: the steps that made it, how ops record them, and how derived parts replay from them.
 pub mod edit;
 pub mod expression;
+pub mod fields;
 pub mod layer;
+pub mod paint;
 pub mod replay;
 pub mod sculpt;
+pub mod stations;
 
 use std::sync::Arc;
 
@@ -25,7 +28,10 @@ pub const HAIR_LAYOUT: &str = "hair_layout";
 pub const AGENT: &str = "agent";
 
 /// Steps the recipe itself records.
-pub const CORE: &[replay::Replay] = &[replay::Replay::new(edit::EDIT, edit::run)];
+pub const CORE: &[replay::Replay] = &[
+    replay::Replay::new(edit::EDIT, edit::run),
+    replay::Replay::new(fields::FIELDS, fields::run),
+];
 
 /// The pattern a draped garment part was made from, through any later steps.
 pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
@@ -85,11 +91,7 @@ pub fn mark_edited(mesh: &mut Mesh) {
     stamp(mesh, AGENT, json!({}));
 }
 
-/// A recipe owns the data its steps produced; appearance (material, layer) and the recipe itself stay editable.
-///
-/// Changed owned data under an unchanged recipe becomes a step of its own: an edit layer when only points moved,
-/// otherwise an `agent` step that keeps what it was given. Data no step made, or that the agent made, has nothing
-/// upstream to survive and records nothing.
+/// An edit under an unchanged recipe must survive a later replay of its inputs.
 pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     let owned = [
         ("positions", old.positions == mesh.positions),

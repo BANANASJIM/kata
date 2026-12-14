@@ -135,8 +135,9 @@ def test_local_solve_keeps_unselected_points_and_replays_post_after_bake(tmp_pat
     baked.save(path)
     loaded = kata.load(path)[0]
     dense = kata.garment_edit(loaded, "dress", {"patch": {"panels": {"front": {"resolution": [21, 41]}}}})
-    src = dense.part("dress").recipe
-    assert src is not None
+    src, hand = kata.recipe(dense, "dress")["steps"]
+    assert hand["op"] == "edit@1"
+    assert dense.receipt["orphans"] == 0
     assert src["params"]["pattern"]["folds"]["third"]["post"] == pytest.approx(-0.003)
     assert dense.receipt["fit"]["folds"]["third"]["samples"] > first.receipt["fit"]["folds"]["third"]["samples"]
     with pytest.raises(ValueError, match="layout changed"):

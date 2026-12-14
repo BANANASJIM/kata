@@ -327,12 +327,12 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     Ok(Ran::from(mesh))
 }
 
-fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Error> {
+fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
     let data = data()?;
     let face = parse(step.params["face"].as_str().unwrap_or(&data.face))?;
     binding::clear(tree, path);
     binding::layer(tree, path, &face, &data);
-    Ok(())
+    Ok(None)
 }
 
 pub(super) const REPLAY: Replay = Replay::new(SPEC.name, replay_layer)

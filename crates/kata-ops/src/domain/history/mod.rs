@@ -31,7 +31,10 @@ pub const REVISE: OpSpec = op(
     "Change one step of a part's recipe and replay from it: the part's later steps run again in order, then every \
      part that reads it. A step that cannot run again passes its kept output on. Edit layers find their points by stable ID and move them in each point's local frame; a \
      point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
-     is reported. A frozen step passes its kept output on unchanged, and the earlier steps it hides are reported \
+     is reported. For garments and hair, impact.transfers and replay.notes[step].transfer identify the panel or lock, \
+     wall, rail segment and normalized stations. Check impact.invalidated for predicted orphans. Local fields \
+     replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
+     paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \
      under masked. Dry runs return the original character. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
@@ -47,7 +50,7 @@ pub const REVISE: OpSpec = op(
         .optional(),
         param(
             "freeze",
-            "True keeps the step's current output whatever comes before it, False runs it again from its inputs, \
+            "True keeps the step's current output whatever comes before it, False reruns replayable steps from their inputs, \
              {ids: [point IDs]} or {region: NAME} keeps only those points; None leaves freeze as it is",
         )
         .of(Ty::Union(&[Ty::Bool, Ty::Object("Freeze")]))
