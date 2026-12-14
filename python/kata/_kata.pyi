@@ -734,6 +734,7 @@ def skin_fit(
     prior_m: float,
     limit: int = 4,
     region: str | None = None,
+    strain: Mapping[str, Any] | None = None,
 ) -> Edit: ...
 def skin_correctives(
     character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None

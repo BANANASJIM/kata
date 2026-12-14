@@ -2,10 +2,11 @@ use crate::spec::{CHARACTER, LIMIT, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, recipe};
 use glam::Vec3;
 use kata_kernel::Pose;
+use kata_kernel::fit::strain::{Strain, Training};
 use kata_model::{EDIT_TY, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty, element_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const SAMPLES: Param = param(
     "samples",
@@ -35,6 +36,14 @@ pub const FIT: OpSpec = op(
         .unit("m"),
         LIMIT,
         super::REGION,
+        param(
+            "strain",
+            "Surface-gradient fit {length_m,ceiling_m,target,ratio,passes}. Penalize triangle deformation error \
+             with length_m. Between batches of sweeps in passes, multiply the squared penalty by the gradient \
+             norm over target, clamped to ratio [min,max]. Length stays within [length_m,ceiling_m].",
+        )
+        .of(Ty::Object("StrainFit"))
+        .optional(),
     ],
     &["{path}/joints", "{path}/weights", "{path}/recipe"],
 )
@@ -121,10 +130,11 @@ pub(super) fn candidates(tree: &PartTree, names: &[String]) -> Result<Vec<u16>, 
 pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
-    let mut mesh = part(tree, path)?.clone();
-    let samples = samples(args, &mesh)?;
+    let mesh = part(tree, path)?;
+    let samples = samples(args, mesh)?;
     let names: Vec<String> = args.json("joints")?;
     let ids = candidates(tree, &names)?;
+    let strain: Option<Strain> = args.json_opt("strain")?;
     let prior: f64 = args.json("prior_m")?;
     let limit = args.json("limit")?;
     if samples
@@ -137,7 +147,7 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let keys = mesh.point_keys();
     let selection = region
         .map(|name| {
-            super::faces(&mesh, Some(name)).map(|faces| {
+            super::faces(mesh, Some(name)).map(|faces| {
                 faces
                     .into_iter()
                     .flat_map(|i| mesh.indices[i].map(|v| keys[v as usize]))
@@ -149,37 +159,17 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .iter()
         .map(|s| crate::pose(tree, &s.pose, None).map(|t| kata_kernel::skinning(&t)))
         .collect::<Result<_, _>>()?;
-    let mut fitted: BTreeMap<u64, (usize, _, _)> = BTreeMap::new();
-    let mut joints = Vec::new();
-    let mut weights = Vec::new();
-    for (i, &point) in mesh.positions.iter().enumerate() {
-        let old = mesh.joints.iter().zip(&mesh.weights).map(|(j, w)| (j[i], w[i])).next();
-        let key = keys[i];
-        let (j, w) = if selection.as_ref().is_some_and(|ids| !ids.contains(&key)) {
-            old.ok_or_else(|| input("partial fitting needs weights for the other vertices"))?
-        } else if let Some(&(first, j, w)) = fitted.get(&key) {
-            if samples
-                .iter()
-                .any(|s| s.positions[i].map(f32::to_bits) != s.positions[first].map(f32::to_bits))
-            {
-                return Err(input(format!("sample seam copies disagree at point {key}")));
-            }
-            (j, w)
-        } else {
-            let prior_row = old.into_iter().flat_map(|(j, w)| j.into_iter().zip(w));
-            let targets = samples
-                .iter()
-                .zip(&matrices)
-                .map(|(s, m)| (Vec3::from(s.positions[i]), m.as_slice()));
-            let row = kata_kernel::fit::fit(&ids, point.into(), targets, prior_row, prior, limit).map_err(input)?;
-            fitted.insert(key, (i, row.joints, row.weights));
-            (row.joints, row.weights)
-        };
-        joints.push(j);
-        weights.push(w);
-    }
-    mesh.joints = Some(joints.into());
-    mesh.weights = Some(weights.into());
+    let data = Training {
+        samples: samples
+            .iter()
+            .zip(&matrices)
+            .map(|(s, m)| (s.positions.as_slice(), m.as_slice()))
+            .collect(),
+        candidates: &ids,
+        prior_m: prior,
+        limit,
+    };
+    let mesh = super::fit::weights(mesh, &data, selection.as_ref(), strain.as_ref())?;
     let errors: Vec<_> = samples
         .iter()
         .zip(matrices)
@@ -191,7 +181,10 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let params = json!({"path":path,"samples":samples,"joints":names,"prior_m":prior,"limit":limit,"region":region});
+    let params = json!({
+        "path":path, "samples":samples, "joints":names, "prior_m":prior,
+        "limit":limit, "region":region, "strain":strain,
+    });
     finish(tree, path, FIT.name, mesh, params, |r| r.with("errors_m", errors))
 }
 

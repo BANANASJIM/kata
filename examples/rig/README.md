@@ -41,6 +41,22 @@ baked = kata.skin_correctives(paint, path, samples)
 
 Choose a short candidate list for each joint. The solver minimizes stacked squared positional error plus squared `prior_m` times squared distance to existing weights. It searches all supports up to four joints and enforces nonnegative unit sums. Cost grows with the number of subsets. For a partial fit, initialize weights first and pass `region`. Seam copies share the fitted row. Inspect `fit.receipt["errors_m"]` by sample and vertex. Sparse paint replaces whole rows by stable point ID. Revising a fit replays paint and recomputes downstream corrective targets. Dense sample replay checks point ID order.
 
+### Reducing folds in a weight-only rig
+
+Independent point fits can introduce abrupt changes in error across short edges. To penalize those changes, pass a `strain` mapping to `skin_fit`. Keep the target poses and candidates unchanged when comparing the two fits.
+
+| Parameter | Meaning |
+| --- | --- |
+| `length_m` | Initial length in metres multiplying the surface gradient of positional error. Larger values trade position accuracy for closer local deformation. |
+| `ceiling_m` | Maximum length after adaptation, at least `length_m`. |
+| `target` | Positive dimensionless target for the Frobenius norm of that gradient. |
+| `ratio` | Positive lower and upper bounds spanning one for changes to the squared length. |
+| `passes` | List of positive sweep counts. Each entry defines a batch with fixed penalties. |
+
+For each solved triangle and sample the fit measures the residual gradient in the triangle's own metric. Degenerate targets are errors. Between batches the squared length is multiplied by the measured norm divided by `target`, subject to `ratio` and length bounds. Within each sweep the fit updates one material point at a time with the current errors of its neighbors. Seam copies move together. Vertices outside a selected region keep their input weights and supply boundary errors. Each sweep repeats the sparse support search. The result can depend on sweep order. Check folds, crossings, normal angles and held-out point errors before accepting a fit.
+
+### Correctives
+
 Correctives pull residuals through the inverse linear part of each blended skin matrix. Use a per-vertex mask to localize the correction. To drive them, add `shapes` to the coupling, one entry per surface with `part`, `grid` and `keys`. Each key names a morph created from the corresponding pose name. Use JSON null for zero correction, including bind. Shape and joint grids may have different knots. Save the updated relations on the baked character. On held-out samples measure vertex errors, normal angles, principal stretches and triangle crossings after loading the saved file.
 
 ## Delivery

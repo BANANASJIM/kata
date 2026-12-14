@@ -1,5 +1,6 @@
 //! Restricted simplex regression. Search supports before packing, so dropping a
 //! fifth influence never invalidates the optimum on the surviving four.
+pub mod strain;
 use crate::weights::{self, INFLUENCES, Weights};
 use glam::{DVec3, Mat4, Vec3};
 use nalgebra::{DMatrix, Matrix3, Vector3};
@@ -53,7 +54,7 @@ impl Fit {
 pub fn fit<'a>(
     joint_ids: &[u16],
     point: Vec3,
-    samples: impl Iterator<Item = (Vec3, &'a [Mat4])>,
+    samples: impl Iterator<Item = (Vec3, &'a [Mat4], f64)>,
     prior: impl Iterator<Item = (u16, f32)>,
     penalty: f64,
     limit: usize,
@@ -71,13 +72,13 @@ pub fn fit<'a>(
         loss: f64::INFINITY,
     };
     let mut errors = vec![DVec3::ZERO; n];
-    for (target, transforms) in samples {
+    for (target, transforms, weight) in samples {
         for (error, &id) in errors.iter_mut().zip(joint_ids) {
             *error = (transforms[usize::from(id)].transform_point3(point) - target).as_dvec3();
         }
         for (i, u) in errors.iter().enumerate() {
             for (j, &v) in errors.iter().enumerate() {
-                fit.gram[(i, j)] += u.dot(v);
+                fit.gram[(i, j)] = weight.mul_add(u.dot(v), fit.gram[(i, j)]);
             }
         }
     }

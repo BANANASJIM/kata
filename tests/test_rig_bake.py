@@ -104,7 +104,8 @@ def test_region_fit_and_seam_paint() -> None:
     )
     c = c.with_part("test", part)
     sample = {"pose": {"name": "rest"}, "positions": part.positions.tolist()}
-    fit = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch")
+    strain = {"length_m": 0.1, "ceiling_m": 0.4, "target": 0.1, "ratio": [0.9, 2], "passes": [2]}
+    fit = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch", strain=strain)
     joints = fit.part("test").joints
     assert joints is not None
     assert joints[:, 0].tolist() == [1, 1, 1, 3, 1]
@@ -180,3 +181,34 @@ def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
     rule["glide"]["prior_m"] = 0
     with pytest.raises(ValueError, match="prior_m"):
         kata.rig_pose(c.with_relations(relations), control)
+
+
+def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
+    c = coupled()
+    motion = kata.rig_pose(c, {"lift": (1, 0)})
+    part = c.part(PART)
+    moved = kata.evaluate(kata.pose(c, motion))[PART]
+    target = (moved + part.positions) / 2
+    # One target outside its convex hull forces a nonzero positional residual.
+    target[3] += moved[3] - part.positions[3]
+    samples = [{"pose": motion, "positions": target.tolist()}]
+    names = ["Head", "Hips"]
+    plain = kata.skin_fit(c, PART, samples, names, 0)
+    spec = {"length_m": 0.1, "ceiling_m": 0.4, "target": 0.1, "ratio": [0.9, 2], "passes": [3, 8]}
+    fitted = kata.skin_fit(c, PART, samples, names, 0, strain=spec)
+
+    def gradient(rig: kata.Character) -> float:
+        reference = target[part.indices]
+        errors = (kata.evaluate(kata.pose(rig, motion))[PART] - target)[part.indices]
+        surface = np.linalg.pinv(reference[:, 1:] - reference[:, :1])
+        return float(np.linalg.norm(surface @ (errors[:, 1:] - errors[:, :1])))
+
+    assert gradient(fitted.value) < gradient(plain.value)
+    step = kata.recipe(fitted, PART)["steps"][-1]["step"]
+    revised = kata.revise(fitted, PART, step, {"strain": None})
+    np.testing.assert_array_equal(revised.part(PART).weights, plain.part(PART).weights)
+    with pytest.raises(ValueError, match="positive"):
+        kata.skin_fit(c, PART, samples, names, 0, strain={**spec, "target": 0})
+    samples[0]["positions"] = np.zeros_like(target).tolist()
+    with pytest.raises(ValueError, match="nondegenerate"):
+        kata.skin_fit(c, PART, samples, names, 0, strain=spec)

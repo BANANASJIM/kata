@@ -1,3 +1,4 @@
+mod fit;
 mod paint;
 mod report;
 mod samples;
