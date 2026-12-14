@@ -11,7 +11,7 @@ use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, part, reshape};
 use glam::{DMat3, DVec3};
-use kata_anatomy::registration::{Pair, Samples, Spline, map_points};
+use kata_anatomy::registration::{Pair, Ramp, Samples, Spline, map_points};
 use kata_kernel::spec::FieldSpec;
 use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
@@ -38,11 +38,14 @@ pub const SPEC: OpSpec = op(
              paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
              turns: [{name, pivot_m: XYZ, axis: XYZ, weights: [[pair index, angle multiplier], ...]}], \
              controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \
-             field: {terms: world-space deform terms}}. Turns rotate target sites about fixed world axes \
+             falloff_m: [[start XYZ, end XYZ], ...], field: {terms: world-space deform terms}}. Turns rotate target sites about fixed world axes \
              in list order before linear offsets. List distal joints first to carry them with their parents. \
              Default thin-plate interpolation requires four or more distinct noncoplanar sites. \
              For local displacements, set support_m to a positive Wendland C2 radius in metres. \
              This needs one or more distinct sites. Beyond all support balls the spline is the identity. \
+             Each optional falloff_m pair defines parallel rest planes through the points, normal to \
+             end minus start. Spline displacement blends from zero at start to full at end by \
+             clamped smoothstep. Weights multiply before applying field. Residuals include this blend. \
              Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
         )
         .of(Ty::Object("AnatomyFit"))
@@ -78,6 +81,8 @@ struct Fit {
     rings: Vec<rings::Ring>,
     probe_m: f64,
     support_m: Option<f64>,
+    #[serde(default)]
+    falloff_m: Vec<Ramp>,
     #[serde(default)]
     controls: Controls,
     #[serde(default)]
@@ -140,7 +145,7 @@ impl Map {
         if fit.probe_m <= 0. {
             return Err(input("provide a positive probe_m"));
         }
-        let spline = Spline::fit(&fit.pairs, fit.support_m).map_err(input)?;
+        let spline = Spline::fit(&fit.pairs, fit.support_m, &fit.falloff_m).map_err(input)?;
         let spec = &fit.field;
         if spec.parts.is_some()
             || spec.joints.is_some()
@@ -255,7 +260,7 @@ fn transform(tree: &PartTree, path: &SemanticPath, registration: &Map) -> Result
         params: None,
         notes: json!({
             "cuda":{"device":samples.device,"samples":count},
-            "support_m":fit.support_m, "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
+            "support_m":fit.support_m, "falloff_m":fit.falloff_m, "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
             "residual_m":residual_m, "min_determinant":minimum, "folded_point_ids":folded
         }),
     })

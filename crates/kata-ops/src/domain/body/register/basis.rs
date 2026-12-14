@@ -82,5 +82,5 @@ pub(super) fn build(fit: &Fit, names: &[String], points: &[[f32; 3]]) -> Result<
             Ok(column)
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    Basis::fit(&fit.pairs, &offsets, fit.support_m).map_err(input)
+    Basis::fit(&fit.pairs, &offsets, fit.support_m, &fit.falloff_m).map_err(input)
 }

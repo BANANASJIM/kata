@@ -1,5 +1,8 @@
 //! Radial landmark registration and its analytic volume change on CUDA.
+mod falloff;
 mod spline;
+
+pub use falloff::Ramp;
 
 pub use spline::{Basis, Pair, Spline};
 
@@ -25,6 +28,7 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
         floats(out, spline.offset.to_array())?;
         floats(out, spline.sites.iter().flat_map(DVec3::to_array))?;
         floats(out, spline.weights.iter().flat_map(DVec3::to_array))?;
+        spline.falloff.write(out)?;
         floats(out, points.iter().flatten().copied().map(f64::from))?;
         out.flush()
     })?;
@@ -63,6 +67,7 @@ fn send_basis(out: &mut impl Write, model: &Basis, points: &[[f32; 3]]) -> std::
     floats(out, [model.radius])?;
     floats(out, model.sites.iter().flat_map(DVec3::to_array))?;
     floats(out, model.coefficients.iter().copied())?;
+    model.falloff.write(out)?;
     floats(out, points.iter().flatten().copied().map(f64::from))?;
     Ok(())
 }

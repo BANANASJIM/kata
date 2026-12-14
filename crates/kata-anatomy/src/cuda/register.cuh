@@ -1,5 +1,6 @@
 #pragma once
 #include "spline.cuh"
+#include "falloff.cuh"
 
 struct Atlas {
     Index n, count;
@@ -17,6 +18,9 @@ void register_points(bool compact) {
     auto model = read_one<Atlas>();
     Buffer<V> sites = read_array<V>(model.count);
     Buffer<V> weights = read_array<V>(model.count);
+    auto count = read_one<Index>();
+    Buffer<Ramp> ramps = read_array<Ramp>(count);
+    auto limits = ptr(ramps);
     Buffer<V> points = read_array<V>(model.n);
     Buffer<Mapped> output(model.n);
     auto p = ptr(points), s = ptr(sites), w = ptr(weights);
@@ -36,6 +40,16 @@ void register_points(bool compact) {
             a = a + w[j] * grad.x;
             b = b + w[j] * grad.y;
             c = c + w[j] * grad.z;
+        }
+        if (count) {
+            auto [weight, gradient] = falloff(p[i], limits, count);
+            // Differentiate the blended displacement in normalized spline coordinates.
+            V delta = result - p[i];
+            double rest = (1. - weight) * model.radius;
+            a = a * weight + V{rest, 0., 0.} + delta * (model.radius * gradient.x);
+            b = b * weight + V{0., rest, 0.} + delta * (model.radius * gradient.y);
+            c = c * weight + V{0., 0., rest} + delta * (model.radius * gradient.z);
+            result = p[i] + delta * weight;
         }
         q[i] = {result, a.dot(b.cross(c)) / (model.radius * model.radius * model.radius)};
     });

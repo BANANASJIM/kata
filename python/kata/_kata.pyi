@@ -512,7 +512,13 @@ def anatomy_register(
     character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
 ) -> Edit: ...
 def anatomy_follow(
-    character: Character, path: str, driver: str, step: str, *, values: Mapping[str, float] | None = None
+    character: Character,
+    path: str,
+    driver: str,
+    step: str,
+    *,
+    values: Mapping[str, float] | None = None,
+    falloff_m: Sequence[Sequence[Sequence[float]]] | None = None,
 ) -> Edit: ...
 def anatomy_trace(character: Character, path: str, step: str) -> dict[str, Any]: ...
 def anatomy_basis(

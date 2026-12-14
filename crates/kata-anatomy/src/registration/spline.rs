@@ -1,4 +1,5 @@
 //! Thin-plate interpolation or a compact Wendland C2 displacement field.
+use super::falloff::{Falloff, Ramp};
 use crate::cuda::{floats, ids, run};
 use glam::{DMat3, DVec3};
 use serde::Deserialize;
@@ -15,6 +16,7 @@ pub struct Spline {
     pub center: DVec3,
     pub radius: f64,
     pub(super) compact: bool,
+    pub(super) falloff: Falloff,
     pub sites: Vec<DVec3>,
     pub weights: Vec<DVec3>,
     pub linear: DMat3,
@@ -33,6 +35,7 @@ pub struct Basis {
     pub center: DVec3,
     pub radius: f64,
     pub(super) compact: bool,
+    pub(super) falloff: Falloff,
     pub sites: Vec<DVec3>,
     pub(super) coefficients: Vec<f64>,
 }
@@ -56,8 +59,14 @@ impl Basis {
         self.coefficients.len() / (self.sites.len() + 4)
     }
 
-    pub fn fit(pairs: &[Pair], offsets: &[Vec<DVec3>], support_m: Option<f64>) -> Result<Self, String> {
+    pub fn fit(
+        pairs: &[Pair],
+        offsets: &[Vec<DVec3>],
+        support_m: Option<f64>,
+        falloff_m: &[Ramp],
+    ) -> Result<Self, String> {
         let n = pairs.len();
+        let falloff = Falloff::new(falloff_m)?;
         let compact = support_m.is_some();
         let (center, radius) = match support_m {
             Some(r) if r.is_finite() && r > 0. && n > 0 => (DVec3::ZERO, r),
@@ -114,6 +123,7 @@ impl Basis {
             center,
             radius,
             compact,
+            falloff,
             sites,
             coefficients,
         })
@@ -121,20 +131,22 @@ impl Basis {
 }
 
 impl Spline {
-    pub fn fit(pairs: &[Pair], support_m: Option<f64>) -> Result<Self, String> {
+    pub fn fit(pairs: &[Pair], support_m: Option<f64>, falloff_m: &[Ramp]) -> Result<Self, String> {
         let Basis {
             center,
             radius,
             compact,
+            falloff,
             sites,
             coefficients: coeff,
-        } = Basis::fit(pairs, &[], support_m)?;
+        } = Basis::fit(pairs, &[], support_m, falloff_m)?;
         let n = sites.len();
         let row = |i: usize| DVec3::new(coeff[i], coeff[i + n + 4], coeff[i + 2 * (n + 4)]);
         Ok(Self {
             center,
             radius,
             compact,
+            falloff,
             sites,
             weights: (0..n).map(row).collect(),
             linear: DMat3::from_cols(row(n), row(n + 1), row(n + 2)),
@@ -145,11 +157,13 @@ impl Spline {
     #[must_use]
     pub fn at(&self, x: DVec3) -> DVec3 {
         let p = (x - self.center) / self.radius;
-        self.sites
+        let q = self
+            .sites
             .iter()
             .zip(&self.weights)
             .fold(self.linear * p + self.offset, |sum, (&site, &w)| {
                 sum + w * kernel(p.distance_squared(site), self.compact)
-            })
+            });
+        self.falloff.apply(x, q)
     }
 }
