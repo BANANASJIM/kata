@@ -30,7 +30,7 @@ pub const SPEC: OpSpec = op(
 .returns(JSON_TY)
 .errors(&["invalid_input", "unknown_part"]);
 
-fn measure(x: &[[f32; 3]], y: &[[f32; 3]], rows: &[[u32; 4]]) -> Result<Vec<[f32; 4]>, String> {
+pub(super) fn measure(x: &[[f32; 3]], y: &[[f32; 3]], rows: &[[u32; 4]]) -> Result<Vec<[f32; 4]>, String> {
     static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
     if rows.is_empty() {
         return Ok(Vec::new());

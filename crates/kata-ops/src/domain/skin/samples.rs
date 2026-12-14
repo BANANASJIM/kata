@@ -15,8 +15,8 @@ const SAMPLES: Param = param(
 .unit("m");
 pub const FIT: OpSpec = op(
     "skin_fit",
-    "Fit convex LBS weights by enumerating supports up to limit within the candidate list. \
-     Existing weights supply the prior and remain outside the selected region. \
+    "Fit four-slot runtime LBS weights by enumerating supports up to limit within the candidate list. \
+     Measure wider skins with skin_compress first. Existing weights supply the prior and remain outside the selected region. \
      A sample may add importance, positive position weights per vertex. \
      GPU float32. Receipt errors_m gives pointwise errors by sample, gpu names the adapter, sweeps counts \
      surface passes, and movement_m gives [worst pose RMS, peak] vertex displacement during the last batch.",

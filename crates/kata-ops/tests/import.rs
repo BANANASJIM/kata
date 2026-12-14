@@ -347,7 +347,7 @@ mod pmx {
     fn skin_weights_are_normalized_and_vertex_morphs_follow_their_parts() {
         let (tree, _) = load(&model(UTF16), &files(), Options::default()).expect("load");
         for mesh in tree.parts.values() {
-            for weights in mesh.weights.as_ref().expect("weights").iter() {
+            for weights in mesh.weights.as_ref().expect("weights") {
                 assert!((weights.iter().sum::<f32>() - 1.0).abs() < TOLERANCE, "{weights:?}");
             }
         }

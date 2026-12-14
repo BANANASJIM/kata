@@ -8,7 +8,7 @@ use kata_kernel::{
     weights,
 };
 use kata_lib::mesh::vertex_normals;
-use kata_model::{Anchor, Attribute, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath, Step};
+use kata_model::{Anchor, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -165,22 +165,13 @@ fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> 
                 // every pose. Re-ranking its influences can open a tiny gap.
                 if seam && let Some(k) = a.barycentric.iter().position(|&w| w >= 1.) {
                     let i = driver.indices[a.face as usize][k] as usize;
-                    return Ok(weights::Weights {
-                        joints: joints[i],
-                        weights: weights[i],
-                        dropped: 0.,
-                    });
+                    return Ok(joints[i].iter().copied().zip(weights[i].iter().copied()).collect());
                 }
-                weights::transfer(driver, a)
+                weights::interpolate(driver, a).map(|v| weights::normalized(v.into_iter()))
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(input)?;
-        mesh.joints = Some(skin.iter().map(|w| w.joints).collect());
-        mesh.weights = Some(skin.iter().map(|w| w.weights).collect());
-        mesh.attributes.insert(
-            DROPPED_WEIGHT.into(),
-            Attribute::floats(1, skin.iter().map(|w| w.dropped).collect::<Vec<_>>()),
-        );
+        weights::bind(mesh, skin);
     }
     Ok(())
 }

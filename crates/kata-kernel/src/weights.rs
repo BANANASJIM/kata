@@ -1,3 +1,5 @@
+mod compress;
+pub use compress::{Packed, compress};
 use std::collections::BTreeMap;
 
 use kata_model::{Anchor, Column, Mesh};
@@ -13,20 +15,31 @@ pub struct WeightError(String);
 
 /// The joint holding the most weight (the first on a tie) and that weight.
 #[must_use]
-pub fn dominant(joints: [u16; 4], weights: [f32; 4]) -> (usize, f32) {
-    let best = (0..INFLUENCES).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
+pub fn dominant(joints: &[u16], weights: &[f32]) -> (usize, f32) {
+    let best = (0..weights.len()).fold(0, |best, slot| if weights[slot] > weights[best] { slot } else { best });
     (usize::from(joints[best]), weights[best])
 }
 
 #[must_use]
-pub fn merged(joints: [u16; 4], weights: [f32; 4]) -> ([u16; 4], [f32; 4]) {
-    let (mut slots, mut values, mut used) = ([0; 4], [0.0; 4], 0);
-    for (joint, weight) in joints.into_iter().zip(weights).filter(|&(_, weight)| weight != 0.0) {
-        if let Some(slot) = slots[..used].iter().position(|&known| known == joint) {
-            values[slot] += weight;
+pub fn merged_row(joints: &[u16], weights: &[f32]) -> Vec<(u16, f32)> {
+    let mut output = Vec::<(u16, f32)>::new();
+    for (&joint, &weight) in joints.iter().zip(weights).filter(|&(_, w)| *w != 0.) {
+        if let Some(known) = output.iter_mut().find(|v| v.0 == joint) {
+            known.1 += weight;
         } else {
-            (slots[used], values[used], used) = (joint, weight, used + 1);
+            output.push((joint, weight));
         }
+    }
+    output
+}
+
+#[must_use]
+pub fn merged(joints: [u16; 4], weights: [f32; 4]) -> ([u16; 4], [f32; 4]) {
+    let mut slots = [0; 4];
+    let mut values = [0.; 4];
+    for (i, (j, w)) in merged_row(&joints, &weights).into_iter().enumerate() {
+        slots[i] = j;
+        values[i] = w;
     }
     (slots, values)
 }
@@ -66,7 +79,7 @@ fn packed(rows: impl Iterator<Item = impl Iterator<Item = (u16, f32)>>, limit: u
 fn check_limit(limit: usize) -> Result<(), WeightError> {
     if !(1..=INFLUENCES).contains(&limit) {
         return Err(WeightError(format!(
-            "limit is {limit}; a vertex holds 1 to {INFLUENCES} influences"
+            "limit is {limit}; this packing operation accepts 1 to {INFLUENCES} influences"
         )));
     }
     Ok(())
@@ -85,12 +98,7 @@ pub fn pack_row(influences: impl IntoIterator<Item = (u16, f32)>, limit: usize) 
 }
 
 fn ranked(row: impl Iterator<Item = (u16, f32)>, limit: usize) -> Weights {
-    let mut sums: BTreeMap<u16, f32> = BTreeMap::new();
-    for (joint, weight) in row.filter(|&(_, weight)| weight != 0.0) {
-        *sums.entry(joint).or_default() += weight;
-    }
-    let mut ranked: Vec<_> = sums.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let ranked = rank(row);
     let (kept, rest) = ranked.split_at(limit.min(ranked.len()));
     let total: f32 = kept.iter().map(|i| i.1).sum();
     let mut result = Weights {
@@ -107,6 +115,41 @@ fn ranked(row: impl Iterator<Item = (u16, f32)>, limit: usize) -> Weights {
         result.weights[slot] = if total == 0.0 { weight } else { weight / total };
     }
     result
+}
+
+pub fn rank(row: impl Iterator<Item = (u16, f32)>) -> Vec<(u16, f32)> {
+    let mut sums: BTreeMap<u16, f32> = BTreeMap::new();
+    for (joint, weight) in row.filter(|&(_, weight)| weight != 0.0) {
+        *sums.entry(joint).or_default() += weight;
+    }
+    let mut ranked: Vec<_> = sums.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked
+}
+
+pub fn normalized(row: impl Iterator<Item = (u16, f32)>) -> Vec<(u16, f32)> {
+    let mut ranked = rank(row);
+    let sum: f32 = ranked.iter().map(|x| x.1).sum();
+    if sum != 0. {
+        for (_, v) in &mut ranked {
+            *v /= sum;
+        }
+    }
+    ranked
+}
+
+pub fn bind(mesh: &mut Mesh, rows: Vec<Vec<(u16, f32)>>) {
+    let missing: Vec<_> = rows
+        .iter()
+        .map(|row| if row.iter().all(|&(_, w)| w == 0.) { 1. } else { 0. })
+        .collect();
+    let (joints, weights) = kata_model::skin_columns(rows, INFLUENCES);
+    mesh.joints = Some(joints);
+    mesh.weights = Some(weights);
+    mesh.attributes.insert(
+        kata_model::DROPPED_WEIGHT.into(),
+        kata_model::Attribute::floats(1, missing),
+    );
 }
 
 pub fn transfer(mesh: &Mesh, anchor: Anchor) -> Result<Weights, String> {

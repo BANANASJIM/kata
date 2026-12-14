@@ -25,7 +25,7 @@ fn weights_are_summed_ranked_limited_and_normalized() {
         (&[[3, 1, 0, 0]][..], &[[0.75, 0.25, 0.0, 0.0]][..])
     );
     let error = limit(&[], &[], 5).expect_err("limit").to_string();
-    assert!(error.contains("a vertex holds 1 to 4 influences"), "{error}");
+    assert!(error.contains("packing operation accepts 1 to 4 influences"), "{error}");
 }
 
 #[test]

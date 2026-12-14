@@ -274,7 +274,6 @@ def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cli_json: Callable
     assert receipt["skin"] == {"unweighted": 4, "dropped": 4.0}
     assert receipt["losses"] == [
         "panel: 4 vertices found no weight on the body",
-        "panel: weight 4 beyond four joints dropped (per vertex in _DROPPED_WEIGHT)",
     ]
 
 

@@ -74,8 +74,8 @@ impl Topology {
                     split: begin + index(splits[i]),
                     end: index(links.len()),
                     padding: [0; 2],
-                    joints: mesh.joints.as_ref().map_or([0; 4], |j| j[i].map(u32::from)),
-                    weights: mesh.weights.as_ref().map_or([0.; 4], |w| w[i]),
+                    joints: mesh.joints.as_ref().map_or([0; 4], |j| j.quartet(i, 0).map(u32::from)),
+                    weights: mesh.weights.as_ref().map_or([0.; 4], |w| w.quartet(i, 0)),
                 }
             })
             .collect();

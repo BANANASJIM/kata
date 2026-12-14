@@ -119,6 +119,24 @@ fn column<T: Element + Copy, const N: usize>(
     Ok(array::<T>(value, name, dtype, &[N])?.as_chunks().0.into())
 }
 
+fn skin_rows<T: Element + Copy>(
+    value: &Bound<'_, PyAny>,
+    name: &str,
+    dtype: &str,
+) -> PyResult<Option<kata_model::SkinRows<T>>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    let given = value.py().import("numpy")?.call_method1("asarray", (value,))?;
+    let width = columns(&given)?
+        .filter(|&n| n > 0)
+        .ok_or_else(|| PyValueError::new_err(format!("{name} needs shape (N, K), K positive")))?;
+    Ok(Some(kata_model::SkinRows {
+        width,
+        values: array(&given, name, dtype, &[width])?.into(),
+    }))
+}
+
 fn optional<T: Element + Copy, const N: usize>(
     value: &Bound<'_, PyAny>,
     name: &str,
@@ -213,8 +231,8 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         "face_ids" => mesh.face_ids = ids(value, field, "uint64")?,
         "normals" => mesh.normals = optional(value, field, "float32")?,
         "uvs" => mesh.uvs = optional(value, field, "float32")?,
-        "joints" => mesh.joints = optional(value, field, "uint16")?,
-        "weights" => mesh.weights = optional(value, field, "float32")?,
+        "joints" => mesh.joints = skin_rows(value, field, "uint16")?,
+        "weights" => mesh.weights = skin_rows(value, field, "float32")?,
         "attributes" => {
             mesh.attributes = entries(value)?
                 .into_iter()
@@ -390,12 +408,22 @@ impl Part {
 
     #[getter]
     fn joints<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        slf.get().0.joints.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+        slf.get()
+            .0
+            .joints
+            .as_ref()
+            .map(|c| view(slf.as_any(), &c.values, &[c.len(), c.width]))
+            .transpose()
     }
 
     #[getter]
     fn weights<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        slf.get().0.weights.as_ref().map(|c| rows(slf.as_any(), c)).transpose()
+        slf.get()
+            .0
+            .weights
+            .as_ref()
+            .map(|c| view(slf.as_any(), &c.values, &[c.len(), c.width]))
+            .transpose()
     }
 
     #[getter]

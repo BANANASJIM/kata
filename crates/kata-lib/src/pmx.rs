@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use glam::Mat4;
-use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
+use kata_model::{Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton, TextureRef};
 
 use crate::import::{
-    Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, strongest,
-    translucent, unique_path,
+    Error, FULL_ROUGH, NO_METAL, Names, Options, SkinTally, Textures, check_joints, count_loss, input, translucent,
+    unique_path,
 };
 
 const MAGIC_VERSION_MIN: f32 = 2.0;
@@ -603,11 +603,10 @@ fn remap(triangles: &[u32], vertices: usize, material: &str) -> Result<Remapped,
     Ok(remapped)
 }
 
-type Skinning = (Column<[u16; 4]>, Column<[f32; 4]>);
+type Skinning = kata_model::SkinColumns;
 
 fn skinning(used: &[&Vertex], joints: usize, tally: &mut SkinTally) -> Result<Skinning, Error> {
-    let mut joint_slots = Vec::new();
-    let mut weight_slots = Vec::new();
+    let mut rows = Vec::new();
     for vertex in used {
         let mut influences = Vec::new();
         for &(bone, weight) in &vertex.bones {
@@ -620,11 +619,9 @@ fn skinning(used: &[&Vertex], joints: usize, tally: &mut SkinTally) -> Result<Sk
                 .ok_or_else(|| input("PMX", format!("a vertex uses bone {bone} of {joints}")))?;
             influences.push((joint, weight));
         }
-        let (slots, weights) = tally.push(strongest(influences));
-        joint_slots.push(slots);
-        weight_slots.push(weights);
+        rows.push(tally.push(influences));
     }
-    Ok((joint_slots.into(), weight_slots.into()))
+    Ok(kata_model::skin_columns(rows, 4))
 }
 
 fn vertex_morphs(source: &Source, names: &[String], remapped: &Remapped, applied: &mut [bool]) -> Vec<(String, Morph)> {

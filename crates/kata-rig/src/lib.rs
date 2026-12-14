@@ -3,7 +3,7 @@ mod glide;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Mat4;
-use kata_kernel::weights::merged;
+use kata_kernel::weights::merged_row;
 use kata_kernel::{matrix, world_matrices};
 use kata_model::{Mesh, PartTree, Relations, Skeleton};
 
@@ -218,11 +218,10 @@ fn rebind(tree: &PartTree, skeleton: Skeleton, into: &[Option<usize>]) -> Result
             let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
                 return (path.clone(), mesh.clone());
             };
-            let (mut new_joints, mut new_weights) =
-                (Vec::with_capacity(joints.len()), Vec::with_capacity(joints.len()));
-            for (&joints, &weights) in joints.iter().zip(weights.iter()) {
-                let mut mapped = [0; 4];
-                for ((to, &joint), &weight) in mapped.iter_mut().zip(&joints).zip(&weights) {
+            let mut rows = Vec::with_capacity(joints.len());
+            for (src, values) in joints.iter().zip(weights.iter()) {
+                let mut mapped = vec![0; joints.width];
+                for ((to, &joint), &weight) in mapped.iter_mut().zip(src).zip(values) {
                     match into[usize::from(joint)] {
                         Some(new) => *to = u16::try_from(new).expect("joint counts fit u16"),
                         None if weight != 0.0 => {
@@ -231,13 +230,12 @@ fn rebind(tree: &PartTree, skeleton: Skeleton, into: &[Option<usize>]) -> Result
                         None => {}
                     }
                 }
-                let (slots, values) = merged(mapped, weights);
-                new_joints.push(slots);
-                new_weights.push(values);
+                rows.push(merged_row(&mapped, values));
             }
+            let (new_joints, new_weights) = kata_model::skin_columns(rows, joints.width);
             let mesh = Mesh {
-                joints: Some(new_joints.into()),
-                weights: Some(new_weights.into()),
+                joints: Some(new_joints),
+                weights: Some(new_weights),
                 ..mesh.clone()
             };
             (path.clone(), mesh)

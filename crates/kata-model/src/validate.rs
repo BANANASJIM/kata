@@ -9,8 +9,8 @@ pub enum Field<'a> {
     Points(&'a [[f32; 3]]),
     Uvs(&'a [[f32; 2]]),
     Indices(&'a [[u32; 3]]),
-    Joints(&'a [[u16; 4]]),
-    Weights(&'a [[f32; 4]]),
+    Joints(&'a crate::SkinRows<u16>),
+    Weights(&'a crate::SkinRows<f32>),
     Attribute(&'a Attribute),
     Faces(&'a [u32]),
     Sizes(&'a [u32]),
@@ -29,8 +29,8 @@ impl Field<'_> {
             Field::Points(rows) => json!(rows),
             Field::Uvs(rows) => json!(rows),
             Field::Indices(rows) => json!(rows),
-            Field::Joints(rows) => json!(rows),
-            Field::Weights(rows) => json!(rows),
+            Field::Joints(rows) => json!(rows.iter().collect::<Vec<_>>()),
+            Field::Weights(rows) => json!(rows.iter().collect::<Vec<_>>()),
             Field::Attribute(attribute) => {
                 let width = attribute.width.max(1);
                 let rows = match &attribute.values {
@@ -49,7 +49,7 @@ impl Field<'_> {
     }
 
     /// Rows per vertex, for the fields that have one row for each.
-    const fn vertex_rows(&self) -> Option<usize> {
+    fn vertex_rows(&self) -> Option<usize> {
         match self {
             Field::Points(rows) => Some(rows.len()),
             Field::Uvs(rows) => Some(rows.len()),
@@ -135,6 +135,14 @@ impl Mesh {
         }
         if self.joints.is_some() != self.weights.is_some() {
             return Err("joints and weights go together; give both or neither".into());
+        }
+        if let (Some(j), Some(w)) = (&self.joints, &self.weights)
+            && (j.width == 0
+                || j.width != w.width
+                || !j.values.len().is_multiple_of(j.width)
+                || !w.values.len().is_multiple_of(w.width))
+        {
+            return Err("joints and weights need the same positive row width".into());
         }
         for (name, field) in self.fields() {
             if let Some(count) = field.vertex_rows().filter(|&count| count != vertices) {

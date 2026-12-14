@@ -16,7 +16,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
+    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,19 +42,20 @@ pub enum Error {
 struct MeshExtras {
     #[serde(rename = "targetNames", default, skip_serializing_if = "Vec::is_empty")]
     target_names: Vec<String>,
+    #[serde(rename = "KATA_skin_width", default, skip_serializing_if = "Option::is_none")]
+    width: Option<usize>,
 }
 
 pub const TOON: &str = "KATA_materials_toon";
 pub const MTOON: &str = "VRMC_materials_mtoon";
 const SPEC_GLOSS: &str = "KHR_materials_pbrSpecularGlossiness";
 
-const CORE: [Semantic; 5] = [
-    Semantic::Positions,
-    Semantic::Normals,
-    Semantic::TexCoords(0),
-    Semantic::Joints(0),
-    Semantic::Weights(0),
-];
+const fn core_attribute(name: &Semantic) -> bool {
+    matches!(
+        name,
+        Semantic::Positions | Semantic::Normals | Semantic::TexCoords(0) | Semantic::Joints(_) | Semantic::Weights(_)
+    )
+}
 
 pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Error> {
     let Gltf { document, blob } = Gltf::from_slice(bytes)?;
@@ -120,8 +121,9 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 ));
                 continue;
             }
-            let primitive_extras = target_names(primitive.extras(), &format!("primitive {path}"), &mut report)?;
+            let mut primitive_extras = target_names(primitive.extras(), &format!("primitive {path}"), &mut report)?;
             let names = if mesh_extras.target_names.is_empty() {
+                primitive_extras.width = mesh_extras.width.or(primitive_extras.width);
                 &primitive_extras
             } else {
                 &mesh_extras
@@ -221,22 +223,23 @@ fn primitive_path(
     Ok(crate::import::uniquify(tree, &path, '.', report)?)
 }
 
-fn remapped(joints: &[[u16; 4]], remap: &[u16], path: &SemanticPath) -> Result<Column<[u16; 4]>, Error> {
-    joints
+fn remapped(joints: &SkinRows<u16>, remap: &[u16], path: &SemanticPath) -> Result<SkinRows<u16>, Error> {
+    let values = joints
+        .values
         .iter()
-        .map(|slots| {
-            let mut global = [0; 4];
-            for (to, &local) in global.iter_mut().zip(slots) {
-                *to = *remap.get(usize::from(local)).ok_or_else(|| {
-                    Error::Unsupported(format!(
-                        "part {path} uses joint {local} of a skin with {} joints",
-                        remap.len()
-                    ))
-                })?;
-            }
-            Ok(global)
+        .map(|&local| {
+            remap.get(usize::from(local)).copied().ok_or_else(|| {
+                Error::Unsupported(format!(
+                    "part {path} uses joint {local} of a skin with {} joints",
+                    remap.len()
+                ))
+            })
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(SkinRows {
+        width: joints.width,
+        values,
+    })
 }
 
 pub fn part_path(name: &str, report: &mut Report) -> Result<SemanticPath, PathError> {
@@ -754,6 +757,35 @@ fn extension_names(material: &Material) -> impl Iterator<Item = String> {
         .flat_map(|extensions| extensions.keys().cloned())
 }
 
+fn skin_sets<T: Copy + Default + PartialEq>(
+    sets: &[Vec<[T; 4]>],
+    n: usize,
+    width: Option<usize>,
+) -> Result<Option<SkinRows<T>>, Error> {
+    if sets.is_empty() {
+        return Ok(None);
+    }
+    let full = sets.len() * 4;
+    let width = width.unwrap_or(full);
+    if width.div_ceil(4) != sets.len() || sets.iter().any(|s| s.len() != n) {
+        return Err(Error::Unsupported("inconsistent skin width or vertex count".into()));
+    }
+    let mut values = Vec::with_capacity(n * width);
+    for i in 0..n {
+        for (slot, value) in sets.iter().flat_map(|set| set[i]).enumerate() {
+            if slot < width {
+                values.push(value);
+            } else if value != T::default() {
+                return Err(Error::Unsupported("nonzero skin padding".into()));
+            }
+        }
+    }
+    Ok(Some(SkinRows {
+        width,
+        values: values.into(),
+    }))
+}
+
 fn read_primitive<'s>(
     primitive: &gltf::Primitive,
     path: &SemanticPath,
@@ -770,9 +802,30 @@ fn read_primitive<'s>(
         || (0..u32::try_from(positions.len()).expect("glTF counts fit u32")).collect(),
         |indices| indices.into_u32().collect(),
     );
+    let sets: BTreeSet<_> = primitive
+        .attributes()
+        .filter_map(|(name, _)| match name {
+            Semantic::Joints(n) | Semantic::Weights(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    for index in sets {
+        let missing = || {
+            Error::Unsupported(format!(
+                "part {path} needs consecutive paired JOINTS_n and WEIGHTS_n sets starting at zero"
+            ))
+        };
+        if index as usize != joints.len() {
+            return Err(missing());
+        }
+        joints.push(reader.read_joints(index).ok_or_else(missing)?.into_u16().collect());
+        weights.push(reader.read_weights(index).ok_or_else(missing)?.into_f32().collect());
+    }
     let mut attributes = BTreeMap::new();
     for (semantic, accessor) in primitive.attributes() {
-        if CORE.contains(&semantic) {
+        if core_attribute(&semantic) {
             continue;
         }
         match float_values(&accessor, data.clone()) {
@@ -823,8 +876,8 @@ fn read_primitive<'s>(
         indices: flat.as_chunks().0.into(),
         normals: reader.read_normals().map(Iterator::collect),
         uvs: reader.read_tex_coords(0).map(|uvs| uvs.into_f32().collect()),
-        joints: reader.read_joints(0).map(|joints| joints.into_u16().collect()),
-        weights: reader.read_weights(0).map(|weights| weights.into_f32().collect()),
+        joints: skin_sets(&joints, positions.len(), extras.width)?,
+        weights: skin_sets(&weights, positions.len(), extras.width)?,
         positions,
         attributes,
         morphs,
@@ -867,7 +920,7 @@ fn label(node: &Node) -> String {
 fn target_names(raw: &gltf::json::Extras, owner: &str, report: &mut Report) -> Result<MeshExtras, Error> {
     if let Some(raw) = raw {
         let keys = serde_json::from_str::<serde_json::Map<String, Value>>(raw.get())?;
-        if keys.keys().any(|key| key != "targetNames") {
+        if keys.keys().any(|key| key != "targetNames" && key != "KATA_skin_width") {
             report
                 .losses
                 .push(format!("dropped extras of {owner} other than targetNames"));
@@ -1346,7 +1399,7 @@ fn apply_attributes(
 
 fn semantic(name: &str) -> Option<Semantic> {
     match serde_json::from_value::<Checked<Semantic>>(json!(name)) {
-        Ok(Checked::Valid(semantic)) if !CORE.contains(&semantic) => Some(semantic),
+        Ok(Checked::Valid(semantic)) if !core_attribute(&semantic) => Some(semantic),
         _ => None,
     }
 }
@@ -1425,37 +1478,34 @@ struct Out {
     bin: Vec<u8>,
     accessors: Vec<Value>,
     views: Vec<Value>,
-    /// Views by content hash, with where their bytes start, while a part and the meshes its steps keep share
-    /// what they can.
-    shared: Option<HashMap<u64, Vec<(usize, usize)>>>,
+    /// A step and its result may share bytes. Tightly packed vertex accessors each need their own view.
+    shared: Option<HashMap<u64, Vec<usize>>>,
 }
 
 impl Out {
     fn view(&mut self, bytes: &[u8]) -> usize {
-        let Some(mut shared) = self.shared.take() else {
-            return self.write(bytes);
+        let start = if let Some(shared) = &mut self.shared {
+            let mut hasher = DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            let offsets = shared.entry(hasher.finish()).or_default();
+            offsets
+                .iter()
+                .copied()
+                .find(|&i| self.bin.get(i..i + bytes.len()) == Some(bytes))
+                .unwrap_or_else(|| {
+                    let i = self.bin.len().next_multiple_of(4);
+                    offsets.push(i);
+                    i
+                })
+        } else {
+            self.bin.len().next_multiple_of(4)
         };
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let candidates = shared.entry(hasher.finish()).or_default();
-        let found = candidates
-            .iter()
-            .find(|&&(_, start)| self.bin.get(start..start + bytes.len()) == Some(bytes))
-            .map(|&(view, _)| view);
-        let view = found.unwrap_or_else(|| {
-            let view = self.write(bytes);
-            candidates.push((view, self.bin.len() - bytes.len()));
-            view
-        });
-        self.shared = Some(shared);
-        view
-    }
-
-    fn write(&mut self, bytes: &[u8]) -> usize {
-        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        if start >= self.bin.len() {
+            self.bin.resize(start, 0);
+            self.bin.extend_from_slice(bytes);
+        }
         self.views
-            .push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()}));
-        self.bin.extend_from_slice(bytes);
+            .push(json!({"buffer": 0, "byteOffset": start, "byteLength": bytes.len()}));
         self.views.len() - 1
     }
 
@@ -1503,17 +1553,20 @@ impl Out {
                 self.push(uvs, uvs.len(), Type::Vec2, ComponentType::F32),
             );
         }
-        if let Some(joints) = &mesh.joints {
-            put(
-                &Semantic::Joints(0),
-                self.push(joints, joints.len(), Type::Vec4, ComponentType::U16),
-            );
-        }
-        if let Some(weights) = &mesh.weights {
-            put(
-                &Semantic::Weights(0),
-                self.push(weights, weights.len(), Type::Vec4, ComponentType::F32),
-            );
+        if let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) {
+            for set in 0..joints.width.div_ceil(4) {
+                let j: Vec<_> = (0..joints.len()).map(|i| joints.quartet(i, set)).collect();
+                let w: Vec<_> = (0..weights.len()).map(|i| weights.quartet(i, set)).collect();
+                let slot = u32::try_from(set).expect("glTF accessor index");
+                put(
+                    &Semantic::Joints(slot),
+                    self.push(&j, j.len(), Type::Vec4, ComponentType::U16),
+                );
+                put(
+                    &Semantic::Weights(slot),
+                    self.push(&w, w.len(), Type::Vec4, ComponentType::F32),
+                );
+            }
         }
         for (name, attribute) in &mesh.attributes {
             let (Some(semantic), Some(values)) = (semantic(name), attribute.as_floats()) else {
@@ -1540,7 +1593,11 @@ impl Out {
                 targets.push(target);
             }
             primitive["targets"] = json!(targets);
+        }
+        let width = mesh.joints.as_ref().map(|j| j.width).filter(|w| !w.is_multiple_of(4));
+        if width.is_some() || !mesh.morphs.is_empty() {
             mesh_json["extras"] = json!(MeshExtras {
+                width,
                 target_names: mesh.morphs.iter().map(|(name, _)| name.clone()).collect()
             });
         }

@@ -28,8 +28,7 @@ pub const GARMENT: OpSpec = OpSpec::new(
 .footprint(Footprint {
     changes: &["<path>/*"],
     knock_on: &[
-        "skin uses the closest triangle in body/region and records mass beyond four joints in _DROPPED_WEIGHT (1 on \
-         unweighted rows)",
+        "skin keeps all influences from the closest triangle in body/region. _DROPPED_WEIGHT marks unweighted rows.",
         "each vertex is attached to its closest body/region point: _ANCHOR (face, barycentric) and _OFFSET (in the \
          face's frame), plus an attachment relation to body, for follow",
     ],

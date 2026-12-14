@@ -5,7 +5,7 @@ mod profile;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
-use kata_kernel::weights::merged;
+use kata_kernel::weights::merged_row;
 use kata_kernel::{Aimed, facing_sign, joint_positions, rest_to};
 use kata_lib::gltf;
 use kata_lib::vrm::VRM1 as VRM;
@@ -693,22 +693,22 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));
         }
         if let (Some(joints), Some(weights)) = (&mut mesh.joints, &mut mesh.weights) {
-            let nonzero = |weights: &[f32; 4]| weights.iter().filter(|&&weight| weight != 0.0).count();
             let mut repeated = 0;
-            let (single, summed): (Vec<_>, Vec<_>) = joints
+            let rows = joints
                 .iter()
                 .zip(weights.iter())
-                .map(|(&slots, &values)| {
-                    let once = merged(slots, values);
-                    if nonzero(&once.1) < nonzero(&values) {
+                .map(|(slots, values)| {
+                    let once = merged_row(slots, values);
+                    if once.len() < values.iter().filter(|&&v| v != 0.).count() {
                         repeated += 1;
-                        return once;
+                        once
+                    } else {
+                        slots.iter().copied().zip(values.iter().copied()).collect()
                     }
-                    (slots, values)
                 })
-                .unzip();
+                .collect();
             if repeated > 0 {
-                (*joints, *weights) = (single.into(), summed.into());
+                (*joints, *weights) = kata_model::skin_columns(rows, joints.width);
                 entry(
                     manifest,
                     Kind::Converted,

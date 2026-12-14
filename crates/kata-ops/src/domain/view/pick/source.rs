@@ -40,9 +40,9 @@ fn mix_skin(mesh: &Mesh, vertices: [u32; 3], skin: &[Mat4]) -> [Mat3; 3] {
     };
     vertices.map(|v| {
         joints[v as usize]
-            .into_iter()
-            .zip(weights[v as usize])
-            .fold(Mat3::ZERO, |sum, (j, w)| sum + Mat3::from_mat4(skin[j as usize]) * w)
+            .iter()
+            .zip(&weights[v as usize])
+            .fold(Mat3::ZERO, |sum, (&j, &w)| sum + Mat3::from_mat4(skin[j as usize]) * w)
     })
 }
 

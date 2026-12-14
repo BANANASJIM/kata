@@ -7,7 +7,7 @@ use kata_model::standard::standard;
 use kata_model::{Attribute, Carry, Column, Field, Level, Mesh, Morph, Spec, Values, element_id};
 use serde::Serialize;
 
-use crate::weights::{INFLUENCES, pack_row};
+use kata_model::{SkinColumns, SkinRows};
 
 /// How a new part's rows and triangles come from an old part's.
 #[derive(Clone, Debug, Default)]
@@ -306,24 +306,23 @@ fn blend(rows: &[Vec<(u32, f32)>], values: &[f32], width: usize, carry: Carry, u
     Some(out)
 }
 
-fn skin(rows: &[Vec<(u32, f32)>], joints: &[[u16; 4]], weights: &[[f32; 4]]) -> (Column<[u16; 4]>, Column<[f32; 4]>) {
-    let (joints, weights): (Vec<_>, Vec<_>) = rows
+fn skin(rows: &[Vec<(u32, f32)>], joints: &SkinRows<u16>, weights: &SkinRows<f32>) -> SkinColumns {
+    let rows = rows
         .iter()
         .map(|sources| {
-            copied(sources).map_or_else(
-                || {
-                    let influences = sources.iter().flat_map(|&(row, weight)| {
-                        let row = row as usize;
-                        joints[row].into_iter().zip(weights[row].map(|value| value * weight))
-                    });
-                    let packed = pack_row(influences, INFLUENCES).expect("four influences is a valid limit");
-                    (packed.joints, packed.weights)
-                },
-                |row| (joints[row], weights[row]),
-            )
+            if let Some(i) = copied(sources) {
+                return joints[i].iter().copied().zip(weights[i].iter().copied()).collect();
+            }
+            crate::weights::normalized(sources.iter().flat_map(|&(i, factor)| {
+                let i = i as usize;
+                joints[i]
+                    .iter()
+                    .copied()
+                    .zip(weights[i].iter().map(move |w| w * factor))
+            }))
         })
-        .unzip();
-    (joints.into(), weights.into())
+        .collect();
+    kata_model::skin_columns(rows, joints.width)
 }
 
 /// A new point: the old points it descends from, and its weights over old points as bits.

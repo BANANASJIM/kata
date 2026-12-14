@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
-use kata_kernel::weights::pack_row;
+use kata_kernel::weights::normalized;
 use kata_model::{Anchor, Column, Mesh, Morph};
 
 use super::frame::Eye;
@@ -10,14 +10,13 @@ use crate::{Error, input};
 
 /// A layer's rows as they fill: skin and the face morphs that move them.
 struct Rows {
-    joints: Vec<[u16; 4]>,
-    weights: Vec<[f32; 4]>,
+    skin: Vec<Vec<(u16, f32)>>,
     offsets: BTreeMap<usize, Vec<[f32; 3]>>,
 }
 
 impl Rows {
     fn offset(&mut self, morph: usize, row: usize, delta: [f32; 3]) {
-        let total = self.joints.len();
+        let total = self.skin.len();
         self.offsets.entry(morph).or_insert_with(|| vec![[0.; 3]; total])[row] = delta;
     }
 }
@@ -26,8 +25,8 @@ impl Rows {
 struct Face<'a>(&'a Mesh);
 
 impl Face<'_> {
-    fn skin(&self, v: usize) -> Option<([u16; 4], [f32; 4])> {
-        Some((*self.0.joints.as_ref()?.get(v)?, *self.0.weights.as_ref()?.get(v)?))
+    fn skin(&self, v: usize) -> Option<(&[u16], &[f32])> {
+        Some((self.0.joints.as_ref()?.get(v)?, self.0.weights.as_ref()?.get(v)?))
     }
 
     fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Lash>) {
@@ -35,7 +34,7 @@ impl Face<'_> {
             Follow::Vertex(ids) => {
                 for (at, id) in ids.iter().enumerate().filter_map(|(at, id)| Some((start + at, (*id)?))) {
                     if let Some((joints, weights)) = self.skin(id) {
-                        (rows.joints[at], rows.weights[at]) = (joints, weights);
+                        rows.skin[at] = joints.iter().copied().zip(weights.iter().copied()).collect();
                     }
                     for (m, (_, morph)) in self.0.morphs.iter().enumerate() {
                         if morph.positions[id] != [0.; 3] {
@@ -49,10 +48,9 @@ impl Face<'_> {
                     for (at, basis) in weights.iter().enumerate() {
                         let influences = ids.iter().zip(basis).flat_map(|(&id, &w)| {
                             let (joints, mass) = self.skin(id).unwrap_or_default();
-                            (0..4).map(move |c| (joints[c], (w.max(0.) * f64::from(mass[c])) as f32))
+                            (0..joints.len()).map(move |c| (joints[c], (w.max(0.) * f64::from(mass[c])) as f32))
                         });
-                        let packed = pack_row(influences, 4).expect("a limit of four");
-                        (rows.joints[start + at], rows.weights[start + at]) = (packed.joints, packed.weights);
+                        rows.skin[start + at] = normalized(influences);
                     }
                 }
                 for (m, (name, morph)) in self.0.morphs.iter().enumerate() {
@@ -102,8 +100,7 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
     let count = |n: usize| u32::try_from(n).map_err(|_| input("a layer has more than 2^32 points"));
     let vertices: usize = eyes.iter().flat_map(|layer| layer.patches).map(|p| p.xyz.len()).sum();
     let mut rows = Rows {
-        joints: vec![[0; 4]; vertices],
-        weights: vec![[1., 0., 0., 0.]; vertices],
+        skin: vec![vec![(0, 1.)]; vertices],
         offsets: BTreeMap::new(),
     };
     let (mut positions, mut uvs, mut indices) =
@@ -132,7 +129,7 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             positions.extend(patch.xyz.iter().map(|p| p.as_vec3().to_array()));
             uvs.extend(patch.uv.iter().map(|p| p.as_vec2().to_array()));
             indices.extend(patch.triangles.iter().map(|t| t.map(|v| v + base)));
-            rows.joints[start..positions.len()].fill([*joint, 0, 0, 0]);
+            rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
             source.follow(patch, start, &mut rows, lash.as_ref());
         }
         let region: Column<u32> = (first..count(indices.len())?).collect();
@@ -152,13 +149,14 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             )
         })
         .collect();
+    let (joints, weights) = kata_model::skin_columns(rows.skin, 4);
     Ok(Mesh {
         normals: Some(kata_lib::mesh::vertex_normals(&positions, &indices)),
         positions: positions.into(),
         indices: indices.into(),
         uvs: Some(uvs.into()),
-        joints: Some(rows.joints.into()),
-        weights: Some(rows.weights.into()),
+        joints: Some(joints),
+        weights: Some(weights),
         regions,
         landmarks,
         morphs,

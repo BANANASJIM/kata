@@ -324,57 +324,28 @@ fn read_image(base: Option<&Path>, relative: &str) -> Result<Vec<u8>, String> {
     std::fs::read(locate(base, relative)?).map_err(|error| error.to_string())
 }
 
-pub(crate) const INFLUENCES: usize = 4;
 const WEIGHT_SUM_TOLERANCE: f32 = 1e-3;
-
-pub(crate) struct Skinned {
-    pub joints: [u16; INFLUENCES],
-    pub weights: [f32; INFLUENCES],
-    pub dropped: f32,
-    pub renormalized: bool,
-}
-
-pub(crate) fn strongest(mut influences: Vec<(u16, f32)>) -> Option<Skinned> {
-    influences.retain(|&(_, weight)| weight > 0.0);
-    influences.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let total: f32 = influences.iter().map(|&(_, weight)| weight).sum();
-    let kept: f32 = influences.iter().take(INFLUENCES).map(|&(_, weight)| weight).sum();
-    if kept <= 0.0 {
-        return None;
-    }
-    let mut skinned = Skinned {
-        joints: [0; INFLUENCES],
-        weights: [0.0; INFLUENCES],
-        dropped: (total - kept) / total,
-        renormalized: (total - 1.0).abs() > WEIGHT_SUM_TOLERANCE,
-    };
-    for (slot, &(joint, weight)) in influences.iter().take(INFLUENCES).enumerate() {
-        skinned.joints[slot] = joint;
-        skinned.weights[slot] = weight / kept;
-    }
-    Some(skinned)
-}
 
 #[derive(Default)]
 pub(crate) struct SkinTally {
     pub unweighted: usize,
-    pub clipped: usize,
     pub renormalized: usize,
-    pub dropped: f32,
 }
 
 impl SkinTally {
-    pub(crate) fn push(&mut self, skinned: Option<Skinned>) -> ([u16; INFLUENCES], [f32; INFLUENCES]) {
-        let Some(skinned) = skinned else {
+    pub(crate) fn push(&mut self, mut row: Vec<(u16, f32)>) -> Vec<(u16, f32)> {
+        row.retain(|x| x.1 > 0.);
+        row.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let total: f32 = row.iter().map(|x| x.1).sum();
+        if total <= 0. {
             self.unweighted += 1;
-            return ([0; INFLUENCES], [1.0, 0.0, 0.0, 0.0]);
-        };
-        self.renormalized += usize::from(skinned.renormalized);
-        if skinned.dropped > 0.0 {
-            self.clipped += 1;
-            self.dropped += skinned.dropped;
+            return vec![(0, 1.)];
         }
-        (skinned.joints, skinned.weights)
+        self.renormalized += usize::from((total - 1.).abs() > WEIGHT_SUM_TOLERANCE);
+        for (_, weight) in &mut row {
+            *weight /= total;
+        }
+        row
     }
 
     pub(crate) fn report(&self, owner: &str, report: &mut Report) {
@@ -388,16 +359,6 @@ impl SkinTally {
             report.losses.push(format!(
                 "{owner}: {} vertices had weights that did not sum to 1 (or weight on missing bones); renormalized",
                 self.renormalized
-            ));
-        }
-        if self.clipped > 0 {
-            #[allow(clippy::cast_precision_loss)]
-            let mean_over = self.clipped as f32;
-            report.losses.push(format!(
-                "{owner}: {} vertices have more than {INFLUENCES} influences; kept the strongest {INFLUENCES} and \
-                 renormalized (mean dropped weight {:.4})",
-                self.clipped,
-                self.dropped / mean_over
             ));
         }
     }

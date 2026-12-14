@@ -42,8 +42,8 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
         Field::Points(rows) => bytes(rows),
         Field::Uvs(rows) => bytes(rows),
         Field::Indices(rows) => bytes(rows),
-        Field::Joints(rows) => bytes(rows),
-        Field::Weights(rows) => bytes(rows),
+        Field::Joints(rows) => bytes(&rows.values),
+        Field::Weights(rows) => bytes(&rows.values),
         Field::Attribute(attribute) => {
             let mut bits = format!("{:?} {:?} {} ", attribute.level, attribute.carry, attribute.width).into_bytes();
             match &attribute.values {

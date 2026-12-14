@@ -71,7 +71,7 @@ rim, neck_to_world = body.neck(longer)
 - Keep local edits in `handles` to replay them after a form change. Rebuild before external edits or assembly. `generate` creates a new body and does not carry attachments, downstream sculpt layers or a face. Inspect extreme combinations with `kata.intersecting_faces` and render several views.
 - [Offline fitting](examples/fit_body.py) uses SciPy in a separate authoring environment. Run `kata.annotate` on the input, select skin only, ground the feet and center the hip midpoint on the Y axis. Supply the joint lengths and a starting form to `fit(skin, form, partial=True)` for incomplete observations. The solver fits mirrored construction handles against triangles, smooths across neighboring rows and reports local collision backoff. Save its first return value as a local JSON preset. Replay uses Kata and NumPy alone.
 - The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries. Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them.
-- [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Compare held-out skin samples with `skin_report`.
+- [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
 ### Shaping the anatomical surface
 
@@ -671,8 +671,10 @@ Each `amount` takes a number, a flat list of values in row order (omit duplicate
 
 ### Lower-level calls
 
+- A skinned `Part` has matching `joints` and `weights` arrays of shape `(N, K)` for any positive K. Use zero weight for unused slots. Native GLB stores as many `JOINTS_n` and `WEIGHTS_n` sets as needed. Posing evaluates the full rows.
+- `kata.skin_compress(ch, "body", poses)` makes a four-slot copy for a runtime. The [receipt](examples/rig/README.md#measuring-four-slot-compression) gives the discarded weight and the displacement in every supplied pose by point ID.
 - `kata.closest_points(ch, "body", points)` and `kata.closest_points(positions, faces, points)` return NumPy columns keyed by `face`, `barycentric`, `point`, `distance` and `signed_distance`. A closed outward-wound surface gives negative distances inside, including across duplicated seam vertices. Unknown signs use NaN in Python and null in JSON.
-- `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garments store this column in `attributes["_DROPPED_WEIGHT"]`.
+- `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garment shells and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
 - `kata.merge_weights(joints, weights)` combines repeated slots in order, preserving total mass. `kata.limit_weights` and `kata.pack_weights` accept four-slot and dense weights respectively.
 - `kata.profile(value, count)` expands a scalar or checks a list. `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
 

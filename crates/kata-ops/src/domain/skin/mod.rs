@@ -1,4 +1,5 @@
 mod bends;
+mod compress;
 mod fit;
 mod paint;
 mod report;
@@ -44,7 +45,7 @@ pub const LIMIT_WEIGHTS: OpSpec = op(
 
 pub const PACK_WEIGHTS: OpSpec = op(
     "pack_weights",
-    "Dense weights (N, joints) to the (N, 4) joints and weights a part holds, the way limit_weights does",
+    "Dense weights (N, joints) to (N, 4) runtime joints and weights, the way limit_weights does",
     &[
         param("dense", "one column per joint, (N, J)")
             .of(Ty::Array("float32", &["N", "J"]))
@@ -140,7 +141,11 @@ const POINTS: Param = param("points", "query points (N, 3), a JSON file in the C
 const REGION: Param = param("region", "optional named face region in path; None uses all triangles")
     .of(Ty::Str)
     .optional();
-const SKIN: Ty = Ty::Map(&Ty::Array("any", &["N"]));
+const SKIN: Ty = Ty::Map(&Ty::Union(&[
+    Ty::Array("uint16", &["N", "4"]),
+    Ty::Array("float32", &["N", "4"]),
+    Ty::Array("float32", &["N"]),
+]));
 
 pub const CLOSEST: OpSpec = op(
     "closest_points",
@@ -158,7 +163,7 @@ pub const CLOSEST: OpSpec = op(
     ],
     &[],
 )
-.returns(SKIN)
+.returns(Ty::Map(&Ty::Array("any", &["N"])))
 .errors(&["invalid_input", "unknown_part"]);
 
 pub const TRANSFER: OpSpec = op(
@@ -192,8 +197,8 @@ pub const MERGE: OpSpec = op(
 
 pub const BLEND: OpSpec = op(
     "blend_weights",
-    "Merge, limit and normalize arbitrary-length rows. Return joints, weights and dropped mass (1 for an unweighted \
-     row).",
+    "Merge, limit and normalize arbitrary-length rows. Return joints and weights (N, 4) and dropped mass (N,). \
+     Unweighted rows report 1.",
     &[
         param("joints", "joint indices per vertex")
             .of(Ty::Array("uint16", &["N", "K"]))
@@ -205,7 +210,7 @@ pub const BLEND: OpSpec = op(
     ],
     &[],
 )
-.returns(Ty::Map(&Ty::Array("any", &["N", "4"])))
+.returns(SKIN)
 .errors(&["invalid_input"]);
 pub fn transfer_weights(
     tree: &PartTree,
@@ -269,11 +274,13 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "skin weights, sampled fitting, pose correctives and deformation checks",
     replays: &[
         Replay::new(paint::SPEC.name, call),
+        Replay::new(compress::SPEC.name, call),
         Replay::new(samples::FIT.name, samples::replay),
         Replay::new(samples::CORRECT.name, samples::replay),
     ],
     ops: &[
         crate::Op::new(report::SPEC, report::run_report),
+        crate::Op::new(compress::SPEC, compress::run_compress),
         crate::Op::new(paint::SPEC, paint::run_paint),
         crate::Op::new(samples::FIT, samples::run_fit),
         crate::Op::new(samples::CORRECT, samples::run_correctives),

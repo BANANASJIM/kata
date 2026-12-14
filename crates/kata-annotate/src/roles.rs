@@ -59,7 +59,7 @@ fn dominant(mesh: &Mesh) -> Option<Vec<usize>> {
         joints
             .iter()
             .zip(weights.iter())
-            .map(|(&joints, &weights)| kata_kernel::weights::dominant(joints, weights).0)
+            .map(|(joints, weights)| kata_kernel::weights::dominant(joints, weights).0)
             .collect(),
     )
 }

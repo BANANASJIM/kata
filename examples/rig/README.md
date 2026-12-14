@@ -43,6 +43,21 @@ baked = kata.skin_correctives(paint, path, samples)
 
 Choose a short candidate list for each joint. The solver minimizes stacked squared positional error plus squared `prior_m` times squared distance to existing weights. It searches all supports up to four joints and enforces nonnegative unit sums. Cost grows with the number of subsets. For a partial fit, initialize weights first and pass `region`. Seam copies share the fitted row. Inspect `fit.receipt["errors_m"]` by sample and vertex. Sparse paint replaces whole rows by stable point ID. Revising a fit replays paint and recomputes downstream corrective targets. Dense sample replay checks point ID order.
 
+### Measuring four-slot compression
+
+Use matching `(vertex count, influence count)` arrays in `Part` and `Part.replace`. The joint column is uint16 and the weight column float32. Pad shorter rows with zeros. Painting can widen the arrays. The native GLB stores each group of four slots in a numbered pair of skin attributes and records the original width when the last group needs padding. Check whether the target player uses every set.
+
+For a player that consumes one set, measure the cost with representative poses before exporting. A wider prior for the four-slot solver `skin_fit` also needs this explicit step.
+
+```python
+packed = kata.skin_compress(c, path, poses)
+for frame in packed.receipt["pose_errors"]:
+    print(frame["name"], frame["p95_m"], frame["max_m"], frame["worst_point_id"])
+packed.value.save("runtime.glb")
+```
+
+The input stays intact. For each vertex, repeated joints are combined, the largest `limit` weights are retained (default four, ties favor lower joint indices), and the survivors are normalized. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` in the receipt for original and discarded mass before normalization. Each frame has `errors_m` in the same order. Both skins see the same posed skeleton and morphs. These distances isolate compression from the error against a tissue solve. Use `revise` on the recorded step to change poses or limit.
+
 ### Reducing folds in a weight-only rig
 
 Independent point fits can introduce abrupt changes in error across short edges. To penalize those changes, pass a `strain` mapping to `skin_fit`. Keep the target poses and candidates unchanged when comparing the two fits.

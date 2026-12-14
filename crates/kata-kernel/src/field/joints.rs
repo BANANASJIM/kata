@@ -89,7 +89,7 @@ pub(super) fn skin(tree: &PartTree, edited: &PartTree, field: &Field, worlds: &[
             }
             let p = Vec3::from(mesh.positions[v]);
             let delta = Vec3::from(positions[v]) - p;
-            for (j, w) in joints[v].into_iter().zip(weights[v]) {
+            for (&j, &w) in joints[v].iter().zip(&weights[v]) {
                 if w > 0.0 {
                     let j = usize::from(j);
                     let r2 = p.distance_squared(worlds[j].w_axis.truncate());

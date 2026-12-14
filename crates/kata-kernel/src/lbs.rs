@@ -3,20 +3,24 @@ use glam::Mat4;
 use kata_model::{Column, Mesh};
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-#[repr(C)]
-struct Input {
-    value: [f32; 4],
-    joints: [u32; 4],
-    weights: [f32; 4],
+pub const INFLUENCE: &str = "struct Influence { joint:u32, weight:f32 }";
+pub fn entries(j: &kata_model::SkinRows<u16>, v: &kata_model::SkinRows<f32>) -> Vec<[u32; 2]> {
+    j.values
+        .iter()
+        .zip(v.values.iter())
+        .map(|(&joint, &weight)| [u32::from(joint), weight.to_bits()])
+        .collect()
 }
-
 fn program() -> Result<&'static Program, String> {
     static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
     CACHE
         .get_or_init(|| {
             Program::new(
-                &[&format!("const EPSILON = {}f;", f32::EPSILON), include_str!("lbs.wgsl")],
+                &[
+                    INFLUENCE,
+                    &format!("const EPSILON = {}f;", f32::EPSILON),
+                    include_str!("lbs.wgsl"),
+                ],
                 &["skin", "pull", "morph"],
             )
         })
@@ -35,21 +39,19 @@ fn transform(
         return Ok(Column::default());
     }
     let ctx = gpu::context()?;
-    let rigged = mesh.joints.is_some() && mesh.weights.is_some();
-    let rows: Vec<_> = values
-        .iter()
-        .enumerate()
-        .map(|(i, &[x, y, z])| Input {
-            value: [x, y, z, w],
-            joints: mesh.joints.as_ref().map_or([0; 4], |j| j[i].map(u32::from)),
-            weights: mesh.weights.as_ref().map_or([1., 0., 0., 0.], |v| v[i]),
-        })
-        .collect();
+    let rows: Vec<_> = values.iter().map(|&[x, y, z]| [x, y, z, w]).collect();
     let input = ctx.upload(&rows)?;
-    let transforms = if rigged { matrices } else { &[Mat4::IDENTITY] };
+    let (transforms, skin) = if let (Some(j), Some(v)) = (&mesh.joints, &mesh.weights) {
+        (matrices, ctx.upload(&entries(j, v))?)
+    } else {
+        (
+            &[Mat4::IDENTITY][..],
+            ctx.upload(&vec![[0u32, 1f32.to_bits()]; values.len()])?,
+        )
+    };
     let palette = ctx.upload(&transforms.iter().map(Mat4::to_cols_array).collect::<Vec<_>>())?;
     let out = ctx.array::<[f32; 4]>(rows.len())?;
-    let mut bindings = vec![(0, &input), (1, &palette), (2, &out)];
+    let mut bindings = vec![(0, &input), (1, &palette), (2, &out), (5, &skin)];
     let goal;
     let kernel = if let Some(data) = goals {
         goal = ctx.upload(data)?;

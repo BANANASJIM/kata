@@ -164,7 +164,13 @@ fn optics_turn_with_the_eyes_and_the_rest_follows_the_face() {
     let joints = |role: &str| mesh(&tree, role).joints.as_ref().expect("skin")[0][0];
     assert_eq!((joints("iris"), joints("sclera"), joints("lashes")), (1, 1, 0));
     let iris = mesh(&tree, "iris");
-    let right = iris.joints.as_ref().expect("skin").last().expect("a vertex")[0];
+    let right = iris
+        .joints
+        .as_ref()
+        .expect("skin")
+        .iter()
+        .next_back()
+        .expect("a vertex")[0];
     assert_eq!(right, 2);
     for (side, _) in super::opening::SIDES {
         for key in super::motion::yaw_controls(side)

@@ -6,11 +6,11 @@ pub mod seat;
 use blend::{Blend, Sample};
 use glam::Vec3;
 use kata_kernel::surface::{attachments, offset};
-use kata_kernel::weights::{INFLUENCES, interpolate, pack_row};
+use kata_kernel::weights::{self, interpolate};
 use kata_lib::panels::{Boundary, Layout, Panel, sheets};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
-use kata_model::{Attribute, DROPPED_WEIGHT, Mesh, SemanticPath};
+use kata_model::{Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -166,9 +166,7 @@ fn bind(
         mesh.attributes.extend(attachments(&anchors, &offsets));
     }
     if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() {
-        let mut joints = Vec::new();
-        let mut weights = Vec::new();
-        let mut dropped = Vec::new();
+        let mut skin = Vec::with_capacity(mesh.positions.len());
         for (i, &point) in mesh.positions.iter().enumerate() {
             let mut influences = if let Some((body, _)) = target
                 && body.weights.is_some()
@@ -188,15 +186,9 @@ fn bind(
                     .apply(&sample, &mut influences)
                     .map_err(|e| format!("vertex {i}: {e}"))?;
             }
-            let result = pack_row(influences, INFLUENCES).map_err(|e| e.to_string())?;
-            joints.push(result.joints);
-            weights.push(result.weights);
-            dropped.push(result.dropped);
+            skin.push(weights::normalized(influences.into_iter()));
         }
-        mesh.joints = Some(joints.into());
-        mesh.weights = Some(weights.into());
-        mesh.attributes
-            .insert(DROPPED_WEIGHT.into(), Attribute::floats(1, dropped));
+        weights::bind(mesh, skin);
     }
     Ok(())
 }

@@ -214,13 +214,14 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
     let data = eyes[0].t;
     if role == "sclera" {
         // The limbus turns with the globe. Anchor the periphery inside the socket.
-        let joints = std::sync::Arc::make_mut(mesh.joints.as_mut().expect("eye skin"));
-        let weights = std::sync::Arc::make_mut(mesh.weights.as_mut().expect("eye skin"));
-        for (i, (j, w)) in joints.iter_mut().zip(weights).enumerate() {
+        let joints = mesh.joints.as_mut().expect("eye skin").iter_mut();
+        let weights = mesh.weights.as_mut().expect("eye skin").iter_mut();
+        for (i, (j, w)) in joints.zip(weights).enumerate() {
             let row = (i % (n / 2)) / data.disk.iris[0];
             let t = row as f32 / data.socket.rows as f32;
             j[1] = head;
-            *w = [1. - t, t, 0., 0.];
+            w.fill(0.);
+            w[..2].copy_from_slice(&[1. - t, t]);
         }
     }
     for (i, eye) in eyes.iter().enumerate() {

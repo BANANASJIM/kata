@@ -6,8 +6,7 @@ use kata_model::{Column, Material, Mesh, Morph, PartTree, Pbr, Report, Skeleton,
 use ufbx::{Matrix, Vec3};
 
 use crate::import::{
-    Error, FULL_ROUGH, NO_METAL, Names, SkinTally, Textures, check_joints, count_loss, input, strongest, translucent,
-    unique_path,
+    Error, FULL_ROUGH, NO_METAL, Names, SkinTally, Textures, check_joints, count_loss, input, translucent, unique_path,
 };
 
 const FORMAT: &str = "FBX";
@@ -431,7 +430,7 @@ fn rigid_joint(node: &ufbx::Node, joints: &Joints, report: &mut Report) -> Optio
     None
 }
 
-fn rigid_columns(joint: u16, count: usize) -> (Column<[u16; 4]>, Column<[f32; 4]>) {
+fn rigid_columns(joint: u16, count: usize) -> kata_model::SkinColumns {
     (
         vec![[joint, 0, 0, 0]; count].into(),
         vec![[1.0, 0.0, 0.0, 0.0]; count].into(),
@@ -443,9 +442,9 @@ fn skin_columns(
     corners: &Corners,
     joints: &Joints,
     tally: &mut SkinTally,
-) -> (Column<[u16; 4]>, Column<[f32; 4]>) {
+) -> kata_model::SkinColumns {
     let all_weights: &[ufbx::SkinWeight] = &skin.weights;
-    let (slots, weights): (Vec<_>, Vec<_>) = corners
+    let rows = corners
         .keys
         .iter()
         .map(|&(point, _)| {
@@ -460,10 +459,10 @@ fn skin_columns(
                     Some((joint, weight.weight as f32))
                 })
                 .collect();
-            tally.push(strongest(influences))
+            tally.push(influences)
         })
-        .unzip();
-    (slots.into(), weights.into())
+        .collect();
+    kata_model::skin_columns(rows, 4)
 }
 
 fn read_mesh(

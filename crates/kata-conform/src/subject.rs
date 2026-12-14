@@ -274,7 +274,7 @@ impl<'a> Subject<'a> {
 
     pub fn owner_of(&self, mesh: &Mesh, vertex: usize) -> Option<&str> {
         let (joints, weights) = (mesh.joints.as_ref()?, mesh.weights.as_ref()?);
-        let (joint, weight) = kata_kernel::weights::dominant(joints[vertex], weights[vertex]);
+        let (joint, weight) = kata_kernel::weights::dominant(&joints[vertex], &weights[vertex]);
         if weight <= 0.0 {
             return None;
         }

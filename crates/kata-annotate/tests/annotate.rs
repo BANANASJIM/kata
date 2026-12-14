@@ -232,9 +232,12 @@ fn a_part_mostly_on_body_joints_is_skin_even_with_a_few_face_vertices() {
     let skeleton = skeleton(&joints);
     let mut body = strip(&skeleton, "上半身", [0.0, 1.0, 0.1], [0.0, 1.5, 0.1], "Object_1");
     let face = u16::try_from(joints.len() - 1).expect("fits");
-    let mut slots = body.joints.as_deref().expect("skinned").to_vec();
-    slots[0] = [face, 0, 0, 0];
-    body.joints = Some(slots.into());
+    body.joints
+        .as_mut()
+        .expect("skinned")
+        .iter_mut()
+        .next()
+        .expect("first row")[0] = face;
     let (_, report) = annotate(&character(skeleton, vec![("Object_1", body)]), Some("mmd"), false).expect("annotates");
     assert_eq!(role(&report, "Object_1"), "body.skin");
 }

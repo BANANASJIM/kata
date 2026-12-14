@@ -42,6 +42,11 @@ impl Training<'_> {
                 "supply candidate joints, nonnegative prior_m and a limit in 1..={INFLUENCES}"
             ));
         }
+        if mesh.joints.as_ref().is_some_and(|j| j.width > INFLUENCES) {
+            return Err(
+                "skin_fit uses a packed prior. Run skin_compress to measure and reduce the source first".into(),
+            );
+        }
         if let Some(spec) = spec {
             spec.validate()?;
         }
@@ -101,14 +106,14 @@ impl Training<'_> {
             }
         }
         let rows = scene.read::<[u32; 8]>(2)?;
-        let mut joints = mesh
-            .joints
-            .as_ref()
-            .map_or_else(|| vec![[0; 4]; leaders.len()], |j| j.to_vec());
-        let mut weights = mesh
-            .weights
-            .as_ref()
-            .map_or_else(|| vec![[0.; 4]; leaders.len()], |w| w.to_vec());
+        let mut joints = mesh.joints.as_ref().map_or_else(
+            || vec![[0; 4]; leaders.len()],
+            |j| (0..j.len()).map(|i| j.quartet(i, 0)).collect(),
+        );
+        let mut weights = mesh.weights.as_ref().map_or_else(
+            || vec![[0.; 4]; leaders.len()],
+            |w| (0..w.len()).map(|i| w.quartet(i, 0)).collect(),
+        );
         for &i in ids {
             let row = rows[i];
             let pairs = row[..4]

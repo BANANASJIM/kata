@@ -157,12 +157,6 @@ pub fn generation_receipt(
                 .losses
                 .push(format!("{path}: {unweighted} vertices found no weight on the body"));
         }
-        if dropped > 0.0 {
-            receipt.losses.push(format!(
-                "{path}: weight {dropped} beyond four joints dropped (per vertex in {})",
-                kata_model::DROPPED_WEIGHT
-            ));
-        }
         receipt = receipt.with("skin", json!({"unweighted": unweighted, "dropped": dropped}));
     }
     Ok(receipt)

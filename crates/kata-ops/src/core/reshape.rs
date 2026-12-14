@@ -297,7 +297,7 @@ fn skinned(tree: &PartTree, mesh: &Mesh, vertices: &[usize]) -> BTreeSet<String>
     };
     vertices
         .iter()
-        .flat_map(|&v| joints[v].into_iter().zip(weights[v]))
+        .flat_map(|&v| joints[v].iter().copied().zip(weights[v].iter().copied()))
         .filter(|&(_, weight)| weight > 0.0)
         .map(|(joint, _)| skeleton.names[usize::from(joint)].clone())
         .collect()

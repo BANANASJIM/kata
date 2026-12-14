@@ -7,9 +7,11 @@ mod normals;
 mod path;
 pub mod recipe;
 mod registry;
+mod skin;
 pub mod source;
 pub mod standard;
 mod stats;
+pub use skin::{SkinColumns, SkinRows, skin_columns};
 mod toon;
 mod validate;
 
@@ -67,8 +69,8 @@ pub struct Mesh {
     pub face_ids: Option<Column<u64>>,
     pub normals: Option<Column<[f32; 3]>>,
     pub uvs: Option<Column<[f32; 2]>>,
-    pub joints: Option<Column<[u16; 4]>>,
-    pub weights: Option<Column<[f32; 4]>>,
+    pub joints: Option<SkinRows<u16>>,
+    pub weights: Option<SkinRows<f32>>,
     pub attributes: BTreeMap<String, Attribute>,
     pub morphs: Vec<(String, Morph)>,
     pub regions: BTreeMap<String, Column<u32>>,
