@@ -10,8 +10,9 @@ use crate::{Error, input};
 pub const PICK: OpSpec = op(
     "pick",
     "Read the visible surface of an existing render. hits follows pixels in order, each null on background or \
-     {path, anchor: {face, barycentric}, point, normal}. Point (m) and normal are in the rendered pose. Use anchor \
-     on the rest mesh. faces maps each part to the sorted visible triangles under the pixels and rectangle together. \
+     {path, anchor: {face, barycentric}, face_id, point_ids, point, normal}. face_id is the stable ID of the polygon \
+     holding the anchor's triangle and point_ids those of its three corners' points. Point (m) and normal are in the \
+     rendered pose. Use anchor on the rest mesh. faces maps each part to the sorted visible triangles under the pixels and rectangle together. \
      Window coordinates start at the top left of the returned image, including after crop",
     &[
         param("render", "a render, even if only color was requested").of(Ty::Value("Render")),

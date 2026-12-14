@@ -49,14 +49,14 @@ def test_a_quad_cage_round_trips_bit_identically(tmp_path: Path) -> None:
     again, report = kata.load(first)
     assert (report.defaults, report.losses) == ([], [])
     assert unchanged(kata.diff(character, again))
-    assert again.part("head.face").point_ids.tolist() == part.point_ids.tolist()  # type: ignore[union-attr]
+    assert again.part("head.face").point_ids.tolist() == part.point_ids.tolist()
     again.save(second)
     assert first.read_bytes() == second.read_bytes()
 
 
 def test_triangle_parts_are_their_own_polygons() -> None:
     face = humanoid().part("head.face")
-    assert (face.polygon_sizes, face.point_ids) == (None, None)
+    assert face.polygon_sizes is None
     assert face.polygon_corners.tolist() == face.indices.ravel().tolist()
 
 
@@ -68,7 +68,7 @@ def test_export_triangulates_and_lists_the_loss() -> None:
     (note,) = notes
     assert note.split("; ")[2:] == [
         "polygon_sizes: 1 polygons (1 with over 3 corners) written as their 2 triangles",
-        "point_ids (which vertices are seam copies of one point)",
+        "point_ids (point IDs, shared by seam copies of one point)",
     ]
 
 

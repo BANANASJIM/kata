@@ -42,7 +42,8 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
         Field::Joints(rows) => bytes(rows),
         Field::Weights(rows) => bytes(rows),
         Field::Attribute(attribute) => bytes(&attribute.values),
-        Field::Faces(rows) | Field::Sizes(rows) | Field::Ids(rows) => bytes(rows),
+        Field::Faces(rows) | Field::Sizes(rows) => bytes(rows),
+        Field::PointIds(rows) | Field::FaceIds(rows) => bytes(rows),
         Field::Anchor(anchor) => {
             let words = [
                 anchor.face,

@@ -136,6 +136,7 @@ class Part:
         *,
         polygon_sizes: ArrayLike | None = None,
         point_ids: ArrayLike | None = None,
+        face_ids: ArrayLike | None = None,
         normals: ArrayLike | None = None,
         uvs: ArrayLike | None = None,
         joints: ArrayLike | None = None,
@@ -155,6 +156,7 @@ class Part:
         indices: ArrayLike = ...,
         polygon_sizes: ArrayLike | None = ...,
         point_ids: ArrayLike | None = ...,
+        face_ids: ArrayLike | None = ...,
         normals: ArrayLike | None = ...,
         uvs: ArrayLike | None = ...,
         joints: ArrayLike | None = ...,
@@ -174,7 +176,9 @@ class Part:
     @property
     def polygon_sizes(self) -> NDArray[np.uint32] | None: ...
     @property
-    def point_ids(self) -> NDArray[np.uint32] | None: ...
+    def point_ids(self) -> NDArray[np.uint64]: ...
+    @property
+    def face_ids(self) -> NDArray[np.uint64]: ...
     @property
     def polygon_corners(self) -> NDArray[np.uint32]: ...
     @property

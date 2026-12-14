@@ -5,13 +5,32 @@ use serde::Serialize;
 
 use crate::Render;
 
-pub type Surface = (Column<[f32; 3]>, Column<[u32; 3]>);
+#[derive(Clone, Debug)]
+pub struct Surface {
+    points: Column<[f32; 3]>,
+    indices: Column<[u32; 3]>,
+    point_ids: Column<u64>,
+    triangle_face_ids: Column<u64>,
+}
 
 pub fn surfaces(scene: &crate::Scene) -> Vec<Surface> {
     scene
         .shown
         .iter()
-        .map(|part| (part.points.clone(), part.mesh.indices.clone()))
+        .map(|part| {
+            let faces = part.mesh.face_keys();
+            Surface {
+                points: part.points.clone(),
+                indices: part.mesh.indices.clone(),
+                point_ids: part.mesh.point_keys().into(),
+                triangle_face_ids: part
+                    .mesh
+                    .triangle_polygons()
+                    .into_iter()
+                    .map(|face| faces[face as usize])
+                    .collect(),
+            }
+        })
         .collect()
 }
 
@@ -19,6 +38,8 @@ pub fn surfaces(scene: &crate::Scene) -> Vec<Surface> {
 pub struct SurfaceHit<'a> {
     pub path: &'a SemanticPath,
     pub anchor: Anchor,
+    pub face_id: u64,
+    pub point_ids: [u64; 3],
     pub point: [f32; 3],
     pub normal: [f32; 3],
 }
@@ -36,8 +57,9 @@ impl Render {
         let [part, face] = self.id[index];
         let part = usize::try_from(part).ok()?;
         let face = u32::try_from(face).ok()?;
-        let (points, indices) = &self.surfaces[part];
-        let [a, b, c] = indices[face as usize].map(|v| Vec3::from(points[v as usize]).as_dvec3());
+        let surface = &self.surfaces[part];
+        let corners = surface.indices[face as usize];
+        let [a, b, c] = corners.map(|v| Vec3::from(surface.points[v as usize]).as_dvec3());
         let point = self.camera.unproject(pixel.map(|v| v as f32 + 0.5), self.depth[index]);
         let sample = Vec3::from(point).as_dvec3();
         // Project along the camera ray onto the exact triangle, removing depth quantization.
@@ -57,6 +79,8 @@ impl Render {
         Some(SurfaceHit {
             path: &self.parts[part],
             anchor: Anchor { face, barycentric },
+            face_id: surface.triangle_face_ids[face as usize],
+            point_ids: corners.map(|v| surface.point_ids[v as usize]),
             point: ((a * weights[0] + b * weights[1] + c * weights[2]) / sum)
                 .as_vec3()
                 .to_array(),

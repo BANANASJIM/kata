@@ -200,7 +200,7 @@ pub fn vrm(
         &mut manifest,
         Kind::Dropped,
         "node extras",
-        "Kata paths, regions, landmarks, polygons, point ids, layers and sources live in node extras; node names keep \
+        "Kata paths, regions, landmarks, polygons, element IDs, layers and sources live in node extras; node names keep \
          the part paths",
     );
     mtoon::write(materials, &mut built, &mut manifest)?;
@@ -657,7 +657,10 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
             ));
         }
         if mesh.point_ids.take().is_some() {
-            notes.push("point_ids (which vertices are seam copies of one point)".into());
+            notes.push("point_ids (point IDs, shared by seam copies of one point)".into());
+        }
+        if mesh.face_ids.take().is_some() {
+            notes.push("face_ids (polygon IDs)".into());
         }
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));

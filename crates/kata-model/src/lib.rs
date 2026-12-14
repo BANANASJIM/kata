@@ -1,4 +1,5 @@
 mod contract;
+mod ids;
 mod material;
 mod path;
 mod registry;
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 pub use contract::{
     CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
 };
+pub use ids::element_id;
 pub use material::{
     AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
 };
@@ -50,8 +52,10 @@ pub struct Mesh {
     pub indices: Column<[u32; 3]>,
     /// Corners of each polygon; polygon `i` is the next `n - 2` triangles, fanned from its first corner.
     pub polygon_sizes: Option<Column<u32>>,
-    /// The point each vertex is a copy of; copies split at seams share one.
-    pub point_ids: Option<Column<u32>>,
+    /// The stable ID of each vertex's point; copies split at seams share one. Derived from row numbers when absent.
+    pub point_ids: Option<Column<u64>>,
+    /// The stable ID of each polygon. Derived from polygon numbers when absent.
+    pub face_ids: Option<Column<u64>>,
     pub normals: Option<Column<[f32; 3]>>,
     pub uvs: Option<Column<[f32; 2]>>,
     pub joints: Option<Column<[u16; 4]>>,
@@ -242,8 +246,12 @@ pub struct KataExtras {
     pub landmarks: BTreeMap<String, Anchor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub polygon_sizes: Option<Column<u32>>,
+    /// Buffer view of the little-endian u64 point IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub point_ids: Option<Column<u32>>,
+    pub point_ids: Option<usize>,
+    /// Buffer view of the little-endian u64 face IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_ids: Option<usize>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

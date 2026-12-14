@@ -29,6 +29,9 @@ def test_pick_uses_the_drawn_triangle_and_window_even_with_only_color(projection
     [hit] = picked["hits"]
     assert hit["path"] == "front"
     assert picked["faces"] == {"front": [0]}
+    front = ch.part("front")
+    assert hit["face_id"] == front.face_ids[0]
+    assert hit["point_ids"] == front.point_ids[front.indices[0]].tolist()
     anchor = hit["anchor"]
     posed = kata.pose(ch, pose).part("front")
     point = anchor["barycentric"] @ posed.positions[posed.indices[anchor["face"]]]

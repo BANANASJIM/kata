@@ -209,7 +209,8 @@ fn a_polygon_cage_round_trips_bit_identically() {
     let face = tree.parts.get_mut(&path("head.face")).expect("face");
     face.indices = [[0, 1, 3], [0, 3, 2]].into();
     face.polygon_sizes = Some([4].into());
-    face.point_ids = Some([3, 0, 1, 2].into());
+    face.point_ids = Some([3, 0, u64::MAX, 2].into());
+    face.face_ids = Some([1 << 63].into());
     face.validate().expect("valid cage");
     let bytes = gltf::write(&tree).expect("write");
     let (back, report) = gltf::read(&bytes, None).expect("read");

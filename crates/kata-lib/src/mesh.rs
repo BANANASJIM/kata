@@ -129,7 +129,7 @@ impl<T: Pod, const N: usize> Bits for [T; N] {
     }
 }
 
-impl Bits for u32 {
+impl Bits for u64 {
     fn bits(&self) -> &[u8] {
         bytemuck::bytes_of(self)
     }

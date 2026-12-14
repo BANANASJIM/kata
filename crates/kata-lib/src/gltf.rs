@@ -144,7 +144,8 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 part.regions.clone_from(&kata.regions);
                 part.landmarks.clone_from(&kata.landmarks);
                 part.polygon_sizes.clone_from(&kata.polygon_sizes);
-                part.point_ids.clone_from(&kata.point_ids);
+                part.point_ids = kata.point_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
+                part.face_ids = kata.face_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
             }
             tree.parts.insert(path, part);
         }
@@ -1060,7 +1061,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
     let mut meshes = Vec::new();
     let mut part_nodes = BTreeMap::new();
     for (path, mesh) in &tree.parts {
-        let mut node = json!({"name": path, "mesh": meshes.len(), "extras": node_extras(path, mesh)?});
+        let mut node = json!({"name": path, "mesh": meshes.len(), "extras": node_extras(path, mesh, &mut out)?});
         if mesh.joints.is_some() && !skins.is_empty() {
             node["skin"] = json!(0);
         }
@@ -1142,7 +1143,28 @@ fn file_extras(tree: &PartTree) -> Option<FileExtras> {
     }
 }
 
-fn node_extras(path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
+fn ids(document: &Document, buffers: &[gltf::buffer::Data], view: usize) -> Result<Column<u64>, Error> {
+    let view = document
+        .views()
+        .nth(view)
+        .ok_or_else(|| Error::Unsupported(format!("Kata extras name buffer view {view}, which does not exist")))?;
+    let bytes = &buffers[view.buffer().index()][view.offset()..view.offset() + view.length()];
+    if !bytes.len().is_multiple_of(8) {
+        return Err(Error::Unsupported(format!(
+            "buffer view {} holds {} bytes; element IDs take 8 each",
+            view.index(),
+            bytes.len()
+        )));
+    }
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&id| u64::from_le_bytes(id))
+        .collect())
+}
+
+fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> Result<Value, Error> {
     Ok(serde_json::to_value(Extras {
         kata: Some(KataExtras {
             schema: EXTRAS_SCHEMA,
@@ -1152,7 +1174,8 @@ fn node_extras(path: &SemanticPath, mesh: &Mesh) -> Result<Value, Error> {
             regions: mesh.regions.clone(),
             landmarks: mesh.landmarks.clone(),
             polygon_sizes: mesh.polygon_sizes.clone(),
-            point_ids: mesh.point_ids.clone(),
+            point_ids: mesh.point_ids.as_deref().map(|ids| out.ids(ids)),
+            face_ids: mesh.face_ids.as_deref().map(|ids| out.ids(ids)),
         }),
     })?)
 }
@@ -1171,6 +1194,11 @@ impl Out {
             .push(json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()}));
         self.bin.extend_from_slice(bytes);
         self.views.len() - 1
+    }
+
+    fn ids(&mut self, ids: &[u64]) -> usize {
+        let bytes: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        self.view(&bytes)
     }
 
     fn push<T: bytemuck::Pod>(&mut self, items: &[T], count: usize, ty: Type, component: ComponentType) -> usize {

@@ -125,9 +125,9 @@ fn optional<T: Element + Copy, const N: usize>(
     (!value.is_none()).then(|| column(value, name, dtype)).transpose()
 }
 
-fn ids(value: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<Column<u32>>> {
+fn ids<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str) -> PyResult<Option<Column<T>>> {
     (!value.is_none())
-        .then(|| Ok(array(value, name, "uint32", &[])?.into()))
+        .then(|| Ok(array(value, name, dtype, &[])?.into()))
         .transpose()
 }
 
@@ -142,11 +142,12 @@ fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, P
         .collect()
 }
 
-const PART_FIELDS: [&str; 15] = [
+const PART_FIELDS: [&str; 16] = [
     "positions",
     "indices",
     "polygon_sizes",
     "point_ids",
+    "face_ids",
     "normals",
     "uvs",
     "joints",
@@ -164,8 +165,9 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
     match field {
         "positions" => mesh.positions = column(value, field, "float32")?,
         "indices" => mesh.indices = column(value, field, "uint32")?,
-        "polygon_sizes" => mesh.polygon_sizes = ids(value, field)?,
-        "point_ids" => mesh.point_ids = ids(value, field)?,
+        "polygon_sizes" => mesh.polygon_sizes = ids(value, field, "uint32")?,
+        "point_ids" => mesh.point_ids = ids(value, field, "uint64")?,
+        "face_ids" => mesh.face_ids = ids(value, field, "uint64")?,
         "normals" => mesh.normals = optional(value, field, "float32")?,
         "uvs" => mesh.uvs = optional(value, field, "float32")?,
         "joints" => mesh.joints = optional(value, field, "uint16")?,
@@ -231,13 +233,14 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
+    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, source=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
         indices: &Bound<'_, PyAny>,
         polygon_sizes: Option<&Bound<'_, PyAny>>,
         point_ids: Option<&Bound<'_, PyAny>>,
+        face_ids: Option<&Bound<'_, PyAny>>,
         normals: Option<&Bound<'_, PyAny>>,
         uvs: Option<&Bound<'_, PyAny>>,
         joints: Option<&Bound<'_, PyAny>>,
@@ -257,6 +260,7 @@ impl Part {
             Some(indices),
             polygon_sizes,
             point_ids,
+            face_ids,
             normals,
             uvs,
             joints,
@@ -284,7 +288,16 @@ impl Part {
         for (field, value) in changes.into_iter().flatten() {
             set(&mut mesh, &field.extract::<String>()?, &value)?;
         }
-        if changes.map_or(Ok(true), |fields| fields.contains("source").map(|given| !given))? {
+        let given = |field: &str| changes.map_or(Ok(false), |fields| fields.contains(field));
+        let ids = (mesh.point_ids.clone(), mesh.face_ids.clone());
+        mesh.drop_stale_ids();
+        if given("point_ids")? {
+            mesh.point_ids = ids.0;
+        }
+        if given("face_ids")? {
+            mesh.face_ids = ids.1;
+        }
+        if !given("source")? {
             kata_ops::invalidate(&self.0, &mut mesh);
         }
         mesh.validate().map_err(kata_ops::input).map_err(error)?;
@@ -308,9 +321,15 @@ impl Part {
     }
 
     #[getter]
-    fn point_ids<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let ids = slf.get().0.point_ids.as_ref();
-        ids.map(|c| view(slf.as_any(), c, &[c.len()])).transpose()
+    fn point_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let ids = self.0.point_keys();
+        owned(py, &ids, &[ids.len()])
+    }
+
+    #[getter]
+    fn face_ids<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let ids = self.0.face_keys();
+        owned(py, &ids, &[ids.len()])
     }
 
     #[getter]

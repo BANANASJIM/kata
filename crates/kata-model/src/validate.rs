@@ -14,7 +14,8 @@ pub enum Field<'a> {
     Attribute(&'a Attribute),
     Faces(&'a [u32]),
     Sizes(&'a [u32]),
-    Ids(&'a [u32]),
+    PointIds(&'a [u64]),
+    FaceIds(&'a [u64]),
     Anchor(&'a Anchor),
     Layer(i32),
     Material(&'a str),
@@ -31,7 +32,8 @@ impl Field<'_> {
             Field::Joints(rows) => json!(rows),
             Field::Weights(rows) => json!(rows),
             Field::Attribute(attribute) => json!(attribute.values.chunks(attribute.width).collect::<Vec<_>>()),
-            Field::Faces(rows) | Field::Sizes(rows) | Field::Ids(rows) => json!(rows),
+            Field::Faces(rows) | Field::Sizes(rows) => json!(rows),
+            Field::PointIds(rows) | Field::FaceIds(rows) => json!(rows),
             Field::Anchor(anchor) => json!(anchor),
             Field::Layer(layer) => json!(layer),
             Field::Material(name) => json!(name),
@@ -46,7 +48,7 @@ impl Field<'_> {
             Field::Uvs(rows) => Some(rows.len()),
             Field::Joints(rows) => Some(rows.len()),
             Field::Weights(rows) => Some(rows.len()),
-            Field::Ids(rows) => Some(rows.len()),
+            Field::PointIds(rows) => Some(rows.len()),
             Field::Attribute(attribute) => Some(attribute.values.len() / attribute.width.max(1)),
             _ => None,
         }
@@ -66,7 +68,10 @@ impl Mesh {
             put("polygon_sizes".into(), Field::Sizes(c));
         }
         if let Some(c) = &self.point_ids {
-            put("point_ids".into(), Field::Ids(c));
+            put("point_ids".into(), Field::PointIds(c));
+        }
+        if let Some(c) = &self.face_ids {
+            put("face_ids".into(), Field::FaceIds(c));
         }
         if let Some(c) = &self.normals {
             put("normals".into(), Field::Points(c));
@@ -134,6 +139,20 @@ impl Mesh {
         }
         if let Some(sizes) = &self.polygon_sizes {
             self.validate_polygons(sizes)?;
+        }
+        if let Some(ids) = &self.face_ids {
+            let polygons = self.polygon_count();
+            if ids.len() != polygons {
+                return Err(format!(
+                    "face_ids has {} rows; there are {polygons} polygons, so it needs {polygons}",
+                    ids.len()
+                ));
+            }
+            let mut sorted = ids.to_vec();
+            sorted.sort_unstable();
+            if let Some([twice, _]) = sorted.windows(2).find(|pair| pair[0] == pair[1]) {
+                return Err(format!("face_ids has {twice} twice; each polygon needs its own ID"));
+            }
         }
         for (name, region) in &self.regions {
             if let Some(&face) = region.iter().find(|&&face| face as usize >= faces) {
