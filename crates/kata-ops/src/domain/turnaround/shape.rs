@@ -180,5 +180,5 @@ pub fn quantile(values: &mut [f32], q: f32) -> Option<f32> {
         return None;
     }
     values.sort_by(f32::total_cmp);
-    Some(values[((values.len() - 1) as f32 * q).round() as usize])
+    Some(kata_model::nearest_rank_quantile(values, q))
 }

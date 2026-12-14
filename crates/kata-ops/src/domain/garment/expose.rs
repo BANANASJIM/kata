@@ -8,18 +8,17 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
-use kata_model::{JSON_TY, OpSpec, PartTree, SemanticPath, Ty};
+use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, SemanticPath, Ty};
 use kata_view::{Lens, Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::review::{BACKEND, SIZE, VIEWS};
+use crate::review::{BACKEND, SIZE, VIEWS, sized, views};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Overrides, Pose, bundled, input, recipe_arg, render_recipe};
+use crate::{Error, Pose, bundled, input, render_recipe};
 
 pub const EXPOSURE: &str = include_str!("../../../../../assets/exposure.json");
 
-const MM: f32 = 1000.0;
 const DIRECTIONS: [[i32; 2]; 8] = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 
 pub const SPEC: OpSpec = op(
@@ -158,7 +157,7 @@ impl<'a> Shot<'a> {
         let area = render
             .depth
             .iter()
-            .map(|&depth| (render.camera.pixel(depth) * MM).powi(2))
+            .map(|&depth| (render.camera.pixel(depth) * MM_PER_M).powi(2))
             .collect();
         Self {
             render,
@@ -317,7 +316,7 @@ impl<'a> Shot<'a> {
                     .map(|(x, y)| y as usize * self.width + x as usize)
                     .take_while(|&at| self.part(at).is_some())
                     .any(|at| {
-                        cover[at] && (self.render.depth[at] - self.render.depth[pixel]) * MM <= enclosed.behind_mm
+                        cover[at] && (self.render.depth[at] - self.render.depth[pixel]) * MM_PER_M <= enclosed.behind_mm
                     })
             })
             .count();
@@ -353,7 +352,7 @@ impl<'a> Shot<'a> {
                     return None;
                 }
                 let at = ny as usize * width + nx as usize;
-                let near = (self.render.depth[at] - self.render.depth[pixel]).abs() * MM < speckle.tolerance_mm;
+                let near = (self.render.depth[at] - self.render.depth[pixel]).abs() * MM_PER_M < speckle.tolerance_mm;
                 self.part(at).filter(|&neighbour| neighbour != part && near)
             };
             let sides = [other(1, 0), other(-1, 0), other(0, 1), other(0, -1)];
@@ -413,15 +412,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     if rules.is_empty() {
         return Err(input("give at least one exposure rule"));
     }
-    let values: Vec<Value> = request.views.map_or_else(
-        || bundle.views.iter().map(|name| json!(name)).collect(),
-        <[Value]>::to_vec,
-    );
-    let overrides = Overrides {
-        size: Some(request.size.unwrap_or(bundle.size)),
-        backend: request.backend,
-        ..Overrides::default()
-    };
+    let overrides = sized(request.size, bundle.size, request.backend);
     let rest = [None];
     let poses: Vec<Option<&Pose>> = request
         .poses
@@ -432,13 +423,11 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         let moved = pose.map(|one| crate::pose(tree, one, None)).transpose()?;
         let tree = moved.as_ref().unwrap_or(tree);
         let positions = crate::evaluate(tree);
-        for (index, value) in values.iter().enumerate() {
-            let mut recipe = recipe_arg(value)?;
+        for (name, mut recipe) in views(request.views, &bundle.views)? {
             recipe.shading = Some(bundle.shading.clone());
             recipe
                 .hide
                 .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-            let name = value.as_str().map_or_else(|| format!("view {index}"), str::to_owned);
             let label = pose.map_or_else(|| name.clone(), |pose| format!("{name}@{}", pose.name));
             let render = render_recipe(tree, recipe, &overrides, None)?;
             let shot = Shot::new(&render);

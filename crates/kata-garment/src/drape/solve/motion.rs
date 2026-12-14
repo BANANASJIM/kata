@@ -29,22 +29,23 @@ pub struct MotionSettings {
 
 impl Default for MotionSettings {
     fn default() -> Self {
+        let cloth = Cloth::default();
         Self {
-            backend: gpu::Backend::Auto,
+            backend: cloth.backend,
             pins: vec![],
             fps: 30.,
             substeps: 4,
-            iterations: 8,
+            iterations: cloth.iterations,
             projection_passes: 6,
             cache_substeps: false,
             clearance: 0.003,
             self_gap: Some(0.001),
             friction: 0.2,
-            gravity: [0., -9.81, 0.],
+            gravity: cloth.gravity,
             damping: 0.97,
-            density: 0.22,
-            stretch: 165.,
-            bend: 0.32,
+            density: cloth.density,
+            stretch: cloth.stretch,
+            bend: cloth.bend,
             guide: 0.,
         }
     }

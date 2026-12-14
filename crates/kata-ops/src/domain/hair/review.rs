@@ -6,7 +6,7 @@ use kata_model::{Attribute, JSON_TY, Mesh, OpSpec, PartTree, Ty};
 use kata_view::{Canvas, Render, Tile};
 use serde_json::{Value, json};
 
-use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, labelled, overrides};
+use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, sized};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Error, bundled, input, part, render_recipe, render_through};
 
@@ -150,13 +150,13 @@ fn strokes(tile: &mut Tile, render: &Render, mesh: &Mesh, positions: &[[f32; 3]]
     let uv = mesh.uvs.as_ref().ok_or_else(missing)?;
     let flow = mesh
         .attributes
-        .get("_HAIR_FLOW")
+        .get(kata_model::HAIR_FLOW)
         .filter(|a| a.width == 2)
         .and_then(Attribute::as_floats)
         .ok_or_else(missing)?;
     let highlight = mesh
         .attributes
-        .get("_HAIR_HIGHLIGHT")
+        .get(kata_model::HAIR_HIGHLIGHT)
         .filter(|a| a.width == 3)
         .and_then(Attribute::as_floats);
     let projected = render.project(positions);
@@ -209,7 +209,7 @@ fn strokes(tile: &mut Tile, render: &Render, mesh: &Mesh, positions: &[[f32; 3]]
 
 pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Result<(Vec<u8>, Value), Error> {
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let options = overrides(request, &bundle);
+    let options = sized(request.size, bundle.size, request.backend);
     let mesh = part(tree, path)?;
     let mut before = Vec::new();
     let mut after = Vec::new();
@@ -226,7 +226,7 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
             })
             .collect::<BTreeMap<_, _>>()
     };
-    for (label, mut recipe) in labelled(request, &bundle)? {
+    for (label, mut recipe) in crate::review::views(request.views, &bundle.views)? {
         match mode {
             "color" => (),
             "clay" | "ids" | "flow" => recipe.shading = Some(bundle.shading.clone()),

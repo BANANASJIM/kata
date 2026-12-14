@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use kata_kernel::Pose;
-use kata_model::{Column, Mapping, PartTree, SemanticPath};
+use kata_model::{Column, HAIR_HIGHLIGHT, Mapping, OUTLINE_NORMAL, PartTree, SHADING_NORMAL, SemanticPath};
 use kata_view::{Backend, Recipe, Render};
 use serde_json::Value;
 
@@ -144,16 +144,12 @@ pub fn render_through(
     let mut normals = kata_kernel::evaluate_normals(tree);
     let mut shaded;
     let tree = if tree.parts.values().any(|m| {
-        ["_HAIR_HIGHLIGHT", "_KATA_OUTLINE_NORMAL", "_KATA_SHADING_NORMAL"]
+        [HAIR_HIGHLIGHT, OUTLINE_NORMAL, SHADING_NORMAL]
             .iter()
             .any(|n| m.attributes.contains_key(*n))
     }) {
         shaded = tree.clone();
-        kata_kernel::skin_directions(
-            &mut shaded,
-            &["_KATA_OUTLINE_NORMAL", "_KATA_SHADING_NORMAL"],
-            &["_HAIR_HIGHLIGHT"],
-        );
+        kata_kernel::skin_directions(&mut shaded, &[OUTLINE_NORMAL, SHADING_NORMAL], &[HAIR_HIGHLIGHT]);
         &shaded
     } else {
         tree

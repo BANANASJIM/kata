@@ -306,7 +306,7 @@ pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<Stri
     let mut mesh = part(tree, path)?.clone();
     let normals = kata_view::smooth_normals(&mesh.positions, &mesh.indices);
     mesh.attributes.insert(
-        "_KATA_OUTLINE_NORMAL".into(),
+        kata_model::OUTLINE_NORMAL.into(),
         Attribute::floats(3, normals.as_flattened()),
     );
     if let Some(widths) = widths {
@@ -328,7 +328,7 @@ pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<Stri
             }
         }
         mesh.attributes
-            .insert("_KATA_OUTLINE_WIDTH".into(), Attribute::floats(1, values));
+            .insert(kata_model::OUTLINE_WIDTH.into(), Attribute::floats(1, values));
     }
     let after = with_part(tree, path, mesh)?;
     Ok(Receipt::new(OUTLINE_NORMALS.name, tree, &after).into_edit(after))

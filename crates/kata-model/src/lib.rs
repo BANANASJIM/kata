@@ -164,6 +164,9 @@ pub const OFFSET: &str = "_OFFSET";
 pub const DROPPED_WEIGHT: &str = "_DROPPED_WEIGHT";
 pub const HAIR_FLOW: &str = "_HAIR_FLOW";
 pub const HAIR_HIGHLIGHT: &str = "_HAIR_HIGHLIGHT";
+pub const OUTLINE_NORMAL: &str = "_KATA_OUTLINE_NORMAL";
+pub const OUTLINE_WIDTH: &str = "_KATA_OUTLINE_WIDTH";
+pub const SHADING_NORMAL: &str = "_KATA_SHADING_NORMAL";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

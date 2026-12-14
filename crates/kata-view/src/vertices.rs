@@ -42,15 +42,16 @@ pub type Vertex = [f32; 23];
 
 pub fn append(out: &mut Vec<Vertex>, part: &Shown, hull: bool) {
     let mesh = part.mesh;
-    let smooth = (hull && !mesh.attributes.contains_key("_KATA_OUTLINE_NORMAL"))
+    let smooth = (hull && !mesh.attributes.contains_key(kata_model::OUTLINE_NORMAL))
         .then(|| smooth_normals(part.points, &mesh.indices));
     for (i, (&p, &n)) in part.points.iter().zip(part.normals.iter()).enumerate() {
         let [x, y, z] = p;
         let [nx, ny, nz] = n;
         let [u0, v0] = mesh.uvs.as_ref().map_or([0.; 2], |uv| uv[i]);
-        let [ax, ay, az] = attr(mesh, "_KATA_SHADING_NORMAL", i).unwrap_or(n);
-        let [dx, dy, dz] = attr(mesh, "_KATA_OUTLINE_NORMAL", i).unwrap_or_else(|| smooth.as_ref().map_or(n, |s| s[i]));
-        let [width] = attr(mesh, "_KATA_OUTLINE_WIDTH", i).unwrap_or([1.]);
+        let [ax, ay, az] = attr(mesh, kata_model::SHADING_NORMAL, i).unwrap_or(n);
+        let [dx, dy, dz] =
+            attr(mesh, kata_model::OUTLINE_NORMAL, i).unwrap_or_else(|| smooth.as_ref().map_or(n, |s| s[i]));
+        let [width] = attr(mesh, kata_model::OUTLINE_WIDTH, i).unwrap_or([1.]);
         let [bias] = attr(mesh, "_KATA_OUTLINE_Z", i).unwrap_or_default();
         let [fu, fv] = attr(mesh, HAIR_FLOW, i).unwrap_or_default();
         let [hx, hy, hz] = attr(mesh, HAIR_HIGHLIGHT, i).unwrap_or_default();

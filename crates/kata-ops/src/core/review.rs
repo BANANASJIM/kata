@@ -230,11 +230,9 @@ fn needed<'a>(request: &Request<'a>, what: &str) -> Result<&'a PartTree, Error> 
         .ok_or_else(|| Error::Input(format!("{what} compares with a reference; give one")))
 }
 
-pub(crate) fn labelled(request: &Request, bundle: &Bundle) -> Result<Vec<(String, kata_view::Recipe)>, Error> {
-    let values: Vec<Value> = request.views.map_or_else(
-        || bundle.views.iter().map(|name| json!(name)).collect(),
-        <[Value]>::to_vec,
-    );
+/// Each view to draw, named as given or by its position when it is a recipe value; None takes the bundled views.
+pub fn views(given: Option<&[Value]>, bundled: &[String]) -> Result<Vec<(String, kata_view::Recipe)>, Error> {
+    let values: Vec<Value> = given.map_or_else(|| bundled.iter().map(|name| json!(name)).collect(), <[Value]>::to_vec);
     values
         .iter()
         .enumerate()
@@ -247,10 +245,12 @@ pub(crate) fn labelled(request: &Request, bundle: &Bundle) -> Result<Vec<(String
         .collect()
 }
 
-pub(crate) fn overrides(request: &Request, bundle: &Bundle) -> Overrides {
+/// The size and backend a review draws with, the size defaulting to the bundled one.
+#[must_use]
+pub fn sized(size: Option<[u32; 2]>, bundled: [u32; 2], backend: Option<Backend>) -> Overrides {
     Overrides {
-        size: Some(request.size.unwrap_or(bundle.size)),
-        backend: request.backend,
+        size: Some(size.unwrap_or(bundled)),
+        backend,
         ..Overrides::default()
     }
 }
@@ -273,7 +273,7 @@ fn shoot(
     request: &Request,
     bundle: &Bundle,
 ) -> Result<Shot, Error> {
-    let overrides = overrides(request, bundle);
+    let overrides = sized(request.size, bundle.size, request.backend);
     let target = render_recipe(reference, recipe.clone(), &overrides, None)?;
     let fit = render_through(tree, recipe.clone(), &overrides, None, Some(&target.camera))?;
     let difference = Difference::new(&target, &fit, &layer_of(request.layers), &bundle.settings)?;
@@ -358,7 +358,7 @@ fn depth_data(shot: &Shot, scale: f32) -> DepthData {
 
 fn first_shot(tree: &PartTree, request: &Request, what: &str, bundle: &Bundle) -> Result<Shot, Error> {
     let reference = needed(request, what)?;
-    let views = labelled(request, bundle)?;
+    let views = views(request.views, &bundle.views)?;
     let (label, recipe) = &views[0];
     shoot(tree, reference, label, recipe, request, bundle)
 }
@@ -396,7 +396,7 @@ pub fn metrics(tree: &PartTree, request: &Request) -> Result<Value, Error> {
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
     let reference = needed(request, "review_metrics")?;
     let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
-    let views = labelled(request, &bundle)?
+    let views = views(request.views, &bundle.views)?
         .iter()
         .map(|(label, recipe)| {
             let shot = shoot(tree, reference, label, recipe, request, &bundle)?;
@@ -417,7 +417,7 @@ fn relief_picture(
     recipe
         .hide
         .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-    let render = render_recipe(tree, recipe, &overrides(request, bundle), None)?;
+    let render = render_recipe(tree, recipe, &sized(request.size, bundle.size, request.backend), None)?;
     let covered: Vec<bool> = render.id.iter().map(|id| id[0] >= 0).collect();
     Ok(kata_view::relief(&render, &covered, &bundle.settings))
 }
@@ -425,7 +425,7 @@ fn relief_picture(
 /// Relief clay of the first view: grazing light and local normal contrast over the geometry pass.
 pub fn relief(tree: &PartTree, request: &Request) -> Result<Vec<u8>, Error> {
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let views = labelled(request, &bundle)?;
+    let views = views(request.views, &bundle.views)?;
     Ok(relief_picture(tree, &views[0].1, request, &bundle)?.png()?)
 }
 
@@ -436,7 +436,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
     let groups = features(request, &bundle);
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
-    for (label, recipe) in labelled(request, &bundle)? {
+    for (label, recipe) in views(request.views, &bundle.views)? {
         tiles.push(relief_picture(tree, &recipe, request, &bundle)?);
         let Some(reference) = request.reference else {
             data.push(json!({"view": label}));
