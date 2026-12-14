@@ -77,7 +77,7 @@ pub fn annotate(tree: &PartTree, hint: Option<&str>, rest: bool) -> Result<(Part
     let joints = work
         .skeleton
         .as_ref()
-        .map(|skeleton| joints::map(skeleton, &tree.mapping, &matcher, map, standard));
+        .map(|skeleton| joints::map(skeleton, &work, &matcher, map, standard));
     let bones = joints.as_ref().map_or_default(|joints| joints.bones.clone());
     let (work, mut facing) = pose::facing(&work, &bones, standard);
     let context = roles::Context {

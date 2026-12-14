@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use kata_model::source::SourceMap;
 use kata_model::standard::Standard;
-use kata_model::{Mapping, Skeleton};
+use kata_model::{PartTree, Skeleton};
 
 use crate::names::{Matcher, leaf};
 use crate::report::{Item, Status};
@@ -26,12 +26,31 @@ fn mapped_above<'a>(standard: &'a Standard, bones: &BTreeMap<String, usize>, nam
     None
 }
 
-pub fn infer(
+fn weighted(tree: &PartTree, count: usize) -> Vec<bool> {
+    let mut out = vec![false; count];
+    for mesh in tree.parts.values() {
+        let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
+            continue;
+        };
+        for (&id, &weight) in joints.values.iter().zip(weights.values.iter()) {
+            if weight > 0.
+                && let Some(used) = out.get_mut(usize::from(id))
+            {
+                *used = true;
+            }
+        }
+    }
+    out
+}
+
+fn infer(
     skeleton: &Skeleton,
     matcher: &Matcher,
     standard: &Standard,
     seed: &BTreeMap<String, usize>,
+    skin: &[bool],
 ) -> BTreeMap<String, (usize, String)> {
+    let pivots = kata_kernel::joint_positions(skeleton);
     let forms: Vec<Vec<String>> = skeleton.names.iter().map(|name| matcher.forms(name)).collect();
     let mut found: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut at = seed.clone();
@@ -44,16 +63,32 @@ pub fn infer(
             !at.values().any(|&taken| taken == candidate)
                 && above.is_none_or(|(_, parent)| skeleton.ancestors(candidate).any(|up| up == parent))
         };
-        let hit = matcher.aliases(&joint.name).iter().find_map(|alias| {
-            (0..2).find_map(|pass| {
-                (0..skeleton.names.len())
-                    .find(|&candidate| {
-                        forms[candidate].get(pass).is_some_and(|form| alias.is_match(form)) && fits(candidate)
-                    })
-                    .map(|candidate| (candidate, alias.as_str().to_owned()))
+        let find = |at_pivot: Option<usize>| {
+            matcher.aliases(&joint.name).iter().find_map(|alias| {
+                (0..2).find_map(|pass| {
+                    (0..skeleton.names.len())
+                        .find(|&candidate| {
+                            forms[candidate].get(pass).is_some_and(|form| alias.is_match(form))
+                                && fits(candidate)
+                                && at_pivot.is_none_or(|at| {
+                                    skin[candidate]
+                                        && pivots[at] == pivots[candidate]
+                                        && !skeleton.ancestors(candidate).any(|j| j == at)
+                                        && !skeleton.ancestors(at).any(|j| j == candidate)
+                                })
+                        })
+                        .map(|candidate| (candidate, alias.as_str().to_owned()))
+                })
             })
-        });
-        if let Some((candidate, alias)) = hit {
+        };
+        if let Some((mut candidate, mut alias)) = find(None) {
+            // A parallel control chain can share every pivot with the chain that carries the mesh.
+            if skin.get(candidate) == Some(&false)
+                && let Some((other, rule)) = find(Some(candidate))
+            {
+                candidate = other;
+                alias = format!("{rule} with skin influence at the same pivot");
+            }
             at.insert(joint.name.clone(), candidate);
             found.insert(joint.name.clone(), (candidate, alias));
         }
@@ -61,15 +96,22 @@ pub fn infer(
     found
 }
 
-pub fn map(skeleton: &Skeleton, authored: &Mapping, matcher: &Matcher, map: &SourceMap, standard: &Standard) -> Joints {
-    let mut bones: BTreeMap<String, String> = authored
+pub fn map(skeleton: &Skeleton, tree: &PartTree, matcher: &Matcher, map: &SourceMap, standard: &Standard) -> Joints {
+    let mut bones: BTreeMap<String, String> = tree
+        .mapping
         .bones
         .iter()
         .filter(|(_, joint)| skeleton.index(joint).is_some())
         .map(|(name, joint)| (name.clone(), joint.clone()))
         .collect();
     let seed = seed(skeleton, &bones);
-    let inferred = infer(skeleton, matcher, standard, &seed);
+    let inferred = infer(
+        skeleton,
+        matcher,
+        standard,
+        &seed,
+        &weighted(tree, skeleton.names.len()),
+    );
     let mut items = Vec::new();
     for joint in &standard.skeleton.joints {
         let name = &joint.name;
@@ -174,5 +216,5 @@ pub fn seed(skeleton: &Skeleton, bones: &BTreeMap<String, String>) -> BTreeMap<S
 }
 
 pub fn score(skeleton: &Skeleton, matcher: &Matcher, standard: &Standard) -> usize {
-    infer(skeleton, matcher, standard, &BTreeMap::new()).len()
+    infer(skeleton, matcher, standard, &BTreeMap::new(), &[]).len()
 }

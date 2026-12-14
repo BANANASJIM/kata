@@ -170,3 +170,31 @@ def test_local_vrm_keeps_authored_humanoid_and_expressions_and_exports_again(tmp
     vrm, _ = kata.export(annotated, "vrm1", meta=META)
     (tmp_path / "out.vrm").write_bytes(vrm)
     validate(tmp_path / "out.vrm")
+
+
+def test_parallel_chains_use_the_weighted_joint_only_at_the_same_pivot() -> None:
+    names = ["hips", "left_up_leg", "left_calf", "left_thigh", "left_shin"]
+    offsets = np.array([[0, 0, 0], [1, 0, 0], [0, -1, 0], [1, 0, 0], [0, -1, 0]], float)
+    binds = np.tile(np.eye(4), (len(names), 1, 1))
+    binds[:, :3, 3] = -offsets
+    binds[[2, 4], 0, 3] = -1
+    part = kata.Part(
+        [[0, 0, 0], [1, 0, 0], [1, -1, 0]],
+        [[0, 1, 2]],
+        joints=[[i, 1, 0, 0] for i in (0, 3, 4)],
+        weights=[[1, 0, 0, 0]] * 3,
+    )
+
+    def build() -> kata.Character:
+        skeleton = kata.Skeleton(names, [-1, 0, 1, 0, 3], offsets, [[0, 0, 0, 1]] * 5, np.ones((5, 3)), binds)
+        return kata.Character().with_skeleton(skeleton).with_part("body", part)
+
+    subject = build()
+    result = kata.annotate(subject, "generic", rest=False).value
+    assert result.mapping["bones"]["thigh.L"] == names[3]
+    assert result.mapping["bones"]["shin.L"] == names[4]
+    given = subject.with_mapping({"bones": {"thigh.L": names[1]}})
+    assert kata.annotate(given, "generic", rest=False).value.mapping["bones"]["shin.L"] == names[2]
+    offsets[3, 0] += 1
+    binds[3:, 0, 3] -= 1
+    assert kata.annotate(build(), "generic", rest=False).value.mapping["bones"]["thigh.L"] == names[1]
