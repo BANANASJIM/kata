@@ -1,7 +1,8 @@
 //! Shared worker protocol. Little-endian u64 indices and binary64 coefficients.
 use std::{
     io::{self, BufWriter, Write},
-    process::{ChildStdin, Command, Stdio},
+    path::Path,
+    process::{Child, ChildStdin, Command, Stdio},
 };
 
 pub fn ids(out: &mut impl Write, values: impl IntoIterator<Item = usize>) -> io::Result<()> {
@@ -18,17 +19,46 @@ pub fn floats(out: &mut impl Write, values: impl IntoIterator<Item = f64>) -> io
     Ok(())
 }
 
-pub fn run(job: &str, write: impl FnOnce(&mut BufWriter<ChildStdin>) -> io::Result<()>) -> Result<Vec<u8>, String> {
-    let path = std::env::var_os("KATA_TISSUE_CUDA")
-        .or_else(|| option_env!("KATA_BUILT_TISSUE").map(Into::into))
-        .ok_or("build the CUDA worker and set KATA_TISSUE_CUDA (see examples/anatomy/static)")?;
-    let mut child = Command::new(path)
+#[cfg(bundled_cuda)]
+fn unpack() -> io::Result<tempfile::TempPath> {
+    let mut worker = tempfile::Builder::new()
+        .suffix(std::env::consts::EXE_SUFFIX)
+        .tempfile()?;
+    worker.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/tissue-cuda")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        worker
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    // Close the writable handle before exec.
+    Ok(worker.into_temp_path())
+}
+
+fn spawn(path: &Path, job: &str) -> io::Result<Child> {
+    Command::new(path)
         .arg(job)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("KATA_TISSUE_CUDA: {e}"))?;
+}
+
+pub fn run(job: &str, write: impl FnOnce(&mut BufWriter<ChildStdin>) -> io::Result<()>) -> Result<Vec<u8>, String> {
+    #[cfg(bundled_cuda)]
+    let worker;
+    let mut child = if let Some(path) = std::env::var_os("KATA_TISSUE_CUDA") {
+        spawn(Path::new(&path), job).map_err(|e| format!("KATA_TISSUE_CUDA: {e}"))?
+    } else {
+        #[cfg(not(bundled_cuda))]
+        return Err("build the CUDA worker and set KATA_TISSUE_CUDA (see examples/anatomy/static)".into());
+        #[cfg(bundled_cuda)]
+        {
+            worker = unpack().map_err(|e| format!("unpack CUDA worker: {e}"))?;
+            spawn(&worker, job).map_err(|e| format!("bundled CUDA worker: {e}"))?
+        }
+    };
     let sent = write(&mut BufWriter::new(child.stdin.take().expect("piped input")));
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     if !output.status.success() {

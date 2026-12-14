@@ -1,6 +1,7 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(bundled_cuda)");
     println!("cargo:rerun-if-changed=src/tissue/cuda");
     println!("cargo:rerun-if-changed=src/cuda");
     let worker = PathBuf::from(env::var_os("OUT_DIR").expect("cargo output")).join("tissue-cuda");
@@ -18,6 +19,6 @@ fn main() {
         .status();
     if let Ok(result) = status {
         assert!(result.success(), "failed to build the CUDA anatomy worker");
-        println!("cargo:rustc-env=KATA_BUILT_TISSUE={}", worker.display());
+        println!("cargo:rustc-cfg=bundled_cuda");
     }
 }
