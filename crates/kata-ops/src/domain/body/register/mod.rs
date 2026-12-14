@@ -3,6 +3,7 @@ pub mod chain;
 pub mod estimate;
 pub mod follow;
 mod frames;
+mod rings;
 pub mod trace;
 mod turns;
 
@@ -28,8 +29,13 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "fit",
-            "{pairs: [{source: XYZ, target: XYZ}], probe_m: positive central-difference distance, \
-             optional paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
+            "{probe_m: positive central-difference distance, pairs: [{source: XYZ, target: XYZ}] and/or \
+             rings: [{center_m: XYZ, side_m: XYZ, depth_m: XYZ, sides: int, optional controls: \
+             {name: [side shift, depth shift, side radius change, depth radius change]}}], \
+             ring vectors are independent semi-axes in metres. Ring controls are mm per coefficient \
+             along the unit axes. Each ring appends its centre then at least three rim sites from side \
+             towards depth after the explicit pairs. Provide distinct sites. The fit also accepts \
+             paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
              turns: [{name, pivot_m: XYZ, axis: XYZ, weights: [[pair index, angle multiplier], ...]}], \
              controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \
              field: {terms: world-space deform terms}}. Turns rotate target sites about fixed world axes \
@@ -66,7 +72,10 @@ type Values = BTreeMap<String, f64>;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fit {
+    #[serde(default)]
     pairs: Vec<Pair>,
+    #[serde(default)]
+    rings: Vec<rings::Ring>,
     probe_m: f64,
     support_m: Option<f64>,
     #[serde(default)]
@@ -83,6 +92,9 @@ struct Fit {
 
 impl Fit {
     fn resolve(&mut self, mut values: Values) -> Result<Values, Error> {
+        for ring in &self.rings {
+            ring.expand(&mut self.pairs, &mut self.controls)?;
+        }
         let derivatives = turns::apply(&self.turns, &mut self.pairs, &mut values)?;
         for (name, offsets) in &self.controls {
             let value = *values.entry(name.clone()).or_default();

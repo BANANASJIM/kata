@@ -1,12 +1,11 @@
 //! Local registration controls for a pair of segments with a common pivot.
-use super::Controls;
+use super::{Controls, rings};
 use crate::spec::{op, param};
 use crate::{Args, Error, Out, input};
 use glam::DVec3;
-use kata_model::{MM_PER_M, OpSpec, Ty};
+use kata_model::{OpSpec, Ty};
 use serde::Deserialize;
 use serde_json::json;
-use std::f64::consts::TAU;
 
 pub const SPEC: OpSpec = op(
     "anatomy_chain",
@@ -74,12 +73,7 @@ struct Sites {
 
 impl Sites {
     fn offset(&mut self, name: String, delta: DVec3) {
-        if delta != DVec3::ZERO {
-            self.controls
-                .entry(name)
-                .or_default()
-                .push((self.points.len(), (delta / f64::from(MM_PER_M)).to_array()));
-        }
+        rings::offset(&mut self.controls, name, self.points.len(), delta);
     }
 
     fn chain(&mut self, chain: &Chain, intervals: u32, circle: &[[f64; 2]]) -> Result<(), Error> {
@@ -129,11 +123,7 @@ pub fn run_chain(args: &Args<'_>) -> Result<Out, Error> {
     if support <= 0. || probe <= 0. {
         return Err(input("support_m and probe_m must be positive"));
     }
-    let mut circle = vec![[0., 0.]];
-    for i in 0..sides {
-        let (y, x) = (TAU * f64::from(i) / f64::from(sides)).sin_cos();
-        circle.push([x, y]);
-    }
+    let circle: Vec<_> = rings::samples(sides).collect();
     let mut model = Sites::default();
     for chain in &chains {
         model.chain(chain, intervals, &circle)?;

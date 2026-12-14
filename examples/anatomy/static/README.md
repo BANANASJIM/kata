@@ -101,3 +101,23 @@ registered = kata.anatomy_register(character, "atlas", fit, values=values)
 Each weights list contains pairs of zero-based site index and angle multiplier. Turns compose in list order. List the distal joint before the parent so the parent carries both segments. Linear offsets apply last in world space. Sharing a name between an offset and a turn drives the offset per radian. The rotation is exact at fully weighted sites. The interpolation between sites can deform a bone or fold the skin.
 
 With turns, `anatomy_estimate` takes a single Gauss-Newton step. Its `linearized` flag identifies a predicted residual. Check the actual positions with `anatomy_basis(fit, samples, [], values=result["values"])` before taking another step. Update correspondences when fitting a visible surface. Keep the observed pose coefficients separate from the shape parameters in a preset.
+
+### Separate thickness and width from pose
+
+A ring in `anatomy_register` samples a centre and a rim in the frame of a bone or a surface landmark. Supply two independent world vectors in metres from the centre to the rim. Each named control gives four gains in millimetres per coefficient along their unit directions, ordered as side shift, depth shift, side radius and depth radius. Use shared names across stations to describe a profile and omit controls on rings that should stay fixed.
+
+```python
+ring = dict(
+    center_m=center,
+    side_m=side_radius_vector,
+    depth_m=depth_radius_vector,
+    sides=sample_count,
+    controls={"width": [0, 0, 0.5, 0], "pad": [0, 0.5, 0, 0.5]},
+)
+fit = dict(rings=[ring], support_m=support, probe_m=probe)
+response, report = kata.anatomy_basis(fit, points, ["width", "pad"])
+```
+
+A unit of width moves each side out by half a millimetre. A unit of pad moves the positive depth pole out by one millimetre while leaving the opposite pole in place. These are site displacements. Check clearance between sites and across nearby fingers. The support radius controls how far changes extend, and too little overlap can leave visible ridges.
+
+When mixed with explicit pairs, each ring contributes its centre followed by its rim in order after those pairs. The first rim point is at the side vector, and the angle increases toward depth. The recipe stores the original ring declarations. Revise named values individually or replace the `rings` array. To change skin and nails without changing bone size, leave those coefficients zero on the atlas and override just the fitted names on the skin follower. An explicit zero override also masks later changes on its driver.
