@@ -66,6 +66,7 @@ pub fn sample(rows: &[Row], x: &[DVec3]) -> Vec<DVec3> {
     rows.iter().map(|r| r.iter().map(|&(i, w)| x[i] * w).sum()).collect()
 }
 
+#[cfg(test)]
 pub(super) fn scatter(rows: &[Row], force: &[DVec3], g: &mut [DVec3]) {
     for (row, &f) in rows.iter().zip(force) {
         for &(i, w) in row {
@@ -165,6 +166,7 @@ impl<'a> Shell<'a> {
         (sample(self.anchors, x), sample(&self.map.rows, q))
     }
 
+    #[cfg(test)]
     pub fn energy(&self, x: &[DVec3], q: &[DVec3], gx: &mut [DVec3], gq: &mut [DVec3]) -> f64 {
         let (base, p) = self.points(x, q);
         let mut gp = vec![DVec3::ZERO; p.len()];
@@ -203,6 +205,7 @@ impl<'a> Shell<'a> {
     }
 }
 
+#[cfg(test)]
 fn spring(p: &[DVec3], g: &mut [DVec3], [a, b]: [usize; 2], length: f64, k: f64) -> f64 {
     let d = p[b] - p[a];
     let stretch = d.length() - length;
@@ -213,6 +216,7 @@ fn spring(p: &[DVec3], g: &mut [DVec3], [a, b]: [usize; 2], length: f64, k: f64)
 }
 
 // Symmetric area strain diverges as a hinge loses its normal.
+#[cfg(test)]
 fn membrane(p: &[DVec3], g: &mut [DVec3], tri: [usize; 3], area: f64, k: f64) -> f64 {
     let [a, b, c] = tri;
     let n = normal(tri, p);

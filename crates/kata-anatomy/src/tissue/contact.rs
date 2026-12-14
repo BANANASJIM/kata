@@ -4,9 +4,9 @@ use super::slide::normal;
 
 pub struct Wedge {
     pub ids: [usize; 4],
-    area: f64,
-    clearance: f64,
-    compression: f64,
+    pub area: f64,
+    pub clearance: f64,
+    pub compression: f64,
 }
 
 // Sweep the triangle one corner at a time. Ordering by shared edge endpoints
@@ -42,6 +42,7 @@ impl Wedge {
     }
 
     // A finite penalty also works at the coincident reference configuration.
+    #[cfg(test)]
     pub fn energy(&self, x: &[DVec3], g: &mut [DVec3]) -> f64 {
         let strain = (self.height(x) / self.clearance - 1.).min(0.);
         let pressure = self.compression * self.clearance * strain.powi(3);

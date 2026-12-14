@@ -40,17 +40,6 @@ pub struct Interface {
     pub area: f64,
 }
 
-impl Interface {
-    pub fn energy(&self, x: &[DVec3], g: &mut [DVec3]) -> f64 {
-        let (value, ga, gb) = self.bond.energy(self.area, self.a.map(|i| x[i]), self.b.map(|i| x[i]));
-        for k in 0..3 {
-            g[self.a[k]] += ga[k];
-            g[self.b[k]] += gb[k];
-        }
-        value
-    }
-}
-
 pub fn normal([a, b, c]: [usize; 3], x: &[DVec3]) -> DVec3 {
     (x[b] - x[a]).cross(x[c] - x[a])
 }
@@ -65,6 +54,7 @@ impl Bond {
 
     // Three material pairs share one moving tangent plane. Its derivative
     // supplies the moment on the master face even when the layers slide.
+    #[cfg(test)]
     pub fn energy(self, area: f64, master: [DVec3; 3], slave: [DVec3; 3]) -> (f64, [DVec3; 3], [DVec3; 3]) {
         let u = master[1] - master[0];
         let v = master[2] - master[0];

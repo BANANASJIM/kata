@@ -75,25 +75,6 @@ impl System {
         let (faces, wedges) = self.interfaces(&rest[..n])?;
         let outer = audit::boundary(cells.iter().map(|t| t.ids))?;
         let gravity = DVec3::from(load.gravity);
-        let potential = |state: &[DVec3], g: &mut [DVec3]| {
-            let mut energy = 0.;
-            for (i, &m) in mass.iter().enumerate() {
-                g[i] -= gravity * m;
-                energy = f64::mul_add(m, -gravity.dot(state[i] - rest[i]), energy);
-            }
-            for tet in &cells {
-                energy += tet.energy(state, g, self.solver.barrier);
-            }
-            for face in &faces {
-                energy += face.energy(state, g);
-            }
-            for wedge in &wedges {
-                energy += wedge.energy(state, g);
-            }
-            let (gx, gq) = g.split_at_mut(n);
-            energy += shell.energy(&state[..n], &state[n..], gx, gq);
-            energy
-        };
         solve::validate(&self.solver)?;
         let problem = solve::Problem {
             settings: &self.solver,
@@ -104,9 +85,11 @@ impl System {
             scale: &scale,
             cells: &cells,
             shell: &shell,
+            interfaces: &faces,
+            wedges: &wedges,
         };
-        let (mut progress, device) = problem.minimize(&mut x, faces.is_empty() && wedges.is_empty(), potential)?;
-        if !device.is_null() && cells.iter().any(|t| t.elastic(&x).determinant() <= 0.) {
+        let (progress, device, gradient) = problem.solve(&mut x)?;
+        if cells.iter().any(|t| t.elastic(&x).determinant() <= 0.) {
             return Err("CUDA worker returned an inverted cell".into());
         }
         let blocks: BTreeMap<_, _> = ranges
@@ -123,7 +106,7 @@ impl System {
             .collect();
         let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
         let geometry = audit::geometry(&x[..n], &outer, &wedges, &p, &map.triangles, &self.rigid_faces)?;
-        let (reactions, skin_reaction) = load.verify(&mut progress, &x, &problem, potential);
+        let (reactions, skin_reaction) = load.reactions(&gradient, n);
         let report = json!({
             "reactions_n": reactions, "skin_reaction_n": skin_reaction.to_array(),
             "pin_spans": audit::pin_spans(self, load),
@@ -184,34 +167,13 @@ impl System {
 }
 
 impl Load {
-    fn verify(
-        &self,
-        progress: &mut solve::Progress,
-        x: &[DVec3],
-        problem: &solve::Problem<'_>,
-        potential: impl Fn(&[DVec3], &mut [DVec3]) -> f64,
-    ) -> (BTreeMap<&String, [f64; 3]>, DVec3) {
-        let mut gradient = vec![DVec3::ZERO; x.len()];
-        progress.energy_j = potential(x, &mut gradient);
-        progress.residual_n = gradient
-            .iter()
-            .zip(problem.fixed)
-            .filter(|(_, pin)| !**pin)
-            .map(|(v, _)| v.length())
-            .fold(0., f64::max);
-        progress.converged = progress.energy_j.is_finite()
-            && gradient.iter().all(|v| v.is_finite())
-            && progress.residual_n <= problem.settings.tolerance_n;
+    fn reactions(&self, gradient: &[DVec3], nodes: usize) -> (BTreeMap<&String, [f64; 3]>, DVec3) {
         let reactions: BTreeMap<_, _> = self
             .pins
             .iter()
             .map(|(name, pins)| (name, pins.iter().map(|&(i, _)| gradient[i]).sum::<DVec3>().to_array()))
             .collect();
-        let skin_reaction = self
-            .fixed_controls
-            .iter()
-            .map(|&i| gradient[problem.mass.len() + i])
-            .sum::<DVec3>();
+        let skin_reaction = self.fixed_controls.iter().map(|&i| gradient[nodes + i]).sum::<DVec3>();
         (reactions, skin_reaction)
     }
 

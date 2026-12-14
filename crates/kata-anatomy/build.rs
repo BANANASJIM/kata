@@ -1,0 +1,21 @@
+use std::{env, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-changed=src/tissue/cuda");
+    let worker = PathBuf::from(env::var_os("OUT_DIR").expect("cargo output")).join("tissue-cuda");
+    let status = Command::new("nvcc")
+        .args([
+            "-O3",
+            "-arch=native",
+            "--extended-lambda",
+            "-std=c++17",
+            "src/tissue/cuda/solve.cu",
+            "-o",
+        ])
+        .arg(&worker)
+        .status();
+    if let Ok(result) = status {
+        assert!(result.success(), "failed to build the CUDA tissue solver");
+        println!("cargo:rustc-env=KATA_BUILT_TISSUE={}", worker.display());
+    }
+}

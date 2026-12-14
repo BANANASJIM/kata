@@ -20,11 +20,17 @@ The interior at each interval midpoint uses paired solid crossings, normalized t
 
 ## GPU equilibrium
 
-Build the optional worker at the repository root with a CUDA toolkit that supports the host compiler.
+Equilibrium runs on an NVIDIA GPU. Cargo builds a worker when nvcc is on PATH. For an external worker, compile the same revision at the repository root and set the override below.
 
 ```sh
 nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/tissue/cuda/solve.cu -o .cache/tissue-cuda
 export KATA_TISSUE_CUDA="$PWD/.cache/tissue-cuda"
 ```
 
-The worker handles bonded volumes with a sampled shell. Patches and skin contacts use the host solver. Check `equilibrium.cuda` for the actual device and solver time. The host recomputes the energy, force residual, pin reactions and geometric checks on the returned state. Inspect both `progress.converged` and `geometry.valid` before evaluating the surface.
+The worker solves the volumes, sampled shell, explicit sliding patches and skin contacts. Inspect `equilibrium.cuda` for the device, interface and contact counts and solver time. The returned state includes reactions. Geometry audits run on the host. Use `equilibrium.pin_spans` to find edges and locked cells spanning multiple pin groups before applying relative motion.
+
+Set `system["solver"]["shape_stop"]` to a dictionary with `steps` and `tolerance_m` for a visual stopping criterion. The maximum sampled skin displacement from the start of a complete window must stay within the tolerance throughout that window. Use windows long enough to include the initial response. Check `progress.shape_stable`, `progress.window_m`, `progress.residual_n` and `geometry.valid` separately. A stable surface can still have internal forces.
+
+## Register a rest atlas
+
+Use `kata.anatomy_register(character, path, fit)` on a rest mesh. Supply noncoplanar landmark `pairs` of `source` and `target` positions in metres and the spatial derivative step `probe_m`. Optional `paths` map names to polylines and `anchors` map names to positions or dictionaries with a `point_id`. The same map transforms the mesh and rebinds the skeleton. Inspect `receipt["registration"]` for `paths_m`, `anchors_m`, landmark errors in `residual_m` and `folded_point_ids`. The Jacobian diagnostic samples the atlas vertices and cannot rule out folds between them. Save the GLB and revise the landmark pairs to generate another shape.

@@ -23,7 +23,8 @@ struct Tet {
     __device__ double energy(const V *x, const V *from, V *g, double barrier) const {
         Matrix f = deformation(x), c = f.cofactor();
         double j = f.a.dot(c.a);
-        // Positive Bernstein coefficients bound the determinant along the entire step.
+        // Positive Bernstein coefficients bound the determinant along the entire
+        // step.
         if (from) {
             Matrix a = deformation(from);
             if (!(a.cofactor().inner(f) > 0 && c.inner(a) > 0))
@@ -47,22 +48,18 @@ struct Tet {
     }
 };
 
-struct Material {
-    double compression, separation, tangent, scale2, area_modulus;
-};
-
-struct Face {
-    Index ids[3];
-    double area;
-    __device__ double energy(const V *base, const V *skin, V *g, Material m) const {
+struct Bond {
+    double compression, separation, tangent;
+    __device__ double energy(const V *base, const V *skin, const Index *ids, const Index *other, double area,
+                             V *g) const {
         V a = base[ids[0]], u = base[ids[1]] - a, v = base[ids[2]] - a, n = u.cross(v).unit();
         V dn{};
         double total = 0;
         for (int j = 0; j < 3; ++j) {
-            V delta = skin[ids[j]] - base[ids[j]];
-            double gap = delta.dot(n), normal = (gap < 0 ? m.compression : m.separation);
-            double pressure = (normal - m.tangent) * gap;
-            g[j + 3] = (delta * m.tangent + n * pressure) * (area / 3);
+            V delta = skin[other[j]] - base[ids[j]];
+            double gap = delta.dot(n), normal = (gap < 0 ? compression : separation);
+            double pressure = (normal - tangent) * gap;
+            g[j + 3] = (delta * tangent + n * pressure) * (area / 3);
             g[j] = g[j + 3] * (-1);
             dn = dn + delta * (pressure * area / 3);
             total += 0.5 * delta.dot(g[j + 3]);
@@ -71,6 +68,45 @@ struct Face {
         g[0] = g[0] - du - dv;
         g[1] = g[1] + du;
         g[2] = g[2] + dv;
+        return total;
+    }
+};
+
+struct Interface {
+    Index ids[6];
+    double area;
+    Bond bond;
+    __device__ double energy(const V *x, V *g) const { return bond.energy(x, x, ids, ids + 3, area, g); }
+};
+
+struct Wedge {
+    Index ids[4];
+    double area, clearance, compression;
+    __device__ double energy(const V *x, V *g) const {
+        V a = x[ids[0]], u = x[ids[1]] - a, v = x[ids[2]] - a, w = x[ids[3]] - a;
+        V n = u.cross(v);
+        double strain = fmin(n.dot(w) / (2 * area * clearance) - 1, 0.);
+        double pressure = compression * clearance * strain * strain * strain;
+        g[1] = v.cross(w) * (pressure / 6);
+        g[2] = w.cross(u) * (pressure / 6);
+        g[3] = n * (pressure / 6);
+        g[0] = (g[1] + g[2] + g[3]) * (-1);
+        return area * pressure * clearance * strain / 12;
+    }
+};
+
+struct Material {
+    Bond bond;
+    double scale2, area_modulus;
+};
+
+struct Face {
+    Index ids[3];
+    double area;
+    __device__ double energy(const V *base, const V *skin, V *g, Material m) const {
+        double total = m.bond.energy(base, skin, ids, ids, area, g);
+        V du, dv;
+        V u, v;
         u = skin[ids[1]] - skin[ids[0]];
         v = skin[ids[2]] - skin[ids[0]];
         V w = u.cross(v);
@@ -88,8 +124,12 @@ struct Face {
 struct Spring {
     Index ids[2];
     double length, k;
-    __device__ double energy(const V *skin, V *g) const {
+    __device__ double energy(const V *skin, V *g, bool unilateral) const {
         V d = skin[ids[1]] - skin[ids[0]];
+        if (unilateral && d.square() >= length * length) {
+            g[0] = g[1] = V{};
+            return 0;
+        }
         double delta = sqrt(d.square()) - length;
         g[1] = d.unit() * (k * delta);
         g[0] = g[1] * (-1);

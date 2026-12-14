@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +48,9 @@ def test_uv_copies_have_one_force_and_one_mass() -> None:
     a, b = (e.receipt["equilibrium"] for e in (plain, split))
     assert a["progress"]["converged"]
     assert a["mass_kg"] == pytest.approx(1 / 3)
-    assert a == b
+    assert a["cuda"]["device"]
+    assert a["skin_m"] == b["skin_m"]
+    assert a["blocks"] == b["blocks"]
     p = split.part(PATH)
     np.testing.assert_array_equal(p.positions[[1, 2]], p.positions[[4, 5]])
     assert len(a["skin_m"]) < len(kata.subd_evaluate(p, 1)[0].positions)
@@ -103,6 +104,7 @@ def test_loaded_slider_balances_weight_and_tangential_force() -> None:
     load = {"gravity": [0.09, 0, -0.3], "pins": {"base": list(enumerate(nodes[:4]))}}
     eq = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
     assert eq["progress"]["converged"]
+    assert eq["cuda"]["interfaces"] == 1
     gap, slip = np.array(eq["patch_offsets_m"]["slider"])[0].T
     mass = eq["mass_kg"] / 2
     area = 0.5
@@ -119,7 +121,7 @@ def test_fiber_field_follows_cell_order() -> None:
     uniform = kata.tissue_solve(ch, PATH, system, load)
     core["fiber"] = [[1, 0, 0], [1, 0, 0]]
     field = kata.tissue_solve(ch, PATH, system, load)
-    assert field.receipt["equilibrium"] == uniform.receipt["equilibrium"]
+    assert field.receipt["equilibrium"]["state"] == uniform.receipt["equilibrium"]["state"]
     core["fiber"][1] = [0, 1, 0]
     changed = kata.tissue_solve(ch, PATH, system, load)
     assert not np.array_equal(changed.part(PATH).positions, field.part(PATH).positions)
@@ -143,6 +145,7 @@ def test_contact_and_residual_are_independent() -> None:
     free = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
     assert free["progress"]["converged"]
     assert free["geometry"]["valid"]
+    assert free["cuda"]["wedges"] == 3
     assert min(free["geometry"]["heights_m"]) > 0
     load["pins"]["tip"] = [[5, [0.2, 0.2, 0.1]], [6, [1, 0, -0.1]], [7, [0, 1, -0.1]], [8, top[3]]]
     edit = kata.tissue_solve(ch, PATH, system, load)
@@ -215,25 +218,22 @@ def test_natural_skin_length_is_independent_of_gravity() -> None:
         kata.tissue_solve(ch, PATH, system, load)
 
 
-@pytest.mark.local_resource
-def test_cuda_bonded_matches_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    worker = os.environ.get("KATA_TISSUE_CUDA")
-    if not worker:
-        pytest.skip("Set KATA_TISSUE_CUDA to the native tissue worker")
-    ch, system, load = slab(seam=True)
-    system["skin"]["rest_scale"] = 0.96
-    load["fixed_controls"] = [0]
-    load["pins"]["base"][1][1] = [1, 0, 0.02]
-    accelerated = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
-    monkeypatch.delenv("KATA_TISSUE_CUDA")
-    host = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
-    assert accelerated["progress"]["converged"]
-    assert host["progress"]["converged"]
-    assert host["cuda"] is None
-    for key in ["energy_j", "residual_n"]:
-        assert accelerated["cuda"][key] == pytest.approx(accelerated["progress"][key])
-    for key in ["state", "skin_m", "skin_reaction_n"]:
-        np.testing.assert_allclose(accelerated[key], host[key], atol=1e-7)
+def test_cuda_skin_contact_and_shape_window() -> None:
+    ch, system, load = slab()
+    system["skin"].update(level=0, contacts=[[[0, 1], 1.2, 16], [[2, 3], 0.5, 20]])
+    load["pins"]["base"] = list(enumerate(system["nodes"]))
+    eq = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    assert eq["cuda"]["contacts"] == 2
+    assert eq["contact_gaps_m"][0] > -0.2
+    assert eq["contact_gaps_m"][1] > 0
+    system["solver"]["shape_stop"] = {"steps": 3, "tolerance_m": 0.5}
+    early = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]["progress"]
+    assert early["shape_stable"]
+    assert early["iterations"] == 3
+    assert 0 < early["window_m"] <= 0.5
+    system["solver"]["shape_stop"]["steps"] = 0
+    with pytest.raises(kata.KataError, match="shape_stop"):
+        kata.tissue_solve(ch, PATH, system, load)
 
 
 def test_mixed_pin_groups_expose_locked_cells_and_shared_edges() -> None:

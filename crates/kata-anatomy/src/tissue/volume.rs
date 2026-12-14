@@ -101,6 +101,7 @@ impl Tet {
         ]
     }
 
+    #[cfg(test)]
     pub fn energy(&self, x: &[DVec3], g: &mut [DVec3], barrier: f64) -> f64 {
         let f = self.elastic(x);
         let (u, v, w) = (f.x_axis, f.y_axis, f.z_axis);
@@ -139,6 +140,7 @@ impl Tet {
 // The determinant along a linear step is cubic. Positive Bernstein coefficients
 // certify the whole segment, including a possible dip between positive endpoints.
 impl Tet {
+    #[cfg(test)]
     pub fn positive_path(&self, from: &[DVec3], to: &[DVec3]) -> bool {
         let a = self.elastic(from);
         let b = self.elastic(to);
