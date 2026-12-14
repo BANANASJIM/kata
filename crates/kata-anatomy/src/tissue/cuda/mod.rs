@@ -1,26 +1,10 @@
 //! Binary protocol for the CUDA tissue solver.
 //! Counts and indices are little-endian u64, coefficients are binary64.
 use super::solve::{Problem, Progress};
+use crate::cuda::{self, floats, ids};
 use glam::DVec3;
 use serde_json::{Value, json};
-use std::{
-    io::{self, BufWriter, Write},
-    process::{Command, Stdio},
-};
-
-fn ids(out: &mut impl Write, values: impl IntoIterator<Item = usize>) -> io::Result<()> {
-    for i in values {
-        out.write_all(&(i as u64).to_le_bytes())?;
-    }
-    Ok(())
-}
-
-fn floats(out: &mut impl Write, values: impl IntoIterator<Item = f64>) -> io::Result<()> {
-    for x in values {
-        out.write_all(&x.to_le_bytes())?;
-    }
-    Ok(())
-}
+use std::io::{self, Write};
 
 impl Problem<'_> {
     fn write(&self, out: &mut impl Write, state: &[DVec3]) -> io::Result<()> {
@@ -121,26 +105,8 @@ impl Problem<'_> {
     }
 
     pub(super) fn solve(&self, state: &mut [DVec3]) -> Result<(Progress, Value, Vec<DVec3>), String> {
-        let path = std::env::var_os("KATA_TISSUE_CUDA")
-            .or_else(|| option_env!("KATA_BUILT_TISSUE").map(Into::into))
-            .ok_or("build the CUDA worker and set KATA_TISSUE_CUDA (see examples/anatomy/static)")?;
-        let mut child = Command::new(path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("KATA_TISSUE_CUDA: {e}"))?;
-        let sent = self.write(&mut BufWriter::new(child.stdin.take().expect("piped input")), state);
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "CUDA worker {}: {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-        sent.map_err(|e| e.to_string())?;
-        let mut rows = output.stdout.splitn(3, |b| *b == b'\n');
+        let result = cuda::run("tissue", |out| self.write(out, state))?;
+        let mut rows = result.splitn(3, |b| *b == b'\n');
         let name = String::from_utf8_lossy(rows.next().expect("first split"));
         let header = String::from_utf8_lossy(rows.next().ok_or("missing CUDA progress")?);
         let mut numbers = header.split_whitespace();

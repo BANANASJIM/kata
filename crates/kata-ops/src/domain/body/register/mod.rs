@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 pub const SPEC: OpSpec = op(
     "anatomy_register",
     "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
-     Interpolate affine plus thin-plate radial terms, then apply optional world-space corrections. \
-     The registration receipt gives resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
+     Interpolate affine plus thin-plate radial terms on CUDA, then apply optional world-space corrections. \
+     The registration receipt gives cuda.device and cuda.samples, resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
      Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
     &[
         CHARACTER,
@@ -171,15 +171,21 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut minimum = f64::INFINITY;
     let mut folded = Vec::new();
     let ids = mesh.point_keys();
+    let count = ids.len();
     let mut positions = Vec::with_capacity(mesh.positions.len());
-    for (i, &p) in mesh.positions.iter().enumerate() {
-        let x = DVec3::from(p.map(f64::from));
-        let det = jacobian(&map, x, fit.probe_m).determinant();
+    let samples = kata_anatomy::registration::map_points(&registration.spline, &mesh.positions).map_err(input)?;
+    let adjust = registration.field.ambient();
+    let field = |q: DVec3| adjust(q.as_vec3()).as_dvec3();
+    for (i, (mut x, mut det)) in samples.mapped.into_iter().enumerate() {
+        if !registration.field.terms.is_empty() {
+            det *= jacobian(&field, x, fit.probe_m).determinant();
+            x = field(x);
+        }
         minimum = minimum.min(det);
         if det <= 0. {
             folded.push(ids[i]);
         }
-        positions.push(map(x).as_vec3().to_array());
+        positions.push(x.as_vec3().to_array());
     }
     let mut anchors_m = BTreeMap::new();
     for (name, site) in &fit.anchors {
@@ -212,6 +218,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         mesh,
         params: None,
         notes: json!({
+            "cuda":{"device":samples.device,"samples":count},
             "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
             "residual_m":residual_m, "min_determinant":minimum, "folded_point_ids":folded
         }),

@@ -20,10 +20,10 @@ The interior at each interval midpoint uses paired solid crossings, normalized t
 
 ## GPU equilibrium
 
-Equilibrium runs on an NVIDIA GPU. Cargo builds a worker when nvcc is on PATH. For an external worker, compile the same revision at the repository root and set the override below.
+Bulk atlas registration and equilibrium run on an NVIDIA GPU. Cargo builds a worker when nvcc is on PATH. For an external worker, compile the same revision at the repository root and set the override below.
 
 ```sh
-nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/tissue/cuda/solve.cu -o .cache/tissue-cuda
+nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/cuda/worker.cu -o .cache/tissue-cuda
 export KATA_TISSUE_CUDA="$PWD/.cache/tissue-cuda"
 ```
 

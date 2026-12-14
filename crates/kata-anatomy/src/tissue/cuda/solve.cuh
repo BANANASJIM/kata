@@ -1,3 +1,4 @@
+#pragma once
 #include "stop.cuh"
 #include <cmath>
 #include <deque>
@@ -99,20 +100,8 @@ void solve() {
     energy(ptr(current.x), ptr(current.g), nullptr, true);
     thrust::host_vector<V> answer = current.x, reactions = current.g;
     auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    cudaDeviceProp device{};
-    if (cudaGetDeviceProperties(&device, 0) != cudaSuccess)
-        throw std::runtime_error("CUDA device query failed");
-    printf("%s\n%llu %.17g %.17g %.17g %.17g %.17g %d %.17g\n", device.name, static_cast<unsigned long long>(count),
-           residual, increment, value, decrease, elapsed, int(stable), shape.peak);
+    printf("%llu %.17g %.17g %.17g %.17g %.17g %d %.17g\n", static_cast<unsigned long long>(count), residual, increment,
+           value, decrease, elapsed, int(stable), shape.peak);
     fwrite(answer.data(), sizeof(V), n, stdout);
     fwrite(reactions.data(), sizeof(V), n, stdout);
-}
-int main() {
-    try {
-        solve();
-        return 0;
-    } catch (const std::exception &error) {
-        fprintf(stderr, "%s\n", error.what());
-        return 1;
-    }
 }

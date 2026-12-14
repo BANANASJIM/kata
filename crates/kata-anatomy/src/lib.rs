@@ -1,5 +1,7 @@
+mod cuda;
 mod frame;
 mod openings;
+pub mod registration;
 mod surface;
 pub mod tissue;
 

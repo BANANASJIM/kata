@@ -32,6 +32,8 @@ def test_register_rest_atlas(tmp_path: Path) -> None:
     target = (POINTS * [2, 1, 1]) @ ROTATION.T + SHIFT
     edit = kata.anatomy_register(atlas(), "bones", fit(target))
     result = edit.receipt["registration"]
+    assert result["cuda"]["device"]
+    assert result["cuda"]["samples"] == len(POINTS)
     assert result["folded_point_ids"] == []
     assert result["min_determinant"] == pytest.approx(2)
     np.testing.assert_allclose(result["paths_m"]["flexor"], target[:2])

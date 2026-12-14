@@ -11,12 +11,12 @@ pub struct Pair {
 }
 
 pub struct Spline {
-    center: DVec3,
-    radius: f64,
-    sites: Vec<DVec3>,
-    weights: Vec<DVec3>,
-    linear: DMat3,
-    offset: DVec3,
+    pub center: DVec3,
+    pub radius: f64,
+    pub sites: Vec<DVec3>,
+    pub weights: Vec<DVec3>,
+    pub linear: DMat3,
+    pub offset: DVec3,
 }
 
 fn kernel(r2: f64) -> f64 {
