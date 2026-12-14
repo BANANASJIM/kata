@@ -156,7 +156,17 @@ edit = kata.tissue_drape(character, "body.skin", settings)
 report = edit.receipt["drape"]
 ```
 
-Inspect the traced routes in `report["driver"]["paths_m"]`. A revision of the atlas re-evaluates named routes through its registration chain. Literal points stay in world space. Omit the driver when all paths are literal. The solve welds seam copies by point ID and preserves the mesh topology.
+Inspect the resolved support paths in `report["paths_m"]`. A revision of the atlas re-evaluates named routes through its registration chain. Omit the driver when no band names an atlas route. The solve welds seam copies by point ID and preserves the mesh topology.
+
+For support that travels with the input skin, use material sites in a band's `path_m`. Each site combines point IDs on this part with signed weights, normalized by their nonzero sum. A sample from `surface_spans` can locate the edge of a finger web.
+
+```python
+sample = kata.address(character, "body.skin", end["anchor"])
+weights = list(zip(sample["point_ids"], sample["anchor"]["barycentric"], strict=True))
+band["path_m"] = [{"point_weights": weights}]
+```
+
+Use addresses on the input mesh at its stored resolution. Replay resolves the sites after upstream edits and before relaxing the skin. A missing ID invalidates the site. Literal XYZ entries in the same path stay in world space. Fade distances, radii, lift and tension lengths stay in metres when the input changes size.
 
 Each band acts by distance to its nearest segment. Influence is one inside the first fade distance and falls smoothly to zero at the second. The strongest support influence sets mobility. The largest positive weighted radius deficit and the sum of weighted lifts set a target offset along the input normal. The strongest anchor reduces mobility and offset together. Points outside the supports and inside anchor cores remain fixed.
 

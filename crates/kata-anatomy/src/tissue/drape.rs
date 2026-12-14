@@ -1,4 +1,6 @@
 //! Linearized tension over a skin with local elastic support.
+mod sites;
+
 use crate::cuda::{doubles, floats, ids, response, run};
 use glam::DVec3;
 use kata_lib::subd::{Sampling, sampling};
@@ -12,7 +14,7 @@ use std::io::Write;
 #[serde(deny_unknown_fields)]
 struct Band {
     #[serde(rename = "path_m")]
-    path: Vec<[f64; 3]>,
+    path: Vec<sites::Site>,
     fade_m: [f64; 2],
     radius_m: f64,
     lift_m: f64,
@@ -60,15 +62,20 @@ impl Drape {
         Ok(())
     }
 
-    fn send(&self, map: &Sampling, controls: &[usize], out: &mut impl Write) -> std::io::Result<()> {
-        let count = self.bands.values().map(|b| b.path.len()).sum();
+    fn send(
+        &self,
+        map: &Sampling,
+        paths: &sites::Paths,
+        controls: &[usize],
+        out: &mut impl Write,
+    ) -> std::io::Result<()> {
         ids(
             out,
             [
                 map.controls.len(),
                 map.triangles.len() * 3,
                 self.bands.len(),
-                count,
+                paths.values().map(Vec::len).sum(),
                 self.iterations,
             ],
         )?;
@@ -83,7 +90,7 @@ impl Drape {
             floats(out, band.fade_m)?;
             floats(out, [band.radius_m, band.lift_m])?;
         }
-        floats(out, self.bands.values().flat_map(|b| b.path.iter().flatten().copied()))?;
+        floats(out, paths.values().flatten().flatten().copied())?;
         floats(out, map.controls.iter().flat_map(DVec3::to_array))?;
         ids(out, map.triangles.iter().flatten().copied())?;
         out.flush()
@@ -101,7 +108,8 @@ impl Drape {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let map = sampling(mesh, 0)?;
-        let data = run("drape", |out| self.send(&map, &controls, out))?;
+        let paths = sites::resolve(&self.bands, mesh, &map)?;
+        let data = run("drape", |out| self.send(&map, &paths, &controls, out))?;
         let (device, buffer) = response(&data)?;
         let count = map.controls.len();
         let bytes = (2 + count * 3) * 8;
@@ -114,6 +122,7 @@ impl Drape {
         let mut rows = columns.chunks_exact(bytes);
         let (positions, mut report) = self.column(rows.next().expect("base column"), &map, true)?;
         report["device"] = json!(device);
+        report["paths_m"] = json!(paths);
         let (reversed, degenerate) = face_flags(mesh, flags);
         report["reversed_face_ids"] = json!(reversed);
         report["degenerate_input_face_ids"] = json!(degenerate);

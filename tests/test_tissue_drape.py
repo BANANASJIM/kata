@@ -84,6 +84,38 @@ def test_empty_support_has_no_effect() -> None:
     np.testing.assert_array_equal(edit.part("skin").positions, SITES.astype("f"))
 
 
+def test_material_support_tracks_the_input_on_replay(tmp_path: Path) -> None:
+    center = [0, 0, 0]
+    fit = {
+        "pairs": [{"source": center, "target": center}],
+        "controls": {"height": [[0, [0, 0, 0.003]]]},
+        "support_m": 0.005,
+        "probe_m": 0.0001,
+    }
+    skin = kata.anatomy_warp(panel(), "skin", fit)
+    step = kata.recipe(skin, "skin")["steps"][-1]["step"]
+    band = {**BAND, "path_m": [{"point_weights": [[10, 2], [11, 1], [13, 1]]}]}
+    settings = {**CONFIG, "length_m": 0, "bands": {"web": band}}
+    edit = kata.tissue_drape(skin, "skin", settings)
+    name = tmp_path / "support.glb"
+    edit.save(name)
+    saved = kata.load(name)[0]
+    changed = kata.revise(saved, "skin", step, {"values": {"height": 1}})
+    np.testing.assert_allclose(changed.part("skin").positions[[0, 5], 2], 0.006, atol=1e-8)
+    raised = kata.anatomy_warp(panel(), "skin", fit, values={"height": 1})
+    basis, info = kata.tissue_drape_basis(raised.value, "skin", settings, ["web"])
+    np.testing.assert_allclose(info["paths_m"]["web"], [[0, 0, 0.0015]], atol=1e-8)
+    np.testing.assert_allclose(basis[:, :, 0], changed.part("skin").positions, atol=1e-8)
+    np.testing.assert_allclose(basis[[0, 5], 2, 1], 1)
+
+
+@pytest.mark.parametrize(("weights", "error"), [([[7, 1]], "7"), ([[10, 1], [12, -1]], "nonzero"), ([], "nonzero")])
+def test_unresolved_material_site_names_its_band(weights: list[list[int]], error: str) -> None:
+    band = {**BAND, "path_m": [[0, 0, 0], {"point_weights": weights}]}
+    with pytest.raises(kata.KataError, match=f"pad.*{error}"):
+        kata.tissue_drape(panel(), "skin", {**CONFIG, "bands": {"pad": band}})
+
+
 @pytest.mark.parametrize(("depth", "expected"), [(0.001, 0.0), (0.004, 0.002 / 4), (0.007, 0.004 / 7)])
 def test_strongest_anchor_attenuates_lift_and_mobility(depth: float, expected: float) -> None:
     anchor = {**BAND, "anchor": True, "path_m": [[0, 0, depth]], "radius_m": 0, "lift_m": 0}

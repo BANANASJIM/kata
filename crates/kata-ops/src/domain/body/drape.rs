@@ -9,8 +9,11 @@ use serde_json::{Value, json};
 const SETTINGS: Param = param(
     "settings",
     "{length_m: nonnegative tension smoothing length, iterations: positive limit, \
-     relative_tolerance: residual ratio in (0,1), bands: {name: {path_m: [XYZ,...], \
+     relative_tolerance: residual ratio in (0,1), bands: {name: {path_m: [site,...], \
      fade_m: [inner,outer], radius_m: nonnegative support radius, lift_m: signed normal offset}}}. \
+     A site is a fixed XYZ or {point_weights: [[point_id, weight], ...]} on the input skin. \
+     Signed weights are divided by their nonzero sum. Replays resolve these sites before the \
+     solve. See paths_m in the report for the resolved band paths. \
      Optional fiber_m: XYZ vector adds tension along its projection onto each face. Its length \
      in metres combines in quadrature with length_m along that direction. Without it the \
      membrane is isotropic. Optional driver: {path, step} names an anatomy_register or anatomy_warp declaration on another part. With a \
