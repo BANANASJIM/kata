@@ -2,6 +2,7 @@
 #include "../tissue/cuda/solve.cuh"
 #include "register.cuh"
 #include "basis.cuh"
+#include "spans.cuh"
 #include <string_view>
 
 int main(int argc, char **argv) {
@@ -19,6 +20,8 @@ int main(int argc, char **argv) {
             job.remove_prefix(prefix.size());
         if (job == "tissue")
             solve();
+        else if (job == "spans")
+            spans::run();
         else if (job == "drape")
             drape::run();
         else if (job == "register")

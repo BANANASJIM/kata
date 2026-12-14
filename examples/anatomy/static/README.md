@@ -152,3 +152,19 @@ Check displacement and silhouette as the iteration limit increases. The residual
 To identify which support moves a surface feature, use `basis, report = kata.tissue_drape_basis(character, "body.skin", settings, band_names)` on the input skin. The query reuses the CUDA stiffness matrix. Column zero contains the draped XYZ positions. The remaining columns give XYZ response per metre of signed lift, in the order requested. Interpolate across the three corners for a surface hit. Check the base solve and each entry in `report["responses"]` for convergence when requesting bands.
 
 For lift changes in metres, `basis[:, :, 0] + basis[:, :, 1:] @ changes` predicts the supported skin up to solver tolerance and rounding. Recompute after changing a path, influence zone, anchor, radius, tension or the underlying mesh. Use `tissue_drape` for the actual edit and check the resulting faces and clearance.
+
+### Projected widths and gaps
+
+Use `surface_spans` to locate the edges of adjacent digits in parallel orthographic slices. Supply a plane origin, normal, transverse measurement axis and offsets along the normal in metres. The query projects and normalizes the axis, then returns all runs of the projected section in increasing order. It accepts open surfaces and an optional triangle region. Rows follow input order even for repeated offsets.
+
+```python
+plane = dict(origin=origin, normal=forward, axis=across, offsets_m=stations)
+profile = kata.surface_spans(character, "body.skin", plane)
+for row in profile["rows"]:
+    spans = row["spans"]
+    for (_, left), (right, _) in zip(spans, spans[1:]):
+        gap = right["at_m"] - left["at_m"]
+        samples = [kata.address(character, "body.skin", end["anchor"]) for end in (left, right)]
+```
+
+A missing surface can create an apparent gap. A projected overlap can hide separate surfaces at different depths. Keep visibility masks and contact measurements separate. Use each endpoint's triangle corner and the next corner to track the intersected edge. Interpolate the corresponding rows of the response basis with the anchor weights. At a fixed offset, also account for migration along the edge as the endpoints move. Measure again when the active edge or interval count changes.
