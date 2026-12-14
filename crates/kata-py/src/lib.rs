@@ -119,6 +119,10 @@ fn column<T: Element + Copy, const N: usize>(
     Ok(array::<T>(value, name, dtype, &[N])?.as_chunks().0.into())
 }
 
+fn columns(array: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    Ok(array.getattr("shape")?.extract::<Vec<usize>>()?.get(1).copied())
+}
+
 fn skin_rows<T: Element + Copy>(
     value: &Bound<'_, PyAny>,
     name: &str,
