@@ -934,3 +934,27 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     }
     Ok((kata_view::sheet(&tiles, 3, bundle.marker)?, data))
 }
+
+fn run_review_turnaround(args: &crate::Args<'_>) -> Result<crate::Out, crate::Error> {
+    let views: Option<Vec<String>> = args.json_opt("views")?;
+    let part_map = args.json_opt("part_map")?;
+    let request = Request {
+        turnaround: args.file("turnaround")?,
+        views: views.as_deref(),
+        backend: crate::args::backend(args)?,
+        top: args
+            .str_opt("top")?
+            .map(|name| crate::from_name("top", name))
+            .transpose()?,
+        background: args.json_opt("background")?,
+        part_map: part_map.as_ref(),
+        part: args.str_opt("part")?,
+    };
+    review(args.character("character")?, &request).map(crate::Out::picture)
+}
+
+pub const DOMAIN: crate::Domain = crate::Domain {
+    name: "turnaround",
+    summary: "review a character against a 2D design turnaround",
+    ops: &[crate::Op::new(TURNAROUND_OP, run_review_turnaround)],
+};

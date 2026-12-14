@@ -1,43 +1,13 @@
-use kata_model::{FACES_TY, JSON_TY, OpSpec, POINTS_TY, Param, Ty};
+use kata_model::{FACES_TY, JSON_TY, OpSpec, POINTS_TY, Ty};
 
-use crate::Error;
-use crate::spec::{TOUCH, op, param};
+use kata_kernel::resample::Welded;
+use kata_lib::intersect::{self, Hits};
+use kata_lib::mesh;
+use kata_model::{Column, Mesh};
 
-const POSITIONS: Param = param("positions", "vertex positions, (N, 3)").of(POINTS_TY).unit("m");
-const FACES: Param = param("faces", "triangles, (F, 3)").of(FACES_TY).unit("vertex index");
-
-pub const CLOTH_MOTION: OpSpec = op(
-    "cloth_motion",
-    "Bake a welded cloth triangle mesh against a linearly moving body. Returns (positions including frame zero, \
-     report with backend, steps, sample_every, body_lower_bound_m and self_lower_bound_m). Concatenate layers \
-     into one mesh. Start separated. An unresolved swept substep fails the bake.",
-    &[
-        POSITIONS,
-        FACES,
-        param(
-            "body_positions",
-            "Animated obstacle vertices, including the initial pose (T, B, 3)",
-        )
-        .of(Ty::Array("float32", &["T", "B", "3"]))
-        .unit("m"),
-        param("body_faces", "Fixed body triangle indices")
-            .of(FACES_TY)
-            .unit("vertex index"),
-        param(
-            "settings",
-            "{backend: auto, gpu or cpu, pins: fixed cloth vertex IDs, fps, substeps per frame, cache_substeps \
-             (include all substeps), iterations per substep, projection_passes, clearance, self_gap (null disables \
-             self and inter-layer contact), friction, gravity, damping (retained velocity per substep), density, \
-             stretch, bend, guide}. Gaps are projection targets. Half is the acceptance floor for nonincident pairs.",
-        )
-        .of(Ty::Object("ClothMotion"))
-        .unit("m, s, kg/m², N/m, guide N/m³")
-        .defaults(kata_garment::drape::MotionSettings::defaults),
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Array("float32", &["S", "N", "3"]), JSON_TY]))
-.errors(&["invalid_input"]);
+use crate::spec::{FACES, POSITIONS, TOUCH, op, param};
+use crate::validate::check_faces;
+use crate::{Error, thresholds};
 
 pub const VERTEX_NORMALS: OpSpec = op(
     "vertex_normals",
@@ -99,30 +69,6 @@ pub const INTERSECTING_FACES: OpSpec = op(
 .returns(Ty::Map(&Ty::Array("uint32", &["P", "2"])))
 .errors(&["invalid_input", "bundled_data"]);
 
-fn run_cloth_motion(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let positions = args.f32("positions")?.rows::<3>("positions")?;
-    let faces = args.u32("faces")?.rows::<3>("faces")?;
-    let track = args.f32("body_positions")?;
-    let &[_, vertices, 3] = track.shape.as_slice() else {
-        return Err(Error::Input("body_positions needs shape (T, B, 3)".to_owned()));
-    };
-    let body = args.u32("body_faces")?.rows::<3>("body_faces")?;
-    let settings = args.json("settings")?;
-    let (cache, report) = crate::garment::cloth_motion(
-        (positions, faces),
-        (track.values.as_chunks().0, body),
-        vertices,
-        &settings,
-    )?;
-    Ok(crate::Out::Tuple(vec![
-        crate::Out::F32(crate::Array {
-            values: cache.as_flattened().to_vec(),
-            shape: vec![cache.len() / positions.len(), positions.len(), 3],
-        }),
-        crate::Out::json(&report),
-    ]))
-}
-
 fn run_vertex_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let positions = args.f32("positions")?.rows::<3>("positions")?;
     let faces = args.u32("faces")?.rows::<3>("faces")?;
@@ -133,7 +79,7 @@ fn run_weld(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let (mesh, remap, report) = crate::weld(args.part("part")?);
     Ok(crate::Out::Tuple(vec![
         crate::Out::Part(Box::new(mesh)),
-        crate::core::run::u32_vector(remap.to_vec()),
+        crate::args::u32_vector(remap.to_vec()),
         crate::Out::json(&report),
     ]))
 }
@@ -143,7 +89,7 @@ fn run_boundary_loops(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let faces = args.u32("faces")?.rows::<3>("faces")?;
     let loops = crate::boundary_loops(positions, faces)?;
     Ok(crate::Out::List(
-        loops.into_iter().map(crate::core::run::u32_vector).collect(),
+        loops.into_iter().map(crate::args::u32_vector).collect(),
     ))
 }
 
@@ -166,16 +112,44 @@ fn run_intersecting_faces(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     };
     let hits = crate::intersecting_faces(a, b, args.json_opt("touch")?)?;
     Ok(crate::Out::Map(vec![
-        ("crossing".to_owned(), crate::core::run::u32_rows(&hits.crossing)),
-        ("touching".to_owned(), crate::core::run::u32_rows(&hits.touching)),
+        ("crossing".to_owned(), crate::args::u32_rows(&hits.crossing)),
+        ("touching".to_owned(), crate::args::u32_rows(&hits.touching)),
     ]))
 }
 
+pub fn vertex_normals(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Column<[f32; 3]>, Error> {
+    check_faces("faces", positions, faces)?;
+    Ok(mesh::vertex_normals(positions, faces))
+}
+
+#[must_use]
+pub fn weld(part: &Mesh) -> (Mesh, Column<u32>, Welded) {
+    kata_kernel::resample::weld(part, &mesh::position_remap(&part.positions))
+}
+
+pub fn boundary_loops(positions: &[[f32; 3]], faces: &[[u32; 3]]) -> Result<Vec<Vec<u32>>, Error> {
+    check_faces("faces", positions, faces)?;
+    Ok(mesh::boundary_loops(positions, faces))
+}
+
+pub type Triangles<'a> = (&'a [[f32; 3]], &'a [[u32; 3]]);
+
+pub fn intersecting_faces(a: Triangles<'_>, b: Option<Triangles<'_>>, touch: Option<f32>) -> Result<Hits, Error> {
+    let touch = touch.map_or_else(|| thresholds().map(|bundle| bundle.touch), Ok)?;
+    check_faces("a_faces", a.0, a.1)?;
+    let Some(a) = intersect::surface(a.0, a.1) else {
+        return Ok(Hits::default());
+    };
+    let Some(b) = b else {
+        return Ok(intersect::self_intersecting_faces(&a, touch));
+    };
+    check_faces("b_faces", b.0, b.1)?;
+    Ok(intersect::surface(b.0, b.1).map_or_else(Hits::default, |b| intersect::intersecting_faces(&a, &b, touch)))
+}
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "mesh",
-    summary: "geometry on raw arrays: normals, welds, boundaries, crossings and cloth motion",
+    summary: "geometry on raw arrays: normals, welds, boundaries and crossings",
     ops: &[
-        crate::Op::new(CLOTH_MOTION, run_cloth_motion),
         crate::Op::new(VERTEX_NORMALS, run_vertex_normals),
         crate::Op::new(WELD, run_weld),
         crate::Op::new(BOUNDARY_LOOPS, run_boundary_loops),

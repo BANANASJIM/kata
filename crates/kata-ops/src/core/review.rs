@@ -1,7 +1,5 @@
 //! Geometry review: the tools of `kata_view::review` over characters, plus the default combined review.
 
-pub mod expose;
-pub mod hair;
 use std::collections::BTreeMap;
 
 use kata_model::{PartTree, SemanticPath};
@@ -18,15 +16,15 @@ pub const REVIEW: &str = include_str!("../../../../assets/review.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Bundle {
-    size: [u32; 2],
+pub(crate) struct Bundle {
+    pub size: [u32; 2],
     /// The program relief clay draws with.
-    shading: String,
-    views: Vec<String>,
-    settings: ReviewSettings,
+    pub shading: String,
+    pub views: Vec<String>,
+    pub settings: ReviewSettings,
 }
 
-const REFERENCE: Param = param(
+pub(crate) const REFERENCE: Param = param(
     "reference",
     "the character to compare with; its render sets the camera, and what it lacks is reported unknown. A file in the CLI",
 )
@@ -38,7 +36,7 @@ const VIEW: Param = param(
 .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
 .keyword()
 .optional();
-const VIEWS: Param = param(
+pub(crate) const VIEWS: Param = param(
     "views",
     "recipe names or values, one row each; None is the bundled review views, head_front and head_yaw_p45/n45. \
      Inline JSON in the CLI",
@@ -46,12 +44,12 @@ const VIEWS: Param = param(
 .of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
 .keyword()
 .optional();
-const SIZE: Param = param("size", "[width, height] of one view; None is the bundled review size")
+pub(crate) const SIZE: Param = param("size", "[width, height] of one view; None is the bundled review size")
     .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
     .unit("px")
     .keyword()
     .optional();
-const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps the bundled one")
+pub(crate) const BACKEND: Param = param("backend", "auto or cpu, as for render; None keeps the bundled one")
     .of(Ty::Choice(&["auto", "cpu"]))
     .keyword()
     .optional();
@@ -232,7 +230,7 @@ fn needed<'a>(request: &Request<'a>, what: &str) -> Result<&'a PartTree, Error> 
         .ok_or_else(|| Error::Input(format!("{what} compares with a reference; give one")))
 }
 
-fn labelled(request: &Request, bundle: &Bundle) -> Result<Vec<(String, kata_view::Recipe)>, Error> {
+pub(crate) fn labelled(request: &Request, bundle: &Bundle) -> Result<Vec<(String, kata_view::Recipe)>, Error> {
     let values: Vec<Value> = request.views.map_or_else(
         || bundle.views.iter().map(|name| json!(name)).collect(),
         <[Value]>::to_vec,
@@ -249,7 +247,7 @@ fn labelled(request: &Request, bundle: &Bundle) -> Result<Vec<(String, kata_view
         .collect()
 }
 
-fn overrides(request: &Request, bundle: &Bundle) -> Overrides {
+pub(crate) fn overrides(request: &Request, bundle: &Bundle) -> Overrides {
     Overrides {
         size: Some(request.size.unwrap_or(bundle.size)),
         backend: request.backend,
@@ -463,4 +461,46 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         report["ranges"] = crate::ranges::ranges(tree, guide)?;
     }
     Ok((kata_view::sheet(&tiles, columns, 0)?, report))
+}
+
+pub(crate) fn run_review_depth(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review = crate::review::Arguments::read(args)?;
+    crate::review::depth(
+        args.character("character")?,
+        &review.request(Some(args.character("reference")?)),
+    )
+    .map(crate::Out::picture)
+}
+
+pub(crate) fn run_review_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review = crate::review::Arguments::read(args)?;
+    crate::review::overlay(
+        args.character("character")?,
+        &review.request(Some(args.character("reference")?)),
+    )
+    .map(crate::Out::picture)
+}
+
+pub(crate) fn run_review_metrics(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review = crate::review::Arguments::read(args)?;
+    crate::review::metrics(
+        args.character("character")?,
+        &review.request(Some(args.character("reference")?)),
+    )
+    .map(|data| crate::Out::json(&data))
+}
+
+pub(crate) fn run_review_relief(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let review = crate::review::Arguments::read(args)?;
+    crate::review::relief(args.character("character")?, &review.request(None)).map(crate::Out::Bytes)
+}
+
+pub(crate) fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let guide = args.json_opt("guide")?;
+    let review = crate::review::Arguments::read(args)?;
+    let request = crate::review::Request {
+        guide: guide.as_ref(),
+        ..review.request(args.character_opt("reference")?)
+    };
+    crate::review::review(args.character("character")?, &request).map(crate::Out::picture)
 }

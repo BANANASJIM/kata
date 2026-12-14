@@ -2,8 +2,11 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bytemuck::Pod;
-use kata_model::{Diff, Field, PartTree, Values};
+use kata_model::{CHARACTER_TY, Diff, Field, OpSpec, PartTree, Ty, Values};
 use serde_json::Value;
+
+use crate::spec::{op, param};
+use crate::{Args, Error, Out};
 
 /// A fingerprint of every field of the character, as check reports and verify name it.
 #[must_use]
@@ -137,4 +140,19 @@ fn fields(tree: &PartTree) -> BTreeMap<String, Cow<'_, [u8]>> {
         }
     }
     fields
+}
+
+pub const DIFF: OpSpec = op(
+    "diff",
+    "Field paths (like hair.bangs/positions) created, changed bit for bit, or removed from old to new",
+    &[
+        param("old", "a character").of(CHARACTER_TY),
+        param("new", "a character").of(CHARACTER_TY),
+    ],
+    &[],
+)
+.returns(Ty::Value("Diff"))
+.errors(&[]);
+pub(super) fn run_diff(args: &Args<'_>) -> Result<Out, Error> {
+    Ok(Out::Diff(crate::diff(args.character("old")?, args.character("new")?)))
 }

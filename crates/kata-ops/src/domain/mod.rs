@@ -13,6 +13,7 @@ pub mod sculpt;
 pub mod shading;
 pub mod skin;
 pub mod surface;
+pub mod turnaround;
 pub mod view;
 
 use crate::Domain;
@@ -33,5 +34,6 @@ pub const DOMAINS: &[&Domain] = &[
     &shading::DOMAIN,
     &skin::DOMAIN,
     &surface::DOMAIN,
+    &turnaround::DOMAIN,
     &view::DOMAIN,
 ];

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Edit, Error, Receipt, face, input, layer, modeling::stamp, parse, part};
+use crate::{Edit, Error, Receipt, face, input, layer, parse, part, source::stamp};
 
 pub const BIND: OpSpec = op(
     "expression_bind",

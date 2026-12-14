@@ -1,10 +1,15 @@
 //! Named sheets retain a replayable layout even after a batch of edits.
+mod cards;
+pub mod review;
+
+pub use cards::hair_cards;
 use kata_hair::sheet::{Batch, Built, Fan, Lock, Mass, Style};
 use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde_json::{Value, json};
 
-use crate::modeling::{attached, defaults, defaults_used, flatten, generated, typed};
+use crate::source::{attached, defaults, defaults_used, flatten, generated};
 use crate::spec::{CHARACTER, PATH, op, param};
+use crate::typed;
 use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
 
 pub const LAYOUT: OpSpec = op(
@@ -190,24 +195,23 @@ fn run_edit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_cards(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let group: Value = args.json("group")?;
-    crate::hair_cards(args.character("character")?, args.str("path")?, &group).map(crate::Out::edit)
+    hair_cards(args.character("character")?, args.str("path")?, &group).map(crate::Out::edit)
 }
 
 fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let review = crate::review::Arguments::read(args)?;
     let request = review.request(args.character_opt("reference")?);
     let mode = args.str("mode")?;
-    crate::review::hair::review(args.character("character")?, args.str("path")?, mode, &request)
-        .map(crate::Out::picture)
+    review::review(args.character("character")?, args.str("path")?, mode, &request).map(crate::Out::picture)
 }
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "hair",
     summary: "editable hair sheets and hair cards",
     ops: &[
-        crate::Op::new(crate::core::modeling::HAIR, run_cards),
+        crate::Op::new(cards::HAIR, run_cards),
         crate::Op::new(LAYOUT, run_layout),
         crate::Op::new(EDIT, run_edit),
-        crate::Op::new(crate::core::review::hair::SPEC, run_review),
+        crate::Op::new(review::SPEC, run_review),
     ],
 };

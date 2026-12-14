@@ -1,8 +1,19 @@
-use kata_model::{
-    CHARACTER_TY, EDIT_TY, Footprint, IMAGE_MIME_TYPES, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
-};
+//! The character value: its parts, skeleton, mapping, materials, images and relations, and its files.
+use std::io::Read;
+use std::path::Path;
 
-use crate::spec::{CHARACTER, MAPPING, PATH, mapping_shape, op, param};
+use kata_lib::gltf;
+use kata_lib::import::{self, Options as ImportOptions};
+use kata_model::{
+    CHARACTER_TY, IMAGE_MIME_TYPES, Image, JSON_TY, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
+    Report, SemanticPath, Skeleton, Ty, registry,
+};
+use serde_json::{Value, json};
+
+use crate::source::{invalidate, mark_edited};
+use crate::spec::{PATH, mapping_shape, op, param};
+use crate::validate::{check_material, check_skin};
+use crate::{Args, Error, Out, Problem, input};
 
 macro_rules! formats {
     () => {
@@ -38,15 +49,6 @@ const RELATIONS: Param = param(
      expected too",
 )
 .of(Ty::Object("Relations"));
-const POSE: Param = param(
-    "pose",
-    "{name, bones: {Kata joint: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
-     weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
-     bones (Kata standard joints) and expressions (Kata expressions) resolve through mapping; TURN is {axis: [x, y, \
-     z], degrees}, about a model axis through the joint on top of the rest pose, the axis in the rest-pose model \
-     frame and carried by the turns of ancestor joints",
-)
-.of(Ty::Object("Pose"));
 
 pub const LOAD: OpSpec = op(
     "load",
@@ -136,53 +138,6 @@ pub const WITH_MAPPING: OpSpec = op(
 .returns(CHARACTER_TY)
 .errors(&["invalid_input", "unknown_part"])
 .method();
-
-pub const ANNOTATE: OpSpec = op(
-    "annotate",
-    "Describe a character in the Kata standard (default_standard()). Maps its joints to Kata joint names (the \
-     humanoid by the source's names, every other joint into a namespace like spring.hair or extra), names each \
-     part by role (body.skin, head.face, eye.L.iris, hair.front, cloth.skirt...) with regions and landmarks, \
-     finds expression controls and composes the compound expressions, turns a character that faces -Z to face \
-     +Z, and bakes the standard rest pose. Keeps what the character already has (a VRM's humanoid and \
-     expressions, standard paths, landmarks) as authored. The receipt holds, per joint, part, landmark and \
-     expression its status (authored | inferred | composed | missing), confidence and evidence; the source map \
-     used and the scores that chose it; whether it turned; the rest-pose turns; normalizations; losses",
-    &[
-        CHARACTER,
-        param(
-            "source",
-            "the source map whose names to read (sources()): generic, vroid, mmd, mixamo; None picks the one \
-             whose joint names match best",
-        )
-        .of(Ty::Choice(&["generic", "vroid", "mmd", "mixamo"]))
-        .optional(),
-        param(
-            "rest",
-            "bake the standard rest pose (A-pose); False keeps the source's rest",
-        )
-        .of(Ty::Bool)
-        .or("True"),
-    ],
-    &[],
-)
-.footprint(Footprint {
-    changes: &[
-        "<part>/* (parts get standard semantic paths, regions and landmarks)",
-        "skeleton/* (a facing turn, then the standard rest pose)",
-        "mapping/*",
-        "relations/* (renamed parts)",
-        "standard",
-    ],
-    knock_on: &[
-        "positions, normals and morph deltas follow the facing turn and the rest pose as bake_rest_pose moves \
-         them; unskinned parts turn with the facing, and follow the rest pose only through a rigid attachment",
-        "vertices no face uses are dropped; face numbers, regions and landmarks stay",
-    ],
-    side_effects: &["paths change, so scripts that named the source paths need the report's parts[].from"],
-})
-.returns(EDIT_TY)
-.errors(&["invalid_input", "bundled_data"])
-.examples(&["edit = kata.annotate(kata.load(\"avatar.vrm\")[0])\nprint(edit.receipt.summary())"]);
 
 pub const SOURCES: OpSpec = op(
     "sources",
@@ -298,35 +253,6 @@ pub const WITHOUT_IMAGE: OpSpec = op(
 .errors(&["unknown_name", "in_use"])
 .method();
 
-pub const EXPORT: OpSpec = op(
-    "export",
-    "Write a lossy copy in another format and return what it lost or changed; the character is unchanged. A \
-     profile with a rest pose (vrm1: the T-pose VRM 1.0 requires) turns the mapped bones it aims (arms, hands, \
-     fingers) to it and bakes that as the rest, as bake_rest_pose does, and lists each turn",
-    &[
-        param("character", "a character").of(CHARACTER_TY),
-        param(
-            "profile",
-            "a built-in profile name (vrm1 or gltf) or the path of a profile JSON file",
-        )
-        .of(Ty::Str),
-        MAPPING.optional(),
-        param(
-            "meta",
-            "format metadata the profile requires, like name and authors; a JSON file for the CLI",
-        )
-        .of(Ty::Object("Meta"))
-        .optional(),
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Bytes, RECEIPT_TY]))
-.errors(&["invalid_input", "unknown_name", "bundled_data"])
-.examples(&[
-    "data, receipt = kata.export(character, \"vrm1\", meta={\"name\": \"A\", \"authors\": \
-     [\"me\"]})\nprint(receipt.losses)",
-]);
-
 pub const WITH_RELATIONS: OpSpec = op(
     "with_relations",
     "Return a new character with these relations; save keeps them",
@@ -337,70 +263,269 @@ pub const WITH_RELATIONS: OpSpec = op(
 .errors(&["invalid_input"])
 .method();
 
-pub const POSE_OP: OpSpec = op(
-    "pose",
-    "Return a new character with joints turned and morphs applied to positions",
-    &[CHARACTER, POSE, MAPPING.optional()],
-    &["skeleton/rotations", "<part>/positions", "<part>/normals"],
-)
-.returns(EDIT_TY)
-.errors(&["invalid_input"])
-.examples(&["raised = kata.pose(character, kata.default_poses()[\"poses\"][2]).value"]);
+pub fn parse(path: &str) -> Result<SemanticPath, Error> {
+    path.parse().map_err(|error| Error::Input(format!("{error}")))
+}
 
-pub const BAKE_REST_POSE: OpSpec = op(
-    "bake_rest_pose",
-    "Return a new character whose rest is this pose: joints keep the posed rotations, inverse binds become the \
-     inverse of their posed world matrices, skinned parts take the posed positions and normals, and morph deltas \
-     turn with them; the pose's morphs stay applied, the only change to unskinned parts",
-    &[CHARACTER, POSE, MAPPING.optional()],
-    &[],
-)
-.footprint(Footprint {
-    changes: &[
-        "skeleton/rotations",
-        "skeleton/inverse_binds",
-        "<part>/positions",
-        "<part>/normals",
-        "<part>/morphs.*",
-    ],
-    knock_on: &[
-        "the baked character at rest looks as the posed one did; skinning is identity there",
-        "posing it again starts from the baked rest: TURN axes are read in the new rest frame",
-    ],
-    side_effects: &[
-        "morph deltas are turned by the bake pose's skinning, so they match exactly at that pose and \
-         approximately (as linear blend skinning does) elsewhere",
-    ],
-})
-.returns(EDIT_TY)
-.errors(&["invalid_input"]);
+pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
+    load_with(file, ImportOptions::default())
+}
 
-pub const EVALUATE: OpSpec = op(
-    "evaluate",
-    "World positions of every part after skinning (linear blend) with the current skeleton",
-    &[CHARACTER],
-    &[],
-)
-.returns(Ty::Map(&POINTS_TY))
-.errors(&[]);
+pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Report), Error> {
+    let io = |source| Error::Io {
+        file: file.display().to_string(),
+        source,
+    };
+    let mut bytes = Vec::new();
+    if file == Path::new("-") {
+        std::io::stdin().read_to_end(&mut bytes).map_err(io)?;
+    } else {
+        bytes = std::fs::read(file).map_err(io)?;
+    }
+    let loaded = import::read(&bytes, file.parent(), options)?;
+    loaded
+        .0
+        .skeleton
+        .as_ref()
+        .map(Skeleton::validate)
+        .transpose()
+        .map_err(input)?;
+    Ok(loaded)
+}
 
-pub const WORLD_MATRICES: OpSpec = op(
-    "world_matrices",
-    "World matrix of every joint, in skeleton order (row-major, m @ v)",
-    &[CHARACTER],
-    &[],
-)
-.returns(Ty::Array("float32", &["J", "4", "4"]))
-.errors(&[]);
+pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
+    Ok(gltf::write(tree)?)
+}
 
-pub const DIFF: OpSpec = op(
-    "diff",
-    "Field paths (like hair.bangs/positions) created, changed bit for bit, or removed from old to new",
-    &[
-        param("old", "a character").of(CHARACTER_TY),
-        param("new", "a character").of(CHARACTER_TY),
-    ],
-    &[],
-)
-.returns(Ty::Value("Diff"))
-.errors(&[]);
+pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
+    std::fs::write(file, glb(tree)?).map_err(|source| Error::Io {
+        file: file.display().to_string(),
+        source,
+    })
+}
+
+pub fn parts<'a>(tree: &'a PartTree, prefix: Option<&str>) -> Result<Vec<&'a SemanticPath>, Error> {
+    let prefix = prefix.map(parse).transpose()?;
+    Ok(tree
+        .parts
+        .keys()
+        .filter(|path| prefix.as_ref().is_none_or(|prefix| path.is_within(prefix)))
+        .collect())
+}
+
+pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
+    tree.parts.get(&parse(path)?).ok_or_else(|| {
+        let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
+        let message = format!("no part {path}; parts: {}", known.join(", "));
+        Error::unknown("unknown_part", path, known, message)
+    })
+}
+
+pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
+    let path = parse(path)?;
+    if mesh
+        .source
+        .as_ref()
+        .is_none_or(|source| source.params.get("path").is_some_and(|p| p != path.as_str()))
+    {
+        mark_edited(&mut mesh);
+    } else if let Some(old) = tree.parts.get(&path) {
+        invalidate(old, &mut mesh);
+    }
+    insert_part(tree.clone(), path, mesh)
+}
+
+pub fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
+    mesh.validate().map_err(input)?;
+    check_skin(&path, &mesh, tree.skeleton.as_ref())?;
+    check_material(&tree, &path, &mesh)?;
+    tree.parts.insert(path, mesh);
+    Ok(tree)
+}
+
+pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
+    part(tree, path)?;
+    let path = parse(path)?;
+    let mut tree = tree.clone();
+    tree.parts.remove(&path);
+    tree.mapping.expressions.retain(|_, binds| {
+        let before = binds.len();
+        binds.retain(|bind| bind.part != path);
+        before == 0 || !binds.is_empty()
+    });
+    Ok(tree)
+}
+
+pub fn with_mapping(tree: &PartTree, mapping: Mapping) -> Result<PartTree, Error> {
+    let joints = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names[..]);
+    if let Some((name, joint)) = mapping.bones.iter().find(|(_, joint)| !joints.contains(joint)) {
+        return Err(Error::Input(format!(
+            "mapping.bones.{name} names joint {joint}; joints: {}",
+            joints.join(", ")
+        )));
+    }
+    for (name, binds) in &mapping.expressions {
+        for bind in binds {
+            let mesh = part(tree, bind.part.as_str())?;
+            if !mesh.morphs.iter().any(|(morph, _)| *morph == bind.morph) {
+                let known: Vec<&str> = mesh.morphs.iter().map(|(morph, _)| morph.as_str()).collect();
+                return Err(Error::Input(format!(
+                    "mapping.expressions.{name} binds morph {} of part {}; morphs: {}",
+                    bind.morph,
+                    bind.part,
+                    known.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(PartTree {
+        mapping,
+        ..tree.clone()
+    })
+}
+
+#[must_use]
+pub fn sources() -> Value {
+    kata_model::source::raw_sources()
+}
+
+pub fn with_skeleton(
+    tree: &PartTree,
+    skeleton: Option<Skeleton>,
+    parts: impl IntoIterator<Item = (String, Mesh)>,
+) -> Result<PartTree, Error> {
+    if let Some(skeleton) = &skeleton {
+        skeleton.validate().map_err(input)?;
+    }
+    let mut tree = PartTree {
+        skeleton,
+        ..tree.clone()
+    };
+    for (path, mesh) in parts {
+        let path = parse(&path)?;
+        mesh.validate().map_err(input)?;
+        check_material(&tree, &path, &mesh)?;
+        tree.parts.insert(path, mesh);
+    }
+    for (path, mesh) in &tree.parts {
+        check_skin(path, mesh, tree.skeleton.as_ref())?;
+    }
+    Ok(tree)
+}
+
+pub fn part_path(name: &str) -> Result<SemanticPath, Error> {
+    gltf::part_path(name, &mut Report::default()).map_err(input)
+}
+
+pub fn with_material(tree: &PartTree, name: &str, material: Material) -> Result<PartTree, Error> {
+    if let Some(texture) = material
+        .textures()
+        .find(|texture| !tree.images.contains_key(&texture.image))
+    {
+        let known: Vec<_> = tree.images.keys().map(String::as_str).collect();
+        return Err(Error::Input(format!(
+            "material {name} uses image {}; images: {} (add it with with_image)",
+            texture.image,
+            known.join(", ")
+        )));
+    }
+    if let Some(toon) = &material.toon {
+        registry()
+            .validate(toon)
+            .map_err(|message| Error::Input(format!("material {name}: {message}")))?;
+    }
+    let mut tree = tree.clone();
+    tree.materials
+        .insert(name.to_owned(), material.with_core(&registry().core));
+    Ok(tree)
+}
+
+pub fn with_image(tree: &PartTree, name: &str, image: Image) -> Result<PartTree, Error> {
+    if !IMAGE_MIME_TYPES.contains(&image.mime_type.as_str()) {
+        return Err(Error::Input(format!(
+            "image {name} has mime_type {}; glTF images are {}",
+            image.mime_type,
+            IMAGE_MIME_TYPES.join(" or ")
+        )));
+    }
+    let mut tree = tree.clone();
+    tree.images.insert(name.to_owned(), image);
+    Ok(tree)
+}
+
+pub fn without_material(tree: &PartTree, name: &str) -> Result<PartTree, Error> {
+    known(name, "material", tree.materials.keys())?;
+    if let Some(path) = tree
+        .parts
+        .iter()
+        .find_map(|(path, mesh)| (mesh.material.as_deref() == Some(name)).then_some(path))
+    {
+        return Err(in_use(
+            name,
+            path.as_str(),
+            format!("part {path} uses material {name}; give it another material or none first"),
+        ));
+    }
+    let mut tree = tree.clone();
+    tree.materials.remove(name);
+    Ok(tree)
+}
+
+pub fn without_image(tree: &PartTree, name: &str) -> Result<PartTree, Error> {
+    known(name, "image", tree.images.keys())?;
+    if let Some(material) = tree.materials.iter().find_map(|(material, value)| {
+        value
+            .textures()
+            .any(|texture| texture.image == name)
+            .then_some(material)
+    }) {
+        return Err(in_use(
+            name,
+            material,
+            format!("material {material} uses image {name}; replace that material first"),
+        ));
+    }
+    let mut tree = tree.clone();
+    tree.images.remove(name);
+    Ok(tree)
+}
+
+fn in_use(name: &str, user: &str, message: String) -> Error {
+    Error::Problem(Box::new(Problem {
+        code: "in_use",
+        message,
+        target: Some(name.to_owned()),
+        actual: Some(json!(user)),
+        suggestion: Some(format!("change or remove {user} first")),
+        ..Problem::default()
+    }))
+}
+
+fn known<'a>(name: &str, kind: &str, known: impl Iterator<Item = &'a String>) -> Result<(), Error> {
+    let known: Vec<_> = known.map(String::as_str).collect();
+    if known.contains(&name) {
+        return Ok(());
+    }
+    let message = format!("no {kind} {name}; {kind}s: {}", known.join(", "));
+    Err(Error::unknown("unknown_name", name, known, message))
+}
+
+#[must_use]
+pub fn with_relations(tree: &PartTree, relations: Relations) -> PartTree {
+    PartTree {
+        relations,
+        ..tree.clone()
+    }
+}
+
+pub(super) fn run_load(args: &Args<'_>) -> Result<Out, Error> {
+    let options = crate::ImportOptions {
+        mmd_unit_meters: args.json_opt("mmd_unit_meters")?.unwrap_or(crate::MMD_UNIT_METERS),
+    };
+    let (tree, report) = crate::load_with(args.file("file")?, options)?;
+    Ok(Out::Tuple(vec![Out::Character(Box::new(tree)), Out::Report(report)]))
+}
+
+pub(super) fn run_part_path(args: &Args<'_>) -> Result<Out, Error> {
+    crate::part_path(args.str("name")?).map(|path| Out::Str(path.into()))
+}

@@ -216,3 +216,8 @@ pub fn ranges(tree: &PartTree, guide: &Guide) -> Result<Value, Error> {
     data["name"] = json!(guide.name);
     Ok(data)
 }
+
+pub(crate) fn run_range_guide(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let guide = args.json_opt("guide")?.unwrap_or_default();
+    crate::ranges::ranges(args.character("character")?, &guide).map(|data| crate::Out::json(&data))
+}

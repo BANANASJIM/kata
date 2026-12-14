@@ -411,27 +411,6 @@ def review(
     hide: Sequence[str] | None = None,
     guide: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
-def review_exposure(
-    character: Character,
-    *,
-    views: Sequence[str | Mapping[str, Any]] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rules: Mapping[str, Mapping[str, Any]] | None = None,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-    hide: Sequence[str] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def review_turnaround(
-    character: Character,
-    turnaround: str | PathLike[str],
-    *,
-    views: Sequence[str] | None = None,
-    backend: str | None = None,
-    top: str | None = None,
-    background: int | None = None,
-    part_map: Mapping[str, Sequence[str]] | None = None,
-    part: str | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def verify(
     old: Character,
     new: Character,
@@ -513,11 +492,6 @@ def deform_displace(
     mapping: Mapping[str, Any] | None = None,
 ) -> NDArray[np.float32]: ...
 def deform_controls() -> dict[str, Any]: ...
-def attach(character: Character, path: str, surface: str, region: str | None = None) -> Edit: ...
-def follow(character: Character, path: str, was: Character) -> Edit: ...
-def clearance(
-    character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
-) -> Edit: ...
 def expression_bind(character: Character, path: str, profile: Mapping[str, Any] | None = None) -> Edit: ...
 def expression_check(
     character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
@@ -557,6 +531,23 @@ def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> 
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def garment_edit(character: Character, path: str, edit: Mapping[str, Any]) -> Edit: ...
 def garment_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
+def review_exposure(
+    character: Character,
+    *,
+    views: Sequence[str | Mapping[str, Any]] | None = None,
+    size: Sequence[int] | None = None,
+    backend: str | None = None,
+    rules: Mapping[str, Mapping[str, Any]] | None = None,
+    poses: Sequence[Mapping[str, Any]] | None = None,
+    hide: Sequence[str] | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
+def cloth_motion(
+    positions: ArrayLike,
+    faces: ArrayLike,
+    body_positions: ArrayLike,
+    body_faces: ArrayLike,
+    settings: Mapping[str, Any],
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def hair_cards(character: Character, path: str, group: Mapping[str, Any]) -> Edit: ...
 def hair_layout(character: Character, path: str, style: Mapping[str, Any]) -> Edit: ...
 def hair_edit(character: Character, path: str, batch: Mapping[str, Any]) -> Edit: ...
@@ -572,13 +563,6 @@ def hair_review(
     features: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def layer_bind(character: Character, path: str, layer: Mapping[str, Any] | None = None) -> Edit: ...
-def cloth_motion(
-    positions: ArrayLike,
-    faces: ArrayLike,
-    body_positions: ArrayLike,
-    body_faces: ArrayLike,
-    settings: Mapping[str, Any],
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def vertex_normals(positions: ArrayLike, faces: ArrayLike) -> NDArray[np.float32]: ...
 def weld(part: Part) -> tuple[Part, NDArray[np.uint32], dict[str, Any]]: ...
 def boundary_loops(positions: ArrayLike, faces: ArrayLike) -> list[NDArray[np.uint32]]: ...
@@ -698,6 +682,22 @@ def subd_fit(cage: Part, target: Part, settings: Mapping[str, Any] | None = None
 def subd_measure(
     cage: Part, target: Part, settings: Mapping[str, Any] | None = None, *, level: int | None = None
 ) -> dict[str, Any]: ...
+def attach(character: Character, path: str, surface: str, region: str | None = None) -> Edit: ...
+def follow(character: Character, path: str, was: Character) -> Edit: ...
+def clearance(
+    character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
+) -> Edit: ...
+def review_turnaround(
+    character: Character,
+    turnaround: str | PathLike[str],
+    *,
+    views: Sequence[str] | None = None,
+    backend: str | None = None,
+    top: str | None = None,
+    background: int | None = None,
+    part_map: Mapping[str, Sequence[str]] | None = None,
+    part: str | None = None,
+) -> tuple[bytes, dict[str, Any]]: ...
 def pick(
     render: Render, pixels: Sequence[Sequence[int]] | None = None, *, rect: Sequence[int] | None = None
 ) -> dict[str, Any]: ...

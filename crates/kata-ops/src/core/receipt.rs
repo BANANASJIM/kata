@@ -5,6 +5,9 @@ use kata_model::{Diff, PartTree};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+/// How a receipt or report says the call used the character's own mapping.
+pub const OWN_MAPPING: &str = "mapping: the character's own";
+
 /// Fields, warnings and measures a summary names before it counts the rest.
 const SHOWN: usize = 6;
 /// Decimal places of measures in a summary.

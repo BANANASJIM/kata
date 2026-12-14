@@ -446,3 +446,17 @@ pub fn verify(
         problems: problem_count,
     })
 }
+
+pub fn run_verify(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    let check: Option<crate::CheckReport> = args.json_opt("check")?;
+    let set = crate::deform::control_set(args.json_opt("control_set")?)?;
+    crate::verify(
+        args.character("old")?,
+        args.character("new")?,
+        &args.json("expect")?,
+        check.as_ref(),
+        &set,
+        args.json("detail")?,
+    )
+    .map(|verdict| crate::Out::json(&verdict))
+}

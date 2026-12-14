@@ -1,4 +1,8 @@
+mod attach;
+mod strip;
 mod subd;
+
+pub use attach::{attach, clearance, follow};
 use glam::Vec3;
 use kata_garment::Pattern;
 use kata_garment::fit::{self, Collider, Contact, Solve};
@@ -8,9 +12,11 @@ use kata_lib::section::section;
 use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub use strip::{profile, strip};
 
-use crate::modeling::{attached, defaults, defaults_used, flatten, generated, stamp, typed};
+use crate::source::{attached, defaults, defaults_used, flatten, generated, stamp};
 use crate::spec::{CHARACTER, PATH, op, param};
+use crate::typed;
 use crate::{Edit, Error, OpSpec, PartTree, Receipt, generation_receipt, input, insert_part, parse, part};
 
 pub const SECTION: OpSpec = op(
@@ -357,10 +363,10 @@ fn run_profile(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
-    summary: "build, slice, settle and measure surface sheets",
+    summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
     ops: &[
-        crate::Op::new(crate::core::primitives::STRIP, run_strip),
-        crate::Op::new(crate::core::primitives::PROFILE, run_profile),
+        crate::Op::new(strip::STRIP, run_strip),
+        crate::Op::new(strip::PROFILE, run_profile),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(REVIEW, run_review),
@@ -369,5 +375,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(subd::EVALUATE, subd::run_evaluate),
         crate::Op::new(subd::FIT, subd::run_fit),
         crate::Op::new(subd::MEASURE, subd::run_measure),
+        crate::Op::new(attach::ATTACH, attach::run_attach),
+        crate::Op::new(attach::FOLLOW, attach::run_follow),
+        crate::Op::new(attach::CLEARANCE, attach::run_clearance),
     ],
 };

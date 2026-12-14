@@ -12,7 +12,7 @@ const SELECTION: Param = param(
      falloff [full, none] defaults to [0,1] in multiples of extent. Exact position seams share weights",
 )
 .of(Ty::Object("Selection"))
-.defaults(|| crate::modeling::defaults::<super::Selection>(&serde_json::json!({})))
+.defaults(|| crate::source::defaults::<super::Selection>(&serde_json::json!({})))
 .unit("m, falloff and shape in ratios");
 
 pub const SELECT: OpSpec = op(

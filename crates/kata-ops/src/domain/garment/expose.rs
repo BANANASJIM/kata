@@ -13,7 +13,7 @@ use kata_view::{Lens, Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{BACKEND, SIZE, VIEWS};
+use crate::review::{BACKEND, SIZE, VIEWS};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Error, Overrides, Pose, bundled, input, recipe_arg, view};
 
@@ -496,4 +496,20 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         kata_view::sheet(&tiles, columns.max(1), 0)?,
         json!({"views": data, "faces": summary, "colors": colors}),
     ))
+}
+
+pub(super) fn run_review_exposure(args: &crate::Args<'_>) -> Result<crate::Out, crate::Error> {
+    let views: Option<Vec<Value>> = args.json_opt("views")?;
+    let hide: Option<Vec<String>> = args.json_opt("hide")?;
+    let rules = args.json_opt("rules")?;
+    let poses: Option<Vec<Pose>> = args.json_opt("poses")?;
+    let request = Request {
+        views: views.as_deref(),
+        size: args.json_opt("size")?,
+        backend: crate::args::backend(args)?,
+        rules: rules.as_ref(),
+        poses: poses.as_deref(),
+        hide: hide.as_deref(),
+    };
+    review(args.character("character")?, &request).map(crate::Out::picture)
 }

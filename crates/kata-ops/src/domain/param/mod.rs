@@ -8,7 +8,7 @@ use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Edit, Error, Receipt, deform, fingerprint, input, load, modeling::stamp, part, sculpt};
+use crate::{Edit, Error, Receipt, deform, fingerprint, input, load, part, sculpt, source::stamp};
 pub use kata_param::Params;
 pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
 
@@ -370,7 +370,7 @@ fn samples(args: &crate::Args<'_>) -> Result<Vec<Pose>, Error> {
 fn run_spec(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     spec(args.file("template")?, args.character_opt("character")?)
         .map(|spec| crate::Out::json(&spec))
-        .map_err(|error| crate::core::run::as_problem(&error))
+        .map_err(|error| crate::args::as_problem(&error))
 }
 
 fn run_generate(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -378,7 +378,7 @@ fn run_generate(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let params = args.json_opt("params")?.unwrap_or_default();
     generate(args.file("template")?, &params, args.json("detail")?, &poses)
         .map(crate::Out::edit)
-        .map_err(|error| crate::core::run::as_problem(&error))
+        .map_err(|error| crate::args::as_problem(&error))
 }
 
 fn run_fit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -390,7 +390,7 @@ fn run_fit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         &poses,
     )
     .map(crate::Out::edit)
-    .map_err(|error| crate::core::run::as_problem(&error))
+    .map_err(|error| crate::args::as_problem(&error))
 }
 
 fn run_tune(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -405,14 +405,14 @@ fn run_tune(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         &poses,
     )
     .map(crate::Out::edit)
-    .map_err(|error| crate::core::run::as_problem(&error))
+    .map_err(|error| crate::args::as_problem(&error))
 }
 
 fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let poses = samples(args)?;
     check(args.character("character")?, args.file("template")?, &poses)
         .map(|check| crate::Out::json(&check))
-        .map_err(|error| crate::core::run::as_problem(&error))
+        .map_err(|error| crate::args::as_problem(&error))
 }
 
 fn run_layer_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

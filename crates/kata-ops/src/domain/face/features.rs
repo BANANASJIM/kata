@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, deform, expression, input, layer, modeling::stamp, part, ranges, with_material};
+use crate::{Edit, Error, Receipt, deform, expression, input, layer, part, ranges, source::stamp, with_material};
 
 pub const RECIPE: OpSpec = op(
     "feature_recipe",

@@ -535,14 +535,14 @@ fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let edits: Vec<BTreeMap<String, f64>> = args.json_opt("edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
     let set = crate::deform::control_set(args.json_opt("control_set")?)?;
-    let views = crate::core::run::recipes(args, "views")?;
+    let views = crate::args::recipes(args, "views")?;
     let request = Sheet {
         edits: &edits,
         set: &set,
         rows: args.json_opt("rows")?,
         views: views.as_deref(),
         size: args.json_opt("size")?,
-        backend: crate::core::run::backend(args)?,
+        backend: crate::args::backend(args)?,
     };
     let rig = rig(args.json_opt("rig")?)?;
     sheet(args.character("character")?, &request, &rig).map(crate::Out::picture)
@@ -552,11 +552,11 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let reference: BTreeMap<String, [f32; 2]> = args.json("reference")?;
     let request = Comparison {
         reference: &reference,
-        view: crate::core::run::recipe_opt(args, "view")?,
+        view: crate::args::recipe_opt(args, "view")?,
         expression: args.str_opt("expression")?,
         image: args.bytes_opt("image")?,
         size: args.json_opt("size")?,
-        backend: crate::core::run::backend(args)?,
+        backend: crate::args::backend(args)?,
     };
     let rig = rig(args.json_opt("rig")?)?;
     let (png, report) = compare(args.character("character")?, &request, &rig)?;

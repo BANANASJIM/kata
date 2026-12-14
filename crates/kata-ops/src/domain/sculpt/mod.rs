@@ -12,7 +12,7 @@ use kata_model::{Column, Field, Mesh, PartTree, SemanticPath};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Edit, Error, deform, expression, input, modeling::stamp, parse, part};
+use crate::{Edit, Error, deform, expression, input, parse, part, source::stamp};
 pub use spec::{LAYERS, SCULPT, SELECT};
 
 type Rest = BTreeMap<String, Vec<(usize, [f32; 3])>>;

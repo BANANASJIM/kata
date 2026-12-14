@@ -1211,7 +1211,7 @@ fn review(
     Ok(match words {
         "hair review" => written_png(
             files[1],
-            kata_ops::review::hair::review(
+            kata_ops::hair::review::review(
                 tree,
                 flags
                     .get("path")
@@ -1238,9 +1238,9 @@ fn exposure(tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> 
     let hide: Option<Vec<String>> = json_flag(flags, "hide")?;
     written_png(
         files[1],
-        kata_ops::review::expose::review(
+        kata_ops::garment::expose::review(
             tree,
-            &kata_ops::review::expose::Request {
+            &kata_ops::garment::expose::Request {
                 views: views.as_deref(),
                 size: json_flag(flags, "size")?,
                 backend: named(flags, "backend")?,
@@ -1402,12 +1402,12 @@ fn refit(
     };
     let region = flags.get("region").map(String::as_str);
     let edit = match words {
-        "surface attach" => kata_ops::deform::attach(tree, flag("path")?, flag("surface")?, region)?,
-        "surface follow" => kata_ops::deform::follow(tree, flag("path")?, &load(flag("was")?)?)?,
+        "surface attach" => kata_ops::surface::attach(tree, flag("path")?, flag("surface")?, region)?,
+        "surface follow" => kata_ops::surface::follow(tree, flag("path")?, &load(flag("was")?)?)?,
         _ => {
             let clearance = json_flag(flags, "clearance")?
                 .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;
-            kata_ops::deform::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
+            kata_ops::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
         }
     };
     written(out, &edit)
@@ -1422,7 +1422,7 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let read = |file: &String| std::fs::read_to_string(file).map_err(io_failure(file));
     let meta = flags.get("meta").map(read).transpose()?;
     let mapping = flags.get("mapping").map(read).transpose()?;
-    let (bytes, receipt) = kata_ops::edits::export(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
+    let (bytes, receipt) = kata_ops::export_receipt(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
     emit(out, &bytes)?;
     if flags.get("format").is_some_and(|format| format != "json") {
         return Ok(receipt.extras["manifest"].clone());
@@ -1443,7 +1443,7 @@ fn standardize(
     let rest = json_flag::<bool>(flags, "rest")?.unwrap_or(true);
     written(
         out,
-        &kata_ops::edits::annotate(tree, flags.get("source").map(String::as_str), rest)?,
+        &kata_ops::annotate(tree, flags.get("source").map(String::as_str), rest)?,
     )
 }
 
@@ -1451,9 +1451,9 @@ fn pose(words: &str, tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>)
     let pose = needed(flags, "pose", words)?;
     let mapping = json_flag(flags, "mapping")?;
     let posed = if words == "model pose" {
-        kata_ops::edits::pose(tree, &pose, mapping.as_ref())?
+        kata_ops::pose_edit(tree, &pose, mapping.as_ref())?
     } else {
-        kata_ops::edits::bake_rest_pose(tree, &pose, mapping.as_ref())?
+        kata_ops::bake_rest_pose_edit(tree, &pose, mapping.as_ref())?
     };
     written(out, &posed)
 }
@@ -1693,15 +1693,15 @@ fn edit_skeleton(
     load: &dyn Fn(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let edit = match words {
-        "skeleton refit" => kata_ops::edits::rig_refit(tree, &needed(flags, "anchors", words)?)?,
-        "skeleton prune" => kata_ops::edits::prune_joints(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
-        "skeleton rename" => kata_ops::edits::rename_joints(tree, &needed(flags, "names", words)?)?,
+        "skeleton refit" => kata_ops::rig_refit(tree, &needed(flags, "anchors", words)?)?,
+        "skeleton prune" => kata_ops::prune_joints_edit(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
+        "skeleton rename" => kata_ops::rename_joints_edit(tree, &needed(flags, "names", words)?)?,
         "skeleton append" => {
             let parent = flags
                 .get("parent")
                 .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
             let chains: Vec<_> = needed(flags, "chains", words)?;
-            kata_ops::edits::append_chains(tree, parent, &chains)?
+            kata_ops::append_chains_edit(tree, parent, &chains)?
         }
         _ => {
             let target = flags
@@ -1710,7 +1710,7 @@ fn edit_skeleton(
             let skeleton = load(target)?.skeleton.ok_or_else(|| {
                 Failure::Usage(format!("--skeleton={target} has no skeleton; give a GLB with a skin"))
             })?;
-            kata_ops::edits::retarget(tree, &skeleton, json_flag(flags, "joints")?.as_ref())?
+            kata_ops::retarget_edit(tree, &skeleton, json_flag(flags, "joints")?.as_ref())?
         }
     };
     let moves = edit.receipt.extras.get("moves").cloned();

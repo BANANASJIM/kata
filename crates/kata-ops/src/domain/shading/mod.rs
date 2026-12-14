@@ -209,7 +209,7 @@ fn private_name<T>(library: &BTreeMap<String, T>, base: String) -> String {
 pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String, Value>>) -> Result<Edit, Error> {
     let mut mesh = part(tree, path)?.clone();
     let options = settings(threshold::FACE, overrides)?;
-    let face: threshold::Face = crate::modeling::typed("settings", &options)?;
+    let face: threshold::Face = crate::typed("settings", &options)?;
     let (uv, png) = face.chart(&mesh)?;
     let image_key = format!("{path}.threshold");
     let material_key = format!("{path}.face");
@@ -352,14 +352,14 @@ pub fn light_sweep(
     overrides: Option<Map<String, Value>>,
 ) -> Result<(Vec<u8>, Value), Error> {
     part(tree, path)?;
-    let sweep: Sweep = crate::modeling::typed("settings", &settings(SWEEP, overrides)?)?;
+    let sweep: Sweep = crate::typed("settings", &settings(SWEEP, overrides)?)?;
     if sweep.yaw.is_empty() || sweep.pitch.is_empty() {
         return Err(input("supply at least one yaw and pitch"));
     }
     let mut rig = match sweep.lighting {
         LightingChoice::Given(rig) => rig,
         LightingChoice::Named(name) => Box::new(
-            bundled::<crate::Bundle>("recipes", RECIPES)?
+            bundled::<crate::render::Bundle>("recipes", RECIPES)?
                 .options
                 .lighting
                 .remove(&name)
@@ -439,7 +439,7 @@ pub fn export_preview(
         manifest,
         native: posed,
         target: preview,
-    } = crate::distribution(tree, profile, mapping.as_deref(), meta)?;
+    } = crate::export::distribution(tree, profile, mapping.as_deref(), meta)?;
     let (back, import) = kata_lib::gltf::read(&bytes, None)?;
     let native = crate::view(&posed, recipe.clone(), &request, None)?;
     let program = if profile == kata_export::CORE { "pbr" } else { "mtoon" };
@@ -582,8 +582,8 @@ fn run_outline_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 }
 
 fn run_light_sweep(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let recipe = crate::core::run::recipe(args, "recipe")?;
-    let request = crate::core::run::overrides(args)?;
+    let recipe = crate::args::recipe(args, "recipe")?;
+    let request = crate::args::overrides(args)?;
     light_sweep(
         args.character("character")?,
         args.str("path")?,
@@ -595,8 +595,8 @@ fn run_light_sweep(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 }
 
 fn run_export_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let recipe = crate::core::run::recipe(args, "recipe")?;
-    let request = crate::core::run::overrides(args)?;
+    let recipe = crate::args::recipe(args, "recipe")?;
+    let request = crate::args::overrides(args)?;
     let meta = args.text_opt("meta")?;
     export_preview(
         args.character("character")?,
@@ -610,7 +610,7 @@ fn run_export_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let recipes: Vec<Value> = args.json("views")?;
-    let request = crate::core::run::overrides(args)?;
+    let request = crate::args::overrides(args)?;
     let mut rows = match args.get("variants") {
         crate::Arg::Map(entries) => entries
             .iter()

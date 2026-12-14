@@ -3,8 +3,9 @@ use kata_lib::subd;
 use kata_model::{JSON_TY, Mesh, OpSpec, Param, Ty};
 use serde_json::{Value, json};
 
-use crate::modeling::{stamp, typed};
+use crate::source::stamp;
 use crate::spec::{op, param};
+use crate::typed;
 use crate::{Args, Error, Out, input};
 
 const PART: Ty = Ty::Value("Part");

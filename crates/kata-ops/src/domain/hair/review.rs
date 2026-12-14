@@ -6,7 +6,7 @@ use kata_model::{Attribute, JSON_TY, Mesh, OpSpec, PartTree, Ty};
 use kata_view::{Canvas, Render, Tile};
 use serde_json::{Value, json};
 
-use super::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, labelled, overrides};
+use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, labelled, overrides};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Error, bundled, input, part, view, view_through};
 

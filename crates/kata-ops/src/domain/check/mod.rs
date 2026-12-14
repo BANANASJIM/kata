@@ -3,8 +3,11 @@ pub mod triage;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Ty};
 
-use crate::Error;
+use kata_model::{Mapping, PartTree, Relations};
+
+use crate::assets::Thresholds;
 use crate::spec::{MAPPING, TOUCH, op, param};
+use crate::{CheckReport, Error, OWN_MAPPING, PoseSet, bundled, fingerprint, input, thresholds};
 
 pub const CHECK: OpSpec = op(
     "check",
@@ -95,7 +98,7 @@ fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         mapping: mapping.as_ref(),
         views: views.as_deref(),
         top: args.json_opt("top")?,
-        backend: crate::core::run::backend(args)?,
+        backend: crate::args::backend(args)?,
     };
     crate::triage(args.character("character")?, &report, &request).map(|triaged| crate::Out::json(&triaged))
 }
@@ -136,6 +139,98 @@ fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     .map(|report| crate::Out::json(&report))
 }
 
+fn limits(touch: Option<f32>, bundle: &Thresholds) -> kata_check::Limits {
+    kata_check::Limits {
+        touch: touch.unwrap_or(bundle.touch),
+        self_contact: bundle.self_contact.clone(),
+        rank: bundle.rank.clone(),
+    }
+}
+
+/// What a check compares against: an earlier report that lists all its issues, or the earlier character itself,
+/// which is checked here with the same poses, mapping, relations and touch.
+#[derive(Clone, Copy, Debug)]
+pub enum Baseline<'a> {
+    Report(&'a CheckReport),
+    Character(&'a PartTree),
+}
+
+pub fn check(
+    tree: &PartTree,
+    poses: Option<&PoseSet>,
+    mapping: Option<&Mapping>,
+    relations: Option<&Relations>,
+    touch: Option<f32>,
+    baseline: Option<Baseline>,
+    show: Show,
+) -> Result<CheckReport, Error> {
+    let bundled: PoseSet = bundled("bundled poses", crate::DEFAULT_POSES)?;
+    let bundle = thresholds()?;
+    let limits = limits(touch, &bundle);
+    let run = |tree: &PartTree, baseline: Option<&CheckReport>| {
+        let mut report = kata_check::check(
+            tree,
+            poses.unwrap_or(&bundled),
+            Some(mapping.unwrap_or(&tree.mapping)),
+            relations.unwrap_or(&tree.relations),
+            &limits,
+            baseline,
+        )
+        .map_err(input)?;
+        report.inputs.character = Some(fingerprint(tree));
+        Ok::<_, Error>(report)
+    };
+    let earlier = match baseline {
+        Some(Baseline::Character(earlier)) => Some(run(earlier, None)?),
+        _ => None,
+    };
+    let given = match baseline {
+        Some(Baseline::Report(report)) => Some(report),
+        _ => earlier.as_ref(),
+    };
+    let mut report = run(tree, given)?;
+    if touch.is_none() {
+        report
+            .defaults
+            .push(format!("touch: {} m, bundled (default_thresholds)", limits.touch));
+    }
+    if poses.is_none() {
+        report.defaults.push("poses: the bundled set (default_poses)".into());
+    }
+    if relations.is_none() {
+        report.defaults.push("relations: the character's own".into());
+    }
+    if mapping.is_none() {
+        report.defaults.push(OWN_MAPPING.into());
+    }
+    if show.top.is_none() {
+        report
+            .defaults
+            .push(format!("top: {} issues, bundled (default_thresholds)", bundle.top));
+    }
+    if !show.detail {
+        report.findings.clear();
+    }
+    Ok(shorten(report, show.top.unwrap_or(bundle.top)))
+}
+
+/// How much of a check report to keep.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Show {
+    /// How many issues to list, all for 0; None is the bundled number.
+    pub top: Option<usize>,
+    /// Keep every finding, with its faces.
+    pub detail: bool,
+}
+
+/// The first `top` issues, all of them for 0, with the rest counted in `omitted`.
+pub fn shorten(mut report: CheckReport, top: usize) -> CheckReport {
+    if top > 0 && report.issues.len() > top {
+        report.omitted = report.issues.len() - top;
+        report.issues.truncate(top);
+    }
+    report
+}
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "check",
     summary: "pose a character through pose sets and report what crosses, drifts or departs from the standard",

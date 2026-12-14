@@ -1,4 +1,8 @@
 //! The part is the bake. Keep the design independent of the current result.
+pub mod expose;
+mod motion;
+mod shell;
+
 use kata_garment::{
     drape::{Cut, Draft, Fold, Interface, Local, Outline, Region},
     fit::Contact,
@@ -7,13 +11,14 @@ use kata_kernel::Pose;
 use kata_model::{EDIT_TY, JSON_TY, Mesh, OpSpec, PartTree, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
+pub use shell::garment_shell;
 
 use crate::{
-    Edit, Error, input, layer,
-    modeling::{attached, defaults, generated, generation_receipt, typed},
-    parse, part,
+    Edit, Error, input, layer, parse, part,
+    source::{attached, defaults, generated, generation_receipt},
     spec::{CHARACTER, PATH, op, param},
     surface::{colliders, frame},
+    typed,
 };
 
 const CHANGES: &[&str] = &[
@@ -273,20 +278,6 @@ pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> 
     Ok(json!({"path":path,"contacts":rules,"frames":frames}))
 }
 
-pub fn cloth_motion(
-    cloth: crate::Triangles<'_>,
-    body: crate::Triangles<'_>,
-    vertices: usize,
-    settings: &kata_garment::drape::MotionSettings,
-) -> Result<(Vec<[f32; 3]>, kata_garment::drape::MotionReport), Error> {
-    kata_garment::drape::cloth_motion(cloth.0, cloth.1, body.0, body.1, vertices, settings).map_err(input)
-}
-
-fn run_shell(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let shell: Value = args.json("shell")?;
-    crate::garment_shell(args.character("character")?, args.str("path")?, &shell).map(crate::Out::edit)
-}
-
 fn run_drape(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let pattern: Value = args.json("pattern")?;
     drape(args.character("character")?, args.str("path")?, &pattern).map(crate::Out::edit)
@@ -304,11 +295,13 @@ fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
-    summary: "garments sewn from named panels",
+    summary: "garments sewn from named panels, their exposure, and cloth baked against a moving body",
     ops: &[
-        crate::Op::new(crate::core::modeling::GARMENT, run_shell),
+        crate::Op::new(shell::GARMENT, shell::run_shell),
         crate::Op::new(DRAPE, run_drape),
         crate::Op::new(EDIT, run_edit),
         crate::Op::new(REVIEW, run_review),
+        crate::Op::new(expose::SPEC, expose::run_review_exposure),
+        crate::Op::new(motion::CLOTH_MOTION, motion::run_cloth_motion),
     ],
 };

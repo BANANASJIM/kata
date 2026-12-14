@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Edit, Error, closest_points, generation_receipt, input, modeling::stamp, parse, part, strip};
+use crate::{Edit, Error, closest_points, generation_receipt, input, parse, part, source::stamp, strip};
 
 pub const BIND: OpSpec = op(
     "layer_bind",
@@ -111,8 +111,7 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
     let driver = &tree.parts[&layer.driver];
     let mut seat = layer.seat.as_ref();
     if let Some(seam) = &layer.seam {
-        let draft: kata_garment::drape::Draft =
-            crate::modeling::typed("driver.pattern", crate::garment::source(driver)?)?;
+        let draft: kata_garment::drape::Draft = crate::typed("driver.pattern", crate::garment::source(driver)?)?;
         let at = seam.at.values("at", mesh.positions.len()).map_err(input)?;
         layer.anchors = draft
             .assemble()
@@ -352,7 +351,7 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         .or_else(|| tree.parts.get(&key).and_then(saved))
         .ok_or_else(|| input(format!("give a layer recipe for {path}")))?;
     let layer = Layer::deserialize(raw).map_err(input)?;
-    let mut value = crate::modeling::attached(tree.clone(), &key, None);
+    let mut value = crate::source::attached(tree.clone(), &key, None);
     let mut placeholder = value.parts.get(&key).cloned().unwrap_or_default();
     if !value.parts.contains_key(&key) && layer.rows.is_empty() {
         return Err(input(format!("give rows to generate {path}")));

@@ -345,11 +345,11 @@ fn run_extract(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let report = args.json("report")?;
-    let views = crate::core::run::recipes(args, "views")?;
+    let views = crate::args::recipes(args, "views")?;
     let request = Overlay {
         views: views.as_deref(),
         size: args.json_opt("size")?,
-        backend: crate::core::run::backend(args)?,
+        backend: crate::args::backend(args)?,
     };
     let standard = standard(args.json_opt("standard")?)?;
     overlay(args.character("character")?, &report, &request, &standard).map(crate::Out::picture)

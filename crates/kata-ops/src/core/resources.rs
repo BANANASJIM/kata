@@ -102,3 +102,9 @@ pub fn resources(kind: Option<&str>, index: Option<&Path>) -> Result<Value, Erro
         .collect();
     Ok(json!({"index": file.display().to_string(), "kinds": kinds, "resources": listed}))
 }
+
+pub fn run_resources(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
+    crate::resources(args.str_opt("kind")?, args.file_opt("index")?)
+        .map(|listed| crate::Out::json(&listed))
+        .map_err(|error| crate::args::as_problem(&error))
+}

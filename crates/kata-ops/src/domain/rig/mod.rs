@@ -1,7 +1,9 @@
-use kata_model::{EDIT_TY, Footprint, OpSpec, Ty};
+use std::collections::BTreeMap;
 
-use crate::Error;
+use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Skeleton, Ty};
+
 use crate::spec::{CHARACTER, op, param};
+use crate::{Edit, Error, Moves, Receipt, input};
 
 pub const RIG_REFIT: OpSpec = op(
     "rig_refit",
@@ -127,25 +129,25 @@ pub const RETARGET: OpSpec = op(
 
 fn run_append(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let chains: Vec<Vec<(String, [f32; 3])>> = args.json("chains")?;
-    crate::edits::append_chains(args.character("character")?, args.str("parent")?, &chains).map(crate::Out::edit)
+    append_chains_edit(args.character("character")?, args.str("parent")?, &chains).map(crate::Out::edit)
 }
 
 fn run_refit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    crate::edits::rig_refit(args.character("character")?, &args.json("anchors")?).map(crate::Out::edit)
+    rig_refit(args.character("character")?, &args.json("anchors")?).map(crate::Out::edit)
 }
 
 fn run_prune(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let keep: Vec<String> = args.json("keep")?;
-    crate::edits::prune_joints(args.character("character")?, &keep).map(crate::Out::edit)
+    prune_joints_edit(args.character("character")?, &keep).map(crate::Out::edit)
 }
 
 fn run_rename(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    crate::edits::rename_joints(args.character("character")?, &args.json("names")?).map(crate::Out::edit)
+    rename_joints_edit(args.character("character")?, &args.json("names")?).map(crate::Out::edit)
 }
 
 fn run_retarget(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let joints: Option<std::collections::BTreeMap<String, String>> = args.json_opt("joints")?;
-    crate::edits::retarget(
+    retarget_edit(
         args.character("character")?,
         args.skeleton("skeleton")?,
         joints.as_ref(),
@@ -153,11 +155,124 @@ fn run_retarget(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     .map(crate::Out::edit)
 }
 
+pub const APPEND: OpSpec = op(
+    "append_chains",
+    "Return a character with chains under a shared parent. Joint axes inherit the parent bind frame.",
+    &[
+        CHARACTER,
+        param("parent", "joint name").of(Ty::Str),
+        param(
+            "chains",
+            "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI",
+        )
+        .of(Ty::List(&Ty::List(&Ty::Tuple(&[
+            Ty::Str,
+            Ty::Array("float32", &["3"]),
+        ]))))
+        .unit("m"),
+    ],
+    &["skeleton/*"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input"]);
+
+pub fn append_chains(tree: &PartTree, parent: &str, chains: &[Vec<(String, [f32; 3])>]) -> Result<PartTree, Error> {
+    let mut tree = tree.clone();
+    let rig = tree
+        .skeleton
+        .as_mut()
+        .ok_or_else(|| Error::Input("chains need a skeleton".into()))?;
+    let id = rig
+        .names
+        .iter()
+        .position(|name| name == parent)
+        .ok_or_else(|| Error::Input(format!("no parent joint {parent}")))?;
+    let id = u16::try_from(id).map_err(input)?;
+    kata_kernel::skeleton::append_chains(rig, id, chains).map_err(Error::Input)?;
+    Ok(tree)
+}
+pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
+    kata_rig::prune(tree, keep).map_err(input)
+}
+
+pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
+    let renamed = kata_rig::rename(tree, names).map_err(input)?;
+    renamed
+        .skeleton
+        .as_ref()
+        .map(Skeleton::validate)
+        .transpose()
+        .map_err(input)?;
+    Ok(renamed)
+}
+
+pub fn retarget(
+    tree: &PartTree,
+    skeleton: &Skeleton,
+    joints: Option<&BTreeMap<String, String>>,
+) -> Result<(PartTree, Moves), Error> {
+    skeleton.validate().map_err(input)?;
+    kata_rig::retarget(tree, skeleton, joints).map_err(input)
+}
+fn moved(op: &'static str, tree: &PartTree, (edited, moves): (PartTree, Moves), lost: &str) -> Edit {
+    let mut receipt = Receipt::new(op, tree, &edited);
+    receipt.warnings.extend(
+        moves
+            .iter()
+            .filter(|(_, to)| to.is_none())
+            .map(|(joint, _)| format!("joint {joint} {lost}")),
+    );
+    receipt.with("moves", moves).into_edit(edited)
+}
+
+pub fn rig_refit(tree: &PartTree, anchors: &BTreeMap<String, kata_kernel::spec::Point>) -> Result<Edit, Error> {
+    let mut value = tree.clone();
+    kata_rig::refit(&mut value, anchors).map_err(crate::input)?;
+    Ok(Receipt::new("rig_refit", tree, &value)
+        .with("joints", crate::deform::joints(tree, &value, 0.0))
+        .into_edit(value))
+}
+
+pub fn prune_joints_edit(tree: &PartTree, keep: &[String]) -> Result<Edit, Error> {
+    Ok(moved(
+        "prune_joints",
+        tree,
+        prune_joints(tree, keep)?,
+        "carried no weight and was dropped",
+    ))
+}
+
+pub fn retarget_edit(
+    tree: &PartTree,
+    skeleton: &Skeleton,
+    joints: Option<&BTreeMap<String, String>>,
+) -> Result<Edit, Error> {
+    let mut edit = moved(
+        "retarget",
+        tree,
+        retarget(tree, skeleton, joints)?,
+        "maps to no target joint",
+    );
+    if joints.is_none() {
+        edit.receipt.defaults.push("joints: joints with equal names".to_owned());
+    }
+    Ok(edit)
+}
+
+pub fn rename_joints_edit(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<Edit, Error> {
+    let renamed = rename_joints(tree, names)?;
+    Ok(Receipt::new("rename_joints", tree, &renamed).into_edit(renamed))
+}
+
+pub fn append_chains_edit(tree: &PartTree, parent: &str, chains: &[Vec<(String, [f32; 3])>]) -> Result<Edit, Error> {
+    let appended = append_chains(tree, parent, chains)?;
+    Ok(Receipt::new("append_chains", tree, &appended).into_edit(appended))
+}
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
     summary: "skeleton edits: append, refit, prune, rename and retarget",
     ops: &[
-        crate::Op::new(crate::core::primitives::APPEND, run_append),
+        crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),
         crate::Op::new(PRUNE_JOINTS, run_prune),
         crate::Op::new(RENAME_JOINTS, run_rename),
