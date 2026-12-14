@@ -1,0 +1,79 @@
+{
+  "prefix": "eye",
+  "face": "head.face",
+  "groups": {
+    "optics": ["iris", "pupil", "highlight"],
+    "socket": ["sclera", "lid", "lid_shadow"],
+    "ink": ["lashes", "line"]
+  },
+  "moving": ["iris", "pupil", "highlight"],
+  "joints": {"fixed": "head", "moving": "eye."},
+  "design": {
+    "sclera_depth": 0.24,
+    "sclera_bulge": 0.06,
+    "iris_width": 0.61,
+    "iris_height": 0.69,
+    "iris_out": -0.045,
+    "iris_up": 0.025,
+    "iris_depth": 0.095,
+    "iris_wrap": 1.0,
+    "concavity": 0.025,
+    "pupil_width": 0.16,
+    "pupil_height": 0.22,
+    "pupil_taper": 0.0,
+    "glints": [{"x": -0.5, "y": 0.2, "rx": 0.16, "ry": 0.12}],
+    "glint_lift": 0.033,
+    "lid_depth": 0.022,
+    "lid_inset": 0.026,
+    "liner": 0.068,
+    "lower_liner": 0.009,
+    "wing": 0.075,
+    "fold_gap": 0.047,
+    "fold_width": 0.012,
+    "lid_shadow": 0.20,
+    "sclera_flare": 1.09,
+    "lower_wing": 0.0,
+    "lash_reveal": 0.0
+  },
+  "positive": ["iris_width", "iris_height", "pupil_width", "pupil_height", "lid_depth", "liner", "sclera_flare"],
+  "disk": {
+    "iris": [48, 7],
+    "other": [32, 3],
+    "uv": [0.495, -0.495],
+    "lift": {"iris": 0.0, "pupil": 0.006}
+  },
+  "socket": {"rows": 9, "core": 0.12, "axes": 1.26, "floor": [0.6, 0.45], "uv": [0.65, -0.8]},
+  "shadow": {"samples": 49, "margin": 0.01, "depth": 0.8},
+  "ribbon": {
+    "taper": {"power": 0.56, "floor": 0.01},
+    "corner": 0.116,
+    "reach": 0.74,
+    "span": 0.59,
+    "start": {"upper": 0.62, "lower": 0.38, "fold": [0.13, 0.56]},
+    "lower": {"trim": 0.145, "scale": [0.37, 0.76, 0.44, 0.146]},
+    "fold": {"keep": 0.72, "floor": 4, "x": 0.36, "degree": 3},
+    "rows": [[0.0, 1.0], [0.55, 1.8], [1.0, 1.0]],
+    "v": [0.99, 0.5, 0.01],
+    "clearance": {"upper": 0.011, "lower": 0.002}
+  },
+  "wing": {
+    "upper": [[0.958, 0.042, 1.23, 0.12], [0.888, 0.045, 1.32, 0.52], [0.753, 0.032, 0.91, 0.94]],
+    "lower": [[0.75, 0.039, 1.0, -0.35], [0.665, 0.031, 0.68, -0.4], [0.59, 0.023, 0.49, -0.51]],
+    "steps": 5,
+    "curl": [0.54, 0.46],
+    "taper": 1.65,
+    "lift": 0.012,
+    "uv": {"pair": [[0.82, 0.36], [0.88, 0.61]], "tip": [0.97, 0.5], "lower_v": 0.5}
+  },
+  "drape": 0.008,
+  "materials": {
+    "iris": {"layer": "iris", "color": [0.03, 0.04, 0.12, 1.0]},
+    "pupil": {"layer": "lashes", "color": [0.012, 0.009, 0.036, 1.0]},
+    "highlight": {"layer": "highlight", "color": [1.0, 1.0, 1.0, 1.0]},
+    "sclera": {"layer": "sclera", "color": [1.0, 0.97, 0.96, 1.0]},
+    "lid": {"layer": "lashes", "color": [0.75, 0.45, 0.42, 1.0]},
+    "lid_shadow": {"layer": "lid_shadow", "color": [0.05, 0.02, 0.07, 0.42], "blend": true},
+    "lashes": {"layer": "lashes", "color": [0.052, 0.024, 0.038, 1.0]},
+    "line": {"layer": "lashes", "color": [0.37, 0.18, 0.18, 1.0]}
+  }
+}

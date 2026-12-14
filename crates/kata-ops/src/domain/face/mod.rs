@@ -12,6 +12,7 @@ use crate::reshape::{ControlSet, Request, SET_PARAM, deform};
 use crate::spec::{CHARACTER, param};
 use crate::{Error, OpSpec, Overrides, Param, input, render_recipe};
 
+mod eyes;
 pub mod features;
 mod head;
 
@@ -534,10 +535,14 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "face",
     summary: "build a head from sections, edit, measure and compare facial features",
-    replays: &[crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call).start()],
+    replays: &[
+        crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call).start(),
+        eyes::REPLAY,
+    ],
     ops: &[
         crate::Op::new(head::SPEC, head::run_spec),
         crate::Op::new(head::SHAPE, head::run_surface),
+        crate::Op::new(eyes::SPEC, eyes::run),
         crate::Op::new(features::RECIPE, run_recipe),
         crate::Op::new(FACE, |_| Ok(crate::Out::Json(crate::measure::RIG.to_owned()))),
         crate::Op::new(MEASURE, run_measure),

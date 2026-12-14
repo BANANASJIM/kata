@@ -1,0 +1,211 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Error, bundled, input};
+
+const DATA: &str = include_str!("../../../../../../assets/eyes.json");
+
+pub(super) fn data() -> Result<Data, Error> {
+    bundled("bundled eyes", DATA)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Data {
+    pub prefix: String,
+    pub face: String,
+    pub groups: BTreeMap<String, Vec<String>>,
+    pub moving: Vec<String>,
+    pub joints: Joints,
+    pub design: Value,
+    pub positive: Vec<String>,
+    pub disk: Disk,
+    pub socket: Socket,
+    pub shadow: Shadow,
+    pub ribbon: Ribbon,
+    pub wing: Wing,
+    pub drape: f64,
+    pub materials: BTreeMap<String, RoleMaterial>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Joints {
+    pub fixed: String,
+    pub moving: String,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Disk {
+    pub iris: [usize; 2],
+    pub other: [usize; 2],
+    pub uv: [f64; 2],
+    pub lift: BTreeMap<String, f64>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Socket {
+    pub rows: usize,
+    pub core: f64,
+    pub axes: f64,
+    pub floor: [f64; 2],
+    pub uv: [f64; 2],
+}
+
+#[derive(Deserialize)]
+pub(super) struct Shadow {
+    pub samples: usize,
+    pub margin: f64,
+    pub depth: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Taper {
+    pub power: f64,
+    pub floor: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Start {
+    pub upper: f64,
+    pub lower: f64,
+    pub fold: [f64; 2],
+}
+
+#[derive(Deserialize)]
+pub(super) struct Lower {
+    pub trim: f64,
+    pub scale: [f64; 4],
+}
+
+#[derive(Deserialize)]
+pub(super) struct Fold {
+    pub keep: f64,
+    pub floor: usize,
+    pub x: f64,
+    pub degree: usize,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Clearance {
+    pub upper: f64,
+    pub lower: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Ribbon {
+    pub taper: Taper,
+    pub corner: f64,
+    pub reach: f64,
+    pub span: f64,
+    pub start: Start,
+    pub lower: Lower,
+    pub fold: Fold,
+    pub rows: Vec<[f64; 2]>,
+    pub v: Vec<f64>,
+    pub clearance: Clearance,
+}
+
+#[derive(Deserialize)]
+pub(super) struct WingUv {
+    pub pair: [[f64; 2]; 2],
+    pub tip: [f64; 2],
+    pub lower_v: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Wing {
+    pub upper: Vec<[f64; 4]>,
+    pub lower: Vec<[f64; 4]>,
+    pub steps: usize,
+    pub curl: [f64; 2],
+    pub taper: f64,
+    pub lift: f64,
+    pub uv: WingUv,
+}
+
+#[derive(Deserialize)]
+pub(super) struct RoleMaterial {
+    pub layer: String,
+    pub color: [f32; 4],
+    #[serde(default)]
+    pub blend: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Glint {
+    pub x: f64,
+    pub y: f64,
+    pub rx: f64,
+    pub ry: f64,
+}
+
+/// Distances in opening widths; positive depth recedes.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Design {
+    pub sclera_depth: f64,
+    pub sclera_bulge: f64,
+    pub iris_width: f64,
+    pub iris_height: f64,
+    pub iris_out: f64,
+    pub iris_up: f64,
+    pub iris_depth: f64,
+    pub iris_wrap: f64,
+    pub concavity: f64,
+    pub pupil_width: f64,
+    pub pupil_height: f64,
+    pub pupil_taper: f64,
+    pub glints: Vec<Glint>,
+    pub glint_lift: f64,
+    pub lid_depth: f64,
+    pub lid_inset: f64,
+    pub liner: f64,
+    pub lower_liner: f64,
+    pub wing: f64,
+    pub fold_gap: f64,
+    pub fold_width: f64,
+    pub lid_shadow: f64,
+    pub sclera_flare: f64,
+    pub lower_wing: f64,
+    pub lash_reveal: f64,
+}
+
+impl Data {
+    /// The bundled design with the given fields replaced, checked for finite values and positive sizes.
+    pub fn resolve(&self, given: Option<&Value>) -> Result<Design, Error> {
+        let mut merged = self.design.clone();
+        match given {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(fields)) => merged
+                .as_object_mut()
+                .expect("bundled design")
+                .extend(fields.iter().map(|(k, v)| (k.clone(), v.clone()))),
+            Some(_) => return Err(input("design is an object of eye dimensions")),
+        }
+        let design: Design = crate::from_json("design", &merged.to_string())?;
+        let numbers = merged
+            .as_object()
+            .expect("bundled design")
+            .iter()
+            .filter(|(name, _)| *name != "glints");
+        for (name, value) in numbers {
+            let number = value.as_f64().filter(|n| n.is_finite());
+            if number.is_none_or(|n| n <= 0. && self.positive.contains(name)) {
+                return Err(input(format!(
+                    "invalid eye dimension {name}={value}; use finite values and positive sizes"
+                )));
+            }
+        }
+        if design
+            .glints
+            .iter()
+            .any(|g| !(g.x + g.y).is_finite() || g.rx.min(g.ry) <= 0. || !(g.rx + g.ry).is_finite())
+        {
+            return Err(input("glints need finite coordinates and positive radii"));
+        }
+        Ok(design)
+    }
+}

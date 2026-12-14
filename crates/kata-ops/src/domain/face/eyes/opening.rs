@@ -1,0 +1,104 @@
+use kata_lib::mesh::boundary_loops;
+use kata_model::Mesh;
+
+use crate::{Error, input};
+
+pub(super) const SIDES: [(&str, f64); 2] = [("L", 1.), ("R", -1.)];
+const MIN_CHAIN: usize = 3;
+
+/// One eye's annotated boundary on the face, both chains running inner to outer.
+pub(super) struct Opening {
+    pub side: &'static str,
+    pub sign: f64,
+    pub upper: Vec<usize>,
+    pub lower: Vec<usize>,
+    pub width: f64,
+}
+
+impl Opening {
+    pub fn ring(&self) -> Vec<usize> {
+        let inner = &self.lower[1..self.lower.len() - 1];
+        self.upper.iter().chain(inner.iter().rev()).copied().collect()
+    }
+}
+
+fn vertex(face: &Mesh, key: &str) -> Result<usize, Error> {
+    let anchor = face.landmarks.get(key).ok_or_else(|| {
+        input(format!(
+            "missing head.face landmark {key}; annotate the rest head or add the corner"
+        ))
+    })?;
+    let corner = anchor
+        .barycentric
+        .iter()
+        .position(|&w| w == 1.)
+        .ok_or_else(|| input(format!("expected a vertex landmark at {key}")))?;
+    Ok(face.indices[anchor.face as usize][corner] as usize)
+}
+
+/// Both openings of the face, found on its open boundary from the corner and chain landmarks.
+pub(super) fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
+    let loops = boundary_loops(&face.positions, &face.indices);
+    SIDES
+        .iter()
+        .map(|&(side, sign)| {
+            let stem = format!("eye.{side}.");
+            let (inner, outer) = (
+                vertex(face, &format!("{stem}inner"))?,
+                vertex(face, &format!("{stem}outer"))?,
+            );
+            let mut rings = loops
+                .iter()
+                .filter(|l| l.iter().any(|&v| v as usize == inner) && l.iter().any(|&v| v as usize == outer));
+            let (Some(found), None) = (rings.next(), rings.next()) else {
+                return Err(input(format!(
+                    "expected the two {stem} corners on a single open head.face boundary"
+                )));
+            };
+            if inner == outer {
+                return Err(input(format!("{stem} corners are one vertex")));
+            }
+            let start = found.iter().position(|&v| v as usize == inner).expect("inner on loop");
+            let ring: Vec<usize> = found
+                .iter()
+                .cycle()
+                .skip(start)
+                .take(found.len())
+                .map(|&v| v as usize)
+                .collect();
+            let split = ring.iter().position(|&v| v == outer).expect("outer on loop");
+            let mut upper = ring[..=split].to_vec();
+            let mut lower: Vec<usize> = std::iter::once(inner)
+                .chain(ring[split..].iter().rev().copied())
+                .collect();
+            let xs = ring.iter().map(|&v| f64::from(face.positions[v][0]));
+            let width = xs.clone().fold(f64::NEG_INFINITY, f64::max) - xs.fold(f64::INFINITY, f64::min);
+            if upper.len().min(lower.len()) < MIN_CHAIN || width <= 0. {
+                return Err(input(format!(
+                    "expected two nonempty lid arcs at {stem} with positive width"
+                )));
+            }
+            let height = |chain: &[usize]| {
+                chain.iter().map(|&v| f64::from(face.positions[v][1])).sum::<f64>() / chain.len() as f64
+            };
+            if height(&upper) < height(&lower) {
+                std::mem::swap(&mut upper, &mut lower);
+            }
+            for (edge, ids) in [("upper", &upper), ("lower", &lower)] {
+                let prefix = format!("{stem}{edge}.");
+                for key in face.landmarks.keys().filter(|key| key.starts_with(&prefix)) {
+                    if !ids.contains(&vertex(face, key)?) {
+                        return Err(input(format!("check {stem}{edge} landmarks against the open boundary")));
+                    }
+                }
+            }
+            Ok(Opening {
+                side,
+                sign,
+                upper,
+                lower,
+                width,
+            })
+        })
+        .collect()
+}

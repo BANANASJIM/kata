@@ -54,6 +54,7 @@ __all__ = [
     "export_preview",
     "expression_bind",
     "expression_check",
+    "eye_layers",
     "face_compare",
     "face_measure",
     "face_rig",
@@ -518,6 +519,15 @@ def expression_check(
 def head_surface_spec() -> dict[str, Any]: ...
 def head_surface(
     character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any] | None = None
+) -> Edit: ...
+def eye_layers(
+    character: Character,
+    *,
+    prefix: str | None = None,
+    face: str | None = None,
+    design: Mapping[str, Any] | None = None,
+    groups: Sequence[str] | None = None,
+    materials: Mapping[str, str] | None = None,
 ) -> Edit: ...
 def feature_recipe(
     character: Character, recipe: Mapping[str, Any], *, guide: Mapping[str, Any] | None = None
