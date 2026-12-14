@@ -130,7 +130,7 @@ def test_error_to_live_control_replay_and_preview() -> None:
     point = kata.explain(after, sample=hit)["sample"]["bind_point"]
     np.testing.assert_allclose(np.subtract(point, hit["bind_point"]), hit["hair_response"]["bind_delta_m"], atol=1e-7)
     params = kata.recipe(edit, PATH)["steps"][0]["params"]
-    trial = kata.revise(draft, PATH, step, params, dry_run=True)
+    trial = kata.revise(draft, PATH, step, params, dry_run="exact")
     revised = kata.revise(draft, PATH, step, params)
     assert trial.receipt["replay"] == revised.receipt["replay"]
     np.testing.assert_array_equal(trial.part(PATH).positions, draft.part(PATH).positions)

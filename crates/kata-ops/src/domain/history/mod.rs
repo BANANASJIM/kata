@@ -1,4 +1,6 @@
 //! Reading a part's recipe, and revising, freezing and replaying its steps.
+mod impact;
+
 use kata_model::{EDIT_TY, Freeze, JSON_TY, Mesh, OpSpec, PartTree, Step, Ty};
 use serde_json::{Map, Value, json};
 
@@ -30,7 +32,7 @@ pub const REVISE: OpSpec = op(
      part that reads it. A step that cannot run again passes its kept output on. Edit layers find their points by stable ID and move them in each point's local frame; a \
      point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
      is reported. A frozen step passes its kept output on unchanged, and the earlier steps it hides are reported \
-     under masked. Returns the replayed character, or with dry_run the character unchanged and the receipt of what \
+     under masked. Dry runs return the original character. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
         CHARACTER,
@@ -51,8 +53,8 @@ pub const REVISE: OpSpec = op(
         .of(Ty::Union(&[Ty::Bool, Ty::Object("Freeze")]))
         .keyword()
         .optional(),
-        param("dry_run", "report what the replay would do and return the character unchanged")
-            .of(Ty::Bool)
+        param("dry_run", "True plans affected steps, conflicts and invalidated edits without replay. {stride: n} also evaluates isolated curve patches at reduced density. Use 'exact' for the full replay receipt without applying it.")
+            .of(Ty::Union(&[Ty::Bool,Ty::Choice(&["exact"]),Ty::Object("CoarsePreview")]))
             .keyword()
             .or("False"),
     ],
@@ -61,7 +63,7 @@ pub const REVISE: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "unknown_name"])
 .examples(&[
-    "preview = kata.revise(character, 'head.face', 'sculpt#1', {'layers': layers}, dry_run=True)\nprint(preview.receipt['replay']['rebuilt'], preview.receipt['orphans'])",
+    "preview = kata.revise(character, 'head.face', 'sculpt#1', {'layers': layers}, dry_run=True)\nprint(preview.receipt['impact'])",
 ]);
 
 fn summary(step: &Step) -> Value {
@@ -128,7 +130,7 @@ pub fn revise_edit(
     step: &str,
     changes: &Value,
     freeze: Option<Freeze>,
-    dry_run: bool,
+    exact_preview: bool,
 ) -> Result<Edit, Error> {
     let (value, report, was) = revise(tree, path, step, changes, freeze)?;
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
@@ -139,8 +141,8 @@ pub fn revise_edit(
         .with("step", step)
         .with("was", was)
         .with("now", now)
-        .with("dry_run", dry_run);
-    Ok(receipt.into_edit(if dry_run { tree.clone() } else { value }))
+        .with("dry_run", exact_preview);
+    Ok(receipt.into_edit(if exact_preview { tree.clone() } else { value }))
 }
 
 fn run_recipe(args: &Args<'_>) -> Result<Out, Error> {
@@ -148,14 +150,27 @@ fn run_recipe(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 fn run_revise(args: &Args<'_>) -> Result<Out, Error> {
-    revise_edit(
-        args.character("character")?,
-        args.str("path")?,
-        args.str("step")?,
-        &args.json_opt("params")?.unwrap_or_else(|| json!({})),
-        args.json_opt("freeze")?,
-        args.json("dry_run")?,
-    )
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Coarse {
+        stride: usize,
+    }
+
+    let tree = args.character("character")?;
+    let path = args.str("path")?;
+    let step = args.str("step")?;
+    let changes = args.json_opt("params")?.unwrap_or_else(|| json!({}));
+    let freeze = args.json_opt("freeze")?;
+    match args.json::<Value>("dry_run")? {
+        Value::Bool(false) => revise_edit(tree, path, step, &changes, freeze, false),
+        Value::Bool(true) => impact::preview(tree, path, step, &changes, freeze, None),
+        Value::String(s) if s == "exact" => revise_edit(tree, path, step, &changes, freeze, true),
+        raw @ Value::Object(_) => {
+            let coarse: Coarse = crate::typed("coarse preview", &raw)?;
+            impact::preview(tree, path, step, &changes, freeze, Some(coarse.stride))
+        }
+        _ => Err(crate::input("dry_run expects a bool, 'exact', or {stride: n}")),
+    }
     .map(Out::edit)
 }
 

@@ -170,7 +170,7 @@ pub(super) fn run_measure(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 pub(super) const FAIR: OpSpec = op(
-    "subd_fair",
+    crate::core::subdivision::FAIR,
     "Smooth selected controls with curvature differences and area-weighted triangle slope jumps. Hold all limit samples on protected chains fixed. Reports cage turns, strip energy, structure drift and crossings.",
     &[
         CAGE,

@@ -1,0 +1,264 @@
+//! A proposal touches recipe metadata only. No rewind, generator replay, or geometric diff.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use kata_lib::subd::patch::{Patch, lining, station};
+use kata_model::{Freeze, PartTree, SemanticPath, Step};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::core::{patch, structure, subdivision};
+use crate::recipe::{edit, replay};
+use crate::{Edit, Error, Receipt, input, parse, part, typed};
+
+#[derive(Default, Serialize)]
+struct Impact {
+    would_rebuild: Vec<String>,
+    kept: Vec<String>,
+    masked: BTreeMap<String, Vec<String>>,
+    conflicts: Vec<String>,
+    invalidated: BTreeMap<String, Vec<u64>>,
+    unknown_edits: BTreeMap<String, Vec<u64>>,
+    unchecked_freezes: Vec<String>,
+    edits: BTreeMap<String, usize>,
+    recheck: Vec<String>,
+    patches: BTreeMap<String, Value>,
+    coarse: BTreeMap<String, Value>,
+}
+
+#[derive(Default)]
+struct Grid {
+    axes: Option<(Vec<f64>, Vec<f64>)>,
+    shell: bool,
+    keys: Option<BTreeSet<u64>>,
+}
+
+impl Grid {
+    fn points(&mut self) -> Option<&BTreeSet<u64>> {
+        let (u, v) = self.axes.as_ref()?;
+        Some(self.keys.get_or_insert_with(|| {
+            let mut ids = BTreeSet::new();
+            for &y in v {
+                for &x in u {
+                    let id = station(x, y);
+                    ids.insert(id);
+                    if self.shell {
+                        ids.insert(lining(id));
+                    }
+                }
+            }
+            ids
+        }))
+    }
+}
+
+impl Impact {
+    fn patch(&mut self, key: &str, design: Patch, stride: Option<usize>) -> Grid {
+        let mut grid = Grid::default();
+        if let Err(error) = design.validate() {
+            self.conflicts.push(format!("{key}: {error}"));
+            return grid;
+        }
+        self.patches
+            .insert(key.into(), json!({"shape":[design.rows.len(),design.columns.len()]}));
+        grid.axes = Some((design.columns.clone(), design.rows.clone()));
+        if let Some(stride) = stride {
+            let coarse = design.coarse(stride).unwrap_or_else(|e| json!({"unavailable":e}));
+            self.coarse.insert(key.into(), coarse);
+        }
+        grid
+    }
+
+    fn check(
+        &mut self,
+        key: &str,
+        step: &Step,
+        grid: &mut Grid,
+        previous: Option<&kata_model::Mesh>,
+    ) -> Result<(), Error> {
+        if matches!(step.op.as_str(), edit::EDIT | subdivision::ADAPT) {
+            let ids: Vec<u64> = typed("edit ids", &step.stash["ids"])?;
+            self.edits.insert(key.into(), ids.len());
+            if let Some(keys) = grid.points() {
+                // Each generated quad ID hashes its corner IDs. A missing point also loses its old quad.
+                let gone: Vec<_> = ids.into_iter().filter(|id| !keys.contains(id)).collect();
+                if !gone.is_empty() {
+                    self.invalidated.insert(key.into(), gone);
+                }
+            } else if !ids.is_empty() {
+                self.unknown_edits.insert(key.into(), ids);
+            }
+        }
+        if !step.freeze.is_off() {
+            let held = match (&step.freeze, step.output.as_deref().or(previous)) {
+                (Freeze::Ids { ids }, _) => ids.iter().copied().collect(),
+                (_, Some(out)) => match edit::frozen_ids(out, &step.freeze) {
+                    Ok(ids) => ids,
+                    Err(e) => {
+                        self.conflicts.push(format!("{key}: {e}"));
+                        return Ok(());
+                    }
+                },
+                _ => {
+                    self.unchecked_freezes.push(key.into());
+                    return Ok(());
+                }
+            };
+            if let Some(keys) = grid.points() {
+                for id in held.difference(keys) {
+                    self.conflicts.push(format!("{key}: missing frozen point {id}"));
+                }
+            } else {
+                self.unchecked_freezes.push(key.into());
+            }
+        }
+        Ok(())
+    }
+
+    fn binding(&mut self, key: &str, step: &Step, grid: &mut Grid) {
+        let check = structure::Binding::inputs(step).and_then(|(source, rules)| {
+            rules.curve.path().map_err(input)?;
+            if let Some(keys) = grid.points() {
+                for id in source.ids.iter().filter(|id| !keys.contains(id)) {
+                    self.conflicts.push(format!("{key}: missing bound point {id}"));
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = check {
+            self.conflicts.push(format!("{key}: {e}"));
+        }
+    }
+
+    fn visit(
+        &mut self,
+        tree: &PartTree,
+        path: &SemanticPath,
+        start: usize,
+        stride: Option<usize>,
+    ) -> Result<(), Error> {
+        let mut grid = Grid::default();
+        let begin = self.would_rebuild.len();
+        let mesh = &tree.parts[path];
+        for (index, step) in mesh.recipe.iter().enumerate() {
+            if subdivision::has_constraints(step) {
+                self.recheck.push(format!("{path}:{}", step.name(index)));
+            }
+            if index < start {
+                continue;
+            }
+            let key = format!("{path}:{}", step.name(index));
+            let kept = step.freeze == Freeze::Whole(true) || replay::of(&step.op).is_none() && step.output.is_some();
+            if !step.freeze.is_off() && begin < self.would_rebuild.len() {
+                self.masked.insert(key.clone(), self.would_rebuild[begin..].to_vec());
+            }
+            if kept {
+                self.kept.push(key);
+                grid = Grid::default();
+                continue;
+            }
+            for read in replay::reads(step) {
+                if !tree.parts.contains_key(&read) {
+                    self.conflicts.push(format!("{key}: missing input {read}"));
+                }
+            }
+            if replay::of(&step.op).is_none() {
+                self.conflicts.push(format!("{key}: no replay or kept output"));
+            }
+            if step.params["patch"]["curves"].is_object() {
+                grid = match patch::design(tree, path, &step.op, &step.params["patch"]) {
+                    Ok(design) => self.patch(&key, design, stride),
+                    Err(e) => {
+                        self.conflicts.push(format!("{key}: {e}"));
+                        Grid::default()
+                    }
+                };
+            } else {
+                match step.op.as_str() {
+                    patch::OFFSET | patch::SHELL => {
+                        if let Err(e) = patch::offset(step) {
+                            self.conflicts.push(format!("{key}: {e}"));
+                        }
+                        if step.op == patch::SHELL {
+                            if grid.shell {
+                                grid = Grid::default();
+                            }
+                            grid.shell = true;
+                            grid.keys = None;
+                        }
+                    }
+                    edit::EDIT | subdivision::ADAPT | subdivision::FAIR => {}
+                    structure::BIND => {
+                        self.binding(&key, step, &mut grid);
+                        grid = Grid::default();
+                    }
+                    _ => grid = Grid::default(),
+                }
+            }
+            let previous = mesh.recipe.get(index + 1).map_or(Some(mesh), |s| s.before.as_deref());
+            self.check(&key, step, &mut grid, previous)?;
+            self.would_rebuild.push(key);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn preview(
+    tree: &PartTree,
+    path: &str,
+    name: &str,
+    changes: &Value,
+    freeze: Option<Freeze>,
+    stride: Option<usize>,
+) -> Result<Edit, Error> {
+    if stride.is_some_and(|s| s < 2) {
+        return Err(input("coarse stride must be at least two"));
+    }
+    let key = parse(path)?;
+    let mesh = part(tree, path)?;
+    let index = replay::find(mesh, path, name)?;
+    let old = &mesh.recipe[index];
+    let proposed = replay::prepare(old, changes, freeze);
+    let reads = replay::reads(&proposed);
+    let mut impact = Impact::default();
+    if replay::of(&old.op).is_none() && old.params != proposed.params {
+        impact
+            .conflicts
+            .push(format!("{path}:{name} cannot run again ({} has no replay)", old.op));
+    }
+    let mut draft = tree.clone();
+    draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
+    impact.visit(&draft, &key, index, stride)?;
+    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]))?;
+    for (reader, first) in downstream {
+        if reads.contains(&reader) {
+            impact
+                .conflicts
+                .push(format!("{path} and {reader} form a dependency cycle"));
+        }
+        impact.visit(&draft, &reader, first, stride)?;
+    }
+    let proposed = &draft.parts[&key].recipe[index];
+    let mut receipt = Receipt {
+        op: super::REVISE.name,
+        ..Receipt::default()
+    }
+    .with("step", name)
+    .with("dry_run", true)
+    .with("changes", changes)
+    .with("stride", stride)
+    .with("freeze", &proposed.freeze)
+    .with("reads", json!({"before":replay::reads(old),"after":reads}))
+    .with("impact", &impact)
+    .with("evaluation", if stride.is_some() { "coarse_patches" } else { "plan" })
+    .with("constraints", Value::Null)
+    .with("orphans", Value::Null);
+    receipt.warnings = impact.conflicts;
+    if !impact.invalidated.is_empty() {
+        receipt.warnings.push("edited point IDs would be lost".into());
+    }
+    if stride.is_some() && impact.coarse.is_empty() {
+        receipt.warnings.push("no curve-built patch to preview".into());
+    }
+    Ok(receipt.into_edit(tree.clone()))
+}

@@ -172,7 +172,7 @@ pub fn bind(mesh: &Mesh, name: &str, vertices: &[usize], curve: &Curve, mut sett
 }
 
 impl Binding {
-    pub fn read(step: &Step) -> Result<Self, Error> {
+    pub(crate) fn inputs(step: &Step) -> Result<(Source, Rules), Error> {
         if step.op != BIND {
             return Err(input("expected a bound structure curve"));
         }
@@ -194,6 +194,13 @@ impl Binding {
         if rules.divisions == 0 || rules.tolerance_m <= 0. {
             return Err(input("divisions and tolerance_m must be positive"));
         }
+        Ok((source, rules))
+    }
+
+    pub fn read(step: &Step) -> Result<Self, Error> {
+        let (source, rules) = Self::inputs(step)?;
+        let closed = rules.curve.closed;
+        let t = &source.t;
         let mut stations: Vec<_> = (0..t.len() - usize::from(!closed))
             .flat_map(|i| (0..rules.divisions).map(move |j| Split::new(i, j, rules.divisions)))
             .chain(source.retained.iter().copied())

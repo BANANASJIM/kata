@@ -20,7 +20,8 @@ use super::{
     solve::{self, Term},
 };
 use crate::project::{Projector, gpu::Batch};
-use regularize::{fair_strips, regularizers};
+pub(super) use regularize::fair_strips;
+use regularize::regularizers;
 use report::crossings;
 
 const AUTO_GPU_PROBES: usize = 16_384;
@@ -458,7 +459,7 @@ impl Curve {
     }
 }
 
-fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
+pub(super) fn preserves_faces(faces: &[Vec<usize>], x: &[DVec3], y: &[DVec3]) -> bool {
     faces.iter().all(|f| {
         (1..f.len() - 1).all(|k| {
             let normal = |p: &[DVec3]| (p[f[k]] - p[f[0]]).cross(p[f[k + 1]] - p[f[0]]);

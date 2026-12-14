@@ -63,12 +63,15 @@ def test_ring_replay_checks_the_original_plane_after_the_last_edit(tmp_path: Pat
     ch = kata.Character().with_part("patch", fitted)
     xyz = fitted.positions.copy()
     xyz[vertex, 2] += 0.00015
-    edited = ch.with_part("patch", fitted.replace(positions=xyz))
-    edited.save(tmp_path / "patch.glb")
+    ch.with_part("patch", fitted.replace(positions=xyz)).save(tmp_path / "patch.glb")
     loaded, _ = kata.load(tmp_path / "patch.glb")
     ring, fit, hand = [s["step"] for s in kata.recipe(loaded, "patch")["steps"][-3:]]
     change = {"edit": {"fraction": 0.5}}
-    dry = kata.revise(loaded, "patch", ring, change, dry_run=True)
+    plan = kata.revise(loaded, "patch", ring, change, dry_run=True).receipt["impact"]
+    assert plan["recheck"] == ["patch:" + fit]
+    assert set(plan["edits"]) == {"patch:" + fit, "patch:" + hand}
+    assert plan["unknown_edits"]["patch:" + hand] == [int(fitted.point_ids[vertex])]
+    dry = kata.revise(loaded, "patch", ring, change, dry_run="exact")
     revised = kata.revise(loaded, "patch", ring, change)
     assert dry.receipt["constraints"] == revised.receipt["constraints"]
     assert revised.receipt["warnings"]

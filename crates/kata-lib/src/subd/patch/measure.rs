@@ -1,16 +1,13 @@
-use super::super::Cage;
+use super::super::{Cage, Surface};
 use super::Wire;
 use glam::DVec3;
-use kata_model::{MM_PER_M, Mesh};
+use kata_model::MM_PER_M;
 use serde_json::{Value, json};
 
 // The first refinement has a child quad per polygon corner, in parent order.
 // Place its old point, next edge and center at even, half-edge and half-cell stations.
-pub(super) fn limit(mesh: &Mesh, width: usize, height: usize) -> Result<Vec<DVec3>, String> {
-    let cage = Cage::new(mesh)?;
-    let surface = cage.surface(1, vec![], false)?;
-    let positions = surface.positions(&cage.positions);
-    let mut points = vec![DVec3::ZERO; width * height];
+pub(super) fn layout(cage: &Cage, surface: &Surface, width: usize, height: usize) -> Vec<usize> {
+    let mut points = vec![0; width * height];
     let cols = width.div_ceil(2);
     for (face, children) in cage.faces.iter().zip(surface.faces.as_chunks::<4>().0) {
         let i = 2 * (face[0] % cols);
@@ -18,13 +15,13 @@ pub(super) fn limit(mesh: &Mesh, width: usize, height: usize) -> Result<Vec<DVec
         for (k, child) in children.iter().enumerate() {
             let x = (i + [0, 2, 2, 0][k]) % width;
             let y = (j + [0, 0, 2, 2][k]) % height;
-            points[y * width + x] = positions[child[0]];
+            points[y * width + x] = child[0];
             let mid = [(i + 1, j), (x, j + 1), (i + 1, y), (i, j + 1)][k];
-            points[mid.1 * width + mid.0] = positions[child[1]];
+            points[mid.1 * width + mid.0] = child[1];
         }
-        points[(j + 1) * width + i + 1] = positions[children[0][2]];
+        points[(j + 1) * width + i + 1] = children[0][2];
     }
-    Ok(points)
+    points
 }
 
 fn summary(values: &[(usize, f64)], u: &[f64], v: &[f64]) -> Value {
@@ -42,6 +39,7 @@ fn neighbors(i: usize, n: usize, closed: bool) -> Option<[usize; 2]> {
 fn bending(points: &[DVec3], u: &[f64], v: &[f64], axis: usize, closed: bool) -> Value {
     let mut values = Vec::new();
     let mut undefined = 0;
+    let mut curvature = vec![None; points.len()];
     let width = u.len();
     for (i, &p) in points.iter().enumerate() {
         let j = if axis == 0 { i % width } else { i / width };
@@ -55,13 +53,28 @@ fn bending(points: &[DVec3], u: &[f64], v: &[f64], axis: usize, closed: bool) ->
             });
             let denom = a.length() * b.length() * a.distance(b);
             if denom > 0. {
-                values.push((i, 2. * a.cross(b).length() / denom / f64::from(MM_PER_M)));
+                let k = 2. * b.cross(a) / denom / f64::from(MM_PER_M);
+                values.push((i, k.length()));
+                curvature[i] = Some(k);
             } else {
                 undefined += 1;
             }
         }
     }
-    json!({"per_mm":summary(&values,u,v),"undefined":undefined})
+    // Oriented curvature vectors distinguish a smooth arc from alternating bends of equal magnitude.
+    let mut variation = Vec::new();
+    for (i, k) in curvature.iter().enumerate() {
+        let j = if axis == 0 { i % width } else { i / width };
+        let n = [width, v.len()][axis];
+        if j + 1 < n || closed {
+            let next = i - j * [1, width][axis] + ((j + 1) % n) * [1, width][axis];
+            if let (Some(a), Some(b)) = (k, curvature[next]) {
+                let mm = points[i].distance(points[next]) * f64::from(MM_PER_M);
+                variation.push((i, a.distance(b) / mm));
+            }
+        }
+    }
+    json!({"per_mm":summary(&values,u,v),"variation_per_mm2":summary(&variation,u,v),"undefined":undefined})
 }
 
 pub(super) fn audit(actual: &[DVec3], target: &[DVec3], u: &[f64], v: &[f64], closed: [bool; 2], report: &mut Value) {
@@ -131,4 +144,10 @@ pub(super) fn join(
             "gap_mm":summary(&gaps,u,v)});
     }
     result
+}
+
+pub(super) fn budget(report: &mut Value, max_error_m: f64) {
+    let budget = max_error_m * f64::from(MM_PER_M);
+    report["limit"]["budget_mm"] = json!(budget);
+    report["limit"]["within_budget"] = json!(report["limit"]["all_mm"]["max"].as_f64().is_some_and(|e| e <= budget));
 }

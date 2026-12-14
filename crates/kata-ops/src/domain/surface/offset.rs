@@ -4,12 +4,12 @@ use glam::DVec3;
 use kata_kernel::resample::{Placement, Stencil, resample};
 use kata_lib::{mesh::vertex_normals, panels::face_range, project::Projector, subd, topology::edge_key};
 use kata_model::{EDIT_TY, Level, MM_PER_M, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty, Values, element_id};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::core::patch;
 use crate::recipe::replay::{self, Parameter, Ran};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, input, typed};
+use crate::{Args, Error, Out, Receipt, input};
 use kata_lib::subd::patch::{crossings, lining};
 
 const SCALE: Param = param("scale", "Name of a scalar point attribute multiplying the distance.")
@@ -20,14 +20,14 @@ const CHANGES: &[&str] = &["<path>/*", "<parts reading path>/*"];
 const ERRORS: &[&str] = &["invalid_input", "unknown_part"];
 
 pub(super) const OFFSET: OpSpec = op(
-    "surface_offset",
+    patch::OFFSET,
     "Apply a signed normal offset to a polygon cage. Inspect replay.notes for closest separation, flipped triangles and crossings.",
     &[CHARACTER,PATH,param("distance_m","Signed distance along the normal, positive outward.").of(Ty::Float).unit("m"), SCALE],
     CHANGES,
 ).returns(EDIT_TY).errors(ERRORS);
 
 pub(super) const SHELL: OpSpec = op(
-    "surface_shell",
+    patch::SHELL,
     "Keep the front, add an inward lining and connect the boundary with rim quads. Inspect replay.notes for closest separation, flipped triangles, crossings, omitted attributes and level-one limit separation.",
     &[CHARACTER,PATH,param("thickness_m","Positive distance inward.").of(Ty::Float).unit("m"), SCALE,
     param("rim","Boundary edges to close as stable point ID pairs. Omit to close all borders.").of(Ty::List(&Ty::Tuple(&[Ty::Int,Ty::Int]))).keyword().optional().unit("point IDs")],
@@ -58,15 +58,6 @@ fn apply(args: &Args<'_>, op: &'static str, mut params: Value) -> Result<Out, Er
     let mut receipt = Receipt::new(op, tree, &value).with("step", recipe[index].name(index));
     report.annotate(&mut receipt);
     Ok(Out::edit(receipt.into_edit(value)))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    distance_m: Option<f64>,
-    thickness_m: Option<f64>,
-    scale: Option<String>,
-    rim: Option<Vec<[u64; 2]>>,
 }
 
 fn normal(points: &[[f32; 3]], tri: [u32; 3]) -> DVec3 {
@@ -241,13 +232,8 @@ fn limit_thickness(mesh: &Mesh) -> Result<Value, String> {
 pub(super) fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let front = &tree.parts[path];
     subd::validate_cage(front).map_err(input)?;
-    let settings: Settings = typed("offset parameters", &step.params)?;
+    let (settings, distance) = patch::offset(step)?;
     let solid = step.op == SHELL.name;
-    let distance = match (solid, settings.thickness_m, settings.distance_m) {
-        (true, Some(d), None) if d > 0. => -d,
-        (false, None, Some(d)) if settings.rim.is_none() => d,
-        _ => return Err(input("give distance_m for offsets or positive thickness_m for shells")),
-    };
     let (back, offsets) = displaced(front, distance, settings.scale.as_deref()).map_err(input)?;
     if solid && offsets.iter().any(|&d| d >= 0.) {
         return Err(input("shell thickness must be positive at every point"));

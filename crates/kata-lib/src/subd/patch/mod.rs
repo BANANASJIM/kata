@@ -1,5 +1,6 @@
 //! Material stations define a surface independently of its tessellation.
 mod address;
+mod fair;
 mod forms;
 mod measure;
 mod sweep;
@@ -123,6 +124,7 @@ pub struct Patch {
     pub rows: Vec<f64>,
     #[serde(default)]
     space: Space,
+    fairness: Option<fair::Request>,
     #[serde(flatten)]
     pub form: Form,
 }
@@ -185,11 +187,65 @@ impl Patch {
             .collect()
     }
 
-    pub fn build(&self, current: Option<&Mesh>) -> Result<(Mesh, Value), String> {
+    fn checked(&self) -> Result<(Wires<'_>, [bool; 2]), String> {
         let curves = self.wires()?;
         let closed = self.form.validate(&curves)?;
         check_axis(&self.columns, closed[0])?;
         check_axis(&self.rows, closed[1])?;
+        if let Some(request) = &self.fairness {
+            request.validate(closed)?;
+        }
+        Ok((curves, closed))
+    }
+
+    /// Check the authored curves and their intersections without tessellating the patch.
+    pub fn validate(&self) -> Result<(), String> {
+        let (curves, _) = self.checked()?;
+        match &self.form {
+            Form::Sweep { rail, across, law, .. } => {
+                sweep::start(&curves[rail], *across, law)?;
+            }
+            Form::Coons { .. } | Form::Loft { .. } => {
+                self.form.sample(&curves, &[], &[], &mut Value::Null)?;
+            }
+            Form::Blend { .. } => {}
+        }
+        Ok(())
+    }
+
+    pub fn coarse(mut self, stride: usize) -> Result<Value, String> {
+        if stride < 2 {
+            return Err("coarse stride must be at least two".into());
+        }
+        let (_, closed) = self.checked()?;
+        for (axis, periodic) in [(&mut self.columns, closed[0]), (&mut self.rows, closed[1])] {
+            let last = axis[axis.len() - 1];
+            let mut subset: Vec<_> = axis.iter().step_by(stride).copied().collect();
+            if periodic && subset.len() < 3 {
+                subset = (0..3).map(|k| axis[k * axis.len() / 3]).collect();
+            }
+            if !periodic && subset.last() != Some(&last) {
+                subset.push(last);
+            }
+            *axis = subset;
+        }
+        // The squared third difference scales with the sixth power of the sample spacing.
+        if let Some(request) = &mut self.fairness {
+            request.strength /= (stride as f64).powi(6);
+        }
+        let (mesh, report) = self.evaluate(None, false)?;
+        Ok(
+            json!({"columns":self.columns,"rows":self.rows,"positions":mesh.positions,"indices":mesh.indices,
+            "budget_enforced":false, "patch":report}),
+        )
+    }
+
+    pub fn build(&self, current: Option<&Mesh>) -> Result<(Mesh, Value), String> {
+        self.evaluate(current, true)
+    }
+
+    fn evaluate(&self, current: Option<&Mesh>, enforce: bool) -> Result<(Mesh, Value), String> {
+        let (curves, closed) = self.checked()?;
         let u = refined(&self.columns, closed[0]);
         let v = refined(&self.rows, closed[1]);
         let mut report = json!({"shape":[self.rows.len(),self.columns.len()],"periodic":closed,
@@ -215,9 +271,40 @@ impl Patch {
             mesh.positions = cage.into();
             report["inverse_max_mm"] = json!(error * f64::from(kata_model::MM_PER_M));
         }
+        let cage = super::Cage::new(&mesh)?;
+        let surface = cage.surface(1, vec![], false)?;
+        let layout = measure::layout(&cage, &surface, u.len(), v.len());
+        let points = |x: &[DVec3]| {
+            layout
+                .iter()
+                .map(|&i| super::apply(&surface.rows[i], x))
+                .collect::<Vec<_>>()
+        };
+        let mut sampled = points(&cage.positions);
+        if let Some(request) = &self.fairness
+            && current.is_none()
+        {
+            let mut before = json!({});
+            measure::audit(&sampled, &target, &u, &v, closed, &mut before);
+            let grid = fair::Grid {
+                cage: &cage,
+                surface: &surface,
+                layout: &layout,
+                width: u.len(),
+                sweep: matches!(self.form, Form::Sweep { .. }),
+                target: &target,
+            };
+            let (out, mut audit) = grid.solve(request, enforce)?;
+            sampled = points(&out);
+            mesh.positions = out.into_iter().map(super::float).collect();
+            audit["before"] = before["limit"].take();
+            report["fairness"] = audit;
+        }
         mesh.normals = Some(crate::mesh::vertex_normals(&mesh.positions, &mesh.indices));
-        let sampled = measure::limit(&mesh, u.len(), v.len())?;
         measure::audit(&sampled, &target, &u, &v, closed, &mut report);
+        if let Some(request) = &self.fairness {
+            measure::budget(&mut report, request.max_error_m);
+        }
         if let Form::Blend { before, after, .. } = &self.form {
             report["join"] = measure::join(&sampled, &target, &u, &v, closed[0], [&curves[before], &curves[after]]);
         }

@@ -1,7 +1,7 @@
 //! Resolve named design curves for construction and trace the same links back for review.
 use std::collections::BTreeMap;
 
-use kata_lib::subd::patch::{lining, station};
+use kata_lib::subd::patch::{Patch, lining, station};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde::Deserialize;
 use serde_json::Value;
@@ -92,4 +92,45 @@ pub fn generator(cage: &Mesh) -> Result<&Step, Error> {
 pub fn axes(cage: &Mesh) -> Result<(Vec<f64>, Vec<f64>), Error> {
     let grid = &generator(cage)?.params["patch"];
     Ok((typed("columns", &grid["columns"])?, typed("rows", &grid["rows"])?))
+}
+
+pub fn decode(op: &str, mut patch: Value) -> Result<Patch, Error> {
+    let fields = patch.as_object_mut().ok_or_else(|| input("give a patch object"))?;
+    fields.insert(
+        "kind".into(),
+        Value::from(
+            op.strip_prefix("surface_")
+                .ok_or_else(|| input("expected a surface generator"))?,
+        ),
+    );
+    typed("patch", &patch)
+}
+
+pub fn design(tree: &PartTree, target: &SemanticPath, op: &str, raw: &Value) -> Result<Patch, Error> {
+    let mut patch = raw.clone();
+    resolve(tree, target, &mut patch)?;
+    decode(op, patch)
+}
+
+pub const OFFSET: &str = "surface_offset";
+pub const SHELL: &str = "surface_shell";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Offset {
+    distance_m: Option<f64>,
+    thickness_m: Option<f64>,
+    pub scale: Option<String>,
+    pub rim: Option<Vec<[u64; 2]>>,
+}
+
+pub fn offset(step: &Step) -> Result<(Offset, f64), Error> {
+    let settings: Offset = typed("offset parameters", &step.params)?;
+    let solid = step.op == SHELL;
+    let distance = match (solid, settings.thickness_m, settings.distance_m) {
+        (true, Some(d), None) if d > 0. => -d,
+        (false, None, Some(d)) if settings.rim.is_none() => d,
+        _ => return Err(input("give distance_m for offsets or positive thickness_m for shells")),
+    };
+    Ok((settings, distance))
 }

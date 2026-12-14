@@ -286,7 +286,7 @@ def test_revise_replays_fairing_and_preserves_hand_edits(tmp_path: Path) -> None
     steps = kata.recipe(loaded, "patch")["steps"]
     assert [s["op"] for s in steps] == ["subd_cage@1", "ring_insert@1", "subd_fair@1", "edit@1"]
     change = {"edit": {"fraction": 0.6}}
-    preview = kata.revise(loaded, "patch", "ring_insert#1", change, dry_run=True)
+    preview = kata.revise(loaded, "patch", "ring_insert#1", change, dry_run="exact")
     assert not kata.diff(loaded, preview).changed
     edit = kata.revise(loaded, "patch", "ring_insert#1", change)
     assert preview.receipt["diff"] == edit.receipt["diff"]

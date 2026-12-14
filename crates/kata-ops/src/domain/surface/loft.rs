@@ -48,7 +48,8 @@ pub(super) const LOFT: OpSpec = op(
              and rows giving the u and v sample stations. Omit the repeated seam on a closed section. \
              Or curves {name: Curve or {path, step, optional curve}}, sections {name: v}, optional guides {name: u}. \
              Use increasing columns and rows from 0 to 1, omitting 1 on closed axes. Optional alignment {name: {reverse, \
-             phase, marks: {label: [patch_t, curve_t]}}}. Space field space is cage or limit (inverse Catmark).",
+             phase, marks: {label: [patch_t, curve_t]}}}. space is cage or limit (inverse Catmark). \
+             Optional fairness {strength, max_error_m, keep?: [bottom/top/left/right]} smooths cage strips within a station and half-step limit tolerance.",
         )
         .of(Ty::Object("Loft"))
         .unit("m, u, v"),

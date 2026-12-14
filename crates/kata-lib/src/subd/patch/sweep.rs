@@ -71,14 +71,7 @@ fn stations(rail: &Wire<'_>) -> Result<Vec<f64>, String> {
     Ok(knots)
 }
 
-pub(super) fn sample(
-    rail: &Wire<'_>,
-    profile: &Wire<'_>,
-    across: [f64; 3],
-    law: &[[f64; 4]],
-    [u, v]: [&[f64]; 2],
-    report: &mut Value,
-) -> Result<Vec<DVec3>, String> {
+pub(super) fn start(rail: &Wire<'_>, across: [f64; 3], law: &[[f64; 4]]) -> Result<(DVec3, DVec3), String> {
     if !law.is_empty() {
         check_axis(&law.iter().map(|r| r[0]).collect::<Vec<_>>(), false)?;
         if law.iter().any(|p| p[1] <= 0. || p[2] <= 0.) {
@@ -95,6 +88,18 @@ pub(super) fn sample(
         .reject_from_normalized(t)
         .try_normalize()
         .ok_or("across must span the rail normal plane")?;
+    Ok((t, x))
+}
+
+pub(super) fn sample(
+    rail: &Wire<'_>,
+    profile: &Wire<'_>,
+    across: [f64; 3],
+    law: &[[f64; 4]],
+    [u, v]: [&[f64]; 2],
+    report: &mut Value,
+) -> Result<Vec<DVec3>, String> {
+    let (t, x) = start(rail, across, law)?;
     let mut frames = vec![Frame {
         center: rail.at(0.),
         tangent: t,

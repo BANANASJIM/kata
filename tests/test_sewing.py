@@ -280,7 +280,7 @@ def test_revise_fit_rewinds_import_and_preserves_point_edit(tmp_path: Path) -> N
     assert fit["reads"] == ["one"]
     assert set(fit["params"]) == {"path", "fit"}
     patch = {"fit": config("two", 0.05)}
-    preview = kata.revise(saved, "cloth", fit["step"], patch, dry_run=True)
+    preview = kata.revise(saved, "cloth", fit["step"], patch, dry_run="exact")
     assert not kata.diff(preview, saved).changed
     revised = kata.revise(saved, "cloth", fit["step"], patch)
     assert revised.receipt["replay"] == preview.receipt["replay"]

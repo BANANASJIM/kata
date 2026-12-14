@@ -54,7 +54,7 @@ def test_revising_the_driver_replays_its_readers_with_their_edits() -> None:
     ch, rows = edited()
     layers = next(row for row in kata.recipe(ch, DRIVER)["steps"] if row["op"] == "sculpt@1")["params"]["layers"]
     layers[0]["brush"]["grab"] = [0, 0.003, 0]
-    preview = kata.revise(ch, DRIVER, sculpt_step(ch), {"layers": layers}, dry_run=True)
+    preview = kata.revise(ch, DRIVER, sculpt_step(ch), {"layers": layers}, dry_run="exact")
     assert not kata.diff(preview, ch).changed
     assert f"{INK}:edit#1" in preview.receipt["replay"]["rebuilt"]
     revised = kata.revise(ch, DRIVER, sculpt_step(ch), {"layers": layers})

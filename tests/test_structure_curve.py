@@ -67,7 +67,7 @@ def test_refit_keeps_an_edited_half_edge_across_thirds_and_reload(tmp_path: Path
     pts[2, 2] += 0.0001
     fit = kata.curve_fit(pts.tolist(), ["base", "tip", "root"])
     patch = {"divisions": 3, "curve": fit["curve"]}
-    trial = kata.revise(loaded, PATH, "ridge", patch, dry_run=True)
+    trial = kata.revise(loaded, PATH, "ridge", patch, dry_run="exact")
     assert len(trial.part(PATH).positions) == len(hand.part(PATH).positions)
     result = kata.revise(loaded, PATH, "ridge", patch)
     assert trial.receipt["constraints"] == result.receipt["constraints"]

@@ -475,6 +475,17 @@ pub fn downstream(
     changed: BTreeSet<SemanticPath>,
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
+    for (next, index) in schedule(&tree, changed)? {
+        let steps = tree.parts[&next].recipe[index..].to_vec();
+        let mut work = tree.clone();
+        work.parts.insert(next.clone(), rewind(&tree, &next, index)?);
+        tree = run(work, &next, &steps, report)?;
+        masked(&tree.parts[&next], &next, report);
+    }
+    Ok(tree)
+}
+
+pub(crate) fn schedule(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Result<Vec<(SemanticPath, usize)>, Error> {
     let first = |tree: &PartTree, path: &SemanticPath, changed: &BTreeSet<SemanticPath>| {
         tree.parts[path]
             .recipe
@@ -486,7 +497,7 @@ pub fn downstream(
         let more: Vec<_> = tree
             .parts
             .keys()
-            .filter(|path| !reached.contains(*path) && first(&tree, path, &reached).is_some())
+            .filter(|path| !reached.contains(*path) && first(tree, path, &reached).is_some())
             .cloned()
             .collect();
         if more.is_empty() {
@@ -495,6 +506,7 @@ pub fn downstream(
         reached.extend(more);
     }
     let mut pending: BTreeSet<_> = reached.difference(&changed).cloned().collect();
+    let mut order = Vec::new();
     let mut done = changed;
     while !pending.is_empty() {
         let next = pending
@@ -509,15 +521,11 @@ pub fn downstream(
             .cloned()
             .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
         pending.remove(&next);
-        let index = first(&tree, &next, &done).expect("a reading step");
-        let steps = tree.parts[&next].recipe[index..].to_vec();
-        let mut work = tree.clone();
-        work.parts.insert(next.clone(), rewind(&tree, &next, index)?);
-        tree = run(work, &next, &steps, report)?;
-        masked(&tree.parts[&next], &next, report);
+        let index = first(tree, &next, &done).expect("a reading step");
+        order.push((next.clone(), index));
         done.insert(next);
     }
-    Ok(tree)
+    Ok(order)
 }
 
 /// Frozen steps hide what came before them from what comes after.
@@ -539,7 +547,7 @@ fn masked(mesh: &Mesh, path: &SemanticPath, report: &mut Replayed) {
     }
 }
 
-/// Changes the parameters of one step and replays from it; with `dry_run` the character stays as it was.
+/// Change the parameters of one step and replay from it.
 pub fn revise(
     tree: &PartTree,
     path: &str,
@@ -550,32 +558,37 @@ pub fn revise(
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let index = find(mesh, path, name)?;
-    let mut step = mesh.recipe[index].as_ref().clone();
-    let was = step.params.clone();
-    merge(&mut step.params, changes);
-    if of(&step.op).is_none() && step.params != was {
+    let prior = &mesh.recipe[index];
+    let mut step = prepare(prior, changes, freeze);
+    if of(&step.op).is_none() && step.params != prior.params {
         return Err(input(format!(
             "{path}:{name} cannot run again ({} has no replay); revise a later step or record a new one",
             step.op
         )));
     }
-    if let Some(freeze) = freeze {
-        if freeze.is_off() && of(&step.op).is_some() {
-            step.output = None;
-        } else if !freeze.is_off() && step.output.is_none() {
-            let after = rewind(tree, &key, index + 1)?;
-            step.output = Some(Arc::new(after.bare()));
-        }
-        step.freeze = freeze;
+    if !step.freeze.is_off() && step.output.is_none() {
+        step.output = Some(Arc::new(rewind(tree, &key, index + 1)?.bare()));
     }
-    if step.op == crate::core::structure::BIND && was["divisions"] != step.params["divisions"] {
+    if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
     let mut steps = vec![Arc::new(step)];
     steps.extend(mesh.recipe[index + 1..].iter().cloned());
     let mut report = Replayed::default();
     let value = replay(tree, &key, index, &steps, &mut report)?;
-    Ok((value, report, was))
+    Ok((value, report, prior.params.clone()))
+}
+
+pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Step {
+    let mut step = prior.clone();
+    merge(&mut step.params, changes);
+    if let Some(freeze) = freeze {
+        if freeze.is_off() && of(&step.op).is_some() {
+            step.output = None;
+        }
+        step.freeze = freeze;
+    }
+    step
 }
 
 /// RFC 7386 merge patch: objects merge by key, null removes, anything else replaces.

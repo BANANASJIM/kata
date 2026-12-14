@@ -57,7 +57,7 @@ fn third(ids: [usize; 4], x: &[DVec3]) -> Option<Row> {
     Some(row)
 }
 
-pub(super) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
+pub(in crate::subd) fn fair_strips(cage: &Cage, chains: &[Vec<usize>]) -> Vec<Row> {
     // At either end of an edge, its straight continuation is the unique
     // neighbor not in a common corner. Stop at poles and across guides.
     let mut rings = vec![BTreeMap::<usize, Vec<usize>>::new(); cage.first.len()];
