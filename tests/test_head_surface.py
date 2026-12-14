@@ -76,3 +76,51 @@ def test_head_chains_feed_the_face_rig() -> None:
         assert features[side]["tilt"] > 0
         assert features[side]["opening"] > 0
     assert features["mouth"]["width"] > features["mouth"]["opening"] > 0
+
+
+@pytest.mark.parametrize("crown", [True, False])
+def test_welded_ears_preserve_openings_and_ids(tmp_path: Path, *, crown: bool) -> None:
+    controls = {"height": 130} if crown else {"point": 36, "rise": 9, "sweep": 15}
+    design = {"ears": {"crown": crown, "controls": controls}}
+    base = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=design)
+    cage = head.part(FACE)
+    src = head.receipt["source_indices"]
+    np.testing.assert_array_equal(cage.point_ids[: len(src)], base.part(FACE).point_ids[src])
+    assert len(set(cage.point_ids)) == len(cage.positions)
+    assert cage.polygon_sizes is not None
+    assert len(set(cage.face_ids)) == len(cage.polygon_sizes)
+    assert np.all(cage.polygon_sizes == 4)
+    directed = {(a, b) for face in cage.indices for a, b in zip(face, np.roll(face, -1), strict=True)}
+    assert len(directed) == 3 * len(cage.indices)
+    boundary = {a for a, b in directed if (b, a) not in directed}
+    openings = head.receipt["rings"]
+    assert boundary == set(head.receipt["neck"]).union(*(openings[k][-1] for k in ("eye.L", "eye.R", "mouth")))
+    skin, _ = kata.subd_evaluate(cage, 1)
+    for mesh in [cage, skin]:
+        assert kata.intersecting_faces(mesh.positions, mesh.indices, touch=0)["crossing"].size == 0
+    for key in ("helix", "antihelix", "concha", "tragus", "lobe"):
+        marks = head.receipt["landmarks_mm"]
+        np.testing.assert_allclose(np.array(marks[f"ear.L.{key}"]) * [-1, 1, 1], marks[f"ear.R.{key}"], atol=1e-4)
+    file = tmp_path / "head.glb"
+    head.value.save(file)
+    loaded, _ = kata.load(file)
+    change = {"ears": {"controls": {"helix": 4}}}
+    revised = kata.revise(loaded, FACE, "head_surface#0", {"design": change})
+    assert revised.receipt["orphans"] == 0
+    assert not np.array_equal(revised.part(FACE).positions, cage.positions)
+
+
+def test_skull_contact_and_legacy_design() -> None:
+    old = kata.head_surface(kata.Character(), FACE, design={"version": "kata.head@1"})
+    spec = kata.head_surface_spec()
+    assert spec["skull"]["shifts"].keys().isdisjoint(spec["volumes"])
+    assert "temple.arc" not in old.receipt["design"]["controls"]
+    design = {"controls": {"parietal.lateral": -35}}
+    head = kata.head_surface(kata.Character(), FACE, design=design, derivatives=True)
+    assert head.receipt["vault_contacts"]
+    for i in head.receipt["vault_contacts"]:
+        assert not head.receipt["basis"]["rows"][i]
+    for bad in ({"detail": [[0, 0, 0]]}, {"controls": {"width": 0}}, {"controls": {"abc": 4}}):
+        with pytest.raises(kata.KataError):
+            kata.head_surface(kata.Character(), FACE, design={"ears": bad})

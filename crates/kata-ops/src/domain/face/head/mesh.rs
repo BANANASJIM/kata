@@ -42,12 +42,37 @@ fn region(layout: &Layout, p: DVec2) -> &'static str {
     }
 }
 
+fn preserve_ids(mesh: &mut Mesh, net: &Net) {
+    let mut ids = mesh.point_keys().into_owned();
+    for (i, &src) in net.points.iter().enumerate() {
+        ids[i] = ids[src];
+    }
+    for (i, id) in ids[net.points.len()..].iter_mut().enumerate() {
+        *id = kata_model::element_id(&[net.mounts["ear.L"][0] as u64, i as u64]);
+    }
+    mesh.point_ids = Some(ids.into());
+    let mut faces = mesh.face_keys().into_owned();
+    for (i, &src) in net.faces.iter().enumerate() {
+        faces[i] = faces[src];
+    }
+    for (id, q) in faces[net.faces.len()..].iter_mut().zip(&net.quads[net.faces.len()..]) {
+        *id = kata_model::element_id(&q.map(|v| v as u64));
+    }
+    mesh.face_ids = Some(faces.into());
+}
+
 pub(super) fn build(l: &Layout, net: &Net, points: &[DVec3], scale: f64) -> Mesh {
     let mut labels = vec![None; points.len()];
     for (&name, rings) in &net.rings {
         for &v in rings.iter().skip(1).flatten() {
             labels[v] = Some(name);
         }
+    }
+    if !net.mounts.is_empty() {
+        let first = net.uv.len();
+        let half = (labels.len() - first) / 2;
+        labels[first..first + half].fill(Some("ear.L"));
+        labels[first + half..].fill(Some("ear.R"));
     }
     let mut regions = BTreeMap::<_, Vec<_>>::new();
     let mut triangles = Vec::new();
@@ -72,6 +97,12 @@ pub(super) fn build(l: &Layout, net: &Net, points: &[DVec3], scale: f64) -> Mesh
         regions: regions.into_iter().map(|(k, v)| (k.to_string(), v.into())).collect(),
         ..Mesh::default()
     };
+    if !net.mounts.is_empty() {
+        preserve_ids(&mut mesh, net);
+        for (name, &id) in &net.ear_marks {
+            mark(&mut mesh, name, id);
+        }
+    }
     for (name, uv) in [("chin.bottom", l.chin), ("nose.tip", l.tip)] {
         let i = net
             .uv
@@ -81,7 +112,15 @@ pub(super) fn build(l: &Layout, net: &Net, points: &[DVec3], scale: f64) -> Mesh
         mark(&mut mesh, name, i);
     }
     mark(&mut mesh, "crown", net.crown);
+    openings(&mut mesh, net);
+    mesh
+}
+
+fn openings(mesh: &mut Mesh, net: &Net) {
     for (&name, rings) in &net.rings {
+        if net.mounts.contains_key(name) {
+            continue;
+        }
         let ids = rings.last().expect("rim");
         let half = ids.len() / 2;
         let corners = match name {
@@ -90,19 +129,14 @@ pub(super) fn build(l: &Layout, net: &Net, points: &[DVec3], scale: f64) -> Mesh
             _ => ["outer", "inner"],
         };
         for (i, key) in corners.iter().enumerate() {
-            mark(&mut mesh, &format!("{name}.{key}"), ids[i * half]);
+            mark(mesh, &format!("{name}.{key}"), ids[i * half]);
         }
         for i in 0..=half {
             let j = if name == "eye.R" { half - i } else { i };
-            mark(&mut mesh, &format!("{name}.upper.{i:02}"), ids[j]);
-            mark(
-                &mut mesh,
-                &format!("{name}.lower.{i:02}"),
-                ids[(ids.len() - j) % ids.len()],
-            );
+            mark(mesh, &format!("{name}.upper.{i:02}"), ids[j]);
+            mark(mesh, &format!("{name}.lower.{i:02}"), ids[(ids.len() - j) % ids.len()]);
         }
     }
-    mesh
 }
 
 pub(super) fn landmarks(mesh: &Mesh) -> BTreeMap<String, [f32; 3]> {

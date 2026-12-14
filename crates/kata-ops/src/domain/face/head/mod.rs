@@ -1,15 +1,18 @@
 #![allow(clippy::cast_precision_loss, clippy::many_single_char_names)]
 mod design;
+mod ears;
 mod layout;
 mod mesh;
 mod openings;
+mod pinna;
 mod skin;
+mod skull;
 
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, bundled, input, parse, recipe};
-use design::{DATA, Design, Head};
+use crate::{Args, Error, Out, Receipt, input, parse, recipe};
+use design::{Design, Head};
 use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, OpSpec, Ty};
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const SPEC: OpSpec = op(
     "head_surface_spec",
@@ -32,14 +35,14 @@ pub(super) const SHAPE: OpSpec = op(
         param(
             "derivatives",
             "Include sparse radial rows [column, weight], names, chart [u,v] and ray directions at limit \
-             stations. A design mm changes the limit in meters by ray * weight * scale / 1000.",
+             stations of the base skin (before appended ear points). A design mm changes the limit in meters by ray * weight * scale / 1000.",
         )
         .of(Ty::Bool)
         .keyword()
         .or("False"),
         param(
             "design",
-            "Optional {version, controls, layers}. See head_surface_spec. Controls and layers are sparse maps. \
+            "Optional {version, controls, layers, ears}. Set ears={} for welded pinnae or ears={crown: true} for upright ears. See head_surface_spec. Controls and layers are sparse maps. \
              Last writer wins, controls has writer index zero. The recipe stores the resolved controls.",
         )
         .of(Ty::Object("HeadDesign"))
@@ -57,8 +60,9 @@ pub(super) const SHAPE: OpSpec = op(
 ]);
 
 pub(super) fn run_spec(_: &Args<'_>) -> Result<Out, Error> {
-    let mut spec = bundled::<Value>("head", DATA)?;
-    let head: Head = bundled("head", DATA)?;
+    let mut spec = skull::specification(None)?;
+    let head: Head = serde_json::from_value(spec.clone()).expect("bundled head");
+    spec["ears"] = pinna::specification()?;
     spec["controls"] = json!(head.defaults());
     Ok(Out::json(&spec))
 }
@@ -66,23 +70,38 @@ pub(super) fn run_spec(_: &Args<'_>) -> Result<Out, Error> {
 pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
-    let head: Head = bundled("head", DATA)?;
-    let design: Design = args.json_opt("design")?.unwrap_or_default();
+    let mut design: Design = args.json_opt("design")?.unwrap_or_default();
+    let head: Head = serde_json::from_value(skull::specification(design.version.as_deref())?).expect("bundled head");
+    let mut ears = design.ears.take();
+    if ears.is_some() && head.skull.is_none() {
+        return Err(input("ears require a whole-head design"));
+    }
+    let profile = ears.as_mut().map(pinna::Ears::resolve).transpose()?;
+    let pinnae = profile.as_ref().zip(ears.as_ref());
     let (controls, overlap) = head.resolve(design)?;
     let scale = controls["scale"] / f64::from(MM_PER_M);
-    let net = layout::Net::build(&head, &controls);
-    let skin = skin::Skin::build(&head, &net, &controls);
+    let mut net = layout::Net::build(&head, &controls, pinnae.map(|(p, e)| p.window(e)));
+    let mut skin = skin::Skin::build(&head, &net, &controls);
+    let patches = pinnae.map(|(p, e)| ears::attach(&mut net, &mut skin.points, e, p));
     let mut mesh = mesh::build(&head.layout, &net, &skin.points, scale);
+    let (cage, error) =
+        kata_lib::subd::interpolate(&mut mesh, head.layout.inverse_steps, net.uv.len()).map_err(input)?;
     let landmarks = mesh::landmarks(&mesh);
-    let error = kata_lib::subd::interpolate(&mut mesh, head.layout.inverse_steps).map_err(input)?;
+    mesh.positions = cage.into();
     mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
-    let resolved = json!({"version":head.version,"controls":controls});
+    let mut resolved = json!({"version":head.version,"controls":controls});
+    if let Some(e) = ears {
+        resolved["ears"] = json!(e);
+    }
     let value = recipe::generated(tree.clone(), path, mesh, &SHAPE, &resolved)?;
     let mut receipt = Receipt::new(SHAPE.name, tree, &value)
         .with("design", resolved)
         .with("overlap", overlap)
         .with("rings", net.rings)
         .with("neck", net.neck)
+        .with("ears", patches)
+        .with("source_indices", net.points)
+        .with("vault_contacts", skin.contacts)
         .with("landmarks_mm", landmarks)
         .with("interpolation_max_m", error);
     if args.json_opt("derivatives")?.unwrap_or_default() {

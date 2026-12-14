@@ -13,6 +13,10 @@ pub(super) struct Net {
     pub rings: BTreeMap<&'static str, Vec<Vec<usize>>>,
     pub neck: Vec<usize>,
     pub crown: usize,
+    pub mounts: BTreeMap<&'static str, Vec<usize>>,
+    pub points: Vec<usize>,
+    pub faces: Vec<usize>,
+    pub ear_marks: BTreeMap<String, usize>,
 }
 
 fn inside([l, r, b, t]: [f64; 4], p: DVec2) -> bool {
@@ -37,7 +41,7 @@ fn perimeter(grid: &[Vec<usize>], [l, r, b, t]: [usize; 4]) -> Vec<usize> {
 }
 
 impl Net {
-    pub fn build(head: &Head, c: &Controls) -> Self {
+    pub fn build(head: &Head, c: &Controls, mount: Option<[f64; 4]>) -> Self {
         let layout = &head.layout;
         let half = layout.u.len();
         let mut u: Vec<_> = layout.u[1..]
@@ -90,9 +94,9 @@ impl Net {
         }
         net.relax(layout);
         net.corners(layout);
-        let mut top = grid.pop().expect("skull");
+        let mut top = grid.last().expect("skull").clone();
         top.rotate_left(half - 1);
-        net.neck = grid.remove(0);
+        net.neck.clone_from(&grid[0]);
         net.neck.rotate_left(half - 1);
         let [start, end] = layout.redistribute;
         for p in &mut net.uv {
@@ -104,13 +108,74 @@ impl Net {
         }
         net.cap(layout, &top);
         net.fair_cap(layout);
+        if let Some(skull) = &head.skull {
+            for uv in &mut net.uv {
+                skull.temple(c, uv);
+            }
+        }
+        if let Some(window) = mount {
+            net.mount(&grid, &u, &layout.v, window);
+        }
         net
+    }
+
+    fn mount(&mut self, grid: &[Vec<usize>], u: &[f64], v: &[f64], [a, d, y, z]: [f64; 4]) {
+        let mut keep = vec![true; self.uv.len()];
+        for (name, left, right) in [("ear.L", a, d), ("ear.R", -d, -a)] {
+            let [l, r, b, t] = [station(u, left), station(u, right), station(v, y), station(v, z)];
+            self.mounts.insert(name, perimeter(grid, [l, r, b, t]));
+            for row in &grid[b + 1..t] {
+                for &i in &row[l + 1..r] {
+                    keep[i] = false;
+                }
+            }
+        }
+        self.cut(&keep);
+    }
+
+    fn cut(&mut self, keep: &[bool]) {
+        let mut remap = vec![0; keep.len()];
+        for (i, &valid) in keep.iter().enumerate() {
+            if valid {
+                remap[i] = self.points.len();
+                self.points.push(i);
+            }
+        }
+        self.uv = self.points.iter().map(|&i| self.uv[i]).collect();
+        self.crown = remap[self.crown];
+        for i in self
+            .rings
+            .values_mut()
+            .flatten()
+            .flatten()
+            .chain(self.mounts.values_mut().flatten())
+            .chain(&mut self.neck)
+        {
+            *i = remap[*i];
+        }
+        let mut quads = Vec::new();
+        for (i, q) in self.quads.iter().enumerate() {
+            if q.iter().all(|&v| keep[v]) {
+                quads.push(q.map(|v| remap[v]));
+                self.faces.push(i);
+            }
+        }
+        self.quads = quads;
     }
 
     fn opening(&mut self, head: &Head, c: &Controls, name: &'static str, outer: Vec<usize>) {
         let count = outer.len();
         let key = if name == "mouth" { "mouth" } else { "eye" };
         let curve = &head.curves[key];
+        let rim = |phase| {
+            let mut p = outline(c, key, curve, phase);
+            if key == "eye"
+                && let Some(skull) = &head.skull
+            {
+                p += skull.lid_shift(c, phase);
+            }
+            p
+        };
         let mut rings = vec![outer];
         for &f in &head.layout.rings {
             let start = self.uv.len();
@@ -119,9 +184,9 @@ impl Net {
                 let j = (i + 1) % count;
                 let t = i as f64 / count as f64;
                 let inner = if name == "eye.R" {
-                    outline(c, key, curve, 0.5 - t) * DVec2::new(-1., 1.)
+                    rim(0.5 - t) * DVec2::new(-1., 1.)
                 } else {
-                    outline(c, key, curve, t)
+                    rim(t)
                 };
                 self.uv.push(self.uv[rings[0][i]].lerp(inner, f));
                 self.quads.push([prev[i], start + i, start + j, prev[j]]);
@@ -203,46 +268,52 @@ impl Net {
 
     // Concentric squares share the last latitude, avoiding a fan at the pole.
     fn cap(&mut self, l: &Layout, top: &[usize]) {
-        let size = top.len() / 4;
-        let mut grid = vec![vec![0; size + 1]; size + 1];
         let [_, pole] = l.dome;
         let base = l.v[l.v.len() - 1];
-        for (j, row) in grid.iter_mut().enumerate() {
-            for (i, id) in row.iter_mut().enumerate() {
-                let x = i as f64 * 2. / size as f64 - 1.;
-                let y = j as f64 * 2. / size as f64 - 1.;
-                let distance = x.abs().max(y.abs());
-                let turn = if x.abs() > y.abs() {
-                    x.signum().mul_add(2., y / x)
-                } else if y < 0. {
-                    -x / y
-                } else if y > 0. {
-                    4. - x / y
-                } else {
-                    0.
-                };
-                let angle = turn * PI / 4.;
-                if i == 0 || j == 0 || i == size || j == size {
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let k = (turn.rem_euclid(8.) * size as f64 / 2.).round() as usize;
-                    *id = top[k % top.len()];
-                } else {
-                    *id = self.uv.len();
-                    if distance == 0. {
-                        self.crown = *id;
-                    }
-                    self.uv.push(DVec2::new(
-                        l.arc * angle.sin().atan2(angle.cos()),
-                        distance.mul_add(-(pole - base), pole),
-                    ));
-                }
+        disk(top, &mut self.quads, |angle, distance| {
+            let i = self.uv.len();
+            if distance == 0. {
+                self.crown = i;
+            }
+            self.uv.push(DVec2::new(
+                l.arc * angle.sin().atan2(angle.cos()),
+                distance.mul_add(-(pole - base), pole),
+            ));
+            i
+        });
+    }
+}
+
+pub(super) fn disk(top: &[usize], quads: &mut Vec<[usize; 4]>, mut emit: impl FnMut(f64, f64) -> usize) {
+    let size = top.len() / 4;
+    let mut grid = vec![vec![0; size + 1]; size + 1];
+    for (j, row) in grid.iter_mut().enumerate() {
+        for (i, id) in row.iter_mut().enumerate() {
+            let x = i as f64 * 2. / size as f64 - 1.;
+            let y = j as f64 * 2. / size as f64 - 1.;
+            let distance = x.abs().max(y.abs());
+            let turn = if x.abs() > y.abs() {
+                x.signum().mul_add(2., y / x)
+            } else if y < 0. {
+                -x / y
+            } else if y > 0. {
+                4. - x / y
+            } else {
+                0.
+            };
+            let angle = turn * PI / 4.;
+            if i == 0 || j == 0 || i == size || j == size {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let k = (turn.rem_euclid(8.) * size as f64 / 2.).round() as usize;
+                *id = top[k % top.len()];
+            } else {
+                *id = emit(angle, distance);
             }
         }
-        for pair in grid.windows(2) {
-            for i in 0..size {
-                self.quads
-                    .push([pair[0][i], pair[0][i + 1], pair[1][i + 1], pair[1][i]]);
-            }
+    }
+    for pair in grid.windows(2) {
+        for i in 0..size {
+            quads.push([pair[0][i], pair[0][i + 1], pair[1][i + 1], pair[1][i]]);
         }
     }
 }

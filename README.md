@@ -97,7 +97,7 @@ variant = kata.body_surface(rebuilt, layers=[*source["layers"], {"hip.crest": 3}
 
 ## A head from sections
 
-Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Eyeballs, brows, ears and a rig are separate work.
+Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Ear patches are optional. Eyeballs, brows and a rig are separate work.
 
 ```python
 import kata
@@ -106,6 +106,7 @@ spec = kata.head_surface_spec()
 design = {
     "version": spec["version"],
     "controls": {"eye.width": 44, "nose.tip": 1.2},
+    "ears": {"controls": {"point": 24, "rise": 6, "sweep": 12}},
     "layers": [{"mouth.smile": 0.4}, {"eye.width": 43}],
 }
 head = kata.head_surface(kata.Character(), "head.face", design=design, derivatives=True)
@@ -116,7 +117,10 @@ print(kata.intersecting_faces(skin.positions, skin.indices, touch=0)["crossing"]
 ```
 
 - Read `spec["form"]` for the absolute dimensions. `scale` converts design mm to real mm. Widths around the head are arc lengths at the chart radius. Positive eye tilt raises the outer corner. A positive smile raises the mouth corners. The volumes add signed radial relief in design mm. Each entry gives the center and two standard deviations in chart coordinates. Check the resulting physical dimensions in `landmarks_mm`.
-- Use `loft.row.column` for cross sections and `profile.row.column` for the tapered central patch. Read the stations from `fields`. The eye outline uses periodic `eye.u.i` and `eye.v.i` poles from the inner corner toward the upper lid. The mirrored lip outline uses `mouth.v.i`. The `eye.r.row.i` and `mouth.r.row.i` poles control relief across the support rings. Row zero joins the surrounding field. The receipt indexes rings from the outer support to the rim. Numbered upper and lower landmarks run from inner to outer canthus, and from right to left across the mouth.
+- In `kata.head@2`, each skull section supplies both a radius and a level. Pitch rotates the radial direction under the jaw. The cranial envelope clamps inward relief. Inspect `vault_contacts` for saturated stations. The `skull.shifts` entries give center, spreads and YZ direction for reach and height adjustments. The named `lid.<station>.u` and `.v` controls shape the low-frequency eye outline. `temple.arc` and `temple.level` move the lateral chart including the ear roots. Explicit version `kata.head@1` still evaluates earlier recipes.
+- Pass `ears={}` inside the design to connect both pinnae. Read `spec["ears"]["temple"]["controls"]` for half-width, half-height, projection, tip sweep and relief. For upright ears use `{"crown": True}` inside `ears` and read `spec["ears"]["crown"]["controls"]` for the section dimensions and total height. The helix, antihelix, concha, tragus and lobe have separate amplitudes and landmark names such as `ear.L.tragus`.
+- The optional `ears.detail` is a flattened square array of XYZ displacements in design mm on the positive-X ear. Both axes use the knots in `spec["ears"]["detail"]`, with U changing fastest. Mirroring reverses X. The receipt gives the first cage index, local UVs and root blend gains for each ear. Ear stations control the cage directly. The surrounding skin interpolates its limit stations. With ears, `source_indices` maps the surviving skin rows to the earless net. The neck and aperture boundaries keep their point IDs.
+- Use `loft.row.column` for cross sections and `profile.row.column` for the tapered central patch. Read the stations from `fields`. The eye outline uses periodic `eye.u.i` and `eye.v.i` poles from the inner corner toward the upper lid. The mirrored lip outline uses `mouth.v.i`. The `eye.r.row.i` and `mouth.r.row.i` poles control relief across the support rings. Row zero joins the surrounding field. The receipt indexes eye and mouth rings from the outer support to the rim. Numbered upper and lower landmarks run from inner to outer canthus, and from right to left across the mouth.
 - The derivative receipt describes the radial fine controls at fixed shape and opening curves. For column `j`, sum the weights with that index in `basis["rows"][i]`. Multiply by `basis["rays"][i]` and `scale` to obtain the XYZ change in mm per unit at limit station `i`. Those stations come first in the evaluated skin. The separate `subd_evaluate(..., derivatives=True)` Jacobian maps cage edits to all skin samples.
 - A local `head_surface_preset` is a JSON design. Supply sparse layers in order. The last value wins and the receipt numbers the base controls as writer zero. Save `head.receipt["design"]` for a resolved preset. Keep final point edits on the cage with `with_part`. Change a dimension with `kata.revise(edited, "head.face", "head_surface#0", {"design": {"controls": {"eye.width": 42}}})`. Check the replay for orphans and inspect the cage and skin for crossings after combining controls.
 
