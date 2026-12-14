@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import kata
-from kata import sheets
+from examples import sheets
 
 
 def write(path: Path, data: object) -> None:

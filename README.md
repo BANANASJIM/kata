@@ -242,7 +242,7 @@ The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata pa
 
 ## Before modeling from a turnaround
 
-Use [the sheet example](examples/sheets.py) with a **fitted** local rest model. Pick the age, game style and body type first. `from kata import sheets` exposes the Python helpers. `sheets.targets("female")` starts at the commercial sample median (6.7 heads). Change the design intentionally, e.g. `heads_tall=6.4` or `7.0`. Age is an art direction input, never inferred from the drawing. Sample bands, measured by `sheets.measure`, stay independent of these choices.
+Use [the sheet example](examples/sheets/__main__.py) with a **fitted** local rest model. Pick the age, game style and body type first. `examples/sheets/__init__.py` holds the Python helpers (`from examples import sheets`). `sheets.targets("female")` starts at the commercial sample median (6.7 heads). Change the design intentionally, e.g. `heads_tall=6.4` or `7.0`. Age is an art direction input, never inferred from the drawing. Sample bands, measured by `sheets.measure`, stay independent of these choices.
 
 1. Check the mapped base with `kata.conform`. Refit it to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform` or a local template and measure again. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
 2. Save a local `design.json` like the one below. Use wearer-relative sides. Put actual fitted joints or custom attachments in `marks` in metres. Reuse the same points across pages. Inspect `preflight.json` for `conform` results, empty views and clipping warnings. Check that all six clay PNGs fit the canvas. Widen the common frame if a tip clips.
@@ -261,9 +261,9 @@ Use [the sheet example](examples/sheets.py) with a **fitted** local rest model. 
 ```
 
 ```sh
-pixi run python examples/sheets.py prepare fitted.glb design.json out/sheet
+pixi run python -m examples.sheets prepare fitted.glb design.json out/sheet
 # After drawing and marking the PNGs, e.g. "front": {"crown": [480, 141], "chin": [480, 279], "sole": [480, 1059]}
-pixi run python examples/sheets.py audit out/sheet
+pixi run python -m examples.sheets audit out/sheet
 ```
 
 ## Hair sheets and garment panels

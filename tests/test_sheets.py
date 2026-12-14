@@ -2,9 +2,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from examples import sheets
 
 import kata
-from kata import sheets
 
 
 def test_target_pose_and_projection() -> None:
