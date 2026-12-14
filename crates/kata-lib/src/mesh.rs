@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bytemuck::Pod;
-use kata_model::{Attribute, Column, Mesh, Morph};
+use kata_model::{Column, Mesh, Morph};
 use meshopt::{generate_normals_decoder, generate_position_remap_decoder};
 use serde::Serialize;
 
@@ -67,13 +67,12 @@ pub fn weld(mesh: &Mesh) -> (Mesh, Column<u32>, Welded) {
         .attributes
         .iter()
         .map(|(name, attribute)| {
-            let rows: Vec<&[f32]> = attribute.values.chunks(attribute.width).collect();
-            let rows = by.gather(&format!("attributes.{name}"), &rows);
-            let attribute = Attribute {
-                width: attribute.width,
-                values: rows.iter().flat_map(|row| row.iter().copied()).collect(),
-            };
-            (name.clone(), attribute)
+            if attribute.is_per_vertex() {
+                by.count(&format!("attributes.{name}"), |a, b| {
+                    attribute.values.same_rows(attribute.width, a, b)
+                });
+            }
+            (name.clone(), attribute.select_vertices(&kept))
         })
         .collect();
     let indices: Column<[u32; 3]> = mesh
@@ -108,13 +107,17 @@ struct Gather<'a> {
 }
 
 impl Gather<'_> {
-    fn gather<T: Copy + Bits>(&mut self, name: &str, values: &[T]) -> Column<T> {
-        let count = (0..values.len())
-            .filter(|&vertex| values[vertex].bits() != values[self.first[vertex] as usize].bits())
+    fn count(&mut self, name: &str, same: impl Fn(usize, usize) -> bool) {
+        let count = (0..self.first.len())
+            .filter(|&vertex| !same(vertex, self.first[vertex] as usize))
             .count();
         if count > 0 {
             self.differing.insert(name.into(), count);
         }
+    }
+
+    fn gather<T: Copy + Bits>(&mut self, name: &str, values: &[T]) -> Column<T> {
+        self.count(name, |a, b| values[a].bits() == values[b].bits());
         self.kept.iter().map(|&vertex| values[vertex]).collect()
     }
 }
@@ -132,12 +135,6 @@ impl<T: Pod, const N: usize> Bits for [T; N] {
 impl Bits for u64 {
     fn bits(&self) -> &[u8] {
         bytemuck::bytes_of(self)
-    }
-}
-
-impl Bits for &[f32] {
-    fn bits(&self) -> &[u8] {
-        bytemuck::cast_slice(self)
     }
 }
 

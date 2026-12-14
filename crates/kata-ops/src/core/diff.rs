@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bytemuck::Pod;
-use kata_model::{Diff, Field, PartTree};
+use kata_model::{Diff, Field, PartTree, Values};
 use serde_json::Value;
 
 /// A fingerprint of every field of the character, as check reports and verify name it.
@@ -41,7 +41,17 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
         Field::Indices(rows) => bytes(rows),
         Field::Joints(rows) => bytes(rows),
         Field::Weights(rows) => bytes(rows),
-        Field::Attribute(attribute) => bytes(&attribute.values),
+        Field::Attribute(attribute) => {
+            let mut bits = format!("{:?} {:?} {} ", attribute.level, attribute.carry, attribute.width).into_bytes();
+            match &attribute.values {
+                Values::F32(values) => bits.extend_from_slice(bytemuck::cast_slice(values)),
+                Values::I32(values) => bits.extend_from_slice(bytemuck::cast_slice(values)),
+            }
+            if let Some(edges) = &attribute.edges {
+                bits.extend_from_slice(bytemuck::cast_slice(edges));
+            }
+            Cow::Owned(bits)
+        }
         Field::Faces(rows) | Field::Sizes(rows) => bytes(rows),
         Field::PointIds(rows) | Field::FaceIds(rows) => bytes(rows),
         Field::Anchor(anchor) => {

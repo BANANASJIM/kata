@@ -1,3 +1,4 @@
+mod attribute;
 mod contract;
 mod ids;
 mod material;
@@ -13,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub use attribute::{Attribute, Carry, Level, Spec, Values};
 pub use contract::{
     CHARACTER_TY, Defaults, EDIT_TY, FACES_TY, Footprint, JSON_TY, OpSpec, POINTS_TY, Param, RECEIPT_TY, Ty,
 };
@@ -74,12 +76,6 @@ pub struct Mesh {
 pub struct Source {
     pub op: String,
     pub params: serde_json::Value,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Attribute {
-    pub width: usize,
-    pub values: Column<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,6 +248,38 @@ pub struct KataExtras {
     /// Buffer view of the little-endian u64 face IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_ids: Option<usize>,
+    /// Level and carry of attributes that differ from point and linear, and the values of those glTF vertex
+    /// attributes cannot hold.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, AttributeExtras>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AttributeExtras {
+    pub level: Level,
+    pub carry: Carry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<StoredAttribute>,
+}
+
+/// Attribute values kept in buffer views, little-endian.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredAttribute {
+    #[serde(rename = "type")]
+    pub kind: ValueType,
+    pub width: usize,
+    pub values: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueType {
+    F32,
+    I32,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

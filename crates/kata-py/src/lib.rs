@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kata_model::{Anchor, Attribute, Column, Image, Material, Mesh, PartTree, Ty};
+use kata_model::{Anchor, Attribute, Carry, Column, Image, Material, Mesh, PartTree, Ty, Values};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
@@ -131,6 +131,47 @@ fn ids<T: Element + Copy>(value: &Bound<'_, PyAny>, name: &str, dtype: &str) -> 
         .transpose()
 }
 
+/// An array of rows (floats, one per point), or a dict with `values` and optional `level`, `carry` and `edges`.
+fn attribute(name: &str, item: &Bound<'_, PyAny>) -> PyResult<Attribute> {
+    let label = format!("attributes[{name:?}]");
+    let spec = item.cast::<PyDict>().ok();
+    let given = |key: &str| spec.map(|spec| spec.get_item(key)).transpose().map(Option::flatten);
+    let values = match spec {
+        Some(_) => given("values")?.ok_or_else(|| PyValueError::new_err(format!("{label} needs values")))?,
+        None => item.clone(),
+    };
+    let values = item.py().import("numpy")?.call_method1("asarray", (values,))?;
+    let width = columns(&values)?.unwrap_or_default();
+    let ints = spec.is_some()
+        && matches!(
+            values.getattr("dtype")?.getattr("kind")?.extract::<String>()?.as_str(),
+            "i" | "u"
+        );
+    let values = if ints {
+        Values::I32(array(&values, &label, "int32", &[width])?.into())
+    } else {
+        Values::F32(array(&values, &label, "float32", &[width])?.into())
+    };
+    let level = given("level")?
+        .map(|level| from_python(&level, "level"))
+        .transpose()?
+        .unwrap_or_default();
+    let carry = given("carry")?
+        .map(|carry| from_python(&carry, "carry"))
+        .transpose()?
+        .unwrap_or(if ints { Carry::Majority } else { Carry::Linear });
+    let edges = given("edges")?
+        .map(|edges| column(&edges, "edges", "uint64"))
+        .transpose()?;
+    Ok(Attribute {
+        level,
+        carry,
+        width,
+        values,
+        edges,
+    })
+}
+
 fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, PyAny>)>> {
     if value.is_none() {
         return Ok(Vec::new());
@@ -173,21 +214,9 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         "joints" => mesh.joints = optional(value, field, "uint16")?,
         "weights" => mesh.weights = optional(value, field, "float32")?,
         "attributes" => {
-            let numpy = value.py().import("numpy")?;
             mesh.attributes = entries(value)?
                 .into_iter()
-                .map(|(name, item)| {
-                    let item = numpy.call_method1("asarray", (item,))?;
-                    let width = columns(&item)?.unwrap_or_default();
-                    let values = array(&item, &format!("attributes[{name:?}]"), "float32", &[width])?;
-                    Ok((
-                        name,
-                        Attribute {
-                            width,
-                            values: values.into(),
-                        },
-                    ))
-                })
+                .map(|(name, item)| Ok((name.clone(), attribute(&name, &item)?)))
                 .collect::<PyResult<_>>()?;
         }
         "morphs" => {
@@ -365,12 +394,38 @@ impl Part {
 
     #[getter]
     fn attributes<'py>(slf: &Bound<'py, Self>) -> PyResult<BTreeMap<String, Bound<'py, PyAny>>> {
-        let rows = |a: &Attribute| view(slf.as_any(), &a.values, &[a.values.len() / a.width.max(1), a.width]);
+        let rows = |a: &Attribute| match &a.values {
+            Values::F32(values) => view(slf.as_any(), values, &[a.rows(), a.width]),
+            Values::I32(values) => view(slf.as_any(), values, &[a.rows(), a.width]),
+        };
         slf.get()
             .0
             .attributes
             .iter()
             .map(|(name, a)| Ok((name.clone(), rows(a)?)))
+            .collect()
+    }
+
+    /// Level, carry, value type and width of each attribute, and the edges of edge attributes.
+    #[getter]
+    fn attribute_specs<'py>(slf: &Bound<'py, Self>) -> PyResult<BTreeMap<String, Bound<'py, PyDict>>> {
+        let py = slf.py();
+        slf.get()
+            .0
+            .attributes
+            .iter()
+            .map(|(name, a)| {
+                let spec = PyDict::new(py);
+                spec.set_item("level", to_python(py, &a.level)?)?;
+                spec.set_item("carry", to_python(py, &a.carry)?)?;
+                spec.set_item("type", a.values.type_name())?;
+                spec.set_item("width", a.width)?;
+                spec.set_item(
+                    "edges",
+                    a.edges.as_ref().map(|edges| rows(slf.as_any(), edges)).transpose()?,
+                )?;
+                Ok((name.clone(), spec))
+            })
             .collect()
     }
 

@@ -308,13 +308,7 @@ pub fn sheets(
         }
     }
     if hair {
-        mesh.attributes.insert(
-            "_HAIR_FLOW".into(),
-            Attribute {
-                width: 2,
-                values: flow.into(),
-            },
-        );
+        mesh.attributes.insert("_HAIR_FLOW".into(), Attribute::floats(2, flow));
     }
     Ok((mesh, layout))
 }

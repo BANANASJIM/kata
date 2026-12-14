@@ -11,7 +11,7 @@ pub mod weights;
 use std::collections::BTreeMap;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
-use kata_model::{Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton};
+use kata_model::{Attribute, Column, Mapping, Mesh, Morph, MorphBind, PartTree, SemanticPath, Skeleton, Values};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -499,13 +499,17 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
     let inverse = normal_matrices(&matrices);
     for mesh in tree.parts.values_mut() {
         for name in normals.iter().chain(tangents) {
-            let Some(attr) = mesh.attributes.get(*name).filter(|a| a.width == 3) else {
+            let Some(floats) = mesh
+                .attributes
+                .get(*name)
+                .filter(|a| a.width == 3)
+                .and_then(Attribute::as_floats)
+            else {
                 continue;
             };
             let transforms = if normals.contains(name) { &inverse } else { &matrices };
-            let (triples, _) = attr.values.as_chunks::<3>();
-            let values = skinned(mesh, triples, transforms, Mat4::transform_vector3);
-            mesh.attributes.get_mut(*name).expect("direction").values = values.as_flattened().into();
+            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, Mat4::transform_vector3);
+            mesh.attributes.get_mut(*name).expect("direction").values = Values::F32(values.as_flattened().into());
         }
     }
 }

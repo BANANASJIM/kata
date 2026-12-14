@@ -319,7 +319,7 @@ pub fn generation_receipt(
             .flat_map(|w| w.iter())
             .filter(|row| row.iter().all(|&w| w == 0.0))
             .count();
-        let dropped = loss.values.iter().sum::<f32>();
+        let dropped = loss.as_floats().unwrap_or_default().iter().sum::<f32>();
         if unweighted > 0 {
             receipt
                 .losses

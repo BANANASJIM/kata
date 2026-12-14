@@ -190,10 +190,7 @@ fn bind_skin(mesh: &mut Mesh, driver: &Mesh, anchors: &[Anchor], seam: bool) -> 
         mesh.weights = Some(skin.iter().map(|w| w.weights).collect());
         mesh.attributes.insert(
             DROPPED_WEIGHT.into(),
-            Attribute {
-                width: 1,
-                values: skin.iter().map(|w| w.dropped).collect(),
-            },
+            Attribute::floats(1, skin.iter().map(|w| w.dropped).collect::<Vec<_>>()),
         );
     }
     Ok(())

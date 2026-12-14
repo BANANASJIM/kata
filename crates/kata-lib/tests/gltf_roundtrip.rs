@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use kata_lib::gltf;
 use kata_model::{
-    AllowedContact, Anchor, Attachment, Attribute, Image, Mapping, Material, Mesh, MinFilter, Morph, MorphBind,
-    PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Wrap,
+    AllowedContact, Anchor, Attachment, Attribute, Carry, Image, Level, Mapping, Material, Mesh, MinFilter, Morph,
+    MorphBind, PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Values, Wrap,
 };
 use serde_json::json;
 
@@ -81,13 +81,7 @@ fn skinned_character() -> PartTree {
             ]
             .into(),
         ),
-        attributes: BTreeMap::from([(
-            "_face_source".into(),
-            Attribute {
-                width: 2,
-                values: [1.0, 0.5].repeat(4).into(),
-            },
-        )]),
+        attributes: BTreeMap::from([("_face_source".into(), Attribute::floats(2, [1.0, 0.5].repeat(4)))]),
         morphs: vec![
             (
                 "blink".into(),
@@ -241,18 +235,45 @@ fn material_values_are_kept_as_written() {
 }
 
 #[test]
-fn invalid_attribute_name_names_part_and_fix() {
+fn attributes_of_every_level_and_type_round_trip_bit_identically() {
     let mut tree = skinned_character();
     let part = tree.parts.get_mut(&path("head.face")).expect("part");
-    part.attributes = BTreeMap::from([(
-        "face".into(),
-        Attribute {
-            width: 1,
-            values: [0.0; 4].into(),
-        },
-    )]);
-    let error = gltf::write(&tree).expect_err("invalid name").to_string();
-    assert!(error.contains("part head.face") && error.contains("_face"), "{error}");
+    let typed = |level, carry, width, values| Attribute {
+        level,
+        carry,
+        width,
+        values,
+        edges: None,
+    };
+    part.attributes.extend([
+        ("plain name".into(), Attribute::floats(1, [0.0, -0.0, 1.5, f32::MIN])),
+        (
+            "_CORNER".into(),
+            typed(Level::Corner, Carry::LinearInIsland, 2, Values::F32([0.5; 8].into())),
+        ),
+        (
+            "material_id".into(),
+            typed(Level::Face, Carry::Majority, 1, Values::I32([3, -7].into())),
+        ),
+        ("wide".into(), Attribute::floats(5, [1.0; 20])),
+        (
+            "ring".into(),
+            Attribute {
+                edges: Some([[1, 2], [0, u64::MAX]].into()),
+                ..typed(Level::Edge, Carry::Derive, 1, Values::I32([1, 2].into()))
+            },
+        ),
+        (
+            "style".into(),
+            typed(Level::Part, Carry::Recompute, 2, Values::F32([0.25, 4.0].into())),
+        ),
+    ]);
+    part.validate().expect("valid attributes");
+    let bytes = gltf::write(&tree).expect("write");
+    let (back, report) = gltf::read(&bytes, None).expect("read");
+    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
+    assert!(report.losses.is_empty() && report.defaults.is_empty(), "{report:?}");
+    assert_eq!(gltf::write(&back).expect("rewrite"), bytes);
 }
 
 fn read_json(value: &serde_json::Value) -> Result<(PartTree, kata_model::Report), gltf::Error> {
@@ -412,13 +433,8 @@ fn a_file_with_shuffled_textures_reads_each_reference_to_its_image_and_sampler()
 fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
     let mut tree = skinned_character();
     let mesh = tree.parts.values_mut().next().expect("part");
-    mesh.attributes.insert(
-        "TEXCOORD_1".into(),
-        Attribute {
-            width: 2,
-            values: [0.25, 0.75].repeat(4).into(),
-        },
-    );
+    mesh.attributes
+        .insert("TEXCOORD_1".into(), Attribute::floats(2, [0.25, 0.75].repeat(4)));
     let (back, report) = gltf::read(&gltf::write(&tree).expect("write"), None).expect("read");
     assert!(report.losses.is_empty(), "{report:?}");
     assert_eq!(

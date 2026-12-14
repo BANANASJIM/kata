@@ -117,6 +117,7 @@ __all__ = [
 
 type _Anchor = tuple[int, tuple[float, float, float]]
 type _Floats = NDArray[np.float32]
+type _Attribute = ArrayLike | Mapping[str, Any]
 type _Json = Any
 
 @final
@@ -141,7 +142,7 @@ class Part:
         uvs: ArrayLike | None = None,
         joints: ArrayLike | None = None,
         weights: ArrayLike | None = None,
-        attributes: Mapping[str, ArrayLike] | None = None,
+        attributes: Mapping[str, _Attribute] | None = None,
         morphs: Mapping[str, Morph] | None = None,
         regions: Mapping[str, ArrayLike] | None = None,
         landmarks: Mapping[str, _Anchor] | None = None,
@@ -161,7 +162,7 @@ class Part:
         uvs: ArrayLike | None = ...,
         joints: ArrayLike | None = ...,
         weights: ArrayLike | None = ...,
-        attributes: Mapping[str, ArrayLike] | None = ...,
+        attributes: Mapping[str, _Attribute] | None = ...,
         morphs: Mapping[str, Morph] | None = ...,
         regions: Mapping[str, ArrayLike] | None = ...,
         landmarks: Mapping[str, _Anchor] | None = ...,
@@ -190,7 +191,9 @@ class Part:
     @property
     def weights(self) -> _Floats | None: ...
     @property
-    def attributes(self) -> dict[str, _Floats]: ...
+    def attributes(self) -> dict[str, _Floats | NDArray[np.int32]]: ...
+    @property
+    def attribute_specs(self) -> dict[str, dict[str, Any]]: ...
     @property
     def morphs(self) -> dict[str, Morph]: ...
     @property

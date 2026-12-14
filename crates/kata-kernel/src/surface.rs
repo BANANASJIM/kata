@@ -55,19 +55,10 @@ pub fn attachments(anchors: &[Anchor], offsets: &[Vec3]) -> [(String, Attribute)
         })
         .collect();
     [
-        (
-            ANCHOR.into(),
-            Attribute {
-                width: 4,
-                values: rows.into(),
-            },
-        ),
+        (ANCHOR.into(), Attribute::floats(4, rows)),
         (
             OFFSET.into(),
-            Attribute {
-                width: 3,
-                values: offsets.iter().flat_map(Vec3::to_array).collect(),
-            },
+            Attribute::floats(3, offsets.iter().flat_map(Vec3::to_array).collect::<Vec<_>>()),
         ),
     ]
 }
@@ -80,9 +71,9 @@ pub fn anchors(mesh: &Mesh) -> Option<Vec<(Anchor, Vec3)>> {
     }
     Some(
         anchors
-            .values
+            .as_floats()?
             .chunks(anchors.width)
-            .zip(offsets.values.chunks(offsets.width))
+            .zip(offsets.as_floats()?.chunks(offsets.width))
             .map(|(anchor, offset)| {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let face = anchor[0] as u32;

@@ -35,7 +35,7 @@ pub fn smooth_normals(points: &[[f32; 3]], faces: &[[u32; 3]]) -> Column<[f32; 3
 
 fn attr<const N: usize>(mesh: &Mesh, name: &str, i: usize) -> Option<[f32; N]> {
     let a = mesh.attributes.get(name).filter(|a| a.width == N)?;
-    a.values.get(i * N..i * N + N)?.try_into().ok()
+    a.as_floats()?.get(i * N..i * N + N)?.try_into().ok()
 }
 
 pub type Vertex = [f32; 23];

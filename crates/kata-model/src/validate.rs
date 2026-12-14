@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::{Anchor, Attribute, Mesh, Skeleton, Source};
+use crate::{Anchor, Attribute, Mesh, Skeleton, Source, Values};
 
 /// One named field of a part, borrowed.
 pub enum Field<'a> {
@@ -31,7 +31,14 @@ impl Field<'_> {
             Field::Indices(rows) => json!(rows),
             Field::Joints(rows) => json!(rows),
             Field::Weights(rows) => json!(rows),
-            Field::Attribute(attribute) => json!(attribute.values.chunks(attribute.width).collect::<Vec<_>>()),
+            Field::Attribute(attribute) => {
+                let width = attribute.width.max(1);
+                let rows = match &attribute.values {
+                    Values::F32(values) => json!(values.chunks(width).collect::<Vec<_>>()),
+                    Values::I32(values) => json!(values.chunks(width).collect::<Vec<_>>()),
+                };
+                json!({"level": attribute.level, "carry": attribute.carry, "rows": rows, "edges": attribute.edges})
+            }
             Field::Faces(rows) | Field::Sizes(rows) => json!(rows),
             Field::PointIds(rows) | Field::FaceIds(rows) => json!(rows),
             Field::Anchor(anchor) => json!(anchor),
@@ -42,14 +49,13 @@ impl Field<'_> {
     }
 
     /// Rows per vertex, for the fields that have one row for each.
-    fn vertex_rows(&self) -> Option<usize> {
+    const fn vertex_rows(&self) -> Option<usize> {
         match self {
             Field::Points(rows) => Some(rows.len()),
             Field::Uvs(rows) => Some(rows.len()),
             Field::Joints(rows) => Some(rows.len()),
             Field::Weights(rows) => Some(rows.len()),
             Field::PointIds(rows) => Some(rows.len()),
-            Field::Attribute(attribute) => Some(attribute.values.len() / attribute.width.max(1)),
             _ => None,
         }
     }
@@ -139,6 +145,9 @@ impl Mesh {
         }
         if let Some(sizes) = &self.polygon_sizes {
             self.validate_polygons(sizes)?;
+        }
+        for (name, attribute) in &self.attributes {
+            attribute.validate(name, self)?;
         }
         if let Some(ids) = &self.face_ids {
             let polygons = self.polygon_count();

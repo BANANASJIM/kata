@@ -195,13 +195,8 @@ fn bind(
         }
         mesh.joints = Some(joints.into());
         mesh.weights = Some(weights.into());
-        mesh.attributes.insert(
-            DROPPED_WEIGHT.into(),
-            Attribute {
-                width: 1,
-                values: dropped.into(),
-            },
-        );
+        mesh.attributes
+            .insert(DROPPED_WEIGHT.into(), Attribute::floats(1, dropped));
     }
     Ok(())
 }

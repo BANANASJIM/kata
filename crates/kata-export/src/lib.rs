@@ -634,9 +634,9 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         let landmarks = std::mem::take(&mut mesh.landmarks);
         let custom: Vec<String> = mesh
             .attributes
-            .keys()
-            .filter(|name| name.starts_with('_'))
-            .cloned()
+            .iter()
+            .filter(|(name, attribute)| name.starts_with('_') || !gltf::vertex_attribute(name, attribute))
+            .map(|(name, _)| name.clone())
             .collect();
         mesh.attributes.retain(|name, _| !custom.contains(name));
         let mut notes: Vec<String> = [

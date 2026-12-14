@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use glam::{Mat2, Vec2, Vec3};
-use kata_model::{JSON_TY, Mesh, OpSpec, PartTree, Ty};
+use kata_model::{Attribute, JSON_TY, Mesh, OpSpec, PartTree, Ty};
 use kata_view::{Canvas, Render, Tile};
 use serde_json::{Value, json};
 
@@ -152,8 +152,13 @@ fn strokes(tile: &mut Tile, render: &Render, mesh: &Mesh, positions: &[[f32; 3]]
         .attributes
         .get("_HAIR_FLOW")
         .filter(|a| a.width == 2)
+        .and_then(Attribute::as_floats)
         .ok_or_else(missing)?;
-    let highlight = mesh.attributes.get("_HAIR_HIGHLIGHT").filter(|a| a.width == 3);
+    let highlight = mesh
+        .attributes
+        .get("_HAIR_HIGHLIGHT")
+        .filter(|a| a.width == 3)
+        .and_then(Attribute::as_floats);
     let projected = render.project(positions);
     let [width, height] = render.size;
     let step = render.options.highlight.legend.height();
@@ -184,12 +189,12 @@ fn strokes(tile: &mut Tile, render: &Render, mesh: &Mesh, positions: &[[f32; 3]]
             };
             let [origin, right, down] = tri.map(|i| Vec2::from(uv[i]));
             let chart = Mat2::from_cols(right - origin, down - origin);
-            let tangent: Vec2 = tri.iter().map(|&i| Vec2::from_slice(&flow.values[2 * i..])).sum();
+            let tangent: Vec2 = tri.iter().map(|&i| Vec2::from_slice(&flow[2 * i..])).sum();
             if chart.determinant() != 0. {
                 draw(chart.inverse() * tangent, true);
             }
             if let Some(axis) = highlight {
-                let vector: Vec3 = tri.iter().map(|&i| Vec3::from_slice(&axis.values[3 * i..])).sum();
+                let vector: Vec3 = tri.iter().map(|&i| Vec3::from_slice(&axis[3 * i..])).sum();
                 let [p, q, r] = tri.map(|i| Vec3::from(mesh.positions[i]));
                 let normal = (q - p).cross(r - p);
                 draw(

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use glam::{Mat4, Quat, Vec3};
 use kata_kernel::{Aimed, facing_sign, joint_positions, matrix, rest_to, rows};
 use kata_model::standard::Standard;
-use kata_model::{Attribute, Column, Mesh, Morph, PartTree, Skeleton};
+use kata_model::{Column, Mesh, Morph, PartTree, Skeleton};
 
 use crate::report::{Facing, Rest};
 
@@ -45,14 +45,7 @@ pub fn compact(mesh: &Mesh) -> Option<Mesh> {
         attributes: mesh
             .attributes
             .iter()
-            .map(|(name, attribute)| {
-                let width = attribute.width;
-                let values = kept
-                    .iter()
-                    .flat_map(|&vertex| attribute.values[vertex * width..(vertex + 1) * width].iter().copied())
-                    .collect();
-                (name.clone(), Attribute { width, values })
-            })
+            .map(|(name, attribute)| (name.clone(), attribute.select_vertices(&kept)))
             .collect(),
         morphs: mesh
             .morphs

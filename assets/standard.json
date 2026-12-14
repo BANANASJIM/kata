@@ -1356,5 +1356,18 @@
         "contour": [120, 60, 220, 255]
       }
     }
+  },
+  "attributes": {
+    "positions": {"level": "point", "carry": "linear"},
+    "normals": {"level": "corner", "carry": "linear", "unit": true},
+    "uvs": {"level": "corner", "carry": "linear_in_island"},
+    "joints": {"level": "point", "carry": "weights"},
+    "weights": {"level": "point", "carry": "weights"},
+    "morphs.positions": {"level": "point", "carry": "linear"},
+    "morphs.normals": {"level": "corner", "carry": "linear"},
+    "point_ids": {"level": "point", "carry": "derive"},
+    "face_ids": {"level": "face", "carry": "derive"},
+    "regions": {"level": "face", "carry": "majority"},
+    "landmarks": {"level": "face", "carry": "derive"}
   }
 }

@@ -256,13 +256,8 @@ pub fn face_threshold(tree: &PartTree, path: &str, overrides: Option<Map<String,
                 "face chart needs one available UV set; both TEXCOORD_0 and TEXCOORD_1 are in use",
             ));
         }
-        mesh.attributes.insert(
-            "TEXCOORD_1".into(),
-            Attribute {
-                width: 2,
-                values: uv.into_flattened().into(),
-            },
-        );
+        mesh.attributes
+            .insert("TEXCOORD_1".into(), Attribute::floats(2, uv.into_flattened()));
     }
     let clamp = Some(Wrap::ClampToEdge);
     let texture = TextureRef {
@@ -313,10 +308,7 @@ pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<Stri
     let normals = kata_view::smooth_normals(&mesh.positions, &mesh.indices);
     mesh.attributes.insert(
         "_KATA_OUTLINE_NORMAL".into(),
-        Attribute {
-            width: 3,
-            values: normals.as_flattened().into(),
-        },
+        Attribute::floats(3, normals.as_flattened()),
     );
     if let Some(widths) = widths {
         let mut values = vec![f32::INFINITY; mesh.positions.len()];
@@ -336,13 +328,8 @@ pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<Stri
                 *x = 1.;
             }
         }
-        mesh.attributes.insert(
-            "_KATA_OUTLINE_WIDTH".into(),
-            Attribute {
-                width: 1,
-                values: values.into(),
-            },
-        );
+        mesh.attributes
+            .insert("_KATA_OUTLINE_WIDTH".into(), Attribute::floats(1, values));
     }
     let after = with_part(tree, path, mesh)?;
     Ok(Receipt::new(OUTLINE_NORMALS.name, tree, &after).into_edit(after))

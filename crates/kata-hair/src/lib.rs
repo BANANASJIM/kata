@@ -299,10 +299,7 @@ pub fn cards(
     };
     mesh.attributes.insert(
         "_HAIR_FLOW".into(),
-        Attribute {
-            width: 2,
-            values: [0.0, 1.0].repeat(mesh.positions.len()).into(),
-        },
+        Attribute::floats(2, [0.0, 1.0].repeat(mesh.positions.len())),
     );
     if projector.is_some() {
         mesh.attributes.extend(attachments(&anchors, &offsets));

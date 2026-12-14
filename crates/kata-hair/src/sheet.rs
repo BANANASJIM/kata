@@ -320,13 +320,8 @@ impl Style {
                 highlights.extend((cos * across + sin * across.cross(normal)).to_array());
             }
         }
-        mesh.attributes.insert(
-            "_HAIR_HIGHLIGHT".into(),
-            Attribute {
-                width: 3,
-                values: highlights.into(),
-            },
-        );
+        mesh.attributes
+            .insert("_HAIR_HIGHLIGHT".into(), Attribute::floats(3, highlights));
         Ok(Built {
             mesh,
             charts,

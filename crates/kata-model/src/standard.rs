@@ -28,6 +28,8 @@ pub struct Standard {
     pub expressions: Expressions,
     pub inference: Inference,
     pub geometry: Geometry,
+    /// How each built-in column of a part carries through topology changes.
+    pub attributes: BTreeMap<String, crate::Spec>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

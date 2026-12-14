@@ -12,8 +12,9 @@ use gltf::json::validation::Checked;
 use gltf::mesh::Mode;
 use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
-    Attribute, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, MagFilter, Material, Mesh,
-    MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath, Skeleton, Wrap, registry,
+    Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
+    MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
+    Skeleton, StoredAttribute, ValueType, Values, Wrap, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +147,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
                 part.polygon_sizes.clone_from(&kata.polygon_sizes);
                 part.point_ids = kata.point_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
                 part.face_ids = kata.face_ids.map(|view| ids(&document, &buffers, view)).transpose()?;
+                apply_attributes(&mut part, &path, &kata.attributes, &document, &buffers)?;
             }
             tree.parts.insert(path, part);
         }
@@ -731,10 +733,7 @@ fn read_primitive<'s>(
             Some(values) => {
                 attributes.insert(
                     semantic.to_string(),
-                    Attribute {
-                        width: accessor.dimensions().multiplicity(),
-                        values,
-                    },
+                    Attribute::floats(accessor.dimensions().multiplicity(), values),
                 );
             }
             None => report.losses.push(format!(
@@ -1077,7 +1076,7 @@ pub fn build(tree: &PartTree) -> Result<Built, Error> {
                 })
             })
             .transpose()?;
-        meshes.push(out.mesh(path, mesh, material)?);
+        meshes.push(out.mesh(path, mesh, material));
         scene.push(nodes.len());
         part_nodes.insert(path.clone(), nodes.len());
         nodes.push(node);
@@ -1143,25 +1142,99 @@ fn file_extras(tree: &PartTree) -> Option<FileExtras> {
     }
 }
 
-fn ids(document: &Document, buffers: &[gltf::buffer::Data], view: usize) -> Result<Column<u64>, Error> {
+fn view_words<const N: usize>(
+    document: &Document,
+    buffers: &[gltf::buffer::Data],
+    view: usize,
+) -> Result<Vec<[u8; N]>, Error> {
     let view = document
         .views()
         .nth(view)
         .ok_or_else(|| Error::Unsupported(format!("Kata extras name buffer view {view}, which does not exist")))?;
     let bytes = &buffers[view.buffer().index()][view.offset()..view.offset() + view.length()];
-    if !bytes.len().is_multiple_of(8) {
+    let (words, rest) = bytes.as_chunks::<N>();
+    if !rest.is_empty() {
         return Err(Error::Unsupported(format!(
-            "buffer view {} holds {} bytes; element IDs take 8 each",
+            "buffer view {} holds {} bytes; its values take {N} each",
             view.index(),
             bytes.len()
         )));
     }
-    Ok(bytes
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .map(|&id| u64::from_le_bytes(id))
+    Ok(words.to_vec())
+}
+
+fn ids(document: &Document, buffers: &[gltf::buffer::Data], view: usize) -> Result<Column<u64>, Error> {
+    Ok(view_words(document, buffers, view)?
+        .into_iter()
+        .map(u64::from_le_bytes)
         .collect())
+}
+
+fn apply_attributes(
+    part: &mut Mesh,
+    path: &SemanticPath,
+    extras: &BTreeMap<String, AttributeExtras>,
+    document: &Document,
+    buffers: &[gltf::buffer::Data],
+) -> Result<(), Error> {
+    for (name, kept) in extras {
+        let attribute = if let Some(stored) = &kept.stored {
+            Attribute {
+                level: kept.level,
+                carry: kept.carry,
+                width: stored.width,
+                values: match stored.kind {
+                    ValueType::F32 => Values::F32(
+                        view_words(document, buffers, stored.values)?
+                            .into_iter()
+                            .map(f32::from_le_bytes)
+                            .collect(),
+                    ),
+                    ValueType::I32 => Values::I32(
+                        view_words(document, buffers, stored.values)?
+                            .into_iter()
+                            .map(i32::from_le_bytes)
+                            .collect(),
+                    ),
+                },
+                edges: stored
+                    .edges
+                    .map(|view| {
+                        let ids = ids(document, buffers, view)?;
+                        Ok::<_, Error>(ids.as_chunks::<2>().0.into())
+                    })
+                    .transpose()?,
+            }
+        } else {
+            {
+                let Some(attribute) = part.attributes.get(name) else {
+                    return Err(Error::Unsupported(format!(
+                        "part {path}: Kata extras describe attribute {name}, which the primitive does not have"
+                    )));
+                };
+                Attribute {
+                    level: kept.level,
+                    carry: kept.carry,
+                    ..attribute.clone()
+                }
+            }
+        };
+        part.attributes.insert(name.clone(), attribute);
+    }
+    Ok(())
+}
+
+fn semantic(name: &str) -> Option<Semantic> {
+    match serde_json::from_value::<Checked<Semantic>>(json!(name)) {
+        Ok(Checked::Valid(semantic)) if !CORE.contains(&semantic) => Some(semantic),
+        _ => None,
+    }
+}
+
+/// Kept as a glTF vertex attribute rather than in Kata extras.
+#[must_use]
+pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
+    attribute.is_vertex_floats() && semantic(name).is_some()
 }
 
 fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> Result<Value, Error> {
@@ -1176,6 +1249,33 @@ fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> Result<Value,
             polygon_sizes: mesh.polygon_sizes.clone(),
             point_ids: mesh.point_ids.as_deref().map(|ids| out.ids(ids)),
             face_ids: mesh.face_ids.as_deref().map(|ids| out.ids(ids)),
+            attributes: mesh
+                .attributes
+                .iter()
+                .filter_map(|(name, attribute)| {
+                    let stored = (!vertex_attribute(name, attribute)).then(|| StoredAttribute {
+                        kind: match attribute.values {
+                            Values::F32(_) => ValueType::F32,
+                            Values::I32(_) => ValueType::I32,
+                        },
+                        width: attribute.width,
+                        values: match &attribute.values {
+                            Values::F32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
+                            Values::I32(values) => out.words(values.iter().map(|x| x.to_le_bytes())),
+                        },
+                        edges: attribute.edges.as_deref().map(|edges| out.ids(edges.as_flattened())),
+                    });
+                    let default = (attribute.level, attribute.carry) == (Level::Point, Carry::Linear);
+                    (stored.is_some() || !default).then(|| {
+                        let kept = AttributeExtras {
+                            level: attribute.level,
+                            carry: attribute.carry,
+                            stored,
+                        };
+                        (name.clone(), kept)
+                    })
+                })
+                .collect(),
         }),
     })?)
 }
@@ -1197,7 +1297,11 @@ impl Out {
     }
 
     fn ids(&mut self, ids: &[u64]) -> usize {
-        let bytes: Vec<u8> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        self.words(ids.iter().map(|id| id.to_le_bytes()))
+    }
+
+    fn words<const N: usize>(&mut self, words: impl Iterator<Item = [u8; N]>) -> usize {
+        let bytes: Vec<u8> = words.flatten().collect();
         self.view(&bytes)
     }
 
@@ -1220,7 +1324,7 @@ impl Out {
         index
     }
 
-    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Result<Value, Error> {
+    fn mesh(&mut self, path: &SemanticPath, mesh: &Mesh, material: Option<usize>) -> Value {
         let mut attributes = serde_json::Map::new();
         let mut put = |semantic: &Semantic, accessor: usize| attributes.insert(semantic.to_string(), json!(accessor));
         put(&Semantic::Positions, self.vec3(&mesh.positions));
@@ -1249,28 +1353,14 @@ impl Out {
             );
         }
         for (name, attribute) in &mesh.attributes {
-            let semantic = match serde_json::from_value::<Checked<Semantic>>(json!(name)) {
-                Ok(Checked::Valid(semantic)) if !CORE.contains(&semantic) => semantic,
-                _ => {
-                    return Err(Error::Unsupported(format!(
-                        "part {path}: attribute {name:?} is not a glTF attribute name; \
-                         start custom names with _ (like _{name}) or use COLOR_n, TEXCOORD_n (n >= 1), TANGENT"
-                    )));
-                }
+            let (Some(semantic), Some(values)) = (semantic(name), attribute.as_floats()) else {
+                continue;
             };
-            let ty = match attribute.width {
-                1 => Type::Scalar,
-                2 => Type::Vec2,
-                3 => Type::Vec3,
-                4 => Type::Vec4,
-                width => {
-                    return Err(Error::Unsupported(format!(
-                        "part {path}: attribute {name} has {width} components; glTF stores 1 to 4"
-                    )));
-                }
-            };
-            let count = attribute.values.len() / attribute.width;
-            put(&semantic, self.push(&attribute.values, count, ty, ComponentType::F32));
+            if !vertex_attribute(name, attribute) {
+                continue;
+            }
+            let ty = [Type::Scalar, Type::Vec2, Type::Vec3, Type::Vec4][attribute.width - 1];
+            put(&semantic, self.push(values, attribute.rows(), ty, ComponentType::F32));
         }
         let mut primitive = json!({"attributes": attributes, "indices": self.push(&mesh.indices, mesh.indices.len() * 3, Type::Scalar, ComponentType::U32)});
         if let Some(material) = material {
@@ -1292,6 +1382,6 @@ impl Out {
             });
         }
         mesh_json["primitives"] = json!([primitive]);
-        Ok(mesh_json)
+        mesh_json
     }
 }
