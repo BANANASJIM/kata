@@ -162,9 +162,10 @@ fn try_gap(
         args.push("baseline", Arg::Character(baseline));
     }
     args.push("probes", Arg::Json(probes.to_string()));
-    let kata_ops::Out::Json(text) = kata_ops::lookup("face_gap_report").expect("op").call(&args)? else {
-        panic!("face_gap returns JSON")
+    let kata_ops::Out::Picture(png, text) = kata_ops::lookup("face_gap").expect("op").call(&args)? else {
+        panic!("face_gap returns a sheet and its report")
     };
+    assert!(png.starts_with(b"\x89PNG"));
     Ok(serde_json::from_str(&text).expect("json"))
 }
 
@@ -359,4 +360,107 @@ fn matches_the_python_measurements_and_addresses_the_source() {
         close(&anchor["position"][axis], at, 1e-6);
     }
     assert!(anchor["face_id"].is_u64() && anchor["point_ids"].is_array());
+}
+
+fn call(
+    candidate: &PartTree,
+    reference: &PartTree,
+    baseline: Option<&PartTree>,
+    extra: Vec<(&'static str, Arg<'_>)>,
+) -> (Vec<u8>, Value) {
+    let mut args = Args::default();
+    args.push("character", Arg::Character(candidate));
+    args.push("reference", Arg::Character(reference));
+    if let Some(baseline) = baseline {
+        args.push("baseline", Arg::Character(baseline));
+    }
+    for (name, value) in extra {
+        args.push(name, value);
+    }
+    let kata_ops::Out::Picture(png, text) = kata_ops::lookup("face_gap").expect("op").call(&args).expect("face_gap")
+    else {
+        panic!("face_gap returns a sheet and its report")
+    };
+    (png, serde_json::from_str(&text).expect("json"))
+}
+
+fn size(png: &[u8]) -> (u32, u32) {
+    let at = |i: usize| u32::from_be_bytes(png[i..i + 4].try_into().expect("four bytes"));
+    (at(16), at(20))
+}
+
+#[test]
+fn every_sheet_is_a_png_and_change_needs_a_baseline() {
+    let (reference, candidate, baseline) = (head(0.0), head(0.02), head(-0.04));
+    let mut widths = Vec::new();
+    for panel in ["overview", "locate", "lines", "clay", "change"] {
+        let (png, _) = call(
+            &candidate,
+            &reference,
+            Some(&baseline),
+            vec![("panel", Arg::Json(json!(panel).to_string()))],
+        );
+        let (width, height) = size(&png);
+        assert!(png.starts_with(b"\x89PNG") && height > 600, "{panel}");
+        widths.push(width);
+    }
+    assert!(widths.iter().all(|&w| w == widths[0]));
+    let mut args = Args::default();
+    args.push("character", Arg::Character(&candidate));
+    args.push("reference", Arg::Character(&reference));
+    args.push("panel", Arg::Json(json!("change").to_string()));
+    let error = kata_ops::lookup("face_gap")
+        .expect("op")
+        .call(&args)
+        .err()
+        .expect("an error");
+    assert!(error.to_string().contains("baseline"), "{error}");
+}
+
+#[test]
+fn the_largest_island_keeps_original_face_indices() {
+    let skin: kata_model::SemanticPath = "skin".parse().expect("path");
+    let source = face_mesh(&mut head(0.0)).clone();
+    let mut reference = PartTree::default();
+    reference.parts.insert(
+        skin.clone(),
+        Mesh {
+            morphs: Vec::new(),
+            ..source.clone()
+        },
+    );
+    let mut imported = PartTree::default();
+    let extra: Vec<[f32; 3]> = vec![[-1.0, -1.0, -1.0], [0.0, -1.0, -1.0], [0.0, 0.0, -1.0]];
+    let first = u32::try_from(source.positions.len()).expect("vertices");
+    let mut positions = source.positions.to_vec();
+    positions.extend(extra);
+    let mut indices = vec![[first, first + 1, first + 2]];
+    indices.extend(source.indices.iter().copied());
+    imported.parts.insert(
+        skin,
+        Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        },
+    );
+    let parts = Arg::Json(json!(["skin"]).to_string());
+    let (_, report) = call(
+        &imported,
+        &reference,
+        None,
+        vec![
+            ("parts", parts),
+            ("largest", Arg::Json("true".into())),
+            ("probes", Arg::Json("[[0.35, 0.6]]".into())),
+        ],
+    );
+    assert_eq!(
+        report["registration"]["candidate"]["parts"]["skin"],
+        source.indices.len()
+    );
+    let probe = &report["probes"][0];
+    let face = |role: &str| probe[role]["anchor"]["anchor"]["face"].as_u64().expect("a hit");
+    assert_eq!(face("candidate"), face("reference") + 1);
+    assert_eq!(probe["candidate"]["anchor"]["path"], "skin");
 }

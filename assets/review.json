@@ -48,7 +48,51 @@
         "cheek45.L": "diagonal",
         "cheek45.R": "diagonal"
       },
-      "slope_stations": 4
+      "slope_stations": 4,
+      "sheet": {
+        "width": 1530,
+        "height": 3200,
+        "margin": 35,
+        "panel": 350,
+        "gap": 20,
+        "text": {"title": 3, "body": 2, "small": 1, "row": 28},
+        "colors": {
+          "background": [12, 18, 27],
+          "ink": [241, 244, 248],
+          "dim": [169, 190, 209],
+          "rule": [49, 67, 87],
+          "reference": [86, 219, 205],
+          "candidate": [255, 172, 90],
+          "baseline": [169, 160, 217]
+        },
+        "heat": [
+          {"at": 0.0, "color": [24, 40, 59]},
+          {"at": 0.2, "color": [36, 99, 136]},
+          {"at": 0.4, "color": [50, 198, 183]},
+          {"at": 0.6, "color": [250, 228, 134]},
+          {"at": 0.8, "color": [255, 121, 70]},
+          {"at": 1.0, "color": [255, 237, 239]}
+        ],
+        "signed": [
+          {"at": -1.0, "color": [81, 171, 252]},
+          {"at": -0.5, "color": [48, 79, 134]},
+          {"at": 0.0, "color": [226, 230, 229]},
+          {"at": 0.5, "color": [233, 163, 79]},
+          {"at": 1.0, "color": [211, 71, 54]}
+        ],
+        "key": [112, 11],
+        "plot": {"width": 389, "height": 219, "axis": 55, "pitch": 495},
+        "limits": {
+          "overview": {"z": 6, "normal": 25, "ripple": 4, "turn": 32},
+          "locate": {"z": 8, "ripple": 3, "turn": 14},
+          "change": {"z": 3, "normal": 10, "ripple": 2, "turn": 10}
+        },
+        "yaws": [0, 45, -45, 90],
+        "side_yaw": 45,
+        "table": ["face", "forehead", "brow", "bridge", "under_eye", "nose", "cheek", "muzzle", "mouth", "jaw", "chin"],
+        "dim_front": 0.6,
+        "line": [1.8, 2.3]
+      }
     }
   },
   "settings": {

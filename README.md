@@ -791,40 +791,34 @@ The [review example](examples/eye_review.py) fixes cameras from the first head a
 
 ### Static face gap
 
-Compare two neutral skin shells across topologies. Start with the overview, find a patch on the locator and check its profile in the section plots. Use a fresh output directory per round. Omit `--before` for the first comparison.
-
-```sh
-pixi run python -m kata.face_gap candidate.glb reference.glb --before previous.glb --out out/round
-```
-
-Use upright +Z heads in the rest frame. The default selection follows `kata.anatomy`. For an imported material containing detached lashes, teeth or other overlays, try `--reference-part Skin --reference-largest`. This keeps the largest island by triangle count, connected by vertex index before welding. Leave it off for split halves. Repeat `--part` or `--reference-part` to include multiple skin parts. Use `--hints` and `--reference-hints` for anatomy JSON such as `'{"eyes":{"L":"eye.L","R":"eye.R"}}'` with ordered rim landmarks. Check registration evidence, orientation, the chin and both eye holes. A missing frame needs better selection or hints.
+`kata.face_gap(candidate, reference, baseline=None, panel="overview")` compares two neutral skin shells across topologies and returns `(png, report)`. Start with `overview`, find a patch on `locate` and check its profile on `lines`. Pass the previous round as `baseline` to audit a round on identical support. `report` has frame evidence, units, windows, counts, signed differences, section data and patch anchors.
 
 ```python
 import kata
-from kata import face_gap
 
-goal = face_gap.sample(kata.load("reference.glb")[0])
-current = face_gap.sample(kata.load("candidate.glb")[0])
-gap = face_gap.compare(current, goal, before=face_gap.sample(kata.load("previous.glb")[0]))
-print(gap.report["regions"]["cheek.L"])
-print(gap.at(x=0.37, t=0.64))  # original part, triangle and barycentric weights for each hit
-gap.write("out/round", title="Cheek edit")
+goal = kata.load("reference.glb")[0]
+png, gap = kata.face_gap(
+    kata.load("candidate.glb")[0], goal, baseline=kata.load("previous.glb")[0], panel="locate", probes=[(0.37, 0.64)]
+)
+print(gap["regions"]["cheek.L"])
+print(gap["probes"][0]["candidate"]["anchor"])  # original part, triangle and barycentric weights
 ```
 
-Pass a nonempty `gap.at(x, t)["candidate"]["anchor"]` directly to `kata.explain(frame, sample=anchor)` with a render of the original candidate. The address retains the original polygon and point IDs even with `largest=True`. Use `kata.address(character, path, {"face": triangle, "barycentric": weights})` to save an address from a raw anchor before an edit.
+Use upright +Z heads in the rest frame. The default selection follows `kata.anatomy`; `parts` and `hints` apply to every head, as for `anatomy`. For an imported material containing detached lashes, teeth or other overlays, pass `largest=True`. This keeps the largest island of each selected part by triangle count, connected by vertex index before welding. Leave it off for split halves. Check registration evidence, orientation, the chin and both eye holes. A missing frame needs better selection or hints.
 
-Reuse a sample across comparisons. Each head has its own anatomy frame. E is the vertical distance from the chin bottom (t = 0, Z = 0) to the eye line (t = 1). +X is character left, +Y up and +Z forward. Deltas are candidate minus reference. Multiply a distance in %E by the candidate's `registration.candidate.e / 100` for metres. Moving the eyes or chin can change the frame. Use a different character to check style, and the same character for identity.
+Pass a nonempty `probe["candidate"]["anchor"]` directly to `kata.explain(frame, sample=anchor)` with a render of the original candidate. The address retains the original polygon and point IDs even with `largest=True`.
 
-| Output | What to read |
+Each head has its own anatomy frame. E is the vertical distance from the chin bottom (t = 0, Z = 0) to the eye line (t = 1). +X is character left, +Y up and +Z forward. Deltas are candidate minus reference. Multiply a distance in %E by the candidate's `registration.candidate.e / 100` for metres. Moving the eyes or chin can change the frame. Use a different character to check style, and the same character for identity.
+
+| `panel` | What to read |
 | --- | --- |
-| `overview.svg` | Matched clay, signed depth, broad normal mismatch, short deviations and broad turns. Regional P90 pairs run from reference to candidate. Shared rays are counted against valid reference rays. |
-| `locate.svg` | Signed differences, numbered patch centres and original candidate triangle IDs, rim overlays and landmark displacements. Check central rim sections when upper and lower extrema slide sideways. |
-| `lines-L.svg`, `lines-R.svg` | Midline, front and 45° outlines at 0.005 E spacing, inclination over 0.02 E and eye and lip loops. Each chart expands its own axes. Gaps stay open. |
-| `clay.svg` | Front, ±45° and profile under raking light with rebuilt and imported vertex normals. Missing normals use rebuilt ones. |
-| `change.svg` with `before` | Change in pointwise absolute error on the same rays and section directions for all three heads. Negative is closer. Check lost coverage, local regressions and the 45° views. |
-| `gap.json` | Frame evidence, measurement units, windows, counts, signed differences, section data and patch anchors. `gap.fields` also exposes the dense maps in Python. |
+| `overview` | Matched clay, signed depth, broad normal mismatch, short deviations and broad turns. Regional P90 pairs run from reference to candidate. Shared rays are counted against valid reference rays. |
+| `locate` | Signed differences, numbered patch centres and original candidate triangle IDs, rim overlays and landmark displacements. Check central rim sections when upper and lower extrema slide sideways. |
+| `lines` | Midline, front and 45 degree outlines at one pixel spacing, inclination, and eye and lip loops. Each chart expands its own axes. Gaps stay open. |
+| `clay` | Front, 45 degree and profile views under the shared review relief, with normals rebuilt from the geometry and as stored. Missing normals use rebuilt ones. |
+| `change` (needs `baseline`) | Change in pointwise absolute error on the same rays and section directions for all three heads. Negative is closer. Check lost coverage and local regressions. |
 
-The frontal grid uses 200 pixels per E. Depth compares skin on the same orthographic ray. Use patch means to locate differences. Start edits with smaller steps and remeasure. The mask discards misses, Z at or behind -0.5 E and triangles with forward normal component at or below 0.25. Near silhouettes, read the contour curves. Surface samples are weighted by projected area.
+The frontal grid, windows, scales and sheet colors are in `assets/review.json` under `study.face_gap`. Depth compares skin on the same orthographic ray. Use patch means to locate differences. Start edits with smaller steps and remeasure. The mask discards misses, Z at or behind -0.5 E and triangles with forward normal component at or below 0.25. Near silhouettes, read the contour curves. Surface samples are weighted by projected area.
 
 **Ripple** is the angle between the centre normal and the normalized sum of the two normals 0.04 E away. **Turn** measures the angle between broader normals 0.12 E apart. Both use vertex normals rebuilt from geometry, smoothed by three separable box passes with radii of 2 and 7 pixels respectively. Each pixel combines the available horizontal and vertical sections by root mean square. An even arc can have little ripple and a strong turn. Flattening loses that turn. A deliberate crease can score high on both. Compare the same feature across heads and check the clay before smoothing. Blank areas and unknown sections supply no evidence.
 

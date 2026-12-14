@@ -56,7 +56,7 @@ __all__ = [
     "expression_check",
     "eye_layers",
     "face_compare",
-    "face_gap_report",
+    "face_gap",
     "face_measure",
     "face_rig",
     "face_sheet",
@@ -796,18 +796,19 @@ def compare(
     character: Character, reference: Character, *, plan: Mapping[str, Any], baseline: Character | None = None
 ) -> dict[str, Any]: ...
 def review_frame(character: Character, view: int, *, plan: Mapping[str, Any], role: str = "candidate") -> Render: ...
-def face_gap_report(
+def face_gap(
     character: Character,
     reference: Character,
     *,
     baseline: Character | None = None,
     parts: Sequence[str] | None = None,
     hints: Mapping[str, Any] | None = None,
+    largest: bool | None = None,
+    panel: str | None = None,
+    title: str | None = None,
     probes: Sequence[Sequence[float]] | None = None,
-) -> dict[str, Any]: ...
-def address(
-    character: Character, path: str, anchor: Mapping[str, Any], *, level: int | None = None
-) -> dict[str, Any]: ...
+) -> tuple[bytes, dict[str, Any]]: ...
+def address(character: Character, path: str, anchor: Mapping[str, Any]) -> dict[str, Any]: ...
 def pick(
     render: Render, pixels: Sequence[Sequence[int]] | None = None, *, rect: Sequence[int] | None = None
 ) -> dict[str, Any]: ...

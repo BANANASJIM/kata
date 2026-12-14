@@ -166,6 +166,7 @@ impl Difference {
     }
 }
 
+#[must_use]
 pub fn ramp(stops: &[RampStop], at: f32) -> [u8; 3] {
     let at = at.clamp(-1.0, 1.0);
     let upper = stops

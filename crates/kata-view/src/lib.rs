@@ -38,7 +38,8 @@ pub use recipe::{
 pub use canvas::{Canvas, Overlay};
 pub use highlight::Tally;
 pub use review::{
-    Difference, FeatureReport, Settings as ReviewSettings, mask, measure, overlay, relief, selected_faces,
+    Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
+    selected_faces,
 };
 pub use scene::hides as selects;
 pub use sheet::{Tile, sheet};

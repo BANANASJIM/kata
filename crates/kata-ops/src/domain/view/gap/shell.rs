@@ -3,12 +3,13 @@ use std::collections::BTreeMap;
 
 use kata_anatomy::{Hints, Report, Scale, Standard};
 use kata_lib::mesh::vertex_normals;
-use kata_model::{Anchor, PartTree};
+use kata_model::{Anchor, Mesh, PartTree};
 use serde_json::{Value, json};
 
 use super::super::address::Address;
 use super::bands::{self, Vec3, unit};
 use super::grid::Grid;
+use super::island;
 use super::settings::Settings;
 use crate::{Error, input};
 
@@ -22,6 +23,8 @@ struct Surface {
     positions: Vec<Vec3>,
     indices: Vec<[u32; 3]>,
     normals: Vec<Vec3>,
+    /// The normals the part carries, turned into E; the rebuilt ones where it has none.
+    stored: Vec<Vec3>,
     facing: Vec<f64>,
 }
 
@@ -35,8 +38,10 @@ struct Hit {
 
 pub(super) struct Shell {
     pub report: Report,
-    scale: Scale,
+    pub scale: Scale,
     surfaces: Vec<Surface>,
+    /// The original triangle of each sampled one, per part; None when the parts are used whole.
+    source: Option<Vec<Vec<u32>>>,
     hits: Vec<Option<Hit>>,
     pub valid: Vec<bool>,
     /// Depth in E toward the viewer, NaN without valid skin.
@@ -59,10 +64,22 @@ fn to_e(tree: &PartTree, report: &Report, scale: &Scale) -> Vec<Surface> {
                 })
                 .collect();
             let single: Vec<[f32; 3]> = positions.iter().map(|p| p.map(narrow)).collect();
-            let normals = vertex_normals(&single, &mesh.indices)
+            let normals: Vec<Vec3> = vertex_normals(&single, &mesh.indices)
                 .iter()
                 .map(|n| n.map(f64::from))
                 .collect();
+            let stored = mesh.normals.as_ref().map_or_else(
+                || normals.clone(),
+                |stored| {
+                    stored
+                        .iter()
+                        .map(|n| {
+                            let n = n.map(f64::from);
+                            std::array::from_fn(|j| (0..3).map(|i| n[i] * scale.axes[j][i]).sum())
+                        })
+                        .collect()
+                },
+            );
             let facing = mesh
                 .indices
                 .iter()
@@ -80,6 +97,7 @@ fn to_e(tree: &PartTree, report: &Report, scale: &Scale) -> Vec<Surface> {
                 positions,
                 indices: mesh.indices.to_vec(),
                 normals,
+                stored,
                 facing,
             }
         })
@@ -132,10 +150,23 @@ impl Shell {
         tree: &PartTree,
         parts: Option<&[String]>,
         hints: &Hints,
+        largest: bool,
         standard: &Standard,
         settings: &Settings,
     ) -> Result<Self, Error> {
-        let report = crate::measure::extract(tree, "head", parts.map(<[String]>::to_vec), hints, standard)?;
+        let extract =
+            |tree: &PartTree, parts: Option<Vec<String>>| crate::measure::extract(tree, "head", parts, hints, standard);
+        let mut parts = parts.map(<[String]>::to_vec);
+        let isolated = if largest {
+            let chosen = extract(tree, parts.clone())?;
+            let isolated = island::isolate(tree, &chosen.parts)?;
+            parts = Some(chosen.parts.iter().map(ToString::to_string).collect());
+            Some(isolated)
+        } else {
+            None
+        };
+        let tree = isolated.as_ref().map_or(tree, |isolated| &isolated.tree);
+        let report = extract(tree, parts)?;
         let scale = match &report.scale {
             kata_anatomy::Found::Known(scale) => scale.clone(),
             kata_anatomy::Found::Unknown(why) => {
@@ -164,6 +195,7 @@ impl Shell {
         }
         let shape = bands::shape(&normal, &valid, grid, &settings.bands);
         Ok(Self {
+            source: isolated.map(|isolated| report.parts.iter().map(|path| isolated.source[path].clone()).collect()),
             report,
             scale,
             surfaces,
@@ -180,8 +212,12 @@ impl Shell {
             return Value::Null;
         };
         let path = &self.report.parts[hit.part];
+        let face = self
+            .source
+            .as_ref()
+            .map_or(hit.face, |source| source[hit.part][hit.face as usize]);
         let anchor = Anchor {
-            face: hit.face,
+            face,
             barycentric: hit.weights.map(narrow),
         };
         let mut sample = json!(Address::new(path, &tree.parts[path], anchor));
@@ -223,5 +259,28 @@ impl Shell {
         self.surfaces
             .iter()
             .map(|s| (s.positions.as_slice(), s.indices.as_slice()))
+    }
+
+    pub fn triangles(&self) -> usize {
+        self.surfaces.iter().map(|s| s.indices.len()).sum()
+    }
+
+    /// The shell as a character in E, with the vertex normals rebuilt from geometry or the ones it carried.
+    pub fn tree(&self, stored: bool) -> PartTree {
+        let single = |v: &[Vec3]| -> Vec<[f32; 3]> { v.iter().map(|p| p.map(narrow)).collect() };
+        let mut tree = PartTree::default();
+        for (path, surface) in self.report.parts.iter().zip(&self.surfaces) {
+            let normals = if stored { &surface.stored } else { &surface.normals };
+            tree.parts.insert(
+                path.clone(),
+                Mesh {
+                    positions: single(&surface.positions).into(),
+                    indices: surface.indices.clone().into(),
+                    normals: Some(single(normals).into()),
+                    ..Mesh::default()
+                },
+            );
+        }
+        tree
     }
 }
