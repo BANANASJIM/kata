@@ -167,4 +167,15 @@ for row in profile["rows"]:
         samples = [kata.address(character, "body.skin", end["anchor"]) for end in (left, right)]
 ```
 
-A missing surface can create an apparent gap. A projected overlap can hide separate surfaces at different depths. Keep visibility masks and contact measurements separate. Use each endpoint's triangle corner and the next corner to track the intersected edge. Interpolate the corresponding rows of the response basis with the anchor weights. At a fixed offset, also account for migration along the edge as the endpoints move. Measure again when the active edge or interval count changes.
+A missing surface can create an apparent gap. A projected overlap can hide separate surfaces at different depths. Keep visibility masks and contact measurements separate. Use `axes` in place of `axis` to project the same cuts onto several measurement directions in one GPU call. Each entry in `result["profiles"]` contains an axis and rows in the requested order. For a side outline, use the last endpoint of the last span in each nonempty row. Track the original material and visibility separately so a clothing edge does not become a fit target.
+
+Each endpoint includes a dimensionless world-space `gradient`. At a fixed plane offset, the intersection moves along the edge as the vertices move. The gradient includes that motion. To measure how a parameter changes the outline, use the basis for the same positions and triangle order as the measured surface.
+
+```python
+a = end["anchor"]
+corners = part.indices[a["face"]]
+motion = np.einsum("i,ijk->jk", a["barycentric"], basis[corners, :, 1:])
+response = end["gradient"] @ motion
+```
+
+The response is in metres per parameter unit. Subtract two endpoint responses to predict a width or gap change. The derivative describes the active edge only. It can be steep near a grazing cut and non-unique at a tie or a vertex. Measure again after each step, including after a silhouette switches to a different surface.

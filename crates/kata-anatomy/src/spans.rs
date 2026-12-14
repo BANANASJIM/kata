@@ -1,4 +1,4 @@
-//! Project parallel mesh sections onto one measurement axis.
+//! Project parallel mesh sections onto transverse measurement axes.
 use crate::cuda::{floats, ids, response, run};
 use glam::DVec3;
 use kata_model::{Anchor, Mesh};
@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct Cuts {
     origin: [f64; 3],
     normal: [f64; 3],
-    axis: [f64; 3],
+    axis: Option<[f64; 3]>,
+    axes: Option<Vec<[f64; 3]>>,
     offsets_m: Vec<f64>,
     region: Option<String>,
 }
@@ -18,6 +19,19 @@ pub struct Cuts {
 pub struct Profile {
     device: String,
     normal: [f64; 3],
+    #[serde(flatten)]
+    views: Views,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Views {
+    One(Projection),
+    Many { profiles: Vec<Projection> },
+}
+
+#[derive(Serialize)]
+struct Projection {
     axis: [f64; 3],
     rows: Vec<Row>,
 }
@@ -33,6 +47,7 @@ struct End {
     at_m: f64,
     anchor: Anchor,
     corner: usize,
+    gradient: [f64; 3],
 }
 
 type Word = [u8; 8];
@@ -41,7 +56,7 @@ fn index(word: Word) -> usize {
     usize::try_from(u64::from_le_bytes(word)).expect("index into input array")
 }
 
-fn endpoint([at, edge, weight]: [Word; 3], selected: Option<&[u32]>) -> End {
+fn endpoint([at, edge, weight, slope]: [Word; 4], selected: Option<&[u32]>, axis: DVec3, normal: DVec3) -> End {
     let edge = index(edge);
     let corner = edge % 3;
     let face = selected.map_or_else(|| u32::try_from(edge / 3).expect("mesh index"), |s| s[edge / 3]);
@@ -56,6 +71,8 @@ fn endpoint([at, edge, weight]: [Word; 3], selected: Option<&[u32]>) -> End {
             barycentric: weights.as_vec3().to_array(),
         },
         corner,
+        // At a fixed cut the intersection slides back along the active edge.
+        gradient: (axis - normal * f64::from_le_bytes(slope)).to_array(),
     }
 }
 
@@ -63,11 +80,21 @@ impl Cuts {
     pub fn measure(&self, mesh: &Mesh) -> Result<Profile, String> {
         let direction = DVec3::from(self.normal);
         let normal = direction.try_normalize().ok_or("give a nonzero plane normal")?;
-        let axis = direction
-            .cross(self.axis.into())
-            .cross(normal)
-            .try_normalize()
-            .ok_or("give an axis with a nonzero projection into the plane")?;
+        let supplied = match (&self.axis, &self.axes) {
+            (Some(axis), None) => std::slice::from_ref(axis),
+            (None, Some(axes)) if !axes.is_empty() => axes.as_slice(),
+            _ => return Err("give either axis or a nonempty list of axes".into()),
+        };
+        let axes = supplied
+            .iter()
+            .map(|&axis| {
+                direction
+                    .cross(axis.into())
+                    .cross(normal)
+                    .try_normalize()
+                    .ok_or("give each axis a nonzero projection into the plane")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let selected = self
             .region
             .as_ref()
@@ -85,7 +112,8 @@ impl Cuts {
             ids(out, [mesh.positions.len(), count, order.len()])?;
             floats(out, self.origin)?;
             floats(out, normal.to_array())?;
-            floats(out, axis.to_array())?;
+            ids(out, [axes.len()])?;
+            floats(out, axes.iter().flat_map(DVec3::to_array))?;
             floats(out, order.iter().map(|&i| self.offsets_m[i]))?;
             floats(out, mesh.positions.iter().flatten().copied().map(f64::from))?;
             ids(
@@ -95,29 +123,42 @@ impl Cuts {
         })?;
         let (device, bytes) = response(&data)?;
         let (words, tail) = bytes.as_chunks::<8>();
-        let (records, rest) = words.as_chunks::<7>();
+        let (records, rest) = words.as_chunks::<9>();
         if !tail.is_empty() || !rest.is_empty() {
             return Err("incomplete CUDA section output".into());
         }
-        let mut rows: Vec<_> = self
-            .offsets_m
+        let mut profiles: Vec<_> = axes
             .iter()
-            .map(|&offset_m| Row {
-                offset_m,
-                spans: Vec::new(),
+            .map(|axis| Projection {
+                axis: axis.to_array(),
+                rows: self
+                    .offsets_m
+                    .iter()
+                    .map(|&offset_m| Row {
+                        offset_m,
+                        spans: Vec::new(),
+                    })
+                    .collect(),
             })
             .collect();
-        for &[row, a, b, c, d, e, f] in records {
-            let i = order[index(row)];
-            rows[i]
+        for &[row, a, b, c, d, e, f, g, h] in records {
+            let slot = index(row);
+            let view = slot / order.len();
+            let i = order[slot % order.len()];
+            let end = |hit| endpoint(hit, selected, axes[view], normal);
+            profiles[view].rows[i]
                 .spans
-                .push([endpoint([a, b, c], selected), endpoint([d, e, f], selected)]);
+                .push([end([a, b, c, d]), end([e, f, g, h])]);
         }
+        let views = if self.axis.is_some() {
+            Views::One(profiles.remove(0))
+        } else {
+            Views::Many { profiles }
+        };
         Ok(Profile {
             device,
             normal: normal.to_array(),
-            axis: axis.to_array(),
-            rows,
+            views,
         })
     }
 }

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.test_tissue_drape import BAND, CONFIG, panel
 
 PLANE: dict[str, Any] = {
     "origin": [1, 0, 0],
@@ -69,3 +70,74 @@ def test_tangent_and_coplanar_faces_do_not_fill_a_gap() -> None:
 def test_invalid_projected_section(change: dict[str, Any]) -> None:
     with pytest.raises(kata.KataError):
         kata.surface_spans(strips(), "skin", {**PLANE, **change})
+
+
+def test_batch_preserves_projection_order_and_matches_individual_cuts() -> None:
+    sample = strips()
+    axes = [[1, 3, 1], [-1, 0, 0], [0, 0, 1], [1, 3, 1]]
+    plane = {key: value for key, value in PLANE.items() if key != "axis"}
+    result = kata.surface_spans(sample, "skin", plane | {"axes": axes})
+    assert result["device"]
+    for axis, profile in zip(axes, result["profiles"], strict=True):
+        single = kata.surface_spans(sample, "skin", plane | {"axis": axis})
+        assert result["normal"] == single["normal"]
+        assert profile == {"axis": single["axis"], "rows": single["rows"]}
+    empty = kata.surface_spans(sample, "skin", plane | {"axes": axes, "offsets_m": []})
+    assert [p["rows"] for p in empty["profiles"]] == [[] for _ in axes]
+
+
+def test_active_edge_response_includes_movement_along_the_cut() -> None:
+    positions = np.array([[1.0, -1, 0], [4, -1, 2], [3, 1, 1]])
+    velocity = np.array([[0.0, 1, 0], [1, 1, -1], [-0.5, 0, 1]])
+    plane = PLANE | {"offsets_m": [0.25], "axis": [1, 9, 1]}
+
+    def ends(step: float) -> list[dict[str, Any]]:
+        part = kata.Part(positions + step * velocity, [[0, 1, 2]])
+        c = kata.Character().with_part("skin", part)
+        (span,) = kata.surface_spans(c, "skin", plane)["rows"][0]["spans"]
+        return list(span)
+
+    step = 1 / 1024
+    for hit, plus, minus in zip(ends(0), ends(step), ends(-step), strict=True):
+        anchor_velocity = hit["anchor"]["barycentric"] @ velocity
+        predicted = hit["gradient"] @ anchor_velocity
+        assert predicted == pytest.approx((plus["at_m"] - minus["at_m"]) / (2 * step))
+        i = hit["corner"]
+        assert abs(hit["gradient"] @ (positions[i] - positions[(i + 1) % 3])) < 1e-12
+
+
+@pytest.mark.parametrize("axes", [[], [[0, 1, 0]], [[1, 0, 0], [0, 0, 0]]])
+def test_invalid_axis_batch(axes: list[list[int]]) -> None:
+    without_axis = {key: value for key, value in PLANE.items() if key != "axis"}
+    with pytest.raises(kata.KataError):
+        kata.surface_spans(strips(), "skin", without_axis | {"axes": axes})
+
+
+def test_exactly_one_direction_input() -> None:
+    without_axis = {key: value for key, value in PLANE.items() if key != "axis"}
+    for bad in [without_axis, PLANE | {"axes": [[1, 0, 0]]}]:
+        with pytest.raises(kata.KataError):
+            kata.surface_spans(strips(), "skin", bad)
+
+
+def test_anchor_gradient_predicts_a_support_revision() -> None:
+
+    c = panel()
+    basis, _ = kata.tissue_drape_basis(c, "skin", CONFIG, ["pad"])
+    cut = {"origin": [0, 0, 0], "normal": [0, 1, 0], "axis": [0, 0, 1], "offsets_m": [0.002]}
+
+    def top(lift: float) -> dict[str, Any]:
+        bands = {"pad": {**BAND, "lift_m": lift}, "edge": BAND}
+        edit = kata.tissue_drape(c, "skin", CONFIG | {"bands": bands})
+        result = kata.surface_spans(edit, "skin", cut)
+        (span,) = result["rows"][0]["spans"]
+        return dict(span[1])
+
+    start = float(CONFIG["bands"]["pad"]["lift_m"])
+    peak = top(start)
+    anchor = peak["anchor"]
+    support = basis[c.part("skin").indices[anchor["face"]], :, 1]
+    response = peak["gradient"] @ (anchor["barycentric"] @ support)
+    assert response > 0
+    delta = 0.001
+    assert top(start + delta)["at_m"] == pytest.approx(peak["at_m"] + response * delta)

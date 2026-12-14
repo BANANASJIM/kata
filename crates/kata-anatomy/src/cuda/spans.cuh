@@ -9,7 +9,7 @@ namespace spans {
 struct Hit {
     double at;
     Index corner;
-    double weight;
+    double weight, slope;
 };
 
 struct Span {
@@ -58,7 +58,8 @@ struct Slice {
                 int hi = z[i] > z[j] ? i : j, lo = i + j - hi;
                 double t = (z[hi] - cuts[row]) / (z[hi] - z[lo]);
                 xy[k] = p[hi] + (p[lo] - p[hi]) * t;
-                hits[k] = {xy[k].dot(axis), 3 * face + i, i == hi ? t : 1. - t};
+                double slope = (p[hi] - p[lo]).dot(axis) / (z[hi] - z[lo]);
+                hits[k] = {xy[k].dot(axis), 3 * face + i, i == hi ? t : 1. - t, slope};
                 ++k;
             }
             int a = hits[0].at > hits[1].at;
@@ -69,20 +70,8 @@ struct Slice {
     }
 };
 
-void run() {
-    Index n = read_one<Index>(), faces = read_one<Index>(), count = read_one<Index>();
-    V origin = read_one<V>(), normal = read_one<V>(), axis = read_one<V>();
-    Buffer<double> cuts = read_array<double>(count);
-    Buffer<V> points = read_array<V>(n);
-    Buffer<Index> triangles = read_array<Index>(faces * 3), offsets(faces + 1);
-    Slice slice{ptr(points), ptr(triangles), ptr(cuts), count, origin, normal, axis};
-    auto start = ptr(offsets);
-    each(faces, [=] __device__(Index i) { start[i + 1] = slice.intersect(i, nullptr); });
-    thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
-    Index total = offsets.back();
-    if (!total)
-        return;
-    Buffer<Span> intervals(total);
+void sweep(Slice slice, Index view, Index faces, const Index *start, Buffer<Span> &intervals) {
+    Index total = intervals.size(), count = slice.count;
     auto data = ptr(intervals);
     each(faces, [=] __device__(Index i) {
         if (start[i] != start[i + 1])
@@ -113,7 +102,30 @@ void run() {
     });
     auto end = thrust::remove_if(intervals.begin(), intervals.end(), discard.begin(),
                                  [] __device__(unsigned char flag) { return flag != 0; });
+    each(end - intervals.begin(), [=] __device__(Index i) { data[i].row += view * count; });
     thrust::host_vector<Span> result(intervals.begin(), end);
     fwrite(result.data(), sizeof(Span), result.size(), stdout);
+}
+
+void run() {
+    Index n = read_one<Index>(), faces = read_one<Index>(), count = read_one<Index>();
+    V origin = read_one<V>(), normal = read_one<V>();
+    auto axes = read_array<V>(read_one<Index>());
+    Buffer<double> cuts = read_array<double>(count);
+    Buffer<V> points = read_array<V>(n);
+    Buffer<Index> triangles = read_array<Index>(faces * 3), offsets(faces + 1);
+    Slice slice{ptr(points), ptr(triangles), ptr(cuts), count, origin, normal, {}};
+    auto start = ptr(offsets);
+    each(faces, [=] __device__(Index i) { start[i + 1] = slice.intersect(i, nullptr); });
+    thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
+    Index total = offsets.back();
+    if (!total)
+        return;
+    // Directions share one mesh transfer and row allocation. Keep scratch space independent of view count.
+    Buffer<Span> intervals(total);
+    for (Index view = 0; view < axes.size(); ++view) {
+        slice.axis = axes[view];
+        sweep(slice, view, faces, start, intervals);
+    }
 }
 } // namespace spans

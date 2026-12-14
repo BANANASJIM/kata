@@ -5,11 +5,26 @@ use kata_model::{JSON_TY, OpSpec, Ty};
 
 pub const SPEC: OpSpec = op(
     "surface_spans",
-    "Measure projected widths and gaps in parallel sections of the bind mesh on CUDA. Returns      {device, normal, axis, rows} with normalized directions and one {offset_m, spans} per input      offset in order. Spans are sorted pairs of endpoints {at_m, anchor, corner}. at_m is the      signed coordinate from origin along axis. Each anchor works with address. Its edge starts      at the given triangle corner and ends at the next. Touching and overlapping intervals merge.      Empty rows mean no cut. A gap in projection does not measure 3D clearance.",
+    "Measure projected widths and gaps in parallel bind mesh sections on CUDA. Returns \
+     {device, normal, axis, rows} for one axis or {device, normal, profiles: [{axis, rows}, ...]} \
+     for axes in input order. Directions are normalized. Each row {offset_m, spans} follows the \
+     supplied offset order. Spans are sorted pairs of endpoints {at_m, anchor, corner, gradient}. \
+     at_m is the signed coordinate from origin along axis. The anchor works with address. Its \
+     edge starts at corner and ends at the next triangle corner. Dot gradient with a displacement \
+     interpolated at the anchor to predict the change in at_m at fixed offset, valid while this \
+     edge controls the endpoint. Remeasure after a switch or tie. Touching and overlapping \
+     intervals merge. A projected gap does not measure 3D clearance.",
     &[
-        CHARACTER, PATH,
-        param("plane", "{origin, normal, axis, offsets_m, optional region}. Project axis into the             plane. Cut at each signed distance in metres along normal. As in surface_section,             on-plane vertices count as positive. Skip coplanar faces and point contacts.")
-            .of(Ty::Object("ParallelCuts")).unit("m"),
+        CHARACTER,
+        PATH,
+        param(
+            "plane",
+            "{origin, normal, offsets_m, axis: XYZ or axes: [XYZ, ...], optional region}. Project \
+             each axis into the plane. Cut at each signed distance in metres along normal. As in \
+             surface_section, on-plane vertices count as positive. Skip coplanar faces and point contacts.",
+        )
+        .of(Ty::Object("ParallelCuts"))
+        .unit("m"),
     ],
     &[],
 )
