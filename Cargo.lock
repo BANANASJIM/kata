@@ -758,11 +758,14 @@ dependencies = [
 name = "kata-kernel"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam 0.33.12",
  "kata-model",
  "nalgebra",
+ "pollster",
  "serde",
  "thiserror",
+ "wgpu",
 ]
 
 [[package]]

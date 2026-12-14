@@ -4,8 +4,11 @@ pub mod driver;
 pub mod field;
 pub mod fit;
 pub mod fold;
+pub mod gpu;
 pub mod graph;
 pub mod hinge;
+mod lbs;
+use lbs::skinned;
 pub mod least_squares;
 pub mod resample;
 pub mod skeleton;
@@ -182,10 +185,7 @@ pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 
         .iter()
         .filter_map(|(path, mesh)| {
             let normals = mesh.normals.as_ref()?;
-            Some((
-                path.clone(),
-                skinned(mesh, normals, &normal_matrices(&skinning), Mat4::transform_vector3),
-            ))
+            Some((path.clone(), skinned(mesh, normals, &normal_matrices(&skinning), 0.)))
         })
         .collect()
 }
@@ -410,8 +410,8 @@ pub fn bake(tree: &PartTree) -> PartTree {
             if mesh.joints.is_none() || mesh.weights.is_none() {
                 return (path.clone(), mesh.clone());
             }
-            let vector = |values: &[[f32; 3]]| skinned(mesh, values, &skinning, Mat4::transform_vector3);
-            let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, Mat4::transform_vector3);
+            let vector = |values: &[[f32; 3]]| skinned(mesh, values, &skinning, 0.);
+            let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.);
             let unit = |values: &[[f32; 3]]| {
                 normal(values)
                     .iter()
@@ -469,16 +469,13 @@ fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
         return mesh.clone();
     }
     let blend = |base: &[[f32; 3]], delta: fn(&kata_model::Morph) -> Option<&Column<[f32; 3]>>| -> Column<[f32; 3]> {
-        base.iter()
-            .enumerate()
-            .map(|(vertex, &value)| {
-                active
-                    .iter()
-                    .filter_map(|(weight, morph)| Some(Vec3::from(delta(morph)?[vertex]) * *weight))
-                    .fold(Vec3::from(value), |sum, step| sum + step)
-                    .to_array()
-            })
-            .collect()
+        lbs::morph(
+            base,
+            active
+                .iter()
+                .filter_map(|(weight, morph)| Some((*weight, delta(morph)?))),
+        )
+        .expect("GPU morph blending")
     };
     Mesh {
         positions: blend(&mesh.positions, |morph| Some(&morph.positions)),
@@ -492,25 +489,7 @@ fn morphed(path: &SemanticPath, mesh: &Mesh, binds: &[MorphBind]) -> Mesh {
 
 #[must_use]
 pub fn skin_points(mesh: &Mesh, matrices: &[Mat4]) -> Column<[f32; 3]> {
-    skinned(mesh, &mesh.positions, matrices, Mat4::transform_point3)
-}
-
-fn skinned(mesh: &Mesh, values: &[[f32; 3]], skinning: &[Mat4], apply: fn(&Mat4, Vec3) -> Vec3) -> Column<[f32; 3]> {
-    let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
-        return values.into();
-    };
-    values
-        .iter()
-        .zip(joints.iter().zip(weights.iter()))
-        .map(|(&value, (joints, weights))| {
-            joints
-                .iter()
-                .zip(weights)
-                .map(|(&joint, &weight)| apply(&skinning[usize::from(joint)], value.into()) * weight)
-                .sum::<Vec3>()
-                .to_array()
-        })
-        .collect()
+    skinned(mesh, &mesh.positions, matrices, 1.)
 }
 
 /// Carry extra bind-space directions through the same skin as the mesh, leaving scalar and UV data alone.
@@ -531,7 +510,7 @@ pub fn skin_directions(tree: &mut PartTree, normals: &[&str], tangents: &[&str])
                 continue;
             };
             let transforms = if normals.contains(name) { &inverse } else { &matrices };
-            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, Mat4::transform_vector3);
+            let values = skinned(mesh, floats.as_chunks::<3>().0, transforms, 0.);
             mesh.attributes.get_mut(*name).expect("direction").values = Values::F32(values.as_flattened().into());
         }
     }

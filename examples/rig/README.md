@@ -2,6 +2,8 @@
 
 For anatomy inputs see the [solve handoff](handoff.md). Use an unposed character with inverse binds and one mesh layout shared by all solved poses. Keep all positions in model space in metres. Save the bind sample as the part's rest positions. A sample pairs a Kata pose with the final positions after skinning, in vertex order. Give each sample a unique pose name. Hold out entire controls or motion planes before fitting.
 
+Use a hardware Vulkan adapter for glide, sampled weight fitting, corrective displacements, morph blending, skinning and geometric measurements. These kernels run in float32. The receipts for fitting and correctives and the skin report identify the adapter in `gpu`. Inspect the shape of the result on held-out poses. Near ties between joint subsets can yield different weights on different devices.
+
 ## Coupled joints
 
 [raise.json](raise.json) is an example left shoulder control. The character needs the chain `clavicle.L` → `scapula.L` → `upper_arm.L`, pivoted at the sternoclavicular joint, acromioclavicular joint and humeral head respectively. The standard lists the scapula as a girdle joint. Insert it in the chain for independent scapular rotation. The compact hierarchy can keep the upper arm directly under the clavicle. Refit its coupling and weights for that hierarchy.
@@ -52,10 +54,13 @@ Independent point fits can introduce abrupt changes in error across short edges.
 | `target` | Positive dimensionless target for the Frobenius norm of that gradient. |
 | `ratio` | Positive lower and upper bounds spanning one for changes to the squared length. |
 | `passes` | List of positive sweep counts. Each entry defines a batch with fixed penalties. |
+| `settle_m` | Optional positive movement threshold in metres. Stop at a batch boundary when every pose has an RMS surface displacement at or below that value. Omit to use all batches. |
 | `seed` | Optional subset of candidate joint names used for the initial point fit. Every sweep searches the full candidate list. |
 | `bending` | Optional object with a positive `length_m` per radian of fold error and nonnegative `normal_weight` for extra positional cost along the solved normal. |
 
-For each solved triangle and sample the fit measures the residual gradient in the triangle's own metric. Degenerate targets are errors. Between batches the squared length is multiplied by the measured norm divided by `target`, subject to `ratio` and length bounds. Within each sweep the fit updates one material point at a time with the current errors of its neighbors. Seam copies move together. Vertices outside a selected region keep their input weights and supply boundary errors. Each sweep repeats the sparse support search. The result can depend on sweep order. Check folds, crossings, normal angles and held-out point errors before accepting a fit.
+For each solved triangle and sample the fit measures the residual gradient in the triangle's own metric. Degenerate targets are errors. Between batches the squared length is multiplied by the measured norm divided by `target`, subject to `ratio` and length bounds. Each sweep updates independent groups of material points with the current errors of their neighbors. Seam copies move together. Vertices outside a selected region keep their input weights and supply boundary errors. Each sweep repeats the sparse support search. The result can depend on sweep order. Check folds, crossings, normal angles and held-out point errors before accepting a fit.
+
+Choose `settle_m` from the model-space size of a pixel at the intended close-up. The first batch starts at the point fit. The receipt records completed `sweeps` and the last batch’s `movement_m` as the largest per-pose RMS over selected material points and the largest individual displacement. Inspect local folds even when RMS is small. The `gradient` column of `skin_report` gives the per-face norm used for adaptation.
 
 Use `bending` when neighboring points pick different joints and the resulting creases are absent from the solved surface. Each interior edge contributes the squared first-order change in its signed dihedral angle about that sample. This preserves folds already present in the target. The fit groups independent updates using both face and hinge neighbors. A common `seed` can help adjacent points start on similar influences.
 

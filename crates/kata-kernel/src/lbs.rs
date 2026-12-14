@@ -1,0 +1,111 @@
+use crate::gpu::{self, Program};
+use glam::Mat4;
+use kata_model::{Column, Mesh};
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Input {
+    value: [f32; 4],
+    joints: [u32; 4],
+    weights: [f32; 4],
+}
+
+fn program() -> Result<&'static Program, String> {
+    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            Program::new(
+                &[&format!("const EPSILON = {}f;", f32::EPSILON), include_str!("lbs.wgsl")],
+                &["skin", "pull", "morph"],
+            )
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn transform(
+    mesh: &Mesh,
+    values: &[[f32; 3]],
+    matrices: &[Mat4],
+    w: f32,
+    goals: Option<&[[f32; 4]]>,
+) -> Result<Column<[f32; 3]>, String> {
+    if values.is_empty() {
+        return Ok(Column::default());
+    }
+    let ctx = gpu::context()?;
+    let rigged = mesh.joints.is_some() && mesh.weights.is_some();
+    let rows: Vec<_> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &[x, y, z])| Input {
+            value: [x, y, z, w],
+            joints: mesh.joints.as_ref().map_or([0; 4], |j| j[i].map(u32::from)),
+            weights: mesh.weights.as_ref().map_or([1., 0., 0., 0.], |v| v[i]),
+        })
+        .collect();
+    let input = ctx.upload(&rows)?;
+    let transforms = if rigged { matrices } else { &[Mat4::IDENTITY] };
+    let palette = ctx.upload(&transforms.iter().map(Mat4::to_cols_array).collect::<Vec<_>>())?;
+    let out = ctx.array::<[f32; 4]>(rows.len())?;
+    let mut bindings = vec![(0, &input), (1, &palette), (2, &out)];
+    let goal;
+    let kernel = if let Some(data) = goals {
+        goal = ctx.upload(data)?;
+        bindings.push((3, &goal));
+        "pull"
+    } else {
+        "skin"
+    };
+    ctx.run(&[program()?.bind(kernel, rows.len(), &bindings)], 1);
+    ctx.read::<[f32; 4]>(&out)?
+        .into_iter()
+        .enumerate()
+        .map(|(i, [x, y, z, status])| {
+            if goals.is_some() && status != 0. {
+                return Err(format!(
+                    "vertex {i}: singular skin, change the weights or bake the pose"
+                ));
+            }
+            Ok([x, y, z])
+        })
+        .collect()
+}
+
+pub fn skinned(mesh: &Mesh, values: &[[f32; 3]], matrices: &[Mat4], w: f32) -> Column<[f32; 3]> {
+    if mesh.joints.is_none() || mesh.weights.is_none() {
+        return values.into();
+    }
+    transform(mesh, values, matrices, w, None).expect("GPU skinning")
+}
+
+pub fn pull(mesh: &Mesh, matrices: &[Mat4], goals: &[[f32; 4]], relative: bool) -> Result<Column<[f32; 3]>, String> {
+    if relative {
+        transform(mesh, &vec![[0.; 3]; goals.len()], matrices, 0., Some(goals))
+    } else {
+        transform(mesh, &mesh.positions, matrices, 1., Some(goals))
+    }
+}
+
+pub fn morph<'a>(
+    base: &[[f32; 3]],
+    deltas: impl Iterator<Item = (f32, &'a Column<[f32; 3]>)>,
+) -> Result<Column<[f32; 3]>, String> {
+    if base.is_empty() {
+        return Ok(Column::default());
+    }
+    let mut shapes: Vec<_> = base.iter().map(|&[x, y, z]| [x, y, z, 1.]).collect();
+    for (weight, delta) in deltas {
+        shapes.extend(delta.iter().map(|&[x, y, z]| [x, y, z, weight]));
+    }
+    let ctx = gpu::context()?;
+    let input = ctx.upload(&shapes)?;
+    let out = ctx.array::<[f32; 4]>(base.len())?;
+    ctx.run(&[program()?.bind("morph", base.len(), &[(2, &out), (4, &input)])], 1);
+    Ok(ctx
+        .read::<[f32; 4]>(&out)?
+        .into_iter()
+        .map(|[x, y, z, _]| [x, y, z])
+        .collect())
+}

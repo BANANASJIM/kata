@@ -1,4 +1,5 @@
 pub(crate) mod gpu;
+pub const TRIANGLE_WGSL: &str = include_str!("project/triangle.wgsl");
 use kata_model::{Anchor, Column, Mesh, element_id};
 use parry3d::math::Vector;
 use parry3d::query::PointQueryWithLocation;

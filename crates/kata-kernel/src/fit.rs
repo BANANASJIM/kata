@@ -1,110 +1,144 @@
-//! Restricted simplex regression. Search supports before packing, so dropping a
-//! fifth influence never invalidates the optimum on the surviving four.
-pub mod bend;
+//! Fit the four packed influences directly. Every trial support and its
+//! boundary are evaluated on device before the winning row is committed.
+mod buffers;
 pub mod strain;
-use crate::weights::{self, INFLUENCES, Weights};
-use glam::{DMat3, DVec3, Mat4, Vec3};
-use nalgebra::{DMatrix, Matrix3, Vector3};
+mod topology;
+use crate::{
+    gpu,
+    weights::{self, INFLUENCES},
+};
+use glam::Mat4;
+use kata_model::Mesh;
+use strain::Strain;
 
-/// The sample cost of residual r is rᵀ matrix r − 2 rhsᵀ r, up to a constant.
-pub struct Target<'a> {
+pub const SURFACE_GRADIENT: &str = include_str!("fit/gradient.wgsl");
+
+pub struct Sample<'a> {
     pub transforms: &'a [Mat4],
-    pub position: Vec3,
-    pub matrix: DMat3,
-    pub rhs: DVec3,
+    pub positions: &'a [[f32; 3]],
+    pub importance: Option<&'a [f32]>,
 }
 
-struct Fit {
-    gram: DMatrix<f64>,
-    indices: [usize; INFLUENCES],
-    best: Vec<(usize, f64)>,
-    loss: f64,
+pub struct Training<'a> {
+    pub samples: Vec<Sample<'a>>,
+    pub candidates: &'a [u16],
+    pub seed: Option<&'a [u16]>,
+    pub prior_m: f32,
+    pub limit: usize,
 }
 
-impl Fit {
-    fn search(&mut self, start: usize, depth: usize, limit: usize) {
-        for index in start..self.gram.nrows() {
-            self.indices[depth] = index;
-            let ids = self.indices;
-            self.solve(&ids[..=depth]);
-            if depth + 1 < limit {
-                self.search(index + 1, depth + 1, limit);
-            }
-        }
-    }
-
-    // Eliminate the last coefficient by sum(w)=1. Singular faces have
-    // minimizers on a lower-dimensional face, which we also visit.
-    fn solve(&mut self, ids: &[usize]) {
-        let (&last, rest) = ids.split_last().expect("nonempty support");
-        let g = |i, j| self.gram[(i, j)];
-        let mut a = Matrix3::<f64>::identity();
-        let mut b = Vector3::<f64>::zeros();
-        for (r, &i) in rest.iter().enumerate() {
-            b[r] = g(last, last) - g(i, last);
-            for (c, &j) in rest.iter().enumerate() {
-                a[(r, c)] = g(i, j) - g(last, j) + b[r];
-            }
-        }
-        let Some(factor) = a.cholesky() else { return };
-        let x = factor.solve(&b);
-        let residual = 1. - x.sum();
-        let loss = g(last, last) - x.dot(&b);
-        if residual >= 0. && x.min() >= 0. && loss < self.loss {
-            self.loss = loss;
-            self.best.clear();
-            self.best.extend(rest.iter().copied().zip(x.iter().copied()));
-            self.best.push((last, residual));
-        }
-    }
+pub struct Fit {
+    pub mesh: Mesh,
+    pub errors: Vec<Vec<f32>>,
+    pub device: String,
+    pub sweeps: usize,
+    pub movement: Option<[f32; 2]>,
 }
 
-#[allow(clippy::cast_possible_truncation)]
-pub fn fit<'a>(
-    joint_ids: &[u16],
-    point: Vec3,
-    samples: impl Iterator<Item = Target<'a>>,
-    prior: impl Iterator<Item = (u16, f32)>,
-    penalty: f64,
-    limit: usize,
-) -> Result<Weights, String> {
-    let n = joint_ids.len();
-    if !(1..=INFLUENCES).contains(&limit) || n == 0 || penalty < 0. {
-        return Err(format!(
-            "supply candidate joints, nonnegative prior_m and a limit in 1..={INFLUENCES}"
-        ));
-    }
-    let mut fit = Fit {
-        gram: DMatrix::zeros(n, n),
-        indices: [0; INFLUENCES],
-        best: vec![],
-        loss: f64::INFINITY,
-    };
-    let mut errors = vec![DVec3::ZERO; n];
-    for target in samples {
-        for (error, &id) in errors.iter_mut().zip(joint_ids) {
-            *error = (target.transforms[usize::from(id)].transform_point3(point) - target.position).as_dvec3();
+impl Training<'_> {
+    fn check(&self, mesh: &Mesh, spec: Option<&Strain>) -> Result<(), String> {
+        if !(1..=INFLUENCES).contains(&self.limit) || self.candidates.is_empty() || self.prior_m < 0. {
+            return Err(format!(
+                "supply candidate joints, nonnegative prior_m and a limit in 1..={INFLUENCES}"
+            ));
         }
-        for (i, u) in errors.iter().enumerate() {
-            let weighted = target.matrix * *u - target.rhs;
-            let linear = target.rhs.dot(*u);
-            for (j, &v) in errors.iter().enumerate() {
-                fit.gram[(i, j)] += weighted.dot(v) - linear;
+        if let Some(spec) = spec {
+            spec.validate()?;
+        }
+        if self
+            .seed
+            .is_some_and(|ids| ids.is_empty() || ids.iter().any(|i| !self.candidates.contains(i)))
+        {
+            return Err("seed must be a subset of candidate joints".into());
+        }
+        if mesh.positions.is_empty()
+            || self.samples.is_empty()
+            || self.samples.iter().any(|s| s.positions.len() != mesh.positions.len())
+        {
+            return Err("provide at least one pose with one position per vertex".into());
+        }
+        if self.samples.iter().any(|s| {
+            s.importance
+                .is_some_and(|v| v.len() != mesh.positions.len() || v.iter().any(|&w| w <= 0.))
+        }) {
+            return Err("supply positive importance per sample vertex".into());
+        }
+        Ok(())
+    }
+
+    pub fn fit(&self, mesh: &Mesh, leaders: &[usize], ids: &[usize], spec: Option<&Strain>) -> Result<Fit, String> {
+        self.check(mesh, spec)?;
+        if ids.is_empty() {
+            return Err("select at least one material point".into());
+        }
+        let topology = topology::Topology::new(mesh, leaders, ids, spec);
+        let mut scene = buffers::Scene::new(self, &topology, spec, ids.len())?;
+        let ctx = gpu::context()?;
+        let total = mesh.positions.len() * self.samples.len();
+        let mut start = scene.sweep(self, &[ids.to_vec()], true)?;
+        start.push(scene.bind("residual", total, &[0, 1, 2, 3, 4, 9, 11]));
+        ctx.run(&start, 1);
+        scene.check()?;
+        let mut sweeps = 0;
+        let mut movement = None;
+        if let Some(s) = spec {
+            let sweep = scene.sweep(self, &topology.groups, false)?;
+            let adapt = scene.bind("adapt", mesh.indices.len() * self.samples.len(), &[0, 3, 7, 8, 11]);
+            let measure = scene.movement(ids, self.samples.len())?;
+            scene.motion(&measure)?;
+            for &passes in &s.passes {
+                if sweeps > 0 {
+                    ctx.run(std::slice::from_ref(&adapt), 1);
+                }
+                ctx.run(&sweep, passes);
+                scene.check()?;
+                sweeps += passes;
+                let delta = scene.motion(&measure)?;
+                movement = Some(delta);
+                if s.settle_m.is_some_and(|tol| delta[0] <= tol) {
+                    break;
+                }
             }
         }
-    }
-    let mut reference = vec![0.; n];
-    for (id, w) in prior {
-        if let Some(index) = joint_ids.iter().position(|&joint| joint == id) {
-            reference[index] += f64::from(w);
+        let rows = scene.read::<[u32; 8]>(2)?;
+        let mut joints = mesh
+            .joints
+            .as_ref()
+            .map_or_else(|| vec![[0; 4]; leaders.len()], |j| j.to_vec());
+        let mut weights = mesh
+            .weights
+            .as_ref()
+            .map_or_else(|| vec![[0.; 4]; leaders.len()], |w| w.to_vec());
+        for &i in ids {
+            let row = rows[i];
+            let pairs = row[..4]
+                .iter()
+                .zip(&row[4..])
+                .map(|(&j, &w)| (u16::try_from(j).expect("skeleton index"), f32::from_bits(w)));
+            let packed = weights::pack_row(pairs, self.limit).map_err(|e| e.to_string())?;
+            joints[i] = packed.joints;
+            weights[i] = packed.weights;
         }
-    }
-    for i in 0..n {
-        for j in 0..n {
-            fit.gram[(i, j)] =
-                (penalty * penalty).mul_add(f64::from(i == j) - reference[i] - reference[j], fit.gram[(i, j)]);
+        for (i, &source) in leaders.iter().enumerate() {
+            joints[i] = joints[source];
+            weights[i] = weights[source];
         }
+        let errors = scene
+            .read::<[f32; 4]>(11)?
+            .chunks(leaders.len())
+            .map(|frame| leaders.iter().map(|&i| frame[i][3]).collect())
+            .collect();
+        let mesh = Mesh {
+            joints: Some(joints.into()),
+            weights: Some(weights.into()),
+            ..mesh.clone()
+        };
+        Ok(Fit {
+            mesh,
+            errors,
+            device: ctx.name.clone(),
+            sweeps,
+            movement,
+        })
     }
-    fit.search(0, 0, limit);
-    weights::pack_row(fit.best.into_iter().map(|(i, w)| (joint_ids[i], w as f32)), limit).map_err(|e| e.to_string())
 }

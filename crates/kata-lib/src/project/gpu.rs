@@ -32,7 +32,7 @@ fn init() -> Result<Context, String> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("region projection"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("nearest.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl([super::TRIANGLE_WGSL, include_str!("nearest.wgsl")].concat().into()),
     });
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,

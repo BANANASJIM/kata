@@ -70,9 +70,11 @@ def test_fit_paint_correct_and_replay(tmp_path: Path) -> None:
     report = kata.skin_report(fit, PART, target, target, "scalp")
     assert report["vertices"] == [0, 1, 2]
     assert report["p95_m"] == 0
-    np.testing.assert_allclose(report["stretch"], [[1, 1]])
+    np.testing.assert_allclose(report["stretch"], [[1, 1]], atol=1e-5)
     painted = kata.skin_paint(fit, PART, [{"point": report["point_ids"][0], "weights": {"Hips": 1}}])
     baked = kata.skin_correctives(painted, PART, samples)
+    assert fit.receipt["gpu"]
+    assert fit.receipt["gpu"] == baked.receipt["gpu"] == report["gpu"]
     rules = c.relations
     rules["couplings"]["lift"]["shapes"] = [{"part": PART, "grid": [[0, 1], [0]], "keys": [None, "lift"]}]
     file = tmp_path / "skin.glb"
@@ -106,6 +108,11 @@ def test_region_fit_and_seam_paint() -> None:
     sample = {"pose": {"name": "rest"}, "positions": part.positions.tolist()}
     strain = {"length_m": 0.1, "ceiling_m": 0.4, "target": 0.1, "ratio": [0.9, 2], "passes": [2]}
     fit = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch", strain=strain)
+    settled = {**strain, "passes": [1, 2], "settle_m": 0.001}
+    early = kata.skin_fit(c, "test", [sample], ["Spine"], 0, region="patch", strain=settled)
+    assert early.receipt["sweeps"] == 1
+    assert max(early.receipt["movement_m"]) < 0.001
+    assert fit.receipt["sweeps"] == 2
     joints = fit.part("test").joints
     assert joints is not None
     assert joints[:, 0].tolist() == [1, 1, 1, 3, 1]
@@ -198,15 +205,17 @@ def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
     fitted = kata.skin_fit(c, PART, samples, names, 0, strain=spec)
 
     def gradient(rig: kata.Character) -> float:
-        reference = target[part.indices]
-        errors = (kata.evaluate(kata.pose(rig, motion))[PART] - target)[part.indices]
-        surface = np.linalg.pinv(reference[:, 1:] - reference[:, :1])
-        return float(np.linalg.norm(surface @ (errors[:, 1:] - errors[:, :1])))
+        actual = kata.evaluate(kata.pose(rig, motion))[PART]
+        per_face = kata.skin_report(rig, PART, actual, target)["gradient"]
+        return sum(float(v) ** 2 for v in per_face)
 
     assert gradient(fitted.value) < gradient(plain.value)
     step = kata.recipe(fitted, PART)["steps"][-1]["step"]
     revised = kata.revise(fitted, PART, step, {"strain": None})
-    np.testing.assert_array_equal(revised.part(PART).weights, plain.part(PART).weights)
+    actual_weights, expected_weights = revised.part(PART).weights, plain.part(PART).weights
+    assert actual_weights is not None
+    assert expected_weights is not None
+    np.testing.assert_allclose(actual_weights, expected_weights, atol=1e-5)
     with pytest.raises(ValueError, match="positive"):
         kata.skin_fit(c, PART, samples, names, 0, strain={**spec, "target": 0})
     samples[0]["positions"] = np.zeros_like(target).tolist()

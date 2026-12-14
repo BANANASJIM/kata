@@ -1,33 +1,24 @@
-use glam::{Mat3, Vec3};
+use glam::Vec3;
 use kata_model::{Column, Mesh, PartTree};
 
-/// Pull a displacement back through the actual weighted skin matrix.
-/// Inverting the individual bones before blending would change the result.
 pub fn unskin(tree: &PartTree, mesh: &Mesh, delta: &[Vec3]) -> Result<Column<[f32; 3]>, String> {
     if mesh.positions.len() != delta.len() {
         return Err("give one displacement per vertex".into());
     }
-    let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
-        return Ok(delta.iter().map(Vec3::to_array).collect());
-    };
-    let matrices: Vec<_> = super::skinning(tree).into_iter().map(Mat3::from_mat4).collect();
-    delta
+    let goals: Vec<_> = delta.iter().map(|d| d.extend(1.).to_array()).collect();
+    super::lbs::pull(mesh, &super::skinning(tree), &goals, true)
+}
+
+pub fn residual(
+    tree: &PartTree,
+    mesh: &Mesh,
+    positions: &[[f32; 3]],
+    mask: Option<&[f32]>,
+) -> Result<Column<[f32; 3]>, String> {
+    let goals: Vec<_> = positions
         .iter()
         .enumerate()
-        .map(|(i, &d)| {
-            if d == Vec3::ZERO {
-                return Ok(d.to_array());
-            }
-            let mut linear = Mat3::ZERO;
-            for (joint, weight) in joints[i].into_iter().zip(weights[i]) {
-                linear += matrices[usize::from(joint)] * weight;
-            }
-            if linear.determinant().abs() <= f32::EPSILON {
-                return Err(format!(
-                    "vertex {i}: singular skin, change the weights or bake the pose"
-                ));
-            }
-            Ok((linear.inverse() * d).to_array())
-        })
-        .collect()
+        .map(|(i, &[x, y, z])| [x, y, z, mask.map_or(1., |m| m[i])])
+        .collect();
+    super::lbs::pull(mesh, &super::skinning(tree), &goals, false)
 }

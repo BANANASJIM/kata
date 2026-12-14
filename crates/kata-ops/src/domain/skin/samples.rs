@@ -1,8 +1,7 @@
 use crate::spec::{CHARACTER, LIMIT, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, recipe};
-use glam::Vec3;
 use kata_kernel::Pose;
-use kata_kernel::fit::strain::{Strain, Training};
+use kata_kernel::fit::{Training, strain::Strain};
 use kata_model::{EDIT_TY, Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty, element_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +18,8 @@ pub const FIT: OpSpec = op(
     "Fit convex LBS weights by enumerating supports up to limit within the candidate list. \
      Existing weights supply the prior and remain outside the selected region. \
      A sample may add importance, positive position weights per vertex. \
-     Receipt errors_m gives pointwise packed errors by sample in input order.",
+     GPU float32. Receipt errors_m gives pointwise errors by sample, gpu names the adapter, sweeps counts \
+     surface passes, and movement_m gives [worst pose RMS, peak] vertex displacement during the last batch.",
     &[
         CHARACTER,
         PATH,
@@ -43,7 +43,8 @@ pub const FIT: OpSpec = op(
              with length_m. Between batches of sweeps in passes, multiply the squared penalty by the gradient \
              norm over target, clamped to ratio [min,max]. Length stays within [length_m,ceiling_m]. \
              Optional bending {length_m,normal_weight} penalizes signed fold changes and normal displacement. \
-             Optional seed is a subset of joint names for the initial fit.",
+             Optional seed restricts the initial joint list. Optional positive settle_m stops after a batch \
+             when every pose has RMS displacement below that many metres on the selected material points.",
         )
         .of(Ty::Object("StrainFit"))
         .optional(),
@@ -77,7 +78,7 @@ struct Sample {
     pose: Pose,
     positions: Vec<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    importance: Option<Vec<f64>>,
+    importance: Option<Vec<f32>>,
 }
 
 fn samples(args: &Args<'_>, mesh: &Mesh) -> Result<Vec<Sample>, Error> {
@@ -140,7 +141,7 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let names: Vec<String> = args.json("joints")?;
     let ids = candidates(tree, &names)?;
     let strain: Option<Strain> = args.json_opt("strain")?;
-    let prior: f64 = args.json("prior_m")?;
+    let prior: f32 = args.json("prior_m")?;
     let limit = args.json("limit")?;
     if samples
         .iter()
@@ -169,45 +170,33 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .and_then(|s| s.seed.as_ref())
         .map(|names| candidates(tree, names))
         .transpose()?;
-    let bending = strain.as_ref().and_then(|s| s.bending.as_ref());
     let layout = super::fit::Layout::new(mesh, selection.as_ref());
     let data = Training {
         samples: samples
             .iter()
             .zip(&matrices)
-            .map(|(s, m)| {
-                kata_kernel::fit::bend::Sample::new(
-                    mesh,
-                    &s.positions,
-                    m,
-                    s.importance.as_deref(),
-                    bending,
-                    &layout.leaders,
-                )
+            .map(|(s, m)| kata_kernel::fit::Sample {
+                positions: &s.positions,
+                transforms: m,
+                importance: s.importance.as_deref(),
             })
-            .collect::<Result<_, _>>()
-            .map_err(input)?,
+            .collect(),
         candidates: &ids,
+        seed: seed.as_deref(),
         prior_m: prior,
         limit,
     };
-    let mesh = layout.weights(mesh, &data, seed.as_deref(), strain.as_ref())?;
-    let errors: Vec<_> = samples
-        .iter()
-        .zip(matrices)
-        .map(|(s, m)| {
-            kata_kernel::skin_points(&mesh, &m)
-                .iter()
-                .zip(&s.positions)
-                .map(|(&x, &y)| Vec3::from(x).distance(y.into()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let fit = layout.weights(mesh, &data, strain.as_ref())?;
     let params = json!({
         "path":path, "samples":samples, "joints":names, "prior_m":prior,
         "limit":limit, "region":region, "strain":strain,
     });
-    finish(tree, path, FIT.name, mesh, params, |r| r.with("errors_m", errors))
+    finish(tree, path, FIT.name, fit.mesh, params, |r| {
+        r.with("errors_m", fit.errors)
+            .with("gpu", fit.device)
+            .with("sweeps", fit.sweeps)
+            .with("movement_m", fit.movement)
+    })
 }
 
 pub fn run_correctives(args: &Args<'_>) -> Result<Out, Error> {
@@ -232,18 +221,12 @@ pub fn run_correctives(args: &Args<'_>) -> Result<Out, Error> {
             return Err(input(format!("give each corrective a new, nonempty name: {name}")));
         }
         let posed = crate::pose(tree, &sample.pose, None)?;
-        let x = kata_kernel::evaluate(&posed);
-        let delta: Vec<_> = sample
-            .positions
-            .iter()
-            .zip(x[&id].iter())
-            .enumerate()
-            .map(|(i, (&a, &b))| (Vec3::from(a) - Vec3::from(b)) * mask.as_ref().map_or(1., |m| m[i]))
-            .collect();
-        let shift = kata_kernel::corrective::unskin(&posed, &mesh, &delta).map_err(input)?;
+        let shift = kata_kernel::corrective::residual(&posed, &posed.parts[&id], &sample.positions, mask.as_deref())
+            .map_err(input)?;
         mesh.morphs
             .push((name.clone(), kata_kernel::field::morph_target(&mesh, shift.to_vec())));
     }
     let params = json!({"path":path,"samples":samples,"mask":mask});
-    finish(tree, path, CORRECT.name, mesh, params, std::convert::identity)
+    let gpu = &kata_kernel::gpu::context().map_err(input)?.name;
+    finish(tree, path, CORRECT.name, mesh, params, |r| r.with("gpu", gpu))
 }

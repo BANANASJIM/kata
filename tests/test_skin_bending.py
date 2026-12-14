@@ -73,7 +73,10 @@ def test_fitting_preserves_a_solved_fold_and_replays(tmp_path: Path) -> None:
     saved, _ = kata.load(path)
     step = kata.recipe(saved, PART)["steps"][-1]
     replay = kata.revise(saved, PART, step["step"], {"limit": 2}).value
-    np.testing.assert_array_equal(replay.part(PART).weights, fit.part(PART).weights)
+    actual_weights, expected_weights = replay.part(PART).weights, fit.part(PART).weights
+    assert actual_weights is not None
+    assert expected_weights is not None
+    np.testing.assert_allclose(actual_weights, expected_weights, atol=1e-5)
 
     def error(ch: kata.Character) -> float:
         x = kata.evaluate(kata.pose(ch, p))[PART]
