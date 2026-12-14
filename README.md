@@ -47,6 +47,30 @@ face = normalized.part("head.face").landmarks["eye.L.inner"]
 
 `kata model annotate in.vrm out.glb` prints the report; `kata check standard` and `kata model sources` print the data.
 
+## Building a body from sections
+
+`kata.body` generates a symmetric, skinned `body.skin` from anatomical sections, with an open neck for the head. It works without an asset directory. The form defines the joint spans, volumes and static muscle relief. A second layer edits the construction cage in local millimetres. Later layers replace only the named values. The skin stores the resolved recipe, including defaults.
+
+```python
+import kata
+from kata import body
+
+base = body.generate()
+shape = {"form": {"trunk": 412, "waist_width": 156, "clavicle": 5}}
+detail = {"handles": {"arm.4.2": [0, 1.5, 0]}}
+variant = body.generate(body.recipe(base), shape, detail)
+variant.save("body.glb")
+saved = body.recipe(kata.load("body.glb")[0])
+longer = body.generate(saved, {"form": {"upper_arm": 255}})
+rim, neck_to_world = body.neck(longer)
+```
+
+- `body.Form()` lists the parameters. Lengths, full widths, radii and relief use mm. Finger and thumb spread and curl use degrees. `body.compose(*layers)` resolves a JSON recipe. Read a local preset with `json.loads(Path(entry["path"]).read_text())` from `kata.resources("body_preset")["resources"]`.
+- `body.build(body.Form(**saved["form"]))` exposes construction rows, joint origins and skin weights. Its `names` address the left half and shared midline before mirroring. `body.frame(name)` gives the three local axes. The version fixes the row layout. `level=0` gives quads, each additional level applies a uniform cubic subdivision step to positions and weights. Native mesh positions and the ordered neck rim use metres.
+- `body.field(longer, "biceps", delta=2)` measures the change on the evaluated skin in metres. The field follows the joint span. It measures a static edit. Motion uses initial linear skinning weights and still needs pose validation. Expression controls belong to the attached head.
+- Keep local edits in `handles` to replay them after a form change. Rebuild before external edits or assembly. `generate` creates a new body and does not carry attachments, downstream sculpt layers or a face. Inspect extreme combinations with `kata.intersecting_faces` and render several views.
+- [Offline fitting](examples/fit_body.py) uses SciPy in a separate authoring environment. Run `kata.annotate` on the input, select skin only, ground the feet and center the hip midpoint on the Y axis. Supply the joint lengths and a starting form to `fit(skin, form, partial=True)` for incomplete observations. The solver fits mirrored construction handles against triangles, smooths across neighboring rows and reports local collision backoff. Save its first return value as a local JSON preset. Replay uses Kata and NumPy alone.
+
 ## Parametric heads and bodies
 
 Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.
