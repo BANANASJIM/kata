@@ -124,7 +124,17 @@ def test_strongest_anchor_attenuates_lift_and_mobility(depth: float, expected: f
     np.testing.assert_allclose(edit.part("skin").positions[[0, 5], 2], expected, atol=1e-8)
 
 
-@pytest.mark.parametrize("change", [{"fade_m": [0, 0]}, {"path_m": []}, {"radius_m": -0.1}, {"anchor": True}])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"fade_m": [0, 0]},
+        {"path_m": []},
+        {"radius_m": -0.1},
+        {"anchor": True},
+        {"lift_weights": [1]},
+        {"anchor": True, "radius_m": 0, "lift_m": 0, "lift_weights": [0, 1]},
+    ],
+)
 def test_invalid_support_names_the_band(change: dict[str, Any]) -> None:
     with pytest.raises(kata.KataError, match="thenar"):
         kata.tissue_drape(panel(), "skin", {**CONFIG, "bands": {"thenar": {**BAND, **change}}})
@@ -199,3 +209,31 @@ def test_basis_with_no_controls_returns_base_only() -> None:
     assert basis.shape == (6, 3, 1)
     assert info["converged"]
     np.testing.assert_allclose(basis[[0, 5], 2, 0], 0.004 / 7, atol=1e-8)
+
+
+def test_signed_lift_profile_and_basis_replay(tmp_path: Path) -> None:
+    route = [[-0.01, 0, 0], [-0.005, 0, 0], [0.01, 0, 0]]
+    band = {**BAND, "radius_m": 0, "path_m": route, "lift_weights": [1, -1, 0.5]}
+    settings = {**CONFIG, "bands": {"ridge": band}, "length_m": 0}
+    body = panel()
+    basis, report = kata.tissue_drape_basis(body, "skin", settings, ["ridge"])
+    assert report["converged"]
+    profile = np.array([-0.5, 0.5, 0, 1, 0, -0.5])
+    np.testing.assert_allclose(basis[:, 2, 1], profile, atol=1e-7)
+    np.testing.assert_allclose(basis[:, 2, 0], profile * 0.0005, atol=1e-9)
+    edit = kata.tissue_drape(body, "skin", settings)
+    step = kata.recipe(edit, "skin")["steps"][-1]["step"]
+    file = tmp_path / "profile.glb"
+    edit.save(file)
+    saved = kata.load(file)[0]
+    np.testing.assert_array_equal(saved.part("skin").positions, basis[:, :, 0])
+    full = {"lift_weights": [1, 1, 1]}
+    revised = kata.revise(saved, "skin", step, {"settings": {"bands": {"ridge": full}}})
+    np.testing.assert_allclose(revised.part("skin").positions[:, 2], [0.0005, 0.0005, 0, 0.0005, 0, 0.0005])
+
+
+def test_zero_lift_weight_preserves_radius_and_mobility() -> None:
+    settings = {**CONFIG, "bands": {"pad": {**BAND, "lift_weights": [0, 0]}}}
+    basis, _ = kata.tissue_drape_basis(panel(), "skin", settings, ["pad"])
+    np.testing.assert_allclose(basis[[0, 5], 2, 0], 0.003 / 7, atol=1e-8)
+    np.testing.assert_array_equal(basis[:, :, 1], 0)

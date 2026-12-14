@@ -7,42 +7,53 @@ struct Band {
     double inner, outer, radius, lift;
 };
 
-struct Influence {
-    double distance, weight;
+struct Site {
+    V position;
+    double lift_weight;
 };
 
-__device__ Influence influence(V p, Index i, const Band *bands, const V *path) {
+struct Influence {
+    double distance, weight, lift_weight;
+};
+
+__device__ Influence influence(V p, Index i, const Band *bands, const Site *path) {
     Band band = bands[i];
     Index start = i ? bands[i - 1].end : 0;
-    double d2 = (p - path[start]).square();
+    double d2 = (p - path[start].position).square(), lift = path[start].lift_weight;
     for (Index j = start + 1; j < band.end; ++j) {
-        V edge = path[j] - path[j - 1], delta = p - path[j - 1];
+        Site a = path[j - 1], b = path[j];
+        V edge = b.position - a.position, delta = p - a.position;
         double t = edge.square() ? fmin(1., fmax(0., edge.dot(delta) / edge.square())) : 0.;
-        d2 = fmin(d2, (delta - edge * t).square());
+        double candidate = (delta - edge * t).square();
+        if (candidate < d2) {
+            d2 = candidate;
+            lift = (1. - t) * a.lift_weight + t * b.lift_weight;
+        }
     }
     if (d2 >= band.outer * band.outer)
         return {};
     double d = sqrt(d2);
     double t = fmin(1., (band.outer - d) / (band.outer - band.inner));
-    return {d, t * t * (3. - 2. * t)};
+    double w = t * t * (3. - 2. * t);
+    return {d, w, w * lift};
 }
 
 struct Load {
     double mobility, offset, free;
 };
 
-__device__ Load pressure(V p, Index count, const Band *bands, const V *path) {
+__device__ Load pressure(V p, Index count, const Band *bands, const Site *path) {
     double mobility = 0, lift = 0, support = 0, free = 1;
     for (Index i = 0; i < count; ++i) {
         Band band = bands[i];
-        auto [d, w] = influence(p, i, bands, path);
+        auto [d, w, amplitude] = influence(p, i, bands, path);
         if (band.anchor) {
             free = fmin(free, 1. - w);
             continue;
         }
         mobility = fmax(mobility, w);
         support = fmax(support, w * (band.radius - d));
-        lift += w * band.lift;
+        lift += amplitude * band.lift;
     }
     return {mobility * free, (support + lift) * free, free};
 }
@@ -156,7 +167,8 @@ void run() {
     V fiber = read_one<V>();
     auto controls = read_array<Index>(read_one<Index>());
     Buffer<Band> bands = read_array<Band>(count);
-    Buffer<V> path = read_array<V>(length), points = read_array<V>(n);
+    Buffer<Site> path = read_array<Site>(length);
+    Buffer<V> points = read_array<V>(n);
     auto keys = read_array<Index>(corners);
     Gather neighbors(n, keys);
     Buffer<Index> indices(keys);
@@ -165,7 +177,8 @@ void run() {
     Buffer<V> response(controls.empty() ? 0 : n);
     System system{n, ptr(neighbors.starts), ptr(links), ptr(scale), fiber, controls.empty() ? nullptr : ptr(response)};
     Buffer<V> residual(n), delta(n);
-    auto x = ptr(points), r = ptr(residual), d = ptr(delta), centres = ptr(path);
+    auto x = ptr(points), r = ptr(residual), d = ptr(delta);
+    auto centres = ptr(path);
     auto slots = ptr(neighbors.slots), faces = ptr(indices);
     auto zones = ptr(bands);
     each(n, [=] __device__(Index i) {
@@ -186,7 +199,7 @@ void run() {
     for (Index band : controls) {
         each(n, [=] __device__(Index i) {
             d[i] = {};
-            r[i] = system.response[i] * influence(x[i], band, zones, centres).weight;
+            r[i] = system.response[i] * influence(x[i], band, zones, centres).lift_weight;
         });
         write_column(system, delta, r, limit, tolerance);
     }

@@ -21,6 +21,9 @@ const SETTINGS: Param = param(
      those paths. Literal XYZ stay in world space. Influence falls smoothly from one to zero \
      between the two distances to the path. Use the strongest influence for mobility, add the \
      weighted lifts and take the largest weighted positive radius deficit as extra lift. \
+     Optional lift_weights gives a signed multiplier per path site on a support. Interpolate \
+     along the closest segment, preferring the earliest on ties. Omit for uniform lift. \
+     Weights affect only lift_m and its response, leaving mobility and radius unchanged. \
      Set anchor: true on a zero-radius, zero-lift band to attenuate both mobility and offset \
      by the strongest anchor influence. Its inner zone stays fixed.",
 )

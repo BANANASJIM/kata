@@ -18,6 +18,7 @@ struct Band {
     fade_m: [f64; 2],
     radius_m: f64,
     lift_m: f64,
+    lift_weights: Option<Vec<f64>>,
     #[serde(default)]
     anchor: bool,
 }
@@ -52,6 +53,13 @@ impl Drape {
             let [start, end] = band.fade_m;
             if band.anchor && (band.radius_m != 0. || band.lift_m != 0.) {
                 return Err(format!("{name} is an anchor and needs zero radius_m and lift_m"));
+            }
+            if let Some(weights) = &band.lift_weights
+                && (band.anchor || weights.len() != band.path.len())
+            {
+                return Err(format!(
+                    "{name} needs one lift weight per path site on a non-anchor band"
+                ));
             }
             if band.path.is_empty() || start < 0. || end <= start || band.radius_m < 0. {
                 return Err(format!(
@@ -90,7 +98,13 @@ impl Drape {
             floats(out, band.fade_m)?;
             floats(out, [band.radius_m, band.lift_m])?;
         }
-        floats(out, paths.values().flatten().flatten().copied())?;
+        for (name, path) in paths {
+            let weights = &self.bands[*name].lift_weights;
+            for (i, &point) in path.iter().enumerate() {
+                floats(out, point)?;
+                floats(out, [weights.as_ref().map_or(1., |w| w[i])])?;
+            }
+        }
         floats(out, map.controls.iter().flat_map(DVec3::to_array))?;
         ids(out, map.triangles.iter().flatten().copied())?;
         out.flush()
