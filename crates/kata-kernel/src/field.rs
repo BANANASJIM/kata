@@ -8,10 +8,10 @@ use crate::fold::{self, Samples};
 pub use carry::referenced;
 pub use carry::{displace_mesh, morph_target};
 use glam::{Mat3, Vec3};
-pub use joints::move_joints;
+pub use joints::{move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
 use serde::{Deserialize, Serialize};
-pub use similarity::Similarity;
+pub use similarity::{Similarity, polar_rotation};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, thiserror::Error)]
@@ -240,6 +240,16 @@ impl Local<'_> {
 }
 
 impl Field {
+    /// The world field on free points, without per-part masks or geodesics.
+    pub fn ambient(&self) -> impl Fn(Vec3) -> Vec3 + '_ {
+        let local = Local {
+            terms: self.terms.iter().map(|term| (term, None)).collect(),
+            surface: None,
+            factor: 1.,
+        };
+        move |p| p + local.displace(None, p)
+    }
+
     /// Local bind-space response before rigid constraints, fold guards and transport.
     pub fn sample(&self, path: &SemanticPath, mesh: &Mesh, tools: Tools) -> Result<Vec<Vec3>, FieldError> {
         let local = self.local(path, mesh, tools, 1., &mut Diagnostics::default())?;

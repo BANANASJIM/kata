@@ -50,7 +50,7 @@ impl Similarity {
     }
 }
 
-fn proper_similarity(covariance: DMat3) -> DMat3 {
+fn polar(covariance: DMat3) -> (DMat3, f64) {
     let svd = Matrix3::from_column_slice(&covariance.to_cols_array()).svd(true, true);
     let matrix = |m: Matrix3<f64>| DMat3::from_cols_slice(m.as_slice());
     let u = matrix(svd.u.expect("requested U"));
@@ -58,10 +58,10 @@ fn proper_similarity(covariance: DMat3) -> DMat3 {
     let s = svd.singular_values;
     if s[0] == 0.0 {
         // All targets coincide. The zero scale is caught by the fold check.
-        return DMat3::ZERO;
+        return (DMat3::IDENTITY, 0.);
     }
     if s[1] <= s[0] * 1e-10 {
-        return DMat3::from_quat(DQuat::from_rotation_arc(vt.row(0), u.x_axis)) * s[0];
+        return (DMat3::from_quat(DQuat::from_rotation_arc(vt.row(0), u.x_axis)), s[0]);
     }
     // With a plane, the determinant fixes the missing normal. In full
     // rank this flips the least costly singular direction on reflection.
@@ -72,7 +72,18 @@ fn proper_similarity(covariance: DMat3) -> DMat3 {
     if (scale - (covariance.x_axis.x + covariance.y_axis.y + covariance.z_axis.z)).abs() <= 1e-14 * s[0] {
         rotation = DMat3::IDENTITY;
     }
+    (rotation, scale)
+}
+
+fn proper_similarity(covariance: DMat3) -> DMat3 {
+    let (rotation, scale) = polar(covariance);
     rotation * scale
+}
+
+/// Closest proper rotation without stretch or shear.
+#[must_use]
+pub fn polar_rotation(axes: DMat3) -> DMat3 {
+    polar(axes).0
 }
 
 #[cfg(test)]

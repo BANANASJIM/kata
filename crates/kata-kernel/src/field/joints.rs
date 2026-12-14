@@ -3,7 +3,8 @@ use kata_model::{PartTree, Skeleton};
 
 use super::{Field, referenced};
 
-fn worlds(skeleton: &Skeleton) -> Vec<DMat4> {
+#[must_use]
+pub fn worlds(skeleton: &Skeleton) -> Vec<DMat4> {
     fn world(j: usize, s: &Skeleton, done: &mut [Option<DMat4>]) -> DMat4 {
         if let Some(m) = done[j] {
             return m;
@@ -40,9 +41,14 @@ pub fn move_joints(skeleton: &Skeleton, shifts: &[Vec3]) -> Skeleton {
         translations: translations.into(),
         ..skeleton.clone()
     };
-    let reference = skeleton.bind_reference.clone().unwrap_or_else(|| {
+    rebind(moved, &old)
+}
+
+#[must_use]
+pub fn rebind(moved: Skeleton, old: &[DMat4]) -> Skeleton {
+    let reference = moved.bind_reference.clone().unwrap_or_else(|| {
         old.iter()
-            .zip(skeleton.inverse_binds.iter())
+            .zip(moved.inverse_binds.iter())
             .map(|(&world, bind)| {
                 let bind = crate::matrix(bind).as_dmat4();
                 (world * bind).to_cols_array_2d()
@@ -54,7 +60,7 @@ pub fn move_joints(skeleton: &Skeleton, shifts: &[Vec3]) -> Skeleton {
         .enumerate()
         .map(|(j, now)| {
             if now == old[j] {
-                skeleton.inverse_binds[j]
+                moved.inverse_binds[j]
             } else {
                 crate::rows((now.inverse() * DMat4::from_cols_array_2d(&reference[j])).as_mat4())
             }

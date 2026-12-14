@@ -10,6 +10,7 @@ pub mod hinge;
 mod lbs;
 use lbs::skinned;
 pub mod least_squares;
+pub mod registration;
 pub mod resample;
 pub mod skeleton;
 pub mod spec;

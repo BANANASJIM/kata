@@ -2,6 +2,7 @@ mod design;
 mod digits;
 mod envelope;
 mod navel;
+mod register;
 mod seams;
 mod section;
 mod tissue;
@@ -57,12 +58,14 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "Anatomical body surfaces, module seams and soft tissue equilibrium",
     replays: &[
         crate::recipe::replay::Replay::new(SHAPE.name, replay_surface),
+        register::REPLAY,
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
     ],
     ops: &[
         crate::Op::new(SPEC, run_spec),
         crate::Op::new(SHAPE, run_surface),
+        crate::Op::new(register::SPEC, register::run_register),
         crate::Op::new(section::FIT, section::run_fit),
         crate::Op::new(section::MESH, section::run_mesh),
         crate::Op::new(tissue::SPEC, tissue::run_tissue),

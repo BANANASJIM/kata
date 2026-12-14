@@ -1,0 +1,194 @@
+mod frames;
+
+use crate::recipe::replay::{self, Ran, Replay};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Args, Error, Out, Receipt, input, parse, part, reshape};
+use glam::{DMat3, DVec3};
+use kata_kernel::{
+    registration::{Pair, Spline},
+    spec::FieldSpec,
+};
+use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+pub const SPEC: OpSpec = op(
+    "anatomy_register",
+    "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
+     Interpolate affine plus thin-plate radial terms, then apply optional world-space corrections. \
+     The registration receipt gives paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
+     Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
+    &[
+        CHARACTER,
+        PATH,
+        param(
+            "fit",
+            "{pairs: [{source: XYZ, target: XYZ}], probe_m: positive central-difference distance, \
+             optional paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
+             field: {terms: world-space deform terms}. Supply four or more distinct noncoplanar sites. \
+             Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
+        )
+        .of(Ty::Object("AnatomyFit"))
+        .unit("m"),
+    ],
+    &["{path}/positions", "{path}/normals", "{path}/recipe", "skeleton/*"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"]);
+
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).apply(frames::sync);
+
+type Point = [f64; 3];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fit {
+    pairs: Vec<Pair>,
+    probe_m: f64,
+    #[serde(default)]
+    paths: BTreeMap<String, Vec<Point>>,
+    #[serde(default)]
+    anchors: BTreeMap<String, Site>,
+    #[serde(default)]
+    field: FieldSpec,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Site {
+    World(Point),
+    Vertex { point_id: u64 },
+}
+
+struct Map {
+    fit: Fit,
+    spline: Spline,
+    field: kata_kernel::field::Field,
+}
+
+impl Map {
+    fn read(step: &Step) -> Result<Self, Error> {
+        let fit: Fit = serde_json::from_value(step.params["fit"].clone()).map_err(input)?;
+        if fit.probe_m <= 0. {
+            return Err(input("provide a positive probe_m"));
+        }
+        let spline = Spline::fit(&fit.pairs).map_err(input)?;
+        let spec = &fit.field;
+        if spec.parts.is_some()
+            || spec.joints.is_some()
+            || spec.rigid.is_some()
+            || spec.terms.iter().any(|t| t.parts.is_some() || !t.geodesic.is_empty())
+        {
+            return Err(input(
+                "give an ambient field without part, joint, rigid or geodesic masks",
+            ));
+        }
+        let field = kata_kernel::spec::resolve(
+            &PartTree::default(),
+            spec,
+            &BTreeMap::new(),
+            reshape::control_set(None)?.tolerance,
+        )?;
+        Ok(Self { fit, spline, field })
+    }
+
+    fn function(&self) -> impl Fn(DVec3) -> DVec3 + '_ {
+        let adjust = self.field.ambient();
+        move |p| {
+            let q = self.spline.at(p);
+            if self.field.terms.is_empty() {
+                q
+            } else {
+                adjust(q.as_vec3()).as_dvec3()
+            }
+        }
+    }
+}
+
+fn jacobian(map: &impl Fn(DVec3) -> DVec3, p: DVec3, probe: f64) -> DMat3 {
+    let [x, y, z] = DVec3::AXES.map(|axis| {
+        let d = axis * probe;
+        (map(p + d) - map(p - d)) / (2. * probe)
+    });
+    DMat3::from_cols(x, y, z)
+}
+
+fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let registration = Map::read(step)?;
+    let fit = &registration.fit;
+    let map = registration.function();
+    let mut mesh = tree.parts[path].clone();
+    if !mesh.morphs.is_empty() {
+        return Err(input("use a rest anatomy atlas without morph targets"));
+    }
+    let mut minimum = f64::INFINITY;
+    let mut folded = Vec::new();
+    let ids = mesh.point_keys();
+    let mut positions = Vec::with_capacity(mesh.positions.len());
+    for (i, &p) in mesh.positions.iter().enumerate() {
+        let x = DVec3::from(p.map(f64::from));
+        let det = jacobian(&map, x, fit.probe_m).determinant();
+        minimum = minimum.min(det);
+        if det <= 0. {
+            folded.push(ids[i]);
+        }
+        positions.push(map(x).as_vec3().to_array());
+    }
+    let mut anchors_m = BTreeMap::new();
+    for (name, site) in &fit.anchors {
+        let point = match site {
+            Site::World(p) => map((*p).into()).to_array(),
+            Site::Vertex { point_id } => {
+                let i = ids
+                    .iter()
+                    .position(|v| v == point_id)
+                    .ok_or_else(|| input(format!("missing anchor point ID {point_id}")))?;
+                positions[i].map(f64::from)
+            }
+        };
+        anchors_m.insert(name, point);
+    }
+    let paths_m: BTreeMap<_, Vec<_>> = fit
+        .paths
+        .iter()
+        .map(|(name, row)| (name, row.iter().map(|&p| map(p.into()).to_array()).collect()))
+        .collect();
+    let residual_m: Vec<_> = fit
+        .pairs
+        .iter()
+        .map(|p| map(p.source.into()).distance(p.target.into()))
+        .collect();
+    mesh.positions = positions.into();
+    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    Ok(Ran {
+        mesh,
+        params: None,
+        notes: json!({"anchors_m":anchors_m,"paths_m":paths_m,"residual_m":residual_m,"min_determinant":minimum,"folded_point_ids":folded}),
+    })
+}
+
+pub fn run_register(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let path = args.str("path")?;
+    let key = parse(path)?;
+    part(tree, path)?;
+    let fit: Value = args.json("fit")?;
+    let mut step = Step::new(SPEC.name, json!({"fit":fit}));
+    step.stash = frames::capture(tree);
+    let (value, report) = replay::append_step(tree, &key, step)?;
+    let mesh = &value.parts[&key];
+    let i = mesh.recipe.len() - 1;
+    let label = format!("{key}:{}", mesh.recipe[i].name(i));
+    let notes = report
+        .notes
+        .get(&label)
+        .ok_or_else(|| input("missing registration receipt"))?;
+    let mut receipt = Receipt::new(SPEC.name, tree, &value).with("registration", notes);
+    if notes["min_determinant"].as_f64().is_some_and(|d| d <= 0.) {
+        receipt
+            .warnings
+            .push("Registration folds at sampled vertices. Inspect folded_point_ids.".into());
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
+}

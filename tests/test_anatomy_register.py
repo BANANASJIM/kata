@@ -1,0 +1,79 @@
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+import kata
+
+POINTS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], float)
+ROTATION = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+SHIFT = np.array([2, 3, 1])
+
+
+def atlas() -> kata.Character:
+    part = kata.Part(POINTS, [[0, 1, 2], [2, 3, 4]], point_ids=[41, 31, 21, 11, 1], regions={"blade": [1]})
+    bind = np.stack([np.eye(4)] * 2)
+    bind[1, 0, 3] = -1
+    skeleton = kata.Skeleton(["root", "child"], [-1, 0], POINTS[:2], [[0, 0, 0, 1]] * 2, np.ones((2, 3)), bind)
+    return kata.Character().with_part("bones", part).with_skeleton(skeleton)
+
+
+def fit(points: np.ndarray[Any, np.dtype[np.float64]]) -> dict[str, Any]:
+    return {
+        "pairs": [{"source": p.tolist(), "target": q.tolist()} for p, q in zip(POINTS, points, strict=True)],
+        "probe_m": 0.001,
+        "paths": {"flexor": POINTS[:2].tolist()},
+        "anchors": {"tip": {"point_id": 1}, "joint": POINTS[1].tolist()},
+    }
+
+
+def test_register_rest_atlas(tmp_path: Path) -> None:
+    target = (POINTS * [2, 1, 1]) @ ROTATION.T + SHIFT
+    edit = kata.anatomy_register(atlas(), "bones", fit(target))
+    result = edit.receipt["registration"]
+    assert result["folded_point_ids"] == []
+    assert result["min_determinant"] == pytest.approx(2)
+    np.testing.assert_allclose(result["paths_m"]["flexor"], target[:2])
+    np.testing.assert_allclose(result["anchors_m"]["tip"], target[-1])
+    np.testing.assert_allclose(result["anchors_m"]["joint"], target[1])
+    mesh = edit.part("bones")
+    np.testing.assert_array_equal(mesh.regions["blade"], [1])
+    np.testing.assert_array_equal(mesh.point_ids, [41, 31, 21, 11, 1])
+    np.testing.assert_allclose(mesh.positions, target)
+    world = kata.world_matrices(edit.value)
+    np.testing.assert_allclose(world[:, :3, 3], target[:2], atol=1e-6)
+    np.testing.assert_allclose(world[1, :3, :3], ROTATION, atol=1e-6)
+    assert edit.value.skeleton is not None
+    np.testing.assert_allclose(world @ edit.value.skeleton.inverse_binds, [np.eye(4)] * 2, atol=1e-6)
+    file = tmp_path / "atlas.glb"
+    edit.save(file)
+    loaded = kata.load(file)[0]
+    step = kata.recipe(loaded, "bones")["steps"][-1]["step"]
+    revised = kata.revise(loaded, "bones", step, {"fit": fit(POINTS)})
+    np.testing.assert_allclose(revised.part("bones").positions, POINTS, atol=1e-6)
+    np.testing.assert_allclose(kata.world_matrices(revised.value), kata.world_matrices(atlas()), atol=1e-6)
+
+
+def test_register_radial_interpolation_and_world_field() -> None:
+    target = POINTS.copy()
+    target[-1, 0] += 0.25
+    trial = fit(target)
+    trial["field"] = {"terms": [{"at": {"point": [0, 0, 0]}, "extent": 0.5, "falloff": [0, 1], "move": [0, 0, 0.1]}]}
+    edit = kata.anatomy_register(atlas(), "bones", trial)
+    target[0, 2] += 0.1
+    np.testing.assert_allclose(edit.part("bones").positions, target, atol=1e-6)
+    assert edit.receipt["registration"]["residual_m"][0] == pytest.approx(0.1)
+    np.testing.assert_allclose(kata.world_matrices(edit.value)[0, :3, 3], target[0], atol=1e-6)
+
+
+def test_register_diagnostics() -> None:
+    edit = kata.anatomy_register(atlas(), "bones", fit(-POINTS))
+    assert edit.receipt["warnings"]
+    assert edit.receipt["registration"]["folded_point_ids"] == [41, 31, 21, 11, 1]
+    trial = fit(POINTS)
+    trial["pairs"][-1] = trial["pairs"][0]
+    with pytest.raises(kata.KataError, match="non-coplanar"):
+        kata.anatomy_register(atlas(), "bones", trial)
+    with pytest.raises(kata.KataError, match="anchor point ID"):
+        kata.anatomy_register(atlas(), "bones", {**fit(POINTS), "anchors": {"tip": {"point_id": 2}}})
