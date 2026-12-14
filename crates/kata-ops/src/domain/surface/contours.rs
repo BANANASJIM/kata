@@ -16,9 +16,12 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "plane",
-            "{origin, normal, offsets_m, optional region and axes}. Each axis is projected into the plane and normalized. \
+            "{origin, normal, offsets_m, optional region, axes and turn_m}. Each axis is projected into the plane and normalized. \
              Supplying axes returns them and adds spans to each contour, one low/high pair per axis in input order. \
              Endpoints match surface_spans and work with surface_response. Paths stay separate even in projection. \
+             A positive turn_m adds signed turns_rad at each path point, measured between chords to points that \
+             arc distance before and after it. Positive turns follow the right hand rule about the plane normal. \
+             Null when a chord vanishes, a sample falls beyond an open path or the step spans half a loop or more. \
              Use signed offsets along the plane normal in metres.",
         )
         .of(Ty::Object("ContourPlanes"))

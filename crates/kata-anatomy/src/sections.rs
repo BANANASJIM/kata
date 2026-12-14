@@ -22,8 +22,14 @@ pub struct Sections<'a> {
     pub axes: Vec<DVec3>,
 }
 
+#[derive(Clone, Copy)]
+pub enum Query {
+    Spans,
+    Contours(f64),
+}
+
 impl Planes {
-    pub(crate) fn cut<'a>(&self, mesh: &'a Mesh, job: &str, supplied: &[[f64; 3]]) -> Result<Sections<'a>, String> {
+    pub(crate) fn cut<'a>(&self, mesh: &'a Mesh, query: Query, supplied: &[[f64; 3]]) -> Result<Sections<'a>, String> {
         let direction = DVec3::from(self.normal);
         let normal = direction.try_normalize().ok_or("give a nonzero plane normal")?;
         let axes = supplied
@@ -39,7 +45,14 @@ impl Planes {
         let triangles = Triangles::new(mesh, self.region.as_deref())?;
         let mut order: Vec<_> = (0..self.offsets_m.len()).collect();
         order.sort_unstable_by(|&a, &b| self.offsets_m[a].total_cmp(&self.offsets_m[b]));
+        let job = match query {
+            Query::Spans => "spans",
+            Query::Contours(_) => "contours",
+        };
         let data = run(job, |out| {
+            if let Query::Contours(distance) = query {
+                floats(out, [distance])?;
+            }
             ids(out, [mesh.positions.len(), triangles.count(), order.len()])?;
             floats(out, self.origin)?;
             floats(out, normal.to_array())?;

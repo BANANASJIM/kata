@@ -1,7 +1,7 @@
 //! Project parallel mesh sections onto transverse measurement axes.
 use crate::cuda::response;
 use crate::cuda::triangles::index;
-use crate::sections::{End, Planes};
+use crate::sections::{End, Planes, Query};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +48,7 @@ impl Cuts {
             (None, Some(axes)) if !axes.is_empty() => axes.as_slice(),
             _ => return Err("give either axis or a nonempty list of axes".into()),
         };
-        let cuts = self.plane.cut(mesh, "spans", supplied)?;
+        let cuts = self.plane.cut(mesh, Query::Spans, supplied)?;
         let axes = &cuts.axes;
         let normal = cuts.normal;
         let order = &cuts.order;

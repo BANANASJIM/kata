@@ -1,5 +1,6 @@
 #pragma once
 #include "sections.cuh"
+#include "turns.cuh"
 #include <thrust/copy.h>
 #include <thrust/sort.h>
 
@@ -51,7 +52,8 @@ void link(Index count, Node *nodes, Segment *parts) {
     });
 }
 
-void walk(Index count, const Node *nodes, Segment *parts, Record *out, V origin, V normal) {
+void walk(Index count, const Node *nodes, Segment *parts, Record *out, turns::Station *stations, V origin,
+          V normal) {
     // Two endpoint slots per segment suffice even when every segment is an open path.
     each(count, [=] __device__(Index i) {
         Index row = nodes[i].row;
@@ -65,19 +67,24 @@ void walk(Index count, const Node *nodes, Segment *parts, Record *out, V origin,
                     continue;
                 Index current = first, head = pos;
                 double length = 0., area = 0.;
+                auto append = [&](Sample p) {
+                    if (stations)
+                        stations[pos] = {head, length};
+                    out[pos++].point = {p.position + origin, p.corner, p.weight};
+                };
                 do {
                     auto &seg = parts[current];
                     seg.visited = true;
                     auto a = seg.ends[0], b = seg.ends[1];
                     double d = (a.position - b.position).square();
                     if (d > 0.) {
+                        append(a);
                         length += sqrt(d);
                         area += a.position.cross(b.position).dot(normal);
-                        out[pos++].point = {a.position + origin, a.corner, a.weight};
                     }
                     current = seg.next;
                     if (current == count && pos > head)
-                        out[pos++].point = {b.position + origin, b.corner, b.weight};
+                        append(b);
                 } while (current != count && current != first);
                 if (pos > head) {
                     auto &line = out[head];
@@ -133,7 +140,14 @@ thrust::host_vector<Range> project(sections::Slice slice, const Record *paths, I
     return ranges;
 }
 
-void trace(sections::Slice slice, Index faces, const Index *start, Index total, const std::vector<V> &axes) {
+struct Trace {
+    double step;
+    void operator()(sections::Slice slice, Index faces, const Index *start, Index total,
+                    const std::vector<V> &axes) const;
+};
+
+void Trace::operator()(sections::Slice slice, Index faces, const Index *start, Index total,
+                       const std::vector<V> &axes) const {
     Index count = total * 2;
     Buffer<Node> keys(count);
     Buffer<Segment> segments(total);
@@ -158,9 +172,11 @@ void trace(sections::Slice slice, Index faces, const Index *start, Index total, 
     thrust::sort(keys.begin(), keys.end());
     link(count, nodes, parts);
     Buffer<Record> output(count);
-    walk(count, nodes, parts, ptr(output), slice.origin, slice.normal);
+    Buffer<turns::Station> stations(step ? count : 0);
+    walk(count, nodes, parts, ptr(output), step ? ptr(stations) : nullptr, slice.origin, slice.normal);
     thrust::host_vector<Record> result(output);
     auto ranges = project(slice, ptr(output), count, axes);
+    auto angles = turns::measure(ptr(output), stations, slice.normal, step);
     Index offset = 0;
     for (Index i = 0; i < count;) {
         Index size = result[i].count;
@@ -170,8 +186,11 @@ void trace(sections::Slice slice, Index faces, const Index *start, Index total, 
                 fwrite(ranges.data() + offset, sizeof(Range), axes.size(), stdout);
                 offset += axes.size();
             }
+            if (step)
+                fwrite(angles.data() + i, sizeof(double), size, stdout);
         }
         i += size ? size : 1;
     }
 }
+
 } // namespace contours

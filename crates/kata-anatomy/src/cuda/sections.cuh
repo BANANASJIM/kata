@@ -57,9 +57,7 @@ struct Slice {
     }
 };
 
-using Measure = void (*)(Slice, Index, const Index *, Index, const std::vector<V> &);
-
-void run(Measure measure) {
+template <class Measure> void run(Measure measure) {
     Index n = read_one<Index>(), faces = read_one<Index>(), count = read_one<Index>();
     V origin = read_one<V>(), normal = read_one<V>();
     auto axes = read_array<V>(read_one<Index>());

@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
         else if (job == "spans")
             sections::run(spans::measure);
         else if (job == "contours")
-            sections::run(contours::trace);
+            sections::run(contours::Trace{read_one<double>()});
         else if (job == "rays" || job == "ray_layers")
             rays::run(job == "ray_layers");
         else if (job == "drape")

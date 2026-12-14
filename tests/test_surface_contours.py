@@ -115,3 +115,42 @@ def test_open_path_response_follows_the_crossing_edge() -> None:
     motion = np.tile(np.eye(3, dtype=np.float32), (3, 1, 1))
     response, _ = kata.surface_response(model, "skin", pair, motion)
     np.testing.assert_allclose(response, [[1, -1, 0], [1, -3, 0]])
+
+
+def test_signed_turns_on_loops_with_opposite_winding() -> None:
+    plane = {**PLANE, "axes": [[1, 0, 0]], "turn_m": 0.25}
+    marks = kata.surface_contours(tubes(), "skin", plane)
+    assert marks["turn_m"] == plane["turn_m"]
+    assert marks["rows"][0] == marks["rows"][4]
+    for row, count in [(0, 4), (2, 8)]:
+        for sign, line in zip([1, -1], marks["rows"][row]["contours"], strict=True):
+            turns = line["turns_rad"]
+            assert line["spans"]
+            assert len(turns) == count
+            assert turns.count(0.0) == count - 4
+            np.testing.assert_allclose(sum(turns), sign * 2 * np.pi)
+    outer, hole = kata.surface_contours(tubes(), "skin", {**PLANE, "turn_m": 3})["rows"][0]["contours"]
+    assert hole["turns_rad"] == [None] * 4
+    assert all(a > 0 for a in outer["turns_rad"])
+
+
+def test_turns_interpolate_along_arc_and_stop_at_open_ends() -> None:
+    plane = {**PLANE, "region": "partial", "turn_m": 0.75}
+    (path,) = kata.surface_contours(tubes(), "skin", plane)["rows"][2]["contours"]
+    turns = path["turns_rad"]
+    assert turns[0] is turns[-1] is None
+    assert turns.count(None) == 3
+    np.testing.assert_allclose(sorted(a for a in turns if a is not None), [-np.pi / 2, 0])
+    (longer,) = kata.surface_contours(tubes(), "skin", {**plane, "turn_m": 1.5})["rows"][2]["contours"]
+    assert longer["turns_rad"] == [None] * 5
+    outer = kata.surface_contours(tubes(), "skin", {**PLANE, "turn_m": 1.5})["rows"][2]["contours"][0]
+    for (_, _, z), angle in zip(outer["points_m"], outer["turns_rad"], strict=True):
+        if z == 1:
+            np.testing.assert_allclose(angle, 2 * np.arctan(0.5))
+    assert "turns_rad" not in kata.surface_contours(tubes(), "skin", PLANE)["rows"][2]["contours"][0]
+
+
+@pytest.mark.parametrize("distance", [0, -1])
+def test_turns_require_positive_distance(distance: float) -> None:
+    with pytest.raises(kata.KataError, match="turn_m"):
+        kata.surface_contours(tubes(), "skin", {**PLANE, "turn_m": distance})

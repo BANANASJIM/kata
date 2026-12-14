@@ -1,7 +1,7 @@
 //! Ordered paths along oriented mesh sections.
 use crate::cuda::response;
 use crate::cuda::triangles::index;
-use crate::sections::{End, Planes, anchor};
+use crate::sections::{End, Planes, Query, anchor};
 use glam::DVec3;
 use kata_model::{Anchor, Mesh};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ pub struct Cuts {
     plane: Planes,
     #[serde(default)]
     axes: Vec<[f64; 3]>,
+    turn_m: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -21,6 +22,8 @@ pub struct Report {
     normal: [f64; 3],
     #[serde(skip_serializing_if = "Vec::is_empty")]
     axes: Vec<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    turn_m: Option<f64>,
     rows: Vec<Row>,
 }
 
@@ -39,11 +42,18 @@ struct Contour {
     anchors: Vec<Anchor>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     spans: Vec<[End; 2]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    turns_rad: Vec<Option<f64>>,
 }
 
 impl Cuts {
     pub fn contours(&self, mesh: &Mesh) -> Result<Report, String> {
-        let cuts = self.plane.cut(mesh, "contours", &self.axes)?;
+        if self.turn_m.is_some_and(|s| s <= 0.0) {
+            return Err("give a positive arc distance for turn_m".into());
+        }
+        let cuts = self
+            .plane
+            .cut(mesh, Query::Contours(self.turn_m.unwrap_or_default()), &self.axes)?;
         let (device, bytes) = response(&cuts.data)?;
         let (mut words, tail) = bytes.as_chunks::<8>();
         let mut rows: Vec<_> = self
@@ -58,6 +68,7 @@ impl Cuts {
         while let &[row, count, cycle, length, area, ..] = words {
             let (path, more) = words.split_at(index(count) * 10);
             let (views, more) = more.split_at(cuts.axes.len() * 8);
+            let (angles, more) = more.split_at(if self.turn_m.is_some() { index(count) } else { 0 });
             words = more;
             let (points_m, anchors) = path
                 .as_chunks::<10>()
@@ -84,6 +95,11 @@ impl Cuts {
                 points_m,
                 anchors,
                 spans,
+                turns_rad: angles
+                    .iter()
+                    .map(|&word| f64::from_le_bytes(word))
+                    .map(|angle| angle.is_finite().then_some(angle))
+                    .collect(),
             });
         }
         if !tail.is_empty() || !words.is_empty() {
@@ -93,6 +109,7 @@ impl Cuts {
             device,
             normal: cuts.normal.to_array(),
             axes: cuts.axes.iter().map(DVec3::to_array).collect(),
+            turn_m: self.turn_m,
             rows,
         })
     }

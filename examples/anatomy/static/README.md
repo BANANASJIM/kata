@@ -220,6 +220,19 @@ for row in sections["rows"]:
 
 Here `motions` holds XYZ point displacements in columns. A path can move between rows or merge with another. Identify the path from its points or anchors before comparing sections. As with `surface_spans`, remeasure when a different edge takes over an extremum.
 
+To compare the sharpness of a fold across different meshes, choose a distance along the curve on each side of the measured point. Use the same physical distance on both models or scale it by a shared anatomical length.
+
+```python
+sections = kata.surface_contours(character, "body.skin", dict(plane, turn_m=arc_distance))
+for row in sections["rows"]:
+    for path in row["contours"]:
+        for angle, anchor in zip(path["turns_rad"], path["anchors"], strict=True):
+            if angle is not None and angle < 0:
+                site = kata.address(character, "body.skin", anchor)
+```
+
+Each angle is the signed turn from the incoming chord to the outgoing chord, in radians about the plane normal. Chord endpoints interpolate along the polyline. A convex corner on a positively wound outer loop gives a positive angle. Reversing the mesh winding reverses the sign. A missing chord on an open cut, a zero chord or a distance at least half a closed perimeter gives `None`. Sample locations still follow mesh edges. Inspect spacing and visibility before comparing extrema.
+
 ### Projected widths and gaps
 
 Use `surface_spans` to locate the edges of adjacent digits in parallel orthographic slices. Supply a plane origin, normal, transverse measurement axis and offsets along the normal in metres. The query projects and normalizes the axis, then returns all runs of the projected section in increasing order. It accepts open surfaces and an optional triangle region. Rows follow input order even for repeated offsets.
