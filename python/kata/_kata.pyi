@@ -25,6 +25,7 @@ __all__ = [
     "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
+    "anatomy_trace",
     "annotate",
     "append_chains",
     "attach",
@@ -504,6 +505,7 @@ def anatomy_register(
 def anatomy_follow(
     character: Character, path: str, driver: str, step: str, *, values: Mapping[str, float] | None = None
 ) -> Edit: ...
+def anatomy_trace(character: Character, path: str, step: str) -> dict[str, Any]: ...
 def anatomy_basis(
     fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str]
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...

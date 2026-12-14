@@ -45,6 +45,10 @@ pub const SPEC: OpSpec = op(
 pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| replay::named(step, "/driver"));
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    transform(tree, path, &resolve(tree, path, step)?)
+}
+
+pub(super) fn resolve(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Map, Error> {
     let mut seen = BTreeSet::from([path.clone()]);
     let mut values = values_of(step)?;
     let mut source = step;
@@ -73,7 +77,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut fit = fit_of(source)?;
     fit.anchors.clear();
     fit.paths.clear();
-    transform(tree, path, &Map::new(fit, values)?)
+    Map::new(fit, values)
 }
 
 pub fn run_follow(args: &Args<'_>) -> Result<Out, Error> {

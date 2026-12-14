@@ -59,3 +59,9 @@ candidate = kata.revise(body, "atlas", source, {"values": {"length": 0.3}})
 ```
 
 The named controls must exist in `fit`. A layer can override an inherited coefficient with an absolute value. Use `kata.revise(body, "body.skin", surface, {"values": {"depth": None}})` to remove a depth override. Following reads the step's map and parameters. Freezing a mesh or changing its vertices does not change those inputs. Freeze the follower itself to hold its geometry. Check the resolved values and sampled determinants in the registration receipt or in the replay notes after a revision. A local adjustment to one layer still needs a clearance check against adjacent layers.
+
+### Read paths after a local registration
+
+Use `kata.anatomy_trace(character, "atlas", source)` with the name of the step that declared the paths and anchors. It maps that set through its own registration and every subsequent registration or follower on the atlas. This also works after reloading a GLB. Later copies of a name do not overwrite the selected declaration. Read `paths_m` and `anchors_m` in metres. Anchors attached by point ID follow the final mesh.
+
+Inspect `steps`, `frozen` and `unmapped` before using a trace. Free sites follow the declared maps, even when a freeze holds back the geometry. A later edit to vertices cannot specify an interior deformation. The query reports these steps separately. A traced tendon route can still pass outside a fitted skin. Check containment and attachments separately.

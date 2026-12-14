@@ -2,12 +2,13 @@ pub mod basis;
 pub mod estimate;
 pub mod follow;
 mod frames;
+pub mod trace;
 
 use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, part, reshape};
 use glam::{DMat3, DVec3};
-use kata_anatomy::registration::{Pair, Spline};
+use kata_anatomy::registration::{Pair, Samples, Spline, map_points};
 use kata_kernel::spec::FieldSpec;
 use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
@@ -19,7 +20,7 @@ pub const SPEC: OpSpec = op(
     "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
      Interpolate landmarks on CUDA, then apply optional world-space corrections. \
      The registration receipt gives cuda.device and cuda.samples, resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
-     Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
+     Use anatomy_trace for later maps. Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
     &[
         CHARACTER,
         PATH,
@@ -53,7 +54,7 @@ pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
     .apply(frames::sync)
     .recapture(frames::capture);
 
-type Point = [f64; 3];
+type Point = [f32; 3];
 type Values = BTreeMap<String, f64>;
 
 #[derive(Deserialize)]
@@ -63,7 +64,7 @@ struct Fit {
     probe_m: f64,
     support_m: Option<f64>,
     #[serde(default)]
-    controls: BTreeMap<String, Vec<(usize, Point)>>,
+    controls: BTreeMap<String, Vec<(usize, [f64; 3])>>,
     #[serde(default)]
     paths: BTreeMap<String, Vec<Point>>,
     #[serde(default)]
@@ -140,6 +141,22 @@ impl Map {
         })
     }
 
+    fn sample(&self, points: &mut [Point]) -> Result<Samples, Error> {
+        let mut samples = map_points(&self.spline, points).map_err(input)?;
+        if !self.field.terms.is_empty() {
+            let adjust = self.field.ambient();
+            let field = |q: DVec3| adjust(q.as_vec3()).as_dvec3();
+            for (x, det) in &mut samples.mapped {
+                *det *= jacobian(&field, *x, self.fit.probe_m).determinant();
+                *x = field(*x);
+            }
+        }
+        for (p, (mapped, _)) in points.iter_mut().zip(&samples.mapped) {
+            *p = mapped.as_vec3().to_array();
+        }
+        Ok(samples)
+    }
+
     fn function(&self) -> impl Fn(DVec3) -> DVec3 + '_ {
         let adjust = self.field.ambient();
         move |p| {
@@ -190,40 +207,17 @@ fn transform(tree: &PartTree, path: &SemanticPath, registration: &Map) -> Result
     let mut folded = Vec::new();
     let ids = mesh.point_keys();
     let count = ids.len();
-    let mut positions = Vec::with_capacity(mesh.positions.len());
-    let samples = kata_anatomy::registration::map_points(&registration.spline, &mesh.positions).map_err(input)?;
-    let adjust = registration.field.ambient();
-    let field = |q: DVec3| adjust(q.as_vec3()).as_dvec3();
-    for (i, (mut x, mut det)) in samples.mapped.into_iter().enumerate() {
-        if !registration.field.terms.is_empty() {
-            det *= jacobian(&field, x, fit.probe_m).determinant();
-            x = field(x);
-        }
+    let mut positions = mesh.positions.to_vec();
+    positions.extend(trace::points(fit));
+    let samples = registration.sample(&mut positions)?;
+    for (&id, &(_, det)) in ids.iter().zip(&samples.mapped) {
         minimum = minimum.min(det);
         if det <= 0. {
-            folded.push(ids[i]);
+            folded.push(id);
         }
-        positions.push(x.as_vec3().to_array());
     }
-    let mut anchors_m = BTreeMap::new();
-    for (name, site) in &fit.anchors {
-        let point = match site {
-            Site::World(p) => map((*p).into()).to_array(),
-            Site::Vertex { point_id } => {
-                let i = ids
-                    .iter()
-                    .position(|v| v == point_id)
-                    .ok_or_else(|| input(format!("missing anchor point ID {point_id}")))?;
-                positions[i].map(f64::from)
-            }
-        };
-        anchors_m.insert(name, point);
-    }
-    let paths_m: BTreeMap<_, Vec<_>> = fit
-        .paths
-        .iter()
-        .map(|(name, row)| (name, row.iter().map(|&p| map(p.into()).to_array()).collect()))
-        .collect();
+    let (anchors_m, paths_m) = trace::collect(fit, &ids, &positions[..count], &positions[count..])?;
+    positions.truncate(count);
     let targets_m: Vec<_> = fit.pairs.iter().map(|p| p.target).collect();
     let residual_m: Vec<_> = fit
         .pairs

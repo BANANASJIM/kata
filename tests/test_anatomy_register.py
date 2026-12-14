@@ -290,3 +290,52 @@ def test_compact_registration_interpolates_overlapping_sites() -> None:
         kata.anatomy_basis({**trial, "support_m": 0}, POINTS, [])
     with pytest.raises(kata.KataError, match="distinct"):
         kata.anatomy_register(atlas(), "bones", {**trial, "pairs": trial["pairs"] * 2})
+
+
+def test_trace_uses_the_selected_sites_through_later_maps(tmp_path: Path) -> None:
+    model = fit(POINTS)
+    model["paths"]["empty"] = []
+    model["controls"] = {"move": [[i, SHIFT.tolist()] for i in range(len(POINTS))]}
+    first = kata.anatomy_register(atlas(), "bones", model, values={"move": 1.0})
+    both = kata.anatomy_register(first, "bones", fit(POINTS @ ROTATION.T))
+    a, b = [row["step"] for row in kata.recipe(both, "bones")["steps"][-2:]]
+    both.save(tmp_path / "sites.glb")
+    loaded = kata.load(tmp_path / "sites.glb")[0]
+    traced = kata.anatomy_trace(loaded, "bones", a)
+    expected = (POINTS + SHIFT) @ ROTATION.T
+    assert traced["steps"] == [a, b]
+    assert not traced["unmapped"]
+    assert not traced["frozen"]
+    assert traced["paths_m"]["empty"] == []
+    np.testing.assert_allclose(traced["paths_m"]["flexor"], expected[:2], atol=1e-6)
+    np.testing.assert_allclose(traced["anchors_m"]["joint"], expected[1], atol=1e-6)
+    np.testing.assert_allclose(traced["anchors_m"]["tip"], expected[-1], atol=1e-6)
+    late = kata.anatomy_trace(loaded, "bones", b)
+    np.testing.assert_allclose(late["paths_m"]["flexor"], POINTS[:2] @ ROTATION.T, atol=1e-6)
+    changed = kata.revise(loaded, "bones", a, {"values": {"move": 0.5}})
+    now = kata.anatomy_trace(changed, "bones", a)
+    np.testing.assert_allclose(now["paths_m"]["flexor"], changed.part("bones").positions[:2], atol=1e-6)
+    assert kata.anatomy_trace(kata.revise(changed, "bones", b, freeze=True), "bones", a)["frozen"] == [b]
+
+
+def test_trace_applies_follower_overrides_and_marks_edits() -> None:
+    shell = atlas().part("bones")
+    c = atlas().with_part("shell", shell)
+    model = fit(POINTS)
+    model["support_m"] = 0.5
+    model["pairs"] = [model["pairs"][0]]
+    model["controls"] = {"shift": [[0, [1, 0, 0]]]}
+    model["field"] = {"terms": [{"at": {"point": [1, 0, 0]}, "extent": 0.5, "falloff": [0, 1], "move": [0, 0.1, 0]}]}
+    driver = kata.anatomy_register(c, "bones", model)
+    first = kata.anatomy_register(driver, "shell", fit(POINTS))
+    a = kata.recipe(first, "shell")["steps"][-1]["step"]
+    source = kata.recipe(first, "bones")["steps"][-1]["step"]
+    mapped = kata.anatomy_follow(first, "shell", "bones", source, values={"shift": 0.2})
+    skin = mapped.part("shell")
+    moved = mapped.value.with_part("shell", skin.replace(positions=skin.positions + SHIFT))
+    trace = kata.anatomy_trace(moved, "shell", a)
+    np.testing.assert_allclose(trace["paths_m"]["flexor"], [[0.2, 0, 0], [1, 0.1, 0]], atol=1e-6)
+    np.testing.assert_allclose(trace["anchors_m"]["tip"], POINTS[-1] + SHIFT, atol=1e-6)
+    assert trace["unmapped"] == [kata.recipe(moved, "shell")["steps"][-1]["step"]]
+    with pytest.raises(kata.KataError, match="select an anatomy_register"):
+        kata.anatomy_trace(mapped, "shell", trace["steps"][-1])
