@@ -1181,7 +1181,7 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let rig = kata_ops::measure::face_rig(json_flag(flags, "rig")?)?;
+    let rig = json_flag(flags, "rig")?;
     let size = json_flag(flags, "size")?;
     let backend = named(flags, "backend")?;
     let recipe = |text: &str| {
@@ -1195,7 +1195,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
         "face measure" => Ok(domain::face::measure(
             tree,
             json_flag(flags, "expressions")?.as_ref(),
-            &rig,
+            rig,
         )?),
         "face sheet" => {
             let views: Option<Vec<Value>> = json_flag(flags, "views")?;
@@ -1217,7 +1217,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 size,
                 backend,
             };
-            let (png, cells) = domain::face::sheet(tree, &request, &rig)?;
+            let (png, cells) = domain::face::sheet(tree, &request, &kata_ops::measure::face_rig(rig)?)?;
             write(files[1], &png)?;
             Ok(cells)
         }
@@ -1240,7 +1240,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 size,
                 backend,
             };
-            let (png, report) = domain::face::compare(tree, &request, &rig)?;
+            let (png, report) = domain::face::compare(tree, &request, &kata_ops::measure::face_rig(rig)?)?;
             match (png, flags.get("png")) {
                 (Some(png), Some(file)) => write(file, &png)?,
                 (None, Some(_)) => {

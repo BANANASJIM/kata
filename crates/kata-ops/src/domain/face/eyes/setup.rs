@@ -1,0 +1,108 @@
+use std::sync::Arc;
+
+use glam::DVec3;
+use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step};
+use serde_json::{Value, json};
+
+use super::{
+    binding,
+    data::{Data, data},
+    frame::Eye,
+    gaze, motion, opening, rim,
+};
+use crate::recipe::{
+    edit,
+    replay::{self, Ran, Replay, Replayed},
+};
+use crate::spec::{CHARACTER, op};
+use crate::{Args, Error, Out, Receipt, parse, part};
+
+pub(in crate::domain::face) const RIG: OpSpec = op(
+    "eye_rig",
+    "Fit the marked lid arcs, install pivots and lid expressions, and record one shared design on the face. \
+     Repeating this op revises that step and its dependent layers. The receipt includes the two directed \
+     structure curves of each eye, keyed by stable point ID, in meters. An upstream curve_bind on a lid \
+     drives that opening and takes precedence over shared contour and depth offsets.",
+    &[CHARACTER, super::FACE, super::DESIGN],
+    &["<face>/*", "skeleton/*", "mapping/*"],
+)
+.returns(EDIT_TY)
+.errors(&["invalid_input", "unknown_part", "bundled_data"])
+.examples(&["rig = kata.eye_rig(head, design={'ball_depth': 0.52})"]);
+
+fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let data = data()?;
+    let d = data.resolve(Some(&step.params["design"]))?;
+    let mut mesh = tree.parts[path].clone();
+    let openings = opening::openings(&mesh)?;
+    let drivers = rim::drivers(&mesh, &openings)?;
+    motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
+    let notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
+    Ok(Ran {
+        mesh,
+        notes,
+        params: Some(json!({"design":d})),
+    })
+}
+
+fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Error> {
+    let data = data()?;
+    let d = data.resolve(Some(&step.params["design"]))?;
+    let mesh = &tree.parts[path];
+    let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let openings = opening::openings(mesh)?;
+    let centers = std::array::from_fn(|i| {
+        let eye = Eye::new(&positions, &[], &openings[i], &d, &data);
+        eye.center + eye.scale * eye.pivot()
+    });
+    gaze::pivots(tree, &data, centers, d.toe_out)?;
+    let head = super::joint(tree, &data.joints.fixed)?;
+    let face = tree.parts.get_mut(path).expect("fitted face");
+    if face.joints.is_none() {
+        face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
+        face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
+    }
+    binding::face(tree, path, &data);
+    Ok(())
+}
+
+pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay::new(RIG.name, rebuild).apply(sync);
+
+pub(super) fn install(
+    tree: &PartTree,
+    face: &str,
+    design: Option<&Value>,
+    data: &Data,
+) -> Result<(PartTree, Replayed), Error> {
+    let mesh = part(tree, face)?;
+    let mut report = Replayed::default();
+    if let Some((i, step)) = mesh.recipe.iter().enumerate().find(|(_, step)| step.op == RIG.name) {
+        if let Some(patch) = design {
+            let (work, changes, _) = replay::revise(tree, face, &step.name(i), &json!({"design":patch}), None)?;
+            return Ok((work, changes));
+        }
+        return Ok((tree.clone(), report));
+    }
+    let key = parse(face)?;
+    let mut work = tree.clone();
+    edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
+    let step = Step::new(RIG.name, json!({"design":data.resolve(design)?}));
+    let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
+    Ok((work, report))
+}
+
+pub(in crate::domain::face) fn run_rig(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let data = data()?;
+    let face = args.str_opt("face")?.unwrap_or(&data.face);
+    let design = args.json_opt("design")?;
+    let (work, report) = install(tree, face, design.as_ref(), &data)?;
+    let mesh = part(&work, face)?;
+    let pair = opening::openings(mesh)?;
+    let mut receipt = Receipt::new(RIG.name, tree, &work)
+        .with("curves", rim::describe(mesh, &pair))
+        .with("bound_rims", rim::drivers(mesh, &pair)?)
+        .with("design", &mesh.params(RIG.name).expect("installed")["design"]);
+    report.annotate(&mut receipt);
+    Ok(Out::edit(receipt.into_edit(work)))
+}

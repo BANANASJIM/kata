@@ -1,0 +1,101 @@
+import numpy as np
+import pytest
+
+import kata
+from tests.synthetic import face, skeleton
+
+
+@pytest.mark.parametrize("head_only", [False, True])
+def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only: bool) -> None:
+    base = kata.head_surface(kata.Character(), "head.face").value
+    if head_only:
+        base = base.with_skeleton(skeleton({"skull": (None, [0.0, 1.35, -0.02])})).with_mapping(
+            {"bones": {"head": "skull"}}
+        )
+    built = kata.eye_layers(base, design={"toe_out": 7.0})
+    rig = built.skeleton
+    assert rig is not None
+    assert rig.names == ["skull" if head_only else "head", "eye.L", "eye.R"]
+    np.testing.assert_array_equal(rig.parents, [-1, 0, 0])
+    rest = kata.world_matrices(built)
+    np.testing.assert_allclose(rest @ rig.inverse_binds, np.tile(np.eye(4), (3, 1, 1)), atol=1e-6)
+    assert kata.eye_gaze(built)["bones"] == {}
+    np.testing.assert_allclose(np.degrees(np.arctan2(rest[1:, 0, 2], rest[1:, 2, 2])), [7, -7], atol=1e-5)
+
+    target = rest[1:, :3, 3].mean(axis=0) + np.array([0.0, 0.06, 0.4])
+    iris = built.part("eye.iris")
+    for blink in (0.0, 0.25):
+        aimed = kata.pose(built, kata.eye_gaze(built, target=target.tolist(), blink=blink))
+        points = kata.evaluate(aimed)["eye.iris"]
+        for side, center in zip(("L", "R"), rest[1:, :3, 3], strict=True):
+            tri, bary = iris.landmarks[f"eye.{side}.iris.center"]
+            pole = np.asarray(bary) @ points[iris.indices[tri]]
+            ray = (target - center) / np.linalg.norm(target - center)
+            assert (pole - center) @ ray > 0
+            np.testing.assert_allclose(np.cross(pole - center, ray), 0, atol=1e-6)
+
+    pose = kata.eye_gaze(built, yaw=10, pitch=-5)
+    turned = kata.world_matrices(kata.pose(built, pose))
+    np.testing.assert_allclose(np.degrees(np.arctan2(turned[1:, 0, 2], turned[1:, 2, 2])), [17, 3], atol=1e-5)
+    np.testing.assert_allclose(np.degrees(np.arcsin(turned[1:, 1, 2])), [-5, -5], atol=1e-5)
+
+
+def test_mapped_eye_pivots_preserve_skin_and_child_frames_under_a_turned_head() -> None:
+    base = kata.append_chains(face(), "eye.L", [[("helper", [0.05, 1.41, 0.05])]])
+    base = kata.rename_joints(base, {"head": "skull", "eye.L": "left", "eye.R": "right"})
+    rig = base.skeleton
+    assert rig is not None
+    rotations = rig.rotations.copy()
+    rotations[0] = [0.0, np.sin(0.1), 0.0, np.cos(0.1)]
+    source = base.with_skeleton(rig.replace(rotations=rotations))
+    before = kata.world_matrices(source)
+    built = kata.eye_layers(source, design={"toe_out": 4.5})
+    after = kata.world_matrices(built)
+    assert built.skeleton is not None
+    assert built.skeleton.names == rig.names
+    np.testing.assert_allclose(after[[0, 3]], before[[0, 3]], atol=1e-6)
+    np.testing.assert_allclose(after @ built.skeleton.inverse_binds, before @ rig.inverse_binds, atol=1e-6)
+
+    target = [0.11, 1.52, 0.58]
+    pose = kata.eye_gaze(built, target=target)
+    assert set(pose["bones"]) == {"eye.L", "eye.R"}
+    aimed = kata.world_matrices(kata.pose(built, pose))[1:3]
+    expected = target - aimed[:, :3, 3]
+    expected /= np.linalg.norm(expected, axis=1, keepdims=True)
+    np.testing.assert_allclose(aimed[:, :3, 2], expected, atol=1e-6)
+
+
+def test_partial_blink_has_an_arc_and_scales_lid_follow() -> None:
+    built = kata.eye_layers(face())
+    up = kata.eye_gaze(built, pitch=10, blink=0.25)["expressions"]
+    assert up == pytest.approx({"eye.blink": 0.25, "eye.blink_arc": 0.75, "eye.look_up": 0.5, "eye.lower_lift": 0.5})
+    assert kata.eye_gaze(built, pitch=-15)["expressions"] == pytest.approx({"eye.look_down": 1.0})
+    assert kata.eye_gaze(built, pitch=10, blink=1)["expressions"] == {"eye.blink": 1.0}
+
+
+def test_gaze_rejects_ambiguous_inputs() -> None:
+    built = kata.eye_layers(face())
+    with pytest.raises(ValueError, match="blink"):
+        kata.eye_gaze(built, blink=1.01)
+    with pytest.raises(ValueError, match="target"):
+        kata.eye_gaze(built, yaw=1.0, target=(0.0, 1.2, 1.0))
+    with pytest.raises(ValueError, match="pivot"):
+        kata.eye_gaze(built, target=kata.world_matrices(built)[1, :3, 3].tolist())
+
+
+def test_canonical_joint_names_also_work_without_a_mapping() -> None:
+    base = face().with_mapping({})
+    pose = kata.eye_gaze(base, yaw=5)
+    assert set(pose["joints"]) == {"eye.L", "eye.R"}
+    turned = kata.world_matrices(kata.pose(base, pose))
+    np.testing.assert_allclose(np.degrees(np.arctan2(turned[1:, 0, 2], turned[1:, 2, 2])), [5, 5], atol=1e-5)
+
+
+def test_nonuniform_parent_scale_cannot_silently_shear_the_rest_skin() -> None:
+    base = face()
+    rig = base.skeleton
+    assert rig is not None
+    scales = rig.scales.copy()
+    scales[0] = [2.0, 1.0, 0.5]
+    with pytest.raises(ValueError, match="shear"):
+        kata.eye_layers(base.with_skeleton(rig.replace(scales=scales)), design={"toe_out": 7.0})

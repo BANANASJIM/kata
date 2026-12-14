@@ -1,43 +1,100 @@
-from dataclasses import asdict
-
 import numpy as np
 import pytest
 
 import kata
-from kata import eyes
 from tests.synthetic import face
 
-ROLES = ("iris", "pupil", "highlight", "sclera", "lid", "lid_shadow", "lashes", "line")
-DESIGN = eyes.Design(glints=(eyes.Glint(), eyes.Glint(0.55, -0.4, 0.04, 0.05)), lower_wing=0.03)
-FOLLOWERS = ("sclera", "lid", "lid_shadow", "lashes", "line")
+FACE = "head.face"
+OPTICS = ("cornea", "iris", "pupil", "highlight", "sclera")
+FOLLOWERS = ("lid", "lid_shadow", "lashes", "line")
 
 
-def op_design(design: eyes.Design) -> dict[str, object]:
-    fitted = {"contour", "socket_depth", "outer_depth", "blink_arc", "lower_lift", "brow_reveal"}
-    return {key: value for key, value in asdict(design).items() if key not in fitted}
+def test_optics_and_lids_share_bindings_with_their_drivers() -> None:
+    built = kata.eye_layers(face(), design={"lower_wing": 0.03})
+    for role in (*OPTICS, *FOLLOWERS):
+        layer = built.part(f"eye.{role}")
+        assert layer.uvs is not None
+        assert layer.weights is not None
+        assert layer.joints is not None
+        assert np.isfinite(layer.positions).all()
+        np.testing.assert_allclose(layer.weights.sum(axis=1), 1, atol=1e-6)
+        assert np.min(layer.weights) >= 0
+        assert set(layer.regions) == {f"eye.L.{role}", f"eye.R.{role}"}
+        if role in OPTICS:
+            assert "retract.L" in layer.morphs
+            assert "retract.R" in layer.morphs
+        else:
+            assert {"eye.blink", "eye.look_down", "eye.look_up"}.issubset(layer.morphs)
+    for bindings in built.mapping["expressions"].values():
+        assert len(bindings) == len({(b["part"], b["morph"]) for b in bindings})
+    assert "eye.pupil_small" in built.mapping["expressions"]
 
 
-@pytest.mark.parametrize("role", ROLES)
-def test_the_op_matches_the_python_constructor(role: str) -> None:
-    base = face()
-    old = eyes.build(base, DESIGN).part(f"eye.{role}")
-    new = kata.eye_layers(base, design=op_design(DESIGN)).part(f"eye.{role}")
-    assert new.uvs is not None
-    assert old.uvs is not None
-    assert new.weights is not None
-    assert old.weights is not None
-    assert new.positions.shape == old.positions.shape
-    np.testing.assert_array_equal(new.indices, old.indices)
-    np.testing.assert_allclose(new.positions, old.positions, atol=1e-6)
-    np.testing.assert_allclose(new.uvs, old.uvs, atol=1e-6)
-    np.testing.assert_array_equal(new.joints, old.joints)
-    np.testing.assert_allclose(new.weights, old.weights, atol=1e-6)
-    assert new.regions.keys() == old.regions.keys()
-    assert new.material == old.material
-    for name in new.morphs:
-        np.testing.assert_allclose(new.morphs[name].positions, old.morphs[name].positions, atol=1e-6)
-    if role in FOLLOWERS:
-        assert set(new.morphs) == set(old.morphs)
+def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
+    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
+    iris = built.part("eye.iris")
+    center = iris.positions[0]
+    cornea = built.part("eye.cornea")
+    assert center[2] < built.part("eye.pupil").positions[0, 2] < cornea.positions[0, 2]
+    n = len(iris.positions) // 2
+    fan = iris.indices[iris.indices[:, 0] == 0]
+    steps = len(fan)
+    assert center[2] < iris.positions[n - steps : n, 2].mean()
+    assert cornea.positions[0, 2] > cornea.positions[n - steps : n, 2].mean()
+    for yaw in (0, 15, -15):
+        posed = kata.pose(built, kata.eye_gaze(built, yaw=yaw, pitch=8, blink=0.25))
+        xyz = kata.evaluate(posed)
+        for role in ["eye.iris", "eye.cornea"]:
+            np.testing.assert_allclose(xyz[role][n - steps : n], xyz["eye.sclera"][:steps], atol=1e-7)
+
+
+def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    built = kata.eye_layers(head)
+    assert kata.face_measure(built)["unclosed"] == []
+    assert kata.face_measure(built)["eyes"]["L"]["sclera_band_down"] == 0
+    design = {"socket_depth": 0.03, "ball_depth": 0.43, "lid_follow": {"upper": 0.0}, "iris_width": 0.55}
+    revised = kata.revise(built, FACE, "eye_rig#1", {"design": design})
+    fresh = kata.eye_layers(head, design=design)
+    assert revised.receipt["orphans"] == 0
+    assert kata.face_measure(revised)["eyes"]["L"]["sclera_band_down"] > 0
+    np.testing.assert_allclose(kata.world_matrices(revised), kata.world_matrices(fresh), atol=1e-7)
+    pose = kata.eye_gaze(fresh, pitch=-15)
+    a, b = [kata.evaluate(kata.pose(c, pose)) for c in (revised, fresh)]
+    for part, points in a.items():
+        np.testing.assert_allclose(points, b[part], atol=1e-7)
+    for name, binds in revised.mapping["expressions"].items():
+        assert len(binds) == len(fresh.mapping["expressions"][name])
+
+
+def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_edits() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    ring = head.receipt["rings"]["eye.L"][-1]
+    mesh = head.part(FACE)
+    points = kata.subd_evaluate(mesh, 1)[0].positions[ring].tolist()
+    fit = kata.curve_fit(points, [str(v) for v in ring], closed=True)
+    settings = {"marks": {"inner": 0, "outer": len(ring) // 2}, "pins": ["inner", "outer"], "t": fit["t"]}
+    bound = kata.curve_bind(head, FACE, "rim.L", ring, fit["curve"], settings=settings)
+    built = kata.eye_layers(bound)
+    assert built.receipt["bound_rims"] == {"L": "rim.L"}
+    np.testing.assert_array_equal(built.part(FACE).positions[ring], bound.part(FACE).positions[ring])
+    lid = built.part("eye.lid")
+    xyz = lid.positions.copy()
+    xyz[3, 2] += 0.0001
+    edited = built.with_part("eye.lid", lid.replace(positions=xyz))
+    result = kata.revise(edited, FACE, "rim.L", {"divisions": 2})
+    assert not result.receipt["warnings"]
+    assert result.receipt["orphans"] == 0
+    assert result.receipt["constraints"][FACE + ":rim.L"]["groups"]["pins"]["violated"] == 0
+    assert kata.face_measure(result)["unclosed"] == []
+    dense = result.part("eye.lid")
+    assert len(dense.positions) > len(lid.positions)
+    at = np.flatnonzero(dense.point_ids == lid.point_ids[3]).item()
+    plain = kata.revise(built, FACE, "rim.L", {"divisions": 2})
+    assert np.linalg.norm(dense.positions[at] - plain.part("eye.lid").positions[at]) == pytest.approx(0.0001, rel=0.01)
+    arc = built.receipt["curves"]["eye.L.upper"]
+    start, end = kata.curve_sample(arc, t=[0, 1])["samples"]
+    assert start["point"][0] < end["point"][0]
 
 
 def test_a_revised_design_keeps_a_hand_edit_on_the_layer() -> None:
@@ -69,3 +126,37 @@ def test_bad_input_is_named() -> None:
     marks = {k: v for k, v in head.landmarks.items() if k != "eye.L.outer"}
     with pytest.raises(ValueError, match=r"eye\.L\.outer"):
         kata.eye_layers(base.with_part("head.face", head.replace(landmarks=marks)))
+
+
+def test_half_closure_replaces_the_previous_face_binding() -> None:
+    built = kata.eye_layers(face())
+    half = kata.pose(built, {"name": "half", "expressions": {"eye.half": 1}})
+    mixed = kata.pose(built, kata.eye_gaze(built, blink=0.5))
+    expected = kata.evaluate(mixed)
+    for path, points in kata.evaluate(half).items():
+        np.testing.assert_allclose(points, expected[path], atol=1e-7)
+
+
+def test_new_head_bone_moves_the_skin_and_lids_together() -> None:
+    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
+    posed = kata.pose(built, {"name": "turn", "bones": {"head": {"axis": [0, 1, 0], "degrees": 35}}})
+    xyz = kata.evaluate(posed)
+    assert not np.allclose(xyz[FACE], built.part(FACE).positions)
+    for curve in ["eye.L.upper", "eye.R.lower"]:
+        arc = built.receipt["curves"][curve]
+        key = int(arc["order"][0])
+        index = np.flatnonzero(built.part(FACE).point_ids == key).item()
+        assert np.linalg.norm(xyz["eye.lid"] - xyz[FACE][index], axis=1).min() < 1e-7
+
+
+def test_invalid_optical_frame_names_the_dimension() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    for name, invalid in [
+        ("toe_out", 90),
+        ("ball_depth", 0.01),
+        ("ball_flatten", 1.01),
+        ("iris_recess", -0.1),
+        ("lid_follow", {"lower": -1.0}),
+    ]:
+        with pytest.raises(ValueError, match=name):
+            kata.eye_rig(head, design={name: invalid})

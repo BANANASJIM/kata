@@ -47,7 +47,7 @@ impl Face<'_> {
                     for (at, basis) in weights.iter().enumerate() {
                         let influences = ids.iter().zip(basis).flat_map(|(&id, &w)| {
                             let (joints, mass) = self.skin(id).unwrap_or_default();
-                            (0..4).map(move |c| (joints[c], (w * f64::from(mass[c])) as f32))
+                            (0..4).map(move |c| (joints[c], (w.max(0.) * f64::from(mass[c])) as f32))
                         });
                         let packed = pack_row(influences, 4).expect("a limit of four");
                         (rows.joints[start + at], rows.weights[start + at]) = (packed.joints, packed.weights);
@@ -92,7 +92,7 @@ pub(super) fn part(
     let source = Face(face);
     for (side, joint, patches) in eyes {
         let first = count(indices.len())?;
-        if moving {
+        if moving && role != "sclera" {
             landmarks.insert(
                 format!("eye.{side}.{role}.center"),
                 Anchor {

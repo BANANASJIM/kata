@@ -57,7 +57,10 @@ __all__ = [
     "export_preview",
     "expression_bind",
     "expression_check",
+    "eye_fit",
+    "eye_gaze",
     "eye_layers",
+    "eye_rig",
     "face_compare",
     "face_gap",
     "face_measure",
@@ -529,6 +532,25 @@ def head_surface_spec() -> dict[str, Any]: ...
 def head_surface(
     character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any] | None = None
 ) -> Edit: ...
+def eye_fit(
+    upper: Sequence[Sequence[float]],
+    lower: Sequence[Sequence[float]],
+    *,
+    iris: Sequence[float] | None = None,
+    pupil: Sequence[float] | None = None,
+    glints: Sequence[Sequence[float]] | None = None,
+    profile: Mapping[str, Any] | None = None,
+    prior: Mapping[str, Any] | None = None,
+) -> dict[str, Any]: ...
+def eye_rig(character: Character, *, face: str | None = None, design: Mapping[str, Any] | None = None) -> Edit: ...
+def eye_gaze(
+    character: Character,
+    *,
+    yaw: float = 0.0,
+    pitch: float = 0.0,
+    blink: float = 0.0,
+    target: Sequence[float] | None = None,
+) -> dict[str, Any]: ...
 def eye_layers(
     character: Character,
     *,

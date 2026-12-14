@@ -8,13 +8,24 @@
 )]
 //! Layered eyes: iris, pupil, highlights, sclera, lids and lashes, each a part that follows the face.
 mod assemble;
+mod ball;
+mod binding;
 mod data;
+mod fit;
 mod frame;
+mod gaze;
 mod ink;
 mod layers;
 mod math;
+pub(super) mod measure;
+mod motion;
 mod opening;
 mod patch;
+mod rim;
+mod setup;
+pub(super) use fit::{FIT, run_fit};
+pub(super) use gaze::{GAZE, run_gaze};
+pub(super) use setup::{RIG, RIG_REPLAY, run_rig};
 #[cfg(test)]
 mod tests;
 
@@ -25,17 +36,32 @@ use kata_model::{ChannelValue, EDIT_TY, Material, Mesh, OpSpec, PartTree, Pbr, S
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::recipe::replay::{self, Ran, Replay};
+use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::recipe::{defaults_used, flatten, stamp};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, with_material};
 use data::{Data, data};
 
+const FACE: kata_model::Param = param("face", "The head face part. None uses the bundled path.")
+    .of(Ty::Str)
+    .optional()
+    .keyword();
+const DESIGN: kata_model::Param = param(
+    "design",
+    "Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
+    toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
+    Trace contour.upper and lower inner to outer about the opening center, +Y up. Glints use iris radii.",
+)
+.of(Ty::Object("EyeDesign"))
+.defaults(design_defaults)
+.optional()
+.keyword();
+
 pub(super) const SPEC: OpSpec = op(
     "eye_layers",
-    "Generate the eye layers of both eyes from the openings of the head face: iris, pupil and highlights \
-     (rotating with the eye joints), sclera, lid wall and lid shadow, lashes and fold line (following the \
-     head). Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
+    "Install eye_rig and generate paired layers from the face openings. Iris, pupil, cornea and highlights \
+     rotate with the eye joints. Sclera blends into the socket. The lids, lashes, shadows and fold follow the \
+     head. Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
      and the face's morphs carried over, and the material eyes.<layer>. The openings come from the \
      face's eye.<side>.inner and outer corner landmarks on its open boundary. The step reads the face, so \
      revising the head rebuilds the layers and keeps hand edits",
@@ -48,24 +74,14 @@ pub(super) const SPEC: OpSpec = op(
         .of(Ty::Str)
         .optional()
         .keyword(),
-        param("face", "the head face part; None is the bundled one")
-            .of(Ty::Str)
-            .optional()
-            .keyword(),
-        param(
-            "design",
-            "sparse overrides of the bundled eye design: sizes and offsets in opening widths, positive depth \
-             recedes, glints a list of {x, y, rx, ry} in iris radii. The recipe stores the resolved design",
-        )
-        .of(Ty::Object("EyeDesign"))
-        .defaults(design_defaults)
-        .optional()
-        .keyword()
-        .unit("opening widths"),
+        FACE,
+        DESIGN,
         param(
             "groups",
-            "optics (iris, pupil, highlight), socket (sclera, lid, lid_shadow) and ink (lashes, line) to \
-             generate; None is all. Existing parts of a chosen group the design no longer makes are removed",
+            "optics (iris, pupil, cornea, highlight), socket (sclera, lid, lid_shadow) and ink (lashes, line) to \
+             generate. None rebuilds all groups and updates the shared rig. With an existing rig, a group \
+             override is local to its layers. Use eye_rig for shared changes. Existing parts of a chosen group \
+             the design no longer makes are removed",
         )
         .of(Ty::List(&Ty::Choice(&["optics", "socket", "ink"])))
         .optional()
@@ -78,7 +94,13 @@ pub(super) const SPEC: OpSpec = op(
         .optional()
         .keyword(),
     ],
-    &["<prefix>.<layer>/*", "materials/*"],
+    &[
+        "<face>/*",
+        "<prefix>.<layer>/*",
+        "materials/*",
+        "skeleton/*",
+        "mapping/*",
+    ],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
@@ -152,11 +174,7 @@ fn material(tree: &PartTree, data: &Data, role: &str, source: Option<&String>, r
     Ok(material)
 }
 
-fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value), Error> {
-    let data = data()?;
-    let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
-    let face_path = request.face.as_deref().unwrap_or(&data.face);
-    let design = data.resolve(request.design.as_ref())?;
+fn selected<'a>(data: &'a Data, request: &Request) -> Result<(BTreeSet<String>, BTreeSet<&'a str>), Error> {
     let groups: BTreeSet<String> = request
         .groups
         .clone()
@@ -179,7 +197,34 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value), Err
     if let Some(unknown) = request.materials.keys().find(|r| !roles.contains(r.as_str())) {
         return Err(input(format!("unknown eye layer {unknown} for the chosen groups")));
     }
+
+    Ok((groups, roles))
+}
+
+fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Replayed), Error> {
+    let data = data()?;
+    let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
+    let face_path = request.face.as_deref().unwrap_or(&data.face);
+    let (groups, roles) = selected(&data, request)?;
+    let mut work = tree.clone();
+    for role in &roles {
+        let path = parse(&format!("{prefix}.{role}"))?;
+        work.parts.remove(&path);
+        binding::clear(&mut work, &path);
+    }
+    let prior = crate::part(tree, face_path)?.params(RIG.name);
+    let local = prior.is_some() && request.groups.is_some();
+    let (rigged, report) = setup::install(&work, face_path, request.design.as_ref().filter(|_| !local), &data)?;
+    let tree = &rigged;
     let face = crate::part(tree, face_path)?;
+    let mut shared = face.params(RIG.name).expect("installed")["design"].clone();
+    let overrides = if local {
+        request.design.clone().unwrap_or_else(|| json!({}))
+    } else {
+        json!({})
+    };
+    replay::merge(&mut shared, &overrides);
+    let design = data.resolve(Some(&shared))?;
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
     let built: Vec<_> = openings
@@ -187,9 +232,6 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value), Err
         .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, &data).layers(&groups))
         .collect();
     let mut work = tree.clone();
-    for role in &roles {
-        work.parts.remove(&parse(&format!("{prefix}.{role}"))?);
-    }
     let resolved = json!({
         "prefix": prefix,
         "face": face_path,
@@ -216,7 +258,21 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value), Err
         let mut mesh = assemble::part(face, role, data.moving.contains(role), &eyes, &name)?;
         let path: SemanticPath = parse(&format!("{prefix}.{role}"))?;
         let mut params = resolved.clone();
+        if data.moving.contains(role) {
+            motion::optics(
+                &mut mesh,
+                role,
+                &openings,
+                &data,
+                &design,
+                joint(tree, &data.joints.fixed)?,
+            );
+        }
+        params["design"] = overrides.clone();
         params["path"] = json!(path);
+        if role == "lid" {
+            rim::identify(&mut mesh, face, &openings);
+        }
         stamp(&mut mesh, SPEC.name, params);
         work = with_material(
             &work,
@@ -224,17 +280,27 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value), Err
             material(tree, &data, role, request.materials.get(role), design.lash_reveal)?,
         )?;
         work = insert_part(work, path.clone(), mesh)?;
+        binding::layer(&mut work, &path, &parse(face_path)?, &data);
         made.push(path);
     }
-    Ok((work, json!({"resolved": resolved, "parts": made})))
+    Ok((
+        work,
+        json!({"resolved": resolved, "parts": made,"curves":rim::describe(face,&openings),"bound_rims":rim::drivers(face,&openings)?}),
+        report,
+    ))
 }
 
 pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let request = Request::read(args)?;
-    let (edited, info) = generate(tree, &request)?;
+    let (edited, info, report) = generate(tree, &request)?;
     let given = json!({"design": request.design.as_ref().unwrap_or(&Value::Null)});
-    let mut receipt = Receipt::new(SPEC.name, tree, &edited).with("parts", &info["parts"]);
+    let mut receipt = Receipt::new(SPEC.name, tree, &edited)
+        .with("parts", &info["parts"])
+        .with("resolved", &info["resolved"])
+        .with("curves", &info["curves"])
+        .with("bound_rims", &info["bound_rims"]);
+    report.annotate(&mut receipt);
     flatten(
         "design",
         &defaults_used(&given["design"], &info["resolved"]["design"]),
@@ -244,8 +310,17 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    let request: Request = serde_json::from_value(step.params.clone()).map_err(input)?;
-    let (edited, _) = generate(tree, &request)?;
+    let mut request: Request = serde_json::from_value(step.params.clone()).map_err(input)?;
+    let data = data()?;
+    let group = data
+        .groups
+        .iter()
+        .find(|(_, roles)| roles.iter().any(|role| path.as_str().ends_with(&format!(".{role}"))))
+        .ok_or_else(|| input(format!("unknown eye layer {path}")))?
+        .0;
+    request.groups = Some(vec![group.clone()]);
+    request.materials.retain(|role, _| data.groups[group].contains(role));
+    let (edited, _, _) = generate(tree, &request)?;
     let mesh: Mesh = edited
         .parts
         .get(path)
@@ -254,6 +329,15 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     Ok(Ran::from(mesh))
 }
 
+fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<(), Error> {
+    let data = data()?;
+    let face = parse(step.params["face"].as_str().unwrap_or(&data.face))?;
+    binding::clear(tree, path);
+    binding::layer(tree, path, &face, &data);
+    Ok(())
+}
+
 pub(super) const REPLAY: Replay = Replay::new(SPEC.name, replay_layer)
     .start()
+    .apply(sync_layer)
     .reads(|step| replay::named(step, "/face"));

@@ -9,13 +9,14 @@ impl Eye<'_> {
         let d = self.d;
         let mut layers: Vec<(&str, Vec<Patch>)> = Vec::new();
         if groups.contains("socket") {
-            layers.push(("sclera", vec![self.socket(false)]));
-            layers.push(("lid", vec![self.socket(true)]));
+            layers.push(("sclera", vec![self.sclera()]));
+            layers.push(("lid", vec![self.wall()]));
             if d.lid_shadow != 0. {
                 layers.push(("lid_shadow", vec![self.shadow()]));
             }
         }
         if groups.contains("optics") {
+            layers.push(("cornea", vec![self.optics("cornea", None)]));
             layers.push(("iris", vec![self.optics("iris", None)]));
             layers.push(("pupil", vec![self.optics("pupil", None)]));
             if !d.glints.is_empty() {

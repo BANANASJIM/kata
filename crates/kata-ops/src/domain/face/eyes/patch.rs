@@ -18,6 +18,26 @@ pub(super) struct Patch {
 }
 
 impl Patch {
+    pub fn thicken(&mut self, depth: f64) {
+        let front: Vec<_> = self.xyz.iter().map(|p| p.as_vec3().to_array()).collect();
+        let loops = kata_lib::mesh::boundary_loops(&front, &self.triangles);
+        let n = index(front.len());
+        let back: Vec<_> = self.xyz.iter().map(|p| *p - DVec3::Z * depth).collect();
+        self.xyz.extend(back);
+        self.uv.extend_from_within(..);
+        let Follow::Curve { weights, .. } = &mut self.follow else {
+            unreachable!("a lash follows the lid")
+        };
+        weights.extend_from_within(..);
+        let triangles: Vec<_> = self.triangles.iter().map(|&[a, b, c]| [c + n, b + n, a + n]).collect();
+        self.triangles.extend(triangles);
+        for ring in loops {
+            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                self.triangles.extend([[b, a, a + n], [b, a + n, b + n]]);
+            }
+        }
+    }
+
     pub fn flip(&mut self) {
         for triangle in &mut self.triangles {
             triangle.reverse();

@@ -13,7 +13,7 @@ enum Edge {
     Fold,
 }
 
-/// A thread along one lid with its cubic B-spline basis over the lid's vertices.
+/// A thread along one lid with the structure curve basis over the lid's vertices.
 struct Ribbon {
     patch: Patch,
     columns: usize,
@@ -25,31 +25,6 @@ impl Ribbon {
     fn row(&self, row: usize) -> &[DVec3] {
         &self.patch.xyz[row * self.columns..(row + 1) * self.columns]
     }
-}
-
-fn spline(count: usize) -> Vec<Vec<f64>> {
-    let samples = 4 * count - 3;
-    let mut basis: Vec<Vec<f64>> = (0..samples)
-        .map(|s| {
-            let at = (count - 1) as f64 * s as f64 / (samples - 1) as f64;
-            let row: Vec<f64> = (0..count)
-                .map(|j| {
-                    let d = (at - j as f64).abs();
-                    if d < 1. {
-                        d.powi(2).mul_add(-6., 4.) + 3. * d.powi(3)
-                    } else {
-                        (2. - d).max(0.).powi(3)
-                    }
-                })
-                .collect();
-            let total: f64 = row.iter().sum();
-            row.iter().map(|w| w / total).collect()
-        })
-        .collect();
-    for (row, column) in [(0, 0), (samples - 1, count - 1)] {
-        basis[row] = (0..count).map(|j| f64::from(u8::from(j == column))).collect();
-    }
-    basis
 }
 
 fn combine(basis: &[f64], points: &[DVec3]) -> DVec3 {
@@ -93,7 +68,9 @@ impl Eye<'_> {
         let lower = edge == Edge::Lower;
         let ids = if lower { &self.o.lower } else { &self.o.upper };
         let points: Vec<DVec3> = ids.iter().map(|&v| self.xyz[v]).collect();
-        let mut basis = spline(ids.len());
+        let spans = r.samples - 1;
+        let samples: Vec<_> = (0..=spans).map(|i| i as f64 / spans as f64).collect();
+        let mut basis = self.basis(ids, &samples);
         let mut arc: Vec<DVec3> = basis.iter().map(|row| combine(row, &points)).collect();
         if edge == Edge::Fold {
             let stop = (arc.len() as f64 * r.fold.keep).round_ties_even() as usize;
@@ -101,20 +78,7 @@ impl Eye<'_> {
             arc = arc[1..stop].to_vec();
             basis = basis[1..stop].to_vec();
         }
-        let span: Vec<f64> = arc.windows(2).map(|w| (w[1] - w[0]).truncate().length()).collect();
-        let total: f64 = span.iter().sum();
-        let mut t: Vec<f64> = std::iter::once(0.)
-            .chain(span.iter().scan(0., |sum, s| {
-                *sum += s;
-                Some(*sum / total)
-            }))
-            .collect();
-        if lower {
-            let first = t.partition_point(|&v| v < r.lower.trim).min(t.len() - 2);
-            arc.drain(..first);
-            basis.drain(..first);
-            t.drain(..first);
-        }
+        let t: Vec<_> = (0..arc.len()).map(|i| i as f64 / (arc.len() - 1) as f64).collect();
         let xy: Vec<DVec2> = arc.iter().map(|p| p.truncate()).collect();
         let cross: Vec<DVec2> = gradient(&xy)
             .iter()
@@ -136,6 +100,13 @@ impl Eye<'_> {
             }
         }
         self.drape(&mut rows, clearance);
+        if edge == Edge::Upper {
+            for (i, p) in rows.iter_mut().enumerate() {
+                let col = i % t.len();
+                let blend = (t[col] / r.corner).min(1.);
+                p.z = (arc[col].z + r.clearance.lower) * (1. - blend) + p.z * blend;
+            }
+        }
         let columns = t.len();
         if edge == Edge::Fold {
             // One smooth depth profile across the thread; a pointwise projection traces every facet of the brow.
@@ -180,7 +151,7 @@ impl Eye<'_> {
     fn wing(&self, ribbon: &Ribbon, lower: bool) -> Patch {
         let w = &self.t.wing;
         let size = if lower { self.d.lower_wing } else { self.d.wing };
-        let edge = ribbon.row(1);
+        let edge = ribbon.row(self.t.ribbon.rows.len() - 1);
         let Follow::Curve { ids, .. } = &ribbon.patch.follow else {
             unreachable!("a ribbon follows its curve")
         };
@@ -250,30 +221,7 @@ impl Eye<'_> {
         let u: Vec<f64> = (0..samples)
             .map(|i| s.margin + (1. - 2. * s.margin) * i as f64 / (samples - 1) as f64)
             .collect();
-        let hat = |chain: &[usize]| -> Vec<Vec<f64>> {
-            let length: Vec<f64> = chain
-                .windows(2)
-                .map(|w| (self.xyz[w[1]] - self.xyz[w[0]]).truncate().length())
-                .collect();
-            let total: f64 = length.iter().sum();
-            let t: Vec<f64> = std::iter::once(0.)
-                .chain(length.iter().scan(0., |sum, l| {
-                    *sum += l;
-                    Some(*sum / total)
-                }))
-                .collect();
-            u.iter()
-                .map(|&u| {
-                    let k = t.partition_point(|&v| v <= u).clamp(1, chain.len() - 1) - 1;
-                    let f = ((u - t[k]) / (t[k + 1] - t[k])).clamp(0., 1.);
-                    let mut row = vec![0.; chain.len()];
-                    row[k] = 1. - f;
-                    row[k + 1] = f;
-                    row
-                })
-                .collect()
-        };
-        let (top, bottom) = (hat(&self.o.upper), hat(&self.o.lower));
+        let (top, bottom) = (self.basis(&self.o.upper, &u), self.basis(&self.o.lower, &u));
         let ids: Vec<usize> = self.o.upper.iter().chain(&self.o.lower).copied().collect();
         let weights: Vec<Vec<f64>> = [0., self.d.lid_shadow]
             .iter()
@@ -314,11 +262,12 @@ impl Eye<'_> {
             let mut lower = self.ribbon(Edge::Lower);
             let (a, b) = (upper.columns, lower.columns);
             for row in 0..self.t.ribbon.rows.len() {
-                let (ia, ib) = (row * a + a - 1, row * b + b - 1);
-                let (p, q) = (upper.patch.xyz[ia], lower.patch.xyz[ib]);
-                let joint = ((p + q) / 2.).truncate().extend(p.z.max(q.z));
-                upper.patch.xyz[ia] = joint;
-                lower.patch.xyz[ib] = joint;
+                for (ia, ib) in [(row * a, row * b), (row * a + a - 1, row * b + b - 1)] {
+                    let (p, q) = (upper.patch.xyz[ia], lower.patch.xyz[ib]);
+                    let joint = ((p + q) / 2.).truncate().extend(p.z.max(q.z));
+                    upper.patch.xyz[ia] = joint;
+                    lower.patch.xyz[ib] = joint;
+                }
             }
             if self.d.lower_wing != 0. {
                 tail.push(self.wing(&lower, true));
@@ -334,6 +283,9 @@ impl Eye<'_> {
         }
         lashes.splice(0..0, [upper.patch]);
         lashes.extend(tail);
+        for patch in &mut lashes {
+            patch.thicken(self.d.lid_depth);
+        }
         result.insert("lashes", lashes);
         result
     }

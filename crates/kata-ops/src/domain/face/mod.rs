@@ -68,7 +68,13 @@ pub const MEASURE: OpSpec = crate::spec::op(
      outer eye corners), width, height, tilt in degrees (end above start), and opening (farthest point of the first \
      mark's interior from the second mark's line: the blink gap when closed), plus spans such as the inner eye gap; \
      meters, world space after skinning. unclosed lists closures whose opening is above the rig's closure, a \
-     fraction of the feature's neutral opening (ratio); missing lists expressions the character cannot pose",
+     fraction of the feature's neutral opening (ratio); missing lists expressions the character cannot pose. \
+     The bundled rig skips missing_features; an explicit rig is strict. For annotated eye boundaries, eyes \
+     reports rest geometry per side in horizontal opening widths, except *_m (meters), corner_recess and \
+     ball_depth (fractions of horizontal eye center spacing). sclera_band_down estimates the gap above the iris \
+     in opening widths at the configured downward pitch. upper_cover estimates the fraction of iris height \
+     above the upper rim at the iris center. far_near_45 is the projected R/L aperture width ratio \
+     from +45 degrees before occlusion",
     &[CHARACTER, EXPRESSIONS, FACE_RIG],
     &[],
 )
@@ -166,18 +172,60 @@ fn measured(tree: &PartTree, rig: &Rig, pose: &Pose) -> Result<Measures, Error> 
     kata_face::measure(rig, &posed, &kata_kernel::evaluate(&posed)).map_err(input)
 }
 
-pub fn measure(tree: &PartTree, expressions: Option<&BTreeMap<String, Expression>>, rig: &Rig) -> Result<Value, Error> {
+fn available(tree: &PartTree, rig: &mut Rig) -> Result<Vec<String>, Error> {
+    let face = rig.part(tree).map_err(input)?;
+    rig.features.retain(|_, f| {
+        f.marks
+            .iter()
+            .all(|m| !kata_kernel::spec::landmarks(face, m).is_empty())
+            && f.regions
+                .iter()
+                .all(|(path, region)| tree.parts.get(path).is_some_and(|p| p.regions.contains_key(region)))
+    });
+    let frames: Vec<_> = rig.features.keys().cloned().collect();
+    rig.features
+        .retain(|_, f| f.frame.as_ref().is_none_or(|k| frames.contains(k)));
+    let missing: Vec<_> = rig
+        .measured
+        .iter()
+        .filter(|k| !rig.features.contains_key(*k))
+        .cloned()
+        .collect();
+    rig.measured.retain(|k| rig.features.contains_key(k));
+    if rig.measured.is_empty() {
+        return Err(input("face has none of the bundled rig's marks or regions"));
+    }
+    rig.spans
+        .retain(|_, pair| pair.iter().all(|k| rig.features.contains_key(k)));
+    for features in rig.closures.values_mut() {
+        features.retain(|k| rig.features.contains_key(k));
+    }
+    Ok(missing)
+}
+
+pub fn measure(
+    tree: &PartTree,
+    expressions: Option<&BTreeMap<String, Expression>>,
+    explicit: Option<Rig>,
+) -> Result<Value, Error> {
+    let bundled = explicit.is_none();
+    let mut rig = face_rig(explicit)?;
+    let missing_features = if bundled {
+        available(tree, &mut rig)?
+    } else {
+        Vec::new()
+    };
     let expressions = expressions.unwrap_or(&rig.expressions);
     let mut out = serde_json::Map::new();
     let mut unclosed = Vec::new();
     let mut missing = Vec::new();
-    let neutral = measured(tree, rig, &Pose::default())?;
+    let neutral = measured(tree, &rig, &Pose::default())?;
     for (name, weights) in expressions {
         let Ok(pose) = crate::expression_pose(tree, name, weights) else {
             missing.push(name);
             continue;
         };
-        let measures = measured(tree, rig, &pose)?;
+        let measures = measured(tree, &rig, &pose)?;
         for feature in rig.closures.get(name).into_iter().flatten() {
             let opening = measures.features.get(feature).and_then(|m| m.opening);
             let open = neutral.features.get(feature).and_then(|m| m.opening);
@@ -188,7 +236,10 @@ pub fn measure(tree: &PartTree, expressions: Option<&BTreeMap<String, Expression
         }
         out.insert(name.clone(), json!(measures));
     }
-    Ok(json!({"expressions": out, "unclosed": unclosed, "missing": missing, "closure": rig.closure}))
+    let mut report = json!({"expressions": out, "unclosed": unclosed, "missing": missing, "closure": rig.closure});
+    report["missing_features"] = json!(missing_features);
+    eyes::measure::append(&mut report, tree, &rig)?;
+    Ok(report)
 }
 
 fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Error> {
@@ -494,8 +545,12 @@ fn run_recipe(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let expressions: Option<BTreeMap<String, Expression>> = args.json_opt("expressions")?;
-    let rig = face_rig(args.json_opt("rig")?)?;
-    measure(args.character("character")?, expressions.as_ref(), &rig).map(|report| crate::Out::json(&report))
+    measure(
+        args.character("character")?,
+        expressions.as_ref(),
+        args.json_opt("rig")?,
+    )
+    .map(|report| crate::Out::json(&report))
 }
 
 fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -539,11 +594,15 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(head::SHAPE.name, crate::recipe::replay::call)
             .start()
             .parameters(head::parameters),
+        eyes::RIG_REPLAY,
         eyes::REPLAY,
     ],
     ops: &[
         crate::Op::new(head::SPEC, head::run_spec),
         crate::Op::new(head::SHAPE, head::run_surface),
+        crate::Op::new(eyes::FIT, eyes::run_fit),
+        crate::Op::new(eyes::RIG, eyes::run_rig),
+        crate::Op::new(eyes::GAZE, eyes::run_gaze),
         crate::Op::new(eyes::SPEC, eyes::run),
         crate::Op::new(features::RECIPE, run_recipe),
         crate::Op::new(FACE, |_| Ok(crate::Out::Json(crate::measure::RIG.to_owned()))),

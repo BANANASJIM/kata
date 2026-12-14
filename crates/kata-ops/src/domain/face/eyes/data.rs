@@ -21,6 +21,7 @@ pub(super) struct Data {
     pub joints: Joints,
     pub design: Value,
     pub positive: Vec<String>,
+    pub motion: Motion,
     pub disk: Disk,
     pub socket: Socket,
     pub shadow: Shadow,
@@ -47,8 +48,6 @@ pub(super) struct Disk {
 #[derive(Deserialize)]
 pub(super) struct Socket {
     pub rows: usize,
-    pub core: f64,
-    pub axes: f64,
     pub floor: [f64; 2],
     pub uv: [f64; 2],
 }
@@ -75,7 +74,6 @@ pub(super) struct Start {
 
 #[derive(Deserialize)]
 pub(super) struct Lower {
-    pub trim: f64,
     pub scale: [f64; 4],
 }
 
@@ -95,6 +93,7 @@ pub(super) struct Clearance {
 
 #[derive(Deserialize)]
 pub(super) struct Ribbon {
+    pub samples: usize,
     pub taper: Taper,
     pub corner: f64,
     pub reach: f64,
@@ -142,10 +141,44 @@ pub(super) struct Glint {
     pub ry: f64,
 }
 
-/// Distances in opening widths; positive depth recedes.
+#[derive(Deserialize)]
+pub(super) struct Motion {
+    pub pitch: f64,
+    pub spread: f64,
+    pub closure: f64,
+    pub retract: f64,
+    pub pupil_small: f64,
+    pub half: f32,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Contour {
+    pub upper: Vec<[f64; 2]>,
+    pub lower: Vec<[f64; 2]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Follow {
+    pub upper: f64,
+    pub lower: f64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Design {
+    pub contour: Option<Contour>,
+    pub socket_depth: f64,
+    pub corner_recess: f64,
+    pub ball_depth: f64,
+    pub ball_flatten: f64,
+    pub iris_recess: f64,
+    pub lid_overhang: f64,
+    pub lid_follow: Follow,
+    pub toe_out: f64,
+    pub blink_arc: f64,
+    pub lower_lift: f64,
     pub sclera_depth: f64,
     pub sclera_bulge: f64,
     pub iris_width: f64,
@@ -179,18 +212,31 @@ impl Data {
         let mut merged = self.design.clone();
         match given {
             None | Some(Value::Null) => {}
-            Some(Value::Object(fields)) => merged
-                .as_object_mut()
-                .expect("bundled design")
-                .extend(fields.iter().map(|(k, v)| (k.clone(), v.clone()))),
+            Some(patch @ Value::Object(_)) => crate::recipe::replay::merge(&mut merged, patch),
             Some(_) => return Err(input("design is an object of eye dimensions")),
         }
         let design: Design = crate::from_json("design", &merged.to_string())?;
+        if let Some(contour) = &design.contour {
+            contour.validate()?;
+        }
+        if design.toe_out.abs() >= 90. {
+            return Err(input("toe_out must be between -90 and 90 degrees"));
+        }
+        if design.ball_flatten > 1.
+            || design.iris_recess < 0.
+            || design.glint_lift < 0.
+            || design.lid_follow.upper < 0.
+            || design.lid_follow.lower < 0.
+        {
+            return Err(input(
+                "use ball_flatten in (0,1] and nonnegative iris_recess, glint_lift and lid_follow",
+            ));
+        }
         let numbers = merged
             .as_object()
             .expect("bundled design")
             .iter()
-            .filter(|(name, _)| *name != "glints");
+            .filter(|(name, _)| !matches!(name.as_str(), "glints" | "contour" | "lid_follow"));
         for (name, value) in numbers {
             let number = value.as_f64().filter(|n| n.is_finite());
             if number.is_none_or(|n| n <= 0. && self.positive.contains(name)) {

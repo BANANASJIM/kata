@@ -1,0 +1,196 @@
+use super::{
+    data::{Data, Design},
+    frame::Eye,
+    opening::Opening,
+};
+use crate::Error;
+use glam::DVec3;
+use kata_model::{Mesh, Morph};
+use std::collections::BTreeMap;
+
+// Reuse the same closest segment for rest fitting and every expression. A rim vertex
+// gets its own displacement exactly, while the surrounding skin fades to rest.
+struct Influence {
+    vertex: usize,
+    a: usize,
+    b: usize,
+    t: f64,
+    weight: f64,
+}
+
+impl Eye<'_> {
+    fn field(&self) -> Vec<Influence> {
+        let ring = self.o.ring();
+        let radius = self.t.motion.spread;
+        let edges: Vec<_> = ring.iter().copied().zip(ring.iter().copied().cycle().skip(1)).collect();
+        self.xyz
+            .iter()
+            .enumerate()
+            .filter_map(|(vertex, &p)| {
+                if p.x < -self.o.spacing / (2. * self.o.width) {
+                    return None;
+                }
+                let mut nearest = None;
+                let mut best = radius * radius;
+                for &(a, b) in &edges {
+                    let edge = self.xyz[b] - self.xyz[a];
+                    let t = ((p - self.xyz[a]).dot(edge) / edge.length_squared()).clamp(0., 1.);
+                    let d = p.distance_squared(self.xyz[a] + t * edge);
+                    if d < best {
+                        let s = 1. - d.sqrt() / radius;
+                        best = d;
+                        nearest = Some(Influence {
+                            vertex,
+                            a,
+                            b,
+                            t,
+                            weight: s * s * (3. - 2. * s),
+                        });
+                    }
+                }
+                nearest
+            })
+            .collect()
+    }
+
+    fn spread(&self, field: &[Influence], delta: &[DVec3], out: &mut [DVec3]) {
+        for row in field {
+            out[row.vertex] += self.scale * delta[row.a].lerp(delta[row.b], row.t) * row.weight;
+        }
+    }
+
+    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) {
+        let motion = &self.t.motion;
+        let mut offsets = BTreeMap::new();
+        let count = self.xyz.len();
+        let pivot = self.pivot();
+        for (ids, upper) in [(&self.o.upper, true), (&self.o.lower, false)] {
+            let gain = if upper {
+                self.d.lid_follow.upper
+            } else {
+                self.d.lid_follow.lower
+            };
+            let ts: Vec<_> = (0..ids.len()).map(|i| i as f64 / (ids.len() - 1) as f64).collect();
+            let other = if upper { &self.o.lower } else { &self.o.upper };
+            let opposite = self.basis(other, &ts);
+            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite).skip(1).take(ids.len() - 2) {
+                let p = self.xyz[v];
+                let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
+                let taper = (std::f64::consts::PI * t).sin();
+                let mut close = if upper {
+                    p.lerp(q, motion.closure)
+                } else {
+                    q.lerp(p, motion.closure)
+                };
+                let sweep = |p: DVec3, y: f64| {
+                    ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * self.d.ball_flatten / (2. * (p.z - pivot.z))
+                };
+                let top = if upper { p } else { q };
+                close.z = top.z + sweep(top, close.y);
+                let mut add = |name: &str, delta: DVec3| {
+                    offsets
+                        .entry(name.to_owned())
+                        .or_insert_with(|| vec![DVec3::ZERO; count])[v] = delta;
+                };
+                add("eye.blink", close - p);
+                add(&format!("eye.blink.{}", self.o.side), close - p);
+                let (control, lift) = if upper {
+                    ("eye.blink_arc", self.d.blink_arc)
+                } else {
+                    ("eye.lower_lift", self.d.lower_lift)
+                };
+                add(control, DVec3::Y * lift * taper.powi(2));
+                for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
+                    let angle = sign * gain * motion.pitch.to_radians() * taper.sqrt();
+                    let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
+                    add(name, DVec3::new(0., dy, sweep(p, p.y + dy)));
+                }
+            }
+        }
+        for (name, delta) in offsets {
+            let out = morphs.entry(name).or_insert_with(|| vec![DVec3::ZERO; count]);
+            self.spread(field, &delta, out);
+        }
+    }
+}
+
+fn morph(delta: Vec<DVec3>) -> Morph {
+    Morph {
+        positions: delta.into_iter().map(|p| p.as_vec3().to_array()).collect(),
+        normals: None,
+    }
+}
+
+pub(super) fn fit(
+    mesh: &mut Mesh,
+    openings: &[Opening],
+    d: &Design,
+    data: &Data,
+    drivers: &BTreeMap<String, String>,
+) -> Result<(), Error> {
+    let rest: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
+    let mut positions = rest.clone();
+    let mut fields = Vec::new();
+    for o in openings {
+        let eye = Eye::new(&rest, &[], o, d, data);
+        let field = eye.field();
+        if !drivers.contains_key(o.side) {
+            let mut delta = vec![DVec3::ZERO; rest.len()];
+            for (ids, upper) in [(&o.upper, true), (&o.lower, false)] {
+                for (&v, p) in ids.iter().zip(eye.fitted(ids, upper)?) {
+                    delta[v] = p - eye.xyz[v];
+                }
+            }
+            eye.spread(&field, &delta, &mut positions);
+        }
+        fields.push(field);
+    }
+    mesh.positions = positions.iter().map(|p| p.as_vec3().to_array()).collect();
+    mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    let mut morphs = BTreeMap::new();
+    for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
+        let eye = Eye::new(&positions, &[], o, d, data);
+        if !eye.valid_pivot() {
+            return Err(crate::input("ball_depth must place the pivot behind the iris and lids"));
+        }
+        eye.motions(field, &mut morphs);
+    }
+    mesh.morphs.retain(|(name, _)| !morphs.contains_key(name));
+    mesh.morphs
+        .extend(morphs.into_iter().map(|(key, value)| (key, morph(value))));
+    Ok(())
+}
+
+pub(super) fn optics(mesh: &mut Mesh, role: &str, openings: &[Opening], data: &Data, d: &Design, head: u16) {
+    let n = mesh.positions.len();
+    for (i, o) in openings.iter().enumerate() {
+        let mut delta = vec![DVec3::ZERO; n];
+        let axis = glam::DQuat::from_rotation_y(o.sign * d.toe_out.to_radians()) * DVec3::Z;
+        delta[i * n / 2..(i + 1) * n / 2].fill(-axis * (data.motion.retract * o.width));
+        mesh.morphs.push((format!("retract.{}", o.side), morph(delta)));
+    }
+    if role == "sclera" {
+        // The limbus turns with the globe. Anchor the periphery inside the socket.
+        let joints = std::sync::Arc::make_mut(mesh.joints.as_mut().expect("eye skin"));
+        let weights = std::sync::Arc::make_mut(mesh.weights.as_mut().expect("eye skin"));
+        for (i, (j, w)) in joints.iter_mut().zip(weights).enumerate() {
+            let row = (i % (n / 2)) / data.disk.iris[0];
+            let t = row as f32 / data.socket.rows as f32;
+            j[1] = head;
+            *w = [1. - t, t, 0., 0.];
+        }
+    }
+    if role == "pupil" {
+        let delta = mesh
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let center = mesh.positions[if i < n / 2 { 0 } else { n / 2 }];
+                let v = DVec3::from(center.map(f64::from)) - DVec3::from(p.map(f64::from));
+                v.truncate().extend(0.) * (1. - data.motion.pupil_small)
+            })
+            .collect();
+        mesh.morphs.push(("eye.pupil_small".into(), morph(delta)));
+    }
+}

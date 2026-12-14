@@ -4,7 +4,7 @@ use kata_model::Mesh;
 use crate::{Error, input};
 
 pub(super) const SIDES: [(&str, f64); 2] = [("L", 1.), ("R", -1.)];
-const MIN_CHAIN: usize = 3;
+pub(super) const MIN_CHAIN: usize = 3;
 
 /// One eye's annotated boundary on the face, both chains running inner to outer.
 pub(super) struct Opening {
@@ -13,6 +13,7 @@ pub(super) struct Opening {
     pub upper: Vec<usize>,
     pub lower: Vec<usize>,
     pub width: f64,
+    pub spacing: f64,
 }
 
 impl Opening {
@@ -39,7 +40,7 @@ fn vertex(face: &Mesh, key: &str) -> Result<usize, Error> {
 /// Both openings of the face, found on its open boundary from the corner and chain landmarks.
 pub(super) fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
     let loops = boundary_loops(&face.positions, &face.indices);
-    SIDES
+    let mut openings: Vec<_> = SIDES
         .iter()
         .map(|&(side, sign)| {
             let stem = format!("eye.{side}.");
@@ -98,7 +99,20 @@ pub(super) fn openings(face: &Mesh) -> Result<Vec<Opening>, Error> {
                 upper,
                 lower,
                 width,
+                spacing: 0.,
             })
         })
-        .collect()
+        .collect::<Result<_, Error>>()?;
+    let center = |o: &Opening| {
+        let [low, high] = kata_model::bounds(o.ring().iter().map(|&v| face.positions[v]));
+        f64::midpoint(f64::from(low[0]), f64::from(high[0]))
+    };
+    let spacing = center(&openings[0]) - center(&openings[1]);
+    if spacing <= 0. {
+        return Err(input("expected eye.L on the positive-X side of eye.R"));
+    }
+    for o in &mut openings {
+        o.spacing = spacing;
+    }
+    Ok(openings)
 }

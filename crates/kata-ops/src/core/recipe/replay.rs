@@ -27,6 +27,8 @@ impl From<Mesh> for Ran {
     }
 }
 
+/// Synchronize tree state such as skeletons and bindings with replayed geometry.
+pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<(), Error>;
 /// Runs a step again on the tree, which holds the part as the step finds it.
 pub type Run = fn(&PartTree, &SemanticPath, &Step) -> Result<Ran, Error>;
 /// The other parts a step reads, from its parameters.
@@ -49,6 +51,7 @@ pub struct Replay {
     pub op: &'static str,
     pub version: u32,
     pub run: Run,
+    pub apply: Option<Apply>,
     pub parameters: Option<Parameters>,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
@@ -65,11 +68,20 @@ impl Replay {
             op,
             version: 1,
             run,
+            apply: None,
             parameters: None,
             start: false,
             undo: None,
             reads: None,
             surface: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn apply(self, apply: Apply) -> Self {
+        Self {
+            apply: Some(apply),
+            ..self
         }
     }
 
@@ -386,8 +398,14 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         if step.output.is_some() {
             step.output = Some(Arc::new(mesh.bare()));
         }
-        mesh.recipe = state.recipe.iter().cloned().chain([Arc::new(step)]).collect();
+        let step = Arc::new(step);
+        mesh.recipe = state.recipe.iter().cloned().chain([step.clone()]).collect();
         tree.parts.insert(path.clone(), mesh);
+        if !passes(&step)
+            && let Some(apply) = replay.and_then(|r| r.apply)
+        {
+            apply(&mut tree, path, &step)?;
+        }
     }
     let mesh = &tree.parts[path];
     for (i, step) in mesh.recipe.iter().enumerate() {

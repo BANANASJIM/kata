@@ -1,0 +1,237 @@
+//! Fit one opening in the front camera and keep unobserved dimensions at their prior.
+use glam::DVec2;
+use kata_lib::subd::curve;
+use kata_model::{JSON_TY, OpSpec, Ty};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::data::{Contour, Glint, data};
+use super::opening::{MIN_CHAIN, SIDES};
+use crate::spec::{op, param};
+use crate::{Args, Error, Out, input};
+
+const TRACE: Ty = Ty::List(&Ty::Tuple(&[Ty::Float, Ty::Float]));
+const BOX: Ty = Ty::Tuple(&[Ty::Float; 4]);
+
+pub(in crate::domain::face) const FIT: OpSpec = op(
+    "eye_fit",
+    "Fit a shared eye design to one frontal drawing, X right and Y down. Trace both lids from nose to temple. \
+     Boxes are [left, top, right, bottom] including hidden edges. The pupil center takes priority over the iris. \
+     Returns {design, frame, t, observed, inherited}. Pass design to eye_layers. Depth needs a calibrated profile.",
+    &[
+        param("upper", "Upper skin rim including both corners.")
+            .of(TRACE)
+            .unit("px"),
+        param("lower", "Lower rim sharing the corners of upper.")
+            .of(TRACE)
+            .unit("px"),
+        param("iris", "Full iris box.").of(BOX).unit("px").optional().keyword(),
+        param("pupil", "Pupil box.").of(BOX).unit("px").optional().keyword(),
+        param(
+            "glints",
+            "Glint boxes, [] for none. Light offsets keep screen handedness on both eyes.",
+        )
+        .of(Ty::List(&BOX))
+        .unit("px")
+        .optional()
+        .keyword(),
+        param(
+            "profile",
+            "Side view signed pixel recesses, positive backward. Give socket_px with width_px (one frontal \
+             opening width at profile scale), corner_px (outer relative to inner) with spacing_px (frontal \
+             opening center separation at profile scale), or both pairs.",
+        )
+        .of(Ty::Object("EyeProfile"))
+        .unit("px")
+        .optional()
+        .keyword(),
+        param("prior", "Sparse overrides for unobserved eye parameters.")
+            .of(Ty::Object("EyeDesign"))
+            .defaults(super::design_defaults)
+            .optional()
+            .keyword(),
+    ],
+    &[],
+)
+.returns(JSON_TY)
+.errors(&["invalid_input", "bundled_data"])
+.examples(&[
+    "fit = kata.eye_fit(upper, lower, iris=iris_box)\nedit = kata.eye_layers(character, design=fit['design'])",
+]);
+
+impl Contour {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        let (a, b) = (&self.upper, &self.lower);
+        for lid in [a, b] {
+            if lid.len() < MIN_CHAIN || !lid.iter().flatten().all(|x| x.is_finite()) {
+                return Err(input("trace each lid with both corners and an interior point"));
+            }
+            if lid.windows(2).any(|p| p[0] == p[1]) {
+                return Err(input("adjacent points on a lid must be distinct"));
+            }
+        }
+        if a[0] != b[0] || a.last() != b.last() || a[0][0] >= a[a.len() - 1][0] {
+            return Err(input("give both lids the same corners, inner to outer"));
+        }
+        let integral = |lid: &[[f64; 2]]| {
+            lid.windows(2)
+                .map(|p| (p[1][0] - p[0][0]) * (p[1][1] + p[0][1]))
+                .sum::<f64>()
+        };
+        if integral(a) <= integral(b) {
+            return Err(input("trace an open eye with the upper lid above the lower"));
+        }
+        Ok(())
+    }
+}
+
+struct Frame {
+    center: DVec2,
+    width: f64,
+    sign: f64,
+}
+
+impl Frame {
+    fn fit(trace: &mut Contour) -> Result<Self, Error> {
+        let upper = &trace.upper;
+        if upper.len() < MIN_CHAIN {
+            return Err(input("trace the upper lid with both corners and an interior point"));
+        }
+        let sign = (upper[upper.len() - 1][0] - upper[0][0]).signum();
+        let points = upper.iter().chain(&trace.lower).copied().map(DVec2::from);
+        let lo = points.clone().fold(DVec2::INFINITY, DVec2::min);
+        let hi = points.fold(DVec2::NEG_INFINITY, DVec2::max);
+        let width = hi.x - lo.x;
+        if width <= 0. {
+            return Err(input("eye opening needs a positive width"));
+        }
+        let frame = Self {
+            center: (lo + hi) / 2.,
+            width,
+            sign,
+        };
+        for p in trace.upper.iter_mut().chain(&mut trace.lower) {
+            *p = frame.local(DVec2::from(*p)).to_array();
+        }
+        trace.validate()?;
+        Ok(frame)
+    }
+
+    fn local(&self, pixel: DVec2) -> DVec2 {
+        (pixel - self.center) * DVec2::new(self.sign, -1.) / self.width
+    }
+}
+
+fn bounds([left, top, right, bottom]: [f64; 4]) -> Result<(DVec2, DVec2), Error> {
+    let lo = DVec2::new(left, top);
+    let size = DVec2::new(right, bottom) - lo;
+    if !size.is_finite() || size.min_element() <= 0. {
+        return Err(input("expected a nonempty [left, top, right, bottom] pixel box"));
+    }
+    Ok((lo + size / 2., size))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    #[serde(rename = "socket_px")]
+    socket: Option<f64>,
+    #[serde(rename = "width_px")]
+    width: Option<f64>,
+    #[serde(rename = "corner_px")]
+    corner: Option<f64>,
+    #[serde(rename = "spacing_px")]
+    spacing: Option<f64>,
+}
+
+impl Profile {
+    fn apply(&self, patch: &mut Value) -> Result<(), Error> {
+        if self.socket.is_none() && self.corner.is_none() {
+            return Err(input("give socket_px or corner_px for a profile"));
+        }
+        for (name, depth, scale) in [
+            ("socket_depth", self.socket, self.width),
+            ("corner_recess", self.corner, self.spacing),
+        ] {
+            match (depth, scale) {
+                (None, None) => {}
+                (Some(d), Some(s)) if s > 0. && (d / s).is_finite() => patch[name] = json!(d / s),
+                _ => return Err(input(format!("give {name} a depth and positive pixel calibration"))),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn chord(points: &[[f64; 2]]) -> Result<Vec<f64>, Error> {
+    let xyz: Vec<_> = points.iter().map(|&[x, y]| [x, y, 0.]).collect();
+    curve::chord(&xyz, false).map_err(input)
+}
+
+pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
+    let mut contour = Contour {
+        upper: args.json("upper")?,
+        lower: args.json("lower")?,
+    };
+    let frame = Frame::fit(&mut contour)?;
+    let t = json!({"upper": chord(&contour.upper)?, "lower": chord(&contour.lower)?});
+    let data = data()?;
+    let prior = data.resolve(args.json_opt::<Value>("prior")?.as_ref())?;
+    let mut patch = json!({"contour": contour});
+    if let Some(profile) = args.json_opt::<Profile>("profile")? {
+        profile.apply(&mut patch)?;
+    }
+    let mut center = frame.center + DVec2::new(frame.sign * prior.iris_out, -prior.iris_up) * frame.width;
+    let mut diameter = DVec2::new(prior.iris_width, prior.iris_height) * frame.width;
+    let mut source = "prior";
+    for part in ["iris", "pupil"] {
+        if let Some(rect) = args.json_opt(part)? {
+            let (at, size) = bounds(rect)?;
+            if part == "iris" {
+                diameter = size;
+            }
+            center = at;
+            source = part;
+            patch[format!("{part}_width")] = json!(size.x / frame.width);
+            patch[format!("{part}_height")] = json!(size.y / frame.width);
+            let local = frame.local(at);
+            patch["iris_out"] = json!(local.x);
+            patch["iris_up"] = json!(local.y);
+        }
+    }
+    if let Some(boxes) = args.json_opt::<Vec<[f64; 4]>>("glints")? {
+        let lights = boxes
+            .into_iter()
+            .map(|rect| {
+                let (pos, size) = bounds(rect)?;
+                let p = (pos - center) * DVec2::new(2., -2.) / diameter;
+                let r = size / diameter;
+                Ok(Glint {
+                    x: p.x,
+                    y: p.y,
+                    rx: r.x,
+                    ry: r.y,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        patch["glints"] = json!(lights);
+    }
+    let mut design = json!(prior);
+    crate::recipe::replay::merge(&mut design, &patch);
+    let resolved = json!(data.resolve(Some(&design))?);
+    let (observed, inherited): (Vec<_>, Vec<_>) = resolved
+        .as_object()
+        .expect("eye design")
+        .keys()
+        .partition(|name| patch.get(name).is_some());
+    let side = SIDES
+        .iter()
+        .find(|(_, sign)| *sign == frame.sign)
+        .expect("opening side")
+        .0;
+    Ok(Out::json(&json!({
+        "design":resolved,"observed":observed,"inherited":inherited,"t":t,
+        "frame":{"side":side,"center_px":frame.center.to_array(),"width_px":frame.width,
+            "iris_center_px":center.to_array(),"center_source":source},
+    })))
+}

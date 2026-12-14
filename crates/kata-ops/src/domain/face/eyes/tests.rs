@@ -8,7 +8,8 @@ use crate::recipe::replay::{self, Replayed};
 use crate::{parse, with_part};
 
 const RING: usize = 12;
-const ALL: [&str; 8] = [
+const ALL: [&str; 9] = [
+    "cornea",
     "iris",
     "pupil",
     "highlight",
@@ -58,7 +59,11 @@ fn head() -> PartTree {
                 first + RING as u32 + next,
                 first + RING as u32 + k,
             );
-            indices.extend([[a, b, c], [a, c, d]]);
+            indices.extend(if side == "L" {
+                [[a, b, c], [a, c, d]]
+            } else {
+                [[a, b, d], [b, c, d]]
+            });
         }
         let corner = |angle: usize| first + u32::try_from(angle * RING / 2).expect("small");
         // The inner corner is on the nose side.
@@ -125,9 +130,10 @@ fn every_layer_is_a_part_with_a_region_per_eye() {
         assert!(l.iter().all(|t| !r.contains(t)));
     }
     let iris = mesh(&tree, "iris");
+    let [n, k] = super::data::data().expect("eyes").disk.iris;
     assert_eq!(
         (iris.positions.len(), iris.indices.len()),
-        (2 * (1 + 48 * 7), 2 * (48 + 48 * 6 * 2))
+        (2 * (1 + n * k), 2 * (n + n * (k - 1) * 2))
     );
     assert!(iris.landmarks.contains_key("eye.R.iris.center"));
     assert!(!mesh(&tree, "lid").landmarks.contains_key("eye.R.lid.center"));
@@ -139,7 +145,7 @@ fn a_mirrored_head_gets_mirrored_sockets_and_ink() {
     let tree = made();
     for role in ALL
         .into_iter()
-        .filter(|role| !["iris", "pupil", "highlight"].contains(role))
+        .filter(|role| !["iris", "pupil", "highlight", "sclera", "cornea"].contains(role))
     {
         let part = mesh(&tree, role);
         let half = part.positions.len() / 2;
@@ -156,11 +162,11 @@ fn a_mirrored_head_gets_mirrored_sockets_and_ink() {
 fn optics_turn_with_the_eyes_and_the_rest_follows_the_face() {
     let tree = made();
     let joints = |role: &str| mesh(&tree, role).joints.as_ref().expect("skin")[0][0];
-    assert_eq!((joints("iris"), joints("sclera"), joints("lashes")), (1, 0, 0));
+    assert_eq!((joints("iris"), joints("sclera"), joints("lashes")), (1, 1, 0));
     let iris = mesh(&tree, "iris");
     let right = iris.joints.as_ref().expect("skin").last().expect("a vertex")[0];
     assert_eq!(right, 2);
-    assert_eq!(iris.morphs.len(), 0);
+    assert_eq!(iris.morphs.len(), 2);
     let lashes = mesh(&tree, "lashes");
     let blink = &lashes
         .morphs
@@ -179,7 +185,7 @@ fn groups_rewrite_only_their_layers_and_drop_what_the_design_no_longer_makes() {
         design: Some(json!({"glints": [], "iris_width": 0.5})),
         ..Request::default()
     };
-    let (next, _) = generate(&tree, &request).expect("optics");
+    let (next, _, _) = generate(&tree, &request).expect("optics");
     assert!(!next.parts.contains_key(&path("eye.highlight")));
     assert_eq!(mesh(&next, "sclera"), mesh(&tree, "sclera"));
     assert_ne!(mesh(&next, "iris").positions, mesh(&tree, "iris").positions);
