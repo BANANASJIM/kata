@@ -286,13 +286,16 @@ pub(super) fn describe(
     let mesh = &tree.parts[element.path];
     let mut stack = Vec::new();
     let mut handles = Value::Null;
-    for (op, params) in mesh.recipe.iter().rev().map(|s| (s.op.as_str(), &s.params)) {
+    let mut edits = Vec::new();
+    for (index, step) in mesh.recipe.iter().enumerate().rev() {
+        let (op, params) = (step.op.as_str(), &step.params);
         stack.push(op);
         let name = element.regions.first().copied().unwrap_or_default();
         match op {
             "agent" if params.get("was").is_some() => {
                 out["replaced"] = json!({"op":params["was"],"changed":params["changed"]});
             }
+            "edit" => edits.push(step.name(index)),
             "hair_layout" => {
                 out["layout_live"] = json!(stack.len() == 1);
                 out["skin_override"] = json!(params["skin_override"] == true);
@@ -321,6 +324,9 @@ pub(super) fn describe(
         }
     }
     out["recipe"] = json!(stack);
+    if !edits.is_empty() {
+        out["edits"] = json!(edits);
+    }
     out["handles"] = handles;
     out["attachments"] = json!(
         tree.relations

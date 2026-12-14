@@ -1,0 +1,327 @@
+//! Edit layers: hand edits kept as offsets of stable points in their local frames, and frozen elements.
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use glam::DVec3;
+use kata_lib::mesh::vertex_normals;
+use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::replay::{self, Ran};
+use crate::{Error, input};
+
+pub const EDIT: &str = "edit";
+pub const BASE: &str = "base";
+
+/// A frame's offsets agree with the recorded world offset to this relative tolerance when it has not turned.
+const SAME_FRAME: f64 = 1e-9;
+
+/// The edited points, one row each, as a step keeps them.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layer {
+    ids: Vec<u64>,
+    /// Offsets in each point's frame: tangent, bitangent, normal.
+    local: Vec<[f64; 3]>,
+    /// Offsets in model axes, exact for an unchanged input.
+    world: Vec<[f64; 3]>,
+    /// Where each point was when it was edited.
+    at: Vec<[f32; 3]>,
+    /// The polygon each point is a corner of, the triangle of it and the point's barycentric weights there.
+    faces: Vec<u64>,
+    triangles: Vec<u32>,
+    barycentric: Vec<[f32; 3]>,
+}
+
+type Frame = [DVec3; 3];
+
+fn dvec(p: [f32; 3]) -> DVec3 {
+    DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
+}
+
+fn frame(normal: DVec3, toward: DVec3) -> Frame {
+    let n = normal.normalize_or(DVec3::Z);
+    let t = (toward - n * toward.dot(n)).normalize_or(n.any_orthonormal_vector());
+    [t, n.cross(t), n]
+}
+
+/// Each point's frame: its area-weighted normal and the edge to its neighbor with the smallest ID.
+fn frames(mesh: &Mesh) -> HashMap<u64, Frame> {
+    let keys = mesh.point_keys();
+    let mut normals: HashMap<u64, DVec3> = HashMap::new();
+    let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();
+    for triangle in mesh.indices.iter() {
+        let p = triangle.map(|v| dvec(mesh.positions[v as usize]));
+        let area = (p[1] - p[0]).cross(p[2] - p[0]);
+        for corner in 0..3 {
+            let (here, next) = (
+                keys[triangle[corner] as usize],
+                keys[triangle[(corner + 1) % 3] as usize],
+            );
+            *normals.entry(here).or_default() += area;
+            for (a, b, edge) in [
+                (here, next, p[(corner + 1) % 3] - p[corner]),
+                (next, here, p[corner] - p[(corner + 1) % 3]),
+            ] {
+                let best = nearest.entry(a).or_insert((b, edge));
+                if b < best.0 {
+                    *best = (b, edge);
+                }
+            }
+        }
+    }
+    normals
+        .into_iter()
+        .map(|(id, normal)| (id, frame(normal, nearest.get(&id).map_or(DVec3::X, |n| n.1))))
+        .collect()
+}
+
+fn rotate(frame: &Frame, local: [f64; 3]) -> DVec3 {
+    frame[0] * local[0] + frame[1] * local[1] + frame[2] * local[2]
+}
+
+fn rows_by_id(mesh: &Mesh) -> HashMap<u64, Vec<usize>> {
+    let mut rows: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (row, &id) in mesh.point_keys().iter().enumerate() {
+        rows.entry(id).or_default().push(row);
+    }
+    rows
+}
+
+/// The polygon, triangle and corner each row lies at first, by polygon ID.
+fn anchors(mesh: &Mesh) -> HashMap<usize, (u64, u32, usize)> {
+    let faces = mesh.face_keys();
+    let mut found = HashMap::new();
+    for (polygon, shape) in mesh.polygons().iter().enumerate() {
+        for (k, triangle) in shape.triangles.clone().enumerate() {
+            for (corner, &row) in mesh.indices[triangle].iter().enumerate() {
+                let anchor = (
+                    faces[polygon],
+                    u32::try_from(k).expect("triangle counts fit u32"),
+                    corner,
+                );
+                found
+                    .entry(row as usize)
+                    .and_modify(|old: &mut (u64, u32, usize)| *old = (*old).min(anchor))
+                    .or_insert(anchor);
+            }
+        }
+    }
+    found
+}
+
+/// The layer that moves `before` to `after`, or None when copies of one point moved apart.
+fn layer(before: &Mesh, after: &Mesh) -> Option<Layer> {
+    let frames = frames(before);
+    let anchors = anchors(before);
+    let mut layer = Layer::default();
+    let mut ids = rows_by_id(before).into_iter().collect::<Vec<_>>();
+    ids.sort_unstable();
+    for (id, rows) in ids {
+        let offset = |row: usize| dvec(after.positions[row]) - dvec(before.positions[row]);
+        let world = offset(rows[0]);
+        if rows.iter().any(|&row| offset(row) != world) {
+            return None;
+        }
+        if world == DVec3::ZERO {
+            continue;
+        }
+        let frame = frames.get(&id).copied().unwrap_or([DVec3::X, DVec3::Y, DVec3::Z]);
+        let (face, triangle, corner) = anchors.get(&rows[0]).copied().unwrap_or((0, 0, 0));
+        let mut weights = [0.0; 3];
+        weights[corner] = 1.0;
+        layer.ids.push(id);
+        layer
+            .local
+            .push([world.dot(frame[0]), world.dot(frame[1]), world.dot(frame[2])]);
+        layer.world.push(world.to_array());
+        layer.at.push(before.positions[rows[0]]);
+        layer.faces.push(face);
+        layer.triangles.push(triangle);
+        layer.barycentric.push(weights);
+    }
+    Some(layer)
+}
+
+fn fresh_id(steps: &[Arc<Step>], op: &str) -> String {
+    let taken: BTreeSet<String> = steps.iter().enumerate().map(|(i, s)| s.name(i)).collect();
+    (steps.len()..=steps.len() + taken.len())
+        .map(|n| format!("{op}#{n}"))
+        .find(|name| !taken.contains(name))
+        .expect("a free name")
+}
+
+/// Keeps the part as `before` at the top of its steps when nothing below could make it again.
+pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
+    let rewinds = steps.iter().rev().find_map(|step| {
+        let replay = replay::of(&step.op);
+        if step.output.is_some() || replay.is_some_and(|r| r.start) {
+            Some(true)
+        } else if replay.is_none() {
+            Some(false)
+        } else {
+            None
+        }
+    });
+    if rewinds == Some(true) {
+        return;
+    }
+    if let Some(top) = steps.last_mut() {
+        Arc::make_mut(top).output = Some(Arc::new(before.bare()));
+    } else {
+        let mut base = Step::new(BASE, json!({}));
+        base.id = Some(BASE.to_owned());
+        base.output = Some(Arc::new(before.bare()));
+        steps.push(Arc::new(base));
+    }
+}
+
+/// Records what changed from `old` to `mesh` as a step: an edit layer when only points moved, otherwise an
+/// `agent` step that keeps what it was given. Consecutive edit layers merge into one.
+pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
+    let mut steps = old.recipe.clone();
+    let before = if let Some(top) = old.top().filter(|step| step.op == EDIT && step.freeze.is_off())
+        && let Some(under) = &top.before
+    {
+        steps.pop();
+        under.as_ref().clone()
+    } else {
+        old.bare()
+    };
+    let recompute = changed.contains(&"normals");
+    let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
+        && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
+    let layer = points.then(|| layer(&before, mesh)).flatten();
+    checkpoint(&mut steps, &before);
+    let mut step = layer.map_or_else(
+        || Step {
+            output: Some(Arc::new(mesh.bare())),
+            freeze: Freeze::Whole(true),
+            ..Step::new(super::AGENT, json!({"changed": changed}))
+        },
+        |layer| Step {
+            stash: serde_json::to_value(layer).expect("layers serialize"),
+            ..Step::new(EDIT, json!({"normals": if recompute { "recompute" } else { "kept" }}))
+        },
+    );
+    step.id = Some(fresh_id(&steps, &step.op));
+    step.before = Some(Arc::new(before));
+    steps.push(Arc::new(step));
+    mesh.recipe = steps;
+}
+
+/// Applies an edit layer to the part the tree holds: by point ID in its frame, else carried to its polygon,
+/// else kept as an orphan and reported.
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let mut mesh = tree.parts[path].clone();
+    let layer = Layer::deserialize(&step.stash).map_err(input)?;
+    let rows = rows_by_id(&mesh);
+    let frames = frames(&mesh);
+    let edited: BTreeSet<u64> = layer.ids.iter().copied().collect();
+    let faces: HashMap<u64, usize> = mesh.face_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let polygons = mesh.polygons();
+    let keys = mesh.point_keys().into_owned();
+    let mut positions = mesh.positions.to_vec();
+    let (mut applied, mut transported, mut orphans) = (0, Vec::new(), Vec::new());
+    let mut moved: Vec<(usize, DVec3)> = Vec::new();
+    for (i, &id) in layer.ids.iter().enumerate() {
+        let world = DVec3::from_array(layer.world[i]);
+        if let Some(rows) = rows.get(&id) {
+            let frame = frames.get(&id).copied().unwrap_or([DVec3::X, DVec3::Y, DVec3::Z]);
+            let turned = rotate(&frame, layer.local[i]);
+            let offset = if (turned - world).length() <= SAME_FRAME * world.length() {
+                world
+            } else {
+                turned
+            };
+            moved.extend(rows.iter().map(|&row| (row, offset)));
+            applied += 1;
+            continue;
+        }
+        let corners = faces
+            .get(&layer.faces[i])
+            .and_then(|&polygon| polygons[polygon].triangles.clone().nth(layer.triangles[i] as usize))
+            .map(|triangle| mesh.indices[triangle]);
+        let Some(corners) = corners else {
+            orphans.push(json!({"id": id, "at": layer.at[i], "reason": "point and polygon gone"}));
+            continue;
+        };
+        let p = corners.map(|v| dvec(mesh.positions[v as usize]));
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]);
+        let offset = rotate(&frame(normal, p[1] - p[0]), layer.local[i]);
+        let mut to = Vec::new();
+        for (&corner, &weight) in corners.iter().zip(&layer.barycentric[i]) {
+            let target = keys[corner as usize];
+            if weight == 0.0 || edited.contains(&target) {
+                continue;
+            }
+            moved.extend(rows[&target].iter().map(|&row| (row, offset * f64::from(weight))));
+            to.push(target);
+        }
+        transported.push(json!({"id": id, "to": to}));
+    }
+    for (row, offset) in moved {
+        positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
+    }
+    mesh.positions = positions.into();
+    if step.params["normals"] == "recompute" {
+        mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));
+    }
+    let notes = json!({"applied": applied, "transported": transported, "orphans": orphans});
+    Ok(Ran {
+        mesh,
+        notes,
+        params: None,
+    })
+}
+
+/// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.
+pub fn hold(mesh: &mut Mesh, output: &Mesh, freeze: &Freeze) -> Result<Value, Error> {
+    let frozen: BTreeSet<u64> = match freeze {
+        Freeze::Ids { ids } => ids.iter().copied().collect(),
+        Freeze::Region { region } => {
+            let faces = output
+                .regions
+                .get(region)
+                .ok_or_else(|| input(format!("no region {region} to freeze")))?;
+            let keys = output.point_keys();
+            output.face_vertices(faces).iter().map(|&v| keys[v as usize]).collect()
+        }
+        Freeze::Whole(_) => return Ok(Value::Null),
+    };
+    let kept = rows_by_id(output);
+    let rows = rows_by_id(mesh);
+    let mut positions = mesh.positions.to_vec();
+    let mut normals = mesh.normals.as_deref().map(<[_]>::to_vec);
+    let mut held = 0;
+    for id in &frozen {
+        let (Some(from), Some(to)) = (kept.get(id), rows.get(id)) else {
+            continue;
+        };
+        for &row in to {
+            positions[row] = output.positions[from[0]];
+            if let (Some(normals), Some(source)) = (&mut normals, &output.normals) {
+                normals[row] = source[from[0]];
+            }
+        }
+        held += 1;
+    }
+    let keys = mesh.point_keys().into_owned();
+    let mut seam = 0.0_f32;
+    for triangle in mesh.indices.iter() {
+        let ids = triangle.map(|v| keys[v as usize]);
+        if !ids.iter().any(|id| frozen.contains(id)) {
+            continue;
+        }
+        for (&v, id) in triangle.iter().zip(ids) {
+            if let (false, Some(from)) = (frozen.contains(&id), kept.get(&id)) {
+                let jump = glam::Vec3::from(positions[v as usize]) - glam::Vec3::from(output.positions[from[0]]);
+                seam = seam.max(jump.length());
+            }
+        }
+    }
+    mesh.positions = positions.into();
+    mesh.normals = normals.map(Into::into);
+    Ok(json!({"held": held, "seam_m": seam}))
+}

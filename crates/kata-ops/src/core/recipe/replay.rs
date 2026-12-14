@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_model::{Mesh, PartTree, SemanticPath, Step};
+use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -86,6 +86,7 @@ impl Replay {
 pub fn of(op: &str) -> Option<&'static Replay> {
     crate::spec::domains()
         .flat_map(|domain| domain.replays)
+        .chain(super::CORE)
         .find(|replay| replay.op == op)
 }
 
@@ -151,12 +152,30 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 pub struct Replayed {
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
-    /// Steps that passed their kept output on instead, because they cannot run.
+    /// Steps that passed their kept output on instead, because they are frozen or cannot run.
     pub kept: Vec<String>,
     /// Steps whose op moved to a newer major version since they were recorded.
     pub upgraded: Vec<String>,
-    /// Per step, what it reported, such as where a sculpt stack could not carry morphs.
+    /// Per step, what it reported, such as an edit layer's applied, transported and orphaned points or where a
+    /// sculpt stack could not carry morphs.
     pub notes: BTreeMap<String, Value>,
+    /// Earlier writes a frozen step hides, as `path:step` of the frozen step and the steps it hides.
+    pub masked: BTreeMap<String, Vec<String>>,
+}
+
+impl Replayed {
+    #[must_use]
+    pub fn orphans(&self) -> usize {
+        self.notes
+            .values()
+            .filter_map(|notes| notes["orphans"].as_array())
+            .map(Vec::len)
+            .sum()
+    }
+}
+
+fn label(path: &SemanticPath, steps: &[Arc<Step>], index: usize) -> String {
+    format!("{path}:{}", steps[index].name(index))
 }
 
 /// The index of the step with this name.
@@ -234,7 +253,7 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
 
 /// The step hands on the output it keeps rather than running.
 fn passes(step: &Step) -> bool {
-    step.output.is_some() && of(&step.op).is_none()
+    step.output.is_some() && (step.freeze == Freeze::Whole(true) || of(&step.op).is_none())
 }
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
@@ -263,8 +282,15 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 if !ran.notes.is_null() {
                     report.notes.insert(name.clone(), ran.notes);
                 }
-                report.rebuilt.push(name);
-                ran.mesh
+                report.rebuilt.push(name.clone());
+                let mut mesh = ran.mesh;
+                if let Some(output) = &step.output
+                    && !step.freeze.is_off()
+                {
+                    let seam = super::edit::hold(&mut mesh, output, &step.freeze)?;
+                    report.notes.insert(name, json!({"frozen": seam}));
+                }
+                mesh
             }
             (_, None) => {
                 return Err(input(format!(
@@ -303,6 +329,7 @@ pub fn replay(
     let mut work = tree.clone();
     work.parts.insert(path.clone(), rewind(tree, path, index)?);
     let work = run(work, path, steps, report)?;
+    masked(&work.parts[path], path, report);
     downstream(work, BTreeSet::from([path.clone()]), report)
 }
 
@@ -351,13 +378,39 @@ pub fn downstream(
         let mut work = tree.clone();
         work.parts.insert(next.clone(), rewind(&tree, &next, index)?);
         tree = run(work, &next, &steps, report)?;
+        masked(&tree.parts[&next], &next, report);
         done.insert(next);
     }
     Ok(tree)
 }
 
+/// Frozen steps hide what came before them from what comes after.
+fn masked(mesh: &Mesh, path: &SemanticPath, report: &mut Replayed) {
+    let steps = &mesh.recipe;
+    for (at, step) in steps.iter().enumerate() {
+        if step.freeze.is_off() {
+            continue;
+        }
+        let hidden: Vec<_> = report
+            .rebuilt
+            .iter()
+            .filter(|name| (0..at).any(|below| **name == label(path, steps, below)))
+            .cloned()
+            .collect();
+        if !hidden.is_empty() {
+            report.masked.insert(label(path, steps, at), hidden);
+        }
+    }
+}
+
 /// Changes the parameters of one step and replays from it; with `dry_run` the character stays as it was.
-pub fn revise(tree: &PartTree, path: &str, name: &str, changes: &Value) -> Result<(PartTree, Replayed, Value), Error> {
+pub fn revise(
+    tree: &PartTree,
+    path: &str,
+    name: &str,
+    changes: &Value,
+    freeze: Option<Freeze>,
+) -> Result<(PartTree, Replayed, Value), Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let index = find(mesh, path, name)?;
@@ -369,6 +422,15 @@ pub fn revise(tree: &PartTree, path: &str, name: &str, changes: &Value) -> Resul
             "{path}:{name} cannot run again ({} has no replay); revise a later step or record a new one",
             step.op
         )));
+    }
+    if let Some(freeze) = freeze {
+        if freeze.is_off() && of(&step.op).is_some() {
+            step.output = None;
+        } else if !freeze.is_off() && step.output.is_none() {
+            let after = rewind(tree, &key, index + 1)?;
+            step.output = Some(Arc::new(after.bare()));
+        }
+        step.freeze = freeze;
     }
     let mut steps = vec![Arc::new(step)];
     steps.extend(mesh.recipe[index + 1..].iter().cloned());

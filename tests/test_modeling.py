@@ -330,10 +330,8 @@ def test_building_blocks_and_provenance() -> None:
     defaults = kata.spec("hair_cards")["input_schema"]["properties"]["group"]["defaults"]["guides"]["*"]
     assert defaults.items() <= guide.items()
     agent = {"op": "agent", "params": {}}
-    assert original.replace(positions=original.positions + 1).recipe == {
-        "op": "agent",
-        "params": {"changed": ["positions"], "was": "hair_cards"},
-    }
+    moved = original.replace(positions=original.positions + 1).recipe
+    assert [(step["op"], step.get("id")) for step in moved] == [("hair_cards", None), ("edit", "edit#1")]
     assert new.with_part("copy", original).part("copy").recipe == agent
     assert original.recipe["op"] == "hair_cards"
 
@@ -373,4 +371,4 @@ def test_sources_survive_appearance_edits_and_geometry_edits_record_why() -> Non
         for edit in ({"material": "m"}, {"material": "m", "recipe": part.recipe}, {"layer": 3}):
             assert (swap(character, path, **edit).part(path).recipe or {}).get("op") == op
         moved = swap(character, path, positions=part.positions + 1).part(path).recipe
-        assert moved == {"op": "agent", "params": {"changed": ["positions"], "was": op}}
+        assert [step["op"] for step in moved] == [op, "edit"]

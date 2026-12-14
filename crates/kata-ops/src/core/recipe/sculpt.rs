@@ -85,13 +85,18 @@ pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
         .map_or_else(|| Ok(Vec::new()), |step| layers(step, mesh.positions.len()))
 }
 
-/// Where the detail steps at the top of a part begin: its sculpt stack.
+/// Where the detail steps at the top of a part begin: a sculpt stack and the edit layers over it.
 #[must_use]
 pub fn details(mesh: &Mesh) -> usize {
-    mesh.recipe
+    let steps = &mesh.recipe;
+    let top = steps
         .iter()
-        .rposition(|step| step.op != super::SCULPT)
-        .map_or(0, |below| below + 1)
+        .rposition(|step| !matches!(step.op.as_str(), super::SCULPT | super::edit::EDIT))
+        .map_or(0, |below| below + 1);
+    steps[top..]
+        .iter()
+        .position(|step| step.op == super::SCULPT)
+        .map_or(steps.len(), |first| top + first)
 }
 
 /// The tree with every part's detail steps taken off, and those steps by part.

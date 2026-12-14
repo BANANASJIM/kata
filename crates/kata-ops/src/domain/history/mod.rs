@@ -1,5 +1,5 @@
 //! Reading a part's recipe, and revising, freezing and replaying its steps.
-use kata_model::{EDIT_TY, JSON_TY, Mesh, OpSpec, PartTree, Step, Ty};
+use kata_model::{EDIT_TY, Freeze, JSON_TY, Mesh, OpSpec, PartTree, Step, Ty};
 use serde_json::{Map, Value, json};
 
 use crate::recipe::replay::{self, revise};
@@ -27,8 +27,11 @@ pub const RECIPE: OpSpec = op(
 pub const REVISE: OpSpec = op(
     "revise",
     "Change one step of a part's recipe and replay from it: the part's later steps run again in order, then every \
-     part that reads it. A step that cannot run again passes its kept output on. Returns the replayed character, or \
-     with dry_run the character unchanged and the receipt of what the replay would do",
+     part that reads it. A step that cannot run again passes its kept output on. Edit layers find their points by stable ID and move them in each point's local frame; a \
+     point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
+     is reported. A frozen step passes its kept output on unchanged, and the earlier steps it hides are reported \
+     under masked. Returns the replayed character, or with dry_run the character unchanged and the receipt of what \
+     the replay would do",
     &[
         CHARACTER,
         PATH,
@@ -40,6 +43,14 @@ pub const REVISE: OpSpec = op(
         )
         .of(Ty::Object("JSON"))
         .optional(),
+        param(
+            "freeze",
+            "True keeps the step's current output whatever comes before it, False runs it again from its inputs, \
+             {ids: [point IDs]} or {region: NAME} keeps only those points; None leaves freeze as it is",
+        )
+        .of(Ty::Union(&[Ty::Bool, Ty::Object("Freeze")]))
+        .keyword()
+        .optional(),
         param("dry_run", "report what the replay would do and return the character unchanged")
             .of(Ty::Bool)
             .keyword()
@@ -50,11 +61,12 @@ pub const REVISE: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "unknown_name"])
 .examples(&[
-    "preview = kata.revise(character, 'head.face', 'sculpt#1', {'layers': layers}, dry_run=True)\nprint(preview.receipt['replay']['rebuilt'])",
+    "preview = kata.revise(character, 'head.face', 'sculpt#1', {'layers': layers}, dry_run=True)\nprint(preview.receipt['replay']['rebuilt'], preview.receipt['orphans'])",
 ]);
 
 fn summary(step: &Step) -> Value {
     match &step.stash {
+        Value::Object(map) if map.contains_key("ids") => json!({"points": map["ids"].as_array().map_or(0, Vec::len)}),
         Value::Object(map) => map.keys().cloned().collect(),
         _ => Value::Null,
     }
@@ -112,11 +124,30 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
     Ok(json!({"parts": parts, "reads": reads}))
 }
 
-pub fn revise_edit(tree: &PartTree, path: &str, step: &str, changes: &Value, dry_run: bool) -> Result<Edit, Error> {
-    let (value, report, was) = revise(tree, path, step, changes)?;
+pub fn revise_edit(
+    tree: &PartTree,
+    path: &str,
+    step: &str,
+    changes: &Value,
+    freeze: Option<Freeze>,
+    dry_run: bool,
+) -> Result<Edit, Error> {
+    let (value, report, was) = revise(tree, path, step, changes, freeze)?;
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
     let now = value.parts[&parse(path)?].recipe[index].params.clone();
     let mut receipt = Receipt::new(REVISE.name, tree, &value);
+    let orphans = report.orphans();
+    if orphans > 0 {
+        receipt.warnings.push(format!(
+            "{orphans} edited points are orphans, their point and polygon gone; their layers keep them (see \
+             replay.notes)"
+        ));
+    }
+    for (frozen, hidden) in &report.masked {
+        receipt
+            .warnings
+            .push(format!("{frozen} is frozen and hides {}", hidden.join(", ")));
+    }
     if !report.upgraded.is_empty() {
         receipt
             .warnings
@@ -126,6 +157,7 @@ pub fn revise_edit(tree: &PartTree, path: &str, step: &str, changes: &Value, dry
         .with("step", step)
         .with("was", was)
         .with("now", now)
+        .with("orphans", orphans)
         .with("dry_run", dry_run)
         .with("replay", &report);
     Ok(receipt.into_edit(if dry_run { tree.clone() } else { value }))
@@ -141,6 +173,7 @@ fn run_revise(args: &Args<'_>) -> Result<Out, Error> {
         args.str("path")?,
         args.str("step")?,
         &args.json_opt("params")?.unwrap_or_else(|| json!({})),
+        args.json_opt("freeze")?,
         args.json("dry_run")?,
     )
     .map(Out::edit)
@@ -148,7 +181,7 @@ fn run_revise(args: &Args<'_>) -> Result<Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "history",
-    summary: "the recorded steps of each part: inspect, revise and replay",
+    summary: "the recorded steps of each part: inspect, revise, freeze and replay",
     replays: &[],
     ops: &[crate::Op::new(RECIPE, run_recipe), crate::Op::new(REVISE, run_revise)],
 };

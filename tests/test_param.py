@@ -100,12 +100,9 @@ def test_fit_recovers_parameters_and_transports_independent_sculpt(tmp_path: Pat
     assert shaded.part("body.skin").recipe == skin.recipe
     assert kata.param_tune(shaded, file, delta={"depth": 0.25}).part("body.skin").material == "m"
     sculpted = fit.with_part("body.skin", skin.replace(positions=skin.positions + 1))
-    assert sculpted.part("body.skin").recipe == {
-        "op": "agent",
-        "params": {"changed": ["positions"], "was": "param_fit"},
-    }
-    with pytest.raises(kata.KataError, match="changed"):
-        kata.param_tune(sculpted, file, delta={"depth": 0.25})
+    assert [step["op"] for step in sculpted.part("body.skin").recipe] == ["agent", "param_fit", "edit"]
+    retuned = kata.param_tune(sculpted, file, delta={"depth": 0.25})
+    np.testing.assert_array_equal(retuned.part("body.skin").positions, tuned.part("body.skin").positions + 1)
 
 
 def test_remeshed_target_keeps_its_barycentric_coordinates(tmp_path: Path) -> None:

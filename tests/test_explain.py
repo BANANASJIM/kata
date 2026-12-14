@@ -180,11 +180,12 @@ def test_lock_handles_survive_custom_skin_and_round_trip(tmp_path: Path) -> None
     relaid = kata.hair_edit(base, path, {"relayout": {"locks": {"inner": inner}}})
     assert "custom skin" in relaid.receipt.losses[0]
     assert relaid.part(path).weights is None
-    # Geometry replacements cannot pretend to have a live layout.
+    # Moved points stay an edit layer over the layout, which hair_edit cannot rebuild under them.
     baked = base.with_part(path, skin.replace(positions=skin.positions + np.array([0, 0, 0.01])))
     frame = kata.render(baked, "front", part=path, isolate=True, size=(120, 120), backend="cpu")
     hit = kata.explain(frame, delta=(3, 0), behind=0)["groups"][0]["sample"]
-    assert hit["replaced"]["op"] == "hair_layout"
+    assert hit["edits"] == ["edit#1"]
+    assert hit["recipe"] == ["edit", "hair_layout"]
     assert "hair_edit" not in hit
     assert "sculpt" in hit
 

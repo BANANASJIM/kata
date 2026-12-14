@@ -1,4 +1,5 @@
 //! A part's recipe: the steps that made it, how ops record them, and how derived parts replay from them.
+pub mod edit;
 pub mod expression;
 pub mod layer;
 pub mod replay;
@@ -22,6 +23,9 @@ pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const GARMENT_DRAPE: &str = "garment_drape";
 pub const HAIR_LAYOUT: &str = "hair_layout";
 pub const AGENT: &str = "agent";
+
+/// Steps the recipe itself records.
+pub const CORE: &[replay::Replay] = &[replay::Replay::new(edit::EDIT, edit::run)];
 
 /// The pattern a draped garment part was made from, through any later steps.
 pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
@@ -78,8 +82,9 @@ pub fn mark_edited(mesh: &mut Mesh) {
 
 /// A recipe owns the data its steps produced; appearance (material, layer) and the recipe itself stay editable.
 ///
-/// Replacing owned data under an unchanged generator step starts the recipe over with an `agent` step, recording
-/// what changed.
+/// Changed owned data under an unchanged recipe becomes a step of its own: an edit layer when only points moved,
+/// otherwise an `agent` step that keeps what it was given. Data no step made, or that the agent made, has nothing
+/// upstream to survive and records nothing.
 pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     let owned = [
         ("positions", old.positions == mesh.positions),
@@ -97,27 +102,25 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
         ("landmarks", old.landmarks == mesh.landmarks),
     ];
     let changed: Vec<_> = owned.iter().filter(|(_, same)| !same).map(|(name, _)| *name).collect();
-    let Some(was) = old.top().filter(|step| step.op != AGENT) else {
-        return;
-    };
-    if changed.is_empty() || mesh.recipe != old.recipe {
+    if changed.is_empty()
+        || mesh.recipe != old.recipe
+        || old.top().is_none_or(|step| step.op == AGENT && step.is_legacy())
+    {
         return;
     }
     // Hair controls address chart vertices independently of their skin. Record a
     // skin override so edits can keep those rows and disclose a sampling change.
-    if was.op == HAIR_LAYOUT && was.params.is_object() && changed.iter().all(|key| matches!(*key, "joints" | "weights"))
+    if let Some(top) = old
+        .top()
+        .filter(|step| step.op == HAIR_LAYOUT && step.params.is_object())
+        && changed.iter().all(|key| matches!(*key, "joints" | "weights"))
     {
-        let mut step = was.clone();
+        let mut step = top.clone();
         step.params["skin_override"] = json!(true);
         *mesh.recipe.last_mut().expect("hair step") = Arc::new(step);
         return;
     }
-    let params = json!({"changed": changed, "was": was.op});
-    if garment_pattern(old).is_ok() {
-        append(mesh, AGENT, params);
-    } else {
-        stamp(mesh, AGENT, params);
-    }
+    edit::record(old, mesh, &changed);
 }
 
 pub fn generation_receipt(
