@@ -73,7 +73,7 @@ pub(super) const SAMPLE: OpSpec = op(
             .of(Ty::Float)
             .keyword()
             .unit("m")
-            .or("1e-6"),
+            .or(curve::ARC_TOLERANCE_M),
     ],
     &[],
 )

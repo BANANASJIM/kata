@@ -184,6 +184,40 @@ sample = kata.address(dense, "sheet", location, level=2)
 - `divisions` splits each input edge in material space, rebuilding the adjacent strips. Lowering it can remove generated points. Edited and selectively frozen fractions stay, so inspect `stations` and `retained` in the step's replay notes. Hand offsets use the directed curve and the plane normal or mesh normal. The fit report precedes hand edits. Check the final `plane`, `pins` and `limit` groups, warnings and omitted attributes. Check the surrounding surface and crossings independently.
 - For another level or density, call `address` again with the same location or with `{"curve": "ridge", "mark": "middle"}`. It interpolates on the current evaluated chain. Pass the returned address to `explain` on a matching review frame. Local control probes follow the strongest supported station. Their ranges describe tested perturbations only.
 
+### Construct and audit a surface from curves
+
+Use the same named curves for several patches. A local entry in `curves` takes a `curve_fit` result's `curve`. A live entry can read another part's design curve with `{"path": path, "step": "ridge"}` for a binding or `{"path": path, "step": "surface_loft#0", "curve": "rail"}` for a local curve on that patch. Revising the source rebuilds the readers. Hand offsets on the source mesh stay local to that mesh.
+
+```python
+rail = kata.curve_fit([[0, 0, 0], [0, 0.01, 0.002], [0.004, 0.02, 0]], ["base", "bend", "tip"])["curve"]
+strip = kata.curve_fit([[-0.003, 0, 0], [0.003, 0, 0]], ["left", "right"])["curve"]
+design = {
+    "curves": {"axis": rail, "hem": strip},
+    "rail": "axis",
+    "profile": "hem",
+    "across": [1, 0, 0],
+    "law": [[0, 1, 1, 0], [1, 0.8, 1, 15]],
+    "columns": [i / 6 for i in range(7)],
+    "rows": [i / 16 for i in range(17)],
+    "space": "limit",
+}
+band = kata.surface_sweep(kata.Character(), "band", design)
+site = {"uv": band.receipt["patch"]["limit"]["all_mm"]["worst_uv"]}
+dense = kata.revise(band, "band", "surface_sweep#0", {"patch": {"rows": [i / 32 for i in range(33)]}})
+audit = kata.surface_inspect(dense, "band")
+solid = kata.surface_shell(dense, "band", 0.0004)
+thickness = solid.receipt["replay"]["notes"]["band:" + solid.receipt["step"]]
+inside = kata.address(solid, "band", site | {"lining": True}, level=2)
+```
+
+- Use increasing normalized `columns` (u) and `rows` (v), including 0 and 1. Omit 1 on each closed axis. U tangent cross V tangent faces out. Optional `alignment` maps a curve name to `{"marks": {"bend": [0.4, 0.5]}, "reverse": True, "phase": 0.25}`. Interior mark pairs map increasing patch to curve parameters before reversal and closed seam shift in turns. Marks are independent of the sample grid.
+- `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. `surface_coons` takes four open curve names with `bottom` and `top` running along u, `left` and `right` along v. Incompatible corners fail before a mesh is built.
+- `surface_sweep` transports a local profile along the rail with double reflection. The initial frame uses `across` projected perpendicular to the tangent, tangent cross across, and tangent. Optional `law` rows give v, X scale, Y scale and twist in degrees. A closed rail distributes residual roll by length and requires matching scales and twist modulo a turn.
+- `surface_blend` uses four section names in order, `before`, `start`, `end`, `after`. Two positive `scales` multiply the local gap for the Hermite tangent lengths. The support curves specify the incoming and outgoing directions. Check `join` for gaps, estimated normal angles from the first half strip and undefined samples.
+- Default `space="cage"` places controls on the design. Use `"limit"` to solve for a cage interpolating the design at the given stations. The patch receipt separates those errors from the full level-one grid including half steps, with boundary distances in mm, section curvature in inverse mm and cage crossings. Replay notes describe the rebuilt step. Run `surface_inspect` on the final grid after hand edits. Retain edited row and column coordinates when resampling to keep their IDs.
+- `surface_offset` moves the cage by a signed distance in meters along point normals. `surface_shell` retains the front, creates an inward lining and bridges all borders or selected `rim` edges given as stable point ID pairs. Both take an optional `scale` scalar point attribute name. Check replay notes for both directions of closest separation, flipped triangles, collapsed triangles and crossings. The shell also measures the front and lining regions after subdivision at level one. Rounding the rim can thin the edge.
+- Review with `panels=["clay", "zebra", "curvature", "error"]` and a reference. On an unchanged patch cell, `explain` returns a material `station` independent of texture UVs. Pass it back to `address` at another density or level. The step lists its strongest supported station. Local probes follow named curve controls, including a source path and step for linked controls. A single control perturbation that breaks an intersection is reported as unknown. Verify changes with `preview` on the original frame.
+
 ## Parametric heads and bodies
 
 Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.

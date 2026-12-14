@@ -42,6 +42,11 @@ pub struct Parameter {
     pub unit: &'static str,
 }
 
+#[must_use]
+pub fn escape(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
 /// Find the design variables near a hit using stable control IDs and region names.
 pub type Parameters = fn(&Step, &[(u64, f64)], &[&str]) -> Result<Vec<Parameter>, Error>;
 
@@ -421,6 +426,22 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         tree = super::attached(tree, path, named(step, pointer).first());
     }
     Ok(tree)
+}
+
+/// Record and apply a new edit with the same downstream replay as a revision.
+pub fn append_step(tree: &PartTree, path: &SemanticPath, step: Step) -> Result<(PartTree, Replayed), Error> {
+    let mesh = &tree.parts[path];
+    let mut work = tree.clone();
+    super::edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
+    let mut report = Replayed::default();
+    let value = replay(
+        &work,
+        path,
+        work.parts[path].recipe.len(),
+        &[Arc::new(step)],
+        &mut report,
+    )?;
+    Ok((value, report))
 }
 
 /// Runs these steps over the part as the tree holds it, appending each, without replaying readers.

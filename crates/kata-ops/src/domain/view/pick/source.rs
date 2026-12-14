@@ -241,6 +241,9 @@ impl<'a> Inspector<'a> {
                     .collect(),
             )
         };
+        if let Some(station) = influence::station(cage, source.map(|s| &s.basis), polygon, anchor) {
+            result["station"] = station;
+        }
         result["steps"] = influence::steps(cage, &support);
         result["parameters"] = json!(self.parameters.describe(path, element.regions, &support));
         if !self.frame.overrides.review_regions.is_empty() {

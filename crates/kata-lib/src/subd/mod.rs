@@ -10,6 +10,7 @@ pub mod curve;
 mod fit;
 pub mod guide;
 mod interpolate;
+pub mod patch;
 mod solve;
 mod view;
 
@@ -394,7 +395,14 @@ impl Surface {
 /// Join corresponding points on consecutive rows. Closed rows are loops,
 /// without a duplicate seam column. Columns cross rows to face outward.
 pub fn cage(points: &[[f32; 3]], columns: usize, closed: bool) -> Result<Mesh, String> {
-    if columns < if closed { 3 } else { 2 } || !points.len().is_multiple_of(columns) || points.len() / columns < 2 {
+    grid(points, columns, closed, false)
+}
+
+fn grid(points: &[[f32; 3]], columns: usize, closed: bool, wrap_rows: bool) -> Result<Mesh, String> {
+    if columns < if closed { 3 } else { 2 }
+        || !points.len().is_multiple_of(columns)
+        || points.len() / columns < 2 + usize::from(wrap_rows)
+    {
         return Err("give at least two rows of equal width, with >=2 columns (>=3 for closed loops)".into());
     }
     if points.iter().flatten().any(|x| !x.is_finite()) {
@@ -403,11 +411,12 @@ pub fn cage(points: &[[f32; 3]], columns: usize, closed: bool) -> Result<Mesh, S
     let size = u32::try_from(points.len()).map_err(|e| e.to_string())?;
     let width = u32::try_from(columns).map_err(|e| e.to_string())?;
     let mut triangles = Vec::new();
-    for r in (0..size - width).step_by(columns) {
+    for r in (0..if wrap_rows { size } else { size - width }).step_by(columns) {
         for c in 0..width - u32::from(!closed) {
             let a = r + c;
             let b = r + (c + 1) % width;
-            triangles.extend([[a, b, b + width], [a, b + width, a + width]]);
+            let next = |i: u32| if r + width == size { i - r } else { i + width };
+            triangles.extend([[a, b, next(b)], [a, next(b), next(a)]]);
         }
     }
     Ok(Mesh {

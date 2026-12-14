@@ -10,7 +10,7 @@ pub(super) const ADDRESS: OpSpec = op(
     &[
         CHARACTER,
         PATH,
-        param("anchor", "{face, barycentric} or a bound material station {curve: step name, mark} or {curve, t}. With a curve, give level to interpolate along the evaluated chain after any density change.").of(Ty::Object("SurfaceAnchor")),
+        param("anchor", "{face, barycentric} or a bound material station {curve: step name, mark} or {curve, t}. Use {uv: [u,v], lining: bool} on a curve-built patch. With a curve, give level to interpolate along the evaluated chain after any density change.").of(Ty::Object("SurfaceAnchor")),
         param("level","Resolve this triangle on the cage evaluated at this subdivision level.").of(Ty::Int).keyword().optional().unit("subdivisions"),
     ],
     &[],
@@ -59,7 +59,19 @@ pub(super) fn run_address(args: &Args<'_>) -> Result<Out, Error> {
     let level = args.json_opt("level")?;
     let view = level.map(|n| crate::core::subdivision::evaluate(part, n)).transpose()?;
     let raw: serde_json::Value = args.json("anchor")?;
-    let anchor = if raw.get("curve").is_some() {
+    let anchor = if raw.get("uv").is_some() {
+        let location: Material = crate::typed("patch anchor", &raw)?;
+        let (columns, rows) = crate::core::patch::axes(part)?;
+        kata_lib::subd::patch::anchor(
+            part,
+            view.as_ref().map(|(_, basis, _)| basis),
+            &columns,
+            &rows,
+            location.uv,
+            location.lining,
+        )
+        .map_err(input)?
+    } else if raw.get("curve").is_some() {
         let location: Location = crate::typed("curve anchor", &raw)?;
         let (mesh, basis, _) = view
             .as_ref()
@@ -84,7 +96,7 @@ pub(super) fn run_address(args: &Args<'_>) -> Result<Out, Error> {
     address.level = level;
     address.validate()?;
     let mut result = serde_json::json!(address);
-    if raw.get("curve").is_some() {
+    if raw.get("curve").is_some() || raw.get("uv").is_some() {
         result["station"] = raw;
     }
     Ok(Out::json(&result))
@@ -96,4 +108,12 @@ struct Location {
     curve: String,
     t: Option<f64>,
     mark: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Material {
+    uv: [f64; 2],
+    #[serde(default)]
+    lining: bool,
 }

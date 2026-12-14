@@ -15,11 +15,12 @@ struct Trial {
 }
 
 type Outcome = Result<Trial, String>;
+type ProbeKey = (SemanticPath, SemanticPath, usize, String);
 
 pub(super) struct Probes {
     original: PartTree,
     steps: BTreeMap<String, f64>,
-    cache: BTreeMap<(SemanticPath, usize, String), [Outcome; 2]>,
+    cache: BTreeMap<ProbeKey, [Outcome; 2]>,
 }
 
 fn oriented(mesh: &Mesh, after: &Mesh) -> bool {
@@ -30,12 +31,13 @@ fn oriented(mesh: &Mesh, after: &Mesh) -> bool {
     mesh.indices.iter().all(|&f| normal(mesh, f).dot(normal(after, f)) > 0.)
 }
 
-fn trial(tree: &PartTree, path: &SemanticPath, index: usize, pointer: &str, value: f64) -> Result<Trial, Error> {
+fn trial(tree: &PartTree, key: &ProbeKey, value: f64) -> Result<Trial, Error> {
+    let (path, source, index, pointer) = key;
     let mesh = &tree.parts[path];
-    let step = &mesh.recipe[index];
+    let step = &tree.parts[source].recipe[*index];
     let mut changes = step.params.clone();
     *changes.pointer_mut(pointer).expect("resolved parameter") = json!(value);
-    let (after, report, _) = replay::revise(tree, &path.to_string(), &step.name(index), &changes, None)?;
+    let (after, report, _) = replay::revise(tree, &source.to_string(), &step.name(*index), &changes, None)?;
     let updated = &after.parts[path];
     if mesh.indices != updated.indices
         || mesh.face_keys() != updated.face_keys()
@@ -44,7 +46,11 @@ fn trial(tree: &PartTree, path: &SemanticPath, index: usize, pointer: &str, valu
         return Err(input("topology or stable IDs changed"));
     }
     let mut violations = Vec::new();
-    if report.kept.iter().any(|name| name.starts_with(&format!("{path}:"))) {
+    if report
+        .kept
+        .iter()
+        .any(|name| name.starts_with(&format!("{path}:")) || name.starts_with(&format!("{source}:")))
+    {
         violations.push("kept output masks this parameter".into());
     }
     if report.orphans() > 0 {
@@ -96,27 +102,46 @@ impl Probes {
                 continue;
             };
             let name = step.name(index);
-            let params = match select(step, &keys, regions) {
-                Ok(params) => params,
+            let selection = || {
+                if !step.params["patch"]["curves"].is_object() {
+                    return Ok((select(step, &keys, regions)?, BTreeMap::new()));
+                }
+                let mut resolved = (**step).clone();
+                let links = crate::core::patch::resolve(&self.original, path, &mut resolved.params["patch"])?;
+                Ok::<_, Error>((select(&resolved, &keys, regions)?, links))
+            };
+            let (params, links) = match selection() {
+                Ok(value) => value,
                 Err(e) => {
                     result.push(json!({"step":name,"unknown":e.to_string()}));
                     continue;
                 }
             };
             for Parameter { pointer, unit } in params {
-                let Some(x) = step.params.pointer(&pointer).and_then(Value::as_f64) else {
+                let (source, at, pointer) = links
+                    .iter()
+                    .find_map(|(prefix, link)| {
+                        let tail = pointer.strip_prefix(prefix)?.strip_prefix('/')?;
+                        Some((&link.path, link.index, format!("{}/{tail}", link.prefix)))
+                    })
+                    .unwrap_or((path, index, pointer));
+                let owner = &self.original.parts[source].recipe[at];
+                let Some(x) = owner.params.pointer(&pointer).and_then(Value::as_f64) else {
                     continue;
                 };
                 let h = self.steps[unit];
                 let values = [x - h, x + h];
+                let key = (path.clone(), source.clone(), at, pointer.clone());
                 let trials = self
                     .cache
-                    .entry((path.clone(), index, pointer.clone()))
-                    .or_insert_with(|| {
-                        values.map(|v| trial(&self.original, path, index, &pointer, v).map_err(|e| e.to_string()))
-                    });
+                    .entry(key)
+                    .or_insert_with_key(|key| values.map(|v| trial(&self.original, key, v).map_err(|e| e.to_string())));
                 let mut row = response(mesh, support, x, values, trials);
-                row["step"] = json!(name);
+                row["step"] = json!(owner.name(at));
+                if source != path {
+                    row["path"] = json!(source);
+                    row["via"] = json!(name);
+                }
                 row["pointer"] = json!(pointer);
                 row["unit"] = json!(unit);
                 result.push(row);

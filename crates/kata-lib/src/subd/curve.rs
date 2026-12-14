@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use super::{Row, apply, solve};
 use crate::loft;
 
+pub const ARC_TOLERANCE_M: &str = "1e-6";
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Curve {

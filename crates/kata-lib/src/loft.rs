@@ -3,6 +3,10 @@
 /// Cubic Hermite segments with centered secants and stationary ends.
 #[must_use]
 pub fn section(knots: &[f64], x: f64) -> Vec<(usize, f64)> {
+    hermite(knots, x, false)
+}
+
+pub(crate) fn hermite(knots: &[f64], x: f64, end_secants: bool) -> Vec<(usize, f64)> {
     let end = knots.len() - 1;
     let i = knots.partition_point(|&v| v < x).saturating_sub(1).min(end - 1);
     let width = knots[i + 1] - knots[i];
@@ -13,11 +17,19 @@ pub fn section(knots: &[f64], x: f64) -> Vec<(usize, f64)> {
         let tangent = s * s * t * width / (knots[i + 1] - knots[i - 1]);
         weights.push((i - 1, -tangent));
         weights[1].1 += tangent;
+    } else if end_secants {
+        let tangent = s * s * t;
+        weights[0].1 -= tangent;
+        weights[1].1 += tangent;
     }
     if i + 1 < end {
         let tangent = t * t * s * width / (knots[i + 2] - knots[i]);
         weights.push((i + 2, -tangent));
         weights[0].1 += tangent;
+    } else if end_secants {
+        let tangent = t * t * s;
+        weights[0].1 += tangent;
+        weights[1].1 -= tangent;
     }
     weights.retain(|&(_, w)| w != 0.);
     weights

@@ -12,6 +12,10 @@ pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
     let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate() {
         let mut row = replay::lineage(index, step);
+        if step.params["patch"]["curves"].is_object() {
+            let keys: Vec<_> = support.iter().map(|&(i, w)| (point_ids[i], w)).collect();
+            row["strongest_station_uv"] = json!(crate::core::patch::material(&step.params["patch"], &keys));
+        }
         if step.op == crate::recipe::SCULPT
             && let Ok(layers) = sculpt::layers(step, mesh.positions.len())
         {
@@ -46,4 +50,15 @@ pub(super) fn hair(tree: &PartTree, mesh: &Mesh, anchor: Anchor, batch: &Value) 
     let edit = Batch::deserialize(batch).map_err(|e| e.to_string())?;
     let (_, built) = original.edited(&edit, mesh, tree.skeleton.as_ref())?;
     Ok(point(&built.mesh, &built.mesh.positions, anchor) - point(mesh, &mesh.positions, anchor))
+}
+
+pub(super) fn station(
+    cage: &Mesh,
+    basis: Option<&kata_lib::subd::Basis>,
+    polygon: u32,
+    anchor: Anchor,
+) -> Option<Value> {
+    let (columns, rows) = crate::core::patch::axes(cage).ok()?;
+    let (uv, lining) = kata_lib::subd::patch::locate(cage, basis, &columns, &rows, polygon as usize, anchor)?;
+    Some(json!({"uv":uv,"lining":lining}))
 }

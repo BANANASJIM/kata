@@ -1,6 +1,8 @@
 mod attach;
 mod curve;
 mod loft;
+mod offset;
+mod patch;
 mod strip;
 mod subd;
 
@@ -346,9 +348,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
     replays: &[
         crate::recipe::replay::Replay::new(subd::FAIR.name, subd::replay_fair),
-        crate::recipe::replay::Replay::new(loft::LOFT.name, crate::recipe::replay::call)
-            .start()
-            .parameters(loft::parameters),
+        patch::generator(loft::LOFT.name),
+        offset::layer(offset::OFFSET.name),
+        offset::layer(offset::SHELL.name),
+        patch::generator(patch::SWEEP.name),
+        patch::generator(patch::COONS.name),
+        patch::generator(patch::BLEND.name),
         crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
             .start()
             .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
@@ -360,6 +365,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(curve::FIT, curve::run_fit),
         crate::Op::new(loft::BASIS, loft::run_basis),
         crate::Op::new(loft::LOFT, loft::run_loft),
+        crate::Op::new(offset::OFFSET, offset::run_offset),
+        crate::Op::new(offset::SHELL, offset::run_shell),
+        crate::Op::new(patch::SWEEP, patch::run_sweep),
+        crate::Op::new(patch::COONS, patch::run_coons),
+        crate::Op::new(patch::BLEND, patch::run_blend),
+        crate::Op::new(patch::INSPECT, patch::run_inspect),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(REVIEW, run_review),

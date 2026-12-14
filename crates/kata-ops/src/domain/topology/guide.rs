@@ -1,15 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 use super::{plan::Plan, row, strip};
 use crate::core::structure::{self, Binding};
-use crate::recipe::{
-    edit,
-    replay::{self, Parameter, Ran, Replayed},
-};
+use crate::recipe::replay::{self, Parameter, Ran};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, typed};
 
@@ -60,16 +56,7 @@ pub(super) fn run_bind(args: &Args<'_>) -> Result<Out, Error> {
         args.json_opt("settings")?.unwrap_or_else(|| json!({})),
     )?;
     let path = crate::parse(path)?;
-    let mut work = tree.clone();
-    edit::checkpoint(&mut work.parts.get_mut(&path).expect("part").recipe, mesh);
-    let mut report = Replayed::default();
-    let value = replay::replay(
-        &work,
-        &path,
-        work.parts[&path].recipe.len(),
-        &[Arc::new(step)],
-        &mut report,
-    )?;
+    let (value, report) = replay::append_step(tree, &path, step)?;
     let mut receipt = Receipt::new(BIND.name, tree, &value).with("step", name);
     report.annotate(&mut receipt);
     Ok(Out::edit(receipt.into_edit(value)))
@@ -141,7 +128,7 @@ pub(super) fn parameters(step: &Step, support: &[(u64, f64)], _: &[&str]) -> Res
     if let Some((t, _)) = strongest {
         for (i, w) in path.row(t) {
             if w != 0. {
-                let name = curve.order[i].replace('~', "~0").replace('/', "~1");
+                let name = replay::escape(&curve.order[i]);
                 for axis in 0..3 {
                     params.push(Parameter {
                         pointer: format!("/curve/controls/{name}/{axis}"),

@@ -1,6 +1,9 @@
 use glam::DVec3;
-use kata_lib::{loft, subd};
-use kata_model::{EDIT_TY, OpSpec, Ty, element_id};
+use kata_lib::{
+    loft, subd,
+    subd::patch::{identify, station},
+};
+use kata_model::{EDIT_TY, OpSpec, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -42,7 +45,10 @@ pub(super) const LOFT: OpSpec = op(
         param(
             "patch",
             "Object with u, v as in surface_basis, poles [len(v), width, 3] in meters, columns \
-             and rows giving the u and v sample stations. Omit the repeated seam on a closed section.",
+             and rows giving the u and v sample stations. Omit the repeated seam on a closed section. \
+             Or curves {name: Curve or {path, step, optional curve}}, sections {name: v}, optional guides {name: u}. \
+             Use increasing columns and rows from 0 to 1, omitting 1 on closed axes. Optional alignment {name: {reverse, \
+             phase, marks: {label: [patch_t, curve_t]}}}. Space field space is cage or limit (inverse Catmark).",
         )
         .of(Ty::Object("Loft"))
         .unit("m, u, v"),
@@ -109,7 +115,11 @@ struct Patch {
 pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
     let character = args.character("character")?;
     let target = parse(args.str("path")?)?;
-    let patch: Patch = args.json("patch")?;
+    let raw: serde_json::Value = args.json("patch")?;
+    if raw.get("curves").is_some() {
+        return super::patch::generate(args, &LOFT, &raw);
+    }
+    let patch: Patch = crate::typed("patch", &raw)?;
     let width = patch.u.width(&patch.v)?;
     if patch.poles.len() != patch.v.len() || patch.poles.iter().any(|r| r.len() != width) {
         return Err(input(format!(
@@ -123,7 +133,6 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
     if closed && patch.columns[patch.columns.len() - 1] - patch.columns[0] >= 1. {
         return Err(input("closed columns must span less than one turn"));
     }
-    let mut ids = Vec::new();
     let mut points = Vec::new();
     for &v in &patch.rows {
         for &u in &patch.columns {
@@ -133,32 +142,16 @@ pub(super) fn run_loft(args: &Args<'_>) -> Result<Out, Error> {
                 .into_iter()
                 .map(|(k, w)| DVec3::from_array(patch.poles[k / width][k % width]) * w)
                 .sum();
-            ids.push(station(u, v));
             points.push(point.as_vec3().to_array());
         }
     }
     let mut mesh = subd::cage(&points, patch.columns.len(), closed).map_err(input)?;
-    let faces = mesh
-        .indices
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            let [a, b, c] = pair[0];
-            element_id(&[a, b, c, pair[1][2]].map(|i| ids[i as usize]))
-        })
-        .collect::<Vec<_>>();
-    mesh.point_ids = Some(ids.into());
-    mesh.face_ids = Some(faces.into());
+    identify(&mut mesh, &patch.columns, &patch.rows);
     let value = recipe::generated(character.clone(), target, mesh, &LOFT, &patch)?;
     let receipt = Receipt::new(LOFT.name, character, &value)
         .with("shape", json!([patch.rows.len(), patch.columns.len()]))
         .with("closed", closed);
     Ok(Out::edit(receipt.into_edit(value)))
-}
-
-fn station(u: f64, v: f64) -> u64 {
-    element_id(&[u.to_bits(), v.to_bits()])
 }
 
 pub(super) fn parameters(

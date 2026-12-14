@@ -148,12 +148,18 @@ __all__ = [
     "subd_fit",
     "subd_measure",
     "surface_basis",
+    "surface_blend",
+    "surface_coons",
+    "surface_inspect",
     "surface_layer",
     "surface_loft",
+    "surface_offset",
     "surface_panels",
     "surface_review",
     "surface_section",
     "surface_settle",
+    "surface_shell",
+    "surface_sweep",
     "tissue_solve",
     "transfer_weights",
     "triage",
@@ -794,6 +800,19 @@ def surface_basis(
     u: Sequence[float] | int, v: Sequence[float], points: Sequence[Sequence[float]]
 ) -> list[list[tuple[int, float]]]: ...
 def surface_loft(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
+def surface_offset(character: Character, path: str, distance_m: float, *, scale: str | None = None) -> Edit: ...
+def surface_shell(
+    character: Character,
+    path: str,
+    thickness_m: float,
+    *,
+    scale: str | None = None,
+    rim: Sequence[Sequence[int]] | None = None,
+) -> Edit: ...
+def surface_sweep(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
+def surface_coons(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
+def surface_blend(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
+def surface_inspect(character: Character, path: str) -> dict[str, Any]: ...
 def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...

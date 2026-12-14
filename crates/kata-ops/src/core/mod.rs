@@ -9,6 +9,7 @@ pub mod export;
 pub mod geometry;
 pub mod measure;
 pub mod op;
+pub mod patch;
 pub mod pose;
 pub mod ranges;
 pub mod receipt;
