@@ -182,3 +182,48 @@ def test_estimate_recovers_controls_and_respects_unobserved_axes() -> None:
         kata.anatomy_estimate(model, POINTS, target[:-1], penalty)
     with pytest.raises(kata.KataError, match="positive penalties"):
         kata.anatomy_estimate(model, POINTS, target, {"depth": 0})
+
+
+def test_local_displacements_agree_at_sites_between_and_outside(tmp_path: Path) -> None:
+    trial = fit(POINTS)
+    trial["support_m"] = 2.0
+    trial["pairs"] = [{"source": [0, 0, 0], "target": [0.1, 0, 0]}]
+    trial["controls"] = {"expand": [[0, [1, 0, 0]]]}
+    x = np.vstack([POINTS, [2, 0, 0], [3, 0, 0]])
+    basis, _ = kata.anatomy_basis(trial, x, ["expand"])
+    r = np.linalg.norm(x, axis=1) / trial["support_m"]
+    direction = (np.maximum(0, 1 - r) ** 4 * (1 + 4 * r))[:, None] * [1, 0, 0]
+    np.testing.assert_allclose(basis[:, :, 0], x + 0.1 * direction, atol=1e-6)
+    np.testing.assert_allclose(basis[:, :, 1], direction, atol=1e-6)
+    np.testing.assert_array_equal(basis[-2:, :, 0], x[-2:])
+    target = x + 0.2 * direction
+    result = kata.anatomy_estimate(trial, x, target, {"expand": 0.0001})
+    assert result["values"]["expand"] == pytest.approx(0.1, abs=1e-6)
+    edit = kata.anatomy_register(atlas(), "bones", trial, values=result["values"])
+    np.testing.assert_allclose(edit.part("bones").positions, target[: len(POINTS)], atol=1e-6)
+    info = edit.receipt["registration"]
+    assert info["min_determinant"] == pytest.approx(0.875)
+    np.testing.assert_allclose(info["paths_m"]["flexor"], target[:2], atol=1e-6)
+    np.testing.assert_allclose(kata.world_matrices(edit.value)[:, :3, 3], target[:2], atol=1e-6)
+    path = tmp_path / "local.glb"
+    edit.save(path)
+    loaded = kata.load(path)[0]
+    step = kata.recipe(loaded, "bones")["steps"][-1]["step"]
+    narrow = kata.revise(loaded, "bones", step, {"fit": {**trial, "support_m": 0.5}})
+    np.testing.assert_array_equal(narrow.part("bones").positions[1:], POINTS[1:])
+    np.testing.assert_allclose(narrow.part("bones").positions[0], target[0], atol=1e-6)
+
+
+def test_compact_registration_interpolates_overlapping_sites() -> None:
+    target = POINTS.copy()
+    target[:2, 2] += [0.2, -0.1]
+    trial = fit(target)
+    trial["pairs"] = trial["pairs"][:2]
+    trial["support_m"] = 1.5
+    edit = kata.anatomy_register(atlas(), "bones", trial)
+    np.testing.assert_allclose(edit.part("bones").positions[:2], target[:2], atol=1e-6)
+    np.testing.assert_allclose(edit.receipt["registration"]["residual_m"], 0, atol=1e-6)
+    with pytest.raises(kata.KataError, match="support_m"):
+        kata.anatomy_basis({**trial, "support_m": 0}, POINTS, [])
+    with pytest.raises(kata.KataError, match="distinct"):
+        kata.anatomy_register(atlas(), "bones", {**trial, "pairs": trial["pairs"] * 2})

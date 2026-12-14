@@ -1,4 +1,4 @@
-//! Dense thin-plate registration and its analytic volume change on CUDA.
+//! Radial landmark registration and its analytic volume change on CUDA.
 mod spline;
 
 pub use spline::{Basis, Pair, Spline};
@@ -7,13 +7,17 @@ use crate::cuda::{floats, ids, run};
 use glam::DVec3;
 use std::io::Write;
 
+fn job(name: &str, compact: bool) -> String {
+    if compact { format!("local_{name}") } else { name.into() }
+}
+
 pub struct Samples {
     pub device: String,
     pub mapped: Vec<(DVec3, f64)>,
 }
 
 pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, String> {
-    let result = run("register", |out| {
+    let result = run(&job("register", spline.compact), |out| {
         ids(out, [points.len(), spline.sites.len()])?;
         floats(out, spline.center.to_array())?;
         floats(out, [spline.radius])?;
@@ -45,7 +49,7 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
 
 pub fn basis(model: &Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
     let columns = model.columns();
-    let result = run("basis", |out| {
+    let result = run(&job("basis", model.compact), |out| {
         send_basis(out, model, points)?;
         out.flush()
     })?;
@@ -112,7 +116,7 @@ pub fn estimate(
     {
         return Err("select controls with positive penalties".into());
     }
-    let result = run("estimate", |out| {
+    let result = run(&job("estimate", model.compact), |out| {
         send_basis(out, model, points)?;
         ids(out, [usize::from(directions.is_some())])?;
         for rows in [targets, directions.unwrap_or_default()] {

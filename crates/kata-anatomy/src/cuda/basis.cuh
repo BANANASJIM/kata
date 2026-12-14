@@ -3,7 +3,7 @@
 #include "estimate.cuh"
 #include <algorithm>
 
-void registration_basis(cublasHandle_t handle, bool estimate, Index cache_bytes) {
+void registration_basis(cublasHandle_t handle, bool estimate, Index cache_bytes, bool compact) {
     auto n = read_one<Index>(), count = read_one<Index>(), columns = read_one<Index>();
     V center = read_one<V>();
     double radius = read_one<double>();
@@ -22,7 +22,7 @@ void registration_basis(cublasHandle_t handle, bool estimate, Index cache_bytes)
         Index batch = std::min(tile, n - start);
         each(batch * rows, [=] __device__(Index i) {
             V x = (p[start + i / rows] - center) * (1. / radius);
-            a[i] = feature(x, s, count, i % rows);
+            a[i] = feature(x, s, count, i % rows, compact);
         });
         auto out = ptr(mapped) + (estimate ? start * columns : 0);
         auto status = cublasDgemm_64(handle, CUBLAS_OP_T, CUBLAS_OP_N, columns, batch, rows, &one,

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 pub const SPEC: OpSpec = op(
     "anatomy_register",
     "Register a rest atlas (one part with bone regions), its skeleton, muscle paths and anchors together. \
-     Interpolate affine plus thin-plate radial terms on CUDA, then apply optional world-space corrections. \
+     Interpolate landmarks on CUDA, then apply optional world-space corrections. \
      The registration receipt gives cuda.device and cuda.samples, resolved values and targets_m, paths_m, anchors_m, residual_m per pair, and sampled Jacobian determinants. \
      Nonpositive samples warn of folding. Check contact and unseen areas separately. Revise the recorded fit to rerun.",
     &[
@@ -27,7 +27,9 @@ pub const SPEC: OpSpec = op(
             "{pairs: [{source: XYZ, target: XYZ}], probe_m: positive central-difference distance, \
              optional paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
              controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \
-             field: {terms: world-space deform terms}. Supply four or more distinct noncoplanar sites. \
+             field: {terms: world-space deform terms}. Default thin-plate interpolation requires four or more distinct noncoplanar sites. \
+             For local displacements, set support_m to a positive Wendland C2 radius in metres. \
+             This needs one or more distinct sites. Beyond all support balls the spline is the identity. \
              Use an unposed atlas without morphs. Joint axes follow the polar rotation of the local map.",
         )
         .of(Ty::Object("AnatomyFit"))
@@ -56,6 +58,7 @@ type Values = BTreeMap<String, f64>;
 struct Fit {
     pairs: Vec<Pair>,
     probe_m: f64,
+    support_m: Option<f64>,
     #[serde(default)]
     controls: BTreeMap<String, Vec<(usize, Point)>>,
     #[serde(default)]
@@ -114,7 +117,7 @@ impl Map {
         if fit.probe_m <= 0. {
             return Err(input("provide a positive probe_m"));
         }
-        let spline = Spline::fit(&fit.pairs).map_err(input)?;
+        let spline = Spline::fit(&fit.pairs, fit.support_m).map_err(input)?;
         let spec = &fit.field;
         if spec.parts.is_some()
             || spec.joints.is_some()
@@ -219,7 +222,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         params: None,
         notes: json!({
             "cuda":{"device":samples.device,"samples":count},
-            "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
+            "support_m":fit.support_m, "values":registration.values, "targets_m":targets_m, "anchors_m":anchors_m, "paths_m":paths_m,
             "residual_m":residual_m, "min_determinant":minimum, "folded_point_ids":folded
         }),
     })

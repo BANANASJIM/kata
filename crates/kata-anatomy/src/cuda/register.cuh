@@ -1,5 +1,5 @@
 #pragma once
-#include "vectors.cuh"
+#include "spline.cuh"
 
 struct Atlas {
     Index n, count;
@@ -13,7 +13,7 @@ struct Mapped {
     double determinant;
 };
 
-void register_points() {
+void register_points(bool compact) {
     auto model = read_one<Atlas>();
     Buffer<V> sites = read_array<V>(model.count);
     Buffer<V> weights = read_array<V>(model.count);
@@ -28,12 +28,11 @@ void register_points() {
         for (Index j = 0; j < model.count; ++j) {
             V delta = x - s[j];
             double d = delta.square();
-            // The continuous extension of the radial derivative is zero at its centre.
-            if (d == 0.)
+            if (compact && d >= 1.)
                 continue;
-            double log_d = log(d);
-            result = result + w[j] * (.5 * d * log_d);
-            V grad = delta * (log_d + 1.);
+            Radial term = radial(d, compact);
+            result = result + w[j] * term.value;
+            V grad = delta * term.gradient_scale;
             a = a + w[j] * grad.x;
             b = b + w[j] * grad.y;
             c = c + w[j] * grad.z;

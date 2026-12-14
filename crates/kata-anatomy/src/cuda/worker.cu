@@ -12,18 +12,22 @@ int main(int argc, char **argv) {
             throw std::runtime_error("CUDA device query failed");
         puts(device.name);
         std::string_view job(argv[1]);
+        constexpr std::string_view prefix = "local_";
+        bool compact = job.substr(0, prefix.size()) == prefix;
+        if (compact)
+            job.remove_prefix(prefix.size());
         if (job == "tissue")
             solve();
         else if (job == "register")
-            register_points();
+            register_points(compact);
         else if (job == "basis" || job == "estimate" || job == "spline") {
             cublasHandle_t handle;
             if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS)
                 throw std::runtime_error("cuBLAS initialization failed");
             if (job == "spline")
-                fit_spline(handle);
+                fit_spline(handle, compact);
             else
-                registration_basis(handle, job == "estimate", device.l2CacheSize);
+                registration_basis(handle, job == "estimate", device.l2CacheSize, compact);
             cublasDestroy(handle);
         } else
             throw std::runtime_error("Unknown anatomy job");

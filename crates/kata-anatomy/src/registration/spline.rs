@@ -1,4 +1,4 @@
-//! Landmark interpolation with the affine tail of a thin-plate spline.
+//! Thin-plate interpolation or a compact Wendland C2 displacement field.
 use crate::cuda::{floats, ids, run};
 use glam::{DMat3, DVec3};
 use serde::Deserialize;
@@ -14,21 +14,41 @@ pub struct Pair {
 pub struct Spline {
     pub center: DVec3,
     pub radius: f64,
+    pub(super) compact: bool,
     pub sites: Vec<DVec3>,
     pub weights: Vec<DVec3>,
     pub linear: DMat3,
     pub offset: DVec3,
 }
 
-fn kernel(r2: f64) -> f64 {
+fn kernel(r2: f64, compact: bool) -> f64 {
+    if compact {
+        let r = r2.sqrt();
+        return (1. - r).max(0.).powi(4) * r.mul_add(4., 1.);
+    }
     if r2 == 0. { 0. } else { 0.5 * r2 * r2.ln() }
 }
 
 pub struct Basis {
     pub center: DVec3,
     pub radius: f64,
+    pub(super) compact: bool,
     pub sites: Vec<DVec3>,
     pub(super) coefficients: Vec<f64>,
+}
+
+fn thin_plate_frame(pairs: &[Pair]) -> Result<(DVec3, f64), String> {
+    let (low, high) = pairs
+        .iter()
+        .map(|p| DVec3::from(p.source))
+        .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| {
+            (low.min(p), high.max(p))
+        });
+    let radius = (high - low).max_element();
+    if pairs.len() < 4 || radius == 0. {
+        return Err("give at least four distinct non-coplanar source points".into());
+    }
+    Ok(((low + high) * 0.5, radius))
 }
 
 impl Basis {
@@ -36,23 +56,14 @@ impl Basis {
         self.coefficients.len() / (self.sites.len() + 4)
     }
 
-    pub fn fit(pairs: &[Pair], offsets: &[Vec<DVec3>]) -> Result<Self, String> {
+    pub fn fit(pairs: &[Pair], offsets: &[Vec<DVec3>], support_m: Option<f64>) -> Result<Self, String> {
         let n = pairs.len();
-        let invalid = "give at least four distinct non-coplanar source points";
-        if n < 4 {
-            return Err(invalid.into());
-        }
-        let (low, high) = pairs
-            .iter()
-            .map(|p| DVec3::from(p.source))
-            .fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| {
-                (low.min(p), high.max(p))
-            });
-        let center = (low + high) * 0.5;
-        let radius = (high - low).max_element();
-        if radius == 0. {
-            return Err(invalid.into());
-        }
+        let compact = support_m.is_some();
+        let (center, radius) = match support_m {
+            Some(r) if r.is_finite() && r > 0. && n > 0 => (DVec3::ZERO, r),
+            Some(_) => return Err("provide a positive support_m and at least one site".into()),
+            None => thin_plate_frame(pairs)?,
+        };
         let sites: Vec<_> = pairs
             .iter()
             .map(|p| (DVec3::from(p.source) - center) / radius)
@@ -61,12 +72,21 @@ impl Basis {
         if offsets.iter().any(|col| col.len() != n) {
             return Err("registration offset count must match site count".into());
         }
-        let result = run("spline", |out| {
+        let result = run(&super::job("spline", compact), |out| {
             ids(out, [n, columns])?;
             floats(out, sites.iter().flat_map(DVec3::to_array))?;
             // Each axis starts with its zero-control targets, then the named displacements.
             for axis in 0..3 {
-                floats(out, pairs.iter().map(|p| p.target[axis]))?;
+                floats(
+                    out,
+                    pairs.iter().map(|p| {
+                        if compact {
+                            p.target[axis] - p.source[axis]
+                        } else {
+                            p.target[axis]
+                        }
+                    }),
+                )?;
                 for col in offsets {
                     floats(out, col.iter().map(|p| p[axis]))?;
                 }
@@ -74,10 +94,26 @@ impl Basis {
             out.flush()
         })?;
         let (_, data) = super::response(&result)?;
-        let coefficients = super::doubles(data, (n + 4) * columns)?;
+        let coefficients = if compact {
+            // Only the zero-control column carries the identity map outside the support balls.
+            let radial = super::doubles(data, n * columns)?;
+            let mut full = Vec::with_capacity((n + 4) * columns);
+            for (i, weights) in radial.chunks_exact(n).enumerate() {
+                full.extend_from_slice(weights);
+                let mut tail = [0.; 4];
+                if i.is_multiple_of(1 + offsets.len()) {
+                    tail[i / (1 + offsets.len())] = radius;
+                }
+                full.extend(tail);
+            }
+            full
+        } else {
+            super::doubles(data, (n + 4) * columns)?
+        };
         Ok(Self {
             center,
             radius,
+            compact,
             sites,
             coefficients,
         })
@@ -85,18 +121,20 @@ impl Basis {
 }
 
 impl Spline {
-    pub fn fit(pairs: &[Pair]) -> Result<Self, String> {
+    pub fn fit(pairs: &[Pair], support_m: Option<f64>) -> Result<Self, String> {
         let Basis {
             center,
             radius,
+            compact,
             sites,
             coefficients: coeff,
-        } = Basis::fit(pairs, &[])?;
+        } = Basis::fit(pairs, &[], support_m)?;
         let n = sites.len();
         let row = |i: usize| DVec3::new(coeff[i], coeff[i + n + 4], coeff[i + 2 * (n + 4)]);
         Ok(Self {
             center,
             radius,
+            compact,
             sites,
             weights: (0..n).map(row).collect(),
             linear: DMat3::from_cols(row(n), row(n + 1), row(n + 2)),
@@ -111,7 +149,7 @@ impl Spline {
             .iter()
             .zip(&self.weights)
             .fold(self.linear * p + self.offset, |sum, (&site, &w)| {
-                sum + w * kernel(p.distance_squared(site))
+                sum + w * kernel(p.distance_squared(site), self.compact)
             })
     }
 }
