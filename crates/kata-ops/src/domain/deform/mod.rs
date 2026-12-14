@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use kata_model::{EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param, Ty};
 
 use crate::Error;
+use crate::reshape::record;
 use crate::reshape::{ControlSet, Displacements, FieldSpec, Request, SET, SET_PARAM, control_set, deform, displace};
 use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
@@ -49,7 +50,9 @@ pub const DEFORM: OpSpec = OpSpec::new(
      applied factor and backtracks), measures (before, after) of the control set, unmeasured (declared changes it \
      could not measure), undeclared_measures (measures that moved though no change names them or a prefix of them, \
      like eye.L for eye.L.width), unclosed (points that met a surface within gap in a morph target and moved more \
-     than gap away from it) and, with displacements, transport (what the policy did not carry)",
+     than gap away from it) and, with displacements, transport (what the policy did not carry). Single-part steps replay \
+     fields and controls, and displacements on matching topology. A change to several parts or the skeleton \
+     keeps its output. See blocked and next to rerun on the pre-deform character",
     &[
         CHARACTER,
         FIELD,
@@ -212,9 +215,9 @@ fn run_displace(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "deform",
     summary: "reshape the rest shape with fields and controls",
-    replays: &[],
+    replays: &[record::REPLAY],
     ops: &[
-        crate::Op::new(DEFORM, run_deform),
+        crate::Op::new(DEFORM, run_deform).recovery(record::recover),
         crate::Op::new(DISPLACE, run_displace),
         crate::Op::new(CONTROL_SET, |_| Ok(crate::Out::Json(SET.to_owned()))),
     ],

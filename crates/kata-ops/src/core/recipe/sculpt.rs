@@ -150,7 +150,8 @@ pub fn undo(output: &Mesh, step: &Step) -> Result<Mesh, Error> {
 // Let layer_bind do the actual rebuilding, once between successive depths.
 fn depth<'a>(tree: &'a PartTree, mut mesh: &'a Mesh) -> Result<usize, Error> {
     let mut depth = 0;
-    while let Some(step) = mesh.top().filter(|s| s.op == super::LAYER_BIND) {
+    while let Some(at) = super::layer::active(mesh) {
+        let step = &mesh.recipe[at];
         let driver = step.params["layer"]["driver"]
             .as_str()
             .ok_or_else(|| input("missing layer driver"))?;

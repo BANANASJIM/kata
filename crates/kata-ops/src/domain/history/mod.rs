@@ -14,7 +14,7 @@ const STEP: kata_model::Param =
 pub const RECIPE: OpSpec = op(
     "recipe",
     "The steps that made the character's parts. With path, {steps, read_by}: one row per step of that part (step \
-     name, op@version, its full parameters, the other parts it reads, freeze, whether it keeps its output and a \
+     name, op@version, its full parameters, the other parts it reads, freeze, kept, replayable, blocked with recovery instructions when unavailable and a \
      summary of the arrays it keeps, like an edit layer's points) and the parts whose steps read it. Without path, \
      {parts: each part's steps in brief, reads: [reader, read] pairs}. revise changes a step and replays what follows",
     &[CHARACTER, PATH.optional()],
@@ -86,7 +86,7 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(index, step)| {
-            let mut row = replay::lineage(index, step);
+            let mut row = replay::lineage(mesh, index);
             row["params"] = step.params.clone();
             row["stash"] = summary(step);
             row

@@ -189,10 +189,15 @@ def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: 
     changed = {field.split("/")[0] for field in kata.diff(character, edited).changed}
     assert changed == set(receipt["moved"]) | {"skeleton"}
     body, was = edited.part(SKIN), character.part(SKIN)
-    assert body.recipe == {
-        "op": "deform",
-        "params": {"field": None, "controls": controls, "displacements": None, "transport": None, "on": was.recipe},
-    }
+    step = kata.recipe(reloaded, SKIN)["steps"][-1]
+    assert step["op"] == "deform@2"
+    assert step["params"]["controls"] == controls
+    assert step["kept"]
+    assert not step["replayable"]
+    assert "skeleton" in step["blocked"]
+    assert receipt["blocked"][f"{SKIN}:{step['step']}"] == step["blocked"]
+    assert receipt["next"]["op"] == "deform"
+    assert not kata.diff(kata.deform(character, **receipt["next"]["args"]), edited).changed
     assert receipt["bound"] == pytest.approx(0.01, abs=1e-6)
     for region in ("face", "scalp", "foot.L"):
         far = vertices(was, region)

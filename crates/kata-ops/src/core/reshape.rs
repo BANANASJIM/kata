@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::receipt::{Edit, Receipt};
-use crate::recipe::append;
+use crate::recipe::sculpt;
 use crate::spec::param;
 use crate::{Error, Param, input, parse, part};
+
+pub mod record;
 
 pub const SET: &str = include_str!("../../../../assets/controls.json");
 
@@ -98,7 +100,7 @@ fn spec(request: &Request, set: &ControlSet) -> Result<(FieldSpec, Vec<String>),
 
 fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, field: &kata_kernel::field::Field) {
     for (path, mesh) in &mut edited.parts {
-        if mesh.top().is_some_and(|s| s.op == crate::recipe::LAYER_BIND)
+        if crate::recipe::layer::active(mesh).is_some()
             && mesh.positions != tree.parts[path].positions
             && (request.displacements.is_some_and(|d| d.contains_key(path.as_str()))
                 || field.parts.as_ref().is_some_and(|ps| ps.contains(path))
@@ -112,33 +114,21 @@ fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, fie
     }
 }
 
-fn stamp_deform(tree: &PartTree, edited: &mut PartTree, request: &Request) {
-    let counts: Option<BTreeMap<&String, usize>> = request
-        .displacements
-        .map(|arrays| arrays.iter().map(|(path, rows)| (path, rows.len())).collect());
-    for (path, mesh) in &mut edited.parts {
-        let before = &tree.parts[path];
-        if mesh.top().is_some_and(|s| s.op == crate::recipe::LAYER_BIND) {
-            continue;
-        }
-        if mesh.positions != before.positions || mesh.morphs != before.morphs {
-            let params = json!({
-                "field": request.field,
-                "controls": request.controls,
-                "displacements": counts,
-                "transport": request.transport,
-            });
-            mesh.recipe.clone_from(&before.recipe);
-            append(mesh, crate::recipe::DEFORM, params);
-        }
-    }
+pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
+    let (base, stacks) = sculpt::peel(tree)?;
+    apply(tree, &base, request, set, Some(&stacks))
 }
 
-pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
+fn apply(
+    tree: &PartTree,
+    base: &PartTree,
+    request: &Request,
+    set: &ControlSet,
+    stacks: Option<&sculpt::Stacks>,
+) -> Result<Edit, Error> {
     let (spec, hints) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let (base, stacks) = crate::recipe::sculpt::peel(tree)?;
-    let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
+    let field = resolve(base, &spec, bones, set.tolerance).map_err(input)?;
     let mut info = Diagnostics::default();
     let mut defaults = Vec::new();
     if set.bundled {
@@ -151,9 +141,11 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
         defaults.push("transport: surface".to_owned());
     }
     let mut transport = None;
+    let mut blocked = BTreeMap::new();
     let (edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
         info = Diagnostics::default();
-        let mut edited = kata_kernel::field::apply(&base, &field, TOOLS, set.folds, factor, samples, &mut info)?;
+        blocked.clear();
+        let mut edited = kata_kernel::field::apply(base, &field, TOOLS, set.folds, factor, samples, &mut info)?;
         if factor == 0.0 {
             transport = None;
             return Ok(tree.clone());
@@ -167,20 +159,28 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
             .displacements
             .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
             .transpose()?;
-        detach_sculpts(&base, &mut edited, request, &field);
-        stamp_deform(&base, &mut edited, request);
-        crate::recipe::sculpt::replay(&mut edited, &stacks)?;
+        detach_sculpts(base, &mut edited, request, &field);
+        if let Some(stacks) = stacks {
+            blocked = record::stamp(base, &mut edited, request, set);
+            sculpt::replay(&mut edited, stacks)?;
+        }
         Ok(edited)
     })?;
     let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
     for (path, old) in &tree.parts {
-        if old.top().is_some_and(|s| s.op == crate::recipe::LAYER_BIND)
+        if crate::recipe::layer::active(old).is_some()
             && edited.parts[path].top().is_some_and(|s| s.op == crate::recipe::DEFORM)
         {
             receipt.losses.push(format!(
-                "{path}: direct sculpt detached layer, previous binding in params.on"
+                "{path}: direct sculpt detached layer, previous binding in kata.recipe(character, path)"
             ));
         }
+    }
+    if !blocked.is_empty() {
+        receipt = receipt.with("blocked", blocked).with(
+            "next",
+            json!({"op":"deform", "on":"pre-deform character", "args":record::params(request, set)}),
+        );
     }
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());

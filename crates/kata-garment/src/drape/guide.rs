@@ -171,9 +171,18 @@ impl Assembly {
     }
 }
 
-pub struct Region<'a> {
-    pub old: &'a Draft,
-    pub mesh: &'a Mesh,
-    pub local: &'a Local,
-    pub fold_patch: bool,
+pub type Offsets = std::collections::BTreeMap<u64, [f64; 3]>;
+
+pub enum Region<'a> {
+    Local {
+        old: &'a Draft,
+        mesh: &'a Mesh,
+        local: &'a Local,
+        fold_patch: bool,
+    },
+    Replay {
+        mesh: &'a Mesh,
+        ids: &'a [u64],
+        offsets: Offsets,
+    },
 }

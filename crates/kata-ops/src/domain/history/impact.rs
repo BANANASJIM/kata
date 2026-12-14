@@ -104,7 +104,7 @@ impl Impact {
         if !step.freeze.is_off() {
             let held = match (&step.freeze, step.output.as_deref().or(previous)) {
                 (Freeze::Ids { ids }, _) => ids.iter().copied().collect(),
-                (_, Some(out)) => match edit::frozen_ids(out, &step.freeze) {
+                (_, Some(out)) => match edit::selection(out, step) {
                     Ok(ids) => ids,
                     Err(e) => {
                         self.conflicts.push(format!("{key}: {e}"));
@@ -116,7 +116,18 @@ impl Impact {
                     return Ok(());
                 }
             };
-            if let Some(keys) = grid.points() {
+            let samples;
+            let keys = if let Some(charts) = &grid.charts {
+                samples = charts
+                    .iter()
+                    .flat_map(kata_lib::panels::station::Grid::samples)
+                    .map(|s| s.id())
+                    .collect();
+                Some(&samples)
+            } else {
+                grid.points()
+            };
+            if let Some(keys) = keys {
                 for id in held.difference(keys) {
                     self.conflicts.push(format!("{key}: missing frozen point {id}"));
                 }
@@ -142,18 +153,19 @@ impl Impact {
         }
     }
 
-    fn kept(&mut self, key: &str, step: &Step, begin: usize) -> bool {
+    fn runs(&mut self, key: &str, step: &Step, begin: usize) -> bool {
         let kept = step.freeze == Freeze::Whole(true) || replay::passes(step);
         if (kept || !step.freeze.is_off()) && begin < self.would_rebuild.len() {
             self.masked.insert(key.into(), self.would_rebuild[begin..].to_vec());
         }
         if kept {
-            if replay::of(&step.op).is_none() && step.op != edit::BASE {
-                self.conflicts.push(format!("{key}: {}", edit::kept_reason(step)));
-            }
             self.kept.push(key.into());
         }
-        kept
+        let available = replay::available(step).is_some();
+        if !(available || kept && step.op == edit::BASE) {
+            self.conflicts.push(format!("{key}: {}", replay::reason(step)));
+        }
+        !kept && available
     }
 
     fn visit(
@@ -174,7 +186,13 @@ impl Impact {
                 continue;
             }
             let key = format!("{path}:{}", step.name(index));
-            if self.kept(&key, step, begin) {
+            if index == start
+                && let Some(why) = replay::missing_input(mesh, index)
+            {
+                self.conflicts.push(format!("{key}: {why}"));
+                continue;
+            }
+            if !self.runs(&key, step, begin) {
                 grid = Grid::default();
                 continue;
             }
@@ -182,9 +200,6 @@ impl Impact {
                 if !tree.parts.contains_key(&read) {
                     self.conflicts.push(format!("{key}: missing input {read}"));
                 }
-            }
-            if replay::of(&step.op).is_none() {
-                self.conflicts.push(format!("{key}: no replay or kept output"));
             }
             if step.params["patch"]["curves"].is_object() {
                 grid = match patch::design(tree, path, &step.op, &step.params["patch"]) {
@@ -216,7 +231,7 @@ impl Impact {
                         }
                     }
                     edit::EDIT | subdivision::ADAPT | subdivision::FAIR => {}
-                    fields::FIELDS => self.recheck.push(key.clone()),
+                    fields::FIELDS | crate::recipe::DEFORM => self.recheck.push(key.clone()),
                     structure::BIND => {
                         self.binding(&key, step, &mut grid);
                         grid = Grid::default();
@@ -247,14 +262,18 @@ pub(super) fn preview(
     let mesh = part(tree, path)?;
     let index = replay::find(mesh, path, name)?;
     let old = &mesh.recipe[index];
-    let next = super::revision(path, name, changes, freeze.as_ref(), "exact");
-    let proposed = replay::prepare(old, changes, freeze);
+    let next = if replay::available(old).is_none() || replay::missing_input(mesh, index).is_some() {
+        json!({"op":super::RECIPE.name, "args":{"path":path}})
+    } else {
+        super::revision(path, name, changes, freeze.as_ref(), "exact")
+    };
+    let proposed = replay::prepare(old, changes, freeze).map_err(|e| input(format!("{path}:{name}: {e}")))?;
     let reads = replay::reads(&proposed);
     let mut impact = Impact::default();
-    if replay::of(&old.op).is_none() && old.params != proposed.params {
+    if old.op == edit::BASE && old.params != proposed.params {
         impact
             .conflicts
-            .push(format!("{path}:{name} cannot run again ({} has no replay)", old.op));
+            .push(format!("{path}:{name} cannot run again. {}", replay::reason(old)));
     }
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);

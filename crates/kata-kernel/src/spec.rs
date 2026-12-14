@@ -17,6 +17,20 @@ pub enum Point {
     Mix(Vec<(Self, f32)>),
 }
 
+impl Point {
+    pub fn collect_parts(&self, paths: &mut Vec<SemanticPath>) {
+        match self {
+            Self::Landmark(path, _) | Self::Region(path, _) => paths.push(path.clone()),
+            Self::Mix(terms) => {
+                for (at, _) in terms {
+                    at.collect_parts(paths);
+                }
+            }
+            Self::Joint(_) | Self::Point(_) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frame {
@@ -89,6 +103,24 @@ pub struct TermSpec {
 }
 
 impl TermSpec {
+    pub fn collect_parts(&self, paths: &mut Vec<SemanticPath>) {
+        self.at.collect_parts(paths);
+        for frame in [Some(&self.frame), self.space.as_ref()].into_iter().flatten() {
+            if let Frame::Along(axis) = frame {
+                axis.from.collect_parts(paths);
+                axis.to.collect_parts(paths);
+            }
+        }
+        if let Extent::Between(points) = &self.extent {
+            for point in points {
+                point.collect_parts(paths);
+            }
+        }
+        if let Some((path, _)) = &self.seeds {
+            paths.push(path.clone());
+        }
+    }
+
     #[must_use]
     pub fn times(&self, value: f32) -> Self {
         Self {

@@ -23,18 +23,34 @@ pub type Run = fn(&Args<'_>) -> Result<Out, Error>;
 pub struct Op {
     pub spec: OpSpec,
     pub run: Option<Run>,
+    pub recovery: Option<fn(&kata_model::Step) -> String>,
 }
 
 impl Op {
     #[must_use]
     pub const fn new(spec: OpSpec, run: Run) -> Self {
-        Self { spec, run: Some(run) }
+        Self {
+            run: Some(run),
+            ..Self::contract(spec)
+        }
     }
 
     /// An op its front ends serve themselves.
     #[must_use]
     pub const fn contract(spec: OpSpec) -> Self {
-        Self { spec, run: None }
+        Self {
+            spec,
+            run: None,
+            recovery: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn recovery(self, explain: fn(&kata_model::Step) -> String) -> Self {
+        Self {
+            recovery: Some(explain),
+            ..self
+        }
     }
 
     pub fn call(&self, args: &Args<'_>) -> Result<Out, Error> {

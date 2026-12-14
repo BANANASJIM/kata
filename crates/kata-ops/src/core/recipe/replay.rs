@@ -1,4 +1,10 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
+mod generator;
+mod status;
+pub use generator::{local_edits, reapply};
+pub use status::lineage;
+pub(crate) use status::{available, missing_input, reason, retention};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -183,7 +189,7 @@ pub fn named(step: &Step, pointer: &str) -> Vec<SemanticPath> {
 #[must_use]
 pub fn reads(step: &Step) -> Vec<SemanticPath> {
     let mut reads = step.reads.clone();
-    let Some(replay) = of(&step.op) else {
+    let Some(replay) = available(step) else {
         return reads;
     };
     let surface = replay.surface.into_iter().flat_map(|pointer| named(step, pointer));
@@ -194,15 +200,6 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
         }
     }
     reads
-}
-
-#[must_use]
-pub fn lineage(index: usize, step: &Step) -> Value {
-    json!({
-        "step": step.name(index), "op": format!("{}@{}",step.op,step.version),
-        "reads": reads(step), "freeze":step.freeze, "kept":step.output.is_some(),
-        "replayable":of(&step.op).is_some()
-    })
 }
 
 /// What a replay did, part by part.
@@ -326,13 +323,23 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     if index >= steps.len() {
         return Ok(mesh.clone());
     }
+    if let Some(why) = missing_input(mesh, index) {
+        return Err(input(format!("{}: {why}", label(path, steps, index))));
+    }
     if let Some(before) = &steps[index].before {
         return Ok(with_steps(before, &steps[..index]));
     }
-    if passes(&steps[index]) || of(&steps[index].op).is_some_and(|replay| replay.start) {
+    if passes(&steps[index]) || available(&steps[index]).is_some_and(|replay| replay.start) {
         return Ok(with_steps(mesh, &steps[..index]));
     }
-    if let Some(undo) = of(&steps[index].op).and_then(|replay| replay.undo) {
+    if available(&steps[index]).is_none() {
+        return Err(input(format!(
+            "{} cannot run again. {}",
+            label(path, steps, index),
+            reason(&steps[index])
+        )));
+    }
+    if let Some(undo) = available(&steps[index]).and_then(|replay| replay.undo) {
         let output = if index + 1 == steps.len() {
             Some(mesh.bare())
         } else {
@@ -345,7 +352,7 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     let from = (0..index)
         .rev()
         .find(|&at| {
-            steps[at].output.is_some() || steps[at].before.is_some() || of(&steps[at].op).is_some_and(|r| r.start)
+            steps[at].output.is_some() || steps[at].before.is_some() || available(&steps[at]).is_some_and(|r| r.start)
         })
         .ok_or_else(|| {
             input(format!(
@@ -371,39 +378,7 @@ pub const KEPT: &str = "kept but not replayable. Unfreezing cannot regenerate th
 
 /// The step hands on the output it keeps rather than running.
 pub(crate) fn passes(step: &Step) -> bool {
-    step.output.is_some() && (step.freeze == Freeze::Whole(true) || of(&step.op).is_none())
-}
-
-/// A generator-specific edit must not cache already displaced points and then displace them again.
-#[must_use]
-pub fn local_edits<'a>(mesh: &'a Mesh, generator: &str) -> &'a [Arc<Step>] {
-    let Some((first, rest)) = mesh.recipe.split_first() else {
-        return &[];
-    };
-    if first.op == generator
-        && rest
-            .iter()
-            .all(|s| matches!(s.op.as_str(), super::edit::EDIT | super::fields::FIELDS))
-    {
-        rest
-    } else {
-        &[]
-    }
-}
-
-pub fn reapply(
-    tree: PartTree,
-    path: &SemanticPath,
-    edits: &[Arc<Step>],
-    receipt: &mut crate::Receipt,
-) -> Result<PartTree, Error> {
-    if edits.is_empty() {
-        return Ok(tree);
-    }
-    let mut report = Replayed::default();
-    let tree = extend(tree, path, edits, &mut report)?;
-    report.annotate(receipt);
-    Ok(tree)
+    step.output.is_some() && (step.freeze == Freeze::Whole(true) || available(step).is_none())
 }
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
@@ -413,14 +388,12 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
         step.before = Some(Arc::new(state.bare()));
-        let replay = of(&step.op);
+        let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
                 if replay.is_none() && step.op != super::edit::BASE {
-                    report
-                        .notes
-                        .insert(name.clone(), json!({"blocked": super::edit::kept_reason(&step)}));
+                    report.notes.insert(name.clone(), json!({"blocked": reason(&step)}));
                 }
                 report.kept.push(name.clone());
                 output.as_ref().clone()
@@ -442,16 +415,13 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
                 {
-                    let seam = super::edit::hold(&mut mesh, output, &step.freeze)?;
+                    let seam = generator::hold(&mut mesh, output, &step).map_err(|e| input(format!("{name}: {e}")))?;
                     report.notes.entry(name.clone()).or_insert_with(|| json!({}))["frozen"] = seam;
                 }
                 mesh
             }
             (_, None) => {
-                return Err(input(format!(
-                    "{name} cannot run again: {} has no replay and the step keeps no output. Restore the preceding recipe and reapply this step",
-                    step.op
-                )));
+                return Err(input(format!("{name} cannot run again. {}", reason(&step))));
             }
         };
         if step.output.is_some() {
@@ -474,7 +444,10 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
         }
     }
     // A frozen fit masks the attachment of an earlier generator as well as its geometry.
-    let attachment = steps.iter().rev().find_map(|step| Some((step, of(&step.op)?.surface?)));
+    let attachment = steps
+        .iter()
+        .rev()
+        .find_map(|step| Some((step, available(step)?.surface?)));
     if let Some((step, pointer)) = attachment
         && !passes(step)
     {
@@ -511,7 +484,7 @@ pub fn extend(
 
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
-fn rebuild(
+pub(super) fn rebuild(
     tree: &PartTree,
     path: &SemanticPath,
     index: usize,
@@ -646,12 +619,9 @@ pub fn revise(
     let mesh = part(tree, path)?;
     let index = find(mesh, path, name)?;
     let prior = &mesh.recipe[index];
-    let mut step = prepare(prior, changes, freeze);
-    if of(&step.op).is_none() && step.params != prior.params {
-        return Err(input(format!(
-            "{path}:{name} cannot run again ({} has no replay); revise a later step or record a new one",
-            step.op
-        )));
+    let mut step = prepare(prior, changes, freeze).map_err(|e| input(format!("{path}:{name}: {e}")))?;
+    if available(prior).is_none() && (step.params != prior.params || (step.output.is_none() && step.freeze.is_off())) {
+        return Err(input(format!("{path}:{name} cannot run again. {}", reason(prior))));
     }
     if !step.freeze.is_off() && step.output.is_none() {
         step.output = Some(Arc::new(rewind(tree, &key, index + 1)?.bare()));
@@ -666,16 +636,27 @@ pub fn revise(
     Ok((value, report, prior.params.clone()))
 }
 
-pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Step {
+pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Result<Step, Error> {
     let mut step = prior.clone();
     merge(&mut step.params, changes);
+    if prior.op == super::GARMENT_DRAPE && step.params["local"] != prior.params["local"] {
+        return Err(input(
+            "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",
+        ));
+    }
     if let Some(freeze) = freeze {
-        if freeze.is_off() && of(&step.op).is_some() {
+        if freeze.is_off() && available(&step).is_some() {
             step.output = None;
+        }
+        if step.op == super::GARMENT_DRAPE
+            && let Some(params) = step.params.as_object_mut()
+        {
+            params.remove("local");
+            step.stash = Value::Null;
         }
         step.freeze = freeze;
     }
-    step
+    Ok(step)
 }
 
 /// RFC 7386 merge patch: objects merge by key, null removes, anything else replaces.

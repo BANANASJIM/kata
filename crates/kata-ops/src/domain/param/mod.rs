@@ -1,6 +1,7 @@
 mod spec;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use kata_kernel::{Pose, spec::measure};
 use kata_model::{PartTree, Recipe, Step, bounds};
@@ -8,9 +9,7 @@ use kata_param::{EyeCheck, Template, Transfer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use std::sync::Arc;
-
-use crate::recipe::sculpt;
+use crate::recipe::{replay, sculpt};
 use crate::{Edit, Error, Receipt, fingerprint, input, load, part, reshape};
 pub use kata_param::Params;
 pub use spec::{CHECK, FIT, GENERATE, LAYERS, SPEC, TUNE};
@@ -27,7 +26,24 @@ struct State {
     history: Recipe,
 }
 
-const SHAPED: [&str; 3] = ["param_generate", "param_fit", "param_tune"];
+const SHAPED: [&str; 3] = [GENERATE.name, FIT.name, TUNE.name];
+
+fn recover(step: &Step) -> String {
+    let status = replay::retention(step);
+    let rebuild = if step.op == FIT.name {
+        "Refit the original target with kata.param_fit(target, template, detail=detail)"
+    } else if step.op == GENERATE.name {
+        "Regenerate with kata.param_generate(template, params, detail=detail)"
+    } else {
+        "Supply the character and the desired absolute controls"
+    };
+    format!(
+        "{} is {status} without the external template basis. Match kata.param_spec(template)['template'] to {}. \
+         {rebuild}. Use kata.param_tune(character, template, params) to change controls. \
+         Supply poses again to check expressions. Tuning retains any residual D in the mesh. D has no separate edit layer.",
+        step.op, step.params["template"]
+    )
+}
 
 // The saved shape is the latest param step. Params are absolute, so a new
 // step supersedes the one at the top and keeps the steps under it.
@@ -157,7 +173,7 @@ impl Asset {
         }
         state.params.clone_from(&applied);
         let op = if tree.is_some() { TUNE.name } else { GENERATE.name };
-        let mut edit = self.finish(op, tree, &state, result, &eyes);
+        let mut edit = self.finish(op, tree, &state, result, &eyes)?;
         if applied != requested {
             edit.receipt
                 .losses
@@ -187,21 +203,25 @@ impl Asset {
         state: &State,
         mut value: PartTree,
         eyes: &EyeCheck,
-    ) -> Edit {
+    ) -> Result<Edit, Error> {
         let path = &self.template.driver;
-        let driver = value.parts.get_mut(path).expect("shape driver");
+        let driver = &value.parts[path];
+        let details = sculpt::details(driver);
         let mut steps = state.history.clone();
-        let shape = if steps.is_empty() {
-            Step::new(op, json!(state))
-        } else {
-            Step::linked(op, json!(state))
-        };
+        let mut shape = Step::new(op, json!(state));
+        if !steps.is_empty() {
+            // A kept shape sits below the sculpt stack, which will run again.
+            shape.output = Some(Arc::new(replay::rewind(&value, path, details)?.bare()));
+        }
+        let recovery = recover(&shape);
         steps.push(Arc::new(shape));
-        steps.extend(driver.recipe[sculpt::details(driver)..].iter().cloned());
-        driver.recipe = steps;
+        steps.extend(driver.recipe[details..].iter().cloned());
+        value.parts.get_mut(path).expect("shape driver").recipe = steps;
         let empty = PartTree::default();
         let mut receipt = Receipt::new(op, tree.unwrap_or(&empty), &value)
             .with("params", &state.params)
+            .with("template", &self.id)
+            .with("recovery", recovery)
             .with("detail", state.detail);
         let mut baseline = tree.unwrap_or(&self.template.rest).clone();
         if op == FIT.name {
@@ -250,7 +270,7 @@ impl Asset {
             }
             receipt = receipt.with("eyes", eye_report(eyes));
         }
-        receipt.into_edit(value)
+        Ok(receipt.into_edit(value))
     }
 }
 
@@ -274,6 +294,15 @@ pub fn spec(file: &Path, tree: Option<&PartTree>) -> Result<Value, Error> {
     Ok(out)
 }
 
+// Only a direct call has a caller-supplied template path. Stored recipes keep the fingerprint.
+fn with_next(mut edit: Edit, file: &Path, poses: &[Pose]) -> Edit {
+    if let Some(template) = file.to_str() {
+        let args = json!({"template":template, "params":edit.receipt.extras["params"], "poses":poses});
+        edit.receipt = edit.receipt.with("next", json!({"op":TUNE.name,"args":args}));
+    }
+    edit
+}
+
 pub fn generate(file: &Path, params: &Params, detail: bool, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     let state = State {
@@ -283,13 +312,17 @@ pub fn generate(file: &Path, params: &Params, detail: bool, poses: &[Pose]) -> R
         transfer: Transfer::new(),
         history: Recipe::new(),
     };
-    asset.change(None, state, params, &Params::new(), poses)
+    asset
+        .change(None, state, params, &Params::new(), poses)
+        .map(|edit| with_next(edit, file, poses))
 }
 
 pub fn tune(tree: &PartTree, file: &Path, params: &Params, delta: &Params, poses: &[Pose]) -> Result<Edit, Error> {
     let asset = Asset::read(file)?;
     let state = asset.state(tree)?;
-    asset.change(Some(tree), state, params, delta, poses)
+    asset
+        .change(Some(tree), state, params, delta, poses)
+        .map(|edit| with_next(edit, file, poses))
 }
 
 pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result<Edit, Error> {
@@ -334,7 +367,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
         transfer: fitted.transfer,
         history: history(&base, asset.template.driver.as_str())?,
     };
-    let mut edit = asset.finish(FIT.name, Some(tree), &state, value, &eyes);
+    let mut edit = asset.finish(FIT.name, Some(tree), &state, value, &eyes)?;
     edit.receipt.measures.insert(
         "fit_rms_m".into(),
         json!([fitted.rms_m, if kept { 0.0 } else { fitted.rms_m }]),
@@ -349,7 +382,7 @@ pub fn fit(tree: &PartTree, file: &Path, detail: bool, poses: &[Pose]) -> Result
             .push(format!("discarded target residual D, maximum {} m", fitted.max_m));
     }
     edit.receipt = edit.receipt.with("fit", report);
-    Ok(edit)
+    Ok(with_next(edit, file, poses))
 }
 
 fn eye_report(check: &EyeCheck) -> Value {
@@ -437,9 +470,9 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[],
     ops: &[
         crate::Op::new(SPEC, run_spec),
-        crate::Op::new(GENERATE, run_generate),
-        crate::Op::new(FIT, run_fit),
-        crate::Op::new(TUNE, run_tune),
+        crate::Op::new(GENERATE, run_generate).recovery(recover),
+        crate::Op::new(FIT, run_fit).recovery(recover),
+        crate::Op::new(TUNE, run_tune).recovery(recover),
         crate::Op::new(CHECK, run_check),
         crate::Op::new(LAYERS, run_layer_check),
     ],

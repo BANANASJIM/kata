@@ -9,11 +9,12 @@ mod tissue;
 use std::sync::Arc;
 
 use glam::Vec3;
-use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, Mesh, OpSpec, PartTree, Ty};
+use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
+use crate::recipe::{append, edit::checkpoint, replay::Ran};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, bundled, input, part, recipe::append};
+use crate::{Edit, Error, Receipt, bundled, input, part, typed};
 use design::{Base, Design, Layer, Standard};
 use envelope::Surface;
 
@@ -28,10 +29,11 @@ const SPEC: OpSpec = op(
 .errors(&["bundled_data"]);
 
 const SHAPE: OpSpec = op(
-    "body_surface",
+    crate::recipe::BODY_SURFACE,
     "Build the static anatomical surface of a subdivided body.generate() body. Preserves cage edits and the \
      neck boundary. Inserts navel rings, returns ordered seam loops by stable point ID, the resolved controls and \
-     overlapping layer indices. Rebuild from the input recipe before changing layers.",
+     overlapping layer indices. Revise the body_surface step with layers to replace the stack or controls to \
+     append an override layer. The saved recipe keeps the input skin. Replay notes include the resolved controls.",
     &[
         CHARACTER,
         param(
@@ -54,6 +56,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
     summary: "Anatomical body surfaces, module seams and soft tissue equilibrium",
     replays: &[
+        crate::recipe::replay::Replay::new(SHAPE.name, replay_surface),
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
     ],
@@ -72,7 +75,35 @@ fn run_spec(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_surface(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let layers: Vec<Layer> = args.json_opt("layers")?.unwrap_or_default();
-    surface(args.character("character")?, &layers).map(crate::Out::edit)
+    surface(args.character("character")?, &layers, None).map(crate::Out::edit)
+}
+
+fn replay_surface(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inputs {
+        version: String,
+        #[serde(default)]
+        layers: Vec<Layer>,
+        #[serde(default)]
+        controls: Layer,
+    }
+
+    let mut inputs: Inputs = typed(SHAPE.name, &step.params)?;
+    if !inputs.controls.is_empty() {
+        inputs.layers.push(inputs.controls);
+    }
+    let mut edit = surface(tree, &inputs.layers, Some(&inputs.version))?;
+    let mesh = edit
+        .value
+        .parts
+        .remove(path)
+        .ok_or_else(|| input(format!("{} made no part {path}", SHAPE.name)))?;
+    Ok(Ran {
+        params: mesh.top().map(|step| step.params.clone()),
+        notes: Value::Object(edit.receipt.extras),
+        mesh,
+    })
 }
 
 fn column<'a, const N: usize>(mesh: &'a Mesh, name: &str) -> Result<&'a [[f32; N]], Error> {
@@ -107,14 +138,22 @@ fn shape(mesh: &Mesh, skin: &Surface<'_>, dorsal: Vec3, design: &Design) -> Resu
     Ok(out)
 }
 
-fn surface(tree: &PartTree, layers: &[Layer]) -> Result<Edit, Error> {
+fn surface(tree: &PartTree, layers: &[Layer], version: Option<&str>) -> Result<Edit, Error> {
     let standard = bundled::<Standard>("body boundary", crate::STANDARD)?.body_surface;
     let design: Design = bundled("body design", design::DATA)?;
+    if let Some(version) = version
+        && version != design.version
+    {
+        return Err(input(format!(
+            "body_surface version {version} differs from {}; check layers against body_surface_spec() and revise version",
+            design.version
+        )));
+    }
     let (controls, overlap) = design.resolve(layers)?;
     let mesh = part(tree, &standard.skin)?;
     let source = mesh
         .top()
-        .filter(|s| s.op == "body")
+        .filter(|s| s.op == crate::recipe::BODY)
         .ok_or_else(|| input("Start with body.generate(level=2) before body_surface"))?;
     let base: Base = serde_json::from_value(source.params.clone()).map_err(input)?;
     if base.template != standard.template
@@ -143,10 +182,12 @@ fn surface(tree: &PartTree, layers: &[Layer]) -> Result<Edit, Error> {
     let mut out = shape(mesh, &skin, dorsal, &design)?;
     let seams = seams::collect(&out, &standard)?;
     out.recipe.clone_from(&mesh.recipe);
+    // The generator is Python-only. Keep its mesh before changing the navel topology.
+    checkpoint(&mut out.recipe, mesh);
     append(
         &mut out,
         SHAPE.name,
-        json!({"version": design.version, "layers": layers, "controls": controls}),
+        json!({"version": design.version, "layers": layers}),
     );
     let mut value = tree.clone();
     value.parts.insert(crate::parse(&standard.skin)?, out);

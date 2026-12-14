@@ -96,3 +96,17 @@ def test_a_revised_generator_changes_its_part_and_back() -> None:
     assert len(fewer.part(INK).positions) * 3 == len(ch.part(INK).positions) * 2
     again = kata.revise(fewer, INK, "layer_bind#0", {"layer": {"rows": liner(3)["rows"]}})
     assert not kata.diff(again, ch).changed
+
+
+def test_direct_deform_and_revision_both_refresh_hand_edited_ink(tmp_path: Path) -> None:
+    ch, rows = edited()
+    offsets = np.zeros_like(ch.part(DRIVER).positions)
+    offsets[:, 1] = 0.002
+    moved = kata.deform(ch, displacements={DRIVER: offsets})
+    np.testing.assert_allclose(moved.part(INK).positions, ch.part(INK).positions + np.array([0, 0.002, 0]), atol=1e-6)
+    moved.save(tmp_path / "moved.glb")
+    loaded, _ = kata.load(tmp_path / "moved.glb")
+    deform = next(row for row in kata.recipe(loaded, DRIVER)["steps"] if row["op"] == "deform@2")
+    revised = kata.revise(loaded, DRIVER, deform["step"], {"displacements": {DRIVER: (2 * offsets).tolist()}})
+    assert revised.receipt["replay"]["notes"][f"{INK}:edit#1"]["applied"] == len(rows)
+    np.testing.assert_allclose(revised.part(INK).positions, ch.part(INK).positions + np.array([0, 0.004, 0]), atol=1e-6)

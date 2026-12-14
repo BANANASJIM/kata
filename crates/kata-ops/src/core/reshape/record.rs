@@ -1,0 +1,168 @@
+//! A part recipe can repeat one mesh write, but cannot transact other meshes or joints.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kata_model::{Mapping, PartTree, SemanticPath, Step};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{ControlSet, Displacements, FieldSpec, Request, Transport, apply, control_set};
+use crate::recipe::replay::{Ran, Replay, retention};
+use crate::recipe::{DEFORM, edit, expression, fields, layer};
+use crate::{Error, input, typed};
+
+pub const REPLAY: Replay = Replay {
+    version: 2,
+    ..Replay::new(DEFORM, run).reads(reads)
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inputs {
+    field: Option<FieldSpec>,
+    controls: Option<BTreeMap<String, f64>>,
+    control_set: Option<ControlSet>,
+    displacements: Option<Displacements>,
+    transport: Option<Transport>,
+    mapping: Option<Mapping>,
+}
+
+pub(super) fn params(request: &Request, set: &ControlSet) -> Value {
+    json!({
+        "field": request.field, "controls": request.controls,
+        "control_set": (!set.bundled).then_some(set), "mapping": request.mapping,
+        "displacements": request.displacements, "transport": request.transport,
+    })
+}
+
+fn reads(step: &Step) -> Vec<SemanticPath> {
+    let mut paths = Vec::new();
+    if let Ok(field) = FieldSpec::deserialize(&step.params["field"]) {
+        for term in field.terms {
+            term.collect_parts(&mut paths);
+        }
+        for group in field.rigid.into_iter().flatten() {
+            paths.extend(group.parts);
+        }
+    }
+    if let Some(values) = step.params["controls"].as_object()
+        && let Ok(custom) = Option::<ControlSet>::deserialize(&step.params["control_set"])
+        && let Ok(set) = control_set(custom)
+    {
+        for control in values.keys().filter_map(|name| set.controls.get(name)) {
+            for term in &control.terms {
+                term.collect_parts(&mut paths);
+            }
+        }
+    }
+    paths.retain(|path| path.as_str() != step.stash["part"]);
+    paths
+}
+
+fn affected(tree: &PartTree, edited: &PartTree) -> Vec<SemanticPath> {
+    edited
+        .parts
+        .iter()
+        .filter_map(|(path, mesh)| {
+            let old = &tree.parts[path];
+            (layer::active(mesh).is_none() && (mesh.positions != old.positions || mesh.morphs != old.morphs))
+                .then(|| path.clone())
+        })
+        .collect()
+}
+
+fn coupled(tree: &PartTree, edited: &PartTree, paths: &[SemanticPath], request: &Request) -> Option<&'static str> {
+    if tree.skeleton.as_ref().map(|s| &s.translations) != edited.skeleton.as_ref().map(|s| &s.translations) {
+        Some("the skeleton")
+    } else if paths.len() > 1 || request.displacements.is_some_and(|arrays| arrays.len() > 1) {
+        Some("multiple parts")
+    } else {
+        None
+    }
+}
+
+#[must_use]
+pub fn recover(step: &Step) -> String {
+    let why = step.stash["blocked"].as_str().map_or_else(
+        || "the legacy record lacks complete inputs (only counts for displacements)".to_owned(),
+        |scope| format!("a single-part recipe cannot update {scope}"),
+    );
+    let state = retention(step);
+    format!(
+        "deform {state}: {why}. Run kata.deform(original, **inputs) on the pre-deform character with the original field, controls and any displacement arrays."
+    )
+}
+
+pub(super) fn stamp(
+    tree: &PartTree,
+    edited: &mut PartTree,
+    request: &Request,
+    set: &ControlSet,
+) -> BTreeMap<String, String> {
+    let paths = affected(tree, edited);
+    let scope = coupled(tree, edited, &paths, request);
+    let mut blocked = BTreeMap::new();
+    if paths.is_empty() && scope.is_some() {
+        blocked.insert(
+            "skeleton:deform".into(),
+            "No mesh step can replay a skeleton-only change. Run kata.deform again on the pre-deform character.".into(),
+        );
+    }
+    for path in paths {
+        let before = &tree.parts[&path];
+        let mesh = edited.parts.get_mut(&path).expect("affected mesh");
+        let mut step = Step::new(DEFORM, params(request, set));
+        step.version = REPLAY.version;
+        mesh.recipe.clone_from(&before.recipe);
+        edit::checkpoint(&mut mesh.recipe, before);
+        if let Some(scope) = scope {
+            step.stash["blocked"] = json!(scope);
+            step.output = Some(Arc::new(mesh.bare()));
+            blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
+        } else {
+            step.stash = json!({"topology": fields::topology(before), "part": path});
+            step.before = Some(Arc::new(before.bare()));
+        }
+        mesh.recipe.push(Arc::new(step));
+    }
+    blocked
+}
+
+fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let args: Inputs = typed("deform", &step.params)?;
+    let request = Request {
+        field: args.field.as_ref(),
+        controls: args.controls.as_ref(),
+        mapping: args.mapping.as_ref(),
+        displacements: args.displacements.as_ref(),
+        transport: args.transport,
+    };
+    let mesh = &tree.parts[path];
+    if let Some(arrays) = &args.displacements {
+        if arrays.keys().any(|key| key != path.as_str()) {
+            return Err(input(format!(
+                "displacements must address {path} alone. Run kata.deform on the pre-deform character to change other parts."
+            )));
+        }
+        if step.stash["topology"] != fields::topology(mesh) {
+            let mut ran = Ran::from(mesh.clone());
+            ran.notes = json!({"blocked":"Displacement topology changed. Restore the previous sampling or remove displacements with revise(..., {'displacements': None}) and use kata.deform with rows for the new mesh."});
+            return Ok(ran);
+        }
+    }
+    let mut result = apply(tree, tree, &request, &control_set(args.control_set)?, None)?;
+    let paths = affected(tree, &result.value);
+    if coupled(tree, &result.value, &paths, &request).is_some() || paths.iter().any(|p| p != path) {
+        return Err(input(format!(
+            "deform on {path} would also write other parts or joints. Run kata.deform on the pre-deform character to apply all changes together."
+        )));
+    }
+    let mut ran = Ran::from(result.value.parts.remove(path).expect("deformed mesh"));
+    expression::refresh_mesh(&mut ran.mesh)?;
+    ran.notes = json!({
+        "folds": result.receipt.extras["folds"],
+        "warnings": result.receipt.warnings,
+        "transport": result.receipt.extras.get("transport"),
+    });
+    Ok(ran)
+}

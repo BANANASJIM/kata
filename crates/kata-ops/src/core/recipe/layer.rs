@@ -295,6 +295,14 @@ fn saved(mesh: &Mesh) -> Option<&Value> {
     (step.op == super::LAYER_BIND).then(|| &step.params["layer"])
 }
 
+pub(crate) fn active(mesh: &Mesh) -> Option<usize> {
+    let at = mesh
+        .recipe
+        .iter()
+        .rposition(|s| !matches!(s.op.as_str(), super::edit::EDIT | super::fields::FIELDS))?;
+    (mesh.recipe[at].op == super::LAYER_BIND).then_some(at)
+}
+
 // Drivers precede their children even when lexical order puts lashes before skin.
 pub fn refresh(tree: &mut PartTree) -> Result<(), Error> {
     refresh_layers(tree, None)
@@ -309,18 +317,28 @@ fn refresh_layers(tree: &mut PartTree, root: Option<&SemanticPath>) -> Result<()
     let mut pending = tree
         .parts
         .iter()
-        .filter_map(|(p, m)| Some((p.clone(), saved(m)?)))
-        .map(|(p, r)| Ok((p, Layer::deserialize(r).map_err(input)?)))
+        .filter_map(|(p, m)| Some((p.clone(), m, active(m)?)))
+        .map(|(p, mesh, at)| {
+            Ok((
+                p,
+                (at, Layer::deserialize(&mesh.recipe[at].params["layer"]).map_err(input)?),
+            ))
+        })
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
     while !pending.is_empty() {
         let path = pending
             .iter()
-            .find(|(_, l)| !pending.contains_key(&l.driver))
+            .find(|(_, (_, l))| !pending.contains_key(&l.driver))
             .map(|(p, _)| p.clone())
             .ok_or_else(|| input(format!("cycle in layer drivers: {:?}", pending.keys())))?;
-        let layer = pending.remove(&path).expect("pending layer");
+        let (at, layer) = pending.remove(&path).expect("pending layer");
         if root.is_none() || changed.contains(&layer.driver) {
-            bake(tree, &path, layer)?;
+            let steps = &tree.parts[&path].recipe[at..];
+            if steps.len() == 1 && steps[0].freeze.is_off() {
+                bake(tree, &path, layer)?;
+            } else {
+                *tree = super::replay::rebuild(tree, &path, at, steps, &mut super::replay::Replayed::default())?;
+            }
             changed.insert(path);
         }
     }

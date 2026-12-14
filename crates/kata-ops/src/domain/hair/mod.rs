@@ -68,7 +68,9 @@ pub const EDIT: OpSpec = op(
              depth: midpoint Z, bulge: rise / width, tilt: degrees}. Range selects rail controls inclusive, \
              default all except root. Use [0,0] for scalp root XYZ. Width and depth follow edge edits. \
              Tip, tip_span, thickness, bulge, tilt, freeze apply to the lock. Shared edges update both locks. Freeze protects \
-             against relayout, explicit edits still work. Relayout runs last on existing IDs and \
+             against relayout, explicit edits still work. To hold one lock through revise and hair_edit, \
+             use revise(character, path, 'hair_layout#0', freeze={'region': id}). Use freeze=False to release. \
+             Relayout runs last on existing IDs and \
              keeps their fork graph. Use hair_layout for new IDs.",
         )
         .of(Ty::Object("HairBatch"))
@@ -181,7 +183,7 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
         Some(&old),
         &defaults_used(raw, &json!(batch)),
     )?;
-    edit.value = replay::reapply(edit.value, &key, edits, &mut edit.receipt)?;
+    edit.value = replay::reapply(edit.value, &key, mesh, edits, &mut edit.receipt)?;
     edit.receipt.diff = crate::diff(tree, &edit.value);
     Ok(edit)
 }

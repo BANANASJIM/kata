@@ -11,7 +11,7 @@ mod solve;
 mod stage;
 pub use stage::Built;
 
-pub use guide::{Fold, Local, Region};
+pub use guide::{Fold, Local, Offsets, Region};
 pub use report::{Measures, Outline, Review};
 pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
 use std::collections::BTreeMap;
@@ -534,6 +534,25 @@ impl Draft {
         Ok(a)
     }
 
+    fn samples<'a>(&'a self, a: &'a Assembly) -> impl Iterator<Item = u64> + 'a {
+        self.walls().flat_map(move |wall| {
+            a.layout.iter().flat_map(move |(name, c)| {
+                a.strip.uvs[c.start..c.start + c.rows * c.columns]
+                    .iter()
+                    .map(move |&[u, v]| {
+                        Station {
+                            name: name.clone(),
+                            wall,
+                            segment: None,
+                            u,
+                            v,
+                        }
+                        .id()
+                    })
+            })
+        })
+    }
+
     fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
         if self.panels.is_empty() {
             return Err("give at least one named panel".into());
@@ -570,23 +589,7 @@ impl Draft {
             .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
             .transpose()?;
         let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
-        let samples = self.walls().flat_map(|wall| {
-            a.layout.iter().flat_map(move |(name, c)| {
-                a.strip.uvs[c.start..c.start + c.rows * c.columns]
-                    .iter()
-                    .map(move |&[u, v]| {
-                        Station {
-                            name: name.clone(),
-                            wall,
-                            segment: None,
-                            u,
-                            v,
-                        }
-                        .id()
-                    })
-            })
-        });
-        station::identify(&mut mesh, samples);
+        station::identify(&mut mesh, self.samples(a));
         mesh.layer = self.layer;
         mesh.material.clone_from(&self.material);
         let count = xyz.len();

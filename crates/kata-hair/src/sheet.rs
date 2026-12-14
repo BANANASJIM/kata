@@ -127,6 +127,10 @@ fn rail(points: &[Point], tip: Point, scalp: Option<&Scalp>, steps: u16, fork: O
 }
 
 impl Lock {
+    fn samples(&self, steps: u16, columns: usize) -> usize {
+        (self.left.len() * usize::from(steps) + 1) * columns
+    }
+
     // Freeze is editing metadata. Tilt changes the tangent only.
     fn same_surface(&self, other: &Self) -> bool {
         self.left == other.left
@@ -209,6 +213,27 @@ const fn panel(rows: Vec<Vec<Point>>, uvs: Vec<[f32; 2]>) -> Panel {
 type Forks = BTreeMap<Id, [Option<usize>; 2]>;
 
 impl Style {
+    /// A fork has two UV islands, so triangle adjacency misses a gap opened by freezing one side.
+    #[must_use]
+    pub fn fork_gap(&self, mesh: &Mesh) -> f32 {
+        let columns = usize::from(self.columns);
+        let mut start = 0;
+        let mut origins = BTreeMap::new();
+        for (id, lock) in &self.locks {
+            origins.insert(id, start);
+            start += lock.samples(self.steps, columns);
+        }
+        let mut gap = 0.0_f32;
+        for (a, b, end) in &self.forks {
+            for row in 0..=end * usize::from(self.steps) {
+                let left = mesh.positions[origins[a] + row * columns + columns - 1];
+                let right = mesh.positions[origins[b] + row * columns];
+                gap = gap.max(Vec3::from(left).distance(right.into()));
+            }
+        }
+        gap
+    }
+
     pub fn edited(&self, batch: &Batch, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(Self, Built), String> {
         let mut style = self.clone();
         style.material.clone_from(&mesh.material);
@@ -310,7 +335,7 @@ impl Style {
             let mut cached = None;
             if let Some((old, mesh)) = cache {
                 let prev = old.locks.get(id).ok_or("lock missing from chart cache")?;
-                let end = start + (prev.left.len() * usize::from(old.steps) + 1) * columns;
+                let end = start + prev.samples(old.steps, columns);
                 if prev.same_surface(lock) {
                     let positions = mesh
                         .positions

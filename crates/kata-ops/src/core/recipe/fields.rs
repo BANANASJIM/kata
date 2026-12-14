@@ -10,7 +10,7 @@ use crate::{Error, input, typed};
 
 pub const FIELDS: &str = "fields";
 
-fn topology(mesh: &Mesh) -> u64 {
+pub(crate) fn topology(mesh: &Mesh) -> u64 {
     let faces = mesh.indices.iter().fold(0, |id, &[a, b, c]| {
         element_id(&[id, u64::from(a), u64::from(b), u64::from(c)])
     });

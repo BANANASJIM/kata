@@ -9,7 +9,7 @@ pub(super) fn steps(mesh: &Mesh, support: &[(usize, f64)]) -> Value {
     let point_ids = mesh.point_keys();
     let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate() {
-        let mut row = replay::lineage(index, step);
+        let mut row = replay::lineage(mesh, index);
         if step.params["patch"]["curves"].is_object() {
             let keys: Vec<_> = support.iter().map(|&(i, w)| (point_ids[i], w)).collect();
             row["strongest_station_uv"] = json!(crate::core::patch::material(&step.params["patch"], &keys));

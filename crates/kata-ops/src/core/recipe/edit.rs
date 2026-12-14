@@ -193,7 +193,7 @@ fn fresh_id(steps: &[Arc<Step>], op: &str) -> String {
 /// Keeps the part as `before` at the top of its steps when nothing below could make it again.
 pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
     let rewinds = steps.iter().rev().find_map(|step| {
-        let replay = replay::of(&step.op);
+        let replay = replay::available(step);
         if step.output.is_some() || replay.is_some_and(|r| r.start) {
             Some(true)
         } else if replay.is_none() {
@@ -387,15 +387,34 @@ pub(crate) fn frozen_ids(output: &Mesh, freeze: &Freeze) -> Result<BTreeSet<u64>
     })
 }
 
+pub fn selection(output: &Mesh, step: &Step) -> Result<BTreeSet<u64>, Error> {
+    let mut ids = frozen_ids(output, &step.freeze)?;
+    // At a collapsed tip, some rail samples have no incident face in the region.
+    if step.op == super::HAIR_LAYOUT
+        && let Freeze::Region { region } = &step.freeze
+    {
+        let grids = super::stations::grids(step)?.expect("hair grids");
+        let mut lock = grids.iter().filter(|grid| grid.name.as_str() == region).peekable();
+        if lock.peek().is_none() {
+            return Err(input(format!(
+                "frozen lock {region} is missing. Restore it or use revise(..., freeze=False) before removing it"
+            )));
+        }
+        for grid in lock {
+            ids.extend(grid.samples().map(|s| s.id()));
+        }
+    }
+    Ok(ids)
+}
+
 /// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.
-pub fn hold(mesh: &mut Mesh, output: &Mesh, freeze: &Freeze) -> Result<Value, Error> {
-    let frozen = frozen_ids(output, freeze)?;
+pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>) -> Result<Value, Error> {
     let kept = rows_by_id(output);
     let rows = rows_by_id(mesh);
     let mut positions = mesh.positions.to_vec();
     let mut normals = mesh.normals.as_deref().map(<[_]>::to_vec);
     let mut held = 0;
-    for id in &frozen {
+    for id in frozen {
         let (Some(from), Some(to)) = (kept.get(id), rows.get(id)) else {
             continue;
         };

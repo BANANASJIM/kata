@@ -54,12 +54,17 @@ fn bake(mesh: &mut Mesh, profile: &Profile) -> Result<BTreeMap<String, f32>, Err
     Ok(error)
 }
 
+pub(crate) fn refresh_mesh(mesh: &mut Mesh) -> Result<(), Error> {
+    if let Some(raw) = saved(mesh) {
+        let profile = Profile::deserialize(raw).map_err(input)?;
+        bake(mesh, &profile)?;
+    }
+    Ok(())
+}
+
 pub fn refresh(tree: &mut PartTree) -> Result<(), Error> {
     for mesh in tree.parts.values_mut() {
-        if let Some(raw) = saved(mesh) {
-            let profile = Profile::deserialize(raw).map_err(input)?;
-            bake(mesh, &profile)?;
-        }
+        refresh_mesh(mesh)?;
     }
     super::layer::refresh(tree)
 }

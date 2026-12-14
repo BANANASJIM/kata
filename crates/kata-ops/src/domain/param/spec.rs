@@ -3,7 +3,7 @@ use kata_model::{EDIT_TY, Footprint, OpSpec, Param, Ty};
 
 const TEMPLATE: Param = param(
     "template",
-    "local Kata GLB with a param_template driver, as in default_standard()['parametric']",
+    "local Kata GLB with a param_template driver, as in default_standard()['parametric']. Recipes keep the template fingerprint. Supply the file again to tune or refit",
 )
 .of(Ty::File);
 const PARAMS: Param = param(

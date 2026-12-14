@@ -134,6 +134,15 @@ def test_local_solve_keeps_unselected_points_and_replays_post_after_bake(tmp_pat
     path = tmp_path / "baked.glb"
     baked.save(path)
     loaded = kata.load(path)[0]
+    repeated = kata.garment_edit(loaded, "dress", {"local": {"fold": "third"}})
+    np.testing.assert_array_equal(repeated.part("dress").positions, baked.part("dress").positions)
+    replayed = kata.revise(loaded, "dress", "garment_drape#0", {"pattern": {"layer": 2}})
+    np.testing.assert_array_equal(replayed.part("dress").positions, baked.part("dress").positions)
+    assert replayed.part("dress").layer == 2
+    update = {"folds": {"third": {"post": 0.001}}}
+    revised = kata.revise(loaded, "dress", "garment_drape#0", {"pattern": update})
+    direct = kata.garment_edit(loaded, "dress", {"patch": update, "local": {"fold": "third"}})
+    np.testing.assert_allclose(revised.part("dress").positions, direct.part("dress").positions, atol=1e-7)
     dense = kata.garment_edit(loaded, "dress", {"patch": {"panels": {"front": {"resolution": [21, 41]}}}})
     src, hand = kata.recipe(dense, "dress")["steps"]
     assert hand["op"] == "edit@1"
@@ -246,6 +255,59 @@ def test_local_seam_or_panel_leaves_other_garments_untouched(local: dict[str, st
     )
     np.testing.assert_array_equal(edited.part("dress").positions[21:42], edited.part("dress").positions[42:63])
     assert edited.receipt["fit"]["interfaces"]["full"]["gather"] == pytest.approx(1.75)
+
+
+@pytest.mark.parametrize("local", [{"seam": "join"}, {"panel": "skirt"}, {"fold": "crease"}])
+def test_local_boundary_survives_replay_on_both_walls_and_can_move(tmp_path: Path, local: dict[str, str]) -> None:
+    pattern = gathered()
+    pattern["panels"]["sleeve"] = panel(0.5)
+    pattern["folds"] = {"crease": {"panel": "skirt", "line": [[0.5, 0], [0.5, 1]], "width": 0.1}}
+    base = kata.garment_drape(kata.Character(), "dress", pattern)
+    patch = {"panels": {"sleeve": {"rows": panel(0.8)["rows"]}}, "folds": {"crease": {"post": 0.01}}}
+    applied = kata.garment_edit(base, "dress", {"patch": patch, "local": local})
+    file = tmp_path / "local.glb"
+    applied.save(file)
+    loaded, _ = kata.load(file)
+    [step] = kata.recipe(loaded, "dress")["steps"]
+    assert step["replayable"]
+    assert step["params"]["local"] == local
+    frozen = np.isin(base.part("dress").point_ids, np.array(step["freeze"]["ids"], dtype=np.uint64))
+    assert (~frozen).sum() == 2 * applied.receipt["selected"]
+    change = {"pattern": {"folds": {"crease": {"post": 0.02}}}}
+    revised = kata.revise(loaded, "dress", step["step"], change)
+    for edit in (applied, revised):
+        held = edit.receipt["replay"]["notes"]["dress:garment_drape#0"]["frozen"]
+        assert held["held"] == frozen.sum()
+        np.testing.assert_array_equal(edit.part("dress").positions[frozen], base.part("dress").positions[frozen])
+    assert np.any(revised.part("dress").positions != loaded.part("dress").positions)
+    changed = kata.garment_edit(revised, "dress", {"local": {"panel": "sleeve"}})
+    start = changed.receipt["charts"]["sleeve"]["start"]
+    a, b = revised.part("dress").positions, changed.part("dress").positions
+    np.testing.assert_array_equal(b[:start], a[:start])
+    assert b[start, 2] == pytest.approx(0.8)
+    for released in (
+        kata.revise(revised, "dress", step["step"], freeze=False),
+        kata.garment_edit(revised, "dress", {}),
+    ):
+        [source] = kata.recipe(released, "dress")["steps"]
+        assert not source["freeze"]
+        assert "local" not in source["params"]
+        assert released.part("dress").positions[start, 2] == pytest.approx(0.8)
+
+
+def test_explicit_point_freeze_supersedes_local_garment_selection() -> None:
+    base = kata.garment_drape(kata.Character(), "dress", gathered())
+    local = kata.garment_edit(base, "dress", {"local": {"panel": "skirt"}})
+    point = {"ids": [int(base.part("dress").point_ids[0])]}
+    with pytest.raises(kata.KataError, match="garment_edit"):
+        kata.revise(local, "dress", "garment_drape#0", {"local": {"panel": "belt"}})
+    frozen = kata.revise(local, "dress", "garment_drape#0", freeze=point)
+    edit = kata.garment_edit(frozen, "dress", {"patch": {"panels": {"band": {"rows": panel(0.1)["rows"]}}}})
+    [step] = kata.recipe(edit, "dress")["steps"]
+    assert "local" not in step["params"]
+    assert step["freeze"] == point
+    np.testing.assert_array_equal(edit.part("dress").positions[0], base.part("dress").positions[0])
+    assert edit.part("dress").positions[1, 2] == pytest.approx(0.1)
 
 
 def test_attachment_keeps_the_underlying_pattern_and_existing_offsets() -> None:

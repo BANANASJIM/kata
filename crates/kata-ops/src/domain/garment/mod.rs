@@ -1,4 +1,5 @@
 //! The part is the bake. Keep the design independent of the current result.
+mod boundary;
 pub mod expose;
 mod fit;
 mod motion;
@@ -80,7 +81,9 @@ pub const EDIT: OpSpec = op(
             "{patch: partial garment_drape pattern (objects merge, arrays replace, null deletes), local: optional {panel: \
              ID}, {seam: ID} for adjacent panels or {fold: ID} for old and new support. Omit local on topology changes. \
              Empty edit re-solves against current contacts. Manual skin survives on unchanged topology without body or blend. \
-             Local edits keep the unselected exterior positions. A fold-only patch adds the difference between \
+             Local replaces the garment_drape freeze with the unselected point IDs on both walls. Later revise \
+             re-solves the pattern and holds those IDs. Use revise(..., freeze=False) to release them or omit \
+             local on the next garment_edit for a full solve. A fold-only patch adds the difference between \
              two local solves to the current mesh.",
         )
         .of(Ty::Object("GarmentEdit")).unit("as garment_drape").defaults(edit_defaults),
@@ -177,7 +180,14 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
                 ));
             }
         }
-        edited = replay::reapply(edited, &key, edits, &mut receipt)?;
+        let prior = boundary::prior(
+            old,
+            edited.parts.get_mut(&key).expect("new drape"),
+            region,
+            &built.active,
+            &built.offsets,
+        )?;
+        edited = replay::reapply(edited, &key, &prior, edits, &mut receipt)?;
     }
     crate::recipe::layer::refresh_from(&mut edited, &key)?;
     receipt.diff = crate::diff(tree, &edited);
@@ -190,7 +200,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         .with("sewing_backend", built.sewing_backend)
         .with("fit", fit)
         .with("backend", built.backend)
-        .with("selected", built.selected)
+        .with("selected", built.active.iter().filter(|&&v| v).count())
         .with("last_step_m", built.last_step_m);
     if let Some(old) = tree.parts.get(&key) {
         if old.joints.is_some() && part(&edited, path)?.joints.is_none() {
@@ -220,6 +230,8 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     pattern["layer"] = json!(mesh.layer);
     let fold_patch =
         matches!(change.local, Some(Local::Fold(_))) && change.patch.len() == 1 && change.patch.contains_key("folds");
+    let repeat =
+        change.patch.is_empty() && change.local.is_some() && mesh.recipe[0].params["local"] == json!(change.local);
     replay::merge(&mut pattern, &Value::Object(change.patch));
     let base;
     let mesh = if change.local.is_some() && !replay::local_edits(mesh, DRAPE.name).is_empty() {
@@ -228,12 +240,16 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     } else {
         mesh
     };
-    let region = change.local.as_ref().map(|local| Region {
-        old: &old,
-        mesh,
-        local,
-        fold_patch,
-    });
+    let region = if repeat {
+        boundary::saved(&mesh.recipe[0])?
+    } else {
+        change.local.as_ref().map(|local| Region::Local {
+            old: &old,
+            mesh,
+            local,
+            fold_patch,
+        })
+    };
     build(tree, path, &pattern, &EDIT, region.as_ref())
 }
 
@@ -297,7 +313,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         replay::Replay::new(fit::SPEC.name, replay::call)
             .attaches("/fit/body/part")
             .reads(fit::reads),
-        replay::Replay::new(DRAPE.name, replay::call)
+        replay::Replay::new(DRAPE.name, boundary::replay)
             .start()
             .attaches("/pattern/body")
             .reads(|step| {

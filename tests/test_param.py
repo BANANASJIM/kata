@@ -78,6 +78,64 @@ def test_absolute_relative_and_detail_survive_native_round_trip(tmp_path: Path) 
     assert kata.param_spec(file, edit)["params"]["width"] == 0.75
 
 
+def test_external_template_recovery_survives_reload_and_retains_detail(tmp_path: Path) -> None:
+    file = template(tmp_path)
+    key = kata.param_spec(file)["template"]
+    base = kata.param_generate(file)
+    shaped = [base, kata.param_tune(base, file, {"width": 0.5}), kata.param_fit(base, file)]
+    for shape in shaped:
+        saved = tmp_path / "shape.glb"
+        shape.save(saved)
+        loaded = kata.load(saved)[0]
+        [row] = kata.recipe(loaded, "body.skin")["steps"]
+        assert not row["replayable"]
+        assert shape.receipt["template"] == key
+        assert key in row["blocked"]
+        assert shape.receipt["recovery"] in row["blocked"]
+        assert f"kata.{shape.receipt.op}(" in row["blocked"]
+        assert "residual D" in row["blocked"]
+        assert str(file) not in json.dumps(row)
+        patch = {"params": {"width": 0.75}}
+        plan = kata.revise(loaded, "body.skin", row["step"], patch, dry_run=True)
+        assert any(key in message and "param_tune" in message for message in plan.receipt["impact"]["conflicts"])
+        assert plan.receipt["next"] == {"op": "recipe", "args": {"path": "body.skin"}}
+        for change in (patch, {}):
+            with pytest.raises(kata.KataError, match="param_tune"):
+                kata.revise(loaded, "body.skin", row["step"], change, dry_run="exact")
+        next_step = shape.receipt["next"]
+        assert next_step["op"] == "param_tune"
+        tuned = kata.param_tune(loaded, **(next_step["args"] | patch))
+        np.testing.assert_array_equal(tuned.part("body.skin").positions, [[0, 0, 0], [1.5, 0, 0], [0, 1.125, 0]])
+
+
+@pytest.mark.parametrize("operation", ["param_tune", "param_fit"])
+def test_kept_param_shape_excludes_later_sculpt_on_replay(tmp_path: Path, operation: str) -> None:
+    file = template(tmp_path)
+    base = kata.param_generate(file)
+    skin = base.part("body.skin")
+    hand = base.with_part("body.skin", skin.replace(positions=skin.positions + np.array([0, 0, 0.125])))
+    sculpted = kata.sculpt(hand, "body.skin", "lift", {"grab": [0, 0, 0.25]}, {})
+    shape = (
+        kata.param_tune(sculpted, file, {"width": 0.75})
+        if operation == "param_tune"
+        else kata.param_fit(sculpted, file)
+    )
+    saved = tmp_path / "shaped.glb"
+    shape.save(saved)
+    loaded = kata.load(saved)[0]
+    steps = kata.recipe(loaded, "body.skin")["steps"]
+    assert steps[2]["kept"]
+    assert not steps[2]["replayable"]
+    revised = kata.revise(loaded, "body.skin", steps[1]["step"], {})
+    report = revised.receipt["replay"]
+    key = f"body.skin:{operation}#2"
+    assert report["masked"] == {key: ["body.skin:edit#1"]}
+    reason = report["notes"][key]["blocked"]
+    assert "kept but not replayable" in reason
+    assert "kata.param_tune" in reason
+    np.testing.assert_array_equal(revised.part("body.skin").positions, shape.part("body.skin").positions)
+
+
 def test_fit_recovers_parameters_and_transports_independent_sculpt(tmp_path: Path) -> None:
     file = template(tmp_path)
     part = kata.Part([[0, 0, 0.5], [1.25, 0, 0.5], [0, 1.5, 0.5]], [[0, 1, 2]])
@@ -290,12 +348,10 @@ def test_param_and_deform_compose_in_either_order(tmp_path: Path) -> None:
     widened = refined.part("body.skin").positions.copy()
     widened[1, 0] += 0.5
     np.testing.assert_allclose(skin.positions, widened)
-    assert skin.recipe is not None
-    assert (skin.recipe["op"], skin.recipe["params"]["on"]["op"]) == ("param_tune", "deform")
+    steps = kata.recipe(tuned, "body.skin")["steps"]
+    assert [row["op"].split("@")[0] for row in steps] == ["param_generate", "deform", "param_tune"]
     again = kata.param_tune(kata.deform(tuned, lift([0, 0, 0])).value, file, delta={"width": -0.5})
-    source = again.part("body.skin").recipe
-    assert source is not None
-    assert source["params"]["on"]["params"]["on"] == skin.recipe
+    assert kata.recipe(again, "body.skin")["steps"][:-2] == steps
 
 
 def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path: Path) -> None:
@@ -315,6 +371,8 @@ def test_pose_guard_checks_intermediates_and_backtracks_on_expressions(tmp_path:
     assert [c["pose"] for c in report["crossings"]] == ["1"]
     tuned = kata.param_tune(head, file, {"depth": 0.04}, poses=poses)
     assert tuned.receipt.losses
+    assert tuned.receipt["next"]["args"]["poses"] == poses
+    assert tuned.receipt["next"]["args"]["params"] == tuned.receipt["params"]
     assert 0 < tuned.receipt["params"]["depth"] < 0.04
     layers = {"head.face": "face", "eye.iris": "iris"}
     assert kata.layer_check(tuned, layers, poses=poses)["status"] == "pass"

@@ -84,6 +84,39 @@ def test_frozen_lock_pins_both_neighbours_during_relayout() -> None:
     assert unchanged(kata.diff(relaid, kata.hair_layout(kata.Character(), PATH, style(relaid))))
 
 
+def test_lock_region_freeze_covers_both_walls_and_collapsed_tips_after_reload(tmp_path: Path) -> None:
+    spec = pair()
+    spec["locks"]["sweep"]["thickness"] = 0.002
+    hair = kata.hair_layout(kata.Character(), PATH, spec)
+    start = hair.receipt["charts"]["sweep"]["start"]
+    before = hair.part(PATH).positions
+    step = "hair_layout#0"
+    lock = {"region": "sweep"}
+    file = tmp_path / "hair.glb"
+    kata.revise(hair, PATH, step, freeze=lock).save(file)
+    frozen, _ = kata.load(file)
+    tips = {"sweep": {"tip": [0, -0.02, 0.05]}, "inner": {"tip": [0, -0.03, 0.04]}}
+    revise = kata.revise(frozen, PATH, step, {"style": {"locks": tips}})
+    edit = kata.hair_edit(frozen, PATH, {"edits": [{"id": name, "set": v} for name, v in tips.items()]})
+    for changed in (revise, edit):
+        assert kata.recipe(changed, PATH)["steps"][0]["freeze"] == lock
+        assert changed.receipt["replay"]["notes"][f"{PATH}:{step}"]["frozen"]["held"] == len(before) - start
+        positions = changed.part(PATH).positions
+        np.testing.assert_array_equal(positions[start:], before[start:])
+        np.testing.assert_allclose(positions[start - 1], tips["inner"]["tip"])
+    move = {"id": "inner", "delta": {"left": [0.003, 0, 0]}}
+    split = kata.hair_edit(frozen, PATH, {"edits": [move]})
+    rows = 1 + spec["forks"][0][2] * spec["steps"]
+    charts = split.part(PATH).positions.reshape(3, -1, spec["columns"], 3)
+    gap = np.linalg.norm(charts[1, :rows, -1] - charts[0, :rows, 0], axis=1).max()
+    assert gap > 0
+    assert split.receipt["replay"]["notes"][f"{PATH}:{step}"]["frozen"]["seam_m"] == pytest.approx(gap)
+    edit.save(file)
+    loaded, _ = kata.load(file)
+    thawed = kata.revise(loaded, PATH, step, freeze=False)
+    np.testing.assert_allclose(thawed.part(PATH).positions[-1], tips["sweep"]["tip"])
+
+
 def test_partial_relayout_with_new_row_count_and_locked_neighbour() -> None:
     base = kata.Character()
     first = kata.hair_layout(base, PATH, pair())

@@ -61,22 +61,10 @@ pub(super) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 pub(super) fn reads(step: &Step) -> Vec<SemanticPath> {
-    fn collect(point: &Point, paths: &mut Vec<SemanticPath>) {
-        match point {
-            Point::Landmark(path, _) | Point::Region(path, _) => paths.push(path.clone()),
-            Point::Mix(terms) => {
-                for (at, _) in terms {
-                    collect(at, paths);
-                }
-            }
-            Point::Joint(_) | Point::Point(_) => {}
-        }
-    }
-
     let mut paths = Vec::new();
     if let Ok(pairs) = Vec::<[Point; 2]>::deserialize(&step.params["fit"]["align"]) {
         for point in pairs.iter().flatten() {
-            collect(point, &mut paths);
+            point.collect_parts(&mut paths);
         }
     }
     paths.retain(|path| path.as_str() != step.params["path"]);

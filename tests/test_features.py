@@ -52,8 +52,8 @@ def test_repainting_a_saved_pupil_leaves_everything_else_alone(tmp_path: Path) -
     path = tmp_path / "iris.glb"
     styled.save(path)
     loaded = kata.load(path)[0]
-    source = loaded.part(IRIS).recipe
-    assert source is not None
+    source = kata.recipe(loaded, IRIS)["steps"][-1]
+    assert source["op"] == "feature_recipe@1"
     paint = source["params"]["paint"]
     assert unchanged(kata.diff(loaded, kata.feature_recipe(loaded, {"paint": {IRIS: paint}})))
     paint["irises"][0]["power"] = 1

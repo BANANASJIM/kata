@@ -212,8 +212,8 @@ def generate(*layers: Mapping[str, Any], level: int | None = None) -> kata.Chara
 def recipe(character: kata.Character) -> Recipe:
     """Recover the replayable construction recipe, including defaults, after native save/load."""
     source = character.part(SKIN).recipe
-    if not source or source["op"] != "body":
-        msg = "Expected a generated body. Keep the recipe before applying external edits."
+    if not isinstance(source, dict) or source["op"] != "body":
+        msg = f"Expected a generated body. Inspect kata.recipe(character, {SKIN!r})['steps'] after edits."
         raise ValueError(msg)
     return compose(source["params"])
 
