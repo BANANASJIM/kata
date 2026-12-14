@@ -12,18 +12,22 @@ from kata import body
 
 from .bones import DESIGN, centers
 from .fill import domain
+from .nails import dress
 from .regions import partition
 
 
-def assemble(base: Config, layers: list[Config], volume: float) -> tuple[kata.Character, Config, Config]:
+def assemble(
+    base: Config, layers: list[Config], volume: float, refinement: int
+) -> tuple[kata.Character, Config, Config, Config]:
     ch = kata.body_surface(body.generate(base, level=DESIGN["level"]), layers=layers).value
     part = ch.part(body.SKIN)
-    rows = centers(base)
-    xyz, cells, pins, solids = domain(part, rows, volume)
+    rows = centers(base, part)
+    xyz, cells, pins, solids = domain(part, rows, volume, refinement)
+    blocks, records = partition(part, rows, xyz, cells)
     nodes = xyz / MM
     system = {
         "nodes": nodes.tolist(),
-        "blocks": partition(part, rows, xyz, cells),
+        "blocks": blocks,
         "rigid_faces": {key: faces.tolist() for key, faces in solids.items()},
         "patches": {},
         "skin": {**DATA["skin"], **DESIGN["skin"]},
@@ -34,15 +38,16 @@ def assemble(base: Config, layers: list[Config], volume: float) -> tuple[kata.Ch
         "fixed_controls": pins["neck"][:-1].tolist(),
         "gravity": DATA["gravity"],
     }
-    return ch, system, load
+    return ch, system, load, records
 
 
-def generate(out: Path, recipe: Config, volume: float) -> None:
+def generate(out: Path, recipe: Config, volume: float, refinement: int = DESIGN["refinement"]) -> None:
     base = body.compose(recipe.get("base", {}))
-    ch, system, load = assemble(base, recipe.get("layers", []), volume)
+    ch, system, load, records = assemble(base, recipe.get("layers", []), volume, refinement)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "units.json").write_text(json.dumps(records, indent=2))
     edit = kata.tissue_solve(ch, body.SKIN, system, load)
     eq = edit.receipt["equilibrium"]
-    out.mkdir(parents=True, exist_ok=True)
     (out / "equilibrium.json").write_text(json.dumps(eq))
     if not (eq["progress"]["converged"] and eq["geometry"]["valid"]):
         msg = f"Inspect progress and geometry in {out / 'equilibrium.json'}"
@@ -55,8 +60,15 @@ def generate(out: Path, recipe: Config, volume: float) -> None:
     result = kata.load(out / "body.glb")[0].part(body.SKIN)
     np.testing.assert_array_equal(result.positions, view.positions)
     np.testing.assert_allclose(result.positions, eq["skin_m"], atol=np.finfo(np.float32).eps)
+    detailed = dress(surface, base)
+    detailed.save(out / "details.glb")
+    check = kata.load(out / "details.glb")[0]
+    for name in detailed.parts():
+        np.testing.assert_array_equal(check.part(name).positions, detailed.part(name).positions)
     report = {
         "progress": eq["progress"],
+        "cuda": eq["cuda"],
+        "refinement": refinement,
         "rigid_solids": len(system["rigid_faces"]),
         "blocks": len(system["blocks"]),
         "cells": sum(len(v["cells"]) for v in system["blocks"].values()),
@@ -77,5 +89,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--recipe", type=Path)
     parser.add_argument("--max-cell-mm3", type=float, default=DESIGN["max_cell_mm3"])
+    parser.add_argument("--refinement", type=int, default=DESIGN["refinement"])
     args = parser.parse_args()
-    generate(args.output, json.loads(args.recipe.read_text()) if args.recipe else {}, args.max_cell_mm3)
+    generate(
+        args.output, json.loads(args.recipe.read_text()) if args.recipe else {}, args.max_cell_mm3, args.refinement
+    )

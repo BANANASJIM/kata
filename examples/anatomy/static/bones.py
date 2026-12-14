@@ -7,15 +7,19 @@ from typing import Any
 
 import numpy as np
 
+import kata
 from examples.anatomy.specimen import MM, Array, Config, Groups
 from kata import body
 
 DESIGN = json.loads(Path(__file__).with_name("body.json").read_text())
 
 
-def centers(base: Config) -> Groups:
+def centers(base: Config, skin: kata.Part) -> Groups:
     cage = body.build(body.Form(**base["form"]))
     points = body.generate(base, level=0).part(body.SKIN).positions.astype(float) * MM
+    # Surface layers can fan the toes out beyond the unloaded construction frame.
+    toe = np.array([name.startswith("toe") for name in cage.names])
+    points[: len(toe)][toe] = skin.positions[: len(toe)][toe] * MM
     rows: dict[str, list[Array]] = {}
     for name, point in zip(cage.names, points[: len(cage.names)], strict=True):
         row = name.rsplit(".", 1)[0]
@@ -56,10 +60,15 @@ def profiles(rows: Groups) -> dict[str, tuple[Array, Array]]:
     paired = {
         name: solid(np.array(list(map(place, path))), w, d) for name, (*path, w, d) in DESIGN["bilateral"].items()
     }
-    for groups, start, end, fraction, radius in DESIGN["digits"]:
+    for name, (offset, fraction, radius) in DESIGN["metatarsals"].items():
+        root, tip = rows["foot.0"] + offset, rows[f"{name}.0"]
+        paired[f"metatarsal.{name}"] = solid(np.array([root, root + fraction * (tip - root)]), radius, radius)
+    for groups, stations, radii in DESIGN["phalanges"]:
         for name in groups:
-            root, tip = rows[f"{name}.{start}"], rows[f"{name}.{end}"]
-            paired[name] = solid(np.array([root, root + fraction * (tip - root)]), radius, radius)
+            joints = [rows[f"{name}.{station}"] for station in stations]
+            for i, ((a, b), radius) in enumerate(zip(itertools.pairwise(joints), radii, strict=True)):
+                margin = DESIGN["joint_inset"] * (b - a)
+                paired[f"{name}.{i}"] = solid(np.array([a + margin, b - margin]), radius, radius)
     for name, (xyz, faces) in paired.items():
         bones[name + ".L"] = xyz, faces
         bones[name + ".R"] = xyz * [-1, 1, 1], faces[:, ::-1]

@@ -7,9 +7,10 @@ import kata
 from examples.anatomy.specimen import DATA, MM, Array, Groups, boundary
 
 from .bones import DESIGN, profiles
+from .refine import refine
 
 
-def domain(part: kata.Part, rows: Groups, volume: float) -> tuple[Array, Array, Groups, Groups]:
+def domain(part: kata.Part, rows: Groups, volume: float, refinement: int) -> tuple[Array, Array, Groups, Groups]:
     points = part.positions.astype(float) * MM
     (rim,) = kata.boundary_loops(part.positions, part.indices)
     nodes = np.vstack((points, points[rim].mean(0)))
@@ -35,6 +36,8 @@ def domain(part: kata.Part, rows: Groups, volume: float) -> tuple[Array, Array, 
     info.set_holes(holes)
     info.set_points(nodes)
     mesh = tet.build(info, options=tet.Options(DATA["meshing"]), max_volume=volume)
+    if refinement:
+        mesh = refine(mesh, part, rows, refinement)
     cells = np.asarray(mesh.elements)
     xyz = np.asarray(mesh.points)
     np.testing.assert_array_equal(xyz[: len(nodes)], nodes)

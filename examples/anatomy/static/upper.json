@@ -1,0 +1,584 @@
+{
+  "sternocleidomastoid_sternal": {
+    "origin": "Anterior manubrium",
+    "insertion": "Mastoid process and lateral superior nuchal line",
+    "path": [["torso.20", 8, 0, 35], ["torso.22", 12, 0, 23], ["torso.24", 16, 0, 11], ["torso.25", 18, 0, 2]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "sternocleidomastoid_clavicular": {
+    "origin": "Medial third of clavicle",
+    "insertion": "Mastoid process",
+    "path": [["torso.20", 32, 1, 26], ["torso.22", 23, 0, 18], ["torso.24", 20, 0, 3], ["torso.25", 19, 0, -4]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "sternohyoid": {
+    "origin": "Posterior manubrium and medial clavicle",
+    "insertion": "Body of hyoid",
+    "path": [["torso.20", 5, -4, 29], ["torso.23", 5, 0, 21], ["torso.25", 5, 0, 17]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "platysma": {
+    "origin": "Superficial fascia over clavicular pectoralis major and deltoid",
+    "insertion": "Mandible and lower facial skin",
+    "path": [["torso.19", 48, 0, 44], ["torso.21", 30, 0, 25], ["torso.23", 21, 0, 20], ["torso.25", 16, 0, 12]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "splenius_capitis": {
+    "origin": "Lower nuchal ligament and spinous processes C7 to T3",
+    "insertion": "Mastoid process and lateral superior nuchal line",
+    "path": [["torso.20", 7, 0, -29], ["torso.22", 13, 0, -17], ["torso.24", 15, 0, -11], ["torso.25", 17, 0, -8]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "scalenus_medius": {
+    "origin": "Posterior tubercles of cervical transverse processes",
+    "insertion": "First rib behind subclavian groove",
+    "path": [["torso.24", 13, 0, -4], ["torso.22", 24, 0, 0], ["torso.20", 36, -8, 3]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "levator_scapulae": {
+    "origin": "Transverse processes C1 to C4",
+    "insertion": "Medial scapular border above the spine",
+    "path": [["torso.25", 12, 0, -9], ["torso.23", 24, 0, -13], ["torso.21", 35, 0, -18], ["torso.19", 50, 0, -31]],
+    "radius_mm": 9, "stretch": 1.0
+  },
+  "trapezius_descending": {
+    "origin": "Superior nuchal line, external occipital protuberance and nuchal ligament",
+    "insertion": "Lateral clavicle",
+    "path": [["torso.25", 8, 0, -18], ["torso.23", 20, 0, -18], ["torso.22", 43, 0, -14], ["torso.21", 66, -3, -7], ["arm.0", -16, 16, 8]],
+    "radius_mm": 17, "stretch": 0.99
+  },
+  "trapezius_transverse": {
+    "origin": "Spinous processes C7 to T3",
+    "insertion": "Acromion and scapular spine",
+    "path": [["torso.20", 6, 0, -36], ["torso.20", 32, 0, -33], ["torso.20", 57, -1, -30], ["arm.0", -19, 12, -21]],
+    "radius_mm": 14, "stretch": 0.99
+  },
+  "trapezius_ascending": {
+    "origin": "Spinous processes T4 to T12",
+    "insertion": "Medial end of scapular spine",
+    "path": [["torso.9", 7, 0, -72], ["torso.13", 19, 0, -65], ["torso.16", 31, 0, -62], ["torso.18", 46, 0, -47]],
+    "radius_mm": 15, "stretch": 0.99
+  },
+  "rhomboid_minor": {
+    "origin": "Nuchal ligament and spinous processes C7 to T1",
+    "insertion": "Root of scapular spine",
+    "path": [["torso.20", 8, 1, -27], ["torso.19", 23, 5, -34], ["torso.18", 43, 2, -43]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "rhomboid_major": {
+    "origin": "Spinous processes T2 to T5",
+    "insertion": "Medial scapular border below spine",
+    "path": [["torso.19", 6, 0, -33], ["torso.18", 24, 0, -44], ["torso.16", 44, 0, -55]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "supraspinatus": {
+    "origin": "Supraspinous fossa",
+    "insertion": "Superior facet of greater tubercle",
+    "path": [["torso.19", 49, 0, -34], ["torso.20", 70, -7, -20], ["arm.0", -7, 11, -8], ["arm.0", 4, 9, 1]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "infraspinatus": {
+    "origin": "Infraspinous fossa",
+    "insertion": "Middle facet of greater tubercle",
+    "path": [["torso.16", 50, 0, -62], ["torso.17", 65, 0, -54], ["torso.19", 78, -4, -37], ["arm.0", 1, 4, -13]],
+    "radius_mm": 18, "stretch": 1.0
+  },
+  "subscapularis": {
+    "origin": "Subscapular fossa",
+    "insertion": "Lesser tubercle of humerus",
+    "path": [["torso.16", 53, 0, -46], ["torso.17", 66, 0, -27], ["torso.18", 75, 0, -21], ["arm.0", -8, -5, 6]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "teres_minor": {
+    "origin": "Posterior lateral scapular border above teres major",
+    "insertion": "Inferior facet of greater tubercle",
+    "path": [["torso.16", 63, -1, -55], ["torso.17", 76, 0, -44], ["arm.0", -12, -5, -21], ["arm.0", 2, 0, -13]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "teres_major": {
+    "origin": "Posterior surface of inferior scapular angle",
+    "insertion": "Medial lip of intertubercular sulcus",
+    "path": [["torso.15", 54, 0, -65], ["torso.16", 73, 0, -46], ["arm.0", -19, -14, -9], ["arm.1", -9, -8, 5]],
+    "radius_mm": 13, "stretch": 1.0
+  },
+  "deltoid_clavicular": {
+    "origin": "Lateral anterior clavicle",
+    "insertion": "Deltoid tuberosity, anterior part",
+    "path": [["arm.0", -25, 11, 14], ["arm.0", 0, 10, 24], ["arm.1", 4, 6, 18], ["arm.2", 6, 7, 13], ["arm.4", 6, 8, 4]],
+    "radius_mm": 18, "stretch": 0.985
+  },
+  "deltoid_acromial": {
+    "origin": "Lateral edge of acromion",
+    "insertion": "Deltoid tuberosity, central part",
+    "path": [["arm.0", -12, 17, -7], ["arm.0", 7, 20, 0], ["arm.1", 12, 14, 0], ["arm.2", 12, 13, 0], ["arm.4", 8, 8, 0]],
+    "radius_mm": 21, "stretch": 0.985
+  },
+  "deltoid_spinal": {
+    "origin": "Lower lip of scapular spine",
+    "insertion": "Deltoid tuberosity, posterior part",
+    "path": [["torso.19", 60, 2, -39], ["arm.0", -7, 8, -26], ["arm.1", 5, 10, -20], ["arm.2", 8, 10, -14], ["arm.4", 6, 8, -5]],
+    "radius_mm": 18, "stretch": 0.985
+  },
+  "pectoralis_major_clavicular": {
+    "origin": "Anterior medial clavicle",
+    "insertion": "Lateral lip of intertubercular sulcus, distal fibers",
+    "path": [["torso.20", 21, -1, 33], ["torso.19", 49, 3, 36], ["torso.19", 75, 0, 25], ["arm.0", -8, -4, 17], ["arm.1", -2, -3, 11]],
+    "radius_mm": 16, "stretch": 1.0
+  },
+  "pectoralis_major_sternocostal": {
+    "origin": "Sternum and upper costal cartilages",
+    "insertion": "Lateral lip of intertubercular sulcus",
+    "path": [["torso.17", 9, 0, 33], ["torso.17", 40, 0, 28], ["torso.18", 67, -3, 25], ["arm.0", -14, -11, 17], ["arm.1", -6, -1, 11]],
+    "radius_mm": 20, "stretch": 1.0
+  },
+  "pectoralis_major_abdominal": {
+    "origin": "External oblique aponeurosis and lower costal cartilages",
+    "insertion": "Lateral lip of intertubercular sulcus, proximal fibers",
+    "path": [["torso.12", 23, 0, 26], ["torso.14", 46, 0, 19], ["torso.16", 65, 0, 11], ["arm.0", -18, -15, 12], ["arm.0", 2, -5, 11]],
+    "radius_mm": 14, "stretch": 1.0
+  },
+  "pectoralis_minor": {
+    "origin": "Anterior surfaces of ribs 3 to 5 near costal cartilages",
+    "insertion": "Coracoid process",
+    "path": [["torso.15", 40, 0, 15], ["torso.17", 55, 0, 10], ["torso.18", 68, 0, 12], ["arm.0", -19, 2, 9]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "latissimus_dorsi_thoracic": {
+    "origin": "Spinous processes T7 to T12",
+    "insertion": "Floor of intertubercular sulcus",
+    "path": [["torso.12", 10, 0, -68], ["torso.13", 42, 0, -62], ["torso.14", 62, 0, -56], ["torso.16", 78, 0, -43], ["arm.0", -16, -16, -15], ["arm.1", -9, -8, 2]],
+    "radius_mm": 17, "stretch": 1.0
+  },
+  "latissimus_dorsi_lumbar": {
+    "origin": "Thoracolumbar fascia and posterior iliac crest",
+    "insertion": "Floor of intertubercular sulcus",
+    "path": [["torso.4", 54, 0, -51], ["torso.7", 47, 0, -35], ["torso.10", 56, 0, -43], ["torso.13", 64, 0, -45], ["torso.16", 77, 0, -36], ["arm.0", -17, -19, -10], ["arm.1", -8, -8, 4]],
+    "radius_mm": 17, "stretch": 1.0
+  },
+  "latissimus_dorsi_costal": {
+    "origin": "Outer surfaces of ribs 9 to 12",
+    "insertion": "Floor of intertubercular sulcus",
+    "path": [["torso.9", 57, 0, -22], ["torso.12", 67, 0, -31], ["torso.14", 73, 0, -30], ["torso.16", 81, 0, -29], ["arm.0", -16, -21, -6], ["arm.1", -7, -8, 5]],
+    "radius_mm": 12, "stretch": 1.0
+  },
+  "spinalis_thoracis": {
+    "origin": "Spinous processes of lower thoracic and upper lumbar vertebrae",
+    "insertion": "Upper thoracic spinous processes",
+    "path": [["torso.6", 7, 0, -41], ["torso.9", 8, 0, -51], ["torso.14", 9, 0, -67], ["torso.18", 9, 0, -51]],
+    "radius_mm": 8, "stretch": 0.99
+  },
+  "longissimus_thoracis": {
+    "origin": "Common erector tendon at sacrum and iliac crest, lumbar transverse processes",
+    "insertion": "Thoracic transverse processes and adjacent ribs",
+    "path": [["torso.3", 24, 0, -53], ["torso.5", 22, 0, -45], ["torso.8", 21, 0, -62], ["torso.12", 21, 0, -76], ["torso.16", 23, 0, -68], ["torso.19", 21, 0, -48]],
+    "radius_mm": 14, "stretch": 0.99
+  },
+  "iliocostalis_lumborum": {
+    "origin": "Common erector tendon at sacrum and iliac crest",
+    "insertion": "Angles of lower ribs and lumbar transverse processes",
+    "path": [["torso.3", 44, 0, -48], ["torso.5", 39, 0, -42], ["torso.7", 36, 0, -35], ["torso.10", 48, 0, -45]],
+    "radius_mm": 15, "stretch": 0.99
+  },
+  "iliocostalis_thoracis": {
+    "origin": "Angles of lower ribs",
+    "insertion": "Angles of upper ribs and C7 transverse process",
+    "path": [["torso.10", 42, 0, -49], ["torso.13", 36, 0, -56], ["torso.16", 36, 0, -49], ["torso.19", 33, 0, -34]],
+    "radius_mm": 12, "stretch": 0.99
+  },
+  "rectus_abdominis": {
+    "origin": "Pubic symphysis and crest",
+    "insertion": "Xiphoid process and costal cartilages 5 to 7",
+    "path": [["torso.1", 13, 0, 42], ["torso.3", 19, 0, 50], ["torso.5", 23, 0, 39], ["torso.7", 22, 0, 42], ["torso.9", 24, 0, 38], ["torso.11", 24, 0, 29], ["torso.13", 29, 0, 24]],
+    "radius_mm": 22, "stretch": 1.0
+  },
+  "internal_oblique": {
+    "origin": "Thoracolumbar fascia, iliac crest and inguinal ligament",
+    "insertion": "Lower ribs, linea alba and pubis",
+    "path": [["torso.4", 72, 0, 0], ["torso.6", 51, 0, 6], ["torso.8", 45, 0, 9], ["torso.10", 41, 0, 13]],
+    "radius_mm": 15, "stretch": 1.0
+  },
+  "serratus_anterior_r1": {
+    "origin": "Outer first rib",
+    "insertion": "Costal surface of superior scapular angle",
+    "path": [["torso.19", 45, 1, 16], ["torso.19", 64, 3, -5], ["torso.19", 56, 0, -21], ["torso.19", 49, 0, -29]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "serratus_anterior_r2_superior": {
+    "origin": "Outer second rib, upper slip",
+    "insertion": "Costal surface of superior scapular angle",
+    "path": [["torso.18", 49, 2, 10], ["torso.18", 65, 2, -8], ["torso.18", 60, 4, -31], ["torso.19", 48, -4, -31]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "serratus_anterior_r2_inferior": {
+    "origin": "Outer second rib, lower slip",
+    "insertion": "Costal side of medial scapular border",
+    "path": [["torso.18", 52, -3, 7], ["torso.18", 66, -4, -13], ["torso.18", 59, -3, -35], ["torso.18", 47, -2, -43]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r3": {
+    "origin": "Outer third rib",
+    "insertion": "Costal side of medial scapular border",
+    "path": [["torso.17", 54, 0, 6], ["torso.17", 67, 0, -15], ["torso.17", 64, 0, -38], ["torso.17", 48, 0, -48]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r4": {
+    "origin": "Outer fourth rib",
+    "insertion": "Costal surface of inferior scapular angle",
+    "path": [["torso.16", 57, 0, 2], ["torso.16", 66, 0, -20], ["torso.16", 62, 0, -42], ["torso.16", 48, 0, -54]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r5": {
+    "origin": "Outer fifth rib",
+    "insertion": "Costal surface of inferior scapular angle",
+    "path": [["torso.15", 59, 1, 0], ["torso.15", 68, 0, -23], ["torso.15", 62, 3, -45], ["torso.15", 49, 5, -56]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r6": {
+    "origin": "Outer sixth rib",
+    "insertion": "Costal surface of inferior scapular angle",
+    "path": [["torso.14", 60, 0, -1], ["torso.14", 68, 0, -23], ["torso.14", 61, 6, -49], ["torso.15", 48, 2, -57]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r7": {
+    "origin": "Outer seventh rib",
+    "insertion": "Costal surface of inferior scapular angle",
+    "path": [["torso.13", 60, 0, -4], ["torso.13", 67, 0, -25], ["torso.14", 60, 0, -51], ["torso.15", 49, -1, -58]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "serratus_anterior_r8": {
+    "origin": "Outer eighth rib",
+    "insertion": "Costal surface of inferior scapular angle",
+    "path": [["torso.12", 59, 0, -6], ["torso.12", 65, 0, -26], ["torso.13", 60, 0, -48], ["torso.15", 50, -4, -58]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "external_oblique_r5": {
+    "origin": "Outer fifth rib",
+    "insertion": "Linea alba through external oblique aponeurosis",
+    "path": [["torso.15", 59, -4, 5], ["torso.13", 48, 0, 14], ["torso.11", 32, 0, 23], ["torso.10", 13, 0, 39]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "external_oblique_r6": {
+    "origin": "Outer sixth rib",
+    "insertion": "Linea alba through external oblique aponeurosis",
+    "path": [["torso.14", 60, -4, 4], ["torso.12", 52, 0, 13], ["torso.10", 39, 0, 23], ["torso.9", 16, 0, 42]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "external_oblique_r7": {
+    "origin": "Outer seventh rib",
+    "insertion": "Linea alba through external oblique aponeurosis",
+    "path": [["torso.13", 61, -4, 1], ["torso.11", 55, 0, 12], ["torso.9", 45, 0, 22], ["torso.8", 22, 0, 43]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "external_oblique_r8": {
+    "origin": "Outer eighth rib",
+    "insertion": "Linea alba through external oblique aponeurosis",
+    "path": [["torso.12", 62, -4, -2], ["torso.10", 57, 0, 6], ["torso.8", 49, 0, 21], ["torso.7", 30, 0, 36]],
+    "radius_mm": 9, "stretch": 1.0
+  },
+  "external_oblique_r9": {
+    "origin": "Outer ninth rib",
+    "insertion": "Lower linea alba and pubic tubercle via aponeurosis",
+    "path": [["torso.11", 61, -4, -4], ["torso.9", 59, 0, 4], ["torso.7", 49, 0, 22], ["torso.5", 36, 0, 36], ["torso.2", 24, 0, 49]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "external_oblique_r10": {
+    "origin": "Outer tenth rib",
+    "insertion": "Anterior iliac crest and inguinal ligament",
+    "path": [["torso.10", 61, -2, -9], ["torso.8", 61, 0, 2], ["torso.6", 57, 0, 20], ["torso.4", 66, 0, 32]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "external_oblique_r11": {
+    "origin": "Outer eleventh rib",
+    "insertion": "Anterior half of iliac crest",
+    "path": [["torso.9", 61, -1, -14], ["torso.7", 60, 0, 0], ["torso.5", 69, 0, 16], ["torso.4", 82, 0, 22]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "external_oblique_r12": {
+    "origin": "Outer twelfth rib",
+    "insertion": "Anterior half of iliac crest",
+    "path": [["torso.8", 57, 0, -20], ["torso.6", 62, 0, -8], ["torso.5", 78, 0, 0], ["torso.4", 91, 0, 5]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "biceps_brachii_long": {
+    "origin": "Supraglenoid tubercle",
+    "insertion": "Radial tuberosity and bicipital aponeurosis",
+    "path": [["arm.0", -5, 8, 1], ["arm.1", 1, 2, 11], ["arm.3", 1, 1, 15], ["arm.5", 1, 2, 15], ["arm.7", -2, -2, 15], ["arm.9", -5, -6, 10]],
+    "radius_mm": 12, "stretch": 1.0
+  },
+  "biceps_brachii_short": {
+    "origin": "Coracoid tip",
+    "insertion": "Radial tuberosity and bicipital aponeurosis",
+    "path": [["arm.0", -17, 1, 11], ["arm.2", -5, -6, 12], ["arm.4", -6, -8, 13], ["arm.6", -5, -7, 12], ["arm.9", -6, -7, 8]],
+    "radius_mm": 11, "stretch": 1.0
+  },
+  "brachialis": {
+    "origin": "Distal anterior humerus",
+    "insertion": "Coronoid process and ulnar tuberosity",
+    "path": [["arm.4", 0, 0, 9], ["arm.6", 1, 0, 10], ["arm.7", -4, -6, 9], ["arm.9", -7, -9, -1]],
+    "radius_mm": 12, "stretch": 1.0
+  },
+  "coracobrachialis": {
+    "origin": "Coracoid tip",
+    "insertion": "Medial humeral shaft",
+    "path": [["arm.0", -18, 1, 12], ["arm.1", -9, -13, 5], ["arm.2", -10, -13, 2], ["arm.4", -7, -8, 1]],
+    "radius_mm": 9, "stretch": 1.0
+  },
+  "triceps_brachii_long": {
+    "origin": "Infraglenoid tubercle",
+    "insertion": "Olecranon through common triceps tendon",
+    "path": [["arm.0", -14, -12, -5], ["arm.1", -9, -12, -11], ["arm.3", -8, -11, -12], ["arm.5", -7, -9, -11], ["arm.8", 0, 0, -14]],
+    "radius_mm": 13, "stretch": 1.0
+  },
+  "triceps_brachii_lateral": {
+    "origin": "Posterior humerus above radial groove",
+    "insertion": "Olecranon through common triceps tendon",
+    "path": [["arm.1", 1, 1, -9], ["arm.3", 4, 4, -16], ["arm.5", 6, 7, -13], ["arm.7", 4, 5, -13], ["arm.8", 3, 4, -12]],
+    "radius_mm": 13, "stretch": 1.0
+  },
+  "triceps_brachii_medial": {
+    "origin": "Posterior humerus below radial groove",
+    "insertion": "Olecranon and posterior elbow capsule",
+    "path": [["arm.3", -1, -4, -9], ["arm.5", -2, -3, -12], ["arm.6", -5, -8, -11], ["arm.8", -3, -4, -12]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "anconeus": {
+    "origin": "Lateral epicondyle of humerus",
+    "insertion": "Lateral olecranon and posterior proximal ulna",
+    "path": [["arm.8", 7, 9, -8], ["arm.9", 6, 7, -13], ["arm.10", 4, 5, -11]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "brachioradialis": {
+    "origin": "Proximal lateral supracondylar ridge of humerus",
+    "insertion": "Lateral distal radius proximal to styloid",
+    "path": [["arm.6", 9, 11, 5], ["arm.8", 8, 10, 9], ["arm.10", 3, 4, 17], ["arm.12", 0, 0, 17], ["arm.15", -1, -1, 12], ["arm.16", 0, 0, 11]],
+    "radius_mm": 9, "stretch": 1.0
+  },
+  "pronator_teres": {
+    "origin": "Medial humeral epicondyle and coronoid process",
+    "insertion": "Lateral radial shaft at midlength",
+    "path": [["arm.8", -9, -10, -5], ["arm.10", -10, -12, 4], ["arm.11", -6, -8, 11], ["arm.13", -3, -3, 10]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "flexor_carpi_radialis": {
+    "origin": "Medial humeral epicondyle",
+    "insertion": "Palmar base of metacarpal II with slip to III",
+    "path": [["arm.8", -9, -11, -4], ["arm.10", -10, -12, 8], ["arm.12", -8, -10, 11], ["arm.15", -5, -6, 9], ["arm.17", -4, -5, 10]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "palmaris_longus": {
+    "origin": "Medial humeral epicondyle",
+    "insertion": "Flexor retinaculum and palmar aponeurosis",
+    "path": [["arm.8", -10, -12, -6], ["arm.10", -11, -14, 0], ["arm.12", -10, -12, 3], ["arm.14", -8, -10, 2], ["arm.17", -6, -7, 3]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "flexor_carpi_ulnaris": {
+    "origin": "Medial humeral epicondyle, olecranon and posterior ulna",
+    "insertion": "Pisiform with ligamentous continuation to hamate and metacarpal V",
+    "path": [["arm.8", -8, -10, -8], ["arm.10", -9, -11, -12], ["arm.12", -8, -9, -13], ["arm.14", -6, -7, -11], ["arm.17", -4, -5, -12]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "flexor_digitorum_superficialis": {
+    "origin": "Medial humeral epicondyle, coronoid process and anterior radius",
+    "insertion": "Middle phalanges of digits II to V",
+    "path": [["arm.8", -7, -9, -4], ["arm.10", -8, -9, -3], ["arm.12", -8, -10, -4], ["arm.14", -6, -7, -2], ["arm.17", -4, -6, 0]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "flexor_digitorum_profundus": {
+    "origin": "Proximal anterior ulna and interosseous membrane",
+    "insertion": "Distal phalanges of digits II to V",
+    "path": [["arm.9", -4, -5, -7], ["arm.11", -5, -6, -6], ["arm.13", -5, -5, -6], ["arm.15", -4, -5, -4], ["arm.17", -4, -4, -4]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "flexor_pollicis_longus": {
+    "origin": "Anterior radius and interosseous membrane",
+    "insertion": "Palmar base of distal phalanx of thumb",
+    "path": [["arm.10", -3, -4, 10], ["arm.12", -5, -6, 8], ["arm.14", -4, -5, 9], ["arm.17", -4, -5, 7]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "pronator_quadratus": {
+    "origin": "Anterior distal ulna",
+    "insertion": "Anterior distal radius",
+    "path": [["arm.15", -3, -4, -6], ["arm.16", -4, -5, 0], ["arm.16", -3, -4, 7]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "supinator": {
+    "origin": "Lateral humeral epicondyle and supinator crest of ulna",
+    "insertion": "Proximal third of radius",
+    "path": [["arm.8", 7, 8, 1], ["arm.9", 5, 5, -3], ["arm.10", 6, 7, 6], ["arm.11", 1, 1, 11]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "extensor_carpi_radialis_longus": {
+    "origin": "Distal lateral supracondylar ridge of humerus",
+    "insertion": "Dorsal base of metacarpal II",
+    "path": [["arm.7", 8, 10, 6], ["arm.9", 7, 9, 12], ["arm.11", 6, 7, 16], ["arm.13", 5, 6, 13], ["arm.17", 4, 4, 10]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "extensor_carpi_radialis_brevis": {
+    "origin": "Lateral humeral epicondyle",
+    "insertion": "Dorsal base of metacarpal III",
+    "path": [["arm.8", 7, 8, 4], ["arm.10", 10, 12, 9], ["arm.12", 8, 9, 8], ["arm.14", 6, 7, 7], ["arm.17", 4, 5, 6]],
+    "radius_mm": 7, "stretch": 1.0
+  },
+  "extensor_digitorum": {
+    "origin": "Lateral humeral epicondyle",
+    "insertion": "Extensor expansions of digits II to V",
+    "path": [["arm.8", 9, 11, 0], ["arm.10", 12, 14, 3], ["arm.11", 11, 14, 2], ["arm.13", 9, 10, 0], ["arm.17", 6, 7, 1]],
+    "radius_mm": 10, "stretch": 1.0
+  },
+  "extensor_digiti_minimi": {
+    "origin": "Lateral humeral epicondyle",
+    "insertion": "Extensor expansion of digit V",
+    "path": [["arm.8", 8, 10, -2], ["arm.10", 11, 13, -4], ["arm.12", 10, 12, -5], ["arm.14", 8, 9, -4], ["arm.17", 5, 6, -6]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "extensor_carpi_ulnaris": {
+    "origin": "Lateral humeral epicondyle and posterior ulna",
+    "insertion": "Dorsal base of metacarpal V",
+    "path": [["arm.8", 6, 8, -7], ["arm.10", 9, 11, -12], ["arm.12", 6, 8, -14], ["arm.14", 3, 4, -13], ["arm.17", 2, 2, -12]],
+    "radius_mm": 8, "stretch": 1.0
+  },
+  "abductor_pollicis_longus": {
+    "origin": "Posterior radius, ulna and interosseous membrane",
+    "insertion": "Radial base of metacarpal I",
+    "path": [["arm.10", 4, 5, -5], ["arm.12", 6, 7, 3], ["arm.14", 4, 5, 12], ["arm.17", 1, 1, 13]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "extensor_pollicis_brevis": {
+    "origin": "Distal posterior radius and interosseous membrane",
+    "insertion": "Dorsal base of proximal thumb phalanx",
+    "path": [["arm.13", 4, 5, 4], ["arm.14", 6, 7, 8], ["arm.15", 3, 4, 12], ["arm.17", 2, 3, 12]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "extensor_pollicis_longus": {
+    "origin": "Posterior ulna and interosseous membrane",
+    "insertion": "Dorsal base of distal thumb phalanx",
+    "path": [["arm.11", 3, 4, -6], ["arm.13", 6, 7, -1], ["arm.15", 5, 6, 3], ["arm.17", 5, 6, 9]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "extensor_indicis": {
+    "origin": "Distal posterior ulna and interosseous membrane",
+    "insertion": "Extensor expansion of digit II",
+    "path": [["arm.13", 4, 4, -6], ["arm.14", 5, 6, -2], ["arm.16", 5, 6, 1], ["arm.17", 5, 6, 4]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "abductor_pollicis_brevis": {
+    "origin": "Flexor retinaculum, scaphoid and trapezium",
+    "insertion": "Radial base of proximal thumb phalanx",
+    "path": [["palm.0", -5, -6, 13], ["palm.1", -8, -10, 19], ["palm.2", -8, -11, 24], ["thumb.1", -3, -3, 0]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "flexor_pollicis_brevis": {
+    "origin": "Flexor retinaculum and trapezium with deep carpal fibers",
+    "insertion": "Radial sesamoid and proximal thumb phalanx",
+    "path": [["palm.0", -5, -6, 8], ["palm.1", -7, -9, 12], ["palm.2", -7, -9, 16], ["thumb.1", -3, -4, -3]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "opponens_pollicis": {
+    "origin": "Trapezium and flexor retinaculum",
+    "insertion": "Radial shaft of metacarpal I",
+    "path": [["palm.0", -3, -4, 16], ["palm.1", -5, -6, 21], ["palm.2", -6, -6, 25], ["thumb.1", -1, -2, -2]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "adductor_pollicis_oblique": {
+    "origin": "Capitate and bases of metacarpals II and III",
+    "insertion": "Ulnar sesamoid and proximal thumb phalanx",
+    "path": [["palm.1", -4, -6, 5], ["palm.2", -5, -6, 10], ["palm.3", -5, -6, 18], ["thumb.1", 0, -1, -4]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "adductor_pollicis_transverse": {
+    "origin": "Palmar shaft of metacarpal III",
+    "insertion": "Ulnar base of proximal thumb phalanx",
+    "path": [["palm.3", -5, -6, 2], ["palm.3", -5, -6, 13], ["palm.3", -4, -5, 21], ["thumb.1", 2, 1, -4]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "abductor_digiti_minimi": {
+    "origin": "Pisiform and flexor carpi ulnaris tendon",
+    "insertion": "Ulnar base of proximal phalanx V",
+    "path": [["palm.0", -2, -3, -17], ["palm.2", -3, -5, -23], ["palm.4", -2, -3, -25], ["little.1", 0, 0, -3]],
+    "radius_mm": 5, "stretch": 1.0
+  },
+  "flexor_digiti_minimi_brevis": {
+    "origin": "Hook of hamate and flexor retinaculum",
+    "insertion": "Palmar base of proximal phalanx V",
+    "path": [["palm.0", -4, -5, -11], ["palm.2", -6, -7, -16], ["palm.4", -5, -6, -18], ["little.1", -2, -2, 0]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "opponens_digiti_minimi": {
+    "origin": "Hook of hamate and flexor retinaculum",
+    "insertion": "Ulnar shaft of metacarpal V",
+    "path": [["palm.0", -3, -4, -13], ["palm.2", -3, -4, -19], ["palm.4", -2, -3, -21]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "palmaris_brevis": {
+    "origin": "Palmar aponeurosis and flexor retinaculum",
+    "insertion": "Hypothenar skin",
+    "path": [["palm.1", -5, -7, -7], ["palm.2", -6, -8, -15], ["palm.2", -5, -6, -22]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "first_dorsal_interosseous": {
+    "origin": "Facing shafts of metacarpals I and II",
+    "insertion": "Radial base and extensor expansion of digit II",
+    "path": [["palm.1", 2, 3, 19], ["palm.2", 2, 3, 21], ["palm.4", 3, 4, 21], ["index.1", 1, 1, 3]],
+    "radius_mm": 6, "stretch": 1.0
+  },
+  "second_dorsal_interosseous": {
+    "origin": "Facing shafts of metacarpals II and III",
+    "insertion": "Radial base and extensor expansion of digit III",
+    "path": [["palm.1", 5, 6, 10], ["palm.3", 5, 6, 12], ["palm.5", 4, 5, 12], ["middle.1", 2, 2, 3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "third_dorsal_interosseous": {
+    "origin": "Facing shafts of metacarpals III and IV",
+    "insertion": "Ulnar base and extensor expansion of digit III",
+    "path": [["palm.1", 5, 6, -3], ["palm.3", 5, 6, -3], ["palm.5", 4, 5, -4], ["middle.1", 2, 2, -3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "fourth_dorsal_interosseous": {
+    "origin": "Facing shafts of metacarpals IV and V",
+    "insertion": "Ulnar base and extensor expansion of digit IV",
+    "path": [["palm.1", 3, 4, -15], ["palm.3", 3, 3, -15], ["palm.5", 2, 2, -16], ["ring.1", 1, 1, -3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "first_palmar_interosseous": {
+    "origin": "Ulnar side of metacarpal II",
+    "insertion": "Ulnar base and extensor expansion of digit II",
+    "path": [["palm.2", -4, -5, 12], ["palm.4", -4, -5, 13], ["palm.5", -2, -2, 16], ["index.1", 0, 0, -3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "second_palmar_interosseous": {
+    "origin": "Radial side of metacarpal IV",
+    "insertion": "Radial base and extensor expansion of digit IV",
+    "path": [["palm.2", -4, -6, -5], ["palm.4", -4, -5, -5], ["palm.5", -3, -3, -6], ["ring.1", 0, 0, 3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "third_palmar_interosseous": {
+    "origin": "Radial side of metacarpal V",
+    "insertion": "Radial base and extensor expansion of digit V",
+    "path": [["palm.2", -4, -5, -12], ["palm.4", -4, -5, -14], ["palm.5", -3, -3, -17], ["little.1", 0, 0, 3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "first_lumbrical": {
+    "origin": "Radial side of index profundus tendon",
+    "insertion": "Radial extensor expansion of digit II",
+    "path": [["palm.2", -6, -8, 16], ["palm.4", -4, -5, 19], ["palm.5", -3, -4, 22], ["index.1", -2, -2, 3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "second_lumbrical": {
+    "origin": "Radial side of middle profundus tendon",
+    "insertion": "Radial extensor expansion of digit III",
+    "path": [["palm.2", -6, -7, 3], ["palm.4", -5, -6, 5], ["palm.5", -4, -5, 7], ["middle.1", -2, -2, 3]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "third_lumbrical": {
+    "origin": "Middle and ring profundus tendons",
+    "insertion": "Radial extensor expansion of digit IV",
+    "path": [["palm.2", -6, -7, -4], ["palm.4", -6, -7, -5], ["palm.5", -4, -5, -6], ["ring.1", -2, -2, 2]],
+    "radius_mm": 4, "stretch": 1.0
+  },
+  "fourth_lumbrical": {
+    "origin": "Ring and little profundus tendons",
+    "insertion": "Radial extensor expansion of digit V",
+    "path": [["palm.2", -5, -7, -11], ["palm.4", -5, -7, -14], ["palm.5", -5, -5, -17], ["little.1", -2, -2, 2]],
+    "radius_mm": 4, "stretch": 1.0
+  }
+}

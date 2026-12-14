@@ -1,0 +1,6 @@
+{
+  "edge_mm": {"torso": 14, "neck": 8, "shoulder": 9, "arm": 7, "hand": 3.2, "leg": 13, "foot": 3.5},
+  "feature_scale": 0.75,
+  "level_scale": 0.8,
+  "border_band_radii": 0.25
+}
