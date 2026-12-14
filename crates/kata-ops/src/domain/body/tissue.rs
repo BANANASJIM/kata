@@ -9,14 +9,14 @@ pub const SPEC: OpSpec = op(
     "Balance tetrahedral tissue and a sliding skin on the input rest cage. Returns solved cage positions. \
      Receipt equilibrium contains state (nodes then unique controls), skin_m, anchors_m, contact_gaps_m, \
      patch_offsets_m (per face corner [normal gap, slip]), progress and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \
-     Check progress.converged before using the result. See examples/anatomy.",
+     Check progress.converged and geometry.valid (skin, tissue and rigid surface crossings, oriented wedge heights). See examples/anatomy.",
     &[
         CHARACTER,
         PATH,
         param(
             "system",
-            "{nodes: XYZ, blocks: {name: {cells: positive node quadruples, density, mu, kappa, fiber: XYZ, stretch}}, \
-             patches: {name: {faces: paired coincident node triangles, bond}}, skin: {level: Catmull-Clark sampling level \
+            "{nodes: XYZ, blocks: {name: {cells: positive node quadruples, density, mu, kappa, fiber: XYZ or one XYZ per cell, stretch}}, \
+             optional rigid_faces: {name: pinned node triangles to audit against skin}, patches: {name: {faces: paired coincident node triangles, bond, optional clearance_m for oriented contact}}, skin: {level: Catmull-Clark sampling level \
              (0 for linear triangles), tension and area_modulus N/m, bending N m, bond, optional anchors: rows of [node,weight] per \
              geometric sample (defaults to limit rows on the first tissue nodes), optional contacts: [[sample,sample],gap,k N/m] pairs}, \
              solver: {iterations, history, tolerance_n, barrier: J onset, armijo}}. Each bond has compression, separation and tangent in N/m³.",
@@ -51,7 +51,14 @@ pub fn run_tissue(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     crate::recipe::edit::checkpoint(&mut mesh.recipe, source);
     append(&mut mesh, SPEC.name, json!({"path":path,"system":system,"load":load}));
     let value = crate::insert_part(tree.clone(), parse(path)?, mesh)?;
+    let invalid = solution.report["geometry"]["valid"] == false;
     let mut receipt = Receipt::new(SPEC.name, tree, &value).with("equilibrium", solution.report);
+    if invalid {
+        receipt.warnings.push(
+            "Invalid geometry. Inspect equilibrium.geometry for crossing faces and nonpositive interface heights."
+                .into(),
+        );
+    }
     if !solution.converged {
         receipt.warnings.push("Free residual exceeds tolerance. Inspect equilibrium.progress and supply a closer start or more iterations.".into());
     }

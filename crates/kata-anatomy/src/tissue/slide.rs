@@ -13,6 +13,7 @@ pub struct Bond {
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     pub bond: Bond,
+    pub clearance_m: Option<f64>,
     pub faces: Vec<[[usize; 3]; 2]>,
 }
 
@@ -32,7 +33,23 @@ impl Patch {
     }
 }
 
-pub type Interface = ([usize; 3], [usize; 3], Bond, f64);
+pub struct Interface {
+    pub a: [usize; 3],
+    pub b: [usize; 3],
+    pub bond: Bond,
+    pub area: f64,
+}
+
+impl Interface {
+    pub fn energy(&self, x: &[DVec3], g: &mut [DVec3]) -> f64 {
+        let (value, ga, gb) = self.bond.energy(self.area, self.a.map(|i| x[i]), self.b.map(|i| x[i]));
+        for k in 0..3 {
+            g[self.a[k]] += ga[k];
+            g[self.b[k]] += gb[k];
+        }
+        value
+    }
+}
 
 pub fn normal([a, b, c]: [usize; 3], x: &[DVec3]) -> DVec3 {
     (x[b] - x[a]).cross(x[c] - x[a])

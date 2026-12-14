@@ -110,3 +110,70 @@ def test_loaded_slider_balances_weight_and_tangential_force() -> None:
     offset = np.array(eq["state"])[4:7] - face
     np.testing.assert_allclose(slip, np.linalg.norm(offset[:, :2], axis=1))
     assert offset[:, 0].mean() * bond["tangent"] * area == pytest.approx(0.09 * mass, abs=1e-7)
+
+
+def test_fiber_field_follows_cell_order() -> None:
+    ch, system, load = slab()
+    core = system["blocks"]["core"]
+    uniform = kata.tissue_solve(ch, PATH, system, load)
+    core["fiber"] = [[1, 0, 0], [1, 0, 0]]
+    field = kata.tissue_solve(ch, PATH, system, load)
+    assert field.receipt["equilibrium"] == uniform.receipt["equilibrium"]
+    core["fiber"][1] = [0, 1, 0]
+    changed = kata.tissue_solve(ch, PATH, system, load)
+    assert not np.array_equal(changed.part(PATH).positions, field.part(PATH).positions)
+    core["fiber"].pop()
+    with pytest.raises(kata.KataError, match="one fiber direction per cell"):
+        kata.tissue_solve(ch, PATH, system, load)
+
+
+def test_contact_and_residual_are_independent() -> None:
+    ch, system, _ = slab()
+    top = [*system["nodes"][:3], [0, 0, -1]]
+    system["nodes"].extend(top)
+    core = system["blocks"]["core"]
+    core.update(stretch=1, cells=[*core["cells"], [5, 7, 6, 8]])
+    system["patches"]["test"] = {
+        "faces": [[[0, 2, 1], [5, 7, 6]]],
+        "clearance_m": 0.01,
+        "bond": system["skin"]["bond"],
+    }
+    load: dict[str, Any] = {"gravity": [0, 0, 0], "pins": {"wall": list(enumerate(system["nodes"][:5]))}}
+    free = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    assert free["progress"]["converged"]
+    assert free["geometry"]["valid"]
+    assert min(free["geometry"]["heights_m"]) > 0
+    load["pins"]["tip"] = [[5, [0.2, 0.2, 0.1]], [6, [1, 0, -0.1]], [7, [0, 1, -0.1]], [8, top[3]]]
+    edit = kata.tissue_solve(ch, PATH, system, load)
+    eq = edit.receipt["equilibrium"]
+    assert eq["progress"]["converged"]
+    assert not eq["geometry"]["valid"]
+    assert eq["geometry"]["tissue_crossings"]
+    assert min(eq["geometry"]["heights_m"]) < 0
+    assert edit.receipt.warnings
+
+
+def test_overlapping_cell_ownership_fails_before_solving() -> None:
+    ch, system, load = slab()
+    cells = system["blocks"]["core"]["cells"]
+    cells.append(cells[0])
+    with pytest.raises(kata.KataError, match="same side of face"):
+        kata.tissue_solve(ch, PATH, system, load)
+
+
+def test_skin_can_cross_a_rigid_wall_without_self_intersection() -> None:
+    ch, system, load = slab()
+    system["rigid_faces"] = {"roof": [[1, 3, 4]]}
+    with pytest.raises(kata.KataError, match="pinned node indices"):
+        kata.tissue_solve(ch, PATH, system, load)
+    load["pins"] = {"base": list(enumerate(system["nodes"]))}
+    part = ch.part(PATH)
+    initial = part.positions + np.array([0, 0, 0.25])
+    ch = ch.with_part(PATH, part.replace(positions=initial))
+    system["solver"]["tolerance_n"] = 100
+    eq = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    geometry = eq["geometry"]
+    assert not geometry["tissue_crossings"]
+    assert not geometry["skin_crossings"]
+    assert geometry["rigid_crossings"]["roof"][0][1] == [1, 3, 4]
+    assert not geometry["valid"]

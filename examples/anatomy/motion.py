@@ -6,7 +6,7 @@ import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import factorized
 
-from .specimen import DATA, MM, Array, Groups
+from .specimen import DATA, MM, Array, Config, Groups
 
 MOTION = DATA["motion"]
 
@@ -18,6 +18,26 @@ def curve(angle: float, name: str) -> float:
 def rotate(angle: float) -> Array:
     s, c = np.sin(np.radians(angle)), np.cos(np.radians(angle))
     return np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
+
+
+def linked(points: Array, pins: Groups, head: Array, angle: float, girdle: Config) -> Array:
+    joints = girdle["joints_mm"]
+    base = np.array(joints["sternal"])
+    ac = np.array(joints["acromion"])
+    center = head + joints["head_offset"]
+    samples = MOTION["degrees"]
+    clavicle = rotate(float(np.interp(angle, samples, girdle["clavicle"])))
+    scapula = rotate(float(np.interp(angle, samples, girdle["scapula"])))
+    offset = (ac - base) @ clavicle + base
+    goal = points.copy()
+    ids = pins["clavicle.L"]
+    goal[ids] = (points[ids] - base) @ clavicle + base
+    ids = pins["scapula.L"]
+    goal[ids] = (points[ids] - ac) @ scapula + offset
+    for name in ["upper_arm.L", "elbow"]:
+        ids = pins[name]
+        goal[ids] = (points[ids] - center) @ rotate(angle - samples[0]) + (center - ac) @ scapula + offset
+    return goal
 
 
 def targets(points: Array, pins: Groups, head: Array, angle: float) -> Array:

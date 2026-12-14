@@ -36,7 +36,7 @@ fn tet(stretch: f64) -> super::Tet {
         density: 1.,
         mu: 2.,
         kappa: 24.,
-        fiber: [1., 0., 0.],
+        fiber: super::volume::Fiber::Uniform([1., 0., 0.]),
         stretch,
     }
     .build(&REST, &mut [0.; 4], &mut [0.; 4])
@@ -158,4 +158,32 @@ fn limit_adjoint() {
         .map(|(v, g)| v.dot(g))
         .sum();
     assert!((pull - push).abs() < 1e-12);
+}
+
+#[test]
+fn contact_sweeps_a_consistent_prism_and_balances_moments() {
+    let offset = DVec3::new(0.2, -0.1, 0.05);
+    let x = [
+        DVec3::ZERO,
+        DVec3::X,
+        DVec3::Y,
+        offset,
+        DVec3::X + offset,
+        DVec3::Y + offset,
+    ];
+    let cells = super::contact::wedges([2, 0, 1], [5, 3, 4], 0.5, 0.1, 10.);
+    assert_eq!(cells.len(), 3);
+    let evaluate = |x: &[DVec3], g: &mut [DVec3]| cells.iter().map(|cell| cell.energy(x, g)).sum::<f64>();
+    check_gradient(&x, evaluate);
+    let mut g = [DVec3::ZERO; 6];
+    evaluate(&x, &mut g);
+    assert!(g.iter().sum::<DVec3>().length() < 1e-14);
+    assert!(x.iter().zip(g).map(|(p, f)| p.cross(f)).sum::<DVec3>().length() < 1e-14);
+    assert!(g[3..].iter().sum::<DVec3>().z < 0.);
+    for cell in cells {
+        assert!((cell.height(&x) - offset.z).abs() < 1e-14);
+    }
+    let edge = super::contact::wedges([0, 1, 2], [0, 1, 5], 0.5, 0.1, 10.);
+    assert_eq!(edge.len(), 1);
+    assert_eq!(edge[0].ids, [2, 0, 1, 5]);
 }

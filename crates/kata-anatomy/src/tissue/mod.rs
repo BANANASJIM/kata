@@ -1,5 +1,7 @@
 #![allow(clippy::many_single_char_names)]
 //! Quasi-static soft tissue and a single material skin in SI units.
+mod audit;
+mod contact;
 mod shell;
 mod slide;
 mod solve;
@@ -24,6 +26,8 @@ pub struct System {
     nodes: Vec<[f64; 3]>,
     blocks: BTreeMap<String, Block>,
     patches: BTreeMap<String, Patch>,
+    #[serde(default)]
+    rigid_faces: BTreeMap<String, Vec<[usize; 3]>>,
     skin: Skin,
     solver: Settings,
 }
@@ -69,7 +73,13 @@ impl System {
         if let Some(t) = cells.iter().find(|t| t.elastic(&x).determinant() <= 0.) {
             return Err(format!("inverted initial cell {:?}, reduce load step", t.ids));
         }
-        let faces = self.interfaces(&rest[..n])?;
+        let (faces, wedges) = self.interfaces(&rest[..n])?;
+        let outer = audit::boundary(&cells)?;
+        for (name, triangles) in &self.rigid_faces {
+            if triangles.iter().flatten().any(|&i| i >= n || !fixed[i]) {
+                return Err(format!("rigid surface {name} needs pinned node indices"));
+            }
+        }
         let gravity = DVec3::from(load.gravity);
         let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
             let mut energy = 0.;
@@ -80,13 +90,11 @@ impl System {
             for tet in &cells {
                 energy += tet.energy(state, g, self.solver.barrier);
             }
-            for &(a, b, bond, area) in &faces {
-                let (value, ga, gb) = bond.energy(area, a.map(|i| state[i]), b.map(|i| state[i]));
-                energy += value;
-                for k in 0..3 {
-                    g[a[k]] += ga[k];
-                    g[b[k]] += gb[k];
-                }
+            for face in &faces {
+                energy += face.energy(state, g);
+            }
+            for wedge in &wedges {
+                energy += wedge.energy(state, g);
             }
             let (gx, gq) = g.split_at_mut(n);
             energy += shell.energy(&state[..n], &state[n..], gx, gq);
@@ -113,7 +121,9 @@ impl System {
             .map(|&([a, b], gap, _)| p[a].distance(p[b]) - gap)
             .collect();
         let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
+        let geometry = audit::geometry(&x[..n], &outer, &wedges, &p, &map.triangles, &self.rigid_faces)?;
         let report = json!({
+            "geometry": geometry,
             "progress": progress, "blocks": blocks, "state": vectors(x),
             "skin_m": vectors(p), "anchors_m": vectors(base),
             "contact_gaps_m": gaps, "patch_offsets_m": patches, "mass_kg": mass.iter().sum::<f64>()
@@ -125,9 +135,10 @@ impl System {
         })
     }
 
-    fn interfaces(&self, rest: &[DVec3]) -> Result<Vec<slide::Interface>, String> {
+    fn interfaces(&self, rest: &[DVec3]) -> Result<(Vec<slide::Interface>, Vec<contact::Wedge>), String> {
         let n = rest.len();
         let mut faces = vec![];
+        let mut wedges = vec![];
         for (name, patch) in &self.patches {
             patch.bond.check()?;
             for &[a, b] in &patch.faces {
@@ -138,10 +149,18 @@ impl System {
                 if area == 0. {
                     return Err(format!("degenerate master face {a:?} in {name}"));
                 }
-                faces.push((a, b, patch.bond, area));
+                let mut bond = patch.bond;
+                if let Some(clearance) = patch.clearance_m {
+                    if clearance <= 0. {
+                        return Err(format!("patch {name} needs positive clearance"));
+                    }
+                    wedges.extend(contact::wedges(a, b, area, clearance, bond.compression));
+                    bond.compression = bond.separation;
+                }
+                faces.push(slide::Interface { a, b, bond, area });
             }
         }
-        Ok(faces)
+        Ok((faces, wedges))
     }
 }
 

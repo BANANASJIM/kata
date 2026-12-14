@@ -102,7 +102,25 @@ def rings(name: str, profile: list[list[float]], head: Array, axis: Array) -> Ar
     )
 
 
-def mesh_domain(cut: int) -> Domain:
+def solid(
+    name: str, profile: list[list[float]], head: Array, axis: Array, atlas: Config
+) -> tuple[Array, Array, Array, Array]:
+    if name in atlas:
+        mesh = atlas[name]
+        triangles = np.asarray(mesh["faces"])
+        return np.asarray(mesh["points_mm"]), triangles, triangles, np.asarray(mesh["inside_mm"])
+    cloud = rings(name, profile, head, axis)
+    hull = ConvexHull(cloud)
+    ids = np.unique(hull.simplices)
+    triangles = np.searchsorted(ids, hull.simplices)
+    a, b, c = cloud[hull.simplices].transpose(1, 0, 2)
+    reverse = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
+    oriented = triangles.copy()
+    oriented[reverse] = oriented[reverse, ::-1]
+    return cloud[ids], triangles, oriented, cloud[ids].mean(0)
+
+
+def mesh_domain(cut: int, atlas: Config | None = None) -> Domain:
     points, quads, names, head, axis, origin = surface(cut)
     skin = skin_part(points, quads)
     centers, faces, pins = caps(points, names, cut)
@@ -111,20 +129,25 @@ def mesh_domain(cut: int) -> Domain:
     holes = []
     solids = {}
     for name, profile in DATA["solids_mm"].items():
-        cloud = rings(name, profile, head, axis)
-        hull = ConvexHull(cloud)
-        ids = np.unique(hull.simplices)
-        triangles = np.searchsorted(ids, hull.simplices) + len(nodes)
-        pins[name] = np.arange(len(nodes), len(nodes) + len(ids))
-        faces.extend(triangles.tolist())
-        a, b, c = cloud[hull.simplices].transpose(1, 0, 2)
-        reverse = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
-        triangles[reverse] = triangles[reverse, ::-1]
-        solids[name] = triangles
-        nodes = np.vstack((nodes, cloud[ids]))
-        holes.append(cloud[ids].mean(0))
+        cloud, triangles, oriented, seed = solid(name, profile, head, axis, atlas or {})
+        pins[name] = np.arange(len(nodes), len(nodes) + len(cloud))
+        faces.extend((triangles + len(nodes)).tolist())
+        solids[name] = oriented + len(nodes)
+        nodes = np.vstack((nodes, cloud))
+        holes.append(seed)
+    if len(kata.intersecting_faces(nodes, np.array(faces))["crossing"]):
+        msg = "Intersecting skin or solids"
+        raise ValueError(msg)
     xyz, cells = fill(nodes, faces, holes, pins)
+    # With no facet subdivision, loss of a cap or a cavity changes this set.
+    np.testing.assert_array_equal(boundary(cells), np.unique(np.sort(faces), axis=0))
     return Domain(skin, xyz, cells, pins, solids, axis, head, origin)
+
+
+def boundary(cells: Array) -> Array:
+    faces = cells[:, list(combinations(range(4), 3))].reshape(-1, 3)
+    keys, counts = np.unique(np.sort(faces), return_counts=True, axis=0)
+    return np.asarray(keys[counts == 1])
 
 
 def fill(nodes: Array, faces: list[list[int]], holes: list[Array], pins: Groups) -> tuple[Array, Array]:
@@ -135,6 +158,9 @@ def fill(nodes: Array, faces: list[list[int]], holes: list[Array], pins: Groups)
     initial = tet.build(info, options=tet.Options(DATA["meshing"]))
     initial_points = np.array(initial.points)
     boundary = np.array(initial.faces)
+    if not boundary.size:
+        msg = "TetGen returned an empty boundary. Check the caps and interior seeds."
+        raise ValueError(msg)
     grid = (
         np.mgrid[tuple(slice(lo, hi, DATA["grid_mm"]) for lo, hi in zip(nodes.min(0), nodes.max(0), strict=True))]
         .reshape(3, -1)

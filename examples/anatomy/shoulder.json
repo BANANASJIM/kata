@@ -55,6 +55,11 @@
       "tangent": 145000
     }
   },
+  "opening_cosine": 0.32,
+  "sliding": {
+    "clearance_m": 0.0003,
+    "bond": {"compression": 3000000000, "separation": 10000000, "tangent": 28000}
+  },
   "fascia": {
     "compression": 72000000,
     "separation": 29000000,

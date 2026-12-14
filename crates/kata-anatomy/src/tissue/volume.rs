@@ -8,8 +8,15 @@ pub struct Block {
     pub density: f64,
     pub mu: f64,
     pub kappa: f64,
-    pub fiber: [f64; 3],
+    pub fiber: Fiber,
     pub stretch: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum Fiber {
+    Uniform([f64; 3]),
+    Field(Vec<[f64; 3]>),
 }
 
 pub struct Tet {
@@ -27,18 +34,27 @@ fn edges([a, b, c, d]: [DVec3; 4]) -> DMat3 {
 
 impl Block {
     pub fn build(&self, nodes: &[DVec3], mass: &mut [f64], scale: &mut [f64]) -> Result<Vec<Tet>, String> {
-        let fiber = DVec3::from(self.fiber)
-            .try_normalize()
-            .ok_or("supply a nonzero fiber")?;
+        if let Fiber::Field(rows) = &self.fiber
+            && rows.len() != self.cells.len()
+        {
+            return Err("supply one fiber direction per cell".into());
+        }
         let s = self.stretch;
         if s <= 0. || self.mu <= 0. || self.kappa <= 0. || self.density < 0. || self.cells.is_empty() {
             return Err("expected cells, positive stretch and moduli, nonnegative density".into());
         }
-        let active = DMat3::IDENTITY * s.sqrt()
-            + DMat3::from_cols(fiber * fiber.x, fiber * fiber.y, fiber * fiber.z) * (s.recip() - s.sqrt());
         self.cells
             .iter()
-            .map(|&ids| {
+            .enumerate()
+            .map(|(index, &ids)| {
+                let dir = match &self.fiber {
+                    Fiber::Uniform(v) => *v,
+                    Fiber::Field(v) => v[index],
+                };
+                let fiber = DVec3::from(dir).try_normalize().ok_or("supply a nonzero fiber")?;
+                let active = DMat3::IDENTITY * s.sqrt()
+                    + DMat3::from_cols(fiber * fiber.x, fiber * fiber.y, fiber * fiber.z) * (s.recip() - s.sqrt());
+
                 if ids.iter().any(|&i| i >= nodes.len()) {
                     return Err(format!("invalid node in {ids:?}"));
                 }

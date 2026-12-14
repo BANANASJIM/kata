@@ -11,8 +11,9 @@ from scipy.sparse import csr_matrix
 
 import kata
 
+from .bundles import bundles
 from .materials import tissues
-from .motion import MOTION, curve, extension, targets
+from .motion import MOTION, curve, extension, linked, targets
 from .specimen import DATA, MM, Array, Config, Domain, mesh_domain, surface
 from .trial import configure, contacts
 
@@ -21,6 +22,7 @@ PAIR = [FRONT, BACK]
 CASES = {
     "refined": ("refined", []),
     "fine": ("free", []),
+    "guarded": ("refined", PAIR),
     "two_refined": ("refined", PAIR),
     "two_free": ("free", PAIR),
     "dense": ("dense", []),
@@ -41,12 +43,20 @@ def sequence() -> Iterator[float]:
         yield from np.linspace(a, b, count + 1)[1:].tolist()
 
 
-def prepare(case: str, directory: Path) -> tuple[Domain, Config, kata.Part, csr_matrix | None]:
+def prepare(
+    case: str, directory: Path, atlas: Config | None = None, girdle: Config | None = None
+) -> tuple[Domain, Config, kata.Part, csr_matrix | None]:
     mode, released = CASES[case]
     cut = DATA["extended_cut"] if case in {"wide", "supported"} else DATA["torso_cut"]
-    domain = mesh_domain(cut)
+    domain = mesh_domain(cut, atlas)
+    assignment = None
+    if girdle:
+        labels, fibers, routes = bundles(domain, girdle["routes_mm"])
+        (directory / "bundles.json").write_text(json.dumps(routes))
+        assignment = labels, fibers
     skin = domain.skin
-    points, cells, model = tissues(domain.nodes, domain.cells, domain.pins, len(skin.positions), released)
+    points, cells, model = tissues(domain, released, assignment, guarded=case == "guarded")
+    model["rigid_faces"] = {name: faces.tolist() for name, faces in domain.bones.items()}
     model["skin"] = model["skin"].copy()
     if case == "supported":
         boundary = surface(DATA["torso_cut"])[0][0, 1]
@@ -61,6 +71,7 @@ def prepare(case: str, directory: Path) -> tuple[Domain, Config, kata.Part, csr_
         directory / "rest.npz",
         nodes=points,
         cells=cells,
+        elbow=domain.pins["elbow"],
         head=domain.head,
         axis=domain.axis,
         origin=domain.origin,
@@ -87,13 +98,13 @@ def record(directory: Path, edit: kata.Edit, view: kata.Part, angle: float, log:
         **result["patch_offsets_m"],
         **fields,
     )
-    pairs = kata.intersecting_faces(result["skin_m"], view.indices)["crossing"]
     log.append(
         {
             "angle": angle,
             "step": tag,
             "blocks": result["blocks"],
-            "crossings": pairs.tolist(),
+            "crossings": kata.intersecting_faces(result["skin_m"], view.indices)["crossing"].tolist(),
+            "geometry": result["geometry"],
             "j": [float(jac.min()), float(jac.max())],
             **result["progress"],
         }
@@ -107,9 +118,10 @@ def record(directory: Path, edit: kata.Edit, view: kata.Part, angle: float, log:
     return np.array(result["state"])
 
 
-def run(directory: Path, case: str) -> None:
+def run(directory: Path, case: str, atlas: Config | None = None) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    domain, model, view, lift = prepare(case, directory)
+    girdle = json.loads(Path(__file__).with_name("girdle.json").read_text()) if atlas else None
+    domain, model, view, lift = prepare(case, directory, atlas, girdle)
     points = domain.nodes
     path = DATA["skin_path"]
     ch = kata.Character().with_part(path, domain.skin)
@@ -122,7 +134,11 @@ def run(directory: Path, case: str) -> None:
     log: list[Config] = []
     while pending:
         angle = pending.pop(0)
-        goal = targets(points, domain.pins, domain.head, angle)
+        goal = (
+            linked(points, domain.pins, domain.head, angle, girdle)
+            if girdle
+            else targets(points, domain.pins, domain.head, angle)
+        )
         delta = np.zeros_like(state) if before is None else (state - before) * ((angle - last) / (last - older))
         move = predict(goal - prev - delta[: len(points)] * MM)
         skin_move = move[: len(domain.skin.positions)] if lift is None else lift @ move[: lift.shape[1]]
@@ -150,5 +166,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("case", choices=CASES)
+    parser.add_argument("--anatomy", type=Path)
     options = parser.parse_args()
-    run(options.output, options.case)
+    run(options.output, options.case, json.loads(options.anatomy.read_text()) if options.anatomy else None)

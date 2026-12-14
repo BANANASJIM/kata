@@ -5,8 +5,9 @@ from collections.abc import Iterator
 from itertools import combinations
 
 import numpy as np
+from scipy.optimize import LinearConstraint, minimize
 
-from .specimen import DATA, MM, Array, Config, Groups
+from .specimen import DATA, MM, Array, Config, Domain
 
 
 def partition(points: Array, cells: Array) -> tuple[Array, Config]:
@@ -49,15 +50,40 @@ def duplicates(
     return copies
 
 
-def split(
-    points: Array, cells: Array, labels: Array, protected: set[int], released: set[str]
-) -> tuple[Array, Array, Config]:
+def opens(normals: list[Array], margin: float) -> bool:
+    # The shortest vector with unit projection on every face maximizes the
+    # worst opening cosine. A reentrant fan may have no common outward ray.
+    constraint = LinearConstraint(np.array(normals), 1, np.inf)
+    fit = minimize(lambda v: v @ v, np.zeros(3), jac=lambda v: 2 * v, constraints=constraint)
+    return bool(fit.success and np.linalg.norm(fit.x) * margin <= 1)
+
+
+def opening_nodes(domain: Domain, labels: Array, copies: dict[tuple[int, str], int]) -> dict[tuple[int, str], int]:
+    fans = defaultdict(list)
+    for face, _, right, cell in interfaces(domain.cells, labels):
+        active = [i for i in face if (i, right) in copies]
+        if active:
+            a, b, c = domain.nodes[list(face)]
+            normal = np.cross(b - a, c - a)
+            normal *= np.sign(normal @ (domain.nodes[cell].mean(0) - a)) / np.linalg.norm(normal)
+            for i in active:
+                fans[i, right].append(normal)
+    keys = [key for key, fan in fans.items() if opens(fan, DATA["opening_cosine"])]
+    return {key: len(domain.nodes) + i for i, key in enumerate(keys)}
+
+
+def split(domain: Domain, labels: Array, released: set[str], *, guarded: bool) -> tuple[Array, Array, Config]:
+    points, cells = domain.nodes, domain.cells
+    protected = set(np.concatenate(list(domain.pins.values()))) | set(range(len(domain.skin.positions)))
     copies = duplicates(len(points), cells, labels, protected, released)
+    if guarded:
+        copies = opening_nodes(domain, labels, copies)
     nodes = np.vstack((points, points[[i for i, _ in copies]]))
     divided = cells.copy()
     patches: Config = {}
     for t, (cell, name) in enumerate(zip(cells, labels, strict=True)):
         divided[t] = [copies.get((i, name), i) for i in cell]
+    settings = DATA["sliding"] if guarded else {"bond": DATA["fascia"]}
     for key, left, right, cell in interfaces(cells, labels):
         master = [copies.get((i, left), i) for i in key]
         slave = [copies.get((i, right), i) for i in key]
@@ -68,19 +94,23 @@ def split(
         if np.cross(b - a, c - a) @ side < 0:
             master.reverse()
             slave.reverse()
-        patch = patches.setdefault(f"{left}/{right}", {"faces": [], "bond": DATA["fascia"]})
+        patch = patches.setdefault(f"{left}/{right}", {"faces": [], **settings})
         patch["faces"].append(np.array([master, slave]).tolist())
     return nodes, divided, patches
 
 
 def tissues(
-    points: Array, cells: Array, pins: Groups, controls: int, released: list[list[str]]
+    domain: Domain,
+    released: list[list[str]],
+    assignment: tuple[Array, Config] | None,
+    *,
+    guarded: bool,
 ) -> tuple[Array, Array, Config]:
-    labels, fibers = partition(points, cells)
-    protected = set(np.concatenate(list(pins.values()))) | set(range(controls))
-    nodes, divided, patches = points, cells, {}
+    labels, fibers = assignment or partition(domain.nodes, domain.cells)
+    nodes, divided, patches = domain.nodes, domain.cells, {}
     for group in released:
-        nodes, divided, faces = split(nodes, divided, labels, protected, set(group))
+        current = domain._replace(nodes=nodes, cells=divided)
+        nodes, divided, faces = split(current, labels, set(group), guarded=guarded)
         patches.update(faces)
     blocks = {}
     for name, fiber in fibers.items():
