@@ -128,3 +128,29 @@ def test_control_basis_predicts_a_non_affine_revision() -> None:
     trial["field"] = {"terms": [{"at": {"point": [0, 0, 0]}, "extent": 0.5, "falloff": [0, 1], "move": [0, 0, 0.1]}]}
     with pytest.raises(kata.KataError, match="ambient field"):
         kata.anatomy_basis(trial, points, order)
+
+
+def test_estimate_recovers_controls_and_respects_unobserved_axes() -> None:
+    model = fit(POINTS)
+    model["controls"] = {
+        "length": [[i, [1, 0, 0]] for i in (1, 4)],
+        "depth": [[i, [0, 0, 1]] for i in (3, 4)],
+        "fixed": [[i, [0, 1, 0]] for i in range(len(POINTS))],
+    }
+    penalty = {"length": 0.001, "depth": 0.001}
+    prior = {"depth": 0.1, "fixed": 0.04}
+    target = POINTS * [1.2, 1, 0.85] + [0, 0.04, 0]
+    fit_all = kata.anatomy_estimate(model, POINTS, target, penalty, values=prior)
+    assert fit_all["cuda"]["device"]
+    np.testing.assert_allclose(fit_all["residual_m"], 0, atol=1e-6)
+    assert fit_all["delta"] == pytest.approx({"depth": -0.25, "length": 0.2}, abs=1e-6)
+    edit = kata.anatomy_register(atlas(), "bones", model, values=fit_all["values"])
+    np.testing.assert_allclose(edit.part("bones").positions, target, atol=1e-6)
+    axes = np.tile([1, 0, 0], (len(POINTS), 1))
+    plane = kata.anatomy_estimate(model, POINTS, target, penalty, values=prior, directions=axes)
+    np.testing.assert_allclose(plane["residual_m"], 0, atol=1e-6)
+    assert plane["values"] == pytest.approx({**prior, "length": 0.2}, abs=1e-6)
+    with pytest.raises(kata.KataError, match="one target"):
+        kata.anatomy_estimate(model, POINTS, target[:-1], penalty)
+    with pytest.raises(kata.KataError, match="positive penalties"):
+        kata.anatomy_estimate(model, POINTS, target, {"depth": 0})

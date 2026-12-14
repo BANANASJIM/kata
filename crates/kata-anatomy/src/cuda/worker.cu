@@ -16,8 +16,8 @@ int main(int argc, char **argv) {
             solve();
         else if (job == "register")
             register_points();
-        else if (job == "basis")
-            registration_basis();
+        else if (job == "basis" || job == "estimate")
+            registration_basis(job == "estimate");
         else
             throw std::runtime_error("Unknown anatomy job");
         return 0;

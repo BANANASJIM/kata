@@ -1,4 +1,5 @@
 pub mod basis;
+pub mod estimate;
 mod frames;
 
 use crate::recipe::replay::{self, Ran, Replay};
@@ -68,15 +69,7 @@ struct Fit {
 }
 
 impl Fit {
-    fn resolve(&mut self, step: &Step) -> Result<Values, Error> {
-        let mut values: Values = step
-            .params
-            .get("values")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(input)?
-            .unwrap_or_default();
+    fn resolve(&mut self, mut values: Values) -> Result<Values, Error> {
         for (name, offsets) in &self.controls {
             let value = *values.entry(name.clone()).or_default();
             for &(index, delta) in offsets {
@@ -111,7 +104,15 @@ struct Map {
 impl Map {
     fn read(step: &Step) -> Result<Self, Error> {
         let mut fit: Fit = serde_json::from_value(step.params["fit"].clone()).map_err(input)?;
-        let values = fit.resolve(step)?;
+        let values = fit.resolve(
+            step.params
+                .get("values")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(input)?
+                .unwrap_or_default(),
+        )?;
         if fit.probe_m <= 0. {
             return Err(input("provide a positive probe_m"));
         }

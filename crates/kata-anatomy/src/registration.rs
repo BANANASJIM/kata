@@ -1,7 +1,7 @@
 //! Dense thin-plate registration and its analytic volume change on CUDA.
 use crate::cuda::{floats, ids, run};
 use glam::DVec3;
-use kata_kernel::registration::Spline;
+use kata_kernel::registration::{Basis, Spline};
 use std::io::Write;
 
 pub struct Samples {
@@ -40,15 +40,10 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
     Ok(Samples { device, mapped })
 }
 
-pub fn basis(model: &kata_kernel::registration::Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
+pub fn basis(model: &Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
     let columns = model.coefficients.ncols();
     let result = run("basis", |out| {
-        ids(out, [points.len(), model.sites.len(), columns])?;
-        floats(out, model.center.to_array())?;
-        floats(out, [model.radius])?;
-        floats(out, model.sites.iter().flat_map(DVec3::to_array))?;
-        floats(out, model.coefficients.iter().copied())?;
-        floats(out, points.iter().flatten().copied().map(f64::from))?;
+        send_basis(out, model, points)?;
         out.flush()
     })?;
     let (device, data) = response(&result)?;
@@ -67,4 +62,63 @@ fn response(result: &[u8]) -> Result<(String, &[u8]), String> {
     let mut rows = result.splitn(2, |b| *b == b'\n');
     let device = String::from_utf8_lossy(rows.next().expect("first split")).into_owned();
     Ok((device, rows.next().ok_or("missing CUDA response")?))
+}
+
+fn send_basis(out: &mut impl Write, model: &Basis, points: &[[f32; 3]]) -> std::io::Result<()> {
+    let columns = model.coefficients.ncols();
+    ids(out, [points.len(), model.sites.len(), columns])?;
+    floats(out, model.center.to_array())?;
+    floats(out, [model.radius])?;
+    floats(out, model.sites.iter().flat_map(DVec3::to_array))?;
+    floats(out, model.coefficients.iter().copied())?;
+    floats(out, points.iter().flatten().copied().map(f64::from))?;
+    Ok(())
+}
+
+pub struct Estimate {
+    pub device: String,
+    pub delta: Vec<f64>,
+    pub residual: Vec<f64>,
+}
+
+pub fn estimate(
+    model: &Basis,
+    points: &[[f32; 3]],
+    targets: &[[f32; 3]],
+    directions: Option<&[[f32; 3]]>,
+    penalties: &[f64],
+) -> Result<Estimate, String> {
+    if targets.len() != points.len() || directions.is_some_and(|p| p.len() != points.len()) {
+        return Err("supply one target and, if projecting, one direction per rest point".into());
+    }
+    if penalties.is_empty()
+        || penalties.iter().any(|&p| !p.is_finite() || p <= 0.)
+        || model.coefficients.ncols() != 3 * (penalties.len() + 1)
+    {
+        return Err("select controls with positive penalties".into());
+    }
+    let result = run("estimate", |out| {
+        send_basis(out, model, points)?;
+        ids(out, [usize::from(directions.is_some())])?;
+        for rows in [targets, directions.unwrap_or_default()] {
+            floats(out, rows.iter().flatten().copied().map(f64::from))?;
+        }
+        floats(out, penalties.iter().copied())?;
+        out.flush()
+    })?;
+    let (device, data) = response(&result)?;
+    let (values, rest) = data.as_chunks::<8>();
+    if !rest.is_empty() || values.len() != penalties.len() + points.len() {
+        return Err("invalid CUDA estimate size".into());
+    }
+    let mut delta: Vec<_> = values.iter().copied().map(f64::from_le_bytes).collect();
+    if delta.iter().any(|v| !v.is_finite()) {
+        return Err("nonfinite registration estimate".into());
+    }
+    let residual = delta.split_off(penalties.len());
+    Ok(Estimate {
+        device,
+        delta,
+        residual,
+    })
 }

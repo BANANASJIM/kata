@@ -4,8 +4,18 @@ use crate::spec::{op, param};
 use crate::{Args, Array, Error, Out, input};
 use glam::DVec3;
 use kata_kernel::registration::Basis;
-use kata_model::{JSON_TY, OpSpec, Ty};
+use kata_model::{JSON_TY, OpSpec, POINTS_TY, Param, Ty};
 use serde_json::json;
+
+pub const FIT: Param = param(
+    "fit",
+    "The same registration model as anatomy_register, without a post-registration field.",
+)
+.of(Ty::Object("AnatomyFit"))
+.unit("m");
+pub const POINTS: Param = param("points", "Source points in the rest atlas.")
+    .of(POINTS_TY)
+    .unit("m");
 
 pub const SPEC: OpSpec = op(
     "anatomy_basis",
@@ -15,15 +25,8 @@ pub const SPEC: OpSpec = op(
      For a triangle hit, interpolate the three vertex rows with its barycentric weights. \
      The report includes the device and ordered names. No character or recipe is changed.",
     &[
-        param(
-            "fit",
-            "The same registration model as anatomy_register, without a post-registration field.",
-        )
-        .of(Ty::Object("AnatomyFit"))
-        .unit("m"),
-        param("points", "Source points in the rest atlas.")
-            .of(Ty::Array("float32", &["N", "3"]))
-            .unit("m"),
+        FIT,
+        POINTS,
         param("controls", "Ordered control names for the response columns.").of(Ty::List(&Ty::Str)),
     ],
     &[],
@@ -33,13 +36,24 @@ pub const SPEC: OpSpec = op(
 
 pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
     let fit: Fit = args.json("fit")?;
-    if !fit.field.terms.is_empty() {
-        return Err(input(
-            "anatomy_basis requires the linear model before the ambient field",
-        ));
-    }
     let names: Vec<String> = args.json("controls")?;
     let points = args.f32("points")?.rows::<3>("points")?;
+    let model = build(&fit, &names, points)?;
+    let (device, values) = kata_anatomy::registration::basis(&model, points).map_err(input)?;
+    let array = Array {
+        shape: vec![points.len(), 3, names.len() + 1],
+        values,
+    };
+    Ok(Out::Tuple(vec![
+        Out::F32(array),
+        Out::json(&json!({"cuda":{"device":device,"samples":points.len()},"controls":names})),
+    ]))
+}
+
+pub(super) fn build(fit: &Fit, names: &[String], points: &[[f32; 3]]) -> Result<Basis, Error> {
+    if !fit.field.terms.is_empty() {
+        return Err(input("use the linear model before the ambient field"));
+    }
     if points.is_empty() {
         return Err(input("provide at least one rest point"));
     }
@@ -59,14 +73,5 @@ pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
             Ok(column)
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    let model = Basis::fit(&fit.pairs, &offsets).map_err(input)?;
-    let (device, values) = kata_anatomy::registration::basis(&model, points).map_err(input)?;
-    let array = Array {
-        shape: vec![points.len(), 3, names.len() + 1],
-        values,
-    };
-    Ok(Out::Tuple(vec![
-        Out::F32(array),
-        Out::json(&json!({"cuda":{"device":device,"samples":points.len()},"controls":names})),
-    ]))
+    Basis::fit(&fit.pairs, &offsets).map_err(input)
 }
