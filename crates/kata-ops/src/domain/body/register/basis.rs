@@ -3,7 +3,7 @@ use super::Fit;
 use crate::spec::{op, param};
 use crate::{Args, Array, Error, Out, input};
 use glam::DVec3;
-use kata_kernel::registration::Basis;
+use kata_anatomy::registration::Basis;
 use kata_model::{JSON_TY, OpSpec, POINTS_TY, Param, Ty};
 use serde_json::json;
 

@@ -16,9 +16,16 @@ int main(int argc, char **argv) {
             solve();
         else if (job == "register")
             register_points();
-        else if (job == "basis" || job == "estimate")
-            registration_basis(job == "estimate");
-        else
+        else if (job == "basis" || job == "estimate" || job == "spline") {
+            cublasHandle_t handle;
+            if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS)
+                throw std::runtime_error("cuBLAS initialization failed");
+            if (job == "spline")
+                fit_spline(handle);
+            else
+                registration_basis(handle, job == "estimate");
+            cublasDestroy(handle);
+        } else
             throw std::runtime_error("Unknown anatomy job");
         return 0;
     } catch (const std::exception &error) {

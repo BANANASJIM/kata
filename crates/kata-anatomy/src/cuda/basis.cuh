@@ -1,5 +1,5 @@
 #pragma once
-#include "vectors.cuh"
+#include "spline.cuh"
 #include "estimate.cuh"
 
 Buffer<double> evaluate_basis(cublasHandle_t handle, Index n, Index count, Index columns) {
@@ -14,14 +14,7 @@ Buffer<double> evaluate_basis(cublasHandle_t handle, Index n, Index count, Index
     auto a = ptr(features);
     each(n * rows, [=] __device__(Index i) {
         V x = (p[i / rows] - center) * (1. / radius);
-        Index j = i % rows;
-        if (j < count) {
-            double d = (x - s[j]).square();
-            a[i] = d == 0. ? 0. : .5 * d * log(d);
-        } else {
-            double tail[] = {x.x, x.y, x.z, 1.};
-            a[i] = tail[j - count];
-        }
+        a[i] = feature(x, s, count, i % rows);
     });
     // Column-major coefficients share the radial terms across all named directions.
     const double one = 1., zero = 0.;
@@ -32,11 +25,8 @@ Buffer<double> evaluate_basis(cublasHandle_t handle, Index n, Index count, Index
     return mapped;
 }
 
-void registration_basis(bool estimate) {
+void registration_basis(cublasHandle_t handle, bool estimate) {
     auto n = read_one<Index>(), count = read_one<Index>(), columns = read_one<Index>();
-    cublasHandle_t handle;
-    if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS)
-        throw std::runtime_error("cuBLAS initialization failed");
     auto mapped = evaluate_basis(handle, n, count, columns);
     if (estimate) {
         estimate_controls(handle, n, columns / 3 - 1, ptr(mapped));
@@ -44,5 +34,4 @@ void registration_basis(bool estimate) {
         thrust::host_vector<float> host = mapped;
         fwrite(host.data(), sizeof(float), host.size(), stdout);
     }
-    cublasDestroy(handle);
 }

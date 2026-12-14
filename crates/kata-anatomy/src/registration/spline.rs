@@ -1,7 +1,8 @@
 //! Landmark interpolation with the affine tail of a thin-plate spline.
+use crate::cuda::{floats, ids, run};
 use glam::{DMat3, DVec3};
-use nalgebra::DMatrix;
 use serde::Deserialize;
+use std::io::Write;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,10 +28,14 @@ pub struct Basis {
     pub center: DVec3,
     pub radius: f64,
     pub sites: Vec<DVec3>,
-    pub coefficients: DMatrix<f64>,
+    pub(super) coefficients: Vec<f64>,
 }
 
 impl Basis {
+    pub(super) const fn columns(&self) -> usize {
+        self.coefficients.len() / (self.sites.len() + 4)
+    }
+
     pub fn fit(pairs: &[Pair], offsets: &[Vec<DVec3>]) -> Result<Self, String> {
         let n = pairs.len();
         let invalid = "give at least four distinct non-coplanar source points";
@@ -52,39 +57,24 @@ impl Basis {
             .iter()
             .map(|p| (DVec3::from(p.source) - center) / radius)
             .collect();
-        let mut system = DMatrix::zeros(n + 4, n + 4);
-        let mut values = DMatrix::zeros(n + 4, 3 * (1 + offsets.len()));
-        for (k, targets) in offsets.iter().enumerate() {
-            if targets.len() != n {
-                return Err("registration offset count must match site count".into());
-            }
-            for (i, delta) in targets.iter().enumerate() {
-                for j in 0..3 {
-                    values[(i, j * (offsets.len() + 1) + k + 1)] = delta[j];
+        let columns = 3 * (1 + offsets.len());
+        if offsets.iter().any(|col| col.len() != n) {
+            return Err("registration offset count must match site count".into());
+        }
+        let result = run("spline", |out| {
+            ids(out, [n, columns])?;
+            floats(out, sites.iter().flat_map(DVec3::to_array))?;
+            // Each axis starts with its zero-control targets, then the named displacements.
+            for axis in 0..3 {
+                floats(out, pairs.iter().map(|p| p.target[axis]))?;
+                for col in offsets {
+                    floats(out, col.iter().map(|p| p[axis]))?;
                 }
             }
-        }
-        for (i, &p) in sites.iter().enumerate() {
-            for (j, &q) in sites[..i].iter().enumerate() {
-                let value = kernel(p.distance_squared(q));
-                system[(i, j)] = value;
-                system[(j, i)] = value;
-            }
-            for (j, value) in p.extend(1.).to_array().into_iter().enumerate() {
-                system[(i, n + j)] = value;
-                system[(n + j, i)] = value;
-            }
-            for (j, value) in pairs[i].target.iter().enumerate() {
-                values[(i, j * (offsets.len() + 1))] = *value;
-            }
-        }
-        let svd = system.svd(true, true);
-        let tol =
-            f64::EPSILON * f64::from(u32::try_from(n + 4).map_err(|_| "too many pairs")?) * svd.singular_values.max();
-        if svd.singular_values.min() <= tol {
-            return Err(invalid.into());
-        }
-        let coefficients = svd.solve(&values, tol).map_err(str::to_owned)?;
+            out.flush()
+        })?;
+        let (_, data) = super::response(&result)?;
+        let coefficients = super::doubles(data, (n + 4) * columns)?;
         Ok(Self {
             center,
             radius,
@@ -103,7 +93,7 @@ impl Spline {
             coefficients: coeff,
         } = Basis::fit(pairs, &[])?;
         let n = sites.len();
-        let row = |i: usize| DVec3::new(coeff[(i, 0)], coeff[(i, 1)], coeff[(i, 2)]);
+        let row = |i: usize| DVec3::new(coeff[i], coeff[i + n + 4], coeff[i + 2 * (n + 4)]);
         Ok(Self {
             center,
             radius,

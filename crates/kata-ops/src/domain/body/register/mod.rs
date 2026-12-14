@@ -6,10 +6,8 @@ use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, part, reshape};
 use glam::{DMat3, DVec3};
-use kata_kernel::{
-    registration::{Pair, Spline},
-    spec::FieldSpec,
-};
+use kata_anatomy::registration::{Pair, Spline};
+use kata_kernel::spec::FieldSpec;
 use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};

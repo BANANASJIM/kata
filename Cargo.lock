@@ -645,7 +645,6 @@ name = "kata-anatomy"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.12",
- "kata-kernel",
  "kata-lib",
  "kata-model",
  "serde",

@@ -130,6 +130,30 @@ def test_control_basis_predicts_a_non_affine_revision() -> None:
         kata.anatomy_basis(trial, points, order)
 
 
+def test_symmetric_sections_keep_distant_landmarks_stationary() -> None:
+    angle, height = np.meshgrid(np.linspace(0, 2 * np.pi, 48, endpoint=False), np.linspace(1.0, 1.3, 24))
+    rings = np.column_stack([0.1 * np.sin(angle.ravel()), height.ravel(), 0.08 * np.cos(angle.ravel())])
+    points = np.vstack([rings, POINTS])
+    trial: dict[str, Any] = {
+        "pairs": [{"source": p, "target": p} for p in points.tolist()],
+        "controls": {"width": [[i, [x, 0, 0]] for i, x in enumerate(rings[:, 0].tolist())]},
+        "probe_m": 0.001,
+    }
+    basis, _ = kata.anatomy_basis(trial, points, ["width"])
+    np.testing.assert_allclose(basis[:, :, 0], points, atol=1e-6)
+    np.testing.assert_allclose(basis[: len(rings), :, 1], rings * [1, 0, 0], atol=1e-6)
+    edit = kata.anatomy_register(atlas(), "bones", trial, values={"width": 0.2})
+    np.testing.assert_allclose(edit.part("bones").positions, POINTS, atol=1e-6)
+    np.testing.assert_allclose(edit.receipt["registration"]["residual_m"], 0, atol=1e-6)
+
+
+def test_coplanar_sites_cannot_determine_an_affine_tail() -> None:
+    trial = fit(POINTS)
+    trial["pairs"] = [{"source": [x, y, x + y], "target": [x, y, 0]} for x in range(3) for y in range(3)]
+    with pytest.raises(kata.KataError, match="non-coplanar"):
+        kata.anatomy_basis(trial, POINTS, [])
+
+
 def test_estimate_recovers_controls_and_respects_unobserved_axes() -> None:
     model = fit(POINTS)
     model["controls"] = {

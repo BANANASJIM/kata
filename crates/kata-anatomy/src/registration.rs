@@ -1,7 +1,10 @@
 //! Dense thin-plate registration and its analytic volume change on CUDA.
+mod spline;
+
+pub use spline::{Basis, Pair, Spline};
+
 use crate::cuda::{floats, ids, run};
 use glam::DVec3;
-use kata_kernel::registration::{Basis, Spline};
 use std::io::Write;
 
 pub struct Samples {
@@ -41,7 +44,7 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
 }
 
 pub fn basis(model: &Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
-    let columns = model.coefficients.ncols();
+    let columns = model.columns();
     let result = run("basis", |out| {
         send_basis(out, model, points)?;
         out.flush()
@@ -64,8 +67,20 @@ fn response(result: &[u8]) -> Result<(String, &[u8]), String> {
     Ok((device, rows.next().ok_or("missing CUDA response")?))
 }
 
+fn doubles(data: &[u8], count: usize) -> Result<Vec<f64>, String> {
+    let (values, rest) = data.as_chunks::<8>();
+    if !rest.is_empty() || values.len() != count {
+        return Err("invalid CUDA registration response size".into());
+    }
+    let rows: Vec<_> = values.iter().copied().map(f64::from_le_bytes).collect();
+    if rows.iter().any(|x| !x.is_finite()) {
+        return Err("nonfinite registration solution".into());
+    }
+    Ok(rows)
+}
+
 fn send_basis(out: &mut impl Write, model: &Basis, points: &[[f32; 3]]) -> std::io::Result<()> {
-    let columns = model.coefficients.ncols();
+    let columns = model.columns();
     ids(out, [points.len(), model.sites.len(), columns])?;
     floats(out, model.center.to_array())?;
     floats(out, [model.radius])?;
@@ -93,7 +108,7 @@ pub fn estimate(
     }
     if penalties.is_empty()
         || penalties.iter().any(|&p| !p.is_finite() || p <= 0.)
-        || model.coefficients.ncols() != 3 * (penalties.len() + 1)
+        || model.columns() != 3 * (penalties.len() + 1)
     {
         return Err("select controls with positive penalties".into());
     }
@@ -107,14 +122,7 @@ pub fn estimate(
         out.flush()
     })?;
     let (device, data) = response(&result)?;
-    let (values, rest) = data.as_chunks::<8>();
-    if !rest.is_empty() || values.len() != penalties.len() + points.len() {
-        return Err("invalid CUDA estimate size".into());
-    }
-    let mut delta: Vec<_> = values.iter().copied().map(f64::from_le_bytes).collect();
-    if delta.iter().any(|v| !v.is_finite()) {
-        return Err("nonfinite registration estimate".into());
-    }
+    let mut delta = doubles(data, penalties.len() + points.len())?;
     let residual = delta.split_off(penalties.len());
     Ok(Estimate {
         device,
