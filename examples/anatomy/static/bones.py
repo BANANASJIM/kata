@@ -3,6 +3,7 @@
 import itertools
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -48,8 +49,8 @@ def solid(path: Array, width: float, depth: float) -> tuple[Array, Array]:
 
 
 def profiles(rows: Groups) -> dict[str, tuple[Array, Array]]:
-    def place(entry: list) -> Array:
-        return rows[entry[0]] + entry[1:]
+    def place(entry: list[Any]) -> Array:
+        return np.asarray(rows[entry[0]] + entry[1:])
 
     bones = {name: solid(np.array(list(map(place, path))), w, d) for name, (*path, w, d) in DESIGN["axial"].items()}
     paired = {

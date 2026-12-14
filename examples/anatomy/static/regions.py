@@ -8,6 +8,8 @@ import numpy as np
 import kata
 from examples.anatomy.specimen import DATA, MM, Array, Config, Groups
 
+from .growth import grow
+
 MATERIAL = json.loads(Path(__file__).with_name("tissue.json").read_text())
 
 
@@ -27,24 +29,11 @@ def fat(part: kata.Part, points: Array, rows: Groups, outer: Array) -> Array:
 
 def partition(part: kata.Part, rows: Groups, xyz: Array, cells: Array) -> Config:
     points = xyz[cells].mean(axis=1)
-    left = points[:, 0] > 0
     points[:, 0] = abs(points[:, 0])
     # Keep at least one adipose cell under each skin triangle even on a coarse fill.
     outer = np.sum(cells < len(part.positions), axis=1) >= part.indices.shape[1]
     labels = fat(part, points, rows, outer)
-    best = (labels == "support").astype(float)
-    fibers = {}
-    for name, (start, end, radius) in MATERIAL["muscles"].items():
-        a = rows[start[0]] + start[1:]
-        b = rows[end[0]] + end[1:]
-        axis = b - a
-        t = np.clip((points - a) @ axis / (axis @ axis), 0, 1)
-        score = np.linalg.norm((points - a) - np.outer(t, axis), axis=1) / radius
-        take = score < best
-        best[take] = score[take]
-        for suffix, mask, sign in [(".L", left, 1), (".R", ~left, -1)]:
-            labels[take & mask] = name + suffix
-            fibers[name + suffix] = (axis * [sign, 1, 1]).tolist()
+    fibers = grow(labels, rows, xyz, cells, MATERIAL["muscles"])
     blocks = {}
     for name in np.unique(labels):
         kind = "muscle" if name in fibers else "support" if name == "support" else "pad"
