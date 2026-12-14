@@ -82,3 +82,15 @@ def test_undefined_turns_are_rejected() -> None:
     trial["turns"][0]["axis"] = [0, 0, 0]
     with pytest.raises(kata.KataError, match="nonzero axis"):
         kata.anatomy_basis(trial, POINTS, [])
+
+
+def test_jacobian_tangent_for_nested_turns() -> None:
+    points = POINTS + np.array([0.14, 0.06, 0.01])
+    fit = articulated()
+    values = {"bend": -0.3, "sweep": 0.5}
+    jac, _ = kata.anatomy_jacobian(fit, points, ["bend"], values=values)
+    samples = [
+        kata.anatomy_jacobian(fit, points, [], values={**values, "bend": angle})[0][..., 0]
+        for angle in (-0.299, -0.301)
+    ]
+    np.testing.assert_allclose(jac[..., 1], (samples[0] - samples[1]) / 0.002, atol=0.0001)

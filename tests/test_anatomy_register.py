@@ -339,3 +339,41 @@ def test_trace_applies_follower_overrides_and_marks_edits() -> None:
     assert trace["unmapped"] == [kata.recipe(moved, "shell")["steps"][-1]["step"]]
     with pytest.raises(kata.KataError, match="select an anatomy_register"):
         kata.anatomy_trace(mapped, "shell", trace["steps"][-1])
+
+
+@pytest.mark.parametrize("support", [None, 1.7])
+def test_jacobian_blends_position_and_control_gradients(support: float | None) -> None:
+    trial = fit(POINTS @ ROTATION.T + SHIFT)
+    if support is not None:
+        trial["support_m"] = support
+    trial["controls"] = {"width": [[4, [0.2, 0, 0]]], "slope": [[2, [0, -0.1, 0.4]]]}
+    trial["falloff_m"] = [[[0, 0, 0], [1, 0, 0]], [[0, 0, 0], [0, 1, 1]]]
+    points = np.array([[0.4, 0.2, 0.3], [0.1, 0.7, 0.6], [-1, 0, 0], [3, 4, 3]])
+    names = ["slope", "width"]
+    values = {"width": 0.3}
+    jac, report = kata.anatomy_jacobian(trial, points, names, values=values)
+    assert report["cuda"]["device"]
+    assert report["controls"] == names
+    assert jac.shape == (len(points), 3, 3, 3)
+    np.testing.assert_array_equal(jac[2, :, :, 0], np.eye(3))
+    at_zero = jac[3, :, :, 0] - values["width"] * jac[3, :, :, 2]
+    np.testing.assert_allclose(at_zero, np.eye(3) if support is not None else ROTATION, atol=1e-6)
+    delta = 0.001
+    offsets = np.vstack([np.eye(3), -np.eye(3)]) * delta
+    probes = (points[:, None] + offsets).reshape(-1, 3)
+    basis, _ = kata.anatomy_basis(trial, probes, names, values=values)
+    samples = basis.reshape(len(points), 6, 3, 3)
+    slope = (samples[:, :3] - samples[:, 3:]) / (2 * delta)
+    np.testing.assert_allclose(jac, slope.swapaxes(1, 2), atol=0.0003)
+
+
+def test_jacobian_predicts_registration_folds() -> None:
+    trial = fit(POINTS)
+    trial["controls"] = {"shift": [[4, [-1, -1, -1]]]}
+    jac, _ = kata.anatomy_jacobian(trial, POINTS, ["shift"])
+    warped = kata.anatomy_warp(atlas(), "bones", trial, values={"shift": 2.0})
+    determinant = np.linalg.det(jac @ [1, 2])
+    receipt = warped.receipt["registration"]
+    assert min(determinant) < 0
+    assert receipt["min_determinant"] == pytest.approx(min(determinant), abs=1e-5)
+    np.testing.assert_array_equal(receipt["folded_point_ids"], atlas().part("bones").point_ids[determinant <= 0])

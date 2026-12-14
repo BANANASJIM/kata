@@ -23,6 +23,7 @@ __all__ = [
     "anatomy_chain",
     "anatomy_estimate",
     "anatomy_follow",
+    "anatomy_jacobian",
     "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
@@ -529,6 +530,9 @@ def anatomy_follow(
 ) -> Edit: ...
 def anatomy_trace(character: Character, path: str, step: str) -> dict[str, Any]: ...
 def anatomy_basis(
+    fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str], *, values: Mapping[str, float] | None = None
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
+def anatomy_jacobian(
     fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str], *, values: Mapping[str, float] | None = None
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def anatomy_estimate(

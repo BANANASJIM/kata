@@ -51,13 +51,23 @@ pub fn map_points(spline: &Spline, points: &[[f32; 3]]) -> Result<Samples, Strin
     Ok(Samples { device, mapped })
 }
 
-pub fn basis(model: &Basis, points: &[[f32; 3]]) -> Result<(String, Vec<f32>), String> {
-    let result = run(&job("basis", model.compact), |out| {
+#[derive(Clone, Copy)]
+pub enum Response {
+    Position,
+    Jacobian,
+}
+
+pub fn basis(model: &Basis, points: &[[f32; 3]], response_kind: Response) -> Result<(String, Vec<f32>), String> {
+    let (name, lanes) = match response_kind {
+        Response::Position => ("basis", 1),
+        Response::Jacobian => ("jacobian", 3),
+    };
+    let result = run(&job(name, model.compact), |out| {
         send_basis(out, model, points)?;
         out.flush()
     })?;
     let (device, data) = response(&result)?;
-    Ok((device, singles(data, model.columns() * points.len())?))
+    Ok((device, singles(data, model.columns() * points.len() * lanes)?))
 }
 
 fn send_basis(out: &mut impl Write, model: &Basis, points: &[[f32; 3]]) -> std::io::Result<()> {

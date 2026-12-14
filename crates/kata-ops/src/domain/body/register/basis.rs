@@ -3,7 +3,7 @@ use super::Fit;
 use crate::spec::{op, param};
 use crate::{Args, Array, Error, Out, input};
 use glam::DVec3;
-use kata_anatomy::registration::Basis;
+use kata_anatomy::registration::{Basis, Response};
 use kata_model::{JSON_TY, OpSpec, POINTS_TY, Param, Ty};
 use serde_json::json;
 
@@ -17,6 +17,20 @@ pub const POINTS: Param = param("points", "Source points in the rest atlas.")
     .of(POINTS_TY)
     .unit("m");
 
+const INPUTS: &[Param] = &[
+    FIT,
+    POINTS,
+    param("controls", "Ordered control names for the response columns.").of(Ty::List(&Ty::Str)),
+    param(
+        "values",
+        "Evaluate at these coefficients, including turns in radians. Omitted values are zero.",
+    )
+    .of(Ty::Map(&Ty::Float))
+    .unit("coefficient")
+    .keyword()
+    .optional(),
+];
+
 pub const SPEC: OpSpec = op(
     "anatomy_basis",
     "Evaluate an anatomy_register model on CUDA at arbitrary rest points. Returns (basis, report). \
@@ -24,33 +38,45 @@ pub const SPEC: OpSpec = op(
      in metres per coefficient in the requested order. For turns this is a local linearization. \
      For a triangle hit, interpolate the three vertex rows with its barycentric weights. \
      The report includes the device and ordered names. No character or recipe is changed.",
-    &[
-        FIT,
-        POINTS,
-        param("controls", "Ordered control names for the response columns.").of(Ty::List(&Ty::Str)),
-        param(
-            "values",
-            "Evaluate at these coefficients, including turns in radians. Omitted values are zero.",
-        )
-        .of(Ty::Map(&Ty::Float))
-        .unit("coefficient")
-        .keyword()
-        .optional(),
-    ],
+    INPUTS,
     &[],
 )
 .returns(Ty::Tuple(&[Ty::Array("float32", &["N", "3", "C+1"]), JSON_TY]))
 .errors(&["invalid_input"]);
 
+pub const JACOBIAN: OpSpec = op(
+    "anatomy_jacobian",
+    "Evaluate the spatial derivative of an anatomy_register model on CUDA. Returns (J, report). \
+     J[p, i, j, 0] is the derivative of mapped coordinate i with respect to rest coordinate j \
+     at the supplied values. Later columns give its derivatives in control order, including falloff. \
+     For turns these columns are a local linearization. Use the determinant to check local orientation \
+     at sampled points. Positive samples cannot rule out folds elsewhere or self-intersection. Pure query.",
+    INPUTS,
+    &[],
+)
+.returns(Ty::Tuple(&[Ty::Array("float32", &["N", "3", "3", "C+1"]), JSON_TY]))
+.errors(&["invalid_input"]);
+
+pub fn run_jacobian(args: &Args<'_>) -> Result<Out, Error> {
+    evaluate(args, Response::Jacobian)
+}
+
 pub fn run_basis(args: &Args<'_>) -> Result<Out, Error> {
+    evaluate(args, Response::Position)
+}
+
+fn evaluate(args: &Args<'_>, kind: Response) -> Result<Out, Error> {
     let mut fit: Fit = args.json("fit")?;
     let coefficients = fit.resolve(args.json_opt("values")?.unwrap_or_default())?;
     let names: Vec<String> = args.json("controls")?;
     let points = args.f32("points")?.rows::<3>("points")?;
     let model = build(&fit, &names, points)?;
-    let (device, values) = kata_anatomy::registration::basis(&model, points).map_err(input)?;
+    let (device, values) = kata_anatomy::registration::basis(&model, points, kind).map_err(input)?;
     let array = Array {
-        shape: vec![points.len(), 3, names.len() + 1],
+        shape: match kind {
+            Response::Position => vec![points.len(), 3, names.len() + 1],
+            Response::Jacobian => vec![points.len(), 3, 3, names.len() + 1],
+        },
         values,
     };
     Ok(Out::Tuple(vec![
