@@ -1,0 +1,15 @@
+extend = "../../pyproject.toml"
+
+[lint]
+select = ["ERA", "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004"]
+ignore = []
+
+[lint.mccabe]
+max-complexity = 8
+
+[lint.pylint]
+max-args = 5
+max-positional-args = 4
+max-statements = 40
+max-branches = 10
+max-returns = 5

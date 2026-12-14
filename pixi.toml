@@ -29,7 +29,8 @@ types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"] }
 stubs = { cmd = "python tools/stubs.py", depends-on = ["develop"] }
 test = { cmd = "pytest -q", depends-on = ["develop", "cli", "vrm-validator"] }
-check = { depends-on = ["fmt-rs", "clippy", "test-rs", "fmt-check", "lint", "types", "stubtest", "test"] }
+check = { depends-on = ["fmt-rs", "clippy", "test-rs", "fmt-check", "lint", "types", "stubtest", "test", "style"] }
+style = "python tools/style/report.py"
 wheel = "maturin build --release --locked --out dist"
 
 [target.linux-64.dependencies]
