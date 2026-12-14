@@ -46,6 +46,7 @@ struct MeshExtras {
 
 pub const TOON: &str = "KATA_materials_toon";
 pub const MTOON: &str = "VRMC_materials_mtoon";
+const SPEC_GLOSS: &str = "KHR_materials_pbrSpecularGlossiness";
 
 const CORE: [Semantic; 5] = [
     Semantic::Positions,
@@ -632,6 +633,9 @@ fn material_extensions() -> [(&'static str, &'static str, &'static str); 2] {
 
 fn lift_extensions(map: &mut serde_json::Map<String, Value>, name: &str, report: &mut Report) {
     let mut extensions = map.remove("extensions");
+    if let Some(Value::Object(mut body)) = extensions.as_mut().and_then(|e| e.get_mut(SPEC_GLOSS).map(Value::take)) {
+        lift_spec_gloss(map, &mut body, name, report);
+    }
     for (extension, field, expected) in material_extensions() {
         let body = extensions
             .as_mut()
@@ -646,6 +650,35 @@ fn lift_extensions(map: &mut serde_json::Map<String, Value>, name: &str, report:
             }
             map.insert(field.into(), body.into());
         }
+    }
+}
+
+/// Specular-glossiness has no metallic-roughness equivalent, so only the diffuse colour carries over as the base colour.
+fn lift_spec_gloss(
+    map: &mut serde_json::Map<String, Value>,
+    body: &mut serde_json::Map<String, Value>,
+    name: &str,
+    report: &mut Report,
+) {
+    let pbr = map
+        .entry("pbrMetallicRoughness")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("glTF pbrMetallicRoughness is an object");
+    pbr.clear();
+    for (from, to) in [
+        ("diffuseFactor", "baseColorFactor"),
+        ("diffuseTexture", "baseColorTexture"),
+    ] {
+        if let Some(value) = body.remove(from) {
+            pbr.insert(to.into(), value);
+        }
+    }
+    let lost: Vec<_> = body.keys().collect();
+    if !lost.is_empty() {
+        report.losses.push(format!(
+            "material {name:?}: {SPEC_GLOSS} {lost:?} dropped; only diffuse is kept, as the base colour"
+        ));
     }
 }
 
@@ -876,7 +909,9 @@ fn dropped_document_parts(document: &Document, kept: &BTreeSet<String>) -> Vec<S
     let extensions: Vec<_> = root
         .extensions_used
         .iter()
-        .filter(|name| ![TOON, MTOON, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name))
+        .filter(|name| {
+            ![TOON, MTOON, SPEC_GLOSS, vrm::VRM0, vrm::VRM1].contains(&name.as_str()) && !kept.contains(*name)
+        })
         .collect();
     if !extensions.is_empty() {
         warnings.push(format!("dropped extensions {extensions:?}"));

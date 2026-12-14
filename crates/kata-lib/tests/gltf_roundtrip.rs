@@ -450,3 +450,28 @@ fn a_second_uv_set_and_the_texcoord_that_names_it_round_trip() {
         Some(1)
     );
 }
+
+#[test]
+fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
+    let file = json!({
+        "asset": {"version": "2.0"},
+        "materials": [{
+            "name": "m",
+            "extensions": {"KHR_materials_pbrSpecularGlossiness": {
+                "diffuseFactor": [0.5, 0.25, 1.0, 1.0],
+                "glossinessFactor": 0.4,
+                "specularFactor": [1.0, 1.0, 1.0]
+            }}
+        }],
+        "extensionsUsed": ["KHR_materials_pbrSpecularGlossiness"],
+        "extensionsRequired": ["KHR_materials_pbrSpecularGlossiness"]
+    });
+    let (tree, report) = read_json(&file).expect("loads");
+    let pbr = tree.materials["m"].pbr_metallic_roughness.as_ref().expect("pbr");
+    assert_eq!(pbr.base_color_factor, Some([0.5, 0.25, 1.0, 1.0]));
+    let text = report.losses.join("\n");
+    assert!(
+        text.contains("glossinessFactor") && text.contains("specularFactor"),
+        "{text}"
+    );
+}

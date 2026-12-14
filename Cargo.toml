@@ -33,7 +33,18 @@ glam = "0.33.12"
 indexmap = { version = "2.14.2", features = ["serde"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 font8x8 = { version = "0.3.1", default-features = false }
-gltf = { version = "1.4.1", features = ["extras", "names"] }
+gltf = { version = "1.4.1", features = [
+    "extras",
+    "names",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_ior",
+    "KHR_materials_pbrSpecularGlossiness",
+    "KHR_materials_specular",
+    "KHR_materials_transmission",
+    "KHR_materials_unlit",
+    "KHR_materials_variants",
+    "KHR_materials_volume",
+] }
 meshopt = "0.7.0"
 naga = { version = "31.0.1", features = ["wgsl-in"] }
 numpy = "0.30.0"
