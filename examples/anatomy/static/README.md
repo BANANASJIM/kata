@@ -195,3 +195,7 @@ for hit in measurement["hits"]:
 ```
 
 For a stationary ray of unit direction `d` hitting a triangle with winding normal `n`, the depth gradient is `n / dot(n, d)`. Use it in the endpoint response calculation above. Remeasure when a nearer surface moves across a ray. Grazing hits have large sensitivities. Check visibility separately when probing a named region, since excluded faces cannot occlude it. Two opposing hits give an outer extent, which can include gaps between separate surfaces.
+
+Set `probes["all_hits"] = True` to inspect a stack of layers in a single pass through the API. Each slot in `measurement["hits"]` then contains one list of triangle hits in increasing depth order, empty on a miss. Shared edges can return more than one face at the same depth. The query keeps ties in selection order so you can inspect the winding and addresses on both faces.
+
+For example, cast the same probes from above a nail through the plate and the supporting skin. For an unambiguous pair of entry and exit hits on a single plate, subtract its exit depth from the first skin depth. Positive values measure space under the plate along the ray. Negative values indicate that the skin surface is closer to the origin than the plate exit. Keep missing, grazing and ambiguous samples separate. A section through several digits or a folded surface can have multiple intervals.

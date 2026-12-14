@@ -37,6 +37,35 @@ def test_ray_anchor_keeps_region_order_at_shared_edge() -> None:
     assert hit["anchor"]["face"] == 5
     assert kata.address(c, "skin", hit["anchor"])["face_id"] == 15
     np.testing.assert_allclose(hit["anchor"]["barycentric"], [0.5, 0.5, 0])
+    edge, empty = kata.surface_rays(c, "skin", {**rays, "all_hits": True})["hits"]
+    assert empty == []
+    assert edge[0] == hit
+    assert [kata.address(c, "skin", h["anchor"])["face_id"] for h in edge] == [15, 14]
+
+
+def test_ray_layers_preserve_gaps_and_reverse_depth_order() -> None:
+    c = strips()
+    rays = {
+        "origins_m": [[1.5, 0, 2], [4.5, 0, 2], [1.5, 0, -1], [1.5, 0, 1]],
+        "directions": [[0, 0, -3], [0, 0, 1], [0, 0, 4], [0, 0, -1]],
+    }
+    before = kata.recipe(c, "skin")
+    nearest = kata.surface_rays(c, "skin", rays)["hits"]
+    layers = kata.surface_rays(c, "skin", {**rays, "all_hits": True})["hits"]
+    assert [[h["distance_m"] for h in ray] for ray in layers] == [[1, 2], [], [1, 2], [0, 1]]
+    assert [[h["anchor"]["face"] for h in ray] for ray in layers] == [[3, 0], [], [0, 3], [3, 0]]
+    assert [ray[0] if ray else None for ray in layers] == nearest
+    assert kata.recipe(c, "skin") == before
+
+
+def test_deep_stack_retains_every_triangle() -> None:
+    heights = np.random.default_rng(7).permutation(513)
+    points = np.tile([[0, 0, 0], [2, 0, 0], [0, 2, 0]], (len(heights), 1))
+    points[:, 2] = np.repeat(heights, 3)
+    c = kata.Character().with_part("stack", kata.Part(points, np.arange(len(points)).reshape(-1, 3)))
+    rays = {"origins_m": [[0.5, 0.5, -1]], "directions": [[0, 0, 1]], "all_hits": True}
+    (layers,) = kata.surface_rays(c, "stack", rays)["hits"]
+    np.testing.assert_array_equal([hit["anchor"]["face"] for hit in layers], np.argsort(heights))
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2])
@@ -69,6 +98,7 @@ def test_empty_batch_and_empty_region() -> None:
     assert kata.surface_rays(c, "skin", {"origins_m": [], "directions": []})["hits"] == []
     rays = {"origins_m": [[0, 0, 1]], "directions": [[0, 0, -1]], "region": "empty"}
     assert kata.surface_rays(c, "skin", rays)["hits"] == [None]
+    assert kata.surface_rays(c, "skin", {**rays, "all_hits": True})["hits"] == [[]]
 
 
 @pytest.mark.parametrize("change", [{"directions": []}, {"directions": [[0, 0, 0]]}, {"region": "missing"}])

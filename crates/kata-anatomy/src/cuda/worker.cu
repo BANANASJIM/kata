@@ -23,8 +23,8 @@ int main(int argc, char **argv) {
             solve();
         else if (job == "spans")
             spans::run();
-        else if (job == "rays")
-            rays::run();
+        else if (job == "rays" || job == "ray_layers")
+            rays::run(job == "ray_layers");
         else if (job == "drape")
             drape::run();
         else if (job == "register")

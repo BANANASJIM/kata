@@ -1,5 +1,6 @@
 #pragma once
 #include "vectors.cuh"
+#include <thrust/scan.h>
 #include <thrust/sort.h>
 
 namespace rays {
@@ -108,7 +109,85 @@ struct Mesh {
     }
 };
 
-void run() {
+struct Sample {
+    Index ray;
+    Hit hit;
+
+    __host__ __device__ bool operator<(const Sample &b) const {
+        if (ray != b.ray)
+            return ray < b.ray;
+        if (hit.distance != b.hit.distance)
+            return hit.distance < b.hit.distance;
+        return hit.face < b.hit.face;
+    }
+};
+
+struct Tree {
+    Mesh mesh;
+    const Index *ids;
+    const Bounds *boxes;
+    Index base, count;
+
+    template <bool all>
+    __device__ Index trace(Ray ray, Index i, Hit &hit, Sample *out) const {
+        Index n = 0, node = 1;
+        while (node) {
+            if (boxes[node].intersects(ray.origin, ray.direction, hit.distance)) {
+                if (node < base) {
+                    node *= 2;
+                    continue;
+                }
+                Index face = ids[node - base];
+                ray.test(face, mesh.triangles + 3 * face, mesh.points, hit);
+                if (all && hit.face != count) {
+                    if (out)
+                        out[n] = {i, hit};
+                    ++n;
+                    hit = {count, INFINITY, {}, {}};
+                }
+            }
+            while (node & 1)
+                node /= 2;
+            if (node)
+                ++node;
+        }
+        return n;
+    }
+
+    __device__ Hit nearest(Ray ray) const {
+        Hit hit{count, INFINITY, {}, {}};
+        trace<false>(ray, 0, hit, nullptr);
+        return hit;
+    }
+
+    __device__ Index collect(Ray ray, Index i, Sample *out) const {
+        Hit hit{count, INFINITY, {}, {}};
+        return trace<true>(ray, i, hit, out);
+    }
+};
+
+template <class T> void write_hits(const Buffer<T> &hits) {
+    thrust::host_vector<T> result = hits;
+    fwrite(result.data(), sizeof(T), result.size(), stdout);
+}
+
+void layers(Tree tree, const V *o, const V *d, Index size) {
+    // Count before writing so that depth complexity has no per-ray cap.
+    Buffer<Index> offsets(size + 1);
+    auto start = ptr(offsets);
+    each(size, [=] __device__(Index i) { start[i + 1] = tree.collect({o[i], d[i]}, i, nullptr); });
+    thrust::inclusive_scan(offsets.begin(), offsets.end(), offsets.begin());
+    Buffer<Sample> hits(offsets.back());
+    auto out = ptr(hits);
+    each(size, [=] __device__(Index i) {
+        if (start[i] < start[i + 1])
+            tree.collect({o[i], d[i]}, i, out + start[i]);
+    });
+    thrust::sort(hits.begin(), hits.end());
+    write_hits(hits);
+}
+
+void run(bool all) {
     Index n = read_one<Index>(), count = read_one<Index>(), size = read_one<Index>();
     Buffer<V> origins = read_array<V>(size), directions = read_array<V>(size);
     Buffer<V> points = read_array<V>(n);
@@ -144,30 +223,13 @@ void run() {
             Index j = level + i;
             tree[j] = tree[2 * j].join(tree[2 * j + 1]);
         });
+    Tree index{mesh, ids, tree, base, count};
+    auto o = ptr(origins), d = ptr(directions);
+    if (all)
+        return layers(index, o, d, size);
     Buffer<Hit> hits(size);
     auto out = ptr(hits);
-    auto o = ptr(origins), d = ptr(directions);
-    each(size, [=] __device__(Index i) {
-        Ray ray(o[i], d[i]);
-        Hit hit{count, INFINITY, {}, {}};
-        Index node = 1;
-        while (node) {
-            if (tree[node].intersects(o[i], d[i], hit.distance)) {
-                if (node < base) {
-                    node *= 2;
-                    continue;
-                }
-                Index face = ids[node - base];
-                ray.test(face, mesh.triangles + 3 * face, mesh.points, hit);
-            }
-            while (node & 1)
-                node /= 2;
-            if (node)
-                ++node;
-        }
-        out[i] = hit;
-    });
-    thrust::host_vector<Hit> result = hits;
-    fwrite(result.data(), sizeof(Hit), result.size(), stdout);
+    each(size, [=] __device__(Index i) { out[i] = index.nearest({o[i], d[i]}); });
+    write_hits(hits);
 }
 } // namespace rays

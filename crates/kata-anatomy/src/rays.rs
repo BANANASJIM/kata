@@ -1,4 +1,4 @@
-//! First-hit measurements along fixed directions on the bind mesh.
+//! Ordered hit measurements along fixed directions on the bind mesh.
 use crate::cuda::triangles::{Triangles, Word, index};
 use crate::cuda::{floats, ids, response, run};
 use glam::DVec3;
@@ -11,12 +11,21 @@ pub struct Rays {
     origins_m: Vec<[f64; 3]>,
     directions: Vec<[f64; 3]>,
     region: Option<String>,
+    #[serde(default)]
+    all_hits: bool,
 }
 
 #[derive(Serialize)]
 pub struct Measurements {
     device: String,
-    hits: Vec<Option<Hit>>,
+    hits: Hits,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Hits {
+    First(Vec<Option<Hit>>),
+    All(Vec<Vec<Hit>>),
 }
 
 #[derive(Serialize)]
@@ -27,14 +36,11 @@ struct Hit {
     gradient: [f64; 3],
 }
 
-fn decode(triangles: &Triangles<'_>, direction: DVec3, row: &[Word; 8]) -> Option<Hit> {
+fn decode(triangles: &Triangles<'_>, direction: DVec3, row: &[Word; 8]) -> Hit {
     let [face, distance, wa, wb, wc, nx, ny, nz] = *row;
     let i = index(face);
-    if i == triangles.count() {
-        return None;
-    }
     let normal = DVec3::from([nx, ny, nz].map(f64::from_le_bytes));
-    Some(Hit {
+    Hit {
         distance_m: f64::from_le_bytes(distance),
         anchor: Anchor {
             face: triangles.face(i),
@@ -43,7 +49,36 @@ fn decode(triangles: &Triangles<'_>, direction: DVec3, row: &[Word; 8]) -> Optio
         normal: normal.to_array(),
         // A fixed ray can only follow the normal component of the interpolated motion.
         gradient: (normal / normal.dot(direction)).to_array(),
-    })
+    }
+}
+
+fn layers(triangles: &Triangles<'_>, directions: &[DVec3], words: &[Word]) -> Result<Hits, String> {
+    let mut rays: Vec<Vec<Hit>> = (0..directions.len()).map(|_| Vec::new()).collect();
+    let (records, rest) = words.as_chunks::<9>();
+    if !rest.is_empty() {
+        return Err("incomplete CUDA ray layers".into());
+    }
+    for &[ray, row @ ..] in records {
+        let i = index(ray);
+        rays[i].push(decode(triangles, directions[i], &row));
+    }
+    Ok(Hits::All(rays))
+}
+
+fn nearest(triangles: &Triangles<'_>, directions: &[DVec3], words: &[Word]) -> Result<Hits, String> {
+    if triangles.count() == 0 {
+        return Ok(Hits::First((0..directions.len()).map(|_| None).collect()));
+    }
+    let (records, rest) = words.as_chunks::<8>();
+    if !rest.is_empty() || records.len() != directions.len() {
+        return Err("incomplete CUDA ray output".into());
+    }
+    let hits = records
+        .iter()
+        .zip(directions)
+        .map(|(row, &dir)| (index(row[0]) != triangles.count()).then(|| decode(triangles, dir, row)))
+        .collect();
+    Ok(Hits::First(hits))
 }
 
 impl Rays {
@@ -58,29 +93,20 @@ impl Rays {
             .map(|&v| DVec3::from(v).try_normalize().ok_or("give nonzero ray directions"))
             .collect::<Result<Vec<_>, _>>()?;
         let triangles = Triangles::new(mesh, self.region.as_deref())?;
-        let data = run("rays", |out| {
+        let job = if self.all_hits { "ray_layers" } else { "rays" };
+        let data = run(job, |out| {
             ids(out, [mesh.positions.len(), triangles.count(), count])?;
             floats(out, self.origins_m.iter().flatten().copied())?;
             floats(out, directions.iter().flat_map(DVec3::to_array))?;
             triangles.write(out)
         })?;
         let (device, bytes) = response(&data)?;
-        if triangles.count() == 0 {
-            return Ok(Measurements {
-                device,
-                hits: (0..count).map(|_| None).collect(),
-            });
-        }
         let (words, tail) = bytes.as_chunks::<8>();
-        let (records, rest) = words.as_chunks::<8>();
-        if !tail.is_empty() || !rest.is_empty() || records.len() != count {
+        if !tail.is_empty() {
             return Err("incomplete CUDA ray output".into());
         }
-        let hits = records
-            .iter()
-            .zip(directions)
-            .map(|(row, dir)| decode(&triangles, dir, row))
-            .collect();
+        let read = if self.all_hits { layers } else { nearest };
+        let hits = read(&triangles, &directions, words)?;
         Ok(Measurements { device, hits })
     }
 }
