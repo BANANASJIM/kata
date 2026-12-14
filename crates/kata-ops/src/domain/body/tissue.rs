@@ -9,7 +9,7 @@ pub const SPEC: OpSpec = op(
     "Balance tetrahedral tissue and a sliding skin on the input rest cage. Returns solved cage positions. \
      Receipt equilibrium contains state (nodes then unique controls), skin_m, anchors_m, contact_gaps_m, \
      patch_offsets_m (per face corner [normal gap, slip]), progress, reactions_n by pin group, skin_reaction_n (net forces applied by the constraints), \
-     and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \
+     cuda (device, seconds, residual_n, energy_j or null for CPU), and blocks with volumes and per-cell strain [J, fiber length ratio, norm of elastic C-I]. \
      Check progress.converged and geometry.valid (skin, tissue and rigid surface crossings, oriented wedge heights). See examples/anatomy.",
     &[
         CHARACTER,

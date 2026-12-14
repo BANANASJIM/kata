@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Any
 
@@ -212,3 +213,24 @@ def test_natural_skin_length_is_independent_of_gravity() -> None:
     system["skin"]["rest_scale"] = 0
     with pytest.raises(kata.KataError, match="rest_scale"):
         kata.tissue_solve(ch, PATH, system, load)
+
+
+@pytest.mark.local_resource
+def test_cuda_bonded_matches_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = os.environ.get("KATA_TISSUE_CUDA")
+    if not worker:
+        pytest.skip("Set KATA_TISSUE_CUDA to the native tissue worker")
+    ch, system, load = slab(seam=True)
+    system["skin"]["rest_scale"] = 0.96
+    load["fixed_controls"] = [0]
+    load["pins"]["base"][1][1] = [1, 0, 0.02]
+    accelerated = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    monkeypatch.delenv("KATA_TISSUE_CUDA")
+    host = kata.tissue_solve(ch, PATH, system, load).receipt["equilibrium"]
+    assert accelerated["progress"]["converged"]
+    assert host["progress"]["converged"]
+    assert host["cuda"] is None
+    for key in ["energy_j", "residual_n"]:
+        assert accelerated["cuda"][key] == pytest.approx(accelerated["progress"][key])
+    for key in ["state", "skin_m", "skin_reaction_n"]:
+        np.testing.assert_allclose(accelerated[key], host[key], atol=1e-7)

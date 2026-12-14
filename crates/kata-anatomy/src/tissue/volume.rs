@@ -22,9 +22,9 @@ pub enum Fiber {
 pub struct Tet {
     pub ids: [usize; 4],
     pub volume: f64,
-    inverse: DMat3,
-    mu: f64,
-    kappa: f64,
+    pub(super) inverse: DMat3,
+    pub(super) mu: f64,
+    pub(super) kappa: f64,
     fiber: DVec3,
 }
 

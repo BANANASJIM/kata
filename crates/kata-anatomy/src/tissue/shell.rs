@@ -20,16 +20,16 @@ pub struct Skin {
     pub contacts: Vec<([usize; 2], f64, f64)>,
 }
 
-struct Edge {
-    ends: [usize; 2],
-    length: f64,
-    stiffness: f64,
+pub(super) struct Edge {
+    pub(super) ends: [usize; 2],
+    pub(super) length: f64,
+    pub(super) stiffness: f64,
 }
 
-struct Hinge {
-    ids: [usize; 4],
-    angle: [f64; 2],
-    stiffness: f64,
+pub(super) struct Hinge {
+    pub(super) ids: [usize; 4],
+    pub(super) angle: [f64; 2],
+    pub(super) stiffness: f64,
 }
 
 struct Frame {
@@ -54,12 +54,12 @@ fn frame([a, b, c, d]: [DVec3; 4]) -> Frame {
 }
 
 pub struct Shell<'a> {
-    map: &'a Sampling,
-    anchors: &'a [Row],
-    areas: Vec<f64>,
-    edges: Vec<Edge>,
-    hinges: Vec<Hinge>,
-    skin: &'a Skin,
+    pub(super) map: &'a Sampling,
+    pub(super) anchors: &'a [Row],
+    pub(super) areas: Vec<f64>,
+    pub(super) edges: Vec<Edge>,
+    pub(super) hinges: Vec<Hinge>,
+    pub(super) skin: &'a Skin,
 }
 
 pub fn sample(rows: &[Row], x: &[DVec3]) -> Vec<DVec3> {

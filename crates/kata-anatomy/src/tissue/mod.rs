@@ -2,6 +2,7 @@
 //! Quasi-static soft tissue and a single material skin in SI units.
 mod audit;
 mod contact;
+mod cuda;
 mod shell;
 mod slide;
 mod solve;
@@ -16,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use shell::{Shell, Skin};
 use slide::{Patch, normal};
-use solve::{Settings, minimize};
+use solve::Settings;
 use std::collections::BTreeMap;
 use volume::{Block, Tet};
 
@@ -92,18 +93,21 @@ impl System {
             energy += shell.energy(&state[..n], &state[n..], gx, gq);
             energy
         };
-        let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
-            let energy = potential(state, g);
-            for (v, &pin) in g.iter_mut().zip(&fixed) {
-                if pin {
-                    *v = DVec3::ZERO;
-                }
-            }
-            energy
+        solve::validate(&self.solver)?;
+        let problem = solve::Problem {
+            settings: &self.solver,
+            rest: &rest,
+            fixed: &fixed,
+            mass: &mass,
+            gravity,
+            scale: &scale,
+            cells: &cells,
+            shell: &shell,
         };
-        let progress = minimize(&self.solver, &mut x, &scale, evaluate, |a, b| {
-            cells.iter().all(|t| t.positive_path(a, b))
-        })?;
+        let (mut progress, device) = problem.minimize(&mut x, faces.is_empty() && wedges.is_empty(), potential)?;
+        if !device.is_null() && cells.iter().any(|t| t.elastic(&x).determinant() <= 0.) {
+            return Err("CUDA worker returned an inverted cell".into());
+        }
         let blocks: BTreeMap<_, _> = ranges
             .into_iter()
             .map(|(name, range)| (name, measure(&cells[range], &x)))
@@ -119,7 +123,16 @@ impl System {
         let positions = map.columns.iter().map(|i| x[n + i].as_vec3().to_array()).collect();
         let geometry = audit::geometry(&x[..n], &outer, &wedges, &p, &map.triangles, &self.rigid_faces)?;
         let mut gradient = vec![DVec3::ZERO; x.len()];
-        potential(&x, &mut gradient);
+        progress.energy_j = potential(&x, &mut gradient);
+        progress.residual_n = gradient
+            .iter()
+            .zip(&fixed)
+            .filter(|(_, pin)| !**pin)
+            .map(|(v, _)| v.length())
+            .fold(0., f64::max);
+        progress.converged = progress.energy_j.is_finite()
+            && gradient.iter().all(|v| v.is_finite())
+            && progress.residual_n <= self.solver.tolerance_n;
         let reactions: BTreeMap<_, _> = load
             .pins
             .iter()
@@ -128,7 +141,7 @@ impl System {
         let skin_reaction = load.fixed_controls.iter().map(|&i| gradient[n + i]).sum::<DVec3>();
         let report = json!({
             "reactions_n": reactions, "skin_reaction_n": skin_reaction.to_array(),
-            "geometry": geometry,
+            "geometry": geometry, "cuda":device,
             "progress": progress, "blocks": blocks, "state": vectors(x),
             "skin_m": vectors(p), "anchors_m": vectors(base),
             "contact_gaps_m": gaps, "patch_offsets_m": patches, "mass_kg": mass.iter().sum::<f64>()

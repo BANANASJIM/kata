@@ -1,5 +1,7 @@
+use super::{Shell, Tet};
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::VecDeque;
 
 #[derive(Deserialize)]
@@ -20,6 +22,46 @@ pub struct Progress {
     pub increment_m: f64,
     pub energy_j: f64,
     pub decrease_j: f64,
+}
+
+pub(super) struct Problem<'a> {
+    pub settings: &'a Settings,
+    pub rest: &'a [DVec3],
+    pub fixed: &'a [bool],
+    pub mass: &'a [f64],
+    pub gravity: DVec3,
+    pub scale: &'a [f64],
+    pub cells: &'a [Tet],
+    pub shell: &'a Shell<'a>,
+}
+
+impl Problem<'_> {
+    pub fn minimize(
+        &self,
+        x: &mut [DVec3],
+        bonded: bool,
+        potential: impl Fn(&[DVec3], &mut [DVec3]) -> f64,
+    ) -> Result<(Progress, Value), String> {
+        if bonded
+            && self.shell.skin.contacts.is_empty()
+            && let Some(path) = std::env::var_os("KATA_TISSUE_CUDA")
+        {
+            return self.solve(&path, x);
+        }
+        let evaluate = |state: &[DVec3], g: &mut [DVec3]| {
+            let energy = potential(state, g);
+            for (v, &pin) in g.iter_mut().zip(self.fixed) {
+                if pin {
+                    *v = DVec3::ZERO;
+                }
+            }
+            energy
+        };
+        let progress = minimize(self.settings, x, self.scale, evaluate, |a, b| {
+            self.cells.iter().all(|t| t.positive_path(a, b))
+        })?;
+        Ok((progress, Value::Null))
+    }
 }
 
 fn dot(a: &[DVec3], b: &[DVec3]) -> f64 {
@@ -75,13 +117,6 @@ pub fn minimize(
     evaluate: impl Fn(&[DVec3], &mut [DVec3]) -> f64,
     valid: impl Fn(&[DVec3], &[DVec3]) -> bool,
 ) -> Result<Progress, String> {
-    if settings.tolerance_n <= 0.
-        || settings.history == 0
-        || !(0.0..1.).contains(&settings.armijo)
-        || !(0.0..=1.).contains(&settings.barrier)
-    {
-        return Err("use positive force tolerance and history, Armijo in [0,1) and barrier in [0,1]".into());
-    }
     let mut g = vec![DVec3::ZERO; x.len()];
     let energy_j = evaluate(x, &mut g);
     if !energy_j.is_finite() || g.iter().any(|v| !v.is_finite()) {
@@ -149,4 +184,15 @@ pub fn minimize(
     }
     progress.converged = progress.residual_n <= settings.tolerance_n;
     Ok(progress)
+}
+
+pub fn validate(settings: &Settings) -> Result<(), String> {
+    if settings.tolerance_n <= 0.
+        || settings.history == 0
+        || !(0.0..1.).contains(&settings.armijo)
+        || !(0.0..=1.).contains(&settings.barrier)
+    {
+        return Err("use positive force tolerance and history, Armijo in [0,1) and barrier in [0,1]".into());
+    }
+    Ok(())
 }
