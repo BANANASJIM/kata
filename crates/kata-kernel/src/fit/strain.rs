@@ -1,6 +1,10 @@
 //! Coupled fitting with a penalty on the surface gradient of positional error.
-use super::fit;
-use glam::{DVec3, Mat4, Vec3};
+use super::{
+    Target,
+    bend::{Bending, Bends, Sample},
+    fit,
+};
+use glam::{DMat3, DVec3, Vec3};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -13,10 +17,14 @@ pub struct Strain {
     pub target: f64,
     pub ratio: [f64; 2],
     pub passes: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bending: Option<Bending>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seed: Option<Vec<String>>,
 }
 
 pub struct Training<'a> {
-    pub samples: Vec<(&'a [[f32; 3]], &'a [Mat4])>,
+    pub samples: Vec<Sample<'a>>,
     pub candidates: &'a [u16],
     pub prior_m: f64,
     pub limit: usize,
@@ -57,8 +65,8 @@ impl Metric {
 }
 
 struct Frame<'a> {
-    transforms: &'a [Mat4],
-    target: &'a [[f32; 3]],
+    sample: &'a Sample<'a>,
+    gradients: Vec<[DVec3; 4]>,
     errors: Vec<DVec3>,
     metrics: Vec<Metric>,
 }
@@ -71,9 +79,9 @@ struct Corner {
 impl Frame<'_> {
     // With neighbouring residuals fixed, the local gradient penalty just
     // shifts the target and changes this sample's least-squares weight.
-    fn adjusted(&self, i: usize, star: &[Corner]) -> (Vec3, &[Mat4], f64) {
+    fn adjusted(&self, i: usize, star: &[Corner], bends: &Bends) -> Target<'_> {
         let mut sum = DVec3::ZERO;
-        let mut weight = 1.;
+        let mut weight = 0.;
         for corner in star {
             let m = &self.metrics[corner.face];
             for (j, opposite) in corner.across {
@@ -82,11 +90,11 @@ impl Frame<'_> {
                 weight += w;
             }
         }
-        (
-            (point(self.target[i]) + sum / weight).as_vec3(),
-            self.transforms,
-            weight,
-        )
+        let mut target = self.sample.target(i);
+        target.matrix += weight * DMat3::IDENTITY;
+        target.rhs = sum;
+        bends.adjust(i, &self.gradients, &self.errors, &mut target);
+        target
     }
 }
 
@@ -127,8 +135,10 @@ impl Training<'_> {
         }
         let stars = stars(mesh, leaders);
         let mut frames = Vec::new();
-        for &(target, transforms) in &self.samples {
-            let errors = crate::skin_points(mesh, transforms)
+        let bends = Bends::new(mesh, leaders, spec.bending.as_ref())?;
+        for sample in &self.samples {
+            let target = sample.positions;
+            let errors = crate::skin_points(mesh, sample.transforms)
                 .iter()
                 .zip(target)
                 .map(|(&x, &y)| point(x) - point(y))
@@ -139,12 +149,28 @@ impl Training<'_> {
                 .map(|tri| Metric::new(tri.map(|v| point(target[v as usize])), spec.length_m))
                 .collect::<Result<_, _>>()?;
             frames.push(Frame {
-                transforms,
-                target,
+                sample,
+                gradients: bends.gradients(target, spec.bending.as_ref())?,
                 errors,
                 metrics,
             });
         }
+        let order = selected.iter().map(|copies| copies[0]);
+        // Match the independent batches of a parallel sweep. Keep the original
+        // point order for existing gradient-only recipes.
+        let sweep: Vec<_> = if spec.bending.is_some() {
+            crate::graph::colors(stars.len(), order, |i| {
+                stars[i]
+                    .iter()
+                    .flat_map(|c| c.across.map(|(j, _)| j))
+                    .chain(bends.neighbors(i))
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        } else {
+            order.collect()
+        };
         let joints = Arc::make_mut(mesh.joints.as_mut().expect("initial fit"));
         let weights = Arc::make_mut(mesh.weights.as_mut().expect("initial fit"));
         for (round, &passes) in spec.passes.iter().enumerate() {
@@ -156,30 +182,33 @@ impl Training<'_> {
                 }
             }
             for _ in 0..passes {
-                for copies in selected {
-                    let i = copies[0];
+                for &i in &sweep {
                     let x = Vec3::from(mesh.positions[i]);
-                    let targets = frames.iter().map(|f| f.adjusted(i, &stars[i]));
+                    let targets = frames.iter().map(|f| f.adjusted(i, &stars[i], &bends));
                     let reference = prior
                         .joints
                         .iter()
                         .zip(&prior.weights)
                         .flat_map(|(j, w)| j[i].into_iter().zip(w[i]));
                     let row = fit(self.candidates, x, targets, reference, self.prior_m, self.limit)?;
-                    for &id in copies {
-                        joints[id] = row.joints;
-                        weights[id] = row.weights;
-                    }
+                    joints[i] = row.joints;
+                    weights[i] = row.weights;
                     for f in &mut frames {
                         let y = row
                             .joints
                             .into_iter()
                             .zip(row.weights)
-                            .map(|(j, w)| f.transforms[usize::from(j)].transform_point3(x) * w)
+                            .map(|(j, w)| f.sample.transforms[usize::from(j)].transform_point3(x) * w)
                             .sum::<Vec3>();
-                        f.errors[i] = y.as_dvec3() - point(f.target[i]);
+                        f.errors[i] = y.as_dvec3() - point(f.sample.positions[i]);
                     }
                 }
+            }
+        }
+        for copies in selected {
+            for &id in &copies[1..] {
+                joints[id] = joints[copies[0]];
+                weights[id] = weights[copies[0]];
             }
         }
         Ok(())

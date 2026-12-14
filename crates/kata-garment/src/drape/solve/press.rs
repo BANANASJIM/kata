@@ -1,25 +1,13 @@
 //! Press the signed opening angle of each pre-folded crease. Freeze the
 //! angular Jacobian once per implicit step, in the current cloth frame.
 use super::{Assembly, Draft, Limit, Vec3};
+use kata_kernel::hinge::measure;
 
 pub(super) struct Hinge {
     pub(super) ids: [usize; 4],
     pub(super) rest: f32,
     pub(super) weight: f32,
     pub(super) release: f32,
-}
-
-fn measure([a, b, c, d]: [Vec3; 4]) -> Option<(f32, [Vec3; 4])> {
-    let edge = b - a;
-    let axis = edge.try_normalize()?;
-    let left = axis.cross(c - a);
-    let right = (d - a).cross(axis);
-    let (first, second) = (left.try_normalize()?, right.try_normalize()?);
-    let angle = axis.dot(first.cross(second)).atan2(first.dot(second));
-    let dc = -first / left.length();
-    let dd = -second / right.length();
-    let db = -(dc * edge.dot(c - a) + dd * edge.dot(d - a)) / edge.length_squared();
-    Some((angle, [-db - dc - dd, db, dc, dd]))
 }
 
 pub(super) fn build(a: &Assembly, draft: &Draft) -> Vec<Hinge> {
@@ -85,28 +73,6 @@ impl Hinge {
                         .presses
                         .push((g * self.weight, self.weight * error * (g.length_squared() / sum)));
                 }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn signed_angle_derivatives_match_a_rotated_fold() {
-        let p = [Vec3::ONE, Vec3::Z, Vec3::X, Vec3::new(0.3, 1., 0.1)];
-        let (_, grad) = measure(p).expect("regular fold");
-        let h = 0.001;
-        for i in 0..4 {
-            for j in 0..3 {
-                let f = |delta| {
-                    let mut q = p;
-                    q[i][j] += delta;
-                    measure(q).expect("regular fold").0
-                };
-                let diff = (f(h) - f(-h)) / (2. * h);
-                assert!((grad[i][j] - diff).abs() < 0.0002);
             }
         }
     }

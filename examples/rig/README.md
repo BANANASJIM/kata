@@ -52,8 +52,16 @@ Independent point fits can introduce abrupt changes in error across short edges.
 | `target` | Positive dimensionless target for the Frobenius norm of that gradient. |
 | `ratio` | Positive lower and upper bounds spanning one for changes to the squared length. |
 | `passes` | List of positive sweep counts. Each entry defines a batch with fixed penalties. |
+| `seed` | Optional subset of candidate joint names used for the initial point fit. Every sweep searches the full candidate list. |
+| `bending` | Optional object with a positive `length_m` per radian of fold error and nonnegative `normal_weight` for extra positional cost along the solved normal. |
 
 For each solved triangle and sample the fit measures the residual gradient in the triangle's own metric. Degenerate targets are errors. Between batches the squared length is multiplied by the measured norm divided by `target`, subject to `ratio` and length bounds. Within each sweep the fit updates one material point at a time with the current errors of its neighbors. Seam copies move together. Vertices outside a selected region keep their input weights and supply boundary errors. Each sweep repeats the sparse support search. The result can depend on sweep order. Check folds, crossings, normal angles and held-out point errors before accepting a fit.
+
+Use `bending` when neighboring points pick different joints and the resulting creases are absent from the solved surface. Each interior edge contributes the squared first-order change in its signed dihedral angle about that sample. This preserves folds already present in the target. The fit groups independent updates using both face and hinge neighbors. A common `seed` can help adjacent points start on similar influences.
+
+A fit sample can include `importance`, one positive value per vertex in mesh order, identical across seam copies. It scales the squared position and normal-displacement terms together. For example, emphasize the two sides of a narrow contact gap in the poses where it closes. This soft penalty gives no collision guarantee. Omit `importance` when passing samples to `skin_correctives`.
+
+Read `skin_report(...)["bends"]` after export. It pairs opposite uses of a material edge inside the requested region. Each entry has two point IDs, two face indices, a signed reference angle and the exact signed change wrapped at 180 degrees. Open, inconsistently wound and non-manifold edges are skipped. Degenerate measurements are null. Use `p95_abs_deg` for an overview and trace individual `delta_deg` values by `edge_point_ids` across poses to find persistent creases.
 
 ### Correctives
 

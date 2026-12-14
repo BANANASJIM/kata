@@ -4,6 +4,8 @@ pub mod driver;
 pub mod field;
 pub mod fit;
 pub mod fold;
+pub mod graph;
+pub mod hinge;
 pub mod least_squares;
 pub mod resample;
 pub mod skeleton;

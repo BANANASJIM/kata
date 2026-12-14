@@ -9,7 +9,8 @@ pub const SPEC: OpSpec = op(
     "skin_report",
     "Compare post-skin positions to corresponding solved positions. Returns vertex rows, IDs and errors in meters, \
      face indices, principal stretch ratios (major, minor) against the solution and normal angles in degrees. \
-     Undefined measurements are null.",
+     bends gives material edge_point_ids, adjacent faces, reference_deg, signed wrapped delta_deg and \
+     p95_abs_deg on consistently wound interior edges. Undefined measurements are null.",
     &[
         CHARACTER,
         PATH,
@@ -50,6 +51,7 @@ pub fn run_report(args: &Args<'_>) -> Result<Out, Error> {
                 .map(|(a, b)| a.angle_between(b).to_degrees()),
         );
     }
+    let bends = super::bends::report(mesh, &faces, x, y);
     let keys = mesh.point_keys();
     let ids: Vec<_> = vertices.iter().map(|&i| keys[i]).collect();
     let errors: Vec<_> = vertices
@@ -58,6 +60,6 @@ pub fn run_report(args: &Args<'_>) -> Result<Out, Error> {
         .collect();
     Ok(Out::json(
         &json!({"vertices":vertices, "point_ids":ids, "error_m":errors, "p95_m":interpolated_percentile(&errors,95.),
-        "faces":faces,"stretch":stretches, "normal_deg":angles}),
+        "faces":faces,"stretch":stretches, "normal_deg":angles,"bends":bends}),
     ))
 }

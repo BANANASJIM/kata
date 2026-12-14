@@ -188,25 +188,10 @@ const fn order(iter: u32, k: usize, n: usize) -> usize {
 // Both endpoints of a spring and every vertex of a curvature stencil
 // must belong to different batches, including across welded seams.
 fn colors(nodes: &[Node], moving: &[usize]) -> Vec<Vec<usize>> {
-    let mut assigned = vec![usize::MAX; nodes.len()];
-    let mut groups: Vec<Vec<usize>> = vec![];
-    for &i in moving {
+    kata_kernel::graph::colors(nodes.len(), moving.iter().copied(), |i| {
         let node = &nodes[i];
-        let neighbors = node.links.iter().map(|l| l.other).chain(node.bends.iter().map(|b| b.0));
-        let mut used = vec![false; groups.len()];
-        for j in neighbors {
-            if let Some(taken) = used.get_mut(assigned[j]) {
-                *taken = true;
-            }
-        }
-        let color = used.iter().position(|&busy| !busy).unwrap_or(groups.len());
-        if color == groups.len() {
-            groups.push(vec![]);
-        }
-        assigned[i] = color;
-        groups[color].push(i);
-    }
-    groups
+        node.links.iter().map(|l| l.other).chain(node.bends.iter().map(|b| b.0))
+    })
 }
 
 #[derive(Default)]

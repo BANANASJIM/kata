@@ -1,9 +1,18 @@
 //! Restricted simplex regression. Search supports before packing, so dropping a
 //! fifth influence never invalidates the optimum on the surviving four.
+pub mod bend;
 pub mod strain;
 use crate::weights::{self, INFLUENCES, Weights};
-use glam::{DVec3, Mat4, Vec3};
+use glam::{DMat3, DVec3, Mat4, Vec3};
 use nalgebra::{DMatrix, Matrix3, Vector3};
+
+/// The sample cost of residual r is rᵀ matrix r − 2 rhsᵀ r, up to a constant.
+pub struct Target<'a> {
+    pub transforms: &'a [Mat4],
+    pub position: Vec3,
+    pub matrix: DMat3,
+    pub rhs: DVec3,
+}
 
 struct Fit {
     gram: DMatrix<f64>,
@@ -54,7 +63,7 @@ impl Fit {
 pub fn fit<'a>(
     joint_ids: &[u16],
     point: Vec3,
-    samples: impl Iterator<Item = (Vec3, &'a [Mat4], f64)>,
+    samples: impl Iterator<Item = Target<'a>>,
     prior: impl Iterator<Item = (u16, f32)>,
     penalty: f64,
     limit: usize,
@@ -72,13 +81,15 @@ pub fn fit<'a>(
         loss: f64::INFINITY,
     };
     let mut errors = vec![DVec3::ZERO; n];
-    for (target, transforms, weight) in samples {
+    for target in samples {
         for (error, &id) in errors.iter_mut().zip(joint_ids) {
-            *error = (transforms[usize::from(id)].transform_point3(point) - target).as_dvec3();
+            *error = (target.transforms[usize::from(id)].transform_point3(point) - target.position).as_dvec3();
         }
         for (i, u) in errors.iter().enumerate() {
+            let weighted = target.matrix * *u - target.rhs;
+            let linear = target.rhs.dot(*u);
             for (j, &v) in errors.iter().enumerate() {
-                fit.gram[(i, j)] = weight.mul_add(u.dot(v), fit.gram[(i, j)]);
+                fit.gram[(i, j)] += weighted.dot(v) - linear;
             }
         }
     }

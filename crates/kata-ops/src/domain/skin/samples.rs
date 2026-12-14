@@ -18,6 +18,7 @@ pub const FIT: OpSpec = op(
     "skin_fit",
     "Fit convex LBS weights by enumerating supports up to limit within the candidate list. \
      Existing weights supply the prior and remain outside the selected region. \
+     A sample may add importance, positive position weights per vertex. \
      Receipt errors_m gives pointwise packed errors by sample in input order.",
     &[
         CHARACTER,
@@ -40,7 +41,9 @@ pub const FIT: OpSpec = op(
             "strain",
             "Surface-gradient fit {length_m,ceiling_m,target,ratio,passes}. Penalize triangle deformation error \
              with length_m. Between batches of sweeps in passes, multiply the squared penalty by the gradient \
-             norm over target, clamped to ratio [min,max]. Length stays within [length_m,ceiling_m].",
+             norm over target, clamped to ratio [min,max]. Length stays within [length_m,ceiling_m]. \
+             Optional bending {length_m,normal_weight} penalizes signed fold changes and normal displacement. \
+             Optional seed is a subset of joint names for the initial fit.",
         )
         .of(Ty::Object("StrainFit"))
         .optional(),
@@ -73,6 +76,8 @@ pub const CORRECT: OpSpec = op(
 struct Sample {
     pose: Pose,
     positions: Vec<[f32; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    importance: Option<Vec<f64>>,
 }
 
 fn samples(args: &Args<'_>, mesh: &Mesh) -> Result<Vec<Sample>, Error> {
@@ -159,17 +164,34 @@ pub fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .iter()
         .map(|s| crate::pose(tree, &s.pose, None).map(|t| kata_kernel::skinning(&t)))
         .collect::<Result<_, _>>()?;
+    let seed = strain
+        .as_ref()
+        .and_then(|s| s.seed.as_ref())
+        .map(|names| candidates(tree, names))
+        .transpose()?;
+    let bending = strain.as_ref().and_then(|s| s.bending.as_ref());
+    let layout = super::fit::Layout::new(mesh, selection.as_ref());
     let data = Training {
         samples: samples
             .iter()
             .zip(&matrices)
-            .map(|(s, m)| (s.positions.as_slice(), m.as_slice()))
-            .collect(),
+            .map(|(s, m)| {
+                kata_kernel::fit::bend::Sample::new(
+                    mesh,
+                    &s.positions,
+                    m,
+                    s.importance.as_deref(),
+                    bending,
+                    &layout.leaders,
+                )
+            })
+            .collect::<Result<_, _>>()
+            .map_err(input)?,
         candidates: &ids,
         prior_m: prior,
         limit,
     };
-    let mesh = super::fit::weights(mesh, &data, selection.as_ref(), strain.as_ref())?;
+    let mesh = layout.weights(mesh, &data, seed.as_deref(), strain.as_ref())?;
     let errors: Vec<_> = samples
         .iter()
         .zip(matrices)
@@ -202,6 +224,9 @@ pub fn run_correctives(args: &Args<'_>) -> Result<Out, Error> {
         return Err(input("mask needs one coefficient in [0,1] per vertex"));
     }
     for sample in &samples {
+        if sample.importance.is_some() {
+            return Err(input("sample importance applies only to skin_fit"));
+        }
         let name = &sample.pose.name;
         if name.is_empty() || mesh.morphs.iter().any(|(key, _)| key == name) {
             return Err(input(format!("give each corrective a new, nonempty name: {name}")));
