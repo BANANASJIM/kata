@@ -11,8 +11,13 @@ pub fn apply(skeleton: &Skeleton, frames: &mut [(usize, Quat)], spec: &Glide) ->
     let [(root, first), (hinge, second), ..] = frames else {
         return Err("glide needs at least two links".into());
     };
-    if spec.markers.is_empty() || spec.prior_m <= 0. || spec.iterations == 0 {
-        return Err("glide needs markers, positive prior_m and iterations".into());
+    if spec.markers.is_empty()
+        || spec.iterations == 0
+        || spec.prior_m.is_some_and(|r| r <= 0.)
+        || spec.minimum_gap_m.is_some_and(|g| g < 0.)
+        || (spec.prior_m.is_none() && spec.minimum_gap_m.is_none())
+    {
+        return Err("glide needs markers, iterations and a positive prior_m or nonnegative minimum_gap_m".into());
     }
     if spec.indices.is_empty()
         || spec
@@ -26,7 +31,10 @@ pub fn apply(skeleton: &Skeleton, frames: &mut [(usize, Quat)], spec: &Glide) ->
     let pivots = joint_positions(skeleton);
     let origin = pivots[*root];
     let arm = *first * (pivots[*hinge] - origin);
-    let mut points = vec![origin.extend(spec.prior_m).to_array(), arm.extend(0.).to_array()];
+    let mut points = vec![
+        origin.extend(spec.prior_m.unwrap_or_default()).to_array(),
+        arm.extend(spec.minimum_gap_m.unwrap_or(-1.)).to_array(),
+    ];
     for &p in &spec.markers {
         let marker = Vec3::from(p);
         points.push(marker.extend(0.).to_array());
@@ -44,7 +52,7 @@ fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
         .get_or_init(|| {
             Program::new(
                 &[kata_lib::project::TRIANGLE_WGSL, include_str!("glide.wgsl")],
-                &["scan", "step_rotations", "bind_clearance"],
+                &["scan", "step_rotations", "bind_clearance", "project"],
             )
         })
         .as_ref()
@@ -55,6 +63,12 @@ fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
         .iter()
         .map(|t| t.map(|v| Vec3::from(spec.positions[v as usize]).extend(0.).to_array()))
         .collect();
+    if !triangles.iter().any(|&[a, b, c]| {
+        let [a, b, c] = [a, b, c].map(|v| Vec3::from_slice(&v));
+        (b - a).cross(c - a).length_squared() > 0.
+    }) {
+        return Err("glide needs a nondegenerate support triangle".into());
+    }
     let surface = ctx.upload(&triangles)?;
     let input = ctx.upload(points)?;
     let state = ctx.upload(&[Quat::IDENTITY.to_array(), Quat::IDENTITY.to_array(), [0.; 4]])?;
@@ -64,12 +78,27 @@ fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
     let count = spec.markers.len() * gpu::LANES as usize;
     let rest = program.bind("bind_clearance", count, &[bindings[0], bindings[3], bindings[4]]);
     ctx.run(&[rest], 1);
-    let scan = program.bind("scan", count, &bindings);
-    let step = program.bind("step_rotations", 1, &bindings[..4]);
-    ctx.run(&[scan, step], spec.iterations);
+    let mut passes = Vec::new();
+    if spec.prior_m.is_some() {
+        passes.push("step_rotations");
+    }
+    if spec.minimum_gap_m.is_some() {
+        passes.push("project");
+    }
+    for pass in passes {
+        let scan = program.bind("scan", count, &bindings);
+        let step = program.bind(pass, 1, &bindings[..4]);
+        ctx.run(&[scan, step], spec.iterations);
+    }
     let result = ctx.read::<[f32; 4]>(&state)?;
     if result[2][0] != 0. {
         return Err("glide marker lies on the support surface".into());
+    }
+    if result[2][1] != 0. {
+        return Err("glide needs outward winding and markers outside the support at bind".into());
+    }
+    if result[2][2] != 0. {
+        return Err("glide contact cannot move along the normal by rotating either link".into());
     }
     Ok([result[0], result[1]].map(Quat::from_array))
 }

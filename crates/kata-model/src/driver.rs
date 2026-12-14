@@ -60,6 +60,9 @@ pub struct Glide {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<[u32; 3]>,
     pub markers: Vec<[f32; 3]>,
-    pub prior_m: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_m: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimum_gap_m: Option<f32>,
     pub iterations: usize,
 }

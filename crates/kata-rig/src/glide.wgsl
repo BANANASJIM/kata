@@ -26,16 +26,26 @@ var<workgroup> best:array<vec4f,LANES>;
 fn closest(p:vec3f,lane:u32)->vec4f{
     var hit=vec4f(0.,0.,0.,3.4e38);
     for(var i=lane;i<arrayLength(&surface);i+=LANES){
-        let d=p-nearest(p,surface[i]);
-        if(dot(d,d)<hit.w){hit=vec4f(d,dot(d,d));}
+        let tri=surface[i];
+        let d=p-nearest(p,tri);
+        let r2=dot(d,d);
+        if(r2<abs(hit.w)){
+            let normal=cross(tri.b.xyz-tri.a.xyz,tri.c.xyz-tri.a.xyz);
+            if(dot(normal,normal)==0.){continue;}
+            let inside=points[1].w>=0. && dot(normal,d)<0.;
+            hit=vec4f(select(d,normalize(normal),r2==0.),select(r2,-r2,inside));
+        }
     }
     best[lane]=hit;
     for(var n=LANES/2u;n>0u;n/=2u){
         workgroupBarrier();
-        if(lane<n && best[lane+n].w<best[lane].w){best[lane]=best[lane+n];}
+        if(lane<n && abs(best[lane+n].w)<abs(best[lane].w)){best[lane]=best[lane+n];}
     }
     workgroupBarrier();
-    return best[0];
+    let q=best[0];
+    let gap=sign(q.w)*sqrt(abs(q.w));
+    if(gap==0.){return q;}
+    return vec4f(q.xyz/gap,gap);
 }
 
 @compute @workgroup_size(LANES)
@@ -45,7 +55,7 @@ fn scan(@builtin(workgroup_id) g:vec3u,@builtin(num_workgroups) size:vec3u,@buil
     let a=rotate(corrections[0],points[1].xyz);
     let b=rotate(corrections[1],points[2u*i+3u].xyz);
     let d=closest(points[0].xyz+a+b,lane);
-    if(lane==0u){contacts[i]=vec4f(d.xyz,sqrt(d.w));}
+    if(lane==0u){contacts[i]=d;}
 }
 
 @compute @workgroup_size(LANES)
@@ -53,7 +63,7 @@ fn bind_clearance(@builtin(workgroup_id) g:vec3u,@builtin(num_workgroups) size:v
     let i=g.x+g.y*size.x;
     if(i>=arrayLength(&gaps)){return;}
     let d=closest(points[2u*i+2u].xyz,lane);
-    if(lane==0u){gaps[i]=sqrt(d.w);}
+    if(lane==0u){gaps[i]=d.w;}
 }
 
 // The two rigid links share a closed pivot. Only their normal clearance
@@ -68,8 +78,8 @@ fn step_rotations(){
     for(var i=0u;i<arrayLength(&gaps);i++){
         let b=rotate(corrections[1],points[2u*i+3u].xyz);
         let d=contacts[i];
-        if(d.w==0.){corrections[2].x=1.;return;}
-        let n=d.xyz/d.w;
+        if(d.w==0. && points[1].w<0.){corrections[2].x=1.;return;}
+        let n=d.xyz;
         let u=cross(a,n);
         let v=cross(b,n);
         let rhs=gaps[i]-d.w+dot(u,x)+dot(v,y);
@@ -88,4 +98,31 @@ fn step_rotations(){
     }
     corrections[0]=correct(corrections[0],vec3f(m[6],m[13],m[20])-x);
     corrections[1]=correct(corrections[1],vec3f(m[27],m[34],m[41])-y);
+}
+
+// Switching a single active marker can jump the blade between frames.
+// Blend the normal projections over the patch, weighted by violation
+// and rotational mobility. Rescan after each step to allow sliding.
+@compute @workgroup_size(1)
+fn project(){
+    let a=rotate(corrections[0],points[1].xyz);
+    var du=vec3f(0.);
+    var dv=vec3f(0.);
+    var weight=0.;
+    for(var i=0u;i<arrayLength(&gaps);i++){
+        if(gaps[i]<0.){corrections[2].y=1.;return;}
+        let depth=min(gaps[i],points[1].w)-contacts[i].w;
+        if(depth<=0.){continue;}
+        let n=contacts[i].xyz;
+        let u=cross(a,n);
+        let v=cross(rotate(corrections[1],points[2u*i+3u].xyz),n);
+        let mobility=dot(u,u)+dot(v,v);
+        if(mobility==0.){corrections[2].z=1.;return;}
+        du+=u*depth*depth;
+        dv+=v*depth*depth;
+        weight+=depth*mobility;
+    }
+    if(weight==0.){return;}
+    corrections[0]=correct(corrections[0],du/weight);
+    corrections[1]=correct(corrections[1],dv/weight);
 }

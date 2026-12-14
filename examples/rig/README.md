@@ -27,7 +27,12 @@ Each link stores three axes in the model's rest frame and unwrapped angle triple
 
 Add `glide` to a coupling to let its first two links adjust while later links retain their requested total rotations. Supply a fixed support mesh with triangle `indices` and `positions`, and a list of `markers` attached to the second link. Both positions and markers are in bind model space in metres. For a shoulder, use the thorax and landmarks on the medial edge of the scapula.
 
-The solver takes `iterations` Gauss–Newton steps. It penalizes changes in unsigned closest distance from each marker to the surface, plus squared angular corrections from the sampled frames scaled by `prior_m` squared. This positive scale is in metres per radian. Increasing it favors the motion measurements. Recalibrate it when changing marker count or model scale. Only rotations change, so pivots stay connected. Keep markers off the surface where the unsigned normal is undefined. Inspect the remaining blade, mesh boundaries and crossings separately. This soft guide cannot enforce nonpenetration.
+Choose one or both terms. Each runs for `iterations` steps on the GPU. Both adjust rotations only, so pivots stay connected.
+
+- `prior_m` tracks each marker's bind clearance by Gauss–Newton fitting, with an angular penalty scaled by `prior_m` squared. This positive scale is in metres per radian. Increasing it favors the motion measurements. Recalibrate it when changing marker count or model scale. Used alone, this term measures unsigned distances and needs markers off the surface.
+- `minimum_gap_m` blends normal corrections across violating markers after any tracking pass, weighting each by penetration depth and rotational mobility. Use a consistently outward-wound surface and markers on or outside it at bind. The closest face gives the sign. Each marker keeps a lower bound of the smaller of its bind clearance and the requested nonnegative gap. Omit `prior_m` for frictionless contact with free separation. For a shoulder sample the entire costal side of the blade.
+
+Check remaining clearances and triangle crossings separately. Projection only sees the supplied markers, can run out of iterations and uses local winding, which can give ambiguous signs near sharp edges and open boundaries.
 
 ## Skinning and editing
 

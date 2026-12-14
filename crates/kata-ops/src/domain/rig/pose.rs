@@ -6,8 +6,10 @@ pub const SPEC: OpSpec = op(
     "Resolve two-axis controls from character.relations.couplings into a pose for pose(). Each control has \
      bind [u,v], increasing grid [us,vs], and a chain of {joint,axes,angles}. Supply three ordered model axes \
      and angle triples in degrees, u varying fastest. Frames are absolute relative to the chain base. \
-     Optional glide {positions,indices,markers,prior_m,iterations} adjusts the first two frames to track \
-     bind distances from second-link markers to a fixed triangle surface (model space, metres). \
+     Optional glide {positions,indices,markers,iterations,prior_m?,minimum_gap_m?} adjusts the first two frames. \
+     prior_m tracks bind distances from second-link markers to a fixed triangle surface (model space, metres). \
+     minimum_gap_m uses outward winding and projects close markers out, up to their bind gap. It also works \
+     alone for free separation and tangential sliding. Check remaining intersections after the iteration budget. \
      Optional shapes [{part,grid,keys}] blend morph names (null for zero). Out-of-grid inputs are errors.",
     &[
         CHARACTER,

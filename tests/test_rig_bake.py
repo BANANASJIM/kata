@@ -151,15 +151,13 @@ def test_shoulder_rule_raises_the_socket_and_changes_plane() -> None:
         )
 
 
-def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
+def support_rig() -> kata.Character:
     c = coupled()
     relations = c.relations
     rule = relations["couplings"]["lift"]
     links = rule["chain"]
     links[1]["joint"] = "UpperArm.L"
     links.append({**links[1], "joint": "LowerArm.L"})
-    control = {"lift": (1, 0)}
-    free = c.with_relations(relations)
     rule["glide"] = {
         "positions": [[-1, 0, -1], [-1, 4, -1], [-1, 2, 2]],
         "indices": [[0, 1, 2]],
@@ -167,6 +165,17 @@ def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
         "prior_m": 0.1,
         "iterations": 10,
     }
+    return c.with_relations(relations)
+
+
+def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
+    c = support_rig()
+    relations = c.relations
+    rule = relations["couplings"]["lift"]
+    control = {"lift": (1, 0)}
+    unguided = c.relations
+    del unguided["couplings"]["lift"]["glide"]
+    free = c.with_relations(unguided)
     file = tmp_path / "glide.glb"
     c.with_relations(relations).save(file)
     guided, _ = kata.load(file)
@@ -188,6 +197,58 @@ def test_glide_tracks_clearance_and_keeps_distal_turn(tmp_path: Path) -> None:
     rule["glide"]["prior_m"] = 0
     with pytest.raises(ValueError, match="prior_m"):
         kata.rig_pose(c.with_relations(relations), control)
+
+
+def test_contact_projects_only_while_closing(tmp_path: Path) -> None:
+    c = support_rig()
+    relations = c.relations
+    guide = relations["couplings"]["lift"]["glide"]
+    del guide["prior_m"]
+    guide["minimum_gap_m"] = 0.05
+    control = {"lift": (1, 0)}
+    far = c.with_relations(relations)
+    free = c.relations
+    del free["couplings"]["lift"]["glide"]
+    raw = c.with_relations(free)
+    assert kata.rig_pose(far, control) == kata.rig_pose(raw, control)
+    before = kata.world_matrices(kata.pose(raw, kata.rig_pose(raw, control)))
+
+    for point in guide["positions"]:
+        point[0] = 0.5
+    file = tmp_path / "contact.glb"
+    c.with_relations(relations).save(file)
+    guided, _ = kata.load(file)
+    after = kata.world_matrices(kata.pose(guided, kata.rig_pose(guided, control)))
+    marker = [0.5, 0, 0, 1]
+    assert before[4, 0] @ marker < 0.5
+    assert 0.55 - 1e-6 <= after[4, 0] @ marker < 0.7
+    assert after[4, 1] @ marker > 1.6
+    np.testing.assert_allclose(after[5, :3, :3], before[5, :3, :3], atol=1e-6)
+    bind = kata.pose(guided, kata.rig_pose(guided, {"lift": (0, 0)}))
+    np.testing.assert_allclose(kata.world_matrices(bind), kata.world_matrices(c), atol=1e-6)
+
+    guide["indices"] = [[0, 2, 1]]
+    with pytest.raises(ValueError, match="outward winding"):
+        kata.rig_pose(c.with_relations(relations), control)
+    guide["minimum_gap_m"] = -1
+    with pytest.raises(ValueError, match="minimum_gap_m"):
+        kata.rig_pose(c.with_relations(relations), control)
+
+
+def test_contact_patch_does_not_twist_on_tied_markers() -> None:
+    c = support_rig()
+    relations = c.relations
+    guide = relations["couplings"]["lift"]["glide"]
+    guide.update(markers=[[0.7, 1.6, -0.2], [0.7, 1.6, 0.2]], minimum_gap_m=0.05)
+    del guide["prior_m"]
+    for point in guide["positions"]:
+        point[0] = 0.5
+    for _ in range(2):
+        rig = c.with_relations(relations)
+        frame = kata.world_matrices(kata.pose(rig, kata.rig_pose(rig, {"lift": (1, 0)})))[4]
+        assert frame[0] @ [0.5, 0, 0, 1] >= 0.55 - 1e-6
+        np.testing.assert_allclose(frame[:3, 2], [0, 0, 1], atol=1e-6)
+        guide["markers"].reverse()
 
 
 def test_adaptive_fit_preserves_relative_deformation_and_replays() -> None:
