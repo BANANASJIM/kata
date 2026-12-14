@@ -81,13 +81,20 @@ def test_signed_depth_anchor_and_paired_progress(reference: face_gap.Face, tmp_p
         assert "A &amp; &lt;B&gt;" in svg
 
 
-def test_island_keeps_original_face_indices(reference: face_gap.Face) -> None:
+@pytest.mark.parametrize("caged", [False, True])
+def test_island_keeps_original_face_indices(reference: face_gap.Face, *, caged: bool) -> None:
     part = face().part("head.face")
     other = np.array([[-1, -1, -1], [0, -1, -1], [0, 0, -1]])
     positions = np.vstack((part.positions, other))
     indices = np.vstack([len(part.positions) + np.arange(3), part.indices])
-    imported = kata.Character().with_part("skin", kata.Part(positions, indices))
+    mesh = kata.Part(positions, indices)
+    if caged:
+        sizes = [3] + [4] * (len(part.indices) // 2)
+        mesh = mesh.replace(polygon_sizes=sizes, point_ids=np.arange(len(positions)))
+    imported = kata.Character().with_part("skin", mesh)
     skin = face_gap.sample(imported, parts=["skin"], largest=True)
+    if caged:
+        np.testing.assert_array_equal(imported.part("skin").polygon_sizes, sizes)
     assert len(skin.source_faces["skin"]) == len(part.indices)
     probe = face_gap.compare(skin, reference).at(0.35, 0.6)
     assert probe["candidate"]["anchor"]["face"] == probe["reference"]["anchor"]["face"] + 1

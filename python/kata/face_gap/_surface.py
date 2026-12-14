@@ -45,7 +45,8 @@ def _isolate(character: kata.Character, path: str) -> tuple[kata.Character, NDAr
     faces = _largest(part.indices)
     lookup = {int(source): i for i, source in enumerate(faces)}
     marks = {k: (lookup[i], w) for k, (i, w) in part.landmarks.items() if i in lookup}
-    mesh = part.replace(indices=part.indices[faces], landmarks=marks, regions={})
+    # Only this temporary triangle subset loses the original polygon grouping.
+    mesh = part.replace(indices=part.indices[faces], polygon_sizes=None, landmarks=marks, regions={})
     return character.with_part(path, mesh), faces
 
 
