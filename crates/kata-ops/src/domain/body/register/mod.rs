@@ -31,10 +31,14 @@ pub const SPEC: OpSpec = op(
             "fit",
             "{probe_m: positive central-difference distance, pairs: [{source: XYZ, target: XYZ}] and/or \
              rings: [{center_m: XYZ, side_m: XYZ, depth_m: XYZ, sides: int, optional controls: \
-             {name: [side shift, depth shift, side radius change, depth radius change]}}], \
+             {name: [side shift, depth shift, side radius change, depth radius change]}, optional \
+             radial_mm: {name: [gain,...]}}], \
              ring vectors are independent semi-axes in metres. Ring controls are mm per coefficient \
              along the unit axes. Each ring appends its centre then at least three rim sites from side \
-             towards depth after the explicit pairs. Provide distinct sites. The fit also accepts \
+             towards depth after the explicit pairs. Each radial_mm profile adds rim displacement \
+             along the unit centre-to-rim direction, in mm per coefficient. Give at least three \
+             periodic cubic B-spline poles in rim order, starting at side, without repeating the seam. \
+             The centre stays fixed under this contribution. Provide distinct sites. The fit also accepts \
              paths: {name: [XYZ,...]}, anchors: {name: XYZ or {point_id: u64}}, \
              turns: [{name, pivot_m: XYZ, axis: XYZ, weights: [[pair index, angle multiplier], ...]}], \
              controls: {name: [[zero-based pair index, offset XYZ in metres], ...]}, \

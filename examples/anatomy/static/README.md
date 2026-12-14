@@ -135,6 +135,16 @@ response, report = kata.anatomy_basis(fit, points, ["width", "pad"])
 
 A unit of width moves each side out by half a millimetre. A unit of pad moves the positive depth pole out by one millimetre while leaving the opposite pole in place. These are site displacements. Check clearance between sites and across nearby fingers. The support radius controls how far changes extend, and too little overlap can leave visible ridges.
 
+To change one part of the circumference while holding the centre, add a periodic radial profile. Each list supplies at least three cubic B-spline gains in millimetres per coefficient, starting at the side vector and turning toward depth. Omit the repeated seam pole. The sampling density of the rim is independent of the number of gains.
+
+```python
+profile = {**ring, "radial_mm": {"ridge": [0, 3, 0, 0]}}
+fit = dict(rings=[profile], support_m=support, probe_m=probe)
+skin = kata.anatomy_warp(character, path, fit, values={"ridge": height})
+```
+
+For a unit coefficient the profile adds 2 mm at a site on the positive depth axis, 0.5 mm at either side and zero on the opposite depth axis. Each site moves along its own centre-to-rim direction. Use `surface_basis` with a periodic first axis to inspect intermediate gains. A shared name in `controls` and `radial_mm` adds the two displacements. Check several longitudinal silhouettes as well as the section area to detect abrupt transitions between neighbouring profiles.
+
 When mixed with explicit pairs, each ring contributes its centre followed by its rim in order after those pairs. The first rim point is at the side vector, and the angle increases toward depth. The recipe stores the original ring declarations. Revise named values individually or replace the `rings` array. To change skin and nails without changing bone size, leave those coefficients zero on the atlas and override just the fitted names on the skin follower. An explicit zero override also masks later changes on its driver.
 
 ### Relax skin over registered paths
