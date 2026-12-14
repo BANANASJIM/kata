@@ -11,7 +11,7 @@ use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, Mesh, OpSpec, PartTree, Ty};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, bundled, input, modeling::stamp, part};
+use crate::{Edit, Error, Receipt, bundled, input, part, source::stamp};
 use design::{Base, Design, Layer, Standard};
 use envelope::Surface;
 
