@@ -142,7 +142,11 @@ def test_symmetric_sections_keep_distant_landmarks_stationary() -> None:
     basis, _ = kata.anatomy_basis(trial, points, ["width"])
     np.testing.assert_allclose(basis[:, :, 0], points, atol=1e-6)
     np.testing.assert_allclose(basis[: len(rings), :, 1], rings * [1, 0, 0], atol=1e-6)
-    edit = kata.anatomy_register(atlas(), "bones", trial, values={"width": 0.2})
+    targets = points.copy()
+    targets[: len(rings), 0] *= 1.2
+    solution = kata.anatomy_estimate(trial, points, targets, {"width": 0.001})
+    assert solution["values"]["width"] == pytest.approx(0.2, abs=1e-6)
+    edit = kata.anatomy_register(atlas(), "bones", trial, values=solution["values"])
     np.testing.assert_allclose(edit.part("bones").positions, POINTS, atol=1e-6)
     np.testing.assert_allclose(edit.receipt["registration"]["residual_m"], 0, atol=1e-6)
 

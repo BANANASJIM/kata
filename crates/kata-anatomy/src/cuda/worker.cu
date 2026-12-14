@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
             if (job == "spline")
                 fit_spline(handle);
             else
-                registration_basis(handle, job == "estimate");
+                registration_basis(handle, job == "estimate", device.l2CacheSize);
             cublasDestroy(handle);
         } else
             throw std::runtime_error("Unknown anatomy job");
