@@ -13,7 +13,8 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 ## Research from first principles
 
 - For deep research, give independent subagents the goal, context, real constraints and success criteria. Leave the search open across fields. Treat examples as starting points and invite challenges to the current approach.
-- Read primary sources yourself. Try mature tools before rebuilding them. Compare alternatives against the same goal, distinguish reported results from your own tests and identify the experiment most likely to change your recommendation.
+- Use web search for discovery, then fetch and read the original papers, documentation, source code and visual examples. Check the relevant version and assumptions.
+- Try mature libraries and frameworks before writing custom kernels or solvers. Compare alternatives against the same goal, distinguish reported results from your own tests and identify the experiment most likely to change your recommendation.
 
 ## Code rules
 
