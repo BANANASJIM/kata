@@ -15,8 +15,9 @@ const LAYOUT: crate::Param = param(
     "{landmarks: source-frame {name: XYZ}, rules: {landmark: {joint: target joint} | {carry: segment} | {similar: \
      [a, b]}}, segments: ordered [{name, axis: [start, end], side: XYZ or [a, b], kind: rigid|long, optional \
      body_cross, twist: [a, b], pin: landmark, parts: bone part paths}], body: {from: segment names, passes}, \
-     ends: unstretched fraction at each long-bone end, muscles: {part path: {segments, optional origin and \
-     insertion {slide_m, turn_deg}}}, falloff_m, touch_m, limit_m}. Landmark names `mid:a,b` are midpoints",
+     ends: unstretched fraction at each long-bone end, muscles: {part path: {segments, optional attachment_bones: \
+     [bone part, bone part], belly_scale, moves: {attachment bone part: {slide_m, turn_deg}}}}, falloff_m, touch_m, \
+     limit_m}. Landmark names `mid:a,b` are midpoints",
 )
 .of(Ty::Object("StructureLayout"))
 .unit("m");
@@ -30,10 +31,15 @@ pub const ALIGN: OpSpec = op(
     "Align an anatomical atlas's bone parts to target joints and carry its muscle parts with them. Rigid \
      segments (ribcage, pelvis, vertebrae, scapula, hand, foot) rotate and scale uniformly by their axis ratio, or \
      across the axis by the body size with body_cross. Long bones keep their ends at the body size and stretch \
-     only the shaft. Muscles blend the transforms of their segments by distance to the segments' bones; their \
-     origin and insertion can slide along or turn around their segment axis and stay seated on the bone. The \
-     receipt gives body_size, per-segment scales (uniform, cross, joint_to_joint, shaft, twist_deg), joint_error_m, \
-     targets_m and each muscle's origin and insertion bone. pin_offset_m is how far a pin moved its segment. Revise the recorded layout to rerun",
+     only the shaft; a long bone whose ends leave no shaft is invalid_input. Muscles blend the transforms of their \
+     segments by distance to the segments' bones. Each muscle attaches to two bones: its attachment_bones, whose \
+     contacts then follow only their own segment, else the two touched bones farthest apart along it. moves, \
+     keyed by attachment bone, slide an attachment along or turn it around its segment axis, seated on the bone; \
+     slides clamp to limit_m. belly_scale scales the belly's radius at mid-path. The receipt gives body_size, \
+     per-segment scales (uniform, cross, joint_to_joint, shaft, twist_deg, pin_offset_m: how far a pin moved the \
+     segment), targets_m, each muscle's ends (its two attachment bones) and clamped slides {part: {bone: \
+     {requested_m, applied_m}}}. Not replayable: to tune, edit layout or joints and rerun on the original \
+     character",
     &[CHARACTER, LAYOUT, JOINTS],
     &["<parts>/positions", "<parts>/normals", "<parts>/recipe"],
 )
@@ -42,7 +48,8 @@ pub const ALIGN: OpSpec = op(
 
 pub const CHECK: OpSpec = op(
     "structure_check",
-    "Measure an aligned structure against its source: joint_error_m, and per muscle part the attachment drift \
+    "Measure an aligned structure against its source: per muscle part its ends and same_bone (only one bone \
+     touched), the attachment drift \
      (distance of each originally touching vertex to the same bone after aligning: median, p95, max), the \
      volume ratio over the volume its segments imply, vertices deeper than depth_m inside its segments' bones, \
      and vertices outside the closed skin part if given; per bone part its vertices outside the skin; and for \
@@ -69,7 +76,7 @@ fn points(mesh: &Mesh) -> Vec<DVec3> {
     mesh.positions.iter().map(|&p| glam::Vec3::from(p).as_dvec3()).collect()
 }
 
-fn moved(mesh: &Mesh, positions: &[DVec3], params: Value) -> Mesh {
+fn moved(mesh: &Mesh, positions: &[DVec3], path: &str) -> Mesh {
     let mut out = mesh.clone();
     out.positions = positions
         .iter()
@@ -77,9 +84,8 @@ fn moved(mesh: &Mesh, positions: &[DVec3], params: Value) -> Mesh {
         .collect::<Vec<_>>()
         .into();
     out.normals = Some(kata_lib::mesh::vertex_normals(&out.positions, &out.indices));
-    // Keep the input so revise can rewind to it: the atlas parts have no replayable origin.
     crate::recipe::edit::checkpoint(&mut out.recipe, mesh);
-    append(&mut out, ALIGN.name, params);
+    append(&mut out, ALIGN.name, json!({"path": path}));
     out
 }
 
@@ -102,13 +108,12 @@ impl Surfaces<'_> {
 /// A bone part path, its index among the muscle's segments, its surface and its segment axis.
 type Spanned = (String, usize, Arc<Projector>, (DVec3, DVec3));
 
-struct Spans<'a> {
+struct Spans {
     names: Vec<String>,
     bones: Vec<Spanned>,
-    layout: &'a Layout,
 }
 
-fn spans<'a>(layout: &'a Layout, muscle: &st::Muscle, surfaces: &mut Surfaces<'_>) -> Result<Spans<'a>, Error> {
+fn spans(layout: &Layout, muscle: &st::Muscle, surfaces: &mut Surfaces<'_>) -> Result<Spans, Error> {
     let mut bones = Vec::new();
     for (k, name) in muscle.segments.iter().enumerate() {
         let segment = layout
@@ -127,11 +132,10 @@ fn spans<'a>(layout: &'a Layout, muscle: &st::Muscle, surfaces: &mut Surfaces<'_
     Ok(Spans {
         names: muscle.segments.clone(),
         bones,
-        layout,
     })
 }
 
-impl Spans<'_> {
+impl Spans {
     fn bones(&self) -> Vec<Bone<'_>> {
         self.bones
             .iter()
@@ -157,8 +161,49 @@ fn alignment(layout: &Layout, joints: &Landmarks) -> Result<st::Alignment, Error
     .map_err(input)
 }
 
-fn record(layout: &Layout, joints: &Landmarks, path: &str) -> Value {
-    json!({"layout": layout, "joints": joints, "path": path})
+fn attachment(
+    layout: &Layout,
+    muscle: &st::Muscle,
+    path: &str,
+    points: &[DVec3],
+    bones: &[Bone<'_>],
+) -> Result<st::Ends, Error> {
+    st::find_ends(points, bones, layout.touch_m, muscle.attachment_bones.as_ref())
+        .map_err(|e| input(format!("{path}: {e}")))
+}
+
+fn weights(layout: &Layout, muscle: &st::Muscle, span: &Spans, points: &[DVec3], found: &st::Ends) -> Vec<Vec<f64>> {
+    let bones = span.bones();
+    let mut weights = st::weights(points, &bones, span.names.len(), layout.falloff_m);
+    if muscle.attachment_bones.is_some() {
+        found.pin(&bones, &mut weights);
+    }
+    weights
+}
+
+/// Each end's move, limited, and the slides the limit clamped.
+fn limited(
+    layout: &Layout,
+    muscle: &st::Muscle,
+    path: &str,
+    names: [&str; 2],
+) -> Result<([st::Move; 2], BTreeMap<String, Value>), Error> {
+    if let Some(bone) = muscle.moves.keys().find(|b| !names.contains(&b.as_str())) {
+        return Err(input(format!(
+            "{path}: moves name {bone}, which is not one of its ends {names:?}"
+        )));
+    }
+    let moves = names.map(|n| muscle.moves.get(n).copied().unwrap_or_default().limited(layout.limit_m));
+    let clamped = muscle
+        .moves
+        .iter()
+        .filter(|(_, m)| m.limited(layout.limit_m) != **m)
+        .map(|(b, m)| {
+            let applied = m.limited(layout.limit_m).slide_m;
+            (b.clone(), json!({"requested_m": m.slide_m, "applied_m": applied}))
+        })
+        .collect();
+    Ok((moves, clamped))
 }
 
 pub fn align(tree: &PartTree, layout: &Layout, joints: &Landmarks) -> Result<crate::Edit, Error> {
@@ -169,9 +214,7 @@ pub fn align(tree: &PartTree, layout: &Layout, joints: &Landmarks) -> Result<cra
         for path in &segment.parts {
             let mesh = part(tree, path)?;
             let placed: Vec<DVec3> = points(mesh).into_iter().map(|p| t.apply(p)).collect();
-            value
-                .parts
-                .insert(parse(path)?, moved(mesh, &placed, record(layout, joints, path)));
+            value.parts.insert(parse(path)?, moved(mesh, &placed, path));
         }
     }
     let mut surfaces = Surfaces {
@@ -179,33 +222,28 @@ pub fn align(tree: &PartTree, layout: &Layout, joints: &Landmarks) -> Result<cra
         built: BTreeMap::new(),
     };
     let mut ends = BTreeMap::new();
+    let mut clamped = BTreeMap::new();
     for (path, muscle) in &layout.muscles {
         let mesh = part(tree, path)?;
         let span = spans(layout, muscle, &mut surfaces)?;
         let bones = span.bones();
-        let mut source = points(mesh);
-        let found = st::find_ends(&source, &bones, layout.touch_m).map_err(|e| input(format!("{path}: {e}")))?;
-        if muscle.origin != st::Move::default() || muscle.insertion != st::Move::default() {
-            source = st::move_ends(
-                &source,
-                &found,
-                &bones,
-                [muscle.origin, muscle.insertion],
-                layout.limit_m,
-            );
-        }
-        let weights = st::weights(&source, &bones, span.names.len(), layout.falloff_m);
+        let source = points(mesh);
+        let found = attachment(layout, muscle, path, &source, &bones)?;
+        let names = found.bones.map(|b| bones[b].name);
+        let (moves, slides) = limited(layout, muscle, path, names)?;
+        let source = st::move_ends(&source, &found, &bones, moves);
+        let weights = weights(layout, muscle, &span, &source, &found);
         let transforms: Vec<_> = span.names.iter().map(|n| &aligned.transforms[n]).collect();
-        let placed = st::carry(&source, &weights, &transforms);
-        value
-            .parts
-            .insert(parse(path)?, moved(mesh, &placed, record(span.layout, joints, path)));
-        ends.insert(
-            path.clone(),
-            json!({"origin": bones[found.origin].name, "insertion": bones[found.insertion].name}),
-        );
+        let mut placed = st::carry(&source, &weights, &transforms);
+        if let Some(scale) = muscle.belly_scale {
+            st::shape_belly(&mut placed, &found, scale).map_err(|e| input(format!("{path}: {e}")))?;
+        }
+        value.parts.insert(parse(path)?, moved(mesh, &placed, path));
+        ends.insert(path.clone(), names.map(str::to_owned));
+        if !slides.is_empty() {
+            clamped.insert(path.clone(), slides);
+        }
     }
-    let errors = st::joint_errors(&aligned, &layout.landmarks, &layout.segments).map_err(input)?;
     let segments: BTreeMap<_, _> = aligned
         .transforms
         .iter()
@@ -220,9 +258,9 @@ pub fn align(tree: &PartTree, layout: &Layout, joints: &Landmarks) -> Result<cra
     Ok(receipt
         .with("body_size", aligned.body)
         .with("segments", segments)
-        .with("joint_error_m", errors)
         .with("targets_m", aligned.target)
         .with("ends", ends)
+        .with("clamped", clamped)
         .into_edit(value))
 }
 
@@ -267,7 +305,7 @@ pub fn check(
         let bones = span.bones();
         let was = points(part(source, path)?);
         let now = points(part(tree, path)?);
-        let found = st::find_ends(&was, &bones, layout.touch_m).map_err(|e| input(format!("{path}: {e}")))?;
+        let found = attachment(layout, muscle, path, &was, &bones)?;
         let placed = span
             .bones
             .iter()
@@ -282,7 +320,7 @@ pub fn check(
                     .push(distance(&placed[b], now[i]));
             }
         }
-        let weights = st::weights(&was, &bones, span.names.len(), layout.falloff_m);
+        let weights = weights(layout, muscle, &span, &was, &found);
         #[allow(clippy::cast_precision_loss)]
         let expected: f64 = weights
             .iter()
@@ -306,7 +344,8 @@ pub fn check(
         let drift: BTreeMap<_, _> = drift.into_iter().map(|(b, d)| (b, st::spread(d))).collect();
         muscles.insert(
             path.clone(),
-            json!({"drift_m": drift, "volume_ratio": ratio, "inside_bone": inside, "outside_skin": outside,
+            json!({"ends": found.bones.map(|b| bones[b].name), "same_bone": found.bones[0] == found.bones[1],
+                   "drift_m": drift, "volume_ratio": ratio, "inside_bone": inside, "outside_skin": outside,
                    "vertices": now.len()}),
         );
     }
@@ -325,7 +364,6 @@ pub fn check(
     let gaps = gaps(tree, source, layout, thresholds.adjacent_m)?;
     Ok(json!({
         "body_size": aligned.body,
-        "joint_error_m": st::joint_errors(&aligned, &layout.landmarks, &layout.segments).map_err(input)?,
         "muscles": muscles,
         "bones_outside_skin": bones,
         "gaps_m": gaps,

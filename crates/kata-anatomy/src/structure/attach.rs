@@ -1,5 +1,7 @@
-//! Muscle attachment: find a muscle's origin and insertion on its bones, move them along or around their
+//! Muscle attachment: find the two bones a muscle attaches to, move its attachments along or around their
 //! bone, and carry the muscle through the aligned segments so its belly stretches along its path.
+
+use std::collections::BTreeMap;
 
 use glam::{DMat3, DQuat, DVec3};
 use kata_lib::project::Projector;
@@ -16,15 +18,31 @@ pub struct Move {
     pub turn_deg: f64,
 }
 
+impl Move {
+    /// This move with its slide clamped to `limit`.
+    #[must_use]
+    pub const fn limited(self, limit: f64) -> Self {
+        Self {
+            slide_m: self.slide_m.clamp(-limit, limit),
+            ..self
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Muscle {
     /// Segments the muscle spans; their bones attach it and their transforms carry it.
     pub segments: Vec<String>,
+    /// The two bone parts it attaches to; their contacts then follow only their own segment.
     #[serde(default)]
-    pub origin: Move,
+    pub attachment_bones: Option<[String; 2]>,
+    /// Radial factor of the belly at mid-path, tapering to one at both attachments.
     #[serde(default)]
-    pub insertion: Move,
+    pub belly_scale: Option<f64>,
+    /// Attachment moves, keyed by the attachment's bone part.
+    #[serde(default)]
+    pub moves: BTreeMap<String, Move>,
 }
 
 pub struct Bone<'a> {
@@ -35,11 +53,10 @@ pub struct Bone<'a> {
     pub axis: (DVec3, DVec3),
 }
 
-/// Origin and insertion bones (indices into the bones given), the bone each vertex touches, and each
-/// vertex's position along the path from origin (0) to insertion (1).
+/// The two attachment bones (indices into the bones given, lower first; equal when only one is touched), the
+/// bone each vertex touches, and each vertex's position along the path between them (0 to 1).
 pub struct Ends {
-    pub origin: usize,
-    pub insertion: usize,
+    pub bones: [usize; 2],
     pub touching: Vec<Option<usize>>,
     pub along: Vec<f64>,
 }
@@ -64,9 +81,74 @@ fn principal(points: &[DVec3]) -> (DVec3, DVec3) {
     (mean, axis)
 }
 
-/// Vertices within `touch` of a bone attach to the nearest. The two touched bones farthest apart along the
-/// muscle's principal axis are its ends; the one listed first in `bones` is the origin.
-pub fn find_ends(points: &[DVec3], bones: &[Bone<'_>], touch: f64) -> Result<Ends, Error> {
+/// The two touched bones farthest apart along the muscle's principal axis.
+fn extremes(points: &[DVec3], touching: &[Option<usize>], count: usize, touch: f64) -> Result<[usize; 2], Error> {
+    let (mean, axis) = principal(points);
+    let centres: Vec<(usize, f64)> = (0..count)
+        .filter_map(|bone| {
+            let ts: Vec<f64> = points
+                .iter()
+                .zip(touching)
+                .filter(|(_, b)| **b == Some(bone))
+                .map(|(p, _)| (*p - mean).dot(axis))
+                .collect();
+            #[allow(clippy::cast_precision_loss)]
+            (!ts.is_empty()).then(|| (bone, ts.iter().sum::<f64>() / ts.len() as f64))
+        })
+        .collect();
+    let low = centres.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+    let high = centres.iter().max_by(|a, b| a.1.total_cmp(&b.1));
+    match (low, high) {
+        (Some(low), Some(high)) => Ok([low.0, high.0]),
+        _ => Err(Error(format!("the muscle touches none of its bones within {touch} m"))),
+    }
+}
+
+fn named(names: &[String; 2], bones: &[Bone<'_>], touching: &[Option<usize>], touch: f64) -> Result<[usize; 2], Error> {
+    if names[0] == names[1] {
+        return Err(Error(format!("attachment_bones names {} twice", names[0])));
+    }
+    let all: Vec<&str> = bones.iter().map(|b| b.name).collect();
+    let locate = |name: &String| {
+        let bone = bones
+            .iter()
+            .position(|b| b.name == name)
+            .ok_or_else(|| Error(format!("attachment bone {name} is not a bone of its segments: {all:?}")))?;
+        if touching.contains(&Some(bone)) {
+            Ok(bone)
+        } else {
+            Err(Error(format!(
+                "attachment bone {name} does not touch the muscle within {touch} m"
+            )))
+        }
+    };
+    Ok([locate(&names[0])?, locate(&names[1])?])
+}
+
+/// Start, direction and length of the line between the centres of two bones' contacts.
+fn centre_line(points: &[DVec3], touching: &[Option<usize>], [a, b]: [usize; 2]) -> Result<(DVec3, DVec3, f64), Error> {
+    let centre = |bone| {
+        let near: Vec<DVec3> = points
+            .iter()
+            .zip(touching)
+            .filter(|(_, t)| **t == Some(bone))
+            .map(|(p, _)| *p)
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let mean = near.iter().sum::<DVec3>() / near.len() as f64;
+        mean
+    };
+    let start = centre(a);
+    let delta = centre(b) - start;
+    let direction = delta
+        .try_normalize()
+        .ok_or_else(|| Error("the contacts of the two attachment bones share a centre".into()))?;
+    Ok((start, direction, delta.length()))
+}
+
+/// Vertices within `touch` of a bone attach to the nearest. The ends are the `names` bones if given, else the
+/// two touched bones farthest apart along the muscle.
+pub fn find_ends(points: &[DVec3], bones: &[Bone<'_>], touch: f64, names: Option<&[String; 2]>) -> Result<Ends, Error> {
     let touching: Vec<Option<usize>> = points
         .iter()
         .map(|&p| {
@@ -79,60 +161,63 @@ pub fn find_ends(points: &[DVec3], bones: &[Bone<'_>], touch: f64) -> Result<End
                 .map(|(i, _)| i)
         })
         .collect();
-    let (mean, axis) = principal(points);
-    let t: Vec<f64> = points.iter().map(|p| (*p - mean).dot(axis)).collect();
-    let centre = |bone: usize| {
-        let ts: Vec<f64> = touching
+    let mut ends = match names {
+        Some(names) => named(names, bones, &touching, touch)?,
+        None => extremes(points, &touching, bones.len(), touch)?,
+    };
+    ends.sort_unstable();
+    let along = if ends[0] == ends[1] {
+        vec![0.0; points.len()]
+    } else {
+        let (start, direction, length) = centre_line(points, &touching, ends)?;
+        points
             .iter()
-            .zip(&t)
-            .filter(|(b, _)| **b == Some(bone))
-            .map(|(_, &x)| x)
-            .collect();
-        #[allow(clippy::cast_precision_loss)]
-        (!ts.is_empty()).then(|| ts.iter().sum::<f64>() / ts.len() as f64)
+            .zip(&touching)
+            .map(|(&p, &t)| match t {
+                Some(b) if b == ends[0] => 0.0,
+                Some(b) if b == ends[1] => 1.0,
+                _ => ((p - start).dot(direction) / length).clamp(0.0, 1.0),
+            })
+            .collect()
     };
-    let centres: Vec<(usize, f64)> = (0..bones.len()).filter_map(|b| centre(b).map(|c| (b, c))).collect();
-    let low = centres.iter().min_by(|a, b| a.1.total_cmp(&b.1));
-    let high = centres.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-    let (Some(&low), Some(&high)) = (low, high) else {
-        return Err(Error(format!("the muscle touches none of its bones within {touch} m")));
-    };
-    let ((origin, a), (insertion, b)) = if low.0 <= high.0 { (low, high) } else { (high, low) };
-    let along = t
-        .iter()
-        .map(|&x| {
-            if (b - a).abs() > 0.0 {
-                ((x - a) / (b - a)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        })
-        .collect();
     Ok(Ends {
-        origin,
-        insertion,
+        bones: ends,
         touching,
         along,
     })
 }
 
-/// Move the origin and insertion along and around their segment axis.
+impl Ends {
+    /// Make the attachment contacts follow only their own bone's segment.
+    pub fn pin(&self, bones: &[Bone<'_>], weights: &mut [Vec<f64>]) {
+        for (w, &t) in weights.iter_mut().zip(&self.touching) {
+            if let Some(b) = t
+                && self.bones.contains(&b)
+            {
+                w.fill(0.0);
+                w[bones[b].segment] = 1.0;
+            }
+        }
+    }
+}
+
+/// Move each end (`moves` in the order of `ends.bones`) along and around its segment axis.
 ///
 /// Touching vertices are re-seated on the bone at their former offset; each end's mean shift spreads over
-/// the belly by position along the path, so the muscle re-routes and re-stretches. Slides clamp to `limit`.
+/// the belly by position along the path, so the muscle re-routes and re-stretches.
 #[must_use]
-pub fn move_ends(points: &[DVec3], ends: &Ends, bones: &[Bone<'_>], moves: [Move; 2], limit: f64) -> Vec<DVec3> {
+pub fn move_ends(points: &[DVec3], ends: &Ends, bones: &[Bone<'_>], moves: [Move; 2]) -> Vec<DVec3> {
     let mut out = points.to_vec();
     let mut shifts = [DVec3::ZERO; 2];
     let mut seated = Vec::new();
-    for (k, (bone, step)) in [ends.origin, ends.insertion].into_iter().zip(moves).enumerate() {
+    for (k, (bone, step)) in ends.bones.into_iter().zip(moves).enumerate() {
         if step == Move::default() {
             continue;
         }
         let b = &bones[bone];
         let axis = (b.axis.1 - b.axis.0).normalize();
         let turn = DQuat::from_axis_angle(axis, step.turn_deg.to_radians());
-        let slide = step.slide_m.clamp(-limit, limit) * axis;
+        let slide = step.slide_m * axis;
         let mut total = DVec3::ZERO;
         let mut count = 0.0;
         for (i, p) in points.iter().enumerate() {
@@ -155,6 +240,28 @@ pub fn move_ends(points: &[DVec3], ends: &Ends, bones: &[Bone<'_>], moves: [Move
         out[i] = placed;
     }
     out
+}
+
+/// Scale the belly's distance from the line between the attachments by `scale` at mid-path, tapering to one at
+/// both ends. Vertices touching a bone stay put.
+pub fn shape_belly(points: &mut [DVec3], ends: &Ends, scale: f64) -> Result<(), Error> {
+    if scale <= 0.0 {
+        return Err(Error(format!("belly_scale {scale} is not positive")));
+    }
+    if ends.bones[0] == ends.bones[1] {
+        return Err(Error(
+            "belly_scale needs two attachment bones; the muscle touches one".into(),
+        ));
+    }
+    let (start, direction, length) = centre_line(points, &ends.touching, ends.bones)?;
+    for (p, contact) in points.iter_mut().zip(&ends.touching) {
+        if contact.is_none() {
+            let t = ((*p - start).dot(direction) / length).clamp(0.0, 1.0);
+            let radial = (*p - start).reject_from_normalized(direction);
+            *p += radial * (scale - 1.0) * (4.0 * t * (1.0 - t));
+        }
+    }
+    Ok(())
 }
 
 /// Per-vertex weights over `segments` (count), falling by e over `falloff` metres beyond the nearest bone.

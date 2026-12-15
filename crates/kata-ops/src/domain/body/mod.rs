@@ -66,7 +66,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
         drape::REPLAY,
-        crate::recipe::replay::Replay::new(structure::ALIGN.name, crate::recipe::replay::call),
     ],
     ops: &[
         crate::Op::new(SPEC, run_spec),

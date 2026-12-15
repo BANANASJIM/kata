@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
-pub use align::{Alignment, Body, Kind, Landmarks, Rule, Segment, Side, Transform, align, joint_errors, landmark};
-pub use attach::{Bone, Ends, Move, Muscle, carry, find_ends, move_ends, weights};
+pub use align::{Alignment, Body, Kind, Landmarks, Rule, Segment, Side, Transform, align, landmark};
+pub use attach::{Bone, Ends, Move, Muscle, carry, find_ends, move_ends, shape_belly, weights};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

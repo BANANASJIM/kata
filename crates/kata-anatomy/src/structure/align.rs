@@ -181,6 +181,17 @@ pub fn segment_transform(
     } else {
         0.0
     };
+    if long {
+        let cap = ends * ls;
+        let (source_shaft, target_shaft) = (cap.mul_add(-2.0, ls), cap.mul_add(-2.0 * size, lt));
+        if source_shaft <= 0.0 || target_shaft <= 0.0 {
+            return Err(Error(format!(
+                "long bone {}: its ends ({ends} of {ls:.4} m at body size {size:.4}) leave no shaft between joints \
+                 {lt:.4} m apart (source shaft {source_shaft:.4} m, target shaft {target_shaft:.4} m)",
+                segment.name
+            )));
+        }
+    }
     let mut transform = Transform {
         source: rs.to_cols_array_2d(),
         start: p0.to_array(),
@@ -296,25 +307,4 @@ fn resolve(
         }
     }
     Ok(())
-}
-
-/// Largest distance, over unpinned segments whose axis uses a landmark, between where the segment puts it
-/// and its target, in metres.
-pub fn joint_errors(
-    alignment: &Alignment,
-    source: &Landmarks,
-    segments: &[Segment],
-) -> Result<BTreeMap<String, f64>, Error> {
-    let mut out = BTreeMap::new();
-    for segment in segments.iter().filter(|s| s.pin.is_none()) {
-        for key in &segment.axis {
-            if let Some(&target) = alignment.target.get(key) {
-                let placed = alignment.transforms[&segment.name].apply(point(source, key)?);
-                let d = placed.distance(DVec3::from(target));
-                let entry = out.entry(key.clone()).or_insert(0.0f64);
-                *entry = entry.max(d);
-            }
-        }
-    }
-    Ok(out)
 }
