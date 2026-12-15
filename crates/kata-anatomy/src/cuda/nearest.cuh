@@ -30,9 +30,9 @@ struct Candidate {
         take(face, normal, u * (1. - t) + v * t, a * (1. - t) + b * t);
     }
 
-    __device__ void test(Index face, V a, V b, V c, V p) {
+    __device__ void test(Index face, V a, V b, V c, V p, V axis, double min_cos) {
         V u = b - a, v = c - a, n = u.cross(v);
-        if (n.square() == 0.)
+        if (n.square() == 0. || (min_cos > -1. && n.dot(axis) < min_cos * sqrt(n.square())))
             return;
         double y_weight = (p - a).cross(v).dot(n), z_weight = u.cross(p - a).dot(n);
         V w{n.square() - y_weight - z_weight, y_weight, z_weight};
@@ -50,7 +50,7 @@ struct Candidate {
     }
 };
 
-__device__ Candidate search(Tree tree, V p) {
+__device__ Candidate search(Tree tree, V p, V axis, double min_cos) {
     Candidate best{{tree.count, INFINITY, {}, {}}, {}};
     Index node = 1, pending = 0;
     while (true) {
@@ -66,7 +66,7 @@ __device__ Candidate search(Tree tree, V p) {
             Index face = tree.ids[node - tree.base];
             auto tri = tree.mesh.triangles + face * 3;
             auto v = tree.mesh.points;
-            best.test(face, v[tri[0]], v[tri[1]], v[tri[2]], p);
+            best.test(face, v[tri[0]], v[tri[1]], v[tri[2]], p, axis, min_cos);
         }
         if (!pending)
             break;
@@ -85,7 +85,10 @@ __device__ Candidate search(Tree tree, V p) {
 
 void run() {
     Index n = read_one<Index>(), count = read_one<Index>(), size = read_one<Index>();
-    Buffer<V> queries = read_array<V>(size), points = read_array<V>(n);
+    bool filter = read_one<Index>();
+    Buffer<V> queries = read_array<V>(size);
+    double min_cos = filter ? read_one<double>() : -1.;
+    Buffer<V> normals = read_array<V>(filter ? size : 0), points = read_array<V>(n);
     Buffer<Index> triangles = read_array<Index>(count * 3), leaves;
     if (!size || !count)
         return;
@@ -93,8 +96,10 @@ void run() {
     auto tree = rays::build(points, triangles, leaves, boxes);
     Buffer<Candidate> hits(size);
     auto out = ptr(hits);
-    auto q = ptr(queries);
-    each(size, [=] __device__(Index i) { out[i] = search(tree, q[i]); });
+    auto q = ptr(queries), axes = ptr(normals);
+    each(size, [=] __device__(Index i) {
+        out[i] = search(tree, q[i], filter ? axes[i].unit() : V{}, min_cos);
+    });
     rays::write_hits(hits);
 }
 } // namespace nearest

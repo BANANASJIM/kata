@@ -292,6 +292,8 @@ if matched:
 
 Each distance is unsigned. Its gradient points from the query to the measured point, including on edges and corners. At contact the op reports a zero gradient. To measure displacement along a particular direction instead, pass that direction as the gradient of the anchored sample. Revisit correspondences after a move. A small distance alone says nothing about occlusion or whether the selected face belongs to the intended surface.
 
+For oriented samples add `normals=world_normals, min_cos=cosine` to the query. The search skips triangles whose oriented geometric normal falls outside the permitted angle and continues to the closest compatible face. Use consistent winding. A miss produces a null hit in the original row. Count misses alongside distances and check the returned anchors. A distant face with a compatible normal may belong to another digit.
+
 When the same controls move the inner layer, supply its displacement at each matched probe. Use the same control order and units for both fields. A translation shared by both layers then has zero effect on the gap.
 
 ```python

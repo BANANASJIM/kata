@@ -897,7 +897,13 @@ def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) 
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_rays(character: Character, path: str, rays: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_nearest(
-    character: Character, path: str, points: ArrayLike, *, region: str | None = None
+    character: Character,
+    path: str,
+    points: ArrayLike,
+    *,
+    region: str | None = None,
+    normals: ArrayLike | None = None,
+    min_cos: float | None = None,
 ) -> dict[str, Any]: ...
 def surface_visibility(
     character: Character, path: str, faces: ArrayLike, barycentric: ArrayLike, views: Mapping[str, Any]
