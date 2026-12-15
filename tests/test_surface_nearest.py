@@ -40,7 +40,7 @@ def test_nearest_respects_region_order_and_skips_collapsed_triangles() -> None:
         kata.surface_nearest(c, "skin", point, region="missing")
 
 
-def test_nearest_visits_siblings_in_a_padded_tree() -> None:
+def test_nearest_preserves_face_order_for_shuffled_layers_and_ties() -> None:
     n = 79
     origins = np.random.default_rng(9).permutation(n)
     xyz = np.tile(np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]), (n, 1))
@@ -48,9 +48,13 @@ def test_nearest_visits_siblings_in_a_padded_tree() -> None:
     c = kata.Character().with_part("skin", kata.Part(xyz, np.arange(n * 3).reshape(n, 3)))
     queries = np.full((n, 3), 0.25, dtype="f")
     queries[:, 2] += np.arange(n)
-    hits = kata.surface_nearest(c, "skin", queries)["hits"]
-    np.testing.assert_array_equal([h["anchor"]["face"] for h in hits], np.argsort(origins))
-    assert all(h["distance_m"] == 0.25 for h in hits)
+    midpoints = queries[:-1] + np.array([0, 0, 0.25], dtype="f")
+    hits = kata.surface_nearest(c, "skin", np.vstack([queries, midpoints]))["hits"]
+    order = np.argsort(origins)
+    np.testing.assert_array_equal([h["anchor"]["face"] for h in hits[:n]], order)
+    np.testing.assert_array_equal([h["anchor"]["face"] for h in hits[n:]], np.minimum(order[:-1], order[1:]))
+    assert all(h["distance_m"] == 0.25 for h in hits[:n])
+    assert all(h["distance_m"] == 0.5 for h in hits[n:])
 
 
 def test_nearest_searches_beyond_an_opposing_sheet() -> None:

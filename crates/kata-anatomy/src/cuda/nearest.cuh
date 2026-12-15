@@ -2,12 +2,12 @@
 #include "rays.cuh"
 
 namespace nearest {
-using rays::Bounds;
+using spatial::Bounds;
 using rays::Hit;
-using rays::Tree;
+using spatial::Tree;
 
 __device__ double bound(Bounds b, V p) {
-    V a = b.low - p, c = p - b.high;
+    V a = spatial::xyz(b.lower) - p, c = p - spatial::xyz(b.upper);
     V delta{fmax(0., fmax(a.x, c.x)), fmax(0., fmax(a.y, c.y)), fmax(0., fmax(a.z, c.z))};
     return delta.square();
 }
@@ -52,28 +52,15 @@ struct Candidate {
 
 __device__ Candidate search(Tree tree, V p, V axis, double min_cos) {
     Candidate best{{tree.count, INFINITY, {}, {}}, {}};
-    Index node = 1, pending = 0;
-    while (true) {
-        if (node < tree.base) {
-            double a = bound(tree.boxes[2 * node], p), b = bound(tree.boxes[2 * node + 1], p);
-            if (isfinite(fmin(a, b)) && fmin(a, b) <= best.hit.distance) {
-                // Visit the nearer box first. One bit per level records an outstanding sibling.
-                pending = 2 * pending + (isfinite(fmax(a, b)) && fmax(a, b) <= best.hit.distance);
-                node = 2 * node + (b < a);
-                continue;
-            }
-        } else if (node - tree.base < tree.count) {
-            Index face = tree.ids[node - tree.base];
-            auto tri = tree.mesh.triangles + face * 3;
-            auto v = tree.mesh.points;
-            best.test(face, v[tri[0]], v[tri[1]], v[tri[2]], p, axis, min_cos);
-        }
-        if (!pending)
-            break;
-        int levels = __ffsll(pending) - 1;
-        node = (node >> levels) ^ 1;
-        pending = (pending >> levels) ^ 1;
-    }
+    tree.visit([&](Bounds box, double &distance) {
+        distance = bound(box, p);
+        return distance <= best.hit.distance;
+    }, [&](Index face) {
+        auto tri = tree.mesh.triangles + face * 3;
+        auto v = tree.mesh.points;
+        best.test(face, v[tri[0]], v[tri[1]], v[tri[2]], p, axis, min_cos);
+        return best.hit.distance;
+    });
     if (best.hit.face != tree.count) {
         best.hit.normal = best.hit.normal.unit();
         best.hit.distance = sqrt(best.hit.distance);
@@ -89,11 +76,11 @@ void run() {
     Buffer<V> queries = read_array<V>(size);
     double min_cos = filter ? read_one<double>() : -1.;
     Buffer<V> normals = read_array<V>(filter ? size : 0), points = read_array<V>(n);
-    Buffer<Index> triangles = read_array<Index>(count * 3), leaves;
+    Buffer<Index> triangles = read_array<Index>(count * 3);
     if (!size || !count)
         return;
-    Buffer<Bounds> boxes;
-    auto tree = rays::build(points, triangles, leaves, boxes);
+    spatial::SpatialIndex storage(points, triangles);
+    auto tree = storage.tree;
     Buffer<Candidate> hits(size);
     auto out = ptr(hits);
     auto q = ptr(queries), axes = ptr(normals);

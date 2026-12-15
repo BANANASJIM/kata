@@ -18,9 +18,8 @@ void run() {
     Buffer<Index> triangles = read_array<Index>(count * 3);
     if (!size || !views)
         return;
-    Buffer<Index> leaves;
-    Buffer<rays::Bounds> boxes;
-    auto tree = rays::build(points, triangles, leaves, boxes);
+    spatial::SpatialIndex storage(points, triangles);
+    auto tree = storage.tree;
     Buffer<Site> sites(size);
     auto s = ptr(sites);
     auto f = ptr(faces);
@@ -43,7 +42,7 @@ void run() {
             out[i] = UINT32_MAX;
             return;
         }
-        auto hit = tree.nearest({site.position + eye * offset, eye}, site.face);
+        auto hit = rays::nearest(tree, {site.position + eye * offset, eye}, site.face);
         out[i] = hit.face == count ? 0 : uint32_t(hit.face + 1);
     });
     rays::write_hits(codes);

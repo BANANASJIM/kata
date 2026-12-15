@@ -20,10 +20,10 @@ The interior at each interval midpoint uses paired solid crossings, normalized t
 
 ## GPU equilibrium
 
-Bulk atlas registration and equilibrium run on an NVIDIA GPU. Cargo embeds a native worker when nvcc is on PATH. It runs from a temporary executable and requires the CUDA runtime and cuBLAS on the target system. Use a writable, executable TMPDIR. For an external worker, compile the same revision at the repository root and set the override below.
+Bulk atlas registration and equilibrium run on an NVIDIA GPU. Ray, visibility and nearest-surface queries use the [bundled cuBQL headers](../../../crates/kata-anatomy/vendor/README.md) to index triangles. Cargo embeds a native worker when nvcc is on PATH. It runs from a temporary executable and requires the CUDA runtime and cuBLAS on the target system. Use a writable, executable TMPDIR. For an external worker, compile the same revision at the repository root and set the override below.
 
 ```sh
-nvcc -O3 -arch=native --extended-lambda -std=c++17 crates/kata-anatomy/src/cuda/worker.cu -lcublas -o .cache/tissue-cuda
+nvcc -O3 -arch=native --extended-lambda -std=c++17 -Icrates/kata-anatomy/vendor crates/kata-anatomy/src/cuda/worker.cu -lcublas -o .cache/tissue-cuda
 export KATA_TISSUE_CUDA="$PWD/.cache/tissue-cuda"
 ```
 
