@@ -1,6 +1,6 @@
 #pragma once
 #include "sections.cuh"
-#include <thrust/remove.h>
+#include <thrust/copy.h>
 #include <thrust/sort.h>
 
 namespace spans {
@@ -18,8 +18,35 @@ struct Span {
     }
 };
 
+void merge(Buffer<Span> &intervals, Index view, Index count) {
+    thrust::sort(intervals.begin(), intervals.end());
+    Index total = intervals.size();
+    auto data = ptr(intervals);
+    auto first = thrust::counting_iterator<Index>(0);
+    Buffer<Index> prefix(total), ends(total);
+    // A nested interval can end before an earlier one. Keep the first owner of each running maximum.
+    thrust::inclusive_scan_by_key(
+        intervals.begin(), intervals.end(), first, prefix.begin(),
+        [] __device__(const Span &a, const Span &b) -> bool { return a.row == b.row; },
+        [=] __device__(Index a, Index b) -> Index { return data[a].high.at >= data[b].high.at ? a : b; });
+    auto high = ptr(prefix);
+    auto end = thrust::copy_if(first, first + total, ends.begin(), [=] __device__(Index i) -> bool {
+        return data[i].row != count && (i + 1 == total || data[i].row != data[i + 1].row ||
+                                        data[i + 1].low.at > data[high[i]].high.at);
+    });
+    Buffer<Span> merged(end - ends.begin());
+    auto last = ptr(ends);
+    auto out = ptr(merged);
+    each(merged.size(), [=] __device__(Index i) {
+        const Span &head = data[i ? last[i - 1] + 1 : 0];
+        out[i] = {head.row + view * count, head.low, data[high[last[i]]].high};
+    });
+    thrust::host_vector<Span> result = merged;
+    fwrite(result.data(), sizeof(Span), result.size(), stdout);
+}
+
 void sweep(sections::Slice slice, Index view, V axis, Index faces, const Index *start, Buffer<Span> &intervals) {
-    Index total = intervals.size(), count = slice.count;
+    Index count = slice.count;
     auto data = ptr(intervals);
     each(faces, [=] __device__(Index i) {
         if (start[i] == start[i + 1])
@@ -35,34 +62,7 @@ void sweep(sections::Slice slice, Index view, V axis, Index faces, const Index *
             data[start[i] + offset] = {point ? count : row, hits[a], hits[1 - a]};
         });
     });
-    thrust::sort(intervals.begin(), intervals.end());
-    // Only the first thread of each row writes. Row keys stay immutable during the sweep.
-    Buffer<unsigned char> discard(total);
-    auto skip = ptr(discard);
-    each(total, [=] __device__(Index i) {
-        Index row = data[i].row;
-        if (row == count) {
-            skip[i] = 1;
-            return;
-        }
-        if (i && row == data[i - 1].row)
-            return;
-        Index last = i;
-        for (Index j = i + 1; j < total && data[j].row == row; ++j) {
-            if (data[j].low.at > data[last].high.at) {
-                last = j;
-            } else {
-                if (data[j].high.at > data[last].high.at)
-                    data[last].high = data[j].high;
-                skip[j] = 1;
-            }
-        }
-    });
-    auto end = thrust::remove_if(intervals.begin(), intervals.end(), discard.begin(),
-                                 [] __device__(unsigned char flag) { return flag != 0; });
-    each(end - intervals.begin(), [=] __device__(Index i) { data[i].row += view * count; });
-    thrust::host_vector<Span> result(intervals.begin(), end);
-    fwrite(result.data(), sizeof(Span), result.size(), stdout);
+    merge(intervals, view, count);
 }
 
 void measure(sections::Slice slice, Index faces, const Index *start, Index total, const std::vector<V> &axes) {

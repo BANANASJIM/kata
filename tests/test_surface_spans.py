@@ -42,6 +42,17 @@ def test_overlapping_projections_and_unordered_offsets() -> None:
         assert [[e["at_m"] for e in span] for span in rows[i]["spans"]] == [[-1, 3], [4, 6]]
 
 
+def test_nested_intervals_keep_the_first_high_anchor_across_a_long_row() -> None:
+    edges = [(0, 10), *[(1, 2)] * 1024, (3, 10), (9, 12), (11, 12), (16, 17)]
+    points = [[x, y, z] for z, (a, b) in enumerate(edges) for x, y in ((a, 0), (b, 0), (a, -1))]
+    triangles = np.arange(len(points)).reshape(-1, 3)
+    skin = kata.Character().with_part("skin", kata.Part(points, triangles))
+    rows = kata.surface_spans(skin, "skin", PLANE | {"offsets_m": [-0.5, 0]})["rows"]
+    a, b = rows[1]["spans"]
+    assert [(p["at_m"], p["anchor"]["face"]) for p in a] == [(-1, 0), (11, len(edges) - 3)]
+    assert [p["at_m"] for p in b] == [15, 16]
+
+
 def test_region_endpoints_address_the_original_triangles() -> None:
     model = strips()
     part = model.part("skin")

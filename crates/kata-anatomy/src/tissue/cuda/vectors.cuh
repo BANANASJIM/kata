@@ -1,19 +1,18 @@
 #pragma once
 #include "../../cuda/vectors.cuh"
+#include <thrust/binary_search.h>
+#include <thrust/sequence.h>
+#include <thrust/sort.h>
 
 // Each element writes its own corners. Gather in a fixed order to make replay reproducible.
 struct Gather {
     Buffer<Index> starts, slots;
-    Gather(Index n, const std::vector<Index> &keys) {
-        std::vector<Index> rows(n + 1), order(keys.size());
-        for (auto i : keys)
-            ++rows.at(i + 1);
-        for (Index i = 0; i < n; ++i)
-            rows[i + 1] += rows[i];
-        starts = rows;
-        for (Index i = 0; i < keys.size(); ++i)
-            order[rows[keys[i]]++] = i;
-        slots = order;
+    Gather(Index n, const std::vector<Index> &keys) : starts(n + 1), slots(keys.size()) {
+        Buffer<Index> nodes = keys;
+        thrust::sequence(slots.begin(), slots.end(), Index{0});
+        thrust::stable_sort_by_key(nodes.begin(), nodes.end(), slots.begin());
+        auto row = thrust::counting_iterator<Index>(0);
+        thrust::lower_bound(nodes.begin(), nodes.end(), row, row + starts.size(), starts.begin());
     }
     void collect(const V *input, V *out) {
         auto r = ptr(starts), p = ptr(slots);
