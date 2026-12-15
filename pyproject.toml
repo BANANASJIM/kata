@@ -11,6 +11,9 @@ license-files = ["LICENSE", "crates/kata-anatomy/vendor/cuBQL/LICENSE"]
 dependencies = ["numpy>=2"]
 dynamic = ["version"]
 
+[project.scripts]
+kata-board = "kata.board.cli:main"
+
 [tool.maturin]
 manifest-path = "crates/kata-py/Cargo.toml"
 python-source = "python"
