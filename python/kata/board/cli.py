@@ -1,7 +1,7 @@
 import argparse
 from collections.abc import Sequence
 
-from kata.board import server, store
+from kata.board import store
 
 
 def _metric(text: str) -> tuple[str, str]:
@@ -22,10 +22,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     rep.add_argument("--model", help="glb path shown on the card")
     rep.add_argument("--metric", action="append", type=_metric, default=[], metavar="K=V")
     rep.add_argument("--decision", help="what the user must decide; empty string clears it")
-    commands.add_parser("serve", help="serve the board on 127.0.0.1")
+    serve = commands.add_parser("serve", help="serve the board on 127.0.0.1")
+    serve.add_argument("--herdr", action="store_true", help="also discover Herdr panes (read only)")
     args = parser.parse_args(argv)
     if args.command == "serve":
-        server.serve()
+        from kata.board import server  # noqa: PLC0415
+
+        server.serve(discover=args.herdr)
         return 0
     session = store.report(
         id=args.id,

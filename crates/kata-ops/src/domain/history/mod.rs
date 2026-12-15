@@ -218,6 +218,9 @@ pub fn revise_edit(
     if !receipt.warnings.is_empty() {
         inspect(&mut receipt, path);
     }
+    if !exact_preview {
+        crate::board::checkpoint(&value, "revise");
+    }
     Ok(receipt.into_edit(if exact_preview { tree.clone() } else { value }))
 }
 

@@ -1,10 +1,9 @@
+import { mergeVertices } from "./vendor/BufferGeometryUtils.js";
 import * as THREE from "three";
 import { GLTFLoader } from "./vendor/GLTFLoader.js";
 import { OrbitControls } from "./vendor/OrbitControls.js";
 
-// Defaults per name prefix; "skin" turns translucent only when other groups exist.
 const GROUP_STYLE = {
-  skin: { color: 0xf0c8b0, opacity: 0.35 },
   bone: { color: 0xf2ecd4 },
   muscle: { color: 0xb02020 },
 };
@@ -16,10 +15,13 @@ renderer.localClippingEnabled = true;
 document.body.append(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 2.5));
-const sun = new THREE.DirectionalLight(0xffffff, 2);
-sun.position.set(1, 2, 3);
-scene.add(sun);
+scene.background = new THREE.Color(0x242a34);
+scene.add(new THREE.HemisphereLight(0xe4eeff, 0xb2a394, 1.15));
+const keyLight = new THREE.DirectionalLight(0xfff2df, 2.45);
+keyLight.position.set(-3, 5, 3);
+const rim = new THREE.DirectionalLight(0xc3dfff, 2);
+rim.position.set(3, 2, -3);
+scene.add(keyLight, rim);
 
 const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -32,19 +34,46 @@ function resize() {
 addEventListener("resize", resize);
 resize();
 
-const gltf = await new GLTFLoader().loadAsync(new URLSearchParams(location.search).get("src"));
+const params = new URLSearchParams(location.search);
+const preview = params.get("preview") === "1";
+document.getElementById("panel").hidden = preview;
+const gltf = await new GLTFLoader().loadAsync(params.get("src"));
 scene.add(gltf.scene);
 
 const box = new THREE.Box3().setFromObject(gltf.scene);
 const center = box.getCenter(new THREE.Vector3());
-const size = box.getSize(new THREE.Vector3()).length();
+const extent = box.getSize(new THREE.Vector3());
+const size = extent.length();
+const grid = new THREE.GridHelper(size * 3, 40, 0x586270, 0x373f4a);
+grid.position.set(center.x, box.min.y, center.z);
+scene.add(grid);
+const span = Math.max(extent.y, extent.x / camera.aspect);
+const distance = 0.54 * span / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) + extent.z / 2;
+camera.near = size / 1000;
+camera.far = size * 100;
+camera.updateProjectionMatrix();
 controls.target.copy(center);
-camera.position.copy(center).add(new THREE.Vector3(0, 0, size * 1.6));
+camera.position.copy(center).add(new THREE.Vector3(0, 0, distance));
 controls.update();
 
 const $ = (id) => document.getElementById(id);
 
-document.getElementById("wire").onclick = () => {
+if (!preview) {
+  const key = "camera:" + params.get("view");
+  const saved = JSON.parse(sessionStorage.getItem(key));
+  controls.saveState();
+  if (saved) {
+    camera.position.fromArray(saved.position);
+    controls.target.fromArray(saved.target);
+    controls.update();
+  }
+  controls.addEventListener("change", () => sessionStorage.setItem(key, JSON.stringify({
+    position: camera.position.toArray(), target: controls.target.toArray(),
+  })));
+  $("fit").onclick = () => controls.reset();
+}
+
+$("wire").onclick = () => {
   gltf.scene.traverse((o) => {
     for (const m of [o.material].flat()) if (m) m.wireframe = !m.wireframe;
   });
@@ -52,17 +81,30 @@ document.getElementById("wire").onclick = () => {
 
 // Layers: meshes grouped by the name prefix before the first separator.
 const groups = new Map();
-gltf.scene.traverse((o) => {
-  if (!o.isMesh) return;
-  o.material = o.material.clone();
+function clay(o) {
+  // Weld UV seams and split face normals before averaging the clay surface.
+  const geometry = o.geometry.clone();
+  geometry.deleteAttribute("normal");
+  geometry.deleteAttribute("uv");
+  o.geometry = mergeVertices(geometry, 1e-6 * size);
+  o.geometry.computeVertexNormals();
+  o.material = new THREE.MeshStandardMaterial({ color: 0xe0cbb9, roughness: 0.7 });
   const name = o.name || o.parent?.name || "mesh";
   const [prefix, rest] = name.split(/_(.*)/s);
   const key = rest === undefined ? "other" : prefix.toLowerCase();
-  if (!groups.has(key)) groups.set(key, []);
-  groups.get(key).push({ mesh: o, name });
+  o.material.side = THREE.DoubleSide;
+  if (GROUP_STYLE[key]) o.material.color.setHex(GROUP_STYLE[key].color);
+  return { mesh: o, name, key };
+}
+
+gltf.scene.traverse((o) => {
+  if (!o.isMesh) return;
+  const member = clay(o);
+  if (!groups.has(member.key)) groups.set(member.key, []);
+  groups.get(member.key).push(member);
 });
 
-const layered = groups.size > 1;
+
 const clip = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const layersEl = $("layers");
 
@@ -81,8 +123,7 @@ function checkbox(parent, text, checked, onchange) {
 }
 
 for (const [key, members] of groups) {
-  const style = GROUP_STYLE[key] ?? {};
-  const group = add(layersEl, "details", { className: "group", open: true });
+  const group = add(layersEl, "details", { className: "group", open: false });
   const head = add(group, "summary");
   const memberBoxes = [];
   checkbox(head, `${key} (${members.length})`, true, (on) => {
@@ -91,9 +132,9 @@ for (const [key, members] of groups) {
       input.checked = on;
     }
   });
-  const opacity = style.opacity !== undefined && layered ? style.opacity : 1;
-  const slider = add(add(group, "label", { className: "opacity", textContent: "opacity " }), "input", {
-    type: "range", min: 0, max: 1, step: 0.01, value: opacity,
+
+  const slider = add(add(group, "label", { className: "opacity", textContent: "不透明度 " }), "input", {
+    type: "range", min: 0, max: 1, step: 0.01, value: 1,
   });
   const apply = () => {
     for (const { mesh } of members) {
@@ -106,10 +147,6 @@ for (const [key, members] of groups) {
   };
   slider.oninput = apply;
   for (const { mesh, name } of members) {
-    const m = mesh.material;
-    if (!m.map && style.color !== undefined) m.color.setHex(style.color);
-    m.clippingPlanes = [];
-    m.side = THREE.DoubleSide;
     const { label, input } = checkbox(group, name, true, (on) => (mesh.visible = on));
     label.className = "member";
     memberBoxes.push({ mesh, input });
@@ -131,4 +168,49 @@ function updatePlane() {
 for (const id of ["cut", "axis", "flip", "pos"]) $(id).oninput = updatePlane;
 updatePlane();
 
-renderer.setAnimationLoop(() => renderer.render(scene, camera));
+const peak = params.get("peak");
+const marker = $("marker");
+$("peak").hidden = !peak;
+$("peak").onclick = () => {
+  $("peak").classList.toggle("active");
+  render();
+};
+function render() {
+  renderer.render(scene, camera);
+  marker.hidden = !gltf.scene.visible || !$("peak").classList.contains("active");
+  if (!marker.hidden) {
+    const p = new THREE.Vector3(...peak.split(",").map(Number)).project(camera);
+    marker.style.left = (1 + p.x) * 50 + "%";
+    marker.style.top = (1 - p.y) * 50 + "%";
+  }
+}
+
+const compare = $("compare");
+compare.hidden = !params.has("previous");
+let previous;
+compare.onclick = async () => {
+  if (!previous) {
+    compare.disabled = true;
+    try {
+      previous = (await new GLTFLoader().loadAsync(params.get("previous"))).scene;
+      previous.traverse(o => { if (o.isMesh) clay(o); });
+      scene.add(previous);
+    } catch {
+      compare.textContent = "上一版不可用";
+      return;
+    }
+    compare.disabled = false;
+  }
+  previous.visible = gltf.scene.visible;
+  gltf.scene.visible = !previous.visible;
+  for (const id of ["wire", "peak", "layers", "section"]) $(id).hidden = previous.visible || (id === "peak" && !peak);
+  compare.textContent = previous.visible ? "上一版 · 返回当前" : "对比上一版";
+  compare.classList.toggle("active", previous.visible);
+  render();
+};
+controls.addEventListener("change", render);
+addEventListener("resize", render);
+$("panel").addEventListener("input", render);
+$("panel").addEventListener("change", render);
+$("wire").addEventListener("click", render);
+render();

@@ -32,8 +32,6 @@ serde_path_to_error.workspace = true
 urlencoding.workspace = true
 image.workspace = true
 thiserror.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
 
 [lints]

@@ -1,58 +1,84 @@
-"""Read-only HTTP server: the board page, session JSON, and the files each status.json references."""
+"""Local board, shared read-only Herdr poll and session files."""
 
 import json
-import mimetypes
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import unquote, urlparse
 
-from kata.board import store
+from fastapi import HTTPException
+from fastapi.responses import FileResponse
+from nicegui import app, run, ui
+from nicegui.native import find_open_port
+
+from kata.board import herdr, store
+from kata.board.history import Session
+
+__all__ = ["STATIC", "app", "serve", "sessions"]
 
 STATIC = Path(__file__).parent / "static"
-LOCALHOST = "127.0.0.1"
+app.add_static_files("/viewer", STATIC)
+panes: dict[str, Session] | None = {}
 
 
-def _referenced(sid: str, kind: str) -> Path | None:
-    """Only the image/model named by the session's status.json is ever served."""
-    found = next((s for s in store.sessions() if s["id"] == sid), None)
-    if found is None or kind not in ("image", "model") or kind not in found:
-        return None
-    path = Path(found[kind])
-    return path if kind == "model" else store.root() / "sessions" / sid / path.name
+async def sync() -> None:
+    global panes  # noqa: PLW0603
+    panes = await run.io_bound(herdr.poll, panes or {})
 
 
-class Handler(BaseHTTPRequestHandler):
-    def _send(self, body: bytes, ctype: str, status: HTTPStatus = HTTPStatus.OK) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(body)
+@app.get("/api/sessions")
+def sessions() -> list[Session]:
+    reports = {s["id"]: s for s in store.sessions()}
+    for sid, pane in (panes or {}).items():
+        reports.setdefault(sid, pane.copy())
+    for s in reports.values():
+        s.setdefault("started", s["updated"])
+        s["tracks"] = tracks(s["id"])
+        if "model" in s:
+            try:
+                stat = Path(s["model"]).stat()
+            except FileNotFoundError:
+                continue
+            s["revision"] = stat.st_mtime_ns
+            s["updated"] = max(s["updated"], datetime.fromtimestamp(stat.st_mtime, UTC).isoformat())
+    return sorted(reports.values(), key=lambda s: (bool(s.get("decision")), s["updated"]), reverse=True)
 
-    def _file(self, path: Path | None) -> None:
-        if path is None or not path.is_file():
-            self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
-            return
-        ctype = "model/gltf-binary" if path.suffix == ".glb" else mimetypes.guess_type(path.name)[0]
-        self._send(path.read_bytes(), ctype or "application/octet-stream")
 
-    def do_GET(self) -> None:
-        parts = [unquote(p) for p in urlparse(self.path).path.split("/") if p]
-        if parts == ["api", "sessions"]:
-            self._send(json.dumps(store.sessions()).encode(), "application/json")
-        elif len(parts) == 3 and parts[0] == "file":  # noqa: PLR2004
-            self._file(_referenced(parts[1], parts[2]))
+def tracks(sid: str) -> dict[str, list[int]]:
+    result = {}
+    for pointer in (store.root() / "sessions" / sid / "revisions").glob("*/latest"):
+        latest = json.loads(pointer.read_bytes())["revision"]
+        revisions = [int(p.stem) for p in pointer.parent.glob("*.glb") if p.stem.isdecimal()]
+        result[pointer.parent.name] = sorted(n for n in revisions if n <= latest)
+    return result
+
+
+@app.get("/revision/{sid}/{track}/{number}")
+def revision(sid: str, track: str, number: int) -> FileResponse:
+    if sid in {".", ".."} or Path(sid).name != sid or number not in tracks(sid).get(track, []):
+        raise HTTPException(404)
+    return FileResponse(store.root() / "sessions" / sid / "revisions" / track / f"{number:04}.glb")
+
+
+@app.get("/file/{sid}/{kind}")
+def file(sid: str, kind: str) -> FileResponse:
+    session = next((s for s in store.sessions() if s["id"] == sid), None)
+    if session:
+        if kind == "model" and "model" in session:
+            path = Path(session["model"])
+        elif kind == "image" and "image" in session:
+            path = store.root() / "sessions" / sid / Path(session["image"]).name
+        elif any(entry.get("image") == kind for entry in session.get("history", [])):
+            path = store.root() / "sessions" / sid / kind
         else:
-            target = (STATIC / "/".join(parts or ["index.html"])).resolve()
-            self._file(target if target.is_relative_to(STATIC) else None)
+            raise HTTPException(404)
+        if path.is_file():
+            return FileResponse(path)
+    raise HTTPException(404)
 
-    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
-        pass
 
+def serve(*, discover: bool = False) -> None:
+    from kata.board.page import board  # noqa: PLC0415
 
-def serve() -> None:
-    httpd = ThreadingHTTPServer((LOCALHOST, 0), Handler)
-    print(f"http://{LOCALHOST}:{httpd.server_port}/", flush=True)  # noqa: T201
-    httpd.serve_forever()
+    if discover:
+        app.timer(herdr.POLL_SECONDS, sync)
+    ui.page("/")(board)
+    ui.run(host="127.0.0.1", port=find_open_port(), title="Kata · 开发看板", dark=True, reload=False, show=False)

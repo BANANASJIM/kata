@@ -312,10 +312,13 @@ pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
 }
 
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
-    std::fs::write(file, glb(tree)?).map_err(|source| Error::Io {
+    let bytes = glb(tree)?;
+    std::fs::write(file, &bytes).map_err(|source| Error::Io {
         file: file.display().to_string(),
         source,
-    })
+    })?;
+    crate::board::output(file, bytes, "save");
+    Ok(())
 }
 
 pub fn parts<'a>(tree: &'a PartTree, prefix: Option<&str>) -> Result<Vec<&'a SemanticPath>, Error> {

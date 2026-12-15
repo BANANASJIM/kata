@@ -669,7 +669,9 @@ fn main() -> ExitCode {
         eprintln!("{problem}");
         ExitCode::from(code)
     };
-    match run(&args) {
+    let result = run(&args);
+    kata_ops::board::flush();
+    match result {
         Ok(output) => print(output, 0),
         Err(Failure::Found(output)) => print(output, 3),
         Err(Failure::Unmet(output)) => print(output, 4),
@@ -792,7 +794,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         words if MODELING.contains(&words) => modeling(words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
-            emit(positional[1], &kata_ops::glb(&tree)?)?;
+            emit(positional[1], kata_ops::glb(&tree)?, "convert")?;
             json!(report)
         }
         "model relink" => relink(&load(positional[0])?, positional[1], &flags)?,
@@ -1088,16 +1090,18 @@ fn write(file: &str, bytes: &[u8]) -> Result<(), Failure> {
     std::fs::write(file, bytes).map_err(io_failure(file))
 }
 
-fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
+fn emit(out: &str, bytes: Vec<u8>, event: &'static str) -> Result<(), Failure> {
     if out == STDIO {
         let mut stdout = std::io::stdout().lock();
         stdout
-            .write_all(bytes)
+            .write_all(&bytes)
             .and_then(|()| stdout.flush())
             .map_err(io_failure(out))
     } else {
-        write(out, bytes)
-    }
+        write(out, &bytes)
+    }?;
+    kata_ops::board::output(Path::new(out), bytes, event);
+    Ok(())
 }
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
@@ -1298,7 +1302,7 @@ fn relink(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {
-    emit(out, &kata_ops::glb(&edit.value)?)?;
+    emit(out, kata_ops::glb(&edit.value)?, edit.receipt.op)?;
     Ok(json!(edit.receipt))
 }
 
@@ -1338,7 +1342,7 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let meta = flags.get("meta").map(read).transpose()?;
     let mapping = flags.get("mapping").map(read).transpose()?;
     let (bytes, receipt) = kata_ops::export_receipt(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
-    emit(out, &bytes)?;
+    emit(out, bytes, "export")?;
     if flags.get("format").is_some_and(|format| format != "json") {
         return Ok(receipt.extras["manifest"].clone());
     }

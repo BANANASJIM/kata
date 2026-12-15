@@ -1,4 +1,4 @@
-"""Session directories under the board root: `status.json` plus the latest render image."""
+"""Session directories under the board root: `status.json` plus render history."""
 
 import json
 import os
@@ -8,12 +8,14 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
+
+from kata.board import history
 
 ROOT_ENV = "KATA_BOARD_ROOT"
 SESSION_ENV = "KATA_BOARD_SESSION"
 DEFAULT_ROOT = "~/.local/share/kata-board"
 STATUSES = ("running", "waiting", "done")
-STATUS_FILE = "status.json"
 
 
 def root() -> Path:
@@ -48,27 +50,47 @@ def report(  # noqa: PLR0913
         msg = f"status must be one of {STATUSES}"
         raise ValueError(msg)
     sid = id or os.environ.get(SESSION_ENV) or _slug(task or "")
+    if Path(sid).name != sid or sid in {".", ".."}:
+        msg = "session id must be a single directory name"
+        raise ValueError(msg)
     session = root() / "sessions" / sid
     session.mkdir(parents=True, exist_ok=True)
-    path = session / STATUS_FILE
-    current: dict[str, Any] = json.loads(path.read_text()) if path.exists() else {"status": "running"}
-    new = {"agent": agent, "task": task, "status": status, "step": step, "decision": decision}
-    current.update({k: v for k, v in new.items() if v is not None}, id=sid)
-    if model is not None:
-        current["model"] = str(Path(model).expanduser().resolve())
-    if metrics:
-        current["metrics"] = {**current.get("metrics", {}), **metrics}
+    fields = {"agent": agent, "task": task, "status": status, "step": step, "decision": decision}
+    with history.writer(session):
+        path = session / history.STATUS_FILE
+        current: history.Session = (
+            json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"status": "running"}
+        )
+        current.update({k: v for k, v in fields.items() if v is not None}, id=sid)
+        if model is not None:
+            current.pop("track", None)
+            current["model"] = str(Path(model).expanduser().resolve())
+        if metrics:
+            current["metrics"] = {**current.get("metrics", {}), **metrics}
+        _record(session, current, image)
+    return session
+
+
+def _record(session: Path, current: history.Session, image: str | Path | None) -> None:
+    timestamp = datetime.now(UTC)
+    current["reported_at"] = timestamp.timestamp()
+    now = timestamp.isoformat()
+    current.setdefault("started", current.get("updated", now))
+    current["updated"] = now
+    entry: history.Session = {key: current[key] for key in ("updated", "status", "step", "decision") if key in current}
     if image is not None:
         source = Path(image).expanduser()
-        name = f"render{source.suffix.lower()}"
-        _atomic(session / name, lambda handle: shutil.copyfileobj(source.open("rb"), handle))
-        current["image"] = name
-    current["updated"] = datetime.now(UTC).isoformat(timespec="seconds")
-    _atomic(path, lambda handle: handle.write(json.dumps(current, ensure_ascii=False, indent=2).encode()))
-    return session
+        name = f"render-{uuid4().hex}{source.suffix.lower()}"
+        with source.open("rb") as stream:
+            _atomic(session / name, lambda handle: shutil.copyfileobj(stream, handle))
+        current["image"] = entry["image"] = name
+        entry["label"] = source.name
+    history.append(session, entry)
+    data = json.dumps(current, ensure_ascii=False, indent=2).encode()
+    _atomic(session / history.STATUS_FILE, lambda handle: handle.write(data))
 
 
 def sessions() -> list[dict[str, Any]]:
     """All sessions, newest update first."""
-    found = [json.loads(p.read_text()) for p in (root() / "sessions").glob(f"*/{STATUS_FILE}")]
+    found = [history.read(p) for p in (root() / "sessions").glob(f"*/{history.STATUS_FILE}")]
     return sorted(found, key=lambda s: s.get("updated", ""), reverse=True)
