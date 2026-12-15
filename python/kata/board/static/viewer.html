@@ -3,13 +3,33 @@
 <head>
 <meta charset="utf-8">
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  button { position: fixed; top: 8px; left: 8px; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 12px system-ui, sans-serif; color: #ddd; }
+  #panel { position: fixed; top: 8px; left: 8px; max-height: calc(100% - 16px); overflow: auto; width: 220px;
+    background: #000a; padding: 8px; border-radius: 6px; }
+  #panel label { display: flex; align-items: center; gap: 4px; }
+  #panel input[type=range] { flex: 1; min-width: 0; }
+  #panel details { margin: 4px 0; }
+  #panel summary { cursor: pointer; }
+  #layers summary label { display: inline-flex; font-weight: 600; }
+  #layers .member { margin-left: 16px; }
+  #layers .opacity { margin-left: 16px; }
+  #section { margin-top: 8px; border-top: 1px solid #555; padding-top: 6px; }
 </style>
 <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
 </head>
 <body>
-<button id="wire">线框</button>
+<div id="panel">
+  <button id="wire">线框</button>
+  <div id="layers"></div>
+  <div id="section">
+    <label><input type="checkbox" id="cut"> Section</label>
+    <label>Axis
+      <select id="axis"><option>X</option><option selected>Y</option><option>Z</option></select>
+      <input type="checkbox" id="flip"> flip
+    </label>
+    <label><input type="range" id="pos" min="0" max="1" step="0.001" value="0.5"></label>
+  </div>
+</div>
 <script type="module" src="viewer.js"></script>
 </body>
 </html>
