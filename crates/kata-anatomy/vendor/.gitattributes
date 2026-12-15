@@ -1,0 +1,2 @@
+# Keep upstream sources byte-for-byte, including their line endings and whitespace.
+cuBQL/** -text linguist-vendored whitespace=-trailing-space,-space-before-tab
