@@ -340,3 +340,20 @@ For a stationary ray of unit direction `d` hitting a triangle with winding norma
 Set `probes["all_hits"] = True` to inspect a stack of layers in a single pass through the API. Each slot in `measurement["hits"]` then contains one list of triangle hits in increasing depth order, empty on a miss. Shared edges can return more than one face at the same depth. The query keeps ties in selection order so you can inspect the winding and addresses on both faces.
 
 For example, cast the same probes from above a nail through the plate and the supporting skin. For an unambiguous pair of entry and exit hits on a single plate, subtract its exit depth from the first skin depth. Positive values measure space under the plate along the ray. Negative values indicate that the skin surface is closer to the origin than the plate exit. Keep missing, grazing and ambiguous samples separate. A section through several digits or a folded surface can have multiple intervals.
+
+### Choose the next measurements
+
+Use `surface_probe_order` when several possible measurements constrain the same controls. Rows of the two response matrices describe observable and desired lengths. A column in each matrix is the displacement in metres for one standard deviation of an independent control. For correlated controls multiply both matrices by the same covariance factor first. Include only locations that can actually be observed.
+
+```python
+plan = kata.surface_probe_order(
+    candidate_response * control_std,
+    target_response * control_std,
+    noise_m,
+    count=budget,
+)
+for pick in plan["picks"]:
+    print(candidate_anchors[pick["row"]], pick["reduction_m2"])
+```
+
+The initial sum of target variances is `prior_m2`. Each reduction accounts for earlier picks. A low remaining variance describes the supplied local model. It cannot detect a missing shape mode, a biased clothing offset or an observation on the wrong surface. Recompute the responses after a large fit.

@@ -3,6 +3,7 @@ mod cuda;
 mod frame;
 pub mod nearest;
 mod openings;
+pub mod probes;
 pub mod rays;
 pub mod registration;
 pub mod response;

@@ -7,6 +7,7 @@
 #include "rays.cuh"
 #include "nearest.cuh"
 #include "response.cuh"
+#include "probes.cuh"
 #include "visibility.cuh"
 #include <string_view>
 
@@ -41,12 +42,14 @@ int main(int argc, char **argv) {
             drape::run();
         else if (job == "register")
             register_points(compact);
-        else if (job == "jacobian" || job == "basis" || job == "estimate" || job == "spline") {
+        else if (job == "jacobian" || job == "basis" || job == "estimate" || job == "spline" || job == "probes") {
             cublasHandle_t handle;
             if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS)
                 throw std::runtime_error("cuBLAS initialization failed");
             if (job == "spline")
                 fit_spline(handle, compact);
+            else if (job == "probes")
+                probes::run(handle);
             else
                 registration_basis(handle, job, device.l2CacheSize, compact);
             cublasDestroy(handle);

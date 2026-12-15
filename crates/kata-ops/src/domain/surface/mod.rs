@@ -5,6 +5,7 @@ mod loft;
 mod nearest;
 mod offset;
 mod patch;
+mod probes;
 mod rays;
 mod relief;
 mod response;
@@ -385,6 +386,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(nearest::SPEC, nearest::run_nearest),
         crate::Op::new(visibility::SPEC, visibility::run_visibility),
         crate::Op::new(response::SPEC, response::run_response),
+        crate::Op::new(probes::SPEC, probes::run_probes),
         crate::Op::new(spans::SPEC, spans::run_spans),
         crate::Op::new(contours::SPEC, contours::run_contours),
         crate::Op::new(REVIEW, run_review),
