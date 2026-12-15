@@ -152,6 +152,8 @@ __all__ = [
     "sources",
     "spec",
     "strip",
+    "structure_align",
+    "structure_check",
     "subd_adapt",
     "subd_cage",
     "subd_evaluate",
@@ -555,6 +557,15 @@ def tissue_drape(character: Character, path: str, settings: Mapping[str, Any]) -
 def tissue_drape_basis(
     character: Character, path: str, settings: Mapping[str, Any], controls: Sequence[str]
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
+def structure_align(character: Character, layout: Mapping[str, Any], joints: Mapping[str, Sequence[float]]) -> Edit: ...
+def structure_check(
+    character: Character,
+    source: Character,
+    layout: Mapping[str, Any],
+    joints: Mapping[str, Sequence[float]],
+    thresholds: Mapping[str, Any],
+    skin: str | None = None,
+) -> dict[str, Any]: ...
 def triage(
     character: Character,
     report: Mapping[str, Any],

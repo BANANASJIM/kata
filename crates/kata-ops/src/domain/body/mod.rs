@@ -6,6 +6,7 @@ mod navel;
 mod register;
 mod seams;
 mod section;
+mod structure;
 mod tissue;
 
 use std::sync::Arc;
@@ -56,7 +57,7 @@ const SHAPE: OpSpec = op(
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
-    summary: "Anatomical body surfaces, module seams and soft tissue equilibrium",
+    summary: "Anatomical body surfaces, module seams, soft tissue equilibrium and atlas skeleton and muscle alignment",
     replays: &[
         crate::recipe::replay::Replay::new(SHAPE.name, replay_surface),
         register::REPLAY,
@@ -65,6 +66,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
         drape::REPLAY,
+        crate::recipe::replay::Replay::new(structure::ALIGN.name, crate::recipe::replay::call),
     ],
     ops: &[
         crate::Op::new(SPEC, run_spec),
@@ -82,6 +84,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(tissue::SPEC, tissue::run_tissue),
         crate::Op::new(drape::SPEC, drape::run_drape),
         crate::Op::new(drape::BASIS, drape::run_basis),
+        crate::Op::new(structure::ALIGN, structure::run_align),
+        crate::Op::new(structure::CHECK, structure::run_check),
     ],
 };
 

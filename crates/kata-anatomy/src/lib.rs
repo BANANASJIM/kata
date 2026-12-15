@@ -10,6 +10,7 @@ pub mod registration;
 pub mod response;
 mod sections;
 pub mod spans;
+pub mod structure;
 mod surface;
 pub mod tissue;
 pub mod visibility;
