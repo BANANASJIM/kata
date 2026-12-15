@@ -1,5 +1,7 @@
 # Working on Kata
 
+**The goal is a character that looks good.** Judge the finished model by what you see. Every tool, method and measurement serves that goal.
+
 Kata is an agent-native toolkit for game-quality anime characters. Its user is an agent. Read `README.md` for the API. Design docs live in a separate private docs repo.
 
 ## Start from intent
@@ -8,7 +10,8 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Visual references always come first for character work.** Study the target and mature examples before choosing a method. Where a region is hidden, seek additional references and identify what you inferred and what remains unverified.
 - **Check each reference against the question it needs to answer.** Identify what it can establish and where the comparison breaks down. For visual work, consider the specific region, style, body type, pose, clothing, camera and level of detail. Use only the aspects that transfer and seek a better reference for the rest.
 - **Several shapes can fit a character. The underlying structure must be correct.** Check how bones meet at joints, where muscles attach and how tissues support the surface. A matching silhouette cannot excuse a structural error. Allow variation in proportions, volume and contours wherever the design leaves room.
-- Compare renders side by side in matching views, first as a whole, then by region. Judge likeness to the character and naturalness in the intended style and pose separately. Use measurements to explain visible differences. A better score alone never establishes a visual improvement.
+- Compare renders side by side in matching views, first as a whole, then by region. Judge likeness to the character and naturalness in the intended style and pose separately. Accept minor imperfections that do not detract from the result at the intended viewing scale. Use measurements to explain visible differences. A better score alone never establishes a visual improvement.
+- Judge changes against the user's intent. Previous code and outputs can be wrong. Resolve disagreements with suitable references and independent checks, and spend effort where it affects the result.
 - For open-ended work, state your understanding up front. Resolve ambiguity that would change direction. When the goal is clear, proceed. Revisit it when feedback changes or local improvements stop helping the result.
 - Use OpenPlan by default for substantial work. Use `openplan-auto` to choose only the skills you need, such as `openplan-align` before choosing a direction and `openplan-research` to compare options. Carry the goal through testing and review. Hand off evidence, decisions, proposals and open questions separately.
 
