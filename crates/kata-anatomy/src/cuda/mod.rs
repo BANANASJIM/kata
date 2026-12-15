@@ -13,6 +13,13 @@ pub fn ids(out: &mut impl Write, values: impl IntoIterator<Item = usize>) -> io:
     Ok(())
 }
 
+pub fn write_singles<'a>(out: &mut impl Write, values: impl IntoIterator<Item = &'a f32>) -> io::Result<()> {
+    for value in values {
+        out.write_all(&value.to_le_bytes())?;
+    }
+    out.flush()
+}
+
 pub fn floats(out: &mut impl Write, values: impl IntoIterator<Item = f64>) -> io::Result<()> {
     for x in values {
         out.write_all(&x.to_le_bytes())?;

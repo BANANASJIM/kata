@@ -158,6 +158,7 @@ __all__ = [
     "subd_fit",
     "subd_measure",
     "surface_basis",
+    "surface_bending",
     "surface_blend",
     "surface_contours",
     "surface_coons",
@@ -916,6 +917,9 @@ def surface_response(
     motions: ArrayLike,
     *,
     query_motions: ArrayLike | None = None,
+) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
+def surface_bending(
+    character: Character, path: str, motions: ArrayLike
 ) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def surface_probe_order(candidates: ArrayLike, targets: ArrayLike, noise: ArrayLike, count: int) -> dict[str, Any]: ...
 def surface_spans(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...

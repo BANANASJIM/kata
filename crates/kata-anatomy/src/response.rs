@@ -1,8 +1,7 @@
 //! Project point vector fields onto scalar surface measurements.
-use crate::cuda::{floats, ids, response, run, singles};
+use crate::cuda::{floats, ids, response, run, singles, write_singles};
 use kata_model::{Anchor, Mesh};
 use serde::Deserialize;
-use std::io::Write;
 
 #[derive(Deserialize)]
 pub struct Sample {
@@ -59,10 +58,7 @@ pub fn project(
             floats(out, sample.gradient)?;
         }
         let fields = active.into_iter().flat_map(|i| &vectors[i * stride..(i + 1) * stride]);
-        for x in fields.chain(query_motions.unwrap_or_default()) {
-            out.write_all(&x.to_le_bytes())?;
-        }
-        out.flush()
+        write_singles(out, fields.chain(query_motions.unwrap_or_default()))
     })?;
     let (device, data) = response(&result)?;
     Ok((device, singles(data, samples.len() * columns)?))

@@ -2,6 +2,7 @@
 #include "../tissue/cuda/solve.cuh"
 #include "register.cuh"
 #include "basis.cuh"
+#include "bending.cuh"
 #include "spans.cuh"
 #include "contours.cuh"
 #include "rays.cuh"
@@ -42,7 +43,7 @@ int main(int argc, char **argv) {
             drape::run();
         else if (job == "register")
             register_points(compact);
-        else if (job == "jacobian" || job == "basis" || job == "estimate" || job == "spline" || job == "probes") {
+        else if (job == "jacobian" || job == "basis" || job == "estimate" || job == "spline" || job == "probes" || job == "bending") {
             cublasHandle_t handle;
             if (cublasCreate(&handle) != CUBLAS_STATUS_SUCCESS)
                 throw std::runtime_error("cuBLAS initialization failed");
@@ -50,6 +51,8 @@ int main(int argc, char **argv) {
                 fit_spline(handle, compact);
             else if (job == "probes")
                 probes::run(handle);
+            else if (job == "bending")
+                bending::run(handle);
             else
                 registration_basis(handle, job, device.l2CacheSize, compact);
             cublasDestroy(handle);

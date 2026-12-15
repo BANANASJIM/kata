@@ -1,5 +1,6 @@
 #pragma once
 #include "solve.cuh"
+#include "../../cuda/stencil.cuh"
 
 namespace drape {
 struct Band {
@@ -57,10 +58,7 @@ __device__ Load pressure(V p, Index count, const Band *bands, const V *path, con
     return {mobility * free, (support + lift) * free, free};
 }
 
-struct Corner {
-    Index b, c;
-    double wb, wc;
-};
+using stencil::Corner;
 
 struct System {
     Index n;
@@ -77,24 +75,12 @@ struct System {
         double area = 0, diagonal = 0;
         V normal{}, laplace{};
         for (Index j = rows[i]; j < rows[i + 1]; ++j) {
-            Index slot = slots[j], base = slot / 3 * 3;
-            Index b = indices[base + (slot + 1) % 3], c = indices[base + (slot + 2) % 3];
-            V u = x[b] - x[i], v = x[c] - x[i], cross = u.cross(v);
-            double twice = sqrt(cross.square());
-            if (!twice) {
-                links[j] = {};
-                continue;
-            }
-            double wb = h2 * v.dot(v - u) / (2. * twice), wc = h2 * u.dot(u - v) / (2. * twice);
-            // Rank-one stiffness from the three barycentric gradients along the fiber.
-            V axis = fiber.cross(cross) * (1. / twice);
-            double db = -axis.dot(v), dc = axis.dot(u);
-            double weight = (db + dc) / (2. * twice);
-            wb += db * weight;
-            wc += dc * weight;
-            links[j] = {b, c, wb, wc};
+            V cross;
+            double twice;
+            links[j] = stencil::corner(slots[j], indices, x, twice, cross, h2, fiber);
+            auto [b, c, wb, wc] = links[j];
             diagonal += wb + wc;
-            laplace = laplace + u * wb + v * wc;
+            laplace = laplace + (x[b] - x[i]) * wb + (x[c] - x[i]) * wc;
             normal = normal + cross;
             area += twice / 6.;
         }

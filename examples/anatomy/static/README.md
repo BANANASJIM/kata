@@ -357,3 +357,26 @@ for pick in plan["picks"]:
 ```
 
 The initial sum of target variances is `prior_m2`. Each reduction accounts for earlier picks. A low remaining variance describes the supplied local model. It cannot detect a missing shape mode, a biased clothing offset or an observation on the wrong surface. Recompute the responses after a large fit.
+
+### Regularize a local fit
+
+A small nearest-surface residual can hide a ripple between measurements. Use
+`surface_bending` to measure the change in differential coordinates induced by
+the same motion columns used for `surface_response`.
+
+```python
+motion = basis[:, :, 1:]
+gram, coverage = kata.surface_bending(character, path, motion)
+energy = delta @ gram @ delta
+```
+
+For displacement fields in metres, the energy is dimensionless. Add a
+weighted multiple of the Gram matrix to the control normal matrix. Choose
+the weight in the units of the data loss. This term preserves details already
+present in the input and measures variation in the new displacement. It can
+also penalize rotations on a curved rest surface. Align the gross pose first.
+
+Check `samples` and `area_m2` before comparing patches. Each triangle
+contributes one third of its area at each retained vertex. Rows at cut
+boundaries, split seams, nonmanifold edges or degenerate triangles are
+omitted. A patch with no retained vertices returns a zero matrix.

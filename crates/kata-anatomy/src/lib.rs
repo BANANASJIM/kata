@@ -1,3 +1,4 @@
+pub mod bending;
 pub mod contours;
 mod cuda;
 mod frame;
