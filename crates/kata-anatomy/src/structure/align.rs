@@ -1,10 +1,12 @@
-//! Joint alignment: map an atlas skeleton's landmarks onto a target's joints, segment by segment.
+//! Placement: map atlas landmarks onto target joints segment by segment; settle fitted segments under the skin.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{DMat3, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 
+use super::Layout;
+use super::settle::{self, Samples, Skin};
 use crate::Error;
 
 pub type Landmarks = BTreeMap<String, [f64; 3]>;
@@ -31,9 +33,6 @@ pub struct Segment {
     pub axis: [String; 2],
     pub side: Side,
     pub kind: Kind,
-    /// Rigid only: scale across the axis by the body size instead of the axis ratio.
-    #[serde(default)]
-    pub body_cross: bool,
     #[serde(default)]
     pub twist: Option<[String; 2]>,
     #[serde(default)]
@@ -66,7 +65,6 @@ pub struct Transform {
     pub length: f64,
     pub reach: f64,
     pub size: f64,
-    pub cross: f64,
     pub ends: Option<f64>,
     pub twist: f64,
     /// How far `pin` moved the segment off its axis landmarks.
@@ -79,7 +77,7 @@ impl Transform {
         let source = DMat3::from_cols_array_2d(&self.source);
         let mut local = source.transpose() * (point - DVec3::from(self.start));
         let axial = local.x;
-        local *= DVec3::new(self.size, self.cross, self.cross);
+        local *= self.size;
         if let Some(fraction) = self.ends {
             let cap = fraction * self.length;
             local.x = if axial < cap {
@@ -109,7 +107,21 @@ impl Transform {
     /// Volume factor of the stretched part.
     #[must_use]
     pub fn volume(&self) -> f64 {
-        self.shaft() * self.cross * self.cross
+        self.shaft() * self.size * self.size
+    }
+
+    /// This transform followed by a turn and uniform scale about `centre` and a shift.
+    #[must_use]
+    pub fn similar(&self, centre: DVec3, scale: f64, turn: DQuat, shift: DVec3) -> Self {
+        let target = DMat3::from_quat(turn) * DMat3::from_cols_array_2d(&self.target);
+        let end = centre + scale * (turn * (DVec3::from(self.end) - centre)) + shift;
+        Self {
+            target: target.to_cols_array_2d(),
+            end: end.to_array(),
+            reach: self.reach * scale,
+            size: self.size * scale,
+            ..*self
+        }
     }
 }
 
@@ -117,6 +129,14 @@ pub struct Alignment {
     pub transforms: BTreeMap<String, Transform>,
     pub target: Landmarks,
     pub body: f64,
+    /// How far each joint-ruled landmark settled from its joint.
+    pub offsets: BTreeMap<String, f64>,
+}
+
+/// The skin the bones settle under and each segment's bone vertices in the source frame.
+pub struct Under<'a> {
+    pub skin: Skin<'a>,
+    pub bones: BTreeMap<String, Vec<DVec3>>,
 }
 
 fn point(landmarks: &Landmarks, name: &str) -> Result<DVec3, Error> {
@@ -168,10 +188,6 @@ pub fn segment_transform(
     let ratio = lt / ls;
     let long = segment.kind == Kind::Long;
     let size = if long { body.unwrap_or(ratio) } else { ratio };
-    let cross = match body {
-        Some(b) if long || segment.body_cross => b,
-        _ => size,
-    };
     let twist = if let Some([a, b]) = &segment.twist {
         let mapped = rt * rs.transpose() * (point(source, a)? - point(source, b)?);
         let wanted = point(target, a)? - point(target, b)?;
@@ -200,7 +216,6 @@ pub fn segment_transform(
         length: ls,
         reach: if long { lt } else { ls * size },
         size,
-        cross,
         ends: long.then_some(ends),
         twist,
         pin_offset: 0.0,
@@ -220,24 +235,27 @@ fn similar(source: &Landmarks, target: &Landmarks, key: &str, [a, b]: &[String; 
     Ok(ta + w.length() / u.length() * (rotation * (point(source, key)? - sa)))
 }
 
-/// Place segments in order, resolving landmark rules as soon as they can.
+/// Place segments in order, resolving landmark rules as soon as they can, and settle the fitted ones under
+/// the skin.
 ///
-/// The body size is the mean axis ratio of the `body.from` segments; it scales long-bone ends and
-/// `body_cross` segments, so placing repeats `body.passes` times. `ends` is the fraction of a long bone
-/// kept unstretched at each end.
-pub fn align(
-    source: &Landmarks,
-    joints: &Landmarks,
-    segments: &[Segment],
-    rules: &BTreeMap<String, Rule>,
-    body: &Body,
-    ends: f64,
-) -> Result<Alignment, Error> {
+/// The body size is the mean axis ratio of the `body.from` segments after any refit; it scales long-bone
+/// ends, so placing repeats `body.passes` times. A refit rigid segment carries its axis landmarks; a solved
+/// chain moves its joints.
+pub fn align(layout: &Layout, joints: &Landmarks, under: &Under<'_>) -> Result<Alignment, Error> {
+    let fit = &layout.fit;
+    if fit.stride == 0 || fit.rounds == 0 {
+        return Err(Error("fit.stride and fit.rounds must be positive".into()));
+    }
+    for name in fit.rigid.iter().chain(fit.chains.iter().flatten()) {
+        if !layout.segments.iter().any(|s| &s.name == name) {
+            return Err(Error(format!("fit names no segment {name}")));
+        }
+    }
     let mut size = None;
     let mut out = None;
-    for _ in 0..body.passes.max(1) {
+    for _ in 0..layout.body.passes.max(1) {
         let mut target = Landmarks::new();
-        for (key, rule) in rules {
+        for (key, rule) in &layout.rules {
             if let Rule::Joint(joint) = rule {
                 let p = joints
                     .get(joint)
@@ -246,15 +264,32 @@ pub fn align(
             }
         }
         let mut transforms = BTreeMap::new();
-        for segment in segments {
-            resolve(source, rules, &mut target, &transforms)?;
-            transforms.insert(
-                segment.name.clone(),
-                segment_transform(source, &target, segment, size, ends)?,
-            );
+        // Landmarks a refit or chain has placed; a later refit takes them as targets and leaves them.
+        let mut settled = BTreeSet::new();
+        for segment in &layout.segments {
+            if transforms.contains_key(&segment.name) {
+                continue;
+            }
+            resolve(&layout.landmarks, &layout.rules, &mut target, &transforms)?;
+            let placing = Placing { layout, under, size };
+            if let Some(chain) = fit.chains.iter().find(|c| c.contains(&segment.name)) {
+                settled.extend(placing.chain(chain, &mut target, &mut transforms)?);
+                continue;
+            }
+            let mut t = segment_transform(&layout.landmarks, &target, segment, size, layout.ends)?;
+            if fit.rigid.contains(&segment.name) {
+                t = placing.rigid(segment, &t, &target)?;
+                for name in &segment.axis {
+                    if settled.insert(name.clone()) {
+                        target.insert(name.clone(), t.apply(point(&layout.landmarks, name)?).to_array());
+                    }
+                }
+            }
+            transforms.insert(segment.name.clone(), t);
         }
-        resolve(source, rules, &mut target, &transforms)?;
-        let ratios = body
+        resolve(&layout.landmarks, &layout.rules, &mut target, &transforms)?;
+        let ratios = layout
+            .body
             .from
             .iter()
             .map(|s| {
@@ -267,13 +302,118 @@ pub fn align(
         #[allow(clippy::cast_precision_loss)]
         let b = ratios.iter().sum::<f64>() / ratios.len() as f64;
         size = Some(b);
-        out = Some(Alignment {
-            transforms,
-            target,
-            body: b,
-        });
+        out = Some((transforms, target, b));
     }
-    out.ok_or_else(|| Error("no pass ran".into()))
+    let (transforms, target, body) = out.ok_or_else(|| Error("no pass ran".into()))?;
+    let mut offsets = BTreeMap::new();
+    for (key, rule) in &layout.rules {
+        if let Rule::Joint(joint) = rule {
+            offsets.insert(key.clone(), point(&target, key)?.distance(point(joints, joint)?));
+        }
+    }
+    Ok(Alignment {
+        transforms,
+        target,
+        body,
+        offsets,
+    })
+}
+
+struct Placing<'a> {
+    layout: &'a Layout,
+    under: &'a Under<'a>,
+    size: Option<f64>,
+}
+
+impl Placing<'_> {
+    fn segment(&self, name: &str) -> &Segment {
+        self.layout
+            .segments
+            .iter()
+            .find(|s| s.name == name)
+            .expect("fit names were checked")
+    }
+
+    fn samples(&self, segments: &[&Segment]) -> Result<Samples, Error> {
+        let mut samples = Samples::default();
+        for (k, segment) in segments.iter().enumerate() {
+            let clearance = self
+                .layout
+                .fit
+                .clearance_m
+                .get(&segment.name)
+                .ok_or_else(|| Error(format!("fit.clearance_m has no {}", segment.name)))?;
+            let points = self
+                .under
+                .bones
+                .get(&segment.name)
+                .ok_or_else(|| Error(format!("no bone vertices for {}", segment.name)))?;
+            samples.add(points, k, *clearance);
+        }
+        Ok(samples)
+    }
+
+    fn rigid(&self, segment: &Segment, placed: &Transform, target: &Landmarks) -> Result<Transform, Error> {
+        if segment.kind != Kind::Rigid {
+            return Err(Error(format!("fit.rigid names {}, which is not rigid", segment.name)));
+        }
+        let source = &self.layout.landmarks;
+        let targets = segment
+            .axis
+            .iter()
+            .map(|n| Ok((point(source, n)?, point(target, n)?)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        settle::rigid(
+            placed,
+            &targets,
+            &self.samples(&[segment])?,
+            &self.under.skin,
+            &self.layout.fit,
+        )
+    }
+
+    fn chain(
+        &self,
+        names: &[String],
+        target: &mut Landmarks,
+        transforms: &mut BTreeMap<String, Transform>,
+    ) -> Result<Vec<String>, Error> {
+        let segments: Vec<&Segment> = names.iter().map(|n| self.segment(n)).collect();
+        for pair in segments.windows(2) {
+            if pair[0].axis[1] != pair[1].axis[0] {
+                return Err(Error(format!(
+                    "chain {names:?}: {} does not start where {} ends",
+                    pair[1].name, pair[0].name
+                )));
+            }
+        }
+        if let Some(s) = segments.iter().find(|s| s.kind != Kind::Long) {
+            return Err(Error(format!("chain {names:?}: {} is not a long bone", s.name)));
+        }
+        let source = &self.layout.landmarks;
+        let moving: Vec<&String> = segments.iter().map(|s| &s.axis[1]).collect();
+        let initial = moving.iter().map(|n| point(target, n)).collect::<Result<Vec<_>, _>>()?;
+        let place = |joints: &[DVec3], landmarks: &mut Landmarks| {
+            for (name, joint) in moving.iter().zip(joints) {
+                landmarks.insert((*name).clone(), joint.to_array());
+            }
+            segments
+                .iter()
+                .map(|s| segment_transform(source, landmarks, s, self.size, self.layout.ends))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let solved = settle::chain(
+            &initial,
+            |joints| place(joints, &mut target.clone()),
+            &self.samples(&segments)?,
+            &self.under.skin,
+            &self.layout.fit,
+        )?;
+        for (segment, t) in segments.iter().zip(place(&solved, target)?) {
+            transforms.insert(segment.name.clone(), t);
+        }
+        Ok(moving.into_iter().cloned().collect())
+    }
 }
 
 fn resolve(
