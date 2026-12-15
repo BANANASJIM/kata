@@ -1,5 +1,7 @@
 # One-sided shoulder experiment
 
+For a neutral skeleton, muscle, joint and attachment inventory, see [the atlas import](atlas.md).
+
 For reference fitting, live recipes and CUDA, see the [static study](static/README.md).
 
 This is a quasi-static load test from the torso midline to the left elbow. It uses the Kata section cage, four authored convex solids, a constrained tetrahedral fill and a single open skin. The solids prescribe the motion of the cavity walls. Each cell belongs to one of six muscle regions, the chest pad or the surrounding support. The default A0 regions are spatial proxies. The optional shoulder girdle study takes separately registered bone surfaces and builds muscle paths through the intervening tissue. Only the deltoid changes its active stretch.
