@@ -45,7 +45,7 @@ pub(super) fn detours(mesh: &Mesh, twins: &[u32], origin: Vec3, faces: Option<&[
         .collect()
 }
 
-pub(super) fn distances(mesh: &Mesh, twins: &[u32], seeds: impl IntoIterator<Item = (usize, f32)>) -> Vec<f32> {
+pub fn distances(mesh: &Mesh, twins: &[u32], seeds: impl IntoIterator<Item = (usize, f32)>) -> Vec<f32> {
     let mut points: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
     let mut neighbors = vec![Vec::new(); points.len()];
     let mut midpoints = HashMap::new();

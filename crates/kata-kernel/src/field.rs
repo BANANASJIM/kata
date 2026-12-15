@@ -1,5 +1,5 @@
 mod carry;
-mod geodesic;
+pub mod geodesic;
 mod joints;
 pub mod sculpt;
 mod similarity;

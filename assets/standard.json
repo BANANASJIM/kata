@@ -24,6 +24,28 @@
       "leg.foot": ["leg", "foot"]
     }
   },
+  "chest": {
+    "seam": "torso.chest",
+    "frame": ["left", "up", "front"],
+    "walls": ["bone_", "muscle_"],
+    "footprint": {
+      "ribs": {"pattern": "bone_rib<n>_<side>", "first": 2, "last": 6},
+      "sternum": ["bone_manubrium", "bone_sternum_body"],
+      "moving_mm": 0.1,
+      "sources": {
+        "ribs": "Breast base lies over ribs 2 to 6, from the sternal border to the mid-axillary line: https://www.ncbi.nlm.nih.gov/sites/books/NBK519575/; the box over them picks which moving skin is this side's breast",
+        "moving_mm": "Judgment: the seam goes where the shape stops moving the skin; MPFB2 breast targets have compact support, so a tenth of a millimetre separates moved skin from torso"
+      }
+    },
+    "fold": {"soften_deg": 45.0, "max_deg": 45.0, "rings": 2, "smooth": 10},
+    "release_mm": 40.0,
+    "clear": {"margin_mm": 2.0, "iterations": 30},
+    "sources": {
+      "fold": "Judgment from the 24-variation grid: an edge whose dihedral angle grows by more than max_deg over the flat skin read as a visible crease at Anny's resolution (nipples reach about 40); the shape's offset is averaged for smooth passes over rings around edges past soften_deg, kept only if the sharpest crease drops; a lower soften_deg rounded the large cup into a cone and flattened nipples",
+      "release_mm": "Judgment: the push-off may move a point by a share that rises from 0 on the seam to 1 this far inside it",
+      "clear": "Judgment: thinnest subcutaneous layer kept over pectoralis major and the ribs; the module is pushed out by position-based projection (the garment settle solver) with the seam held"
+    }
+  },
   "parametric": {
     "format": "Kata GLB with one driver part whose source.op is param_template",
     "columns": {

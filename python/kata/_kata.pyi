@@ -39,6 +39,7 @@ __all__ = [
     "boundary_loops",
     "cage_topology",
     "check",
+    "chest_mount",
     "clearance",
     "closest_points",
     "cloth_motion",
@@ -591,6 +592,14 @@ def check(
 ) -> dict[str, Any]: ...
 def default_thresholds() -> dict[str, Any]: ...
 def default_poses() -> dict[str, Any]: ...
+def chest_mount(
+    character: Character,
+    path: str,
+    skin: str,
+    shape: str,
+    footprint: Mapping[str, Any] | None = None,
+    walls: Sequence[str] | None = None,
+) -> Edit: ...
 def deform(
     character: Character,
     field: Mapping[str, Any] | None = None,
