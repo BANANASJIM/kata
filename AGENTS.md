@@ -5,6 +5,8 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 ## Start from intent
 
 - Before research, design, implementation or review, identify what the user wants, why it matters and how they will judge it. Start with their latest words. Consult `design/intent.md` and `design/principles.md` in the docs repo for project context. Separate requirements from suggestions and your own assumptions.
+- **Visual references always come first for character work.** Study the target and mature examples before choosing a method. Where a region is hidden, seek additional references and identify what you inferred and what remains unverified.
+- Compare renders side by side in matching views, first as a whole, then by region. Judge likeness to the character and naturalness in the intended style and pose separately. Use measurements to explain visible differences. A better score alone never establishes a visual improvement.
 - For open-ended work, state your understanding up front. Resolve ambiguity that would change direction. When the goal is clear, proceed. Revisit it when feedback changes or local improvements stop helping the result.
 - Use OpenPlan by default for substantial work. Use `openplan-auto` to choose only the skills you need, such as `openplan-align` before choosing a direction and `openplan-research` to compare options. Carry the goal through testing and review. Hand off evidence, decisions, proposals and open questions separately.
 
@@ -12,7 +14,6 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 
 - For deep research, give independent subagents the goal, context, real constraints and success criteria. Leave the search open across fields. Treat examples as starting points and invite challenges to the current approach.
 - Read primary sources yourself. Try mature tools before rebuilding them. Compare alternatives against the same goal, distinguish reported results from your own tests and identify the experiment most likely to change your recommendation.
-- For character quality, judge renders as a whole first, then by region across views. Where a target hides a region, seek other mature references to guide a plausible completion. Label what you inferred and what remains unverified. Use measurements to diagnose visible gaps.
 
 ## Code rules
 
