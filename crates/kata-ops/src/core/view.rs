@@ -132,7 +132,8 @@ pub fn recipe_arg(given: &Value) -> Result<Recipe, Error> {
     problems.finish(view, given)
 }
 
-/// A view with part, at and radius given beside it. They frame anew over the view, keeping a zoom the view itself names.
+/// A view with part, at and radius given beside it. They frame anew over the view. A zoom named in a partial view is
+/// for the new frame, while one in a whole recipe went with the old.
 pub fn framed(given: &Value, part: Option<&str>, at: Option<[f32; 3]>, radius: Option<f32>) -> Result<Recipe, Error> {
     let mut over = Map::new();
     for (key, value) in [("part", json!(part)), ("at", json!(at)), ("radius", json!(radius))] {
@@ -144,7 +145,9 @@ pub fn framed(given: &Value, part: Option<&str>, at: Option<[f32; 3]>, radius: O
         return recipe_arg(given);
     }
     let mut base = given.clone();
-    if let Some(zoom) = base.as_object_mut().and_then(|fields| fields.remove("zoom")) {
+    if typed::<Recipe>("recipe", given).is_err()
+        && let Some(zoom) = base.as_object_mut().and_then(|fields| fields.remove("zoom"))
+    {
         over.insert("zoom".into(), zoom);
     }
     over.insert("base".into(), base);

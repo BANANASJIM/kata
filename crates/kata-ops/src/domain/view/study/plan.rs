@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_model::{MM_PER_M, PartTree, SemanticPath};
-use kata_view::{Backend, LightingChoice, Recipe, Target};
+use kata_view::{Backend, Camera, LightingChoice, Recipe, Shape, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -260,6 +260,7 @@ impl Plan {
             direction,
             up,
             margin: 0.,
+            clear: true,
             target: Target::Point {
                 at,
                 radius: self.radius,
@@ -267,5 +268,17 @@ impl Plan {
             shading,
             ..crate::recipe("front")?
         })
+    }
+
+    /// The camera every role shares in a view, whatever each has in front of it.
+    pub fn camera(&self, view: usize) -> Result<Camera, Error> {
+        let recipe = self.recipe(view, None)?;
+        let center = Vec3::from(self.at) + Vec3::from(recipe.direction) * self.padding_m;
+        let shape = Shape::Sphere {
+            center,
+            radius: self.radius,
+        };
+        let [width, height] = self.size;
+        Ok(Camera::fit(&recipe, shape, self.size, [0, 0, width, height])?)
     }
 }

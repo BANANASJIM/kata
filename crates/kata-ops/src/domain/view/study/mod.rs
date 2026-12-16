@@ -1,4 +1,5 @@
 mod metrics;
+mod missed;
 mod panels;
 mod plan;
 mod surface;
@@ -17,7 +18,8 @@ const PLAN: Param = param(
     "Shared orthographic review. Pass {} to start or reuse the returned plan unchanged. \
      views: [[yaw,pitch],...] in degrees, 'sphere' or {steps,pitches} as in review_head. \
      at [x,y,z], radius and padding_m in registered meters default to framing the selected reference. \
-     Use framing='union' to include additions and removals across all inputs. Reuse the resolved plan for a fixed camera. \
+     Views draw whatever any input has in front, but the frame fits the reference. warnings says when another input \
+     reaches outside it. Use framing='union' to frame all inputs. Reuse the resolved plan for a fixed camera. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \
      each {scale,offset} maps evaluated meters to scale * point + offset. Default identity. \
      subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
@@ -133,7 +135,7 @@ impl Study {
         })
     }
 
-    fn receipt(&self) -> Value {
+    fn receipt(&self) -> Result<Value, Error> {
         let mut inputs = json!({});
         for ((role, tree), fingerprint) in self.inputs.iter().zip(&self.originals) {
             let parts: Vec<_> = tree.parts.keys().filter(|p| self.plan.includes(p)).collect();
@@ -142,14 +144,22 @@ impl Study {
                 inputs[role.name()]["evaluated_fingerprint"] = json!(crate::fingerprint(tree));
             }
         }
-        json!({"inputs":inputs,"plan":self.plan,"pairing":{"min_facing":self.settings.min_facing,"max_jump_mm":self.settings.max_jump_mm}})
+        Ok(json!({
+            "inputs":inputs,
+            "plan":self.plan,
+            "pairing":{"min_facing":self.settings.min_facing,"max_jump_mm":self.settings.max_jump_mm},
+            "warnings":missed::warnings(&self.plan, &self.inputs)?,
+        }))
     }
 
     fn row(&self, view: usize, clay: bool) -> Result<Vec<Render>, Error> {
         let recipe = self.plan.recipe(view, clay.then(|| self.clay.clone()))?;
+        let camera = self.plan.camera(view)?;
         self.inputs
             .iter()
-            .map(|(role, tree)| crate::render_recipe(tree, recipe.clone(), &self.plan.options(*role), None))
+            .map(|(role, tree)| {
+                crate::render_through(tree, recipe.clone(), &self.plan.options(*role), None, Some(&camera))
+            })
             .collect()
     }
 
@@ -180,7 +190,7 @@ pub(super) fn run_review(args: &Args<'_>) -> Result<Out, Error> {
 
 pub(super) fn run_compare(args: &Args<'_>) -> Result<Out, Error> {
     let study = Study::read(args, &crate::bundled("bundled review", review::REVIEW)?)?;
-    let mut receipt = study.receipt();
+    let mut receipt = study.receipt()?;
     let visible = metrics::compare(&study, &mut receipt)?;
     receipt["surface"] = surface::compare(&study, &visible)?;
     Ok(Out::json(&receipt))
@@ -202,7 +212,9 @@ pub(super) fn run_frame(args: &Args<'_>) -> Result<Out, Error> {
         .map(|levels| crate::core::subdivision::apply(&mut tree, levels))
         .transpose()?
         .unwrap_or_default();
-    let render = crate::render_recipe(&tree, plan.recipe(args.json("view")?, None)?, &overrides, None)?;
+    let view = args.json("view")?;
+    let camera = plan.camera(view)?;
+    let render = crate::render_through(&tree, plan.recipe(view, None)?, &overrides, None, Some(&camera))?;
     Ok(Out::Render(Box::new(crate::Frame {
         render,
         tree,

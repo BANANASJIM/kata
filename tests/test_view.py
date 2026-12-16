@@ -386,6 +386,24 @@ def test_comparisons_draw_what_only_one_side_has_in_front_through_one_camera() -
     assert shown(kata.preview(draw(bare, named), covered)[0]) == {"seen"}
 
 
+def test_a_plan_draws_what_is_in_front_and_warns_about_what_is_outside_its_frame() -> None:
+    bare = boxes(seen=(0, 0, 0))
+    covered, beside = boxes(seen=(0, 0, 0), before=(0, 0, 1)), boxes(seen=(0, 0, 0), beside=(1, 0, 0))
+    plan = {"views": [[0, 0], [90, 0]], "size": [64, 64], "samples": 64}
+    stored = kata.compare(bare, bare, plan=plan)["plan"]
+    for given in (plan, stored):
+        gap = kata.compare(covered, bare, plan=given)
+        assert gap["views"][0]["camera"] == kata.compare(bare, bare, plan=given)["views"][0]["camera"]
+        assert gap["views"][0]["candidate"]["all"]["overlap_mean_mm"] == pytest.approx(1000, abs=0.1)
+        assert shown(kata.review_frame(covered, 0, plan=gap["plan"])) == {"before"}
+        assert "candidate reaches up to" in gap["warnings"][0]
+        assert "view 1" in gap["warnings"][0]
+        assert "view 0" in kata.review(beside, bare, plan=given)[1]["warnings"][0]
+    assert kata.compare(bare, bare, plan=plan)["warnings"] == []
+    assert kata.compare(beside, bare, plan=plan | {"framing": "union"})["warnings"] == []
+    assert kata.compare(beside, bare, plan=plan | {"at": [0, 0, 0], "radius": 0.05})["warnings"] == []
+
+
 def test_framing_something_new_from_a_zoomed_view_drops_its_zoom(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     point = kata.evaluate(character)["hair.tail"].mean(axis=0).tolist()
@@ -397,7 +415,9 @@ def test_framing_something_new_from_a_zoomed_view_drops_its_zoom(sample_glb: Pat
     part = draw(character, [30, 10], part="hair.tail")
     for view in ({"base": close, "part": "hair.tail"}, {"base": close, "target": {"part": "hair.tail"}}):
         assert ids(draw(character, view)) == ids(part)
-    assert ids(draw(character, close, part="hair.tail")) == ids(part)
+    for whole in (close, close.summary["recipe"]):
+        assert ids(draw(character, whole, part="hair.tail")) == ids(part)
+        assert ids(draw(character, whole, radius=0.05)) == ids(fresh)
     twice = draw(character, {"direction": [30, 10], "part": "hair.tail", "zoom": 2})
     assert ids(draw(character, {"direction": [30, 10], "zoom": 2}, part="hair.tail")) == ids(twice)
     assert ids(draw(character, {"base": close, "part": "hair.tail", "zoom": 2})) == ids(twice)
