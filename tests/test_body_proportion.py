@@ -375,8 +375,8 @@ def test_linked_members_inherit_a_shared_shift_once(
     )
 
 
-def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -> None:
-    rest = layers()
+def shifted_corner() -> tuple[kata.Edit, dict[str, Any]]:
+    rest = layers().without_part("skin").without_part("muscle")
     shifted = kata.body_proportion(rest, "lower", layout(), {"shift_m": {"root": [0.1, 0, 0]}})
     link = {
         "id": "corner",
@@ -385,6 +385,11 @@ def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -
         "support_ids": [shifted.part("lower").point_ids.tolist()],
         "bary": [[1, 0, 0]],
     }
+    return shifted, link
+
+
+def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -> None:
+    shifted, link = shifted_corner()
     edited = kata.edit_connection(shifted, "upper", link)
     np.testing.assert_allclose(edited.part("upper").positions[0], edited.part("lower").positions[0], atol=1e-6)
     path = tmp_path / "linked.kata"
@@ -392,3 +397,30 @@ def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -
     opened, _ = kata.load(path)
     again = kata.revise(opened, "lower", STEP, {"controls": {"shift_m": {"root": [0.2, 0, 0]}}})
     np.testing.assert_allclose(again.part("upper").positions[0], again.part("lower").positions[0], atol=1e-6)
+    assert not again.receipt["warnings"]
+
+
+@pytest.mark.parametrize("angle", [10, 20, 50, 90])
+def test_roll_reports_an_unsatisfied_member_target_without_overriding_the_layout(tmp_path: Path, angle: int) -> None:
+    shifted, link = shifted_corner()
+    edited = kata.edit_connection(shifted, "upper", link)
+    path = tmp_path / "on_surface.kata"
+    edited.save(path)
+    opened, _ = kata.load(path)
+    change = {"controls": {"roll_deg": {"bar": angle}}}
+    plan = kata.revise(opened, "lower", STEP, change, dry_run=True)
+    preview = kata.revise(opened, "lower", STEP, change, dry_run="exact")
+    turned = kata.revise(opened, "lower", STEP, change)
+    np.testing.assert_array_equal(turned.part("upper").positions, opened.part("upper").positions)
+    np.testing.assert_array_equal(turned.part("spare").positions, opened.part("spare").positions)
+    assert not kata.diff(preview, opened).changed
+    for result in (plan, preview, turned):
+        warning = next(w for w in result.receipt["warnings"] if "corner" in w)
+        assert all(k in warning for k in ("body_proportion", "upper:edit_connection", "lower", "target", "point", "mm"))
+    assert preview.receipt["warnings"] == turned.receipt["warnings"]
+    reset = kata.revise(turned, "lower", STEP, {"controls": {"roll_deg": None}})
+    assert not reset.receipt["warnings"]
+    padded = kata.edit_connection(shifted, "upper", link | {"keep_offset": True})
+    paused = kata.edit_connection(opened, "upper", {"id": "corner", "paused": True})
+    for body in (padded, paused):
+        assert not kata.revise(body, "lower", STEP, change).receipt["warnings"]

@@ -182,6 +182,30 @@ impl Connections {
         Ok(())
     }
 
+    /// Explicit contacts whose captured point should coincide with its support.
+    pub fn contacts(&self) -> impl Iterator<Item = (&str, &str, u64, glam::DVec3)> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active && g.source == Source::Explicit)
+            .flat_map(move |g| {
+                g.point_ids.iter().filter_map(move |&id| {
+                    let Capture::Sample(sample) = &self.sites[&id].capture else {
+                        return None;
+                    };
+                    if sample.distance != 0. {
+                        return None;
+                    }
+                    let point = sample
+                        .rest
+                        .iter()
+                        .zip(sample.anchor.barycentric)
+                        .map(|(&p, w)| glam::Vec3::from(p).as_dvec3() * f64::from(w))
+                        .sum();
+                    Some((g.id.as_str(), g.support.as_str(), id, point))
+                })
+            })
+    }
+
     #[must_use]
     pub fn detached(&self) -> Vec<String> {
         self.groups

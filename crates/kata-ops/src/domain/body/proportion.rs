@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kata_anatomy::proportion::{Controls, Layout, Solution, solve};
@@ -6,6 +6,8 @@ use kata_model::{EDIT_TY, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::core::connections;
+use crate::receipt::{Readings, Status};
 use crate::recipe::{
     edit::checkpoint,
     replay::{self, Members, Ran, Replay, Replayed},
@@ -18,6 +20,7 @@ pub const SPEC: kata_model::OpSpec = op(
     "Edit connected rest bones. Pick one participating bone as path. It stores the joint layout and \
      controls. All other members read its body_proportion step. Revise controls there to rebuild the \
      bones, attached muscles and cover. Each child inherits its parent's displacement in world space. \
+     Layout controls take precedence over conflicting surface targets inside the group. Check receipt.warnings. \
      receipt.proportion gives joints_m and lengths_m. Does not pose a rig or solve contacts.",
     &[
         CHARACTER,
@@ -88,8 +91,48 @@ fn solution(step: &Step) -> Result<Solution, Error> {
     solve(&layout, &controls).map_err(input)
 }
 
-fn notes(solved: &Solution) -> Value {
-    json!({"joints_m": solved.joints, "lengths_m": solved.lengths_m})
+fn notes(tree: &PartTree, paths: &BTreeSet<SemanticPath>, solved: &Solution) -> Result<Value, Error> {
+    let mut notes = json!({"joints_m": solved.joints, "lengths_m": solved.lengths_m});
+    let mut warnings = Vec::new();
+    let mut readings = Readings::default();
+    for path in paths {
+        let mesh = part(tree, path.as_str())?;
+        let Some((index, step, adapter)) = connections::binding(mesh) else {
+            continue;
+        };
+        let saved = (adapter.load)(&step.stash).map_err(input)?;
+        let mut worst = BTreeMap::new();
+        for (id, support, point, rest) in saved.contacts() {
+            if !paths.contains(&parse(support)?) {
+                continue;
+            }
+            let placed = solved.position(path.as_str(), rest);
+            let target = solved.position(support, rest);
+            let distance = placed.distance(target);
+            let limit = f64::from(f32::EPSILON) * placed.length().max(target.length()).max(1.);
+            if distance > limit {
+                let entry = worst.entry((id, support)).or_insert((point, distance));
+                if distance > entry.1 {
+                    *entry = (point, distance);
+                }
+            }
+        }
+        for ((id, support), (point, gap)) in worst {
+            let mm = gap * f64::from(kata_model::MM_PER_M);
+            let name = format!("{path}:{} connection {id} point {point}", step.name(index));
+            readings.check(&format!("{name} layout disagreement"), Status::Fail, 0., mm, "mm");
+            warnings.push(format!(
+                "body_proportion keeps the layout. Its transforms place {name} and its captured target on {support} \
+                 {mm:.6} mm apart. Check kata.connections with details=True, then adjust the controls or use \
+                 kata.edit_connection to retarget or pause the connection."
+            ));
+        }
+    }
+    if !warnings.is_empty() {
+        notes["warnings"] = json!(warnings);
+        notes["readings"] = json!(readings);
+    }
+    Ok(notes)
 }
 
 fn validate_links(tree: &PartTree, driver: &SemanticPath, step: &Step) -> Result<BTreeSet<SemanticPath>, Error> {
@@ -114,6 +157,7 @@ fn membership(tree: &PartTree, driver: &SemanticPath, prior: &Step, next: &Step)
     let paths = validate_links(tree, driver, prior)?;
     let from = solution(prior)?;
     let to = solution(next)?;
+    let notes = notes(tree, &paths, &to)?;
     let unchanged = paths
         .into_iter()
         .filter(|p| {
@@ -129,7 +173,7 @@ fn membership(tree: &PartTree, driver: &SemanticPath, prior: &Step, next: &Step)
     Ok(Members {
         op: SPEC.name,
         unchanged,
-        notes: notes(&to),
+        notes,
     })
 }
 
@@ -146,13 +190,10 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     } else {
         step
     };
-    if step.reads.is_empty() {
-        validate_links(tree, path, step)?;
-    }
     let solved = solution(source)?;
     let mesh = solved.apply(path.as_str(), &tree.parts[path]).map_err(input)?;
     let notes = if step.reads.is_empty() {
-        notes(&solved)
+        notes(tree, &validate_links(tree, path, step)?, &solved)?
     } else {
         Value::Null
     };
@@ -180,7 +221,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut group = Members {
         op: SPEC.name,
         unchanged: BTreeSet::new(),
-        notes: notes(&solved),
+        notes: notes(tree, &paths, &solved)?,
     };
     let mut work = tree.clone();
     let mut report = Replayed::default();

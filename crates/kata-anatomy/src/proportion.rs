@@ -72,6 +72,11 @@ impl Solution {
         self.parts.get(path)?.as_deref()
     }
 
+    #[must_use]
+    pub fn position(&self, path: &str, point: DVec3) -> DVec3 {
+        self.transform(path).map_or(point, |t| t.apply(point))
+    }
+
     /// Several parts share one profile. A section edit can leave entire parts outside its support.
     #[must_use]
     pub fn unchanged(&self, old: Option<&Self>, path: &str, rest: Option<&Mesh>) -> bool {
