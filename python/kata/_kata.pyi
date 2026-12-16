@@ -681,6 +681,7 @@ def eye_gaze(
     yaw: float = 0.0,
     pitch: float = 0.0,
     blink: float = 0.0,
+    forward_axis: Sequence[float] = [0.0, 0.0, 1.0],
     target: Sequence[float] | None = None,
 ) -> dict[str, Any]: ...
 def eye_layers(

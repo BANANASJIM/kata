@@ -1040,6 +1040,8 @@ kata.render(head, kata.frame(head, [0, 0], part="head.face"), pose=pose).save("l
 head.save("fitted.glb")
 ```
 
+On an imported rig, check the eye joints' local axes in `kata.world_matrices(head)`. By default `eye_gaze` aims local +Z. If local +X points through each iris, use `kata.eye_gaze(head, yaw=10, forward_axis=[1, 0, 0])`. The same axis applies to point targets. This changes the sight direction used to calculate the turn and leaves the pivots in place.
+
 `eye_fit` takes front image pixels of one eye with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Give the full iris box (estimate the occluded edge) as left, top, right, bottom. Pass any design values you want to set yourself to `design`, and existing materials with `materials={"iris": "violet"}`.
 
 ### Head turntable

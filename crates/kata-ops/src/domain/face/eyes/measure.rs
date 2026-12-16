@@ -93,7 +93,7 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
     let data = data()?;
     let world = crate::world_matrices(tree);
     let down = if face.params(super::RIG.name).is_some() {
-        let pose = super::gaze::gaze(tree, &data, 0., -data.motion.pitch, 0., None)?;
+        let pose = super::gaze::gaze(tree, &data, [0., -data.motion.pitch], 0., None, DVec3::Z)?;
         let mut posed = crate::pose(tree, &pose, None)?;
         for (path, positions) in kata_kernel::evaluate(&posed) {
             posed.parts.get_mut(&path).expect("evaluated part").positions = positions;
