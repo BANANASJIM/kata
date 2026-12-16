@@ -1037,6 +1037,8 @@ To start from a complete example, run `pixi run python -m examples.eyes eyes.glb
 
 The front iris disk uses UV centre (0.5, 0.5) and radius 0.48. U runs to picture right on both eyes and V runs down. Leave the padding light. The example uses one image for both eyes. Swap it after reloading with `head = head.with_image("iris", Path("new.png").read_bytes(), "image/png")`. The separate pupil and highlights stay in place. Use `eye_gaze` to combine a blink and a vertical turn so lid tracking fades as the eyes close.
 
+After changing the eye shape, render both side glances from the front and at an angle. Check the skin beyond the outer corners at the widest turns you intend to use. If the iris or sclera pokes through, try a smaller `ball_depth` with `head = kata.eye_rig(head, design={"ball_depth": depth})`. This sets the pivot depth as a fraction of eye centre spacing. A shallower pivot shortens pupil travel for the same rotation. Saved rigs keep their recorded depth until revised.
+
 Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and keeps hand edits.
 
 ```python

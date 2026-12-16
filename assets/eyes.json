@@ -21,7 +21,7 @@
     "contour": null,
     "socket_depth": 0.0,
     "corner_recess": 0.13,
-    "ball_depth": 0.52,
+    "ball_depth": 0.36,
     "ball_flatten": 0.74,
     "iris_recess": 0.021,
     "lid_overhang": 0.016,

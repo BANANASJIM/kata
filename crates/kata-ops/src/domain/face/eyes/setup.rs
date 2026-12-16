@@ -28,7 +28,7 @@ pub(in crate::domain::face) const RIG: OpSpec = op(
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
-.examples(&["rig = kata.eye_rig(head, design={'ball_depth': 0.52})"]);
+.examples(&["rig = kata.eye_rig(head)"]);
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let data = data()?;
