@@ -69,6 +69,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
         drape::REPLAY,
         muscle::REPLAY,
+        muscle::PROFILE_REPLAY,
         cover::REPLAY,
     ],
     ops: &[
@@ -90,6 +91,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(structure::ALIGN, structure::run_align),
         crate::Op::new(structure::CHECK, structure::run_check),
         crate::Op::new(muscle::SPEC, muscle::run_muscle),
+        crate::Op::new(muscle::PROFILE, muscle::run_profile),
         crate::Op::new(cover::SPEC, cover::run_cover),
     ],
 };

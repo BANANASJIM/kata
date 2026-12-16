@@ -1,5 +1,6 @@
-//! Shape a rest muscle about a curved guide, with two independently moving attachment patches.
+//! Shape a rest muscle locally or bind it to two independently moving attachment patches.
 mod attachment;
+mod profile;
 use crate::structure::{spread, volume};
 pub use attachment::Binding;
 use attachment::Motion;
@@ -7,6 +8,7 @@ use glam::{DVec3, Vec3};
 use kata_kernel::field::{displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
+pub use profile::Profile;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -75,6 +77,16 @@ const fn unit_scale() -> f64 {
     1.
 }
 
+fn check_rest(mesh: &Mesh, width: f64, depth: f64) -> Result<(), String> {
+    if !(width > 0. && depth > 0. && width.is_finite() && depth.is_finite()) {
+        return Err("width_scale and depth_scale must be positive and finite".into());
+    }
+    if !mesh.morphs.is_empty() {
+        return Err("use a rest muscle without morph targets".into());
+    }
+    Ok(())
+}
+
 impl Shape {
     #[must_use]
     pub fn defaults() -> Value {
@@ -90,12 +102,7 @@ impl Shape {
     ) -> Result<(Mesh, Value), String> {
         let width = self.width_scale;
         let depth = self.depth_scale;
-        if !(width > 0. && depth > 0.) {
-            return Err("width_scale and depth_scale must be positive".into());
-        }
-        if !mesh.morphs.is_empty() {
-            return Err("use a rest muscle without morph targets".into());
-        }
+        check_rest(mesh, width, depth)?;
         let mut pins = vec![None; mesh.positions.len()];
         let a = bindings[0].follow(&self.origin, bones[0], mesh, lookup, &mut pins)?;
         let b = bindings[1].follow(&self.insertion, bones[1], mesh, lookup, &mut pins)?;

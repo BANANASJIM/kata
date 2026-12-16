@@ -96,20 +96,48 @@ face = normalized.part("head.face").landmarks["eye.L.inner"]
 
 ## Editing a neutral body in layers
 
-Start from a local neutral character with separate bone, muscle and skin meshes. This example assumes parts named `lower`, `upper`, `muscle` and `skin`, with the muscle running along +Y and its width along X. The two attachment patches are **stable muscle point IDs** from `part("muscle").point_ids`. Choose the anatomical patches and bone paths for your asset. Neither op infers anatomy or creates missing meshes.
+A preset can contain two kinds of muscle controls. `muscle_shape` follows two selected bone surfaces. `muscle_profile` reshapes a part locally without claiming any attachment. Both update dependent layers such as a `body_cover` skin. Neither creates missing anatomy.
+
+**Edit an existing preset.** Find the step for the part you want. The example tries a 1% increase on the first editable part. Choose the change for that particular mesh and check contacts even for small edits.
 
 ```python
 import kata
 
-for name in ("muscle_shape", "body_cover"):
-    print(kata.spec(name)["signature"])
-
 body, _ = kata.load("neutral.kata")
 parts = kata.recipe(body)["parts"]
-linked = [path for path, steps in parts.items() if any("muscle_shape@" in step for step in steps)]
-print(len(linked), "linked muscles among", len(parts), "parts", linked[:5])
+controls = {"muscle_shape@1": "shape", "muscle_profile@1": "profile"}
+editable = [p for p, steps in parts.items() if any(s.split()[-1] in controls for s in steps)]
+print(len(editable), editable[:5])
+path = editable[0]
+row = next(s for s in kata.recipe(body, path)["steps"] if s["op"] in controls)
+step, key = row["step"], controls[row["op"]]
+current = row["params"][key].get("width_scale", 1)
+print(path, step, current, row["reads"])
+change = {key: {"width_scale": current * 1.01}}
+trial = kata.revise(body, path, step, change, dry_run="exact")
+replay = trial.receipt["replay"]
+print(replay["rebuilt"], replay["notes"][f"{path}:{step}"]["peak_move_m"], trial.receipt["warnings"])
+wider = kata.revise(body, path, step, change)
+mesh = wider.part(path)
+print(kata.intersecting_faces(mesh.positions, mesh.indices, touch=0)["crossing"])
+reset = kata.revise(wider, path, step, {key: {"width_scale": None}})
+```
 
-# Bind once on a fresh body. Skip existing bindings when loading a linked body.
+`width_scale` and `depth_scale` are positive multipliers at the middle. `guide_m` offsets it by XYZ metres. Set a control to `None` to restore its default (1, 1 and zero displacement respectively). For a preset with custom values, keep the original character or reapply its saved parameters. Check crossings against neighboring parts separately by passing their positions and indices as the third and fourth arguments to `intersecting_faces`.
+
+**Set up a new part.** Choose one method per mesh. The examples assume a fresh character with parts named `lower`, `upper`, `muscle` and `skin`, with the muscle running along +Y and its width along X. Use stable IDs from `part("muscle").point_ids` for every selection.
+
+For local shaping, supply two XYZ directions and any points to protect in `fixed`. Each connected shell scales around its own fitted centre line. Influence fades at both axial extremes and near fixed points along the surface. Use `fixed=[]` if no additional points need protection. Check `inactive_component_ids` for shells without a free interior point.
+
+```python
+body, _ = kata.load("unbound.kata")
+local = kata.muscle_profile(body, "muscle", {"long_axis": [0, 1, 0], "width_axis": [1, 0, 0], "fixed": [41, 42]})
+print(local.receipt["profile"])
+```
+
+For bone following, choose the anatomical patches and bone paths for your asset. Start from the original body.
+
+```python
 muscle = kata.muscle_shape(
     body,
     "muscle",

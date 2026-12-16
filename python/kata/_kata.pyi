@@ -99,6 +99,7 @@ __all__ = [
     "load",
     "load_shading",
     "merge_weights",
+    "muscle_profile",
     "muscle_shape",
     "outline_normals",
     "pack_weights",
@@ -572,6 +573,7 @@ def structure_check(
     skin: str,
 ) -> dict[str, Any]: ...
 def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> Edit: ...
+def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def triage(
     character: Character,
