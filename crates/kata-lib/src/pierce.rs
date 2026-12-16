@@ -143,12 +143,25 @@ impl Posed<'_> {
         if sides.iter().any(Vec::is_empty) {
             return None;
         }
-        // Grow both pieces in step, so the work stays within the size of the smaller one.
+        // Grow both pieces in step, so the work stays near the size of the smaller one. The other gets twice that to
+        // end as well, as a piece with more vertices can still be the shallower.
         let mut at = [0; 2];
+        let mut whole: Option<usize> = None;
         loop {
             for side in 0..2 {
+                if whole == Some(side) {
+                    continue;
+                }
                 let Some(&vertex) = sides[side].get(at[side]) else {
-                    return Some(reach[side]);
+                    let Some(first) = whole else {
+                        whole = Some(side);
+                        continue;
+                    };
+                    return Some(if reach[side].0 < reach[first].0 {
+                        reach[side]
+                    } else {
+                        reach[first]
+                    });
                 };
                 at[side] += 1;
                 for &face in &self.topology.around[&vertex] {
@@ -158,6 +171,11 @@ impl Posed<'_> {
                         }
                     }
                 }
+            }
+            if let Some(first) = whole
+                && at[1 - first] > 2 * at[first]
+            {
+                return Some(reach[first]);
             }
         }
     }
@@ -177,13 +195,14 @@ pub struct Place {
 #[must_use]
 pub fn places(a: Posed, b: Option<Posed>, crossing: &[[u32; 2]]) -> Vec<Place> {
     let other = b.unwrap_or(a);
-    let second = usize::from(b.is_some());
     let mut groups = Groups::new(crossing.len());
     let mut known = HashMap::new();
+    // Neighbours along a crossing line meet on both surfaces. Two posts through one large face meet on one only.
     for (pair, faces) in crossing.iter().enumerate() {
-        for (which, topology, face) in [(0, a.topology, faces[0]), (second, other.topology, faces[1])] {
-            for vertex in topology.faces[face as usize] {
-                groups.join(pair, *known.entry((which, vertex)).or_insert(pair));
+        for u in a.topology.faces[faces[0] as usize] {
+            for v in other.topology.faces[faces[1] as usize] {
+                let ends = if b.is_some() { [u, v] } else { [u.min(v), u.max(v)] };
+                groups.join(pair, *known.entry(ends).or_insert(pair));
             }
         }
     }

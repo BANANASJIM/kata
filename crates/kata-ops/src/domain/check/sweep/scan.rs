@@ -61,6 +61,8 @@ pub struct Sighting {
     pub rim: Vec<Layer>,
     /// The share of a hole's edge where a surface ends instead of turning away from the viewer.
     pub ends: f32,
+    /// The same as a number of steps from a surface pixel to an empty one.
+    pub ends_px: usize,
     /// What ranks it: square millimetres, the hidden share of a part, or millimetres deep.
     pub size: f32,
     /// Pixels it covers, for a crossing the pixels of its faces.
@@ -93,10 +95,20 @@ pub fn expected(stage: &Stage, given: &[Expectation]) -> Result<Vec<Expected>, E
     given
         .iter()
         .map(|one| {
-            if let Some(name) = one.when.iter().find(|name| !stage.knows(name)) {
-                return Err(input(format!(
-                    "expect names the pose {name}, which states does not have"
-                )));
+            for name in &one.when {
+                match stage.knows(name) {
+                    0 => {
+                        return Err(input(format!(
+                            "expect names the pose {name}, which states does not have"
+                        )));
+                    }
+                    1 => {}
+                    _ => {
+                        return Err(input(format!(
+                            "expect names the pose {name}, which is on several axes; give them different names"
+                        )));
+                    }
+                }
             }
             Ok(Expected {
                 show: one.show,
@@ -149,6 +161,7 @@ impl Picture<'_> {
             faces: faces.into_iter().collect(),
             rim: Vec::new(),
             ends: 0.0,
+            ends_px: 0,
             size: self.area(patch.iter().map(|&at| self.render.depth[at])),
             pixels: patch.len(),
             pixel: self.render.pixel(middle),
@@ -193,7 +206,7 @@ impl Picture<'_> {
                     .flat_map(|&at| beside(at, self.width, count).map(move |rim| [rim, at]))
                     .filter(|step| self.render.id[step[0]][0] >= 0)
                     .collect();
-                let ends = steps.iter().filter(|step| self.ends(**step)).count() as f32 / steps.len() as f32;
+                let ends_px = steps.iter().filter(|step| self.ends(**step)).count();
                 let mut rim: Vec<_> = steps.iter().map(|step| step[0]).collect();
                 rim.sort_by(|&a, &b| self.render.depth[a].total_cmp(&self.render.depth[b]));
                 let depth = self.render.depth[rim[0]];
@@ -212,7 +225,8 @@ impl Picture<'_> {
                     between: Vec::new(),
                     faces,
                     rim,
-                    ends,
+                    ends: ends_px as f32 / steps.len() as f32,
+                    ends_px,
                     size: self.area(patch.iter().map(|_| depth)),
                     pixels: patch.len(),
                     pixel: [x, y],

@@ -105,6 +105,7 @@ impl Crossing {
             faces: self.faces.iter().copied().collect(),
             rim: Vec::new(),
             ends: 0.0,
+            ends_px: 0,
             size: self.place.depth * kata_model::MM_PER_M,
             pixels,
             pixel,

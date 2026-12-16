@@ -10,5 +10,8 @@
   "tile_min_px": 64,
   "columns": 3,
   "marker": 6,
-  "mark": [255, 0, 200]
+  "mark": [255, 0, 200],
+  "mark_slack": 0.01,
+  "mark_slack_mm": 0.1,
+  "pictures": 20000
 }

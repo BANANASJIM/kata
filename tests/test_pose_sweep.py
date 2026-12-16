@@ -1,6 +1,8 @@
 """Scenes whose gaps, covers and crossings are known exactly, checked over combined states."""
 
 import json
+import signal
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -73,6 +75,27 @@ def test_the_space_beside_round_shapes_does_not_end_at_their_edge() -> None:
     assert beside["area_mm2"] > strip["area_mm2"]
 
 
+def torn() -> kata.Character:
+    """The wall with one more cell missing, beside a corner of the window. One face lies on the edge of both gaps."""
+    wall = window().part("wall")
+    middle = wall.positions[wall.indices].mean(1)[:, :2]
+    cell = np.abs(middle - 0.025).max(1) < 0.005
+    return kata.Character().with_part("wall", wall.replace(indices=wall.indices[~cell]))
+
+
+def test_a_small_gap_beside_a_large_one_stays_its_own() -> None:
+    poses, views = [{"name": "rest"}, {"name": "same"}], [FRONT, [0, 20], [20, 0]]
+    sound = window().without_part("cover")
+    [large] = sweep(sound, poses, views=views)["hole"]
+    small, also_large = sorted(sweep(torn(), poses, views=views)["hole"], key=lambda hole: hole["area_mm2"])
+    assert (small["area_mm2"], large["area_mm2"]) == (pytest.approx(100, rel=0.05), pytest.approx(1600, rel=0.05))
+    assert [(hole["in"], len(hole["views"])) for hole in (small, also_large)] == [(2, 3), (2, 3)]
+    assert small["ends_px"] == pytest.approx(80, abs=4)
+
+    report = sweep(torn(), poses, views=views, intended=[large["mark"]])
+    assert ([hole["mark"] for hole in report["hole"]], report["intended"]) == ([small["mark"]], {"hole": 1})
+
+
 @pytest.mark.parametrize(("mode", "source", "cut"), [("MASK", "texture", [True]), ("OPAQUE", None, [])])
 def test_transparency_is_told_from_missing_geometry(mode: str, source: str | None, cut: list[bool]) -> None:
     character = window()
@@ -143,6 +166,92 @@ def test_a_crossing_has_its_depth_and_intended_ones_stay_silent() -> None:
     assert left(character.with_relations({"allowed_contacts": [{"a": "peg", "b": "cloth"}]})) == only_box
     assert left(character, intended=[{"kind": "hole", "parts": ["cloth", "peg"]}])[1] == {}
     assert left(character, parts=["box"]) == ([["box", "cloth"]], {})
+
+
+def test_a_mark_holds_only_as_far_as_the_finding_went() -> None:
+    character, _ = poked()
+    poses = [
+        {"name": f"up {w:g}", "morphs": [{"part": "box", "morph": "rise", "weight": w}]} for w in (0.75, 0.875, 1.25)
+    ]
+    [shallow] = sweep(character, poses[:2], parts=["box"])["pierce"]
+    assert shallow["mark"]["up_to"] == pytest.approx(2, abs=0.01)
+    again = sweep(character, poses[:2], parts=["box"], intended=[shallow["mark"]])
+    assert (again["pierce"], again["intended"]) == ([], {"pierce": 1})
+    [deep] = sweep(character, poses, parts=["box"], intended=[shallow["mark"]])["pierce"]
+    assert (deep["depth_mm"], deep["in"]) == (pytest.approx(5, abs=0.01), 3)
+
+    seen = {"expect": [{"part": "box", "show": "seen"}]}
+    [hidden] = sweep(character, [{"name": "low"}], **seen)["hidden"]
+    assert (hidden["share"], hidden["parts"]) == (1, ["box", "cloth"])
+    assert not sweep(character, [{"name": "low"}], **seen, intended=[hidden["mark"]])["hidden"]
+    with pytest.raises(kata.KataError, match="needs parts, or the mark"):
+        sweep(character, poses, intended=[{"kind": "pierce"}])
+
+
+@pytest.mark.parametrize("cells", [1, 20])
+def test_two_crossings_of_one_pair_are_two(cells: int) -> None:
+    line = np.linspace(-0.1, 0.1, cells + 1)
+    points = np.array([[x, y, 0] for y in line for x in line])
+    rows = np.arange(len(points)).reshape(cells + 1, -1)
+    a, b, c, d = rows[:-1, :-1].ravel(), rows[:-1, 1:].ravel(), rows[1:, 1:].ravel(), rows[1:, :-1].ravel()
+    cloth = kata.Part(points, np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]))
+    corners, faces = box(0.01)
+    posts = [corners + np.array([0.063, -0.044, 0.004]), corners + np.array([0.023, -0.064, 0.007])]
+    both = kata.Part(np.concatenate(posts), np.concatenate([faces, faces + len(corners)]))
+    character = kata.Character().with_part("cloth", cloth).with_part("posts", both)
+    deep, shallow = sweep(character, [{"name": "rest"}])["pierce"]
+    assert [item["worst"]["at"][0] for item in (deep, shallow)] == [pytest.approx(x, abs=0.011) for x in (0.063, 0.023)]
+    [left] = sweep(character, [{"name": "rest"}], intended=[deep["mark"]])["pierce"]
+    assert left["mark"] == shallow["mark"]
+
+
+def test_crossings_keep_to_the_sphere_and_touch_and_unseen_ones_come_last() -> None:
+    character, poses = poked()
+    near = sweep(character, poses, at=[0.063, 0.004, 0], radius=0.03)
+    assert [item["parts"] for item in near["pierce"]] == [["cloth", "peg"]]
+    assert [item["parts"] for item in sweep(character, poses, touch=0.004)["pierce"]] == [["cloth", "peg"]]
+    # A screen hides the deeper crossing, so the shallow one that shows leads.
+    points, faces = sheet(0.02, 0.05)
+    screen = kata.Part(points + np.array([0.063, 0.004, 0]), faces)
+    order = [item["parts"] for item in sweep(character.with_part("screen", screen), poses)["pierce"]]
+    assert order == [["box", "cloth"], ["cloth", "peg"]]
+
+
+def test_what_cannot_be_swept_is_refused_and_small_pictures_are_not() -> None:
+    character, poses = poked()
+    refused: list[tuple[dict[str, Any], str]] = [
+        ({"parts": []}, "at least one pattern"),
+        ({"views": []}, "at least one view"),
+        ({"at": [0, 0, 0], "radius": 0}, "radius above 0"),
+        ({"at": [0, 0, 0], "radius": -1}, "radius above 0"),
+    ]
+    for more, message in refused:
+        with pytest.raises(kata.KataError, match=message):
+            sweep(character, poses, **more)
+    for size in ([1, 1], [50, 30]):
+        assert sweep(character, poses, size=size)["pierce"]
+    many = [[{"name": str(i)} for i in range(1000)]] * 9
+    with pytest.raises(kata.KataError, match="split the states"):
+        kata.pose_sweep(character, many)
+    with pytest.raises(kata.KataError, match="pose bent names joints"):
+        sweep(character, poses, [{"name": "bent", "joints": {"knee": {"axis": [1, 0, 0], "degrees": 9}}}])
+    with pytest.raises(kata.KataError, match="on several axes"):
+        sweep(character, poses, poses, expect=[{"part": "box", "show": "covered", "when": ["low"]}])
+
+
+def test_the_report_names_the_sides_nobody_looked_at() -> None:
+    poses = slid(0)
+    assert kata.pose_sweep(window(), [poses])[1]["not_seen_from"] == ["back", "above", "below"]
+    around = [[yaw, 0] for yaw in (0, 90, 180, 270)] + [[0, 90], [0, -90]]
+    assert sweep(window(), poses, views=around)["not_seen_from"] == []
+
+
+def test_an_interrupt_stops_a_long_sweep() -> None:
+    poses = [{"name": str(i)} for i in range(2000)]
+    timer = threading.Timer(0.5, signal.raise_signal, [signal.SIGINT])
+    timer.start()
+    with pytest.raises(KeyboardInterrupt):
+        kata.pose_sweep(window(), [poses], size=PIXELS)
 
 
 def test_the_back_of_a_face_shows_and_culled_ones_come_first() -> None:

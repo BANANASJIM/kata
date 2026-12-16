@@ -32,6 +32,11 @@ struct Bundle {
     /// Half the size of the cross on a crossing's deepest point.
     marker: u32,
     mark: [u8; 3],
+    /// How much a finding may differ from its mark, as a share and in millimeters.
+    mark_slack: f64,
+    mark_slack_mm: f64,
+    /// Most pictures one call draws.
+    pictures: usize,
 }
 
 const STATES: Param = param(
@@ -61,7 +66,8 @@ pub const POSE_SWEEP: OpSpec = op(
      around it), exposed (a part seen where expect says covered), hidden (a part covered where expect says seen), \
      inside (the back of a face), pierce (surfaces through each other, depth_mm deep). Findings on shared faces are \
      one item over all states and views, the largest first. Holes go by ends, the share of their edge where a surface \
-     stops rather than turns away: near 1 a gap in or between sheets, near 0 the space beside a limb. Crossings whose \
+     stops rather than turns away: near 1 a gap in or between sheets, near 0 the space beside a limb. ends_px counts \
+     those steps, as a tear can open into such a space. Crossings whose \
      faces show go before the rest, and culled backs before double-sided ones. An item has its parts, size (area_mm2, \
      depth_mm, or share of the part hidden), the pose names it occurs with per axis, how many states (in), views, and \
      at worst the state, view, pixel, point (m) and layers nearest first with part, face, side and distance behind the \
@@ -69,7 +75,7 @@ pub const POSE_SWEEP: OpSpec = op(
      texture makes the finding. Shading plays no part. A hole lists the surfaces on its edge as layers. A view keeps \
      its frame over all states, and views holds the recipes, ready for render. A gap thinner than a pixel can be \
      missed, so go closer with at and radius. Returns a picture with one tile per item, plain beside marked, and the \
-     report. Ask pose_sweep_at about a pixel",
+     report. not_seen_from lists the sides of the character no view looks at. Ask pose_sweep_at about a pixel",
     &[
         CHARACTER,
         STATES,
@@ -89,7 +95,9 @@ pub const POSE_SWEEP: OpSpec = op(
         param(
             "intended",
             "findings to leave out and only count: [{kind (default any), parts: patterns that together match all its \
-             parts, faces: {part: face}}], with parts or faces; an item's mark is such an entry for that item alone. \
+             parts, at, reach_mm, up_to, ends_px}], with parts or at. An item's mark covers that finding alone, at its \
+             place and size, with the same states, views and size. A larger one comes back. up_to bounds the size, in \
+             the item's unit. \
              The character's allowed_contacts (with_relations) also silence pierce. Inline JSON in the CLI",
         )
         .of(Ty::List(&Ty::Object("IntendedFinding")))

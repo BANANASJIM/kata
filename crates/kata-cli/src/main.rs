@@ -697,7 +697,9 @@ fn main() -> ExitCode {
         Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
-        Err(Failure::Ops(error @ Error::Render(_))) => fail(1, "render", error.to_string()),
+        Err(Failure::Ops(error @ (Error::Render(_) | Error::Stopped))) => {
+            fail(1, error.problem().code, error.to_string())
+        }
     }
 }
 

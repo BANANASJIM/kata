@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kata_model::MM_PER_M;
 use kata_view::{Canvas, Render, Tile};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::cross::{Pairs, look};
@@ -25,12 +26,13 @@ pub fn rounded(value: f32) -> f64 {
 }
 
 /// Meters to a hundredth of a millimetre.
-fn placed(value: f32) -> f64 {
+pub fn placed(value: f32) -> f64 {
     (f64::from(value) * 1e5).round() / 1e5
 }
 
 pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
     let expected = expected(stage, &ask.expect)?;
+    ask.intended.iter().try_for_each(Intended::check)?;
     let wanted = ask.parts.as_deref().map(|parts| stage.select(parts)).transpose()?;
     let wants = |part: usize| wanted.as_ref().is_none_or(|wanted| wanted[part].contains(&true));
     let pairs = Pairs::new(
@@ -43,6 +45,7 @@ pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
         let posed = stage.posed(state)?;
         let mut crossings = pairs.crossings(stage, &posed);
         for view in 0..stage.views.len() {
+            crate::proceed()?;
             let render = stage.draw(&posed, view, None)?;
             let drawn = stage.drawn(&render);
             let picture = Picture {
@@ -66,14 +69,13 @@ pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
         if !item.parts.iter().any(|&part| wants(part)) {
             continue;
         }
-        let mut silent = item.kind == Kind::Pierce && stage.allowed(&item.parts);
-        for entry in &ask.intended {
-            silent |= entry.covers(stage, &item)?;
-        }
+        let kind = item.worst.kind;
+        let silent = (kind == Kind::Pierce && stage.allowed(&item.parts))
+            || ask.intended.iter().any(|entry| entry.covers(stage, &item));
         if silent {
-            *intended.entry(item.kind).or_default() += 1;
+            *intended.entry(kind).or_default() += 1;
         } else {
-            kinds.entry(item.kind).or_default().push(item);
+            kinds.entry(kind).or_default().push(item);
         }
     }
     let top = match ask.top.unwrap_or(stage.bundle.top) {
@@ -104,6 +106,7 @@ pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
     report.insert("intended".into(), json!(intended));
     report.insert("states".into(), json!(stage.count()));
     report.insert("pictures".into(), json!(stage.count() * stage.views.len()));
+    report.insert("not_seen_from".into(), json!(stage.unseen()));
     report.insert(
         "views".into(),
         stage
@@ -121,21 +124,20 @@ pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
     ))
 }
 
-/// Layers as an agent reads them, distances from the first one.
-pub fn layered(stage: &Stage, layers: &[Layer]) -> Vec<Value> {
-    layers
-        .iter()
-        .map(|layer| {
-            let mut told = json!({
-                "part": stage.paths[layer.part], "face": layer.face, "side": layer.side(),
-                "behind_mm": rounded((layer.depth - layers[0].depth) * MM_PER_M),
-            });
-            if layer.cut {
-                told["cut"] = json!(true);
-            }
-            told
-        })
-        .collect()
+/// A layer as an agent reads it, `behind` the first one by a distance or a range.
+pub fn layer(stage: &Stage, layer: &Layer, behind: impl Serialize) -> Value {
+    let mut told = json!({
+        "part": stage.paths[layer.part], "face": layer.face, "side": layer.side(), "behind_mm": behind,
+    });
+    if layer.cut {
+        told["cut"] = json!(true);
+    }
+    told
+}
+
+fn layered(stage: &Stage, layers: &[Layer]) -> Vec<Value> {
+    let behind = |one: &Layer| rounded((one.depth - layers[0].depth) * MM_PER_M);
+    layers.iter().map(|one| layer(stage, one, behind(one))).collect()
 }
 
 fn tell(stage: &Stage, item: &Item, label: &str) -> Result<(Tile, Value), Error> {
@@ -148,13 +150,13 @@ fn tell(stage: &Stage, item: &Item, label: &str) -> Result<(Tile, Value), Error>
         layers = layered(stage, stack);
     });
     let cut = layers.iter().any(|layer| layer["cut"] == true);
-    if item.kind == Kind::Hole {
+    if worst.kind == Kind::Hole {
         layers.extend(layered(stage, &worst.rim));
     }
     let names = |parts: &BTreeSet<usize>| parts.iter().map(|&part| stage.paths[part]).collect::<Vec<_>>();
     let mut told = json!({
         "parts": names(&item.parts),
-        "from": if cut && item.kind != Kind::Pierce { "texture" } else { "geometry" },
+        "from": if cut && worst.kind != Kind::Pierce { "texture" } else { "geometry" },
         "poses": stage.span(&item.states),
         "in": item.states.len(),
         "views": item.views.iter().map(|&view| &stage.views[view].name).collect::<Vec<_>>(),
@@ -164,19 +166,20 @@ fn tell(stage: &Stage, item: &Item, label: &str) -> Result<(Tile, Value), Error>
         },
         "mark": item.mark(stage),
     });
-    let size = match item.kind {
+    let size = match worst.kind {
         Kind::Hidden => "share",
         Kind::Pierce => "depth_mm",
         _ => "area_mm2",
     };
     told[size] = json!(rounded(worst.size));
-    if item.kind == Kind::Hole {
+    if worst.kind == Kind::Hole {
         told["ends"] = json!(rounded(worst.ends));
+        told["ends_px"] = json!(worst.ends_px);
     }
-    if item.kind == Kind::Inside {
+    if worst.kind == Kind::Inside {
         told["double_sided"] = json!(item.parts.iter().all(|&part| stage.double_sided(part)));
     }
-    if item.kind == Kind::Hidden {
+    if worst.kind == Kind::Hidden {
         told["parts"] = json!(worst.between.iter().map(|&part| stage.paths[part]).collect::<Vec<_>>());
     }
     Ok((picture(stage, item, &render, label), told))
@@ -194,7 +197,7 @@ fn picture(stage: &Stage, item: &Item, render: &Render, label: &str) -> Tile {
     };
     let background: Vec<_> = render.id.iter().map(|id| (id[0] < 0).then_some(())).collect();
     let middle = worst.pixel[1] as usize * width + worst.pixel[0] as usize;
-    let hole: BTreeSet<usize> = (item.kind == Kind::Hole)
+    let hole: BTreeSet<usize> = (worst.kind == Kind::Hole)
         .then(|| {
             kata_view::patches(&background, width)
                 .into_iter()
@@ -208,7 +211,7 @@ fn picture(stage: &Stage, item: &Item, render: &Render, label: &str) -> Tile {
         let Ok(part) = usize::try_from(render.id[at][0]) else {
             return hole.contains(&at);
         };
-        match item.kind {
+        match worst.kind {
             Kind::Hole => false,
             Kind::Hidden => drawn[part] == worst.between[1] && within(render.pixel(at)),
             _ => faces.contains(&(drawn[part], render.id[at][1].cast_unsigned())),
@@ -225,7 +228,8 @@ fn picture(stage: &Stage, item: &Item, render: &Render, label: &str) -> Tile {
     let (across, down) = (spread(0), spread(1));
     let tile = stage.bundle.tile;
     let side = (2 * (across.1 - across.0).max(down.1 - down.0))
-        .clamp(stage.bundle.tile_min_px, render.size[0].min(render.size[1]));
+        .max(stage.bundle.tile_min_px)
+        .min(render.size[0].min(render.size[1]));
     let corner = |(low, high): (u32, u32), size: u32| low.midpoint(high).saturating_sub(side / 2).min(size - side);
     let (left, top) = (corner(across, render.size[0]), corner(down, render.size[1]));
     let source = |x: u32, y: u32| (top + y * side / tile) as usize * width + (left + x * side / tile) as usize;
@@ -245,7 +249,7 @@ fn picture(stage: &Stage, item: &Item, render: &Render, label: &str) -> Tile {
     let legend = &render.options.highlight.legend;
     Canvas::legend(&[(label.to_owned(), stage.bundle.mark)], legend).blit_into(&mut color, [2 * tile, tile], [0; 2]);
     let mut picture = Tile::new([2 * tile, tile], &color);
-    if item.kind == Kind::Pierce {
+    if worst.kind == Kind::Pierce {
         let place = |pixel: u32, corner: u32| ((pixel - corner) * tile / side) as f32;
         let at = [place(worst.pixel[0], left) + tile as f32, place(worst.pixel[1], top)];
         picture.marks.push((at, [0, 0, 0, u8::MAX]));

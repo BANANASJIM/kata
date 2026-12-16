@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use kata_model::MM_PER_M;
 use serde_json::{Value, json};
 
-use super::report::rounded;
+use super::report::{layer, rounded};
 use super::stage::{Layer, Stage};
 use crate::{Error, input};
 
@@ -20,6 +20,7 @@ pub fn at(stage: &Stage, rect: [u32; 4], limit: Option<usize>, top: Option<usize
     let [x, y, width, height] = rect;
     let mut stacks: BTreeMap<Vec<(usize, bool, bool)>, Stack> = BTreeMap::new();
     for state in 0..stage.count() {
+        crate::proceed()?;
         let render = stage.draw(&stage.posed(state)?, 0, None)?;
         let [across, down] = render.size;
         let fits =
@@ -55,16 +56,8 @@ pub fn at(stage: &Stage, rect: [u32; 4], limit: Option<usize>, top: Option<usize
         .iter()
         .take(top)
         .map(|stack| {
-            let layers = stack.first.iter().zip(&stack.behind).map(|(layer, behind)| {
-                let mut told = json!({
-                    "part": stage.paths[layer.part], "face": layer.face, "side": layer.side(),
-                    "behind_mm": behind.map(rounded),
-                });
-                if layer.cut {
-                    told["cut"] = json!(true);
-                }
-                told
-            });
+            let layers = stack.first.iter().zip(&stack.behind);
+            let layers = layers.map(|(one, behind)| layer(stage, one, behind.map(rounded)));
             #[allow(clippy::cast_precision_loss)]
             let share = |pixels: Option<&usize>| rounded(pixels.copied().unwrap_or_default() as f32 / area as f32);
             json!({
