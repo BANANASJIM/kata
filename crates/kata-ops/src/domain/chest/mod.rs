@@ -4,6 +4,7 @@ mod fair;
 mod fold;
 mod footprint;
 mod module;
+mod profile;
 mod release;
 
 use std::collections::BTreeMap;
@@ -62,9 +63,15 @@ const MOUNT: OpSpec = op(
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "chest",
-    summary: "Breast modules mounted on the chest wall with a seam shared with the torso",
-    replays: &[crate::recipe::replay::Replay::new(MOUNT.name, replay_mount).reads(reads)],
-    ops: &[crate::Op::new(MOUNT, run_mount)],
+    summary: "Continuous chest profiles on a rest skin and separate modules mounted on the chest wall",
+    replays: &[
+        crate::recipe::replay::Replay::new(MOUNT.name, replay_mount).reads(reads),
+        profile::REPLAY,
+    ],
+    ops: &[
+        crate::Op::new(MOUNT, run_mount),
+        crate::Op::new(profile::SPEC, profile::run_profile),
+    ],
 };
 
 #[derive(Deserialize)]

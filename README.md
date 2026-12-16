@@ -187,6 +187,28 @@ restored = kata.sculpt(pulled, "upper", "pull", remove=True)
 
 A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to validate the controls and evaluate the geometry. Check warnings and replay notes before applying the change.
 
+### Editing chest shape at a given volume
+
+On a rest skin with a saved `chest_profile`, inspect each side's named shapes and change just the controls you need. This example starts from a neutral profile with a `width` shape. Preview the left side halfway toward that shape while keeping its original volume.
+
+```python
+path = "skin"
+step = next(s for s in kata.recipe(body, path)["steps"] if s["op"] == "chest_profile@1")
+left = step["params"]["profile"]["left"]
+print(list(left.get("basis_m", {})), left.get("weights", {}), left.get("volume_scale", 1))
+patch = {"profile": {"left": {"weights": {"width": 0.5}, "volume_scale": 1}}}
+trial = kata.revise(body, path, step["step"], patch, dry_run="exact")
+print(trial.receipt["replay"]["notes"][f"{path}:{step['step']}"]["left"])
+wider = kata.revise(body, path, step["step"], patch)
+reset = kata.revise(wider, path, step["step"], {"profile": {"left": {"weights": None, "volume_scale": None}}})
+```
+
+To author a profile, call `kata.chest_profile(body, path, profile)` once after any `body_cover` step. Supply `left`, `right` or both. Each side contains distinct stable `point_ids` and matching `offset_m` XYZ vectors from a fitted wall to the input skin. Give each optional `basis_m` entry a name and a list of XYZ displacements from that skin in the same ID order. Use metres, fade the vectors toward the boundary and leave a row of untouched points between sides. The recipe stores these arrays. Upstream muscle and cover edits move the wall with the skin while the vectors retain their rest axes.
+
+Each weight multiplies one displacement field. The fields add and omitted weights default to zero on creation. Sparse revisions retain earlier weights. When switching shapes, set unused weights to zero. Setting `weights` to `None` resets the whole side's weight map.
+
+Each side scales the combined offsets to target the input skin's signed volume times `volume_scale` (default 1, zero returns to the wall). Volume measures the space swept by outward-facing triangles from the recovered wall. The solver follows the increasing branch up to the first maximum. If the sweep starts inward or stays flat, it leaves the blend unscaled for inspection. Compare `base_ml`, `target_ml`, `actual_ml` and `met` in `receipt["chest"]` or replay notes. Measurements include frozen neighbors. Inspect `conflicts` for point IDs blocked by a partial freeze or on triangles turning through 90 degrees. Check self-intersections, clearance and the shape in several views separately.
+
 ## Building a body from sections
 
 `kata.body` generates a symmetric, skinned `body.skin` from anatomical sections, with an open neck for the head. It works without an asset directory. The form defines the joint spans, volumes and static muscle relief. A second layer edits the construction cage in local millimetres. Later layers replace only the named values. The skin stores the resolved recipe, including defaults.

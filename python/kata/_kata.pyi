@@ -41,6 +41,7 @@ __all__ = [
     "cage_topology",
     "check",
     "chest_mount",
+    "chest_profile",
     "clearance",
     "closest_points",
     "cloth_motion",
@@ -608,6 +609,7 @@ def chest_mount(
     footprint: Mapping[str, Any] | None = None,
     walls: Sequence[str] | None = None,
 ) -> Edit: ...
+def chest_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def deform(
     character: Character,
     field: Mapping[str, Any] | None = None,

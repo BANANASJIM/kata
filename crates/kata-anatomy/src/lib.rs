@@ -1,4 +1,5 @@
 pub mod bending;
+pub mod chest;
 pub mod contours;
 pub mod cover;
 mod cuda;

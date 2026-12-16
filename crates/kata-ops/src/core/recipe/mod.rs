@@ -164,6 +164,23 @@ pub fn generation_receipt(
     Ok(receipt)
 }
 
+/// Apply a step and surface its own replay notes on the edit receipt.
+pub fn append_reported(
+    tree: &PartTree,
+    path: &SemanticPath,
+    op: &'static str,
+    step: Step,
+    field: &str,
+) -> Result<crate::Out, Error> {
+    let (value, report) = replay::append_step(tree, path, step)?;
+    let steps = &value.parts[path].recipe;
+    let i = steps.len() - 1;
+    let label = format!("{path}:{}", steps[i].name(i));
+    let mut receipt = Receipt::new(op, tree, &value).with(field, &report.notes[&label]);
+    report.annotate(&mut receipt);
+    Ok(crate::Out::edit(receipt.into_edit(value)))
+}
+
 pub fn flatten(prefix: &str, value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {

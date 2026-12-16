@@ -1,7 +1,7 @@
 use crate::recipe::edit::rows_by_id;
 use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
+use crate::{Args, Error, Out, input, parse, part, typed};
 use kata_anatomy::muscle::{Binding, Profile, Shape};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -130,7 +130,7 @@ pub fn run_profile(args: &Args<'_>) -> Result<Out, Error> {
     unshaped(tree, path)?;
     let profile: Value = args.json("profile")?;
     let step = Step::new(PROFILE.name, json!({"profile":profile}));
-    append(tree, &parse(path)?, step)
+    crate::recipe::append_reported(tree, &parse(path)?, PROFILE.name, step, "profile")
 }
 
 pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
@@ -150,20 +150,5 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
     }
     let mut step = Step::new(SPEC.name, json!({"shape":raw}));
     step.stash = json!(bindings);
-    append(tree, &key, step)
-}
-
-fn append(tree: &PartTree, key: &SemanticPath, step: Step) -> Result<Out, Error> {
-    let (name, field) = if step.op == SPEC.name {
-        (SPEC.name, "muscle")
-    } else {
-        (PROFILE.name, "profile")
-    };
-    let (value, report) = replay::append_step(tree, key, step)?;
-    let steps = &value.parts[key].recipe;
-    let i = steps.len() - 1;
-    let label = format!("{key}:{}", steps[i].name(i));
-    let mut receipt = Receipt::new(name, tree, &value).with(field, &report.notes[&label]);
-    report.annotate(&mut receipt);
-    Ok(Out::edit(receipt.into_edit(value)))
+    crate::recipe::append_reported(tree, &key, SPEC.name, step, "muscle")
 }

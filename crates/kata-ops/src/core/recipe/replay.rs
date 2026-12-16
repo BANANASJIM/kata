@@ -67,6 +67,8 @@ pub struct Replay {
     pub apply: Option<Apply>,
     pub recapture: Option<Recapture>,
     pub parameters: Option<Parameters>,
+    /// The handler applies the partial freeze before measuring the final mesh.
+    pub handles_freeze: bool,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
     pub undo: Option<Undo>,
@@ -85,6 +87,7 @@ impl Replay {
             apply: None,
             recapture: None,
             parameters: None,
+            handles_freeze: false,
             start: false,
             undo: None,
             reads: None,
@@ -486,6 +489,7 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 let mut mesh = ran.mesh;
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
+                    && !replay.handles_freeze
                 {
                     let seam = generator::hold(&mut mesh, output, &step).map_err(|e| input(format!("{name}: {e}")))?;
                     report.notes.entry(name.clone()).or_insert_with(|| json!({}))["frozen"] = seam;

@@ -1,7 +1,7 @@
 use crate::receipt::{Readings, Status};
-use crate::recipe::replay::{self, Ran, Replay};
+use crate::recipe::replay::{Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
+use crate::{Args, Error, Out, input, parse, part, typed};
 use kata_anatomy::cover::Settings;
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -126,12 +126,5 @@ pub fn run_cover(args: &Args<'_>) -> Result<Out, Error> {
     let binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
     let mut step = Step::new(SPEC.name, json!({"settings":raw}));
     step.stash = json!(binding);
-    let (value, report) = replay::append_step(tree, &key, step)?;
-    let steps = &value.parts[&key].recipe;
-    let i = steps.len() - 1;
-    let label = format!("{key}:{}", steps[i].name(i));
-    let details = &report.notes[&label];
-    let mut receipt = Receipt::new(SPEC.name, tree, &value).with("cover", details);
-    report.annotate(&mut receipt);
-    Ok(Out::edit(receipt.into_edit(value)))
+    crate::recipe::append_reported(tree, &key, SPEC.name, step, "cover")
 }
