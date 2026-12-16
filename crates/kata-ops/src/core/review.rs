@@ -473,6 +473,13 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     }
     let columns = if request.reference.is_some() { 3 } else { 1 };
     let mut report = json!({"views": data});
+    crate::recipe::pending::report(tree, &mut report);
+    if let Some(reference) = request.reference {
+        let names = crate::recipe::pending::paths(reference);
+        if !names.is_empty() {
+            report["reference_pending"] = json!(names);
+        }
+    }
     if let Some(guide) = request.guide {
         report["ranges"] = crate::ranges::ranges(tree, guide)?;
     }

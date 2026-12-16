@@ -4,7 +4,7 @@ mod subject;
 use std::collections::BTreeMap;
 
 use kata_model::standard::{Band, Geometry, Standard, Unit};
-use kata_model::{Mapping, PartTree};
+use kata_model::{Mapping, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub const REPORT_SCHEMA: u32 = 1;
@@ -35,6 +35,10 @@ pub struct Counts {
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<SemanticPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub profile: String,
     pub standard_status: String,
     pub counts: Counts,
@@ -177,6 +181,8 @@ pub fn conform(
     }
     Ok(Report {
         schema: REPORT_SCHEMA,
+        pending: Vec::new(),
+        warnings: Vec::new(),
         profile: profile.into(),
         standard_status: geometry.status.clone(),
         counts,

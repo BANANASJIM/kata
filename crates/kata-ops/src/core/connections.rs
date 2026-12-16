@@ -17,6 +17,7 @@ pub const EDIT: OpSpec = op(
     "edit_connection",
     "Connect points on a part to a support surface or edit an existing connection by id. \
      When replacing a mesh, preserve point identities and support triangles. Default point IDs assume matching rows. \
+     A driven freeform part needs empty source.reads. To follow inputs in the generator, detach all its connections first. \
      Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
      Inspect receipt['was'], receipt['now'] and receipt['replay']. Keep the input to undo.",
     &[
@@ -95,6 +96,27 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
             store(Arc::make_mut(&mut steps[index]), &saved);
         }
     }
+}
+
+/// Check the proposed recipe in either construction order. Pausing or
+/// freezing a connection retains its attachment. Detaching removes it.
+pub fn freeform_conflict<'a>(mut steps: impl Iterator<Item = &'a Arc<Step>>) -> Option<&'static str> {
+    let source = steps.next()?;
+    (source.op == crate::recipe::FREEFORM
+        && source.params["reads"].as_array().is_some_and(|reads| !reads.is_empty())
+        && steps.any(|s| s.op == EDIT.name && s.params["connections"].as_array().is_some_and(|rows| !rows.is_empty())))
+        .then_some("freeform source.reads and edit_connection would both drive this part. Use reads=[] with a sample independent of its support, or detach all connections and read the support in the generator.")
+}
+
+pub fn clear_detached_placement(steps: &mut [Arc<Step>]) -> Result<bool, Error> {
+    if let Some(link) = steps.iter_mut().find(|s| s.op == EDIT.name)
+        && let Some(mut saved) = resolved(link)?
+        && saved.clear_detached_placement()
+    {
+        store(Arc::make_mut(link), &saved);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 pub fn reads(step: &Step) -> Vec<SemanticPath> {

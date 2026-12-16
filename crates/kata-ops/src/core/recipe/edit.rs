@@ -24,6 +24,8 @@ const SAME_FRAME: f64 = 1e-9;
 #[serde(deny_unknown_fields)]
 struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     constraints: Option<kata_lib::subd::Constraints>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     transfer: Value,
@@ -40,7 +42,56 @@ struct Layer {
     barycentric: Vec<[f32; 3]>,
 }
 
+// Default IDs are row numbers. Their domain is the topology that was edited,
+// even after several unsuccessful replays have replaced the last input.
+#[derive(Serialize, Deserialize)]
+struct Identity {
+    topology: u64,
+    points: bool,
+    faces: bool,
+}
+
+impl Identity {
+    fn of(mesh: &Mesh) -> Self {
+        Self {
+            topology: super::fields::topology(mesh),
+            points: mesh.point_ids.is_some(),
+            faces: mesh.face_ids.is_some(),
+        }
+    }
+    fn matching(&self, mesh: &Mesh) -> (bool, bool) {
+        let same = self.topology == super::fields::topology(mesh);
+        (
+            same || (self.points && mesh.point_ids.is_some()),
+            same || (self.faces && mesh.face_ids.is_some()),
+        )
+    }
+}
+
+// Earlier saves only have the previous input. Record its identity before replay replaces it.
+pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
+    if step.op == EDIT
+        && step.stash.get("identity").is_none()
+        && state.recipe.first().is_some_and(|s| s.op == super::FREEFORM)
+        && let Some(before) = &step.before
+    {
+        step.stash["identity"] = json!(Identity::of(before));
+    }
+}
+
 type Frame = [DVec3; 3];
+
+impl Layer {
+    fn offset(&self, index: usize, frame: &Frame) -> DVec3 {
+        let world = DVec3::from_array(self.world[index]);
+        let turned = rotate(frame, self.local[index]);
+        if (turned - world).length() <= SAME_FRAME * world.length() {
+            world
+        } else {
+            turned
+        }
+    }
+}
 
 fn dvec(p: [f32; 3]) -> DVec3 {
     DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
@@ -54,9 +105,10 @@ fn frame(normal: DVec3, toward: DVec3) -> Frame {
 
 /// Orient the area-weighted normal by material direction on a chart, otherwise by the lowest-ID neighbor.
 fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error> {
-    let chart = steps
-        .iter()
-        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE));
+    let chart = steps.iter().any(|s| {
+        matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE)
+            || (s.op == super::FREEFORM && s.stash["charts"].is_object())
+    });
     let keys = mesh.point_keys();
     let mut normals: HashMap<u64, DVec3> = HashMap::new();
     let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();
@@ -147,6 +199,9 @@ pub(crate) fn layer_stash(before: &Mesh, after: &Mesh, steps: &[Arc<Step>]) -> O
     let frames = frames(before, steps).ok()?;
     let anchors = anchors(before);
     let mut layer = Layer::default();
+    if steps.first().is_some_and(|s| s.op == super::FREEFORM) {
+        layer.identity = Some(Identity::of(before));
+    }
     let mut ids = rows_by_id(before).into_iter().collect::<Vec<_>>();
     ids.sort_unstable();
     for (id, rows) in ids {
@@ -231,10 +286,12 @@ pub fn kept_reason(step: &Step) -> String {
 
 /// Separate point displacements from local columns even when supplied in one replacement.
 pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
-    let (fields, geometry): (Vec<_>, Vec<_>) = changed
-        .iter()
-        .copied()
-        .partition(|key| matches!(*key, "attributes" | "regions" | "landmarks" | "uvs" | "morphs"));
+    let (fields, geometry): (Vec<_>, Vec<_>) = changed.iter().copied().partition(|key| {
+        matches!(
+            *key,
+            "attributes" | "regions" | "landmarks" | "uvs" | "morphs" | "weights" | "joints"
+        )
+    });
     if !fields.is_empty() && geometry.iter().all(|key| matches!(*key, "positions" | "normals")) {
         let mut base = old.clone();
         base.positions.clone_from(&mesh.positions);
@@ -256,6 +313,10 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
         && let Some(top) = old.top().filter(|step| step.op == EDIT && step.freeze.is_off())
         && let Some(under) = &top.before
         && top.stash.get("transfer").is_none()
+        && top
+            .stash
+            .get("identity")
+            .is_none_or(|basis| basis["topology"] == super::fields::topology(old))
     {
         steps.pop();
         under.as_ref().clone()
@@ -287,6 +348,10 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let rows = rows_by_id(&mesh);
     let frames = frames(&mesh, if step.op == EDIT { &mesh.recipe } else { &[] })?;
     let edited: BTreeSet<u64> = layer.ids.iter().copied().collect();
+    let (points_match, faces_match) = layer
+        .identity
+        .as_ref()
+        .map_or((true, true), |basis| basis.matching(&mesh));
     let faces: HashMap<u64, usize> = mesh.face_keys().iter().enumerate().map(|(i, &id)| (id, i)).collect();
     let polygons = mesh.polygons();
     let keys = mesh.point_keys().into_owned();
@@ -294,26 +359,23 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let (mut applied, mut transported, mut orphans) = (HashMap::new(), Vec::new(), Vec::new());
     let mut moved = Vec::new();
     for (i, &id) in layer.ids.iter().enumerate() {
-        let world = DVec3::from_array(layer.world[i]);
-        if rows.contains_key(&id) {
+        if points_match && rows.contains_key(&id) {
             let frame = frames.get(&id).copied().unwrap_or([DVec3::X, DVec3::Y, DVec3::Z]);
-            let turned = rotate(&frame, layer.local[i]);
-            let offset = if (turned - world).length() <= SAME_FRAME * world.length() {
-                world
-            } else {
-                turned
-            };
-            applied.insert(id, offset);
+            applied.insert(id, layer.offset(i, &frame));
             continue;
         }
         let corners = faces
             .get(&layer.faces[i])
+            .filter(|_| faces_match)
             .and_then(|&polygon| polygons[polygon].triangles.clone().nth(layer.triangles[i] as usize))
             .map(|triangle| mesh.indices[triangle]);
         let Some(corners) = corners else {
-            orphans.push(
-                json!({"id": id, "at": layer.at[i], "world": layer.world[i], "reason": "point and polygon gone"}),
-            );
+            let reason = if points_match && faces_match {
+                "point and polygon gone"
+            } else {
+                "topology changed without stable IDs. Supply point_ids and face_ids or restore the old topology"
+            };
+            orphans.push(json!({"id": id, "at": layer.at[i], "world": layer.world[i], "reason": reason}));
             continue;
         };
         let p = corners.map(|v| dvec(mesh.positions[v as usize]));

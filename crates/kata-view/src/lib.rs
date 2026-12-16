@@ -141,6 +141,8 @@ pub struct Geometry {
 
 #[derive(Clone, Debug)]
 pub struct Render {
+    pub pending: Vec<SemanticPath>,
+    pub warnings: Vec<String>,
     pub size: [u32; 2],
     pub camera: Camera,
     pub bounds: [[f32; 3]; 2],
@@ -249,20 +251,7 @@ pub fn render_through(
     };
     let mut drawn = gpu::draw(tree, &scene, &view, options)?;
     let defaults = lit.fallbacks();
-    let [br, bg, bb] = options.shading.background.map(image::byte);
-    let mut color: Vec<[u8; 4]> = drawn
-        .linear
-        .iter_mut()
-        .map(|pixel| {
-            let [lr, lg, lb, coverage] = *pixel;
-            pixel[3] = 1.;
-            if coverage == 0. {
-                return [br, bg, bb, 255];
-            }
-            let [red, green, blue] = [lr, lg, lb].map(|channel| image::byte(image::encode(channel)));
-            [red, green, blue, u8::MAX]
-        })
-        .collect();
+    let mut color = preview(&mut drawn.linear, options);
     let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
     let highlights = highlight::apply(
         &mut color,
@@ -279,6 +268,8 @@ pub fn render_through(
         pixels[*part as usize] += 1;
     }
     Ok(Render {
+        pending: Vec::new(),
+        warnings: Vec::new(),
         size: [crop_width, crop_height],
         camera,
         bounds: scene.shape.bounds(),
@@ -317,8 +308,28 @@ pub fn render_through(
     })
 }
 
+fn preview(linear: &mut [[f32; 4]], options: &Options) -> Vec<[u8; 4]> {
+    let [br, bg, bb] = options.shading.background.map(image::byte);
+    linear
+        .iter_mut()
+        .map(|pixel| {
+            let [lr, lg, lb, coverage] = *pixel;
+            pixel[3] = 1.;
+            if coverage == 0. {
+                return [br, bg, bb, 255];
+            }
+            let [red, green, blue] = [lr, lg, lb].map(|channel| image::byte(image::encode(channel)));
+            [red, green, blue, u8::MAX]
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize)]
 pub struct Summary<'a> {
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub pending: &'a [SemanticPath],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub warnings: &'a [String],
     pub size: [u32; 2],
     pub adapter: &'a Adapter,
     pub recipe: &'a Recipe,
@@ -344,6 +355,8 @@ impl Render {
     #[must_use]
     pub fn summary(&self) -> Summary<'_> {
         Summary {
+            pending: &self.pending,
+            warnings: &self.warnings,
             size: self.size,
             adapter: &self.adapter,
             recipe: &self.recipe,

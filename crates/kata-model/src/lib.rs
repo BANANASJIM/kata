@@ -200,6 +200,8 @@ pub struct RigidAttachment {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub defaults: Vec<String>,
     pub losses: Vec<String>,
     #[serde(skip_serializing_if = "TextureManifest::is_empty")]

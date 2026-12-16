@@ -1653,9 +1653,7 @@ fn edit_skeleton(
         "skeleton prune" => domain::rig::prune_joints_edit(tree, &needed::<Vec<String>>(flags, "keep", words)?)?,
         "skeleton rename" => domain::rig::rename_joints_edit(tree, &needed(flags, "names", words)?)?,
         "skeleton append" => {
-            let parent = flags
-                .get("parent")
-                .ok_or_else(|| Failure::Usage("missing --parent=JOINT".into()))?;
+            let parent = flags.get("parent").map(String::as_str);
             let chains: Vec<_> = needed(flags, "chains", words)?;
             domain::rig::append_chains_edit(tree, parent, &chains)?
         }

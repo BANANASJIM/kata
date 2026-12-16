@@ -98,7 +98,7 @@ pub const PART: OpSpec = op("part", "Read one part", &[PATH], &[])
 
 pub const WITH_PART: OpSpec = op(
     "with_part",
-    "Add or replace this part. New arrays or edits to generated data receive agent provenance.",
+    "Add or replace this part. New arrays or edits to generated data receive agent provenance. See recipe(character)['requests'] for pending readers.",
     &[PATH, param("part", "the part value").of(Ty::Value("Part"))],
     &["<path>/*"],
 )
@@ -304,6 +304,17 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         .map(Skeleton::validate)
         .transpose()
         .map_err(input)?;
+    loaded
+        .1
+        .warnings
+        .extend(crate::recipe::pending::warnings(&crate::recipe::pending::paths(
+            &loaded.0,
+        )));
+    for (path, mesh) in &loaded.0.parts {
+        if let Some(reason) = super::connections::freeform_conflict(mesh.recipe.iter()) {
+            loaded.1.warnings.push(format!("{path}: {reason}"));
+        }
+    }
     Ok(loaded)
 }
 
@@ -350,7 +361,12 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
     } else if let Some(old) = tree.parts.get(&path) {
         invalidate(old, &mut mesh);
     }
-    insert_part(tree.clone(), path, mesh)
+    let changed = tree.parts.get(&path) != Some(&mesh);
+    let mut result = insert_part(tree.clone(), path.clone(), mesh)?;
+    if changed {
+        crate::recipe::pending::invalidate(&mut result, path)?;
+    }
+    Ok(result)
 }
 
 pub fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
