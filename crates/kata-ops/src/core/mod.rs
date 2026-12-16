@@ -9,6 +9,7 @@ pub mod error;
 pub mod export;
 pub mod geometry;
 pub mod measure;
+mod note;
 pub mod op;
 pub mod patch;
 pub mod pose;
@@ -48,6 +49,7 @@ pub const CORE: Domain = Domain {
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::new(board::SNAPSHOT, board::run_snapshot),
+        Op::contract(note::NOTE),
         Op::contract(PARTS),
         Op::contract(PART),
         Op::contract(WITH_PART),

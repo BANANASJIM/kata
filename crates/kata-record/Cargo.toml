@@ -1,0 +1,22 @@
+[package]
+name = "kata-record"
+description = "Kata L2: records calls, models and notes as files a viewer can follow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+kata-lib.workspace = true
+fs4.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

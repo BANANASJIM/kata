@@ -19,7 +19,7 @@ pub use crate::core::geometry::{closest_points, project_points, strip};
 pub use crate::core::op::{Arg, Args, Array, Domain, Frame, Op, Out};
 pub use crate::core::pose::{bake_rest_pose, bake_rest_pose_edit, evaluate, pose, pose_edit, world_matrices};
 pub(crate) use crate::core::pose::{expression_pose, posed};
-pub use crate::core::receipt::{Edit, OWN_MAPPING, Receipt};
+pub use crate::core::receipt::{Edit, Mode, OWN_MAPPING, Receipt};
 pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
 pub use crate::core::render::{Overrides, recipe, recipe_arg, recipe_value, render_recipe, render_through};
 pub use crate::core::resources::{INDEX_ENV, resources};

@@ -22,7 +22,7 @@ module-name = "kata._kata"
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-src = ["python", "tests"]
+src = ["python", "tests", "board"]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -34,10 +34,11 @@ ignore = ["D", "CPY", "ERA", "TD", "FIX", "COM812", "ISC001"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["python", "tests"]
-mypy_path = "python"
+files = ["python", "tests", "board/kata_board"]
+mypy_path = "python:board"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["board"]
 addopts = "-m 'not local_resource'"
 markers = ["local_resource: needs a local file named by an environment variable; excluded from the default run"]

@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kata record event",
+  "type": "object",
+  "required": ["type", "time", "data"],
+  "properties": {
+    "type": { "type": "string" },
+    "time": { "type": "integer", "description": "Unix milliseconds" },
+    "data": { "type": "object" }
+  },
+  "allOf": [
+    { "if": { "properties": { "type": { "const": "started" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/started" } } } },
+    { "if": { "properties": { "type": { "const": "op.started" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/opStarted" } } } },
+    { "if": { "properties": { "type": { "const": "op.ended" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/opEnded" } } } },
+    { "if": { "properties": { "type": { "const": "note" } } }, "then": { "properties": { "data": { "$ref": "#/$defs/note" } } } }
+  ],
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "A model version: the hash naming its manifest" },
+    "image": { "type": "string", "pattern": "^[0-9a-f]{64}\\.(png|jpg)$", "description": "A file in images/" },
+    "call": { "type": "integer", "minimum": 0, "description": "Pairs a call's start and end within one writer" },
+    "lines": { "type": "array", "items": { "type": "string" } },
+    "started": {
+      "description": "The first event of every writer",
+      "required": ["producer"],
+      "properties": {
+        "producer": { "type": "string" },
+        "agent": { "type": ["string", "null"] },
+        "label": { "type": ["string", "null"], "description": "The last name of the working directory" }
+      }
+    },
+    "opStarted": {
+      "required": ["call", "op"],
+      "properties": {
+        "call": { "$ref": "#/$defs/call" },
+        "op": { "type": "string" },
+        "inputs": { "type": "array", "items": { "$ref": "#/$defs/version" } },
+        "args": { "type": "object", "description": "The arguments in brief, for a person to read" }
+      }
+    },
+    "opEnded": {
+      "required": ["call"],
+      "properties": {
+        "call": { "$ref": "#/$defs/call" },
+        "output": { "$ref": "#/$defs/version" },
+        "unseen": { "type": "boolean", "description": "There was a result, but a newer one came before it was written" },
+        "model": { "$ref": "#/$defs/version", "description": "Set when the call saved its output to a file" },
+        "dry": { "type": "boolean", "description": "The call only tried something and returned its input" },
+        "changed": { "$ref": "#/$defs/lines", "description": "Paths of the parts it changed" },
+        "warnings": { "$ref": "#/$defs/lines" },
+        "image": { "$ref": "#/$defs/image" },
+        "error": { "type": "string" }
+      }
+    },
+    "note": {
+      "description": "What the agent said: one step on the timeline",
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "detail": { "type": "string" },
+        "model": { "$ref": "#/$defs/version", "description": "The newest result when the note was written, or the last loaded model if nothing was made yet" },
+        "images": { "type": "array", "items": { "$ref": "#/$defs/image" } },
+        "state": { "enum": ["ask", "done"] }
+      }
+    }
+  }
+}

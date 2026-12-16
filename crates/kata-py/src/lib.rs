@@ -1,4 +1,5 @@
 mod receipt;
+mod record;
 use receipt::Receipt;
 
 use std::collections::BTreeMap;
@@ -11,6 +12,7 @@ use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArray
 use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
+use serde_json::json;
 
 pyo3::create_exception!(
     kata,
@@ -700,13 +702,19 @@ impl Character {
     }
 
     fn with_part(&self, path: &str, part: &Part) -> PyResult<Self> {
-        kata_ops::with_part(&self.0, path, part.0.clone())
-            .map(Self)
-            .map_err(error)
+        record::made_by("with_part", &self.0, json!({"path": path}), Some(path), || {
+            kata_ops::with_part(&self.0, path, part.0.clone())
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     fn without_part(&self, path: &str) -> PyResult<Self> {
-        kata_ops::without_part(&self.0, path).map(Self).map_err(error)
+        record::made_by("without_part", &self.0, json!({"path": path}), Some(path), || {
+            kata_ops::without_part(&self.0, path)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     #[pyo3(signature = (skeleton, parts=None))]
@@ -716,21 +724,29 @@ impl Character {
         parts: Option<BTreeMap<String, PyRef<'_, Part>>>,
     ) -> PyResult<Self> {
         let parts = parts.into_iter().flatten().map(|(path, part)| (path, part.0.clone()));
-        kata_ops::with_skeleton(&self.0, skeleton.map(|s| s.0.clone()), parts)
-            .map(Self)
-            .map_err(error)
+        record::made_by("with_skeleton", &self.0, json!({}), None, || {
+            kata_ops::with_skeleton(&self.0, skeleton.map(|s| s.0.clone()), parts)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     fn with_material(&self, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
         let material: Material = kata_ops::from_json(&format!("material {name}"), &dumps(material)?)
             .map_err(|cause| error(cause.suggest("kata.spec('with_material')")))?;
-        kata_ops::with_material(&self.0, name, material)
-            .map(Self)
-            .map_err(error)
+        record::made_by("with_material", &self.0, json!({"name": name}), None, || {
+            kata_ops::with_material(&self.0, name, material)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     fn without_material(&self, name: &str) -> PyResult<Self> {
-        kata_ops::without_material(&self.0, name).map(Self).map_err(error)
+        record::made_by("without_material", &self.0, json!({"name": name}), None, || {
+            kata_ops::without_material(&self.0, name)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     fn with_image(&self, name: &str, data: &[u8], mime_type: &str) -> PyResult<Self> {
@@ -738,11 +754,19 @@ impl Character {
             mime_type: mime_type.to_owned(),
             data: data.into(),
         };
-        kata_ops::with_image(&self.0, name, image).map(Self).map_err(error)
+        record::made_by("with_image", &self.0, json!({"name": name}), None, || {
+            kata_ops::with_image(&self.0, name, image)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     fn without_image(&self, name: &str) -> PyResult<Self> {
-        kata_ops::without_image(&self.0, name).map(Self).map_err(error)
+        record::made_by("without_image", &self.0, json!({"name": name}), None, || {
+            kata_ops::without_image(&self.0, name)
+        })
+        .map(Self)
+        .map_err(error)
     }
 
     #[getter]
@@ -794,7 +818,7 @@ impl Character {
     }
 
     fn save(&self, py: Python<'_>, file: PathBuf) -> PyResult<()> {
-        py.detach(move || kata_ops::save(&self.0, &file)).map_err(error)
+        py.detach(move || record::save(&self.0, &file)).map_err(error)
     }
 
     fn __repr__(&self) -> String {
@@ -997,8 +1021,10 @@ fn render(
     lighting: Option<&Bound<'_, PyAny>>,
     shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
+    let name = recipe.extract::<String>().ok();
     let recipe = recipe_value(recipe)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
+    let args = json!({"recipe": name, "part": part, "at": at, "radius": radius, "size": size, "crop": crop});
     let overrides = kata_ops::Overrides {
         part,
         at,
@@ -1022,7 +1048,11 @@ fn render(
         },
     )?;
     let render = py
-        .detach(|| kata_ops::render_recipe(&character.0, recipe, &overrides, pose.as_ref()))
+        .detach(|| {
+            record::render(&character.0, args, || {
+                kata_ops::render_recipe(&character.0, recipe, &overrides, pose.as_ref())
+            })
+        })
         .map_err(error)?;
     render_value(
         py,
@@ -1121,7 +1151,19 @@ fn render_video<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let sequence = from_python(sequence, "sequence")?;
     write_video(
-        py, character, sequence, out, recipe, fps, size, backend, mapping, channel, label, columns,
+        "render_video",
+        py,
+        character,
+        sequence,
+        out,
+        recipe,
+        fps,
+        size,
+        backend,
+        mapping,
+        channel,
+        label,
+        columns,
     )
 }
 
@@ -1144,12 +1186,25 @@ fn review_head<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let sequence = kata_ops::domain::view::video::Sequence::Head(from_python_opt(orbit, "orbit")?.unwrap_or_default());
     write_video(
-        py, character, sequence, out, recipe, fps, size, backend, mapping, channel, label, columns,
+        "review_head",
+        py,
+        character,
+        sequence,
+        out,
+        recipe,
+        fps,
+        size,
+        backend,
+        mapping,
+        channel,
+        label,
+        columns,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn write_video<'py>(
+    op: &str,
     py: Python<'py>,
     character: &Bound<'py, PyAny>,
     sequence: kata_ops::domain::view::video::Sequence,
@@ -1185,7 +1240,17 @@ fn write_video<'py>(
         columns,
     };
     let summary = py
-        .detach(move || kata_ops::domain::view::video::render_video(&cells, &sequence, &options, &out))
+        .detach(move || {
+            let trees: Vec<_> = cells.iter().map(|cell| cell.tree).collect();
+            let args = json!({"file": out.to_string_lossy()});
+            record::recorded(
+                op,
+                &trees,
+                args,
+                |_| kata_record::Outcome::default(),
+                || kata_ops::domain::view::video::render_video(&cells, &sequence, &options, &out),
+            )
+        })
         .map_err(error)?;
     to_python(py, &summary)
 }
@@ -1197,6 +1262,20 @@ fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
 fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {
     name.map(|name| kata_ops::from_name("backend", name))
         .transpose()
+        .map_err(error)
+}
+
+#[pyfunction]
+#[pyo3(signature = (text, *, detail=None, images=None, ask=false, done=false))]
+fn note(
+    py: Python<'_>,
+    text: String,
+    detail: Option<String>,
+    images: Option<Vec<PathBuf>>,
+    ask: bool,
+    done: bool,
+) -> PyResult<()> {
+    py.detach(|| record::note(text, detail, &images.unwrap_or_default(), ask, done))
         .map_err(error)
 }
 
@@ -1389,7 +1468,19 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
         };
         converted.push(param.name, arg);
     }
-    let out = py.detach(|| op.call(&converted)).map_err(error)?;
+    let takes_character = converted
+        .entries()
+        .iter()
+        .any(|(_, arg)| matches!(arg, kata_ops::Arg::Character(_)));
+    let makes_character = matches!(op.spec.returns, Ty::Value("Edit" | "Character")) || name == "load";
+    let recorded = (takes_character || makes_character)
+        .then(|| record::began(name, converted.entries()))
+        .flatten();
+    let out = py.detach(|| op.call(&converted));
+    if let Some(recorded) = recorded {
+        recorded.ended(record::outcome(&out));
+    }
+    let out = out.map_err(error)?;
     present(py, out)
 }
 
@@ -1399,6 +1490,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let flush = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| {
         kata_ops::board::flush();
+        kata_record::flush();
     })?;
     py.import("atexit")?.call_method1("register", (flush,))?;
     module.add_class::<Character>()?;
@@ -1422,6 +1514,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Render>()?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
+    module.add_function(wrap_pyfunction!(note, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_function(wrap_pyfunction!(render_video, module)?)?;
     module.add_function(wrap_pyfunction!(review_head, module)?)?;

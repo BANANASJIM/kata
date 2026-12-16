@@ -170,6 +170,11 @@ impl<'a> Args<'a> {
         self.0.push((name, arg));
     }
 
+    #[must_use]
+    pub fn entries(&self) -> &[(&'static str, Arg<'a>)] {
+        &self.0
+    }
+
     /// The argument, with one the op does not take reading as None.
     #[must_use]
     pub fn get(&self, name: &str) -> &Arg<'a> {

@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -10,6 +11,11 @@ import pytest
 import kata
 
 IDENTITY = np.eye(4, dtype=np.float32)
+
+
+def pytest_configure() -> None:
+    # Test runs are not work to watch. A root without a record directory keeps recording off.
+    os.environ["KATA_RECORD_ROOT"] = os.devnull
 
 
 def sample() -> kata.Character:

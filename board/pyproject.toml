@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kata-board"
+version = "0.1.0"
+description = "Watch what agents do with Kata: a read-only page over its record files"
+requires-python = ">=3.12"
+license = "GPL-3.0-or-later"
+
+[project.scripts]
+kata-watch = "kata_board.server:main"
+
+[tool.setuptools]
+packages = ["kata_board"]
+
+[tool.setuptools.package-data]
+kata_board = ["web/**"]

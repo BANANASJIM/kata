@@ -1,0 +1,117 @@
+/* An animator's exposure sheet: pale green ruled paper, pencil text, and the red and blue pencils
+   corrections are made with. Red means someone is waiting; blue means this just changed. */
+:root {
+  --paper: #e4ede4;
+  --sheet: #f4f8f1;
+  --rule: #a9c6b0;
+  --pencil: #26332e;
+  --soft: #5d7167;
+  --red: #c8372d;
+  --blue: #2f6fd0;
+  font: 14px/1.55 "Hiragino Sans GB", "PingFang SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  color: var(--pencil);
+  color-scheme: light;
+}
+* { box-sizing: border-box; margin: 0; }
+body {
+  height: 100dvh;
+  display: grid;
+  grid: "tasks view now" minmax(0, 1fr) "tasks steps steps" auto / 250px minmax(0, 1fr) 330px;
+  background: var(--paper);
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+button:disabled { color: var(--rule); cursor: default; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+time { color: var(--soft); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+#tasks { grid-area: tasks; overflow-y: auto; background: var(--sheet); border-right: 1px solid var(--rule); }
+#tasks h2 { padding: 18px 16px 6px; font-size: 13px; font-weight: 600; color: var(--soft); }
+#tasks h2.asking { color: var(--red); }
+.task {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 10px 16px;
+  text-align: left;
+  border-left: 4px solid transparent;
+}
+.task strong {
+  grid-column: 1 / -1;
+  font-weight: 500;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.task span { color: var(--soft); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task:hover { background: var(--paper); }
+.task[aria-current="true"] { background: var(--paper); border-left-color: var(--pencil); }
+.task.asking { border-left-color: var(--red); }
+.task.done strong { color: var(--soft); }
+
+main { grid-area: view; position: relative; min-width: 0; background: radial-gradient(circle at 50% 42%, #fbfdf9, #cfdcd1); }
+#view { display: block; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+#status { position: absolute; top: 45%; left: 0; right: 0; padding: 0 24px; text-align: center; pointer-events: none; }
+main:has(#tools:not([hidden])) #status { top: 16px; }
+#tools { position: absolute; inset: auto 0 0; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+#tools[hidden] { display: none; }
+#layers { display: flex; flex-wrap: wrap; gap: 4px 12px; max-height: 5.2em; overflow-y: auto; }
+#layers button { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+#layers button::before { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--pencil); border-radius: 50%; background: var(--pencil); }
+#layers .faint::before { background: linear-gradient(90deg, var(--pencil) 50%, transparent 50%); }
+#layers .hidden { color: var(--soft); }
+#layers .hidden::before { background: none; border-color: var(--soft); }
+#cut, #through { display: flex; align-items: center; gap: 6px; }
+#cut input, #through input { accent-color: var(--pencil); }
+#cut input[type="range"], #through input[type="range"] { width: 100px; }
+#before, #frame { padding: 2px 0; }
+#before { user-select: none; }
+
+#now { grid-area: now; overflow-y: auto; padding: 18px; background: var(--sheet); border-left: 1px solid var(--rule); }
+.said { font-size: 19px; line-height: 1.45; font-weight: 500; text-wrap: pretty; overflow-wrap: anywhere; }
+.asks .said { color: var(--red); }
+.detail { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.quiet { color: var(--soft); }
+.picture { display: block; width: 100%; margin-top: 12px; padding: 0; cursor: zoom-in; }
+.picture img { display: block; max-width: 100%; max-height: 46vh; background: #fff; }
+.made { margin-top: 20px; }
+.made .picture { margin-top: 4px; }
+.calls { margin-top: 20px; }
+.calls summary { cursor: pointer; color: var(--soft); }
+.calls ol { list-style: none; padding: 0; }
+.calls li { padding: 9px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.call { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.call b { font-weight: 600; }
+.call em { margin-left: auto; font-style: normal; font-size: 12px; color: var(--soft); }
+.values { font-size: 13px; color: var(--soft); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.changed { font-size: 13px; color: var(--blue); }
+.warning { font-size: 13px; color: var(--red); }
+.dry { opacity: 0.6; }
+
+footer { grid-area: steps; display: flex; align-items: stretch; background: var(--sheet); border-top: 1px solid var(--rule); }
+footer > button { flex: none; width: 72px; }
+footer > button:hover:enabled { background: var(--paper); }
+#live[aria-pressed="true"] { background: var(--pencil); color: var(--sheet); }
+#steps { flex: 1; display: flex; min-width: 0; min-height: 76px; padding: 0; overflow-x: auto; list-style: none; border-inline: 1px solid var(--rule); }
+#steps li { flex: none; width: 168px; border-right: 1px solid var(--rule); }
+/* Every sixth line is heavier, as on the printed sheet. */
+#steps li:nth-child(6n) { border-right: 2px solid #7fa98a; }
+#steps button { width: 100%; height: 100%; padding: 8px 10px; text-align: left; display: flex; flex-direction: column; }
+#steps span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#steps button:hover { background: var(--paper); }
+#steps .asks span { color: var(--red); }
+#steps [aria-current="true"] { background: var(--paper); box-shadow: inset 0 3px var(--pencil); }
+
+dialog { margin: auto; padding: 0; border: 0; background: none; max-width: 94vw; max-height: 94vh; }
+dialog img { display: block; max-width: 94vw; max-height: 94vh; background: #fff; }
+dialog::backdrop { background: rgb(38 51 46 / 0.7); }
+
+@media (max-width: 1000px) {
+  body {
+    height: auto;
+    min-height: 100dvh;
+    grid: "view" 60dvh "steps" auto "now" auto "tasks" auto / minmax(0, 1fr);
+  }
+  #tasks, #now { border: 0; border-top: 1px solid var(--rule); }
+}

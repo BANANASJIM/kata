@@ -76,6 +76,17 @@ if report.next:
 
 Only PNG and JPEG files inside the selected directory are eligible. On a partial result, correct the URIs or root in `linked.receipt["next"]["args"]` and call `kata.relink_textures` on the result to retry just the missing files. For the CLI, save the `texture_manifest` field from `kata model convert scene.gltf scene.glb` as JSON and run `kata model relink scene.glb linked.glb --manifest=manifest.json --root=.`.
 
+## Watching work as it happens
+
+`pixi run watch` serves a read-only page at `http://localhost:8730`: the tasks agents have under way, the current model in 3D, and a timeline to play back. Opening it once creates the record directory, and from then on every script that uses the Python package records its calls, models and pictures there by itself. The `kata` command does not record yet. The page is the separate package in `board/`. It reads the files described in `protocol/README.md` and needs neither Kata nor a running script.
+
+```python
+kata.note("Thinning the deltoids, the shoulder cap reads too wide")
+kata.note("Two shoulder shapes", images=["a.png", "b.png"], detail="B keeps the hollow", ask=True)
+```
+
+A note is one step on the timeline, with the model as it was then. It is optional: say what the calls cannot show. `ask` marks a question without waiting for the answer, and `done` closes the task. Set `KATA_RECORD_ROOT` to a directory without a `v1` folder to record nothing.
+
 ## The Kata standard
 
 Kata describes every character in its own vocabulary, `kata.default_standard()` (`assets/standard.json`, versioned): joint names like `pelvis`, `upper_arm.L` and `finger.L.index.01` with secondary namespaces (`face.*`, `spring.hair.*`, `spring.cloth.*`, `twist.*`, `corrective.*`, `extra.*`), part roles with semantic paths (`body.skin`, `head.face`, `eye.L.iris`, `hair.front`, `cloth.skirt`, `accessory.neck`...), regions and landmarks per part type, expression controls (`eye.blink.L`, `mouth.aa`...) and compounds (`happy`...), the A-pose rest (arms 40 degrees down, legs 3 degrees out), and the geometry bands `conform` judges against.

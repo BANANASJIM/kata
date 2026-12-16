@@ -60,6 +60,13 @@ impl Render {
             .into()
     }
 
+    /// The displayed picture as a PNG, encoded by the call returned here so the drawing thread need not wait.
+    pub fn displayed(&self) -> impl FnOnce() -> Result<Vec<u8>, Error> + Send + use<> {
+        let size = self.size;
+        let pixels = self.present().into_owned();
+        move || encode_png(size, png::ColorType::Rgba, png::BitDepth::Eight, pixels.as_flattened())
+    }
+
     pub fn png(&self, channel: Channel) -> Result<Vec<u8>, Error> {
         let (kind, depth, bytes) = match channel {
             Channel::Color => (
