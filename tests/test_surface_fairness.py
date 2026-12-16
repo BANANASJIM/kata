@@ -37,12 +37,6 @@ def test_loft_reduces_ripples_at_fixed_density_and_preserves_border() -> None:
     for u in np.linspace(0, 1, 9):
         assert point(raw, [u, 0], 2) == point(fair, [u, 0], 2)
     np.testing.assert_array_equal(raw.part("sheet").point_ids, fair.part("sheet").point_ids)
-    assert kata.surface_inspect(fair, "sheet")["limit"] == audit["limit"]
-    part = fair.part("sheet")
-    xyz = part.positions.copy()
-    xyz[32, 2] += 0.004
-    edited = fair.with_part("sheet", part.replace(positions=xyz))
-    assert not kata.surface_inspect(edited, "sheet")["limit"]["within_budget"]
 
 
 def test_strict_limit_budget_includes_half_steps() -> None:

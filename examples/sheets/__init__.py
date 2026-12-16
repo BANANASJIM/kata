@@ -78,7 +78,7 @@ def _standard(profile: str) -> dict[str, Any]:
 
 
 def targets(profile: str = "female", **overrides: float) -> dict[str, float]:
-    """Start with the same sample as conform. Extra ratios are construction choices."""
+    """Start with the standard's measured targets. Extra ratios are construction choices."""
     values = {"arm_angle": 40.0, "leg_spread": 3.0, "ankle_height": 0.055, "shoulder_drop": 0.038}
     metrics = kata.default_standard()["geometry"]["metrics"]
     values.update(

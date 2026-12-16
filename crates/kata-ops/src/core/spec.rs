@@ -54,8 +54,7 @@ pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
 pub const TOUCH: Param = param(
     "touch",
     "meters; a crossing pair is touching, not crossing, when neither face reaches more than touch through the \
-     other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is the bundled \
-     touch (default_thresholds)",
+     other's plane (the shallower side counts), like a closed eyelid meeting the lower lid; None is 0.00001",
 )
 .of(Ty::Float)
 .unit("m")
@@ -134,5 +133,11 @@ mod tests {
     #[test]
     fn the_limit_default_is_the_influence_cap() {
         assert_eq!(LIMIT.default, Some(INFLUENCES.to_string().as_str()));
+    }
+
+    #[test]
+    fn the_stated_touch_is_the_bundled_one() {
+        let touch = crate::thresholds().expect("bundled").touch;
+        assert!(TOUCH.help.ends_with(&format!("None is {touch}")), "{}", TOUCH.help);
     }
 }
