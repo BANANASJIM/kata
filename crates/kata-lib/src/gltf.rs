@@ -1,3 +1,5 @@
+mod morph;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -59,7 +61,7 @@ const fn core_attribute(name: &Semantic) -> bool {
 }
 
 pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Error> {
-    let Gltf { document, blob } = Gltf::from_slice(bytes)?;
+    let Gltf { document, blob } = morph::parse(bytes)?;
     let buffers = gltf::import_buffers(&document, base, blob)?;
     let data = |buffer: gltf::Buffer| Some(&*buffers[buffer.index()]);
     let mut report = Report::default();
@@ -876,34 +878,29 @@ fn read_primitive<'s>(
         }
     }
     let mut morphs = Vec::new();
-    for (index, (deltas, normals, tangents)) in reader.read_morph_targets().enumerate() {
+    for (index, target) in primitive.morph_targets().enumerate() {
         let name = extras.target_names.get(index).cloned().unwrap_or_else(|| {
             report
                 .defaults
                 .push(format!("part {path}: morph {index} named \"{index}\" (no targetNames)"));
             index.to_string()
         });
-        if tangents.is_some() {
+        if target.tangents().is_some() {
             report
                 .losses
                 .push(format!("dropped tangent deltas of morph {name} in part {path}"));
         }
-        let positions = deltas.map_or_else(
-            || {
-                report
-                    .defaults
-                    .push(format!("part {path}: morph {name} has no POSITION deltas; used zeros"));
-                vec![[0.0; 3]; positions.len()].into()
-            },
-            Iterator::collect,
-        );
-        morphs.push((
-            name,
-            Morph {
-                positions,
-                normals: normals.map(Iterator::collect),
-            },
-        ));
+        let decode = |a| morph::deltas(a, positions.len(), data.clone());
+        let normals = target.normals().map(decode).transpose()?;
+        let positions = if let Some(accessor) = target.positions() {
+            decode(accessor)?
+        } else {
+            report
+                .defaults
+                .push(format!("part {path}: morph {name} has no POSITION deltas; used zeros"));
+            vec![[0.0; 3]; positions.len()].into()
+        };
+        morphs.push((name, Morph { positions, normals }));
     }
     Ok(Mesh {
         indices: flat.as_chunks().0.into(),
