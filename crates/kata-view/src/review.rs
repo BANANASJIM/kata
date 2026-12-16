@@ -70,6 +70,7 @@ pub struct Relief {
 
 fn same_camera(target: &Render, fit: &Render) -> Result<(), Error> {
     let aligned = crate::Camera {
+        near: target.camera.near,
         far: target.camera.far,
         ..fit.camera
     };

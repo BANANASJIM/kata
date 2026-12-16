@@ -363,9 +363,70 @@ def test_what_stands_in_front_is_drawn_whole_unless_the_view_places_a_near_plane
     assert {p["path"] for p in cut.summary["parts"] if p["pixels"]} == {"seen"}
     saved = {**kata.default_recipes()["recipes"]["front"], "target": {"point": around}}
     assert ids(draw(character, saved)) == ids(cut)
-    edited = boxes(seen=(0, 0, 0), before=(0, 0, 1.05))
-    after, _ = kata.preview(draw(character, [0, 0], **around), edited)
-    assert {p["path"] for p in after.summary["parts"] if p["pixels"]} == {"before"}
+
+
+def shown(render: kata.Render) -> set[str]:
+    return {part["path"] for part in render.summary["parts"] if part["pixels"]}
+
+
+def test_comparisons_draw_what_only_one_side_has_in_front_through_one_camera() -> None:
+    bare, covered = boxes(seen=(0, 0, 0)), boxes(seen=(0, 0, 0), before=(0, 0, 1))
+    view = {"direction": [0, 0], "at": [0, 0, 0], "radius": 0.15}
+    image = draw(bare, view)
+    after, _ = kata.preview(image, covered)
+    assert shown(after) == shown(draw(covered, view)) == {"before"}
+    assert after.summary["camera"]["eye"] == image.summary["camera"]["eye"]
+    for character, reference in ((covered, bare), (bare, covered)):
+        _, data = kata.review_depth(character, reference, view=view, size=(64, 64))
+        assert data["paired_pixels"] == 0
+    features = {"before": ["before"], "seen": ["seen"]}
+    metrics = kata.review_metrics(covered, bare, views=[view], size=(64, 64), features=features)
+    assert metrics["views"][0]["features"]["seen"]["fit_pixels"] == 0
+    named = {"base": "front", "at": [0, 0, 0], "radius": 0.15}
+    assert shown(kata.preview(draw(bare, named), covered)[0]) == {"seen"}
+
+
+def test_framing_something_new_from_a_zoomed_view_drops_its_zoom(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    point = kata.evaluate(character)["hair.tail"].mean(axis=0).tolist()
+    close = draw(character, {"base": [30, 10], "at": point, "zoom": 8})
+    fresh = draw(character, [30, 10], at=point, radius=0.05)
+    assert ids(draw(character, {"base": close, "at": point, "radius": 0.05})) == ids(fresh)
+    assert ids(draw(character, {"base": close, "radius": 0.05})) == ids(fresh)
+    assert ids(draw(character, close, radius=0.05)) == ids(fresh)
+    part = draw(character, [30, 10], part="hair.tail")
+    for view in ({"base": close, "part": "hair.tail"}, {"base": close, "target": {"part": "hair.tail"}}):
+        assert ids(draw(character, view)) == ids(part)
+    assert ids(draw(character, close, part="hair.tail")) == ids(part)
+    twice = draw(character, {"direction": [30, 10], "part": "hair.tail", "zoom": 2})
+    assert ids(draw(character, {"direction": [30, 10], "zoom": 2}, part="hair.tail")) == ids(twice)
+    assert ids(draw(character, {"base": close, "part": "hair.tail", "zoom": 2})) == ids(twice)
+
+
+def test_a_perspective_camera_behind_the_front_says_so() -> None:
+    character = boxes(seen=(0, 0, 0), before=(0, 0, 1))
+    view = {"projection": {"perspective": {"fov": 60}}, "at": [0, 0, 0], "radius": 0.15}
+    assert any(loss.startswith("clear: ") for loss in draw(character, view).summary["losses"])
+    assert not any(loss.startswith("clear: ") for loss in draw(character, {**view, "radius": 2}).summary["losses"])
+
+
+@pytest.mark.parametrize(
+    ("view", "said"),
+    [
+        ({"base": "nope", "zom": 3, "margin": "x"}, ["no recipe nope", "zom", "margin: invalid type"]),
+        ({"base": {"base": "front", "zom": 3}, "near": -1}, ["zom", "near: give meters"]),
+        ({"zoom": float("nan")}, ["recipe: ", "nan"]),
+        ({"part": "hair", "radius": 0.1}, ["radius frames a point, not a part"]),
+        ({"projection": "perspective"}, ['{"perspective": {"fov": 30}}']),
+        ({"projection": {"perspective": {"fov": 0}}}, ['{"perspective": {"fov": 30}}']),
+    ],
+)
+def test_view_errors_name_the_mistake_and_the_right_form(sample_glb: Path, view: View, said: list[str]) -> None:
+    character, _ = kata.load(sample_glb)
+    with pytest.raises(kata.KataError) as raised:
+        draw(character, view)
+    for part in said:
+        assert part in str(raised.value)
 
 
 def test_one_error_lists_every_wrong_field_and_a_call_that_works(sample_glb: Path) -> None:

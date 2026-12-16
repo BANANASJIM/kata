@@ -47,10 +47,10 @@ kata.render_video(ch, {"turntable": {}}, "around.mp4", recipe=around)
 
 - Yaw 0 faces the character, 90 looks at its left side (+X) and 180 at its back. Pitch 90 looks down from above, -90 up from below.
 - A view is `[yaw, pitch]`, a name, an earlier `Render`, or a value whose fields go over its `base`. The same forms work in every `recipe`, `view` and `views` argument. Plans for `review` and `compare` keep their own `[yaw, pitch]` list.
-- `turn` and `zoom` go on from the base, so repeat them to keep turning or closing in. `zoom` enlarges the same picture. `radius` in meters frames a sphere around `at`, and `at` alone keeps the scale. Other fields replace the base's.
+- `turn` and `zoom` go on from the base, so repeat them to keep turning or closing in. `zoom` enlarges the same picture. `radius` in meters frames a sphere around `at`, and `at` alone keeps the scale. A new part, target or radius drops the base's zoom. Other fields replace the base's.
 - A render passes on its camera, lighting and shading by name. Give `size`, `crop`, `pose` and a custom program again. A part or whole target is framed anew in each view. To hold the exact camera over an edit, use `kata.preview`.
 - The names are plain values in `kata.default_recipes()["recipes"]`. Read one, change it and pass it back. `["default"]` there fills in what a value without `base` leaves out.
-- An orthographic close-up from a name, like `"front"` with `at` and `radius`, starts drawing at the framed sphere and cuts open what stands in front of it. Angles and values without `base` draw it whole. Set `near` to cut on purpose, or `"clear": True` over a name to avoid it.
+- An orthographic close-up from a name, like `"front"` with `at` and `radius`, starts drawing at the framed sphere and cuts open what stands in front of it. Angles and values without `base` draw it whole. Comparisons draw what either character has in front and share one camera. Set `near` to cut on purpose, or `"clear": True` over a name to avoid it. A perspective camera keeps its place. If that is behind the front of the model, `summary["losses"]` says so.
 
 ```sh
 kata view render in.glb view.png --recipe='[150,-35]'  # the JSON printed has the recipe to use as base

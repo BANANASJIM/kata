@@ -106,17 +106,38 @@ impl<'a> Scene<'a> {
             .map(move |&point| (Vec3::from(point) - eye).dot(forward))
     }
 
+    /// How far the nearest drawn point falls short of the recipe's near plane.
+    pub fn shortfall(&self, camera: &Camera, recipe: &Recipe) -> f32 {
+        recipe.near - self.depths(camera).fold(recipe.near, f32::min)
+    }
+
     pub fn camera(&self, recipe: &Recipe, frame: [u32; 2], window: [u32; 4]) -> Result<Camera, Error> {
         let mut camera = Camera::fit(recipe, self.shape, frame, window)?;
-        if recipe.clear {
-            let nearest = self.depths(&camera).fold(f32::INFINITY, f32::min);
-            camera.back_off(nearest);
+        if recipe.clear && camera.orthographic() {
+            let step = self.shortfall(&camera, recipe);
+            camera.eye = (Vec3::from(camera.eye) - Vec3::from(camera.forward) * step).to_array();
         }
         Ok(camera)
     }
 
-    pub fn far(&self, camera: &Camera) -> f32 {
-        self.depths(camera).fold(camera.near, f32::max) + camera.near
+    /// Set what `camera` sees from near to far. Another character can set its eye, so a clear near plane may lie behind it.
+    pub fn clip(&self, camera: &mut Camera, recipe: &Recipe) {
+        camera.far = self.depths(camera).fold(recipe.near, f32::max) + recipe.near;
+        let shortfall = self.shortfall(camera, recipe);
+        camera.near = recipe.near;
+        if recipe.clear && camera.orthographic() && shortfall > 0. {
+            camera.near -= shortfall + recipe.near;
+        }
+    }
+
+    fn not_clear(&self, camera: &Camera, recipe: &Recipe) -> Option<String> {
+        let behind = self.shortfall(camera, recipe);
+        (recipe.clear && !camera.orthographic() && behind > 0.).then(|| {
+            format!(
+                "clear: a perspective camera keeps its place, {behind:.3} m behind the front of what is drawn; \
+                 give a larger radius, a smaller fov or an orthographic view"
+            )
+        })
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.
@@ -131,7 +152,7 @@ impl<'a> Scene<'a> {
             .collect()
     }
 
-    pub fn losses(&self, tree: &PartTree, program: &Program) -> Vec<String> {
+    pub fn losses(&self, tree: &PartTree, program: &Program, camera: &Camera, recipe: &Recipe) -> Vec<String> {
         let materials: BTreeMap<_, _> = self
             .shown
             .iter()
@@ -182,6 +203,7 @@ impl<'a> Scene<'a> {
                 }
             }
         }
+        losses.extend(self.not_clear(camera, recipe));
         losses.into_iter().collect()
     }
 }

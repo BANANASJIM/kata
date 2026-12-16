@@ -25,6 +25,9 @@ def test_orbit_registers_per_character_and_reports_each_angle(tmp_path: Path) ->
         size=(128, 128),
         fps=8,
     )
+    close = {"base": "front", "at": [0, 0, 0], "zoom": 8}
+    framed = kata.review_head(ch, tmp_path / "close.png", recipe=close, orbit={"views": [[0, 0]]}, label=False)
+    assert "zoom" not in framed["cells"][0]["recipe"]
     player = tmp_path / "review.html"
     write_player(player, {"A </script> B": result})
     document = player.read_text(encoding="utf-8")
