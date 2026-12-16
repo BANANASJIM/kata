@@ -61,12 +61,6 @@ const VERBS: &[Verb] = &[
         flags: &["path", "plane"],
     },
     Verb {
-        words: "surface review",
-        ops: &["surface_review", "load"],
-        positional: &["file"],
-        flags: &["path", "review"],
-    },
-    Verb {
         words: "surface settle",
         ops: &["surface_settle", "load", "save"],
         positional: &["file", "out"],
@@ -119,12 +113,6 @@ const VERBS: &[Verb] = &[
         ops: &["garment_edit", "load", "save"],
         positional: &["file", "out"],
         flags: &["path", "edit"],
-    },
-    Verb {
-        words: "garment review",
-        ops: &["garment_review", "load"],
-        positional: &["file"],
-        flags: &["path", "review"],
     },
     Verb {
         words: "layer bind",
@@ -348,12 +336,6 @@ const VERBS: &[Verb] = &[
         ops: &["review_relief", "load"],
         positional: &["file", "png"],
         flags: &["camera", "size", "backend", "hide"],
-    },
-    Verb {
-        words: "review exposure",
-        ops: &["review_exposure", "load"],
-        positional: &["file", "png"],
-        flags: &["views", "size", "backend", "rules", "poses", "hide"],
     },
     Verb {
         words: "review ranges",
@@ -938,11 +920,9 @@ const MODELING: &[&str] = &[
     "sculpt edit",
     "surface panels",
     "surface section",
-    "surface review",
     "surface settle",
     "garment drape",
     "garment edit",
-    "garment review",
     "feature recipe",
     "layer bind",
     "expression bind",
@@ -1008,13 +988,6 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
                 &needed(flags, "plane", verb)?,
             )?);
         }
-        "surface review" => {
-            return Ok(domain::surface::surface_review(
-                tree,
-                path,
-                &needed(flags, "review", verb)?,
-            )?);
-        }
         "surface settle" => {
             return written(
                 files[1],
@@ -1032,9 +1005,6 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
                 files[1],
                 &domain::garment::edit(tree, path, &needed(flags, "edit", verb)?)?,
             );
-        }
-        "garment review" => {
-            return Ok(domain::garment::review(tree, path, &needed(flags, "review", verb)?)?);
         }
         "expression bind" => {
             return written(

@@ -432,7 +432,6 @@ design = {
 band = kata.surface_sweep(kata.Character(), "band", design)
 site = {"uv": band.receipt["patch"]["limit"]["all_mm"]["worst_uv"]}
 dense = kata.revise(band, "band", "surface_sweep#0", {"patch": {"rows": [i / 32 for i in range(33)]}})
-audit = kata.surface_inspect(dense, "band")
 solid = kata.surface_shell(dense, "band", 0.0004)
 thickness = solid.receipt["replay"]["notes"]["band:" + solid.receipt["step"]]
 inside = kata.address(solid, "band", site | {"lining": True}, level=2)
@@ -442,9 +441,9 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 - `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. Set `ruled=True` to interpolate linearly between each adjacent pair of named sections, including unevenly spaced sections. `surface_coons` takes four open curve names with `bottom` and `top` running along u, `left` and `right` along v. Incompatible corners fail before a mesh is built.
 - `surface_sweep` transports a local profile along the rail with double reflection. The initial frame uses `across` projected perpendicular to the tangent, tangent cross across, and tangent. Optional `law` rows give v, X scale, Y scale and twist in degrees. A closed rail distributes residual roll by length and requires matching scales and twist modulo a turn.
 - `surface_blend` uses four section names in order, `before`, `start`, `end`, `after`. Two positive `scales` multiply the local gap for the Hermite tangent lengths. The support curves specify the incoming and outgoing directions. Check `join` for gaps, estimated normal angles from the first half strip and undefined samples.
-- Default `space="cage"` places controls on the design. Use `"limit"` to solve for a cage interpolating the design at the given stations. The patch receipt separates those errors from the full level-one grid including half steps, with boundary distances in mm, section curvature in inverse mm and cage crossings. Replay notes describe the rebuilt step. Run `surface_inspect` on the final grid after hand edits. Retain edited row and column coordinates when resampling to keep their IDs.
+- Default `space="cage"` places controls on the design. Use `"limit"` to solve for a cage interpolating the design at the given stations. The patch receipt separates those errors from the full level-one grid including half steps, with boundary distances in mm, section curvature in inverse mm and cage crossings. Replay notes describe the rebuilt step. Retain edited row and column coordinates when resampling to keep their IDs.
 - For smoother highlights on a curve-built patch, try `{"fairness": {"strength": 4, "max_error_m": 0.0005, "keep": ["bottom"]}}` in the design. Both numbers must be positive. Omit `fairness` for the original construction. Larger strength penalizes changes in bending more heavily along both directions of the cage. A sweep translates each profile as a unit. Optional `keep` locks the pre-fairing support of listed open borders (`left`, `right`, `bottom`, `top`). Locking a longitudinal sweep side locks every profile.
-- Fairing can move even interpolated stations. The maximum applies to the level-one limit samples against the curve design, including half steps. A step that cannot meet this budget without reversing faces fails. Compare `patch.fairness.before` with `patch.limit`, especially `all_mm` and `section_curvature` in both directions. `variation_per_mm2` measures changes in the oriented section curvature per mm of chord. Recheck `within_budget` after edits and judge silhouettes, zebra and curvature on finer subdivisions.
+- Fairing can move even interpolated stations. The maximum applies to the level-one limit samples against the curve design, including half steps. A step that cannot meet this budget without reversing faces fails. Compare `patch.fairness.before` with `patch.limit`, especially `all_mm` and `section_curvature` in both directions. `variation_per_mm2` measures changes in the oriented section curvature per mm of chord. After hand edits judge silhouettes, zebra and curvature on finer subdivisions.
 - `surface_offset` moves the cage by a signed distance in meters along point normals. `surface_shell` retains the front, creates an inward lining and bridges all borders or selected `rim` edges given as stable point ID pairs. Both take an optional `scale` scalar point attribute name. Check replay notes for both directions of closest separation, flipped triangles, collapsed triangles and crossings. The shell also measures the front and lining regions after subdivision at level one. Rounding the rim can thin the edge.
 - Review with `panels=["clay", "zebra", "curvature", "error"]` and a reference. On an unchanged patch cell, `explain` returns a material `station` independent of texture UVs. Pass it back to `address` at another density or level. The step lists its strongest supported station. Local probes follow named curve controls, including a source path and step for linked controls. A single control perturbation that breaks an intersection is reported as unknown. Verify changes with `preview` on the original frame.
 
@@ -729,7 +728,7 @@ last.save("last.glb")
 - U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
 - Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[kata.frame(hair, at=[0, 0, 0.09], radius=0.06)]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
 
-### Sew pieces, then check the pose
+### Sew pieces, then settle a pose
 
 Each panel is a 3D grid in meters. The cross product of the down-row and across-column directions points out. This example assumes a left thigh joint named `Thigh.L` and splits the skirt above into two charts. One seam ends early to leave a slit. Use the same construction with `hair=True` for locks that meet at the roots and split at their tips.
 
@@ -750,8 +749,7 @@ pattern["panels"]["b"]["rows"][-1][-1] = [-0.01, *rings[-1][0][1:]]
 skirt = kata.surface_panels(haired, "dress.skirt", pattern)
 contacts = [{"part": "body", "side": "normal", "clearance": 0.003, "reach": 0.02}]
 step = {"name": "step", "joints": {"Thigh.L": {"axis": [1, 0, 0], "degrees": -45}}}
-review = kata.surface_review(skirt, "dress.skirt", {"poses": [step], "contacts": contacts})
-print(skirt.receipt["charts"], review["frames"])
+print(skirt.receipt["charts"])
 solve = {"iterations": 8, "contacts": contacts, "bend": 0.2, "centroids": True}
 edit = kata.surface_settle(skirt, "dress.skirt", {"pose": step, "morph": "fit", "solve": solve})
 print(edit.receipt["before"], edit.receipt["after"])
@@ -760,10 +758,10 @@ preview = kata.pose(edit, edit.receipt["pose"])
 
 - For a fitted profile, `kata.surface_section(ch, "body", {"origin": [0, 1, 0], "normal": [0, 1, 0], "rays": [[0, 0, 1]]})` returns cut segments with face IDs and sorted distances per ray. Check for misses and multiple hits. For trim, replace a panel's `rows` with `"band": {"points": centers, "width": 0.01, "offset": 0.002}`. The band projects onto `body` or its named `region`.
 - Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, adjust `blend` as below and call `follow` after shape changes.
-- Test poses from the character's rig. Inspect strict crossings separately from sampled vertex and centroid gaps. Default `closed` reports unknown on open surfaces. Use `normal` or `reverse` when local winding is trustworthy. Optional `reach` excludes distant gap samples. Strain measures absolute change in principal stretches relative to bind.
+- Use poses from the character's rig. `before` and `after` in the receipt count strict crossings separately from sampled vertex and centroid gaps. Default `closed` reports unknown on open surfaces. Use `normal` or `reverse` when local winding is trustworthy. Optional `reach` excludes distant gap samples. Strain measures absolute change in principal stretches relative to bind.
 - Solve from inner to outer with each contact part frozen. Use `mobility` to pin vertices and `initial` to supply a starting shape in the measured frame. Inspect self-crossings and strain after each solve. Omitting both `pose` and `morph` edits bind positions and updates anchor offsets. A posed solve adds a position morph and returns the pose that drives it. Pass that pose into the next layer's solve and save it alongside the native GLB. Inspect the export receipt for losses.
 
-Use `kata surface section|panels|review|settle --help` for the CLI. See [the synthetic tests](tests/test_surfaces.py) for panel, contact and corrective examples.
+Use `kata surface section|panels|settle --help` for the CLI. See [the synthetic tests](tests/test_surfaces.py) for panel, contact and corrective examples.
 
 ### Drape and edit a garment
 
@@ -781,13 +779,13 @@ pattern = {"panels": {"bib": front}, "interfaces": {"waist": waist}, "pins": ["w
 apron = kata.garment_drape(ch, "apron", pattern)
 edit = {"patch": {"folds": {"third": {"post": 0.004}}}, "local": {"fold": "third"}}
 changed = kata.garment_edit(apron, "apron", edit)
-print(changed.receipt["selected"], kata.garment_review(changed, "apron", {})["frames"][0]["panels"])
+print(changed.receipt["selected"], changed.receipt["fit"]["panels"])
 ```
 
 - An interface joins directed panel edges or edge ranges end to end. Give `seams={"join": ["waist", "beltBottom"]}` to sew two interfaces. A shorter whole edge can refine to match the other side. Give matching interval counts for partial seams. Gather divides the stitch length while preserving material area. Allowance records the cut margin outside the simulated stitch line.
-- Folds use panel UV from top left to bottom right, independent of texture UV. Use `angle` in degrees for a signed bend bias, `depth` before relaxation and `post` after. Both displacements follow the surface normal. Use `solve.steps=0` to inspect placement. Start with separated layers, use `contacts` as in `surface_review` and set `solve.self_gap` for self contact. Recheck after smoothing, post edits and thickness.
+- Folds use panel UV from top left to bottom right, independent of texture UV. Use `angle` in degrees for a signed bend bias, `depth` before relaxation and `post` after. Both displacements follow the surface normal. Use `solve.steps=0` to inspect placement. Start with separated layers, use `contacts` as in `surface_settle` and set `solve.self_gap` for self contact. Recheck after smoothing, post edits and thickness.
 - The result is an editable mesh. Native GLB retains the pattern, including through manual position edits. A full `garment_edit(ch, path, {})` refits from the saved placement against current obstacles and replays local point and field edits. Inspect `replay.notes` for missing panel stations and incompatible columns. A local solve uses the current exterior as a fixed boundary. Select a panel, both sides of a seam or the old and new footprint of a fold. A fold-only patch adds the difference of two local solves so repeating it preserves sculpted detail. The drape step saves the exterior point IDs on both walls and any local fold offsets. Subsequent revisions keep that boundary. Choose a new region with `garment_edit`, omit `local` for a full solve or release the boundary with `revise(..., freeze=False)` before resampling. Use `layer_bind` with `{"driver": "apron", "seam": {"id": "waist", "at": 0.5}}` to keep trim attached at a material arc fraction.
-- Pass `poses` for a motion check. Give `outline` sections with a height, horizontal axis and desired projected extent. Inspect panel strain against flat material, seam length mismatch, crossings and signed outline errors. See [examples](tests/test_garment.py) and `kata garment drape|edit|review --help`.
+- `fit` in the receipt gives panel strain against flat material and seam length mismatch at rest. Render the character in its poses to see where the cloth catches or gapes. See [examples](tests/test_garment.py) and `kata garment drape|edit --help`.
 
 #### Cut, pleat and attach
 
@@ -821,7 +819,7 @@ print(skirt.receipt["backend"], skirt.receipt["fit"]["panels"]["strip"])
 - For darts or armholes, give `rest={"outline": xy}` with a simple polygon in meters, sampling curved edges at the desired notches. Closure is implicit. `rows` places the bounding box, and `resolution` controls interior sampling. Join directed spans with interfaces such as `{"perimeter": {"panel": "bib", "range": [3, 2]}}`. Each endpoint is an outline vertex index. The vertex after the last wraps to zero. See the [dart and pleat tests](tests/test_garment.py).
 - Choose a [fabric](assets/fabrics.json) per panel or supply its full record. These are tunable starting values. Warp starts along material +Y. `grain` rotates it in degrees. Stretch and bend vary with grain. Density is in kg/m², friction is dimensionless and contact thickness is in meters. Render material and mesh thickness are independent. Inspect the resolved values and mass in `fit.panels`.
 - `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. Vulkan uploads topology and inputs once per solve. BVH refits, vertex–face and edge–edge searches, contact planes, dihedral presses, colored sweeps, relative friction and displacement filtering run on the device. Only the result and status return to the host. Start with separated folds and check for intersections after editing and posing.
-- For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Inspect the side and back in `review_exposure` and compare the silhouette with `review_turnaround`.
+- For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Render the side and back and compare the silhouette with `review_turnaround`.
 
 #### Preview a seam under tension
 
@@ -856,7 +854,7 @@ print(basted.receipt["before_weld_m"], basted.receipt["fit"]["interfaces"]["full
 joined = kata.garment_edit(basted, "trim", {"patch": {"sew": {"preview": False}}})
 ```
 
-- Use zero basting steps with preview for placement. Inspect the largest remaining gap per seam and the crossings in `garment_review`. Joining averages residual gaps, including conflicting pinned positions. Omitting `sew` joins immediately.
+- Use zero basting steps with preview for placement. Inspect the largest remaining gap per seam in `before_weld_m`. Joining averages residual gaps, including conflicting pinned positions. Omitting `sew` joins immediately.
 - A machine takes one directed grid edge or range. `pitch` measures cut length between needle holes. `feed` gives cut length per meter of thread. The thread resists extension with stiffness `tension` in N/m. The cut keeps its full metric between holes. Use `gather` separately if you also want to shorten the cloth's edge springs. `elastic={"ratio": 0.8, "stiffness": 300}` adds a second cord at 80% of the fed length.
 - `rows` are signed distances inward from the stitch line in meters. Rows snap to grid courses by depth at the first endpoint. Needle holes snap to vertices. Inspect the actual sites in `receipt["threads"]`. Refine until there are free intervals between needles. `lift` seeds alternating puckers in meters. `foot` resists local bending along each row during basting. A signed `turn` in degrees folds a supplied allowance around the directed stitch line. **Include the allowance in the cut when using turn.** Use `press` to retain the fold.
 - On a pressed pleat, `release=[0.03, 0.12]` keeps the first 3 cm down each crease and gradually relaxes the target angle below it over the final solve. At 12 cm the final target is flat. Inspect `fit.panels[panel].stack` for reversed tacked returns and signed gaps below fabric thickness. These are local samples. Recheck the free folds for contact.
@@ -1134,39 +1132,6 @@ Distances use each eye opening's horizontal width unless marked in meters. Posit
 By default `build` fits both sides and replaces the standard layers. Use `groups=["optics"]` to replace only iris, pupil and highlights. The other groups are `shape` (face and corrective morphs), `socket` (sclera, lid and shadow) and `ink` (lashes and crease). Rebuild dependent layers after changing the rim. Edits inside replaced layers are lost. Override the swatches with existing material IDs, e.g. `materials={"iris": "violet"}`, or a JSON map via `--materials`. Iris, pupil and each glint use separate centered disk UVs.
 
 The [review example](examples/eye_review.py) fixes cameras from the first head and saves PNGs and a `review.json` for five views, five gaze directions and three blink weights. Each model needs a left and right iris part or region in the same rest frame. `eyes.projection(head, render)` uses the frontmost ID pass, counting pupil and glints with the iris. The white bands are contiguous sclera pixels above and below the median visible iris column, or `None` if unavailable. Check color alongside the counts for hair, translucent shadows and occlusion away from that column. These are observations for the sampled views.
-
-### Static face gap
-
-`kata.face_gap(candidate, reference, baseline=None, panel="overview")` compares two neutral skin shells across topologies and returns `(png, report)`. Start with `overview`, find a patch on `locate` and check its profile on `lines`. Pass the previous round as `baseline` to audit a round on identical support. `report` has frame evidence, units, windows, counts, signed differences, section data and patch anchors.
-
-```python
-import kata
-
-goal = kata.load("reference.glb")[0]
-png, gap = kata.face_gap(
-    kata.load("candidate.glb")[0], goal, baseline=kata.load("previous.glb")[0], panel="locate", probes=[(0.37, 0.64)]
-)
-print(gap["regions"]["cheek.L"])
-print(gap["probes"][0]["candidate"]["anchor"])  # original part, triangle and barycentric weights
-```
-
-Use upright +Z heads in the rest frame. The default selection follows `kata.anatomy`; `parts` and `hints` apply to every head, as for `anatomy`. For an imported material containing detached lashes, teeth or other overlays, pass `largest=True`. This keeps the largest island of each selected part by triangle count, connected by vertex index before welding. Leave it off for split halves. Check registration evidence, orientation, the chin and both eye holes. A missing frame needs better selection or hints.
-
-Pass a nonempty `probe["candidate"]["anchor"]` directly to `kata.explain(frame, sample=anchor)` with a render of the original candidate. The address retains the original polygon and point IDs even with `largest=True`.
-
-Each head has its own anatomy frame. E is the vertical distance from the chin bottom (t = 0, Z = 0) to the eye line (t = 1). +X is character left, +Y up and +Z forward. Deltas are candidate minus reference. Multiply a distance in %E by the candidate's `registration.candidate.e / 100` for metres. Moving the eyes or chin can change the frame. Use a different character to check style, and the same character for identity.
-
-| `panel` | What to read |
-| --- | --- |
-| `overview` | Matched clay, signed depth, broad normal mismatch, short deviations and broad turns. Regional P90 pairs run from reference to candidate. Shared rays are counted against valid reference rays. |
-| `locate` | Signed differences, numbered patch centres and original candidate triangle IDs, rim overlays and landmark displacements. Check central rim sections when upper and lower extrema slide sideways. |
-| `lines` | Midline, front and 45 degree outlines at one pixel spacing, inclination, and eye and lip loops. Each chart expands its own axes. Gaps stay open. |
-| `clay` | Front, 45 degree and profile views under the shared review relief, with normals rebuilt from the geometry and as stored. Missing normals use rebuilt ones. |
-| `change` (needs `baseline`) | Change in pointwise absolute error on the same rays and section directions for all three heads. Negative is closer. Check lost coverage and local regressions. |
-
-The frontal grid, windows, scales and sheet colors are in `assets/review.json` under `study.face_gap`. Depth compares skin on the same orthographic ray. Use patch means to locate differences. Start edits with smaller steps and remeasure. The mask discards misses, Z at or behind -0.5 E and triangles with forward normal component at or below 0.25. Near silhouettes, read the contour curves. Surface samples are weighted by projected area.
-
-**Ripple** is the angle between the centre normal and the normalized sum of the two normals 0.04 E away. **Turn** measures the angle between broader normals 0.12 E apart. Both use vertex normals rebuilt from geometry, smoothed by three separable box passes with radii of 2 and 7 pixels respectively. Each pixel combines the available horizontal and vertical sections by root mean square. An even arc can have little ripple and a strong turn. Flattening loses that turn. A deliberate crease can score high on both. Compare the same feature across heads and check the clay before smoothing. Blank areas and unknown sections supply no evidence.
 
 ### Head turntable
 

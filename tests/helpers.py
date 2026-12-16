@@ -72,6 +72,12 @@ def crossings(
     return {at: hits["crossing"] for at, hits in found.items() if len(hits["crossing"])}
 
 
+def folded(character: kata.Character, path: str) -> int:
+    """How many face pairs of one part cross, however shallow."""
+    part = character.part(path)
+    return len(kata.intersecting_faces(part.positions, part.indices, touch=0)["crossing"])
+
+
 def drifts(
     character: kata.Character, poses: Sequence[dict[str, Any]], mapping: dict[str, Any] | None = None
 ) -> dict[tuple[str, str, str], float]:

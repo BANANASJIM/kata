@@ -6,7 +6,7 @@ use crate::recipe::{
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse};
 use kata_lib::subd::patch;
-use kata_model::{EDIT_TY, JSON_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
+use kata_model::{EDIT_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
 
 use serde_json::Value;
 
@@ -63,15 +63,6 @@ generator!(
     "Name before, start, end, after curves running along u. scales [start, end] give tangent lengths relative to the local gap. Inspect join for sampled position and normal errors."
 );
 
-pub(super) const INSPECT: OpSpec = op(
-    "surface_inspect",
-    "Recheck a curve-built patch after hand edits. Requires unchanged grid topology. Reports station and half-step limit error, section curvature, cage crossings and transition joins.",
-    &[CHARACTER, PATH],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["invalid_input", "unknown_name", "unknown_part"]);
-
 fn reads(step: &Step) -> Vec<SemanticPath> {
     step.params["patch"]["curves"]
         .as_object()
@@ -84,21 +75,10 @@ fn reads(step: &Step) -> Vec<SemanticPath> {
 pub(super) fn generate(args: &Args<'_>, spec: &OpSpec, raw: &Value) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
-    let (mesh, report) = design(tree, &path, spec.name, raw)?.build(None).map_err(input)?;
+    let (mesh, report) = design(tree, &path, spec.name, raw)?.build().map_err(input)?;
     let value = recipe::generated(tree.clone(), path, mesh, spec, raw)?;
     let receipt = Receipt::new(spec.name, tree, &value).with("patch", report);
     Ok(Out::edit(receipt.into_edit(value)))
-}
-
-pub(super) fn run_inspect(args: &Args<'_>) -> Result<Out, Error> {
-    let tree = args.character("character")?;
-    let path = args.str("path")?;
-    let mesh = crate::part(tree, path)?;
-    let step = crate::core::patch::generator(mesh)?;
-    let (_, report) = design(tree, &parse(path)?, &step.op, &step.params["patch"])?
-        .build(Some(mesh))
-        .map_err(input)?;
-    Ok(Out::json(&report))
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
@@ -106,7 +86,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         return replay::call(tree, path, step);
     }
     let (mesh, notes) = design(tree, path, &step.op, &step.params["patch"])?
-        .build(None)
+        .build()
         .map_err(input)?;
     Ok(Ran {
         mesh,

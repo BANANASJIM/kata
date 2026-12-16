@@ -1,6 +1,5 @@
 mod address;
 mod camera;
-mod gap;
 pub mod pick;
 mod study;
 pub mod video;
@@ -329,7 +328,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(study::REVIEW, study::run_review),
         crate::Op::new(study::COMPARE, study::run_compare),
         crate::Op::new(study::FRAME, study::run_frame),
-        crate::Op::new(gap::FACE_GAP, gap::run_face_gap),
         crate::Op::new(address::ADDRESS, address::run_address),
         crate::Op::new(pick::PICK, run_pick),
         crate::Op::new(pick::EXPLAIN, run_explain),

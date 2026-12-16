@@ -12,7 +12,7 @@ mod stage;
 pub use stage::Built;
 
 pub use guide::{Fold, Local, Offsets, Region};
-pub use report::{Measures, Outline, Review};
+pub use report::Measures;
 pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_motion, garment_motion};
 use std::collections::BTreeMap;
 
