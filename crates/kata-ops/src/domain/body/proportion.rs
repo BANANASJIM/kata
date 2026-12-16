@@ -101,30 +101,48 @@ fn notes(tree: &PartTree, paths: &BTreeSet<SemanticPath>, solved: &Solution) -> 
             continue;
         };
         let saved = (adapter.load)(&step.stash).map_err(input)?;
+        let mut sources = BTreeMap::new();
         let mut worst = BTreeMap::new();
         for (id, support, point, rest) in saved.contacts() {
-            if !paths.contains(&parse(support)?) {
-                continue;
-            }
+            let key = parse(support)?;
+            let members = sources
+                .entry(support)
+                .or_insert_with(|| replay::shared::sources(tree, key, paths));
             let placed = solved.position(path.as_str(), rest);
-            let target = solved.position(support, rest);
-            let distance = placed.distance(target);
-            let limit = f64::from(f32::EPSILON) * placed.length().max(target.length()).max(1.);
-            if distance > limit {
-                let entry = worst.entry((id, support)).or_insert((point, distance));
-                if distance > entry.1 {
-                    *entry = (point, distance);
+            for source in members.iter() {
+                let target = solved.position(source.as_str(), rest);
+                let distance = placed.distance(target);
+                let limit = f64::from(f32::EPSILON) * placed.length().max(target.length()).max(1.);
+                if distance > limit {
+                    let entry = worst
+                        .entry((id, support))
+                        .or_insert_with(|| (point, distance, source.clone()));
+                    if distance > entry.1 {
+                        *entry = (point, distance, source.clone());
+                    }
                 }
             }
         }
-        for ((id, support), (point, gap)) in worst {
-            let mm = gap * f64::from(kata_model::MM_PER_M);
+        for ((id, support), (point, gap, source)) in worst {
             let name = format!("{path}:{} connection {id} point {point}", step.name(index));
-            readings.check(&format!("{name} layout disagreement"), Status::Fail, 0., mm, "mm");
+            let issue = if source.as_str() == support {
+                let mm = gap * f64::from(kata_model::MM_PER_M);
+                readings.check(&format!("{name} layout disagreement"), Status::Fail, 0., mm, "mm");
+                format!("Its transforms place {name} and its captured target on {support} {mm:.6} mm apart.")
+            } else {
+                // A bridge may blend several motions, so the layout alone cannot determine the gap.
+                readings.check(
+                    &format!("{name} indirect target"),
+                    Status::Unknown,
+                    0.,
+                    Value::Null,
+                    "mm",
+                );
+                format!("{name} may miss its target on {support}, which depends on a different transform on {source}.")
+            };
             warnings.push(format!(
-                "body_proportion keeps the layout. Its transforms place {name} and its captured target on {support} \
-                 {mm:.6} mm apart. Check kata.connections with details=True, then adjust the controls or use \
-                 kata.edit_connection to retarget or pause the connection."
+                "body_proportion keeps the layout. {issue} Check kata.connections with details=True, \
+                 then adjust the controls or use kata.edit_connection to retarget or pause the connection."
             ));
         }
     }

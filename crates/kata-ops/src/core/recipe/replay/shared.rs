@@ -3,13 +3,33 @@
 use super::{Replayed, available, reads, rewind, run};
 use crate::{Error, input};
 use kata_model::{PartTree, SemanticPath, Step};
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 pub fn group(steps: &[Arc<Step>]) -> Option<&Step> {
     steps
         .iter()
         .find(|s| available(s).is_some_and(|op| op.membership.is_some()))
         .map(AsRef::as_ref)
+}
+
+/// Find the group members behind a support using only the reads available to a plan.
+pub fn sources(tree: &PartTree, support: SemanticPath, members: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
+    let mut seen = BTreeSet::new();
+    let mut next = vec![support];
+    while let Some(path) = next.pop() {
+        if seen.insert(path.clone())
+            && !members.contains(&path)
+            && let Some(mesh) = tree.parts.get(&path)
+        {
+            next.extend(mesh.recipe.iter().flat_map(|step| reads(step)));
+        }
+    }
+    seen.retain(|path| members.contains(path));
+    seen
 }
 
 pub fn inputs<'a>(

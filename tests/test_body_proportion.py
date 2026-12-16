@@ -375,12 +375,16 @@ def test_linked_members_inherit_a_shared_shift_once(
     )
 
 
-def shifted_corner() -> tuple[kata.Edit, dict[str, Any]]:
+def shifted_corner(*, bridge: bool = False) -> tuple[kata.Edit, dict[str, Any]]:
     rest = layers().without_part("skin").without_part("muscle")
+    if bridge:
+        rest = rest.with_part("bridge", rest.part("lower"))
+        link = {"id": "rim", "support": "lower", "point_ids": rest.part("bridge").point_ids.tolist()}
+        rest = kata.edit_connection(rest, "bridge", link).value
     shifted = kata.body_proportion(rest, "lower", layout(), {"shift_m": {"root": [0.1, 0, 0]}})
     link = {
         "id": "corner",
-        "support": "lower",
+        "support": "bridge" if bridge else "lower",
         "point_ids": shifted.part("upper").point_ids[:1].tolist(),
         "support_ids": [shifted.part("lower").point_ids.tolist()],
         "bary": [[1, 0, 0]],
@@ -401,8 +405,11 @@ def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("angle", [10, 20, 50, 90])
-def test_roll_reports_an_unsatisfied_member_target_without_overriding_the_layout(tmp_path: Path, angle: int) -> None:
-    shifted, link = shifted_corner()
+@pytest.mark.parametrize("bridge", [True, False])
+def test_roll_reports_an_unsatisfied_member_target_without_overriding_the_layout(
+    tmp_path: Path, angle: int, *, bridge: bool
+) -> None:
+    shifted, link = shifted_corner(bridge=bridge)
     edited = kata.edit_connection(shifted, "upper", link)
     path = tmp_path / "on_surface.kata"
     edited.save(path)
@@ -416,7 +423,12 @@ def test_roll_reports_an_unsatisfied_member_target_without_overriding_the_layout
     assert not kata.diff(preview, opened).changed
     for result in (plan, preview, turned):
         warning = next(w for w in result.receipt["warnings"] if "corner" in w)
-        assert all(k in warning for k in ("body_proportion", "upper:edit_connection", "lower", "target", "point", "mm"))
+        assert all(k in warning for k in ("body_proportion", "upper:edit_connection", "lower", "target", "point"))
+        if bridge:
+            assert "bridge" in warning
+            assert " mm" not in warning
+        else:
+            assert " mm" in warning
     assert preview.receipt["warnings"] == turned.receipt["warnings"]
     reset = kata.revise(turned, "lower", STEP, {"controls": {"roll_deg": None}})
     assert not reset.receipt["warnings"]
