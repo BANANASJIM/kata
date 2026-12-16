@@ -264,6 +264,22 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    fn record(&mut self, name: &str, step: &mut Step, ran: Ran) -> Mesh {
+        if let Some(params) = ran.params {
+            step.params = params;
+        }
+        if ran.notes.get("request").is_some() {
+            step.stash["pending"] = json!(true);
+            self.kept.push(name.to_owned());
+        } else {
+            self.rebuilt.push(name.to_owned());
+        }
+        if !ran.notes.is_null() {
+            self.notes.insert(name.to_owned(), ran.notes);
+        }
+        ran.mesh
+    }
+
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
@@ -272,7 +288,7 @@ impl Replayed {
         let orphans = self.orphans();
         if orphans > 0 {
             receipt.warnings.push(format!(
-                "Orphaned edits: {orphans}. No reliable point or polygon match. Layers retain them (see replay.notes)"
+                "{orphans} edited points are orphans. No reliable point or polygon match. Layers retain them (see replay.notes)"
             ));
         }
         self.report_steps(receipt);
@@ -546,19 +562,7 @@ fn run(
                 } else {
                     (replay.run)(&tree, path, &step)?
                 };
-                if let Some(params) = ran.params {
-                    step.params = params;
-                }
-                if ran.notes.get("request").is_some() {
-                    step.stash["pending"] = json!(true);
-                    report.kept.push(name.clone());
-                } else {
-                    report.rebuilt.push(name.clone());
-                }
-                if !ran.notes.is_null() {
-                    report.notes.insert(name.clone(), ran.notes);
-                }
-                let mut mesh = ran.mesh;
+                let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
                     && !replay.handles_freeze

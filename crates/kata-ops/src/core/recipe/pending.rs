@@ -31,6 +31,11 @@ pub fn warnings(paths: &[&SemanticPath]) -> Vec<String> {
         .collect()
 }
 
+pub fn status(tree: &PartTree) -> (Vec<SemanticPath>, Vec<String>) {
+    let names = paths(tree);
+    (names.iter().copied().cloned().collect(), warnings(&names))
+}
+
 pub fn report(tree: &PartTree, report: &mut Value) {
     let names = paths(tree);
     if !names.is_empty() {

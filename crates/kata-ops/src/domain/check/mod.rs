@@ -105,10 +105,8 @@ fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_conform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
-    let tree = args.character("character")?;
-    let mut report = serde_json::json!(crate::measure::conform(tree, args.str("profile")?, mapping.as_ref())?);
-    crate::recipe::pending::report(tree, &mut report);
-    Ok(crate::Out::json(&report))
+    crate::measure::conform(args.character("character")?, args.str("profile")?, mapping.as_ref())
+        .map(|report| crate::Out::json(&report))
 }
 
 fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -129,18 +127,16 @@ fn run_check(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         top: args.json_opt("top")?,
         detail: args.json("detail")?,
     };
-    let tree = args.character("character")?;
-    let mut report = serde_json::json!(check(
-        tree,
+    check(
+        args.character("character")?,
         poses.as_ref(),
         mapping.as_ref(),
         relations.as_ref(),
         args.json_opt("touch")?,
         baseline,
         show,
-    )?);
-    crate::recipe::pending::report(tree, &mut report);
-    Ok(crate::Out::json(&report))
+    )
+    .map(|report| crate::Out::json(&report))
 }
 
 fn limits(touch: Option<f32>, bundle: &Thresholds) -> kata_check::Limits {
@@ -193,6 +189,7 @@ pub fn check(
         _ => earlier.as_ref(),
     };
     let mut report = run(tree, given)?;
+    (report.pending, report.warnings) = crate::recipe::pending::status(tree);
     if touch.is_none() {
         report
             .defaults

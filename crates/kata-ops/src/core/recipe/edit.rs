@@ -81,6 +81,18 @@ pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
 
 type Frame = [DVec3; 3];
 
+impl Layer {
+    fn offset(&self, index: usize, frame: &Frame) -> DVec3 {
+        let world = DVec3::from_array(self.world[index]);
+        let turned = rotate(frame, self.local[index]);
+        if (turned - world).length() <= SAME_FRAME * world.length() {
+            world
+        } else {
+            turned
+        }
+    }
+}
+
 fn dvec(p: [f32; 3]) -> DVec3 {
     DVec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
 }
@@ -347,16 +359,9 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let (mut applied, mut transported, mut orphans) = (HashMap::new(), Vec::new(), Vec::new());
     let mut moved = Vec::new();
     for (i, &id) in layer.ids.iter().enumerate() {
-        let world = DVec3::from_array(layer.world[i]);
         if points_match && rows.contains_key(&id) {
             let frame = frames.get(&id).copied().unwrap_or([DVec3::X, DVec3::Y, DVec3::Z]);
-            let turned = rotate(&frame, layer.local[i]);
-            let offset = if (turned - world).length() <= SAME_FRAME * world.length() {
-                world
-            } else {
-                turned
-            };
-            applied.insert(id, offset);
+            applied.insert(id, layer.offset(i, &frame));
             continue;
         }
         let corners = faces

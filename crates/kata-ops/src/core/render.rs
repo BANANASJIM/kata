@@ -88,7 +88,7 @@ pub fn render_through(
     pose: Option<&Pose>,
     camera: Option<&kata_view::Camera>,
 ) -> Result<Render, Error> {
-    let pending = crate::recipe::pending::paths(tree);
+    let status = crate::recipe::pending::status(tree);
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
     let mut defaults = vec!["shading: the bundled base and background".to_owned()];
     if recipe.lighting.is_none() && overrides.lighting.is_none() {
@@ -149,18 +149,8 @@ pub fn render_through(
         };
     }
     let mut normals = kata_kernel::evaluate_normals(tree);
-    let mut shaded;
-    let tree = if tree.parts.values().any(|m| {
-        [HAIR_HIGHLIGHT, OUTLINE_NORMAL, SHADING_NORMAL]
-            .iter()
-            .any(|n| m.attributes.contains_key(*n))
-    }) {
-        shaded = tree.clone();
-        kata_kernel::skin_directions(&mut shaded, &[OUTLINE_NORMAL, SHADING_NORMAL], &[HAIR_HIGHLIGHT]);
-        &shaded
-    } else {
-        tree
-    };
+    let shaded = shade_directions(tree);
+    let tree = shaded.as_ref().unwrap_or(tree);
     let geometry = positions
         .into_iter()
         .map(|(path, positions)| {
@@ -177,9 +167,21 @@ pub fn render_through(
     let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
-    render.warnings = crate::recipe::pending::warnings(&pending);
-    render.pending = pending.into_iter().cloned().collect();
+    (render.pending, render.warnings) = status;
     Ok(render)
+}
+
+fn shade_directions(tree: &PartTree) -> Option<PartTree> {
+    let custom = tree.parts.values().any(|m| {
+        [HAIR_HIGHLIGHT, OUTLINE_NORMAL, SHADING_NORMAL]
+            .iter()
+            .any(|n| m.attributes.contains_key(*n))
+    });
+    custom.then(|| {
+        let mut shaded = tree.clone();
+        kata_kernel::skin_directions(&mut shaded, &[OUTLINE_NORMAL, SHADING_NORMAL], &[HAIR_HIGHLIGHT]);
+        shaded
+    })
 }
 
 /// The posed world axes of each frame's joint: its rest model axes carried by the joint's skinning.

@@ -60,6 +60,17 @@ impl Source {
         Ok(())
     }
 
+    fn select_joint(&mut self, mesh: &Mesh, joint: Option<&str>, previous: Option<&Step>) {
+        self.joint = if mesh.weights.is_some() {
+            None
+        } else {
+            joint
+                .map(str::to_owned)
+                .or_else(|| self.joint.take())
+                .or_else(|| previous.and_then(|s| s.params["joint"].as_str()).map(str::to_owned))
+        };
+    }
+
     fn bind(&self, tree: &PartTree, mesh: &mut Mesh) -> Result<(), Error> {
         if let Some(joint) = &self.joint {
             let name = tree.mapping.bones.get(joint).unwrap_or(joint);
@@ -140,7 +151,10 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
     let prior = tree.parts.get(&path);
-    let previous = prior.and_then(|m| m.recipe.first()).filter(|s| s.op == SPEC.name);
+    let previous = prior
+        .and_then(|m| m.recipe.first())
+        .map(Arc::as_ref)
+        .filter(|s| s.op == SPEC.name);
     if prior.is_some() && previous.is_none() {
         return Err(input(format!(
             "{path} already has a different source. Use a new path or remove the part first"
@@ -165,14 +179,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut mesh = sample.bare();
     let joint = args.str_opt("joint")?;
     let supplied_skin = mesh.weights.is_some() && joint.is_some();
-    if mesh.weights.is_some() {
-        source.joint = None;
-    } else {
-        source.joint = joint
-            .map(str::to_owned)
-            .or(source.joint)
-            .or_else(|| previous.and_then(|s| s.params["joint"].as_str()).map(str::to_owned));
-    }
+    source.select_joint(&mesh, joint, previous);
     source.bind(tree, &mut mesh)?;
     if let Some(old) = prior {
         mesh.material = mesh.material.or_else(|| old.material.clone());
