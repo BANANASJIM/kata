@@ -7,7 +7,6 @@ pub mod mesh;
 pub mod mtoon;
 pub mod outline;
 pub mod panels;
-pub mod pierce;
 mod pmx;
 pub mod polyline;
 pub mod project;

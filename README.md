@@ -62,40 +62,13 @@ kata.render_video(ch, {"turntable": {}}, "around.mp4", camera=cam)
 - `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing. Reviews and comparisons list the same under `warnings`.
 - `image.color`, `image.depth`, `image.position`, `image.normal`, `image.id`, `image.linear` and `image.present` are its pixels as arrays.
 - A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
-- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan, every state at once in `pose_sweep`.
+- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan.
 - `recipe` says how to draw, whatever the camera: `hide` or `only` some parts, `lighting`, `shading`, `outline`, `msaa`, `shadows`, `highlight` and `present`. Reviews of depth, features, faces, hair and anatomy take it too, like `recipe={"hide": ["hair.*"]}`. `kata.default_recipe()` lists what applies unless told.
 
 ```sh
 kata view frame in.glb --direction='[30,-10]' --part=head.face > cam.json
 kata view render in.glb face.png --camera=cam.json  # the JSON printed has the camera, to change and pass back
 ```
-
-### Checking every combination of states
-
-Holes and poke-through often show only between the poses you looked at. Name the states and the views, and `pose_sweep` draws and measures every combination.
-
-```python
-bends = [{"name": f"bend {d}", "bones": {"forearm.L": {"axis": [0, 1, 0], "degrees": d}}} for d in (0, 45, 90)]
-weights = [{"name": f"puff {w}", "morphs": [{"part": "sleeve", "morph": "puff", "weight": w}]} for w in (0, 0.5, 1)]
-png, report = kata.pose_sweep(
-    ch,
-    [bends, weights],
-    views=[[0, 0], [45, 0], [135, 20]],
-    expect=[{"part": "arm.L", "show": "covered"}, {"part": "badge", "show": "seen", "when": ["bend 0"]}],
-    intended=[{"parts": ["sleeve", "cuff"]}],
-)
-worst = report["exposed"][0]["worst"]  # state, view, pixel, point and the layers there
-kata.pose_sweep_at(
-    ch, [bends, weights], report["views"][worst["view"]], [*worst["pixel"], 1, 1]
-)  # the same spot in every state
-```
-
-- The report lists `hole`, `exposed`, `hidden`, `inside` and `pierce`, worst first. Sightings of one place join into one item over states and views, but a place whose faces change much between poses can appear several times. Tiles in the picture follow the same order. It states facts. Which overlaps and gaps are wrong is yours to judge.
-- Any background with surface all around it is a `hole`, also the space between an arm and the body. `ends` tells them apart: near 1 surfaces stop at the gap, near 0 they curve away beside it. `ends_px` counts those that stop, which shows a tear opening into a wide gap.
-- Pass an item's `mark` in `intended` to leave out that finding. It holds for the place and size you saw, with the same states and `size`, so a worse or a new one comes back. Pass the first report's views again with its marks, `views=list(report["views"].values())`. `[yaw, pitch]` frames the character anew, so even a small edit elsewhere would bring many marked holes back. `{"parts": [...]}` accepts everything between a pair of parts, optionally with `kind` and `up_to`. `allowed_contacts` stored on the character silences `pierce` as in `check`.
-- `from` is `texture` where the base texture's alpha opens the view, and `geometry` otherwise. Shading never enters, so a wrong colour with nothing reported is in the texture or shader. Every face counts as drawn from both sides. `double_sided` on an `inside` item says whether the material asks for that.
-- Views are sampled at pixel centres. Repeat with `views=[kata.frame(ch, [45, 0], at=point, radius=0.03)]` around a suspicious place, and with states closer together, to find thinner gaps. `pierce` does not depend on the views. `at` and `radius` keep only the crossings in that sphere. `not_seen_from` names the sides that no view looked at.
-- An empty report is not proof. A tear that reaches the outline in a view is open background there and no `hole`, so add views that show it closed. Surfaces that meet exactly edge on edge are no `pierce`. The report repeats this under `unchecked`.
 
 ### Reading an edit and trying it on
 

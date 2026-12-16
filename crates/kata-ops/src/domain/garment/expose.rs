@@ -7,7 +7,8 @@
 )]
 use std::collections::BTreeMap;
 
-use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, Ty};
+use glam::Vec3;
+use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, SemanticPath, Ty};
 use kata_view::{Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -173,6 +174,39 @@ impl<'a> Shot<'a> {
         [(pixel % self.width) as f32 + 0.5, (pixel / self.width) as f32 + 0.5]
     }
 
+    /// Connected groups of marked pixels, largest first.
+    fn groups(&self, marked: &[bool]) -> Vec<Vec<usize>> {
+        let (width, height) = (self.width, marked.len() / self.width);
+        let mut seen = vec![false; marked.len()];
+        let mut groups = Vec::new();
+        for start in (0..marked.len()).filter(|&pixel| marked[pixel]) {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let (mut stack, mut group) = (vec![start], Vec::new());
+            while let Some(at) = stack.pop() {
+                group.push(at);
+                let (x, y) = (at % width, at / width);
+                let around = [
+                    (x > 0).then(|| at - 1),
+                    (x + 1 < width).then(|| at + 1),
+                    (y > 0).then(|| at - width),
+                    (y + 1 < height).then(|| at + width),
+                ];
+                for next in around.into_iter().flatten() {
+                    if marked[next] && !seen[next] {
+                        seen[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            groups.push(group);
+        }
+        groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+        groups
+    }
+
     fn cluster(&self, group: &[usize]) -> Cluster {
         let mut centre = [0.0_f32; 2];
         let (mut low, mut high) = ([u32::MAX; 2], [0_u32; 2]);
@@ -222,21 +256,39 @@ impl<'a> Shot<'a> {
             pixels,
             area_mm2,
             parts,
-            worst: kata_view::patches(
-                &marked.iter().map(|on| on.then_some(())).collect::<Vec<_>>(),
-                self.width,
-            )
-            .iter()
-            .take(worst)
-            .map(|group| self.cluster(group))
-            .collect(),
+            worst: self
+                .groups(marked)
+                .iter()
+                .take(worst)
+                .map(|group| self.cluster(group))
+                .collect(),
         }
     }
 
     /// Whether the visible surface faces away from the viewer there.
-    fn backs(&self, min: f32) -> Vec<bool> {
+    fn backs(
+        &self,
+        tree: &PartTree,
+        posed: &BTreeMap<SemanticPath, kata_model::Column<[f32; 3]>>,
+        min: f32,
+    ) -> Vec<bool> {
+        let camera = &self.render.camera;
         (0..self.render.id.len())
-            .map(|pixel| self.render.away(pixel).is_some_and(|away| away > min))
+            .map(|pixel| {
+                let [part, face] = self.render.id[pixel];
+                let Ok(part) = usize::try_from(part) else {
+                    return false;
+                };
+                let path = &self.render.parts[part];
+                let (Some(mesh), Some(points)) = (tree.parts.get(path), posed.get(path)) else {
+                    return false;
+                };
+                let [a, b, c] = mesh.indices[face.cast_unsigned() as usize].map(|i| Vec3::from(points[i as usize]));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                let [_, ray] = camera.ray(self.render.size, self.centre(pixel).map(f64::from));
+                let ray = ray.as_vec3().normalize_or_zero();
+                normal.dot(ray) > min
+            })
             .collect()
     }
 
@@ -363,6 +415,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     for pose in poses {
         let moved = pose.map(|one| crate::pose(tree, one, None)).transpose()?;
         let tree = moved.as_ref().unwrap_or(tree);
+        let positions = crate::evaluate(tree);
         for view in views {
             let recipe = Recipe {
                 shading: Some(bundle.shading.clone()),
@@ -373,7 +426,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
             let name = pose.map_or_else(String::new, |pose| format!(", pose {}", pose.name));
             warnings.extend(unseen([(format!("view {}{name}", data.len() % views.len()), &render)]));
             let shot = Shot::new(&render);
-            let backs = shot.backs(bundle.facing_min);
+            let backs = shot.backs(tree, &positions, bundle.facing_min);
             let mut found = BTreeMap::new();
             let mut marks = Vec::new();
             for (rule_name, rule) in rules {
