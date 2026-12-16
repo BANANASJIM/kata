@@ -94,6 +94,71 @@ face = normalized.part("head.face").landmarks["eye.L.inner"]
 
 `kata model annotate in.vrm out.glb` prints the report; `kata check standard` and `kata model sources` print the data.
 
+## Editing a neutral body in layers
+
+Start from a local neutral character with separate bone, muscle and skin meshes. This example assumes parts named `lower`, `upper`, `muscle` and `skin`, with the muscle running along +Y and its width along X. The two attachment patches are **stable muscle point IDs** from `part("muscle").point_ids`. Choose the anatomical patches and bone paths for your asset. Neither op infers anatomy or creates missing meshes.
+
+```python
+import kata
+
+for name in ("muscle_shape", "body_cover"):
+    print(kata.spec(name)["signature"])
+
+body, _ = kata.load("neutral.kata")
+parts = kata.recipe(body)["parts"]
+linked = [path for path, steps in parts.items() if any("muscle_shape@" in step for step in steps)]
+print(len(linked), "linked muscles among", len(parts), "parts", linked[:5])
+
+# Bind once on a fresh body. Skip existing bindings when loading a linked body.
+muscle = kata.muscle_shape(
+    body,
+    "muscle",
+    {
+        "origin": {"bone": "lower", "point_ids": [41, 42, 43, 44]},
+        "insertion": {"bone": "upper", "point_ids": [49, 50, 51, 52]},
+        "width_axis": [1, 0, 0],
+    },
+)
+covered = kata.body_cover(
+    muscle,
+    "skin",
+    {
+        "supports": ["muscle"],
+        "reach_m": 0.05,
+        "fat_m": 0.01,
+    },
+)
+print(covered.receipt["cover"])
+
+# On a saved body with these bindings, start here with the loaded character.
+belly = next(s for s in kata.recipe(covered, "muscle")["steps"] if s["op"] == "muscle_shape@1")
+surface = next(s for s in kata.recipe(covered, "skin")["steps"] if s["op"] == "body_cover@1")
+print(belly["params"], surface["params"])
+fuller = kata.revise(covered, "muscle", belly["step"], {"shape": {"depth_scale": 1.08}})
+padded = kata.revise(fuller, "skin", surface["step"], {"settings": {"fat_m": 0.012}})
+print(padded.receipt["replay"]["notes"])
+padded.save("variant.kata")
+```
+
+The initial binding allocates 10 mm of the existing gap to fat. The revisions increase belly depth by 8% and request another 2 mm of cover. Check `bound`, `lost` and `conflicts` before accepting a result. Support within reach gives a local constraint, with no guarantee of global clearance.
+
+Direct `kata.deform`, `kata.sculpt` and `kata.revise` refresh downstream readers. These alternatives each move the same bone 1 mm along X from the same bound input. Removing the sculpt also updates muscle and skin.
+
+```python
+import numpy as np
+
+delta = np.zeros_like(covered.part("upper").positions)
+delta[:, 0] = 0.001
+moved = kata.deform(covered, displacements={"upper": delta})
+pulled = kata.sculpt(covered, "upper", "pull", {"grab": [0.001, 0, 0]}, {})
+print(moved.receipt["replay"]["rebuilt"], pulled.receipt["replay"]["rebuilt"])
+restored = kata.sculpt(pulled, "upper", "pull", remove=True)
+```
+
+`Character.with_part` replaces a mesh at a low level and leaves dependent meshes as they were. For immediate propagation, edit the original input with one of the calls above. Simultaneous explicit writes take precedence over downstream replay and can block later revision of a deformation. Keep the original file for such edits. Changing attachment topology can invalidate a binding. Inspect errors and lost points and rebind from the neutral meshes when necessary.
+
+A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to validate the controls and evaluate the geometry. Check warnings and replay notes before applying the change.
+
 ## Building a body from sections
 
 `kata.body` generates a symmetric, skinned `body.skin` from anatomical sections, with an open neck for the head. It works without an asset directory. The form defines the joint spans, volumes and static muscle relief. A second layer edits the construction cage in local millimetres. Later layers replace only the named values. The skin stores the resolved recipe, including defaults.

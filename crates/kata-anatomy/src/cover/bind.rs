@@ -1,0 +1,92 @@
+use glam::Vec3;
+use kata_kernel::surface::{frame, place};
+use kata_lib::project::Projector;
+use kata_model::{Anchor, Mesh, bounds, element_id};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+pub(super) struct Surface<'a> {
+    mesh: &'a Mesh,
+    ids: Cow<'a, [u64]>,
+    low: Vec3,
+    high: Vec3,
+    projector: Projector,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Site {
+    pub point_id: u64,
+    pub support: usize,
+    anchor: Anchor,
+    corners: u64,
+    local: [f32; 3],
+    rest: [f32; 3],
+}
+
+impl<'a> Surface<'a> {
+    pub fn new(mesh: &'a Mesh) -> Result<Self, String> {
+        let [low, high] = bounds(mesh.positions.iter().copied()).map(Vec3::from);
+        Ok(Self {
+            mesh,
+            ids: mesh.point_keys(),
+            low,
+            high,
+            projector: Projector::new(mesh, None)?,
+        })
+    }
+
+    fn key(&self, face: u32) -> Option<u64> {
+        let rows = *self.mesh.indices.get(face as usize)?;
+        Some(element_id(&rows.map(|i| self.ids[i as usize])))
+    }
+
+    pub fn gap(&self, position: Vec3) -> f32 {
+        let hit = self.projector.closest(position.to_array());
+        hit.signed_distance
+            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance })
+    }
+}
+
+pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Vec3, mut limit: f32) -> Option<Site> {
+    let mut best = None;
+    for (support, surface) in surfaces.iter().enumerate() {
+        if p.distance_squared(p.clamp(surface.low, surface.high)) > limit * limit {
+            continue;
+        }
+        let hit = surface.projector.closest(p.to_array());
+        if hit.distance > limit || hit.signed_distance.is_some_and(|d| d < 0.) || hit.behind {
+            continue;
+        }
+        let anchor = hit.anchor;
+        let Ok((contact, axes)) = frame(surface.mesh, anchor) else {
+            continue;
+        };
+        if outward.dot(axes.0[2]) <= 0. || (p - contact).dot(outward) < 0. {
+            continue;
+        }
+        let local = axes.local(p - contact);
+        limit = hit.distance;
+        best = Some(Site {
+            point_id,
+            support,
+            anchor,
+            corners: surface.key(anchor.face)?,
+            local: local.into(),
+            rest: place(surface.mesh, anchor, local).ok()?.into(),
+        });
+    }
+    best
+}
+
+impl Site {
+    // Carry tangent offsets at edges through twist, without inheriting support stretch.
+    pub fn motion(&self, surface: &Surface<'_>, change: f32) -> Option<Vec3> {
+        if surface.key(self.anchor.face)? != self.corners {
+            return None;
+        }
+        let local = Vec3::from(self.local);
+        let offset = local + local.try_normalize().unwrap_or(Vec3::Z) * change;
+        Some(place(surface.mesh, self.anchor, offset).ok()? - Vec3::from(self.rest))
+    }
+}

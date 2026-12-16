@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use std::sync::Arc;
 
-use crate::recipe::sculpt::{peel, read, replay};
+use crate::recipe::replay::Replayed;
+use crate::recipe::sculpt::{peel, read, replay_edit};
 use kata_model::{Mesh, PartTree, Step};
 
 use crate::reshape;
@@ -119,10 +120,12 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         stacks.remove(&key);
     }
     let mut value = base.into_owned();
-    let transport = replay(&mut value, &stacks)?;
+    let mut replayed = Replayed::default();
+    let transport = replay_edit(tree, &mut value, &stacks, &mut replayed)?;
     let set = reshape::control_set(None)?;
     let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
     receipt.op = SCULPT.name;
+    replayed.annotate(&mut receipt);
     let mut folds = kata_kernel::fold::Samples::default();
     folds.displacement(key.clone());
     folds.inspect(tree, &value, set.folds)?;

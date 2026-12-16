@@ -1,7 +1,9 @@
+mod cover;
 mod design;
 mod digits;
 mod drape;
 mod envelope;
+mod muscle;
 mod navel;
 mod register;
 mod seams;
@@ -66,6 +68,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::replay::Replay::new(section::MESH.name, crate::recipe::replay::call).start(),
         crate::recipe::replay::Replay::new(tissue::SPEC.name, crate::recipe::replay::call),
         drape::REPLAY,
+        muscle::REPLAY,
+        cover::REPLAY,
     ],
     ops: &[
         crate::Op::new(SPEC, run_spec),
@@ -85,6 +89,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(drape::BASIS, drape::run_basis),
         crate::Op::new(structure::ALIGN, structure::run_align),
         crate::Op::new(structure::CHECK, structure::run_check),
+        crate::Op::new(muscle::SPEC, muscle::run_muscle),
+        crate::Op::new(cover::SPEC, cover::run_cover),
     ],
 };
 

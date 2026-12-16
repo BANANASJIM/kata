@@ -637,7 +637,8 @@ pub(crate) fn schedule(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Resu
         }
         reached.extend(more);
     }
-    let mut pending: BTreeSet<_> = reached.difference(&changed).cloned().collect();
+    // Keep the edited roots in the sort so a path back to one is a cycle.
+    let mut pending = reached;
     let mut order = Vec::new();
     let mut done = changed;
     while !pending.is_empty() {
@@ -653,8 +654,10 @@ pub(crate) fn schedule(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Resu
             .cloned()
             .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
         pending.remove(&next);
-        let index = first(tree, &next, &done).expect("a reading step");
-        order.push((next.clone(), index));
+        if !done.contains(&next) {
+            let index = first(tree, &next, &done).expect("a reading step");
+            order.push((next.clone(), index));
+        }
         done.insert(next);
     }
     Ok(order)

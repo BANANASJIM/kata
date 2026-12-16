@@ -1,0 +1,236 @@
+//! Persistent surface attachments and additive fat edits on an existing skin.
+mod bind;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use bind::{Site, Surface};
+use glam::Vec3;
+use kata_kernel::field::geodesic;
+use kata_model::{Mesh, element_id};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub supports: Vec<String>,
+    reach_m: f32,
+    #[serde(default)]
+    fat_m: f32,
+    #[serde(default)]
+    point_ids: Option<BTreeSet<u64>>,
+    #[serde(default)]
+    fixed: BTreeSet<u64>,
+    #[serde(default)]
+    patches: BTreeMap<String, Patch>,
+    #[serde(default)]
+    smooth: usize,
+    #[serde(default)]
+    details: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Binding {
+    supports: Vec<String>,
+    reach_m: f32,
+    selection: Option<u64>,
+    fat_m: f32,
+    sites: Vec<Site>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Patch {
+    point_id: u64,
+    fade_m: [f32; 2],
+    delta_m: f32,
+}
+
+struct Skin<'a> {
+    mesh: &'a Mesh,
+    rows: HashMap<u64, usize>,
+    twins: Vec<u32>,
+}
+
+impl<'a> Skin<'a> {
+    fn new(mesh: &'a Mesh) -> Result<Self, String> {
+        let mut rows = HashMap::new();
+        let mut twins = Vec::new();
+        for (i, &key) in mesh.point_keys().iter().enumerate() {
+            let row = *rows.entry(key).or_insert(i);
+            twins.push(u32::try_from(row).map_err(|e| e.to_string())?);
+        }
+        Ok(Self { mesh, rows, twins })
+    }
+
+    fn row(&self, key: u64) -> Result<usize, String> {
+        self.rows
+            .get(&key)
+            .copied()
+            .ok_or_else(|| format!("skin point ID {key} not found"))
+    }
+
+    fn patch(&self, p: &Patch, values: &mut [f32]) -> Result<(), String> {
+        let [a, b] = p.fade_m;
+        if !(a >= 0. && a < b && b.is_finite() && p.delta_m.is_finite()) {
+            return Err("give ordered nonnegative fade_m distances and a finite delta_m".into());
+        }
+        let center = self.row(p.point_id)?;
+        if p.delta_m == 0. {
+            return Ok(());
+        }
+        let dist = geodesic::distances(self.mesh, &self.twins, [(center, 0.)]);
+        for (value, d) in values.iter_mut().zip(dist) {
+            let t = ((b - d) / (b - a)).clamp(0., 1.);
+            *value = p.delta_m.mul_add(t * t * 2.0_f32.mul_add(-t, 3.), *value);
+        }
+        Ok(())
+    }
+
+    fn smooth(&self, delta: &mut Vec<Vec3>, free: &[bool], passes: usize) {
+        let mut neighbors = vec![Vec::new(); delta.len()];
+        for face in self.mesh.indices.iter() {
+            let rows = face.map(|i| self.twins[i as usize] as usize);
+            for i in rows {
+                if free[i] {
+                    neighbors[i].extend(rows);
+                }
+            }
+        }
+        for list in &mut neighbors {
+            list.sort_unstable();
+            list.dedup();
+        }
+        for _ in 0..passes {
+            let mut next = delta.clone();
+            for (i, list) in neighbors.iter().enumerate() {
+                if !list.is_empty() {
+                    let (sum, n) = list
+                        .iter()
+                        .fold((Vec3::ZERO, 0.), |(sum, n), &j| (sum + delta[j], n + 1.));
+                    next[i] = sum / n;
+                }
+            }
+            *delta = next;
+        }
+    }
+}
+
+impl Settings {
+    fn selection(&self) -> Option<u64> {
+        self.point_ids
+            .as_ref()
+            .map(|ids| element_id(&ids.iter().copied().collect::<Vec<_>>()))
+    }
+
+    pub fn bind(&self, mesh: &Mesh, parts: &[&Mesh]) -> Result<Binding, String> {
+        let skin = Skin::new(mesh)?;
+        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        if self.supports.is_empty()
+            || self.supports.len() != surfaces.len()
+            || self.supports.iter().collect::<BTreeSet<_>>().len() != surfaces.len()
+            || !(self.reach_m > 0. && self.reach_m.is_finite() && self.fat_m >= 0. && self.fat_m.is_finite())
+        {
+            return Err("give distinct supports, positive reach_m and nonnegative fat_m".into());
+        }
+        for &id in self.point_ids.iter().flatten() {
+            skin.row(id)?;
+        }
+        let mesh = skin.mesh;
+        let normals = kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices);
+        let mut sites = Vec::new();
+        for (i, &id) in mesh.point_keys().iter().enumerate() {
+            if skin.rows[&id] != i || self.point_ids.as_ref().is_some_and(|ids| !ids.contains(&id)) {
+                continue;
+            }
+            if let Some(site) = bind::bind(&surfaces, id, mesh.positions[i].into(), normals[i].into(), self.reach_m) {
+                sites.push(site);
+            }
+        }
+        Ok(Binding {
+            supports: self.supports.clone(),
+            reach_m: self.reach_m,
+            selection: self.selection(),
+            fat_m: self.fat_m,
+            sites,
+        })
+    }
+
+    pub fn solve(&self, mesh: &Mesh, parts: &[&Mesh], binding: &Binding) -> Result<(Vec<[f32; 3]>, Value), String> {
+        if binding.supports != self.supports
+            || binding.reach_m.to_bits() != self.reach_m.to_bits()
+            || binding.selection != self.selection()
+        {
+            return Err("binding selection changed. Call body_cover on the original skin to change supports, reach_m or point_ids".into());
+        }
+        if !(self.fat_m >= 0. && self.fat_m.is_finite()) {
+            return Err("give nonnegative finite fat_m".into());
+        }
+        let skin = Skin::new(mesh)?;
+        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        let mut fat = vec![self.fat_m; mesh.positions.len()];
+        for patch in self.patches.values() {
+            skin.patch(patch, &mut fat)?;
+        }
+        for &id in &self.fixed {
+            skin.row(id)?;
+        }
+        let mut delta = vec![Vec3::ZERO; fat.len()];
+        let mut free = vec![false; fat.len()];
+        let mut lost = Vec::new();
+        let mut tracked = Vec::new();
+        for site in &binding.sites {
+            let Some(s) = surfaces.get(site.support) else {
+                return Err("unknown support index in binding".into());
+            };
+            let Some(&i) = skin.rows.get(&site.point_id) else {
+                lost.push(site.point_id);
+                continue;
+            };
+            let Some(motion) = site.motion(s, fat[i].max(0.) - binding.fat_m) else {
+                lost.push(site.point_id);
+                continue;
+            };
+            if !self.fixed.contains(&site.point_id) {
+                delta[i] = motion;
+                free[i] = true;
+            }
+            tracked.push((site, i, motion));
+        }
+        if self.smooth > 0 {
+            skin.smooth(&mut delta, &free, self.smooth);
+        }
+        let positions: Vec<[f32; 3]> = skin
+            .twins
+            .iter()
+            .zip(mesh.positions.iter())
+            .map(|(&row, &p)| (Vec3::from(p) + delta[row as usize]).into())
+            .collect();
+        let mut samples = Vec::new();
+        let mut conflicts = lost.clone();
+        let mut peak = 0_f32;
+        let mut moved = 0;
+        let mut min_gap: Option<f32> = None;
+        let bound = tracked.len();
+        for (site, i, motion) in tracked {
+            let gap = surfaces[site.support].gap(positions[i].into());
+            let fixed = !free[i];
+            let missed = (motion - delta[i]).length();
+            if fat[i] < 0. || gap < fat[i] || (fixed && missed > 0.) {
+                conflicts.push(site.point_id);
+            }
+            peak = peak.max(delta[i].length());
+            moved += usize::from(delta[i] != Vec3::ZERO);
+            min_gap = Some(min_gap.map_or(gap, |old| old.min(gap)));
+            if self.details {
+                samples.push(json!({"point_id":site.point_id,"support":self.supports[site.support],
+                "gap_m":gap,"fat_m":fat[i].max(0.),"fixed":fixed,"miss_m":missed}));
+            }
+        }
+        Ok((
+            positions,
+            json!({"bound":bound,"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
+        ))
+    }
+}

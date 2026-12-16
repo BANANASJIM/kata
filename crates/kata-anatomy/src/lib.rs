@@ -1,7 +1,9 @@
 pub mod bending;
 pub mod contours;
+pub mod cover;
 mod cuda;
 mod frame;
+pub mod muscle;
 pub mod nearest;
 mod openings;
 pub mod probes;

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::receipt::{Edit, Receipt};
-use crate::recipe::sculpt;
+use crate::recipe::{replay, sculpt};
 use crate::spec::param;
 use crate::{Error, Param, input, parse, part};
 
@@ -154,8 +154,10 @@ fn apply(
     }
     let mut transport = None;
     let mut blocked = BTreeMap::new();
+    let mut replayed = replay::Replayed::default();
     let (edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
         info = Diagnostics::default();
+        replayed = replay::Replayed::default();
         blocked.clear();
         let mut edited = kata_kernel::field::apply(base, &field, TOOLS, set.folds, factor, samples, &mut info)?;
         if factor == 0.0 {
@@ -174,7 +176,7 @@ fn apply(
         detach_sculpts(base, &mut edited, request, &field);
         if let Some(stacks) = stacks {
             blocked = record::stamp(base, &mut edited, request, set);
-            sculpt::replay(&mut edited, stacks)?;
+            sculpt::replay_edit(tree, &mut edited, stacks, &mut replayed)?;
         }
         Ok(edited)
     })?;
@@ -190,6 +192,7 @@ fn apply(
     }
     if stacks.is_some() {
         record::annotate(&mut receipt, request, set, blocked);
+        replayed.annotate(&mut receipt);
     }
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());

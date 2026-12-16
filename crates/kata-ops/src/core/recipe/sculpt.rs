@@ -1,6 +1,6 @@
 //! A sculpt stack is one step of named detail layers. Only changed rows need a rest copy.
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use kata_kernel::field::sculpt::{Layer, offsets};
@@ -9,7 +9,7 @@ use kata_model::{Column, Field, Mesh, PartTree, SemanticPath, Step};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::replay::Ran;
+use super::replay::{Ran, Replayed, downstream};
 use crate::{Error, input, part};
 
 type Rest = BTreeMap<String, Vec<(usize, [f32; 3])>>;
@@ -162,6 +162,30 @@ fn depth<'a>(tree: &'a PartTree, mut mesh: &'a Mesh) -> Result<usize, Error> {
         }
     }
     Ok(depth)
+}
+
+/// Restore detail on a direct edit, then update readers of the resulting geometry.
+pub(crate) fn replay_edit(
+    tree: &PartTree,
+    edited: &mut PartTree,
+    stacks: &Stacks,
+    report: &mut Replayed,
+) -> Result<Value, Error> {
+    let transport = replay(edited, stacks)?;
+    // Bound layers are already refreshed. Include their writes among the roots
+    // so downstream replay does not rebuild the layers a second time.
+    let changed = edited
+        .parts
+        .iter()
+        .filter_map(|(path, mesh)| {
+            let old = &tree.parts[path];
+            (mesh.positions != old.positions || mesh.morphs != old.morphs).then(|| path.clone())
+        })
+        .collect::<BTreeSet<_>>();
+    if !changed.is_empty() {
+        *edited = downstream(std::mem::take(edited), changed, report)?;
+    }
+    Ok(transport)
 }
 
 /// Puts each part's detail steps back on, drivers before the layers bound to them.
