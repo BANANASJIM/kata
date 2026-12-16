@@ -1,4 +1,5 @@
 mod address;
+mod camera;
 mod gap;
 pub mod pick;
 mod study;
@@ -80,12 +81,12 @@ pub const RENDER: OpSpec = op(
         CHARACTER,
         param(
             "recipe",
-            "the view: [yaw, pitch] in degrees, where [0, 0] is the front, yaw turns toward +X and pitch rises; a name \
+            "the view: a camera from camera or frame, drawn exactly; [yaw, pitch] in degrees, where [0, 0] is the front, yaw turns toward +X and pitch rises; a name \
              from default_recipes; a render, to look again as it did; or a recipe value, any of these fields \
              over base. base: the view to start from, any of these forms, default_recipes()[\"default\"] when left \
              out. direction: toward the camera, [yaw, pitch] or [x, y, z]. turn: [yaw, pitch] added to base. zoom: \
              a factor that enlarges the picture about its centre, over base's. part, at, radius: as the arguments. \
-             The rest replace base's: {up, projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
+             The rest replace base's: {up, projection: orthographic | {perspective: {fov}}, target: whole | {part: PATH} | \
              {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round \
              the bone, so every angle has the same magnification}, margin, isolate, shading: the name of a built-in \
              program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
@@ -94,13 +95,13 @@ pub const RENDER: OpSpec = op(
              widths, msaa: true for four colour samples and filtered steps (on in closeup and gameplay), \
              shadows: {resolution: texels per side, default 2048, set 0 to disable, fringe_follow: blend from head \
              forward toward key, default 0.38}, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
-             sigma in px, strength, redistribute: subtract the spread energy from the source, strength 0..1}}, clear: \
-             back an orthographic camera off so it cuts nothing in front open, as the default does and the \
-             bundled names do not}; geometry nearer than near is clipped, and giving near turns clear off; a bone resolves through mapping or as a joint name to the bounds of \
+             sigma in px, strength, redistribute: subtract the spread energy from the source, strength 0..1}}}; a bone resolves through mapping or as a joint name to the bounds of \
              the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
              judging a character, lit by the character lighting",
         )
-        .of(VIEW_TY).unit("degrees"),
+        .of(VIEW_TY)
+        .unit("degrees")
+        .optional(),
         param("pose", "a pose to apply first, as for pose")
             .of(Ty::Object("Pose"))
             .optional()
@@ -141,14 +142,6 @@ pub const RENDER: OpSpec = op(
             .optional()
             .keyword(),
         param(
-            "crop",
-            "[x, y, width, height] in frame pixels; only that window is drawn and returned",
-        )
-        .of(Ty::Tuple(&[Ty::Int, Ty::Int, Ty::Int, Ty::Int]))
-        .unit("px")
-        .optional()
-        .keyword(),
-        param(
             "backend",
             "auto (a GPU if there is one) or cpu (a software Vulkan adapter); None keeps the bundled one",
         )
@@ -158,11 +151,12 @@ pub const RENDER: OpSpec = op(
         MAPPING.optional().keyword(),
         param(
             "channels",
-            "color, linear, depth, normal, id and opt-in present (display transform) in Python, None for the first five. color is the \
+            "color, linear, depth, normal, id, and on request position (the world point in meters, NaN on background) \
+             and present (display transform) in Python, None for the first five. color is the \
              8-bit sRGB preview of linear, the float32 linear RGBA the lights give, before any tone mapping; \
              the CLI writes one PNG, chosen with --channel",
         )
-        .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "normal", "id", "present"])))
+        .of(Ty::List(&Ty::Choice(&["color", "linear", "depth", "position", "normal", "id", "present"])))
         .optional()
         .keyword(),
         param(
@@ -220,7 +214,6 @@ pub const REVIEW_HEAD: OpSpec = op(
             "orbit",
             "steps per full yaw ring (72), pitches in degrees ([0,30,60,90,-30,-60,-90]), \
                center in eye-to-chin units from the anatomy origin ([0,1.45,-0.85]), radius (2.1). \
-               Orthographic padding moves the near plane toward the viewer in radii (0). \
                Each pole holds half a second. Optional views [[yaw,pitch],...] replace all rings.",
         )
         .of(Ty::Object("Orbit"))
@@ -228,7 +221,8 @@ pub const REVIEW_HEAD: OpSpec = op(
         .keyword(),
         param(
             "recipe",
-            "front by default. A target.point sets a fixed world-space sphere and bypasses anatomy",
+            "front by default. A target.point sets a fixed world-space sphere and bypasses anatomy, and a camera turns about \
+             its look_at",
         )
         .of(VIEW_TY)
         .unit("degrees")
@@ -275,7 +269,8 @@ pub const RENDER_VIDEO: OpSpec = op(
         param("out", "MP4 file to write, or a .png for a one-frame sequence").of(Ty::File),
         param(
             "recipe",
-            "as for render; its target is replaced by one fixed over the sequence; None is the bundled one",
+            "as for render; a camera is used as it is and a turntable turns it about its look_at, while the target of any \
+             other view is replaced by one fixed over the sequence; None is the bundled one",
         )
         .of(VIEW_TY).unit("degrees")
         .optional()
@@ -354,9 +349,11 @@ fn run_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "view",
-    summary: "render images and videos from camera recipes, and read renders back",
+    summary: "place cameras, render images and videos through them, and read renders back",
     replays: &[],
     ops: &[
+        crate::Op::new(camera::CAMERA, camera::run_camera),
+        crate::Op::new(camera::FRAME, camera::run_frame),
         crate::Op::new(study::REVIEW, study::run_review),
         crate::Op::new(study::COMPARE, study::run_compare),
         crate::Op::new(study::FRAME, study::run_frame),

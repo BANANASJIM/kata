@@ -45,7 +45,6 @@ pub struct Overrides {
     pub include: Option<Vec<String>>,
     pub isolate: Option<bool>,
     pub size: Option<[u32; 2]>,
-    pub crop: Option<[u32; 4]>,
     pub backend: Option<Backend>,
     pub mapping: Option<Mapping>,
     pub lighting: Option<kata_view::LightingChoice>,
@@ -100,7 +99,6 @@ pub fn render_through(
         defaults.push(format!("backend: {:?} (bundled)", options.backend));
     }
     options.size = overrides.size.unwrap_or(options.size);
-    options.crop = overrides.crop.or(options.crop);
     options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
     recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
@@ -131,12 +129,8 @@ pub fn render_through(
         recipe.target = kata_view::Target::Whole;
     }
     if let kata_view::Target::Bone(bone) | kata_view::Target::BoneSphere(bone) = &recipe.target {
-        let [min, max] = bone_bounds(
-            tree,
-            &positions,
-            bone,
-            Some(overrides.mapping.as_ref().unwrap_or(&tree.mapping)),
-        )?;
+        let mapping = Some(overrides.mapping.as_ref().unwrap_or(&tree.mapping));
+        let [min, max] = kata_model::bounds(bone_points(tree, &positions, bone, mapping)?);
         recipe.target = if matches!(recipe.target, kata_view::Target::BoneSphere(_)) {
             let (low, high) = (glam::Vec3::from(min), glam::Vec3::from(max));
             kata_view::Target::Point {
@@ -197,12 +191,12 @@ fn frames(tree: &PartTree, joints: &BTreeMap<kata_view::Frame, String>, mapping:
         .collect()
 }
 
-fn bone_bounds(
+pub fn bone_points(
     tree: &PartTree,
     positions: &BTreeMap<SemanticPath, Column<[f32; 3]>>,
     bone: &str,
     mapping: Option<&Mapping>,
-) -> Result<[[f32; 3]; 2], Error> {
+) -> Result<Vec<[f32; 3]>, Error> {
     let skeleton = tree
         .skeleton
         .as_ref()
@@ -241,5 +235,5 @@ fn bone_bounds(
     if points.is_empty() {
         return Err(Error::Input(format!("no vertex is mainly skinned to {joint}")));
     }
-    Ok(kata_model::bounds(points))
+    Ok(points)
 }

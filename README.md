@@ -33,28 +33,35 @@ kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n
 
 ### Looking from anywhere
 
-A view is one camera. Give what matters and the rest takes a default: an orthographic picture of the whole character from the front.
+A camera says where a picture is taken from. Place one yourself, let `kata.frame` place it round something, or give its matrices. Every function that looks at a character takes it.
 
 ```python
-image = kata.render(ch, [150, -35])  # yaw and pitch in degrees: from behind, below
+kata.render(ch, [150, -35]).save("below.png")  # yaw and pitch in degrees: the whole character from behind, below
+
+cam = kata.frame(ch, [30, -10], part="head.face")  # or bone=, or at= with radius=
+cam = kata.camera(position=[0.3, 1.5, 0.6], look_at=[0, 1.45, 0.1], fov=30)
+cam = cam.replace(position=[0.3, 1.5, 0.4])  # changes one thing, keeps the rest
+
+shifted = cam.projection.copy()
+shifted[0, 2] = 0.3
+image = kata.render(ch, cam.replace(projection=shifted))
+
 point = kata.pick(image, [(512, 300)])["hits"][0]["point"]  # what that pixel shows
-close = kata.render(ch, {"base": image, "at": point, "zoom": 4})
-around = kata.render(ch, {"base": close, "turn": [40, 20]})
-framed = kata.render(ch, [60, 10], part="hair.bangs", isolate=True)
-sheet, report = kata.review(candidate, ch, views=[[0, 90], around])
-kata.render_video(ch, {"turntable": {}}, "around.mp4", recipe=around)
+around = kata.render(ch, image.camera.replace(orbit=[40, 20]))
+close = kata.render(ch, image.camera.replace(crop=[0.25, 0.25, 0.5, 0.5]))
+sheet, report = kata.review(candidate, ch, views=[[0, 90], cam, around])
 ```
 
 - Yaw 0 faces the character, 90 looks at its left side (+X) and 180 at its back. Pitch 90 looks down from above, -90 up from below.
-- A view is `[yaw, pitch]`, a name, an earlier `Render`, or a value whose fields go over its `base`. The same forms work in every `recipe`, `view` and `views` argument. Plans for `review` and `compare` keep their own `[yaw, pitch]` list.
-- `turn` and `zoom` go on from the base, so repeat them to keep turning or closing in. `zoom` enlarges the same picture. `radius` in meters frames a sphere around `at`, and `at` alone keeps the scale. A new part, target or radius drops the base's zoom. Other fields replace the base's.
-- A render passes on its camera, lighting and shading by name. Give `size`, `crop`, `pose` and a custom program again. A part or whole target is framed anew in each view. To hold the exact camera over an edit, use `kata.preview`.
-- The names are plain values in `kata.default_recipes()["recipes"]`. Read one, change it and pass it back. `["default"]` there fills in what a value without `base` leaves out.
-- An orthographic close-up from a name, like `"front"` with `at` and `radius`, starts drawing at the framed sphere and cuts open what stands in front of it. Angles and values without `base` draw it whole. Reviews and `kata.preview` share one camera and apply the same rule to each character: a view by angles draws all that stands in front, and a named view cuts both at the same place. Plans always draw all of it. Set `near` to cut on purpose, or `"clear": True` over a name to avoid it. A perspective camera keeps its place. If that is behind the front of the model, `summary["losses"]` says so.
+- `position`, `look_at`, `direction`, `up`, `fov` or `height`, `offset`, `near`, `far`, `aspect`, `view`, `projection` and `matrix` all set a camera, and all read back from one. A value its matrices do not have is `None`, and `notes` says why. `kata.spec("camera")` has the matrix convention.
+- Any matrix with an inverse works: off-centre, skewed, stretched, mirrored, with a tilted near plane, or only the product of projection and view. IDs, depth, positions and picks follow from it. A matrix that cannot work is refused with what to change.
+- Framing only places the camera. What stands in front is drawn. Set `near` to cut it away.
+- A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
+- A view is also a name from `kata.default_recipes()["recipes"]`, or fields over such a `base`: `turn`, `zoom`, `part`, `at`, `radius`, `margin`, `lighting`, `shading` and the rest in `kata.spec("render")`.
 
 ```sh
-kata view render in.glb view.png --recipe='[150,-35]'  # the JSON printed has the recipe to use as base
-kata view render in.glb close.png --recipe='{"base":"closeup","turn":[40,20],"zoom":2}'
+kata view frame in.glb --direction='[30,-10]' --part=head.face > cam.json
+kata view render in.glb face.png --recipe=cam.json  # the JSON printed has the camera, to change and pass back
 ```
 
 ### Reading an edit and trying it on
@@ -1142,7 +1149,7 @@ kata.review_head(cells, "angle.png", orbit={"views": [[v["yaw"], v["pitch"]]]}, 
 
 - In the player, switch between reviews to keep the nearest angle. Use the arrow buttons to step between camera samples, including held poles. Pick a cell and a part, then jump to the minimum or maximum visible area at the current pitch.
 - A part missing from a cell's visible pixel counts has zero pixels in the ID pass. Counts include any visible neck or ear on the scalp mesh. Check the frame before treating exposure as a defect.
-- Use `orbit={"center": [0, .77, -.27], "radius": 1.2, "padding": 1.3, "pitches": [0, 20, -25]}` for close-ups. Center is relative to the anatomy origin in E. Orthographic padding moves the near plane toward the viewer by that many radii without zooming. For unobstructed views from below, supply a second cell with the torso and clothes in its recipe's `hide` list. The original cell shows the assembly.
+- Use `orbit={"center": [0, .77, -.27], "radius": 1.2, "pitches": [0, 20, -25]}` for close-ups. Center is relative to the anatomy origin in E. For unobstructed views from below, supply a second cell with the torso and clothes in its recipe's `hide` list. The original cell shows the assembly.
 - For unannotated references, posed heads or exact before/after registration, pass a front recipe with `target={"point": {"at": [x, y, z], "radius": r}}` in world meters per cell. All other targets are replaced. A single explicit angle supports PNG. The summary includes resolved targets, directions and up vectors. Use the same cell size and label settings to preserve the margins.
 
 ```sh
@@ -1240,7 +1247,7 @@ if "hair_edit" in hit:
 ```
 
 - `views` accepts `[yaw, pitch]` pairs in degrees, `{"steps": 24, "pitches": [0, 30, -30, 90, -90]}` or the `review_head` sphere with both poles. `compare` visits every angle. Sheets render only the requested zero-based `rows`, initially the first. Read `columns` for each panel and role. Clay, color, normal, ids, zebra and curvature show each input. Curvature visualizes screen-space normal divergence. Overlay, signed depth and nearest reference surface error show each comparison. `scale_mm` sets the depth and error color range.
-- `registration` defaults to identity. Use `"head"` for upright heads facing +Z with a measurable anatomy scale, or give each role a uniform scale and translation, e.g. `{"candidate": {"scale": 1.1, "offset": [0, 0.03, 0]}}`. The transform applies to evaluated positions in meters. Set `at`, `radius` and `padding_m` for a close-up. Otherwise the selected reference determines the frame, and `warnings` in the report says when another input reaches outside it. Use `"framing": "union"` to frame them all. Freeze by saving the resolved plan as JSON.
+- `registration` defaults to identity. Use `"head"` for upright heads facing +Z with a measurable anatomy scale, or give each role a uniform scale and translation, e.g. `{"candidate": {"scale": 1.1, "offset": [0, 0.03, 0]}}`. The transform applies to evaluated positions in meters. Set `at` and `radius` for a close-up. Otherwise the selected reference determines the frame, and `warnings` in the report says when another input reaches outside it. Use `"framing": "union"` to frame them all. Freeze by saving the resolved plan as JSON.
 - `parts` isolates a union of part patterns across roles. A region's `select` matches parts or mesh regions. Optional `bounds: [min, max]` in registered meters limits pixels and source samples. The nearest point can lie outside the box on the selected destination surface. `samples` sets the area sampling budget per region and side, including hidden surfaces. Use `{"view": 0}` to sample the visible pixels of one view instead. Read counts and both directions separately. The reported tolerance comes from the subdivision fitter's feature classification of the region name or an explicit `tolerance_mm`.
 - Each view reports silhouette IoU, missing and extra pixels, absolute depth differences on all overlapping pixels and signed differences on matched layers. Positive signed depth puts the fit closer. `layers` groups part paths as in `review_depth`. Facing and jump limits appear in `pairing`. Missing observations are unknown. Deltas subtract the baseline. Worst views rank each metric separately. For depth the pixel marks the largest absolute error in that view. A missing pixel belongs to the reference. Use its character and `role="reference"` in `review_frame`.
 - `explain(sample=...)` follows the triangle anchor even under occlusion. It checks the polygon and ordered point IDs. Recompare after a topology change. `point` is registered and `bind_point` stays in model space. Inspect `steps` for replayability, sculpt weights and edited points. Use `recipe` and `revise` on a live step. Baked geometry can lack a source control.

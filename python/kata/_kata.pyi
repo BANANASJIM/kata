@@ -7,6 +7,7 @@ from numpy.typing import ArrayLike, NDArray
 from typing_extensions import disjoint_base
 
 __all__ = [
+    "Camera",
     "Character",
     "Diff",
     "Edit",
@@ -40,6 +41,7 @@ __all__ = [
     "body_surface_spec",
     "boundary_loops",
     "cage_topology",
+    "camera",
     "check",
     "chest_mount",
     "chest_profile",
@@ -83,6 +85,7 @@ __all__ = [
     "face_threshold",
     "feature_recipe",
     "follow",
+    "frame",
     "garment_drape",
     "garment_edit",
     "garment_fit",
@@ -380,8 +383,45 @@ class Render:
     def parts(self) -> list[str]: ...
     @property
     def summary(self) -> dict[str, Any]: ...
+    @property
+    def camera(self) -> Camera: ...
     def project(self, points: ArrayLike) -> _Floats: ...
     def png(self, channel: str) -> bytes: ...
+    def save(self, file: str | PathLike[str], channel: str = "color") -> None: ...
+
+@final
+class Camera:
+    @property
+    def view(self) -> NDArray[np.float64]: ...
+    @property
+    def projection(self) -> NDArray[np.float64]: ...
+    @property
+    def matrix(self) -> NDArray[np.float64]: ...
+    @property
+    def position(self) -> list[float]: ...
+    @property
+    def look_at(self) -> list[float] | None: ...
+    @property
+    def direction(self) -> list[float]: ...
+    @property
+    def up(self) -> list[float]: ...
+    @property
+    def fov(self) -> float | None: ...
+    @property
+    def height(self) -> float | None: ...
+    @property
+    def offset(self) -> list[float]: ...
+    @property
+    def near(self) -> float | None: ...
+    @property
+    def far(self) -> float | None: ...
+    @property
+    def near_plane(self) -> list[float]: ...
+    @property
+    def aspect(self) -> float: ...
+    @property
+    def notes(self) -> list[str]: ...
+    def replace(self, **fields: object) -> Camera: ...
 
 @final
 class Diff:
@@ -451,7 +491,7 @@ def review_depth(
     character: Character,
     reference: Character,
     *,
-    view: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -461,7 +501,7 @@ def review_overlay(
     character: Character,
     reference: Character,
     *,
-    view: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -471,7 +511,7 @@ def review_metrics(
     character: Character,
     reference: Character,
     *,
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -481,7 +521,7 @@ def review_metrics(
 def review_relief(
     character: Character,
     *,
-    view: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     hide: Sequence[str] | None = None,
@@ -531,7 +571,7 @@ def anatomy(
 def anatomy_overlay(
     character: Character,
     report: Mapping[str, Any],
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
@@ -700,7 +740,7 @@ def face_sheet(
     edits: Sequence[Mapping[str, float]] | None = None,
     *,
     rows: Sequence[str] | None = None,
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
@@ -710,7 +750,7 @@ def face_compare(
     character: Character,
     reference: Mapping[str, Sequence[float]],
     *,
-    view: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     expression: str | None = None,
     image: bytes | None = None,
     size: Sequence[int] | None = None,
@@ -725,7 +765,7 @@ def garment_review(character: Character, path: str, review: Mapping[str, Any]) -
 def review_exposure(
     character: Character,
     *,
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rules: Mapping[str, Mapping[str, Any]] | None = None,
@@ -757,7 +797,7 @@ def hair_review(
     reference: Character | None = None,
     *,
     mode: str = "color",
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     features: Mapping[str, Sequence[str]] | None = None,
@@ -843,7 +883,7 @@ def shading_normals(
 def light_sweep(
     character: Character,
     path: str,
-    recipe: str | Sequence[float] | Render | Mapping[str, Any],
+    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any],
     *,
     size: Sequence[int] | None = None,
     backend: str | None = None,
@@ -853,7 +893,7 @@ def light_sweep(
 def export_preview(
     character: Character,
     profile: str,
-    recipe: str | Sequence[float] | Render | Mapping[str, Any],
+    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any],
     *,
     size: Sequence[int] | None = None,
     backend: str | None = None,
@@ -863,7 +903,7 @@ def export_preview(
 def shading_sheet(
     character: Character,
     reference: Character,
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]],
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]],
     *,
     variants: Mapping[str, Character] | None = None,
     size: Sequence[int] | None = None,
@@ -1028,11 +1068,43 @@ def review_turnaround(
     part_map: Mapping[str, Sequence[str]] | None = None,
     part: str | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
+def camera(
+    *,
+    position: Sequence[float] | None = None,
+    look_at: Sequence[float] | None = None,
+    direction: Sequence[float] | None = None,
+    up: Sequence[float] | None = None,
+    fov: float | None = None,
+    height: float | None = None,
+    offset: Sequence[float] | None = None,
+    near: float | None = None,
+    far: float | None = None,
+    aspect: float | None = None,
+    view: ArrayLike | None = None,
+    projection: ArrayLike | None = None,
+    matrix: ArrayLike | None = None,
+    clip: str | None = None,
+    orbit: Sequence[float] | None = None,
+    crop: Sequence[float] | None = None,
+) -> Camera: ...
+def frame(
+    character: Character | Sequence[Character],
+    direction: Sequence[float] = [0, 0],
+    *,
+    part: str | None = None,
+    bone: str | None = None,
+    at: Sequence[float] | None = None,
+    radius: float | None = None,
+    fov: float | None = None,
+    margin: float = 0.05,
+    aspect: float = 1,
+    mapping: Mapping[str, Any] | None = None,
+) -> Camera: ...
 def review(
     character: Character,
     reference: Character | None = None,
     *,
-    views: Sequence[str | Sequence[float] | Render | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -1082,7 +1154,7 @@ def preview(
 ) -> tuple[Render, dict[str, Any]]: ...
 def render(
     character: Character,
-    recipe: str | Sequence[float] | Render | Mapping[str, Any],
+    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     *,
     pose: Mapping[str, Any] | None = None,
     part: str | None = None,
@@ -1090,7 +1162,6 @@ def render(
     radius: float | None = None,
     isolate: bool | None = None,
     size: Sequence[int] | None = None,
-    crop: Sequence[int] | None = None,
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
     channels: Sequence[str] | None = None,
@@ -1102,13 +1173,13 @@ def review_head(
     | Sequence[
         Character
         | tuple[str, Character]
-        | tuple[str, Character, str | Sequence[float] | Render | Mapping[str, Any]]
+        | tuple[str, Character, Camera | Sequence[float] | Render | str | Mapping[str, Any]]
         | Mapping[str, Any]
     ],
     out: str | PathLike[str],
     *,
     orbit: Mapping[str, Any] | None = None,
-    recipe: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     fps: int | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
@@ -1122,13 +1193,13 @@ def render_video(
     | Sequence[
         Character
         | tuple[str, Character]
-        | tuple[str, Character, str | Sequence[float] | Render | Mapping[str, Any]]
+        | tuple[str, Character, Camera | Sequence[float] | Render | str | Mapping[str, Any]]
         | Mapping[str, Any]
     ],
     sequence: Mapping[str, Any],
     out: str | PathLike[str],
     *,
-    recipe: str | Sequence[float] | Render | Mapping[str, Any] | None = None,
+    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
     fps: int | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,

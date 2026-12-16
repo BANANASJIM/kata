@@ -37,8 +37,8 @@ const EXPRESSIONS: Param = param(
 .optional();
 const VIEWS: Param = param(
     "views",
-    "views as for render; every view frames the rig's framing features of the unedited, neutral character, so all \
-     cells share one camera; inline JSON in the CLI, like '[\"front\"]'; None is the rig's sheet views",
+    "views as for render; a camera is used as it is, and any other view frames the rig's framing features of the unedited, \
+     neutral character, so all cells share one camera; inline JSON in the CLI, like '[\"front\"]'; None is the rig's sheet views",
 )
 .of(Ty::List(&VIEW_TY))
 .unit("degrees")
@@ -213,6 +213,9 @@ pub fn measure(
 }
 
 fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Error> {
+    if recipe.camera.is_some() {
+        return Ok(recipe);
+    }
     if rig.framing.is_empty() {
         return Err(input(
             "no face features to frame; give a rig with framing features present on the face",
@@ -536,7 +539,7 @@ pub fn compare(
                 "render": ours.to_array(),
                 "reference": mapped.to_array(),
                 "offset": offset.to_array(),
-                "meters": offset.length() * render.camera.pixel(depth),
+                "meters": offset.length() * render.scale(depth),
             }),
         );
     }

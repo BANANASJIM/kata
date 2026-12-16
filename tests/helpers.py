@@ -118,3 +118,9 @@ def validate(file: Path) -> dict[str, Any]:
     report: dict[str, Any] = json.loads(result.stdout)
     assert result.returncode == 0, [m for m in report["issues"]["messages"] if m["severity"] == 0]
     return report
+
+
+def window(image: kata.Render, x: int, y: int, width: int, height: int) -> kata.Camera:
+    """The camera of these pixels of a picture."""
+    across, down = image.size
+    return image.camera.replace(crop=[x / across, y / down, width / across, height / down])

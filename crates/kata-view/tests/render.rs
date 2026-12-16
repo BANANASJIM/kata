@@ -5,7 +5,7 @@ use kata_view::{Basis, Channel, Frame, Frames, Geometry, Options, Recipe, Render
 
 const RECIPE: &str = r#"{
     "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-    "near": 0.01, "target": "whole", "margin": 0.0
+    "target": "whole", "margin": 0.0
 }"#;
 const OPTIONS: &str = r#"{
     "size": [8, 8],
@@ -122,22 +122,6 @@ fn the_same_input_gives_identical_bytes() {
 }
 
 #[test]
-fn a_crop_is_the_same_pixels_as_the_full_frame() {
-    let parts = [("quad", quad(0.0))];
-    let full = draw(&parts, RECIPE, OPTIONS);
-    let cropped = draw(
-        &parts,
-        RECIPE,
-        &OPTIONS.replace(r#""size": [8, 8],"#, r#""size": [8, 8], "crop": [2, 3, 4, 2],"#),
-    );
-    for y in 0..2 {
-        for x in 0..4 {
-            assert_eq!(cropped.id[y * 4 + x], full.id[(y + 3) * 8 + x + 2]);
-        }
-    }
-}
-
-#[test]
 fn a_part_target_frames_and_isolates_that_part() {
     let parts = [("a.left", quad(0.0)), ("b", quad(-5.0))];
     let image = draw(&parts, &RECIPE.replace(r#""whole""#, r#"{"part": "a"}"#), OPTIONS);
@@ -181,7 +165,7 @@ fn normals_stay_unflipped_and_depth_is_metric() {
     let image = draw(&[("quad", quad(0.0))], &back, OPTIONS);
     let hit = image.id.iter().position(|id| id[0] == 0).expect("a hit");
     assert!((image.normal[hit][2] - 1.0).abs() < 1e-6);
-    assert!((image.depth[hit] - image.camera.eye[2].abs()).abs() < 1e-4);
+    assert!((image.depth[hit] - image.camera.eye().as_vec3().z.abs()).abs() < 1e-4);
 }
 
 #[test]
@@ -189,7 +173,7 @@ fn project_maps_a_world_point_to_its_pixel() {
     let image = draw(&[("quad", quad(0.0))], RECIPE, OPTIONS);
     let [x, y, depth] = image.project(&[[0.0, 0.0, 0.0]])[0];
     assert!((x - 0.0).abs() < 1e-3 && (y - 6.0).abs() < 1e-3, "{x} {y}");
-    assert!((depth - image.camera.eye[2]).abs() < 1e-4);
+    assert!((depth - image.camera.eye().as_vec3().z).abs() < 1e-4);
 }
 
 fn textured(alpha_mode: Option<AlphaMode>) -> (PartTree, BTreeMap<SemanticPath, Geometry>) {

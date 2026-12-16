@@ -1,8 +1,6 @@
 @fragment
 fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location(0) vec4<f32> {
-    // Screen Y increases downwards. Use the visible side of the triangle to orient
-    // two-sided skin even when the shading normal crosses grazing inside it.
-    let side = cross(dpdy(in.world), dpdx(in.world));
+    let across = cross(dpdy(in.world), dpdx(in.world));
     let base = kata_base(kata_base_uv(in));
     if (!MOVE_ALPHA && !kata_drawn(base.a)) || (IS_HULL && in.width <= 0.0) {
         discard;
@@ -10,6 +8,9 @@ fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location
     let normal = normalize(in.normal);
     let perspective = kata_host.params.y > 0.5;
     let view = select(kata_host.forward.xyz, normalize(in.world - kata_host.eye.xyz), perspective);
+    // Use the visible side of the triangle to orient two-sided skin even when the
+    // shading normal crosses grazing inside it. A mirrored picture turns the cross product.
+    let side = select(across, -across, dot(across, view) > 0.0);
     let art = normalize(in.art);
     let oriented = select(art, -art, dot(art, side) < 0.0);
     // Keep the tangent component continuous and Surface.normal in the view hemisphere.
@@ -35,7 +36,7 @@ fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location
     ctx.resolution = kata_host.viewport.xy;
     let pbr = kata_material.pbr;
     let surface = Surface(base, facing, pbr.x, pbr.y, kata_material.emissive.rgb, kata_material.emissive.w > 0.5);
-    let result = ENTRY(Geometry(in.world, normal, in.uv, in.clip.xy + kata_host.viewport.zw, in.part, face, in.uv1, in.flow, in.across, kata_base_uv(in)), surface, ctx);
+    let result = ENTRY(Geometry(in.world, normal, in.uv, in.clip.xy, in.part, face, in.uv1, in.flow, in.across, kata_base_uv(in)), surface, ctx);
     if MOVE_ALPHA && !kata_drawn(result.alpha) { discard; }
     let blended = IS_SURFACE && u32(kata_material.alpha.x) == 2u;
     let rgb = select(result.color,result.color*result.alpha,blended && kata_material.alpha.w>0.5);

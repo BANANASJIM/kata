@@ -1,20 +1,20 @@
 use std::collections::BTreeMap;
 
-use glam::camera::rh::proj::directx::{orthographic, perspective};
-use glam::camera::rh::view::look_to_mat4;
-use glam::{Mat4, Vec3, Vec4};
+use glam::Vec3;
 use kata_model::{OutlineUnit, SemanticPath};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Overlay};
+use crate::{Camera, Error, Overlay};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
+    /// Look through this camera instead of framing the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<Camera>,
     pub direction: [f32; 3],
     pub up: [f32; 3],
     pub projection: Projection,
-    pub near: f32,
     pub target: Target,
     pub margin: f32,
     /// Look here instead of at the target's centre. The target still sets the scale.
@@ -23,9 +23,6 @@ pub struct Recipe {
     /// Enlarges the picture about its centre. The camera stays where it is.
     #[serde(default = "unit", skip_serializing_if = "is_unit")]
     pub zoom: f32,
-    /// An orthographic view cuts nothing drawn. Otherwise it starts at the target's bounding sphere.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear: bool,
     #[serde(default)]
     pub isolate: bool,
     /// The shading program, by built-in name; None is `options.shading.program`.
@@ -58,8 +55,9 @@ const fn is_unit(value: &f32) -> bool {
 }
 
 impl Recipe {
-    /// Frame a target at its own scale, dropping the point and the zoom that went with the one before.
+    /// Frame a target at its own scale, dropping the camera, the point and the zoom that went with the one before.
     pub fn frame(&mut self, target: Target) {
+        self.camera = None;
         self.target = target;
         self.at = None;
         self.zoom = unit();
@@ -253,8 +251,6 @@ pub struct Highlight {
 #[serde(deny_unknown_fields)]
 pub struct Options {
     pub size: [u32; 2],
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crop: Option<[u32; 4]>,
     #[serde(default)]
     pub backend: Backend,
     pub shading: Shading,
@@ -277,160 +273,5 @@ impl Shape {
             Self::Box([low, high]) => [low.to_array(), high.to_array()],
             Self::Sphere { center, radius } => [(center - radius).to_array(), (center + radius).to_array()],
         }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct Camera {
-    pub eye: [f32; 3],
-    pub forward: [f32; 3],
-    pub right: [f32; 3],
-    pub up: [f32; 3],
-    pub lens: Lens,
-    pub near: f32,
-    pub far: f32,
-    pub frame: [u32; 2],
-    pub window: [u32; 4],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Lens {
-    Orthographic { half_height: f32 },
-    Perspective { tan_half_fov: f32 },
-}
-
-impl Camera {
-    pub fn fit(recipe: &Recipe, shape: Shape, frame: [u32; 2], window: [u32; 4]) -> Result<Self, Error> {
-        let [forward, right, up] = recipe.axes()?;
-        #[allow(clippy::cast_precision_loss)]
-        let aspect = frame[0] as f32 / frame[1] as f32;
-        let scale = 1.0 + recipe.margin;
-        let (center, radius, fit) = match shape {
-            Shape::Sphere { center, radius } => (center, radius, (radius, radius, 0.0)),
-            Shape::Box([low, high]) => {
-                let center = (low + high) * 0.5;
-                let half = (high - low) * 0.5;
-                let extent = |axis: Vec3| half.abs().dot(axis.abs());
-                (center, half.length(), (extent(right), extent(up), extent(forward)))
-            }
-        };
-        let (x, y, z) = fit;
-        let (lens, distance) = match recipe.projection {
-            Projection::Orthographic => (
-                Lens::Orthographic {
-                    half_height: y.max(x / aspect) * scale / recipe.zoom,
-                },
-                0.0,
-            ),
-            Projection::Perspective { fov } => {
-                let tan_half_fov = (fov.to_radians() * 0.5).tan();
-                let tight = tan_half_fov.min(tan_half_fov * aspect);
-                let distance = match shape {
-                    Shape::Sphere { .. } => radius * scale / tight.atan().sin(),
-                    Shape::Box(_) => (y / tan_half_fov).max(x / (tan_half_fov * aspect)).mul_add(scale, z),
-                };
-                let tan_half_fov = tan_half_fov / recipe.zoom;
-                (Lens::Perspective { tan_half_fov }, distance)
-            }
-        };
-        let distance = distance.max(radius + recipe.near);
-        let center = recipe.at.map_or(center, Vec3::from);
-        Ok(Self {
-            eye: (center - forward * distance).to_array(),
-            forward: forward.to_array(),
-            right: right.to_array(),
-            up: up.to_array(),
-            lens,
-            near: recipe.near,
-            far: distance + radius,
-            frame,
-            window,
-        })
-    }
-
-    #[must_use]
-    pub const fn orthographic(&self) -> bool {
-        matches!(self.lens, Lens::Orthographic { .. })
-    }
-
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)]
-    pub fn matrix(&self) -> Mat4 {
-        let [width, height] = self.frame.map(|side| side as f32);
-        let [x, y, crop_width, crop_height] = self.window.map(|side| side as f32);
-        let aspect = width / height;
-        let projection = match self.lens {
-            Lens::Orthographic { half_height } => {
-                let half_width = half_height * aspect;
-                orthographic(-half_width, half_width, -half_height, half_height, self.near, self.far)
-            }
-            Lens::Perspective { tan_half_fov } => perspective(2.0 * tan_half_fov.atan(), aspect, self.near, self.far),
-        };
-        let view = look_to_mat4(self.eye.into(), self.forward.into(), self.up.into());
-        let (scale_x, scale_y) = (width / crop_width, height / crop_height);
-        let center_x = 2.0f32.mul_add(x, crop_width) / width - 1.0;
-        let center_y = 1.0 - 2.0f32.mul_add(y, crop_height) / height;
-        let crop = Mat4::from_cols(
-            Vec4::new(scale_x, 0.0, 0.0, 0.0),
-            Vec4::new(0.0, scale_y, 0.0, 0.0),
-            Vec4::Z,
-            Vec4::new(-scale_x * center_x, -scale_y * center_y, 0.0, 1.0),
-        );
-        crop * projection * view
-    }
-
-    #[must_use]
-    #[allow(clippy::cast_precision_loss)]
-    pub fn pixel(&self, depth: f32) -> f32 {
-        let height = self.frame[1] as f32;
-        match self.lens {
-            Lens::Orthographic { half_height } => 2.0 * half_height / height,
-            Lens::Perspective { tan_half_fov } => 2.0 * depth * tan_half_fov / height,
-        }
-    }
-
-    #[must_use]
-    pub fn project(&self, points: &[[f32; 3]]) -> Vec<[f32; 3]> {
-        let matrix = self.matrix();
-        let eye = Vec3::from(self.eye);
-        let forward = Vec3::from(self.forward);
-        #[allow(clippy::cast_precision_loss)]
-        let (width, height) = (self.window[2] as f32, self.window[3] as f32);
-        points
-            .iter()
-            .map(|&point| {
-                let point = Vec3::from(point);
-                let clip = matrix * point.extend(1.0);
-                let ndc = clip.truncate() / clip.w;
-                [
-                    ndc.x.mul_add(0.5, 0.5) * width,
-                    ndc.y.mul_add(-0.5, 0.5) * height,
-                    (point - eye).dot(forward),
-                ]
-            })
-            .collect()
-    }
-}
-
-impl Camera {
-    /// The world point at `pixel` (window coordinates, pixel centres at .5) that lies `depth` along the forward axis.
-    #[must_use]
-    pub fn unproject(&self, pixel: [f32; 2], depth: f32) -> [f32; 3] {
-        let inverse = self.matrix().inverse();
-        #[allow(clippy::cast_precision_loss)]
-        let [width, height] = [self.window[2] as f32, self.window[3] as f32];
-        let ndc = [
-            (pixel[0] / width).mul_add(2.0, -1.0),
-            (pixel[1] / height).mul_add(-2.0, 1.0),
-        ];
-        let at = |z: f32| {
-            let point = inverse * Vec4::new(ndc[0], ndc[1], z, 1.0);
-            point.truncate() / point.w
-        };
-        let (near, far) = (at(0.0), at(1.0));
-        let (eye, forward) = (Vec3::from(self.eye), Vec3::from(self.forward));
-        let (low, high) = ((near - eye).dot(forward), (far - eye).dot(forward));
-        (near + (far - near) * ((depth - low) / (high - low))).to_array()
     }
 }

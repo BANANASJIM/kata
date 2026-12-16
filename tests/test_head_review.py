@@ -51,7 +51,7 @@ def test_head_cli_matches_python_at_one_view(sample_glb: Path, tmp_path: Path, c
     ch, _ = kata.load(sample_glb)
     r = kata.default_recipes()["recipes"]["front"]
     r["target"] = {"point": {"at": [0, 0, 0], "radius": 1}}
-    orbit = {"views": [[-35, 20]], "padding": 1}
+    orbit = {"views": [[-35, 20]]}
     out = tmp_path / "still.png"
     kata.review_head(ch, out, recipe=r, orbit=orbit, label=False)
     png = out.read_bytes()

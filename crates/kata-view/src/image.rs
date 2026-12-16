@@ -79,7 +79,7 @@ impl Render {
                 png::BitDepth::Eight,
                 self.present().as_flattened().to_vec(),
             ),
-            Channel::Linear => return Err(Error::NoPng(Channel::Linear.name())),
+            Channel::Linear | Channel::Position => return Err(Error::NoPng(channel.name())),
             Channel::Normal => (png::ColorType::Rgba, png::BitDepth::Eight, self.normal_bytes()),
             Channel::Id => (png::ColorType::Rgba, png::BitDepth::Sixteen, self.id_bytes()),
             Channel::Depth => (
@@ -95,7 +95,8 @@ impl Render {
     pub fn rgb(&self, channel: Channel, palette: &[[u8; 3]]) -> Vec<u8> {
         let display = (channel == Channel::Present).then(|| self.present());
         let background = self.options.shading.background.map(byte);
-        let span = self.camera.far - self.camera.near;
+        let [nearest, farthest] = self.depths();
+        let span = (farthest - nearest).max(f32::MIN_POSITIVE);
         self.id
             .iter()
             .enumerate()
@@ -109,7 +110,7 @@ impl Render {
                         let [red, green, blue, _] = display.as_deref().unwrap_or(&self.color)[pixel];
                         [red, green, blue]
                     }
-                    Channel::Depth => [byte(1.0 - (self.depth[pixel] - self.camera.near) / span); 3],
+                    Channel::Depth | Channel::Position => [byte(1.0 - (self.depth[pixel] - nearest) / span); 3],
                     Channel::Normal => self.normal[pixel].map(|axis| byte(axis.mul_add(0.5, 0.5))),
                     Channel::Id => palette[part % palette.len()],
                 }
@@ -142,14 +143,39 @@ impl Render {
             .collect()
     }
 
+    /// The world point each pixel shows, NaN on background.
+    #[must_use]
+    pub fn position(&self) -> Vec<[f32; 3]> {
+        let point = |index: usize| {
+            if self.depth[index].is_finite() {
+                self.pixel_point(index)
+            } else {
+                [f32::NAN; 3]
+            }
+        };
+        (0..self.depth.len()).map(point).collect()
+    }
+
+    /// The nearest and farthest depth in the picture, which its PNG spans; zeros for an empty one.
+    #[must_use]
+    pub fn depths(&self) -> [f32; 2] {
+        let seen = || self.depth.iter().copied().filter(|depth| depth.is_finite());
+        let nearest = seen().fold(f32::INFINITY, f32::min);
+        if nearest.is_finite() {
+            [nearest, seen().fold(nearest, f32::max)]
+        } else {
+            [0.; 2]
+        }
+    }
+
     fn depth_bytes(&self) -> Vec<u8> {
-        let (near, far) = (self.camera.near, self.camera.far);
-        let span = far - near;
+        let [nearest, farthest] = self.depths();
+        let span = (farthest - nearest).max(f32::MIN_POSITIVE);
         self.depth
             .iter()
             .flat_map(|&depth| {
                 let [value, alpha] = if depth.is_finite() {
-                    [quantize((depth - near) / span), u16::MAX]
+                    [quantize((depth - nearest) / span), u16::MAX]
                 } else {
                     [0, 0]
                 };

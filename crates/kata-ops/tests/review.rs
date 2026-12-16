@@ -8,7 +8,7 @@ const HALF: f32 = 0.02;
 fn view() -> Value {
     json!({
         "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-        "near": 0.01, "target": "whole", "margin": 0.05
+        "target": "whole", "margin": 0.05
     })
 }
 

@@ -32,7 +32,7 @@ VEIL_PART = QUAD.replace(material="veil")
 # Covered pixels, then mean linear, normal and depth over them. Pinned from the software adapter;
 # GPU output differs at the 1e-4 level, so the means compare at 2e-3 and the count within 2 pixels.
 PINNED = {
-    "front": [272, 0.5317, 0.2456, 1.0498],
+    "front": [272, 0.5317, 0.2456, 1.0398],
     "three_quarter": [164, 0.5266, 0.342, 4.1161],
     "face_closeup": [776, 0.5019, 0.2485, 0.5934],
     "clay": [164, 0.4404, 0.342, 4.1161],

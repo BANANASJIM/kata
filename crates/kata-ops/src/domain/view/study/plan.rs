@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_model::{MM_PER_M, PartTree, SemanticPath};
-use kata_view::{Backend, Camera, LightingChoice, Recipe, Shape, Target};
+use kata_view::{Backend, Camera, Hold, LightingChoice, Recipe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -54,7 +54,6 @@ pub(super) struct Plan {
     pub registration: BTreeMap<Role, Registration>,
     at: [f32; 3],
     radius: f32,
-    padding_m: f32,
     pub samples: Sampling,
     pub scale_mm: f32,
     pub layers: Option<Groups>,
@@ -104,7 +103,7 @@ fn frame(raw: &mut serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) 
         Some(v) if v == "union" => inputs,
         _ => return Err(input("framing must be 'union' or omitted")),
     };
-    if ["at", "radius", "padding_m"].iter().all(|k| raw.contains_key(*k)) {
+    if ["at", "radius"].iter().all(|k| raw.contains_key(*k)) {
         return Ok(());
     }
     let mut positions = Vec::new();
@@ -127,11 +126,8 @@ fn frame(raw: &mut serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) 
         raw.entry("at").or_insert_with(|| json!(((lo + hi) * 0.5).to_array())),
     )?);
     let reach = (lo - at).abs().max((hi - at).abs()).length();
-    let radius = raw
-        .entry("radius")
+    raw.entry("radius")
         .or_insert(json!(reach * (1. + crate::recipe("front")?.margin)));
-    let radius: f32 = typed("plan.radius", radius)?;
-    raw.entry("padding_m").or_insert(json!((reach - radius).max(0.)));
     Ok(())
 }
 
@@ -206,11 +202,8 @@ impl Plan {
             || self.radius <= 0.
             || self.scale_mm <= 0.
             || matches!(self.samples, Sampling::Area(0))
-            || self.padding_m < 0.
         {
-            return Err(input(
-                "use positive size, radius, scale_mm, samples and nonnegative padding_m",
-            ));
+            return Err(input("use positive size, radius, scale_mm and samples"));
         }
         if let Sampling::Visible { view } = self.samples
             && view >= self.views.len()
@@ -250,19 +243,14 @@ impl Plan {
     }
 
     pub fn recipe(&self, view: usize, shading: Option<String>) -> Result<Recipe, Error> {
-        let &[yaw, pitch] = self
-            .views
-            .get(view)
-            .ok_or_else(|| input(format!("view {view} outside 0..{}", self.views.len())))?;
-        let (direction, up) = axes(yaw, pitch);
-        let at = (Vec3::from(self.at) + Vec3::from(direction) * self.padding_m).to_array();
+        let &[yaw, pitch] = self.angles(view)?;
+        let [direction, up] = axes(yaw, pitch);
         Ok(Recipe {
             direction,
             up,
             margin: 0.,
-            clear: true,
             target: Target::Point {
-                at,
+                at: self.at,
                 radius: self.radius,
             },
             shading,
@@ -272,13 +260,23 @@ impl Plan {
 
     /// The camera every role shares in a view, whatever each has in front of it.
     pub fn camera(&self, view: usize) -> Result<Camera, Error> {
-        let recipe = self.recipe(view, None)?;
-        let center = Vec3::from(self.at) + Vec3::from(recipe.direction) * self.padding_m;
-        let shape = Shape::Sphere {
+        let &[yaw, pitch] = self.angles(view)?;
+        let side = kata_view::side([yaw, pitch].map(f64::from));
+        let center = Vec3::from(self.at).as_dvec3();
+        let [width, height] = self.size.map(f64::from);
+        Ok(Camera::around(
             center,
-            radius: self.radius,
-        };
-        let [width, height] = self.size;
-        Ok(Camera::fit(&recipe, shape, self.size, [0, 0, width, height])?)
+            Hold::Sphere(self.radius.into()),
+            side,
+            None,
+            width / height,
+            0.,
+        )?)
+    }
+
+    fn angles(&self, view: usize) -> Result<&[f32; 2], Error> {
+        self.views
+            .get(view)
+            .ok_or_else(|| input(format!("view {view} outside 0..{}", self.views.len())))
     }
 }

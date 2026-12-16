@@ -36,9 +36,10 @@ pub const MAPPING: Param = param(
 pub const PROGRAM_TY: Ty = Ty::Object("ShadingProgram");
 /// A view, as `core::view` reads it.
 pub const VIEW_TY: Ty = Ty::Union(&[
-    Ty::Str,
+    Ty::Value("Camera"),
     Ty::Tuple(&[Ty::Float, Ty::Float]),
     Ty::Value("Render"),
+    Ty::Str,
     Ty::Object("Recipe"),
 ]);
 pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);

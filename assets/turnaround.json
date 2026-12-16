@@ -1,7 +1,6 @@
 {
   "background_min": 240,
   "alpha_min": 16,
-  "near": 0.01,
   "noise_px": 2.0,
   "interior_px": 3.0,
   "hotspots": {

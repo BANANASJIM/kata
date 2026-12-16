@@ -1,4 +1,5 @@
 mod bind;
+mod camera;
 mod canvas;
 mod diagnostic;
 mod draw;
@@ -23,6 +24,7 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
+pub use camera::{Camera, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
 pub use diagnostic::{curvature, heat, zebra};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
@@ -31,8 +33,8 @@ pub use program::{
     ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };
 pub use recipe::{
-    Aim, Backend, Bloom, Camera, Frame, Glow, Highlight, Lens, Light, Lighting, LightingChoice, Mark, Options,
-    OutlineScale, Present, Projection, Recipe, Rim, Shading, Shadows, Shape, Site, Target,
+    Aim, Backend, Bloom, Frame, Glow, Highlight, Light, Lighting, LightingChoice, Mark, Options, OutlineScale, Present,
+    Projection, Recipe, Rim, Shading, Shadows, Shape, Site, Target,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -64,8 +66,10 @@ pub enum Error {
         "direction and up must be non-zero and not parallel; change up, like [0, 1, 0] for a side view or [0, 0, 1] for a top view"
     )]
     Direction,
-    #[error("size {0:?} and crop {1:?} must give a non-empty window inside the frame")]
-    Window([u32; 2], Option<[u32; 4]>),
+    #[error("{0}")]
+    Camera(String),
+    #[error("size {0:?} must be at least one pixel each way")]
+    Size([u32; 2]),
     #[error("unknown channel {0}; use {names}", names = Channel::ALL.map(Channel::name).join(", "))]
     Channel(String),
     #[error("{0}")]
@@ -94,15 +98,17 @@ pub enum Channel {
     Present,
     Linear,
     Depth,
+    Position,
     Normal,
     Id,
 }
 
 impl Channel {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Color,
         Self::Linear,
         Self::Depth,
+        Self::Position,
         Self::Normal,
         Self::Id,
         Self::Present,
@@ -116,6 +122,7 @@ impl Channel {
             Self::Present => "present",
             Self::Linear => "linear",
             Self::Depth => "depth",
+            Self::Position => "position",
             Self::Normal => "normal",
             Self::Id => "id",
         }
@@ -142,6 +149,7 @@ pub struct Geometry {
 #[derive(Clone, Debug)]
 pub struct Render {
     pub size: [u32; 2],
+    /// The camera of this picture, widened to its shape.
     pub camera: Camera,
     pub bounds: [[f32; 3]; 2],
     pub recipe: Recipe,
@@ -177,7 +185,7 @@ pub fn render(
 /// What the caller resolves beyond the recipe.
 #[derive(Clone, Debug, Default)]
 pub struct Setup<'a> {
-    /// Draw from this camera, so two renders compare pixel for pixel; its far plane follows the scene.
+    /// Draw from this camera, so two renders compare pixel for pixel.
     pub camera: Option<&'a Camera>,
     pub frames: Frames,
     /// Draw with this program instead of the recipe's.
@@ -207,6 +215,23 @@ fn check_display(recipe: &Recipe) -> Result<(), Error> {
     Ok(())
 }
 
+/// The 8-bit picture of linear colour over the background, whose coverage is spent here.
+fn display(linear: &mut [[f32; 4]], background: [f32; 3]) -> Vec<[u8; 4]> {
+    let [br, bg, bb] = background.map(image::byte);
+    linear
+        .iter_mut()
+        .map(|pixel| {
+            let [lr, lg, lb, coverage] = *pixel;
+            pixel[3] = 1.;
+            if coverage == 0. {
+                return [br, bg, bb, 255];
+            }
+            let [red, green, blue] = [lr, lg, lb].map(|channel| image::byte(image::encode(channel)));
+            [red, green, blue, u8::MAX]
+        })
+        .collect()
+}
+
 /// Like [`render`], with what [`Setup`] gives.
 pub fn render_through(
     tree: &PartTree,
@@ -215,20 +240,17 @@ pub fn render_through(
     options: &Options,
     setup: &Setup,
 ) -> Result<Render, Error> {
-    let [width, height] = options.size;
-    let window = options.crop.unwrap_or([0, 0, width, height]);
-    let [x, y, crop_width, crop_height] = window;
-    let fits = |start: u32, length: u32, frame: u32| start.checked_add(length).is_some_and(|end| end <= frame);
-    if crop_width == 0 || crop_height == 0 || !fits(x, crop_width, width) || !fits(y, crop_height, height) {
-        return Err(Error::Window(options.size, options.crop));
+    let size = options.size;
+    if size.contains(&0) {
+        return Err(Error::Size(size));
     }
     check_display(recipe)?;
     let scene = Scene::new(tree, geometry, recipe)?;
-    let mut camera = match setup.camera {
+    let given = match setup.camera.or(recipe.camera.as_ref()) {
         Some(camera) => *camera,
-        None => scene.camera(recipe, options.size, window)?,
+        None => scene.camera(recipe, size)?,
     };
-    scene.clip(&mut camera, recipe);
+    let camera = given.fill(size);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
     let named;
     let program = if let Some(program) = setup.program {
@@ -245,48 +267,41 @@ pub fn render_through(
         shadows: recipe.shadows,
         msaa: recipe.msaa && !program.manifest.raw,
         program,
-        size: [crop_width, crop_height],
+        size,
+        matrix: camera.drawing(geometry.values().flat_map(|posed| posed.positions.iter().copied())),
     };
     let mut drawn = gpu::draw(tree, &scene, &view, options)?;
-    let defaults = lit.fallbacks();
-    let [br, bg, bb] = options.shading.background.map(image::byte);
-    let mut color: Vec<[u8; 4]> = drawn
-        .linear
-        .iter_mut()
-        .map(|pixel| {
-            let [lr, lg, lb, coverage] = *pixel;
-            pixel[3] = 1.;
-            if coverage == 0. {
-                return [br, bg, bb, 255];
-            }
-            let [red, green, blue] = [lr, lg, lb].map(|channel| image::byte(image::encode(channel)));
-            [red, green, blue, u8::MAX]
-        })
-        .collect();
+    let mut defaults = lit.fallbacks();
+    if camera != given {
+        defaults.push(format!(
+            "camera: shows more on two sides to fill a picture of {size:?}; its own shape is {:.4} wide to 1 high",
+            given.values().aspect
+        ));
+    }
+    let mut color = display(&mut drawn.linear, options.shading.background);
     let parts: Vec<SemanticPath> = scene.shown.iter().map(|part| part.path.clone()).collect();
-    let highlights = highlight::apply(
-        &mut color,
-        &drawn.id,
-        [crop_width, crop_height],
-        &parts,
-        recipe,
-        options,
-    )?;
-    let losses = scene.losses(tree, program, &camera, recipe);
+    let highlights = highlight::apply(&mut color, &drawn.id, size, &parts, recipe, options)?;
+    let mut losses = scene.losses(tree, program);
     let coverage = scene.coverage(tree, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
     }
+    if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
+        losses.push(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())));
+    }
+    let surfaces = pick::surfaces(&scene);
+    let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
+    let depth = pick::depths(&camera, size, &surfaces, &id);
     Ok(Render {
-        size: [crop_width, crop_height],
+        size,
         camera,
         bounds: scene.shape.bounds(),
         recipe: recipe.clone(),
         options: options.clone(),
         adapter: drawn.adapter,
         parts,
-        surfaces: pick::surfaces(&scene),
+        surfaces,
         regions: scene.shown.iter().map(|part| part.mesh.regions.clone()).collect(),
         hidden: scene.hidden,
         highlights,
@@ -302,18 +317,9 @@ pub fn render_through(
         defaults,
         color,
         linear: drawn.linear,
-        depth: drawn
-            .surface
-            .iter()
-            .zip(&drawn.id)
-            .map(
-                |(surface, id)| {
-                    if id[0] == u32::MAX { f32::INFINITY } else { surface[3] }
-                },
-            )
-            .collect(),
+        depth,
         normal: drawn.surface.iter().map(|&[x, y, z, _]| [x, y, z]).collect(),
-        id: drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect(),
+        id,
     })
 }
 
@@ -324,6 +330,8 @@ pub struct Summary<'a> {
     pub recipe: &'a Recipe,
     pub options: &'a Options,
     pub camera: &'a Camera,
+    /// The nearest and farthest depth in the picture, which the depth PNG spans.
+    pub depth: [f32; 2],
     pub parts: Vec<PartPixels<'a>>,
     pub hidden: &'a [SemanticPath],
     pub highlights: &'a [Tally],
@@ -349,6 +357,7 @@ impl Render {
             recipe: &self.recipe,
             options: &self.options,
             camera: &self.camera,
+            depth: self.depths(),
             parts: self
                 .parts
                 .iter()
@@ -367,6 +376,13 @@ impl Render {
 
     #[must_use]
     pub fn project(&self, points: &[[f32; 3]]) -> Vec<[f32; 3]> {
-        self.camera.project(points)
+        self.camera.project(self.size, points)
+    }
+
+    /// The side of a pixel at a depth, in metres.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn scale(&self, depth: f32) -> f32 {
+        self.camera.pixel(self.size, f64::from(depth)) as f32
     }
 }

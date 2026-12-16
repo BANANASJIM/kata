@@ -69,12 +69,7 @@ pub struct Relief {
 }
 
 fn same_camera(target: &Render, fit: &Render) -> Result<(), Error> {
-    let aligned = crate::Camera {
-        near: target.camera.near,
-        far: target.camera.far,
-        ..fit.camera
-    };
-    if aligned == target.camera {
+    if fit.camera == target.camera && fit.size == target.size {
         Ok(())
     } else {
         Err(Error::Review(
@@ -103,7 +98,7 @@ impl Difference {
         same_camera(target, fit)?;
         let labels = |render: &Render| -> Vec<String> { render.parts.iter().map(layer).collect() };
         let (target_labels, fit_labels) = (labels(target), labels(fit));
-        let forward = Vec3::from(target.camera.forward);
+        let [.., forward] = target.camera.basis();
         let facing = |normal: [f32; 3]| Vec3::from(normal).dot(forward).abs() > settings.min_facing;
         let mut covered = Vec::with_capacity(target.id.len());
         let signed_mm = (0..target.id.len())
@@ -358,7 +353,7 @@ pub fn measure(
         .map(|pixel| target.depth[pixel])
         .collect();
     depths.sort_by(f32::total_cmp);
-    let millimetres = target.camera.pixel(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M;
+    let millimetres = target.scale(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M;
     let shift = centroid(target_mask, width)
         .zip(centroid(fit_mask, width))
         .map(|(t, f)| [(f[0] - t[0]) * millimetres, (t[1] - f[1]) * millimetres]);
@@ -382,9 +377,7 @@ pub fn measure(
             Worst {
                 pixel: at,
                 dz_mm: difference.signed_mm[pixel],
-                point: target
-                    .camera
-                    .unproject([at[0] as f32 + 0.5, at[1] as f32 + 0.5], target.depth[pixel]),
+                point: target.pixel_point(pixel),
                 target: hit(target),
                 fit: hit(fit),
             }
@@ -405,11 +398,7 @@ pub fn measure(
 #[must_use]
 pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Tile {
     let tuning = &settings.relief;
-    let (right, up, forward) = (
-        Vec3::from(render.camera.right),
-        Vec3::from(render.camera.up),
-        Vec3::from(render.camera.forward),
-    );
+    let [right, up, forward] = render.camera.basis();
     let weight: Vec<f32> = covered.iter().map(|&on| f32::from(u8::from(on))).collect();
     let view: Vec<[f32; 3]> = render
         .normal
@@ -425,9 +414,9 @@ pub fn relief(render: &Render, covered: &[bool], settings: &Settings) -> Tile {
         .map(|pixel| render.depth[pixel])
         .collect();
     depths.sort_by(f32::total_cmp);
-    let pixel_mm = depths.first().map_or(1.0, |_| {
-        render.camera.pixel(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M
-    });
+    let pixel_mm = depths
+        .first()
+        .map_or(1.0, |_| render.scale(nearest_rank_quantile(&depths, 0.5)) * MM_PER_M);
     let light: Vec<f32> = view
         .iter()
         .map(|[x, y, _]| tuning.light[0].mul_add(*x, tuning.light[1] * y))
