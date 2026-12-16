@@ -35,6 +35,7 @@ __all__ = [
     "bake_rest_pose",
     "blend_weights",
     "body_cover",
+    "body_proportion",
     "body_surface",
     "body_surface_spec",
     "boundary_loops",
@@ -100,6 +101,7 @@ __all__ = [
     "load",
     "load_shading",
     "merge_weights",
+    "muscle_attach",
     "muscle_profile",
     "muscle_shape",
     "note",
@@ -582,8 +584,12 @@ def structure_check(
     thresholds: Mapping[str, Any],
     skin: str,
 ) -> dict[str, Any]: ...
+def body_proportion(
+    character: Character, path: str, layout: Mapping[str, Any], controls: Mapping[str, Any] | None = None
+) -> Edit: ...
 def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> Edit: ...
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
+def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def triage(
     character: Character,

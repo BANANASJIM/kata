@@ -4,6 +4,7 @@ mod spline;
 
 pub use falloff::Ramp;
 
+pub(crate) use spline::kernel;
 pub use spline::{Basis, Pair, Spline};
 
 use crate::cuda::{doubles, floats, ids, response, run, singles};

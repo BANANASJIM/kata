@@ -1,7 +1,9 @@
+mod attach;
 use crate::recipe::edit::rows_by_id;
 use crate::recipe::replay::{self, Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
+pub use attach::{ATTACH, ATTACH_REPLAY, run_attach};
 use kata_anatomy::muscle::{Binding, Profile, Shape};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -49,9 +51,9 @@ pub const PROFILE: OpSpec = op(
             "Supply long_axis and width_axis as XYZ directions. Width projects perpendicular to the long axis. \
              Depth runs along long_axis cross width. Supply fixed as distinct stable IDs from \
              character.part(path).point_ids, or [] to protect only the ends. Each shell scales around its fitted \
-             centre line, tapering to zero at the axial extremes and fixed points. Use a mesh without morphs \
+             centre line, tapering to zero at axial extremes and spatially around fixed points. Use a mesh without morphs \
              with at least one free interior point. Optional width_scale and depth_scale are positive midsection \
-             multipliers (both default 1). guide_m moves the middle by XYZ metres (default zero)."
+             multipliers of local offsets, not overall extents (both default 1). guide_m moves the middle by XYZ metres (default zero)."
         ).of(Ty::Object("MuscleProfile")).defaults(Shape::defaults),
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
@@ -106,6 +108,11 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     let mesh = part(tree, path)?;
     for (i, step) in mesh.recipe.iter().enumerate() {
+        if step.op == ATTACH.name {
+            return Err(input(format!(
+                "{path} already has muscle_attach. Shape the muscle before binding."
+            )));
+        }
         let name = if step.op == SPEC.name {
             "shape"
         } else if step.op == PROFILE.name {

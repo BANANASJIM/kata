@@ -23,7 +23,7 @@ pub struct Spline {
     pub offset: DVec3,
 }
 
-fn kernel(r2: f64, compact: bool) -> f64 {
+pub fn kernel(r2: f64, compact: bool) -> f64 {
     if compact {
         let r = r2.sqrt();
         return (1. - r).max(0.).powi(4) * r.mul_add(4., 1.);

@@ -45,7 +45,8 @@ impl Similarity {
         (self.translation + self.linear * (point.as_dvec3() - self.center)).as_vec3()
     }
 
-    pub(super) fn matrix(&self) -> DMat3 {
+    #[must_use]
+    pub fn matrix(&self) -> DMat3 {
         DMat3::IDENTITY + self.linear
     }
 }

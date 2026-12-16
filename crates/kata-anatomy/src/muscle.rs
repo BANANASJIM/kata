@@ -1,10 +1,12 @@
-//! Shape a rest muscle locally or bind it to two independently moving attachment patches.
+//! Local muscle profiles, two-ended shaping and independently driven surface patches.
 mod attachment;
+mod field;
+pub mod follow;
 mod profile;
 use crate::structure::{spread, volume};
 pub use attachment::Binding;
 use attachment::Motion;
-use glam::{DVec3, Vec3};
+use glam::{DMat3, DVec3, Vec3};
 use kata_kernel::field::{displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
@@ -35,9 +37,8 @@ pub struct Shape {
 }
 
 // Intrinsic distances keep the profile locked at both broad attachments, including on a bent muscle.
-fn stations(mesh: &Mesh, ends: [&Motion; 2]) -> Result<Vec<f64>, String> {
-    let twins = position_remap(&mesh.positions);
-    let [a, b] = ends.map(|end| geodesic::distances(mesh, &twins, end.rows.iter().map(|&v| (v, 0.))));
+fn stations(mesh: &Mesh, twins: &[u32], ends: [&Motion; 2]) -> Result<Vec<f64>, String> {
+    let [a, b] = ends.map(|end| geodesic::distances(mesh, twins, end.rows.iter().map(|&v| (twins[v] as usize, 0.))));
     twins
         .iter()
         .map(|&r| {
@@ -106,7 +107,17 @@ impl Shape {
         let mut pins = vec![None; mesh.positions.len()];
         let a = bindings[0].follow(&self.origin, bones[0], mesh, lookup, &mut pins)?;
         let b = bindings[1].follow(&self.insertion, bones[1], mesh, lookup, &mut pins)?;
-        let ts = stations(mesh, [&a, &b])?;
+        let twins = position_remap(&mesh.positions);
+        // The geodesic graph welds coincident positions even when their
+        // stable IDs differ. A selected copy constrains its representative.
+        for (i, &row) in twins.iter().enumerate() {
+            if let Some(delta) = pins[i]
+                && pins[row as usize].replace(delta).is_some_and(|d| d != delta)
+            {
+                return Err("conflicting attachments at one welded muscle point".into());
+            }
+        }
+        let ts = stations(mesh, &twins, [&a, &b])?;
         let points: Vec<_> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
         let bend = curvature(&points, &ts, a.center, b.center)?;
         let axis = (b.center - a.center)
@@ -117,23 +128,30 @@ impl Shape {
             .try_normalize()
             .ok_or("give a nonzero width_axis transverse to the muscle")?;
         let normal = axis.cross(across);
-        let mut shifts = Vec::with_capacity(points.len());
-        for ((&p, &t), pin) in points.iter().zip(&ts).zip(&pins) {
-            let delta = pin.unwrap_or_else(|| {
-                let centre = a.center.lerp(b.center, t);
-                let radial = p - centre - bell(t) * bend;
-                let edit = DVec3::from(self.guide_m)
-                    + across * (width - 1.) * across.dot(radial)
-                    + normal * (depth - 1.) * normal.dot(radial);
-                let turn = a.rotation.slerp(b.rotation, t);
-                a.shift.lerp(b.shift, t) + turn * (p - centre + bell(t) * edit) - (p - centre)
-            });
-            if !delta.as_vec3().is_finite() {
-                return Err("non-finite muscle displacement".into());
+        let mut shifts = vec![Vec3::ZERO; mesh.positions.len()];
+        let prior = DMat3::from_quat(a.rotation.slerp(b.rotation, 0.5)) - DMat3::IDENTITY;
+        for rows in profile::components(mesh, &twins) {
+            let sites = rows.iter().filter_map(|&i| pins[i].map(|d| (points[i], d)));
+            let field = field::Field::new(sites, prior);
+            for i in rows {
+                let delta = pins[i].unwrap_or_else(|| {
+                    let p = points[i];
+                    let t = ts[i];
+                    let centre = a.center.lerp(b.center, t);
+                    let radial = p - centre - bell(t) * bend;
+                    let edit = DVec3::from(self.guide_m)
+                        + across * (width - 1.) * across.dot(radial)
+                        + normal * (depth - 1.) * normal.dot(radial);
+                    let local = bell(t) * edit;
+                    local + field.shift(p + local)
+                });
+                if !delta.as_vec3().is_finite() {
+                    return Err("non-finite muscle displacement".into());
+                }
+                shifts[i] = delta.as_vec3();
             }
-            shifts.push(delta.as_vec3());
         }
-        let out = displace_mesh(mesh, &|i, _| shifts[i]).unwrap_or_else(|| mesh.clone());
+        let out = displace_mesh(mesh, &|i, _| shifts[twins[i] as usize]).unwrap_or_else(|| mesh.clone());
         let after: Vec<_> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
         let ids = mesh.point_keys();
         let end = |r: &Region, e: &Motion| {

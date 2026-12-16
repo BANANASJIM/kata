@@ -328,10 +328,13 @@ pub(super) fn preview(
             format!("cannot run again. {}", replay::reason(old)),
         );
     }
+    let group = replay::membership(tree, &key, old, &proposed)?;
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
-    impact.visit(&draft, &key, index, stride)?;
-    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]))?;
+    if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
+        impact.visit(&draft, &key, index, stride)?;
+    }
+    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]), group.as_ref())?;
     for (reader, first) in downstream {
         if reads.contains(&reader) {
             impact

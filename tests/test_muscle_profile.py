@@ -153,3 +153,17 @@ def test_one_method_per_part_and_same_defaults() -> None:
         kata.revise(local, "muscle", "muscle_profile#1", {"width_scale": 1.1})
     with pytest.raises(kata.KataError, match="point ID"):
         kata.revise(local, "muscle", "muscle_profile#1", {"profile": {"fixed": [1]}}, dry_run="exact")
+
+
+def test_fixed_region_protects_both_sides_of_a_thin_shell() -> None:
+    body = scene()
+    mesh = body.part("muscle")
+    points = mesh.positions.copy()
+    # Across the interior of the ring, with no direct surface edge to the pin.
+    points[6] = points[4] + [0.001, 0, 0.001]
+    body = body.with_part("muscle", mesh.replace(positions=points))
+    changed = kata.muscle_profile(body, "muscle", PROFILE | {"fixed": [45], "guide_m": [0, 0, 0.1]})
+    delta = changed.part("muscle").positions - points
+    np.testing.assert_array_equal(delta[4], np.zeros(3))
+    assert 0 < delta[6, 2] < 0.001
+    assert delta[5, 2] == pytest.approx(0.1)

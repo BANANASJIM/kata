@@ -34,7 +34,7 @@ pub(super) struct Motion {
     pub offsets: Vec<f64>,
 }
 
-fn corners(mesh: &Mesh, keys: &[u64], anchor: Anchor) -> Result<[u64; 3], String> {
+pub(super) fn corners(mesh: &Mesh, keys: &[u64], anchor: Anchor) -> Result<[u64; 3], String> {
     let f = mesh
         .indices
         .get(anchor.face as usize)
