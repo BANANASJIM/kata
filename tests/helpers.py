@@ -4,6 +4,7 @@ import struct
 import subprocess
 from base64 import b64decode
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import Any
@@ -48,10 +49,11 @@ def meetings(
 ) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
     """intersecting_faces of every two parts and within each part where any meet, by pose and the two paths."""
     faces = {path: part.indices for path in character.parts() if len((part := character.part(path)).indices)}
-    found = {}
-    for pose in poses:
+
+    def met(pose: dict[str, Any]) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
         points = kata.evaluate(kata.pose(character, pose, mapping))
         box = {path: (points[path].min(0), points[path].max(0)) for path in faces}
+        found = {}
         for a, b in combinations_with_replacement(faces, 2):
             if (box[a][0] > box[b][1]).any() or (box[b][0] > box[a][1]).any():
                 continue
@@ -59,7 +61,10 @@ def meetings(
             hits = kata.intersecting_faces(points[a], faces[a], *other)
             if any(map(len, hits.values())):
                 found[pose["name"], a, b] = hits
-    return found
+        return found
+
+    with ThreadPoolExecutor() as pool:
+        return {at: hits for found in pool.map(met, poses) for at, hits in found.items()}
 
 
 def crossings(
