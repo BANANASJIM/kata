@@ -1384,9 +1384,6 @@ fn view(
     load: impl FnOnce(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let overrides = kata_ops::Overrides {
-        part: flags.get("part").cloned(),
-        at: json_flag(flags, "at")?,
-        radius: json_flag(flags, "radius")?,
         isolate: json_flag(flags, "isolate")?,
         size: json_flag(flags, "size")?,
         crop: json_flag(flags, "crop")?,
@@ -1398,6 +1395,12 @@ fn view(
     };
     let recipe = recipe_flag(flags)?
         .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
+    let recipe = kata_ops::framed(
+        &recipe,
+        flags.get("part").map(String::as_str),
+        json_flag(flags, "at")?,
+        json_flag(flags, "radius")?,
+    )?;
     let pose = json_flag(flags, "pose")?;
     let frame = kata_ops::Frame {
         sources: BTreeMap::new(),
@@ -1517,7 +1520,7 @@ fn video(
             .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?
     };
     let options = domain::view::video::Options {
-        recipe: recipe_flag(flags)?,
+        recipe: recipe_flag(flags)?.as_ref().map(kata_ops::recipe_arg).transpose()?,
         fps: json_flag(flags, "fps")?,
         size: json_flag(flags, "size")?,
         backend: named(flags, "backend")?,
@@ -1658,16 +1661,15 @@ fn edit_skeleton(
     }
 }
 
-fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::Recipe>, Failure> {
+fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<Value>, Failure> {
     let Some(text) = flags.get("recipe") else {
         return Ok(None);
     };
-    let recipe = if inline(text) || Path::new(text).is_file() {
-        kata_ops::recipe_arg(&json_flag(flags, "recipe")?.expect("the flag is set"))?
+    if inline(text) || Path::new(text).is_file() {
+        json_flag(flags, "recipe")
     } else {
-        kata_ops::recipe(text)?
-    };
-    Ok(Some(recipe))
+        Ok(Some(json!(text)))
+    }
 }
 
 /// A built-in program by name, or a manifest file whose source sits beside it.

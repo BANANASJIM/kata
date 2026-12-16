@@ -6,7 +6,6 @@ use kata_model::{Column, HAIR_HIGHLIGHT, Mapping, OUTLINE_NORMAL, PartTree, SHAD
 use kata_view::{Backend, Recipe, Render};
 use serde::{Deserialize, Serialize};
 
-use crate::core::view;
 use crate::{Error, RECIPES, bundled};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -44,9 +43,6 @@ pub struct Overrides {
     pub registration: Registration,
     pub review_regions: BTreeMap<String, crate::review::Region>,
     pub include: Option<Vec<String>>,
-    pub part: Option<String>,
-    pub at: Option<[f32; 3]>,
-    pub radius: Option<f32>,
     pub isolate: Option<bool>,
     pub size: Option<[u32; 2]>,
     pub crop: Option<[u32; 4]>,
@@ -119,7 +115,6 @@ pub fn render_through(
     if recipe.shading.is_none() && program.is_none() {
         defaults.push(format!("shading: {} (bundled)", options.shading.program));
     }
-    view::aim(&mut recipe, overrides.part.as_deref(), overrides.at, overrides.radius)?;
     let posed = pose
         .map(|pose| crate::pose(tree, pose, overrides.mapping.as_ref()))
         .transpose()?;

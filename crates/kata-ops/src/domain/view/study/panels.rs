@@ -65,7 +65,7 @@ pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result
         palette: super::super::video::palette()?,
         reference: needs("error").then(|| surface::reference(study)).transpose()?,
     };
-    let mut receipt = study.receipt();
+    let mut receipt = study.receipt()?;
     let mut tiles = Vec::new();
     let mut columns = Vec::new();
     let mut views = Vec::new();

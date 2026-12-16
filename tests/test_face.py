@@ -191,6 +191,8 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 def test_sheet_reads_marks_and_iris_visibility_and_compare_fits_a_reference(base: kata.Character) -> None:
     png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=["front"], size=[96, 96])
     assert png.startswith(PNG_MAGIC)
+    zoomed = {"base": {"base": "front", "at": [0, 1, 0], "zoom": 8}}
+    assert kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=[zoomed], size=[96, 96])[0] == png
     cells = sheet["cells"]
     assert len(cells) == 2 * len(RIG["sheet"]["rows"])
     iris = {cell["row"]: cell["iris"]["eye.L"]["visible"] for cell in cells if cell["column"] == 0}
