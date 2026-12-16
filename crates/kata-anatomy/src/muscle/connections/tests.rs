@@ -53,11 +53,14 @@ fn release_keeps_the_rotated_offset_and_allows_the_other_end_to_move() -> Result
     turned.positions = [[-1., 1., -0.1], [1., 1., -0.1], [0., -1., -0.1]].into();
     let (before, _) = shape.edit(&mesh, [&turned, &upper], &bindings, &rows)?;
     let mut links = super::load(&json!(bindings))?;
-    assert!(
-        links.change(&json!({"id":"origin","detach":true}), &mesh, &before, &rows, |_| {
-            Err("detached support was read".into())
-        })?
-    );
+    assert!(links.change(
+        &json!({"id":"origin","detach":true}),
+        &mesh,
+        &before,
+        &rows,
+        None,
+        |_| { Err("detached support was read".into()) }
+    )?);
     super::release(&mut links, &json!({"shape":params}), &mesh, &before, &rows, &|name| {
         if name == "b" {
             Ok(&upper)
@@ -96,15 +99,20 @@ fn paused_sheet_uses_the_last_strained_triangle_without_reading_it() -> Result<(
     let (before, _) = settings.edit(&mesh, &[&strained], &links, &rows)?;
     assert_ne!(before.positions, mesh.positions);
     let mut state = super::load(&json!(links))?;
-    state.change(&json!({"id":"patch0","paused":true}), &mesh, &before, &rows, |_| {
-        Ok(&strained)
-    })?;
+    state.change(
+        &json!({"id":"patch0","paused":true}),
+        &mesh,
+        &before,
+        &rows,
+        None,
+        |_| Ok(&strained),
+    )?;
     let mut opened = Connections::load(&json!(state))?;
     let no_read = |_: &str| Err("inactive support was read".to_owned());
     let (after, notes) = super::attach(&opened, &settings, &mesh, &rows, no_read)?;
     assert_eq!(after.positions, before.positions);
     assert_eq!(notes["unbound_component_ids"], json!([11]));
-    opened.change(&json!({"detach":true}), &mesh, &after, &rows, no_read)?;
+    opened.change(&json!({"detach":true}), &mesh, &after, &rows, None, no_read)?;
     super::release(
         &mut opened,
         &json!({"settings":settings}),

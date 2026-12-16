@@ -1,5 +1,6 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
 mod generator;
+pub(crate) mod shared;
 mod status;
 pub use generator::{local_edits, reapply};
 pub use status::lineage;
@@ -462,9 +463,21 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     } else {
         let mut tree = tree.clone();
         tree.parts.insert(path.clone(), rewind(&tree, path, from)?);
-        run(tree, path, &steps[from..=from], &mut Replayed::default())?
+        run(
+            tree,
+            path,
+            &steps[from..=from],
+            &mut Replayed::default(),
+            shared::group(steps),
+        )?
     };
-    let tree = run(start, path, &steps[from + 1..index], &mut Replayed::default())?;
+    let tree = run(
+        start,
+        path,
+        &steps[from + 1..index],
+        &mut Replayed::default(),
+        shared::group(steps),
+    )?;
     Ok(tree.parts[path].clone())
 }
 
@@ -485,7 +498,13 @@ fn check_freeze(step: &Step) -> Result<(), Error> {
 }
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
-fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mut Replayed) -> Result<PartTree, Error> {
+fn run(
+    mut tree: PartTree,
+    path: &SemanticPath,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+    member: Option<&Step>,
+) -> Result<PartTree, Error> {
     let mut captured = BTreeSet::new();
     for step in steps {
         check_freeze(step)?;
@@ -515,7 +534,12 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 {
                     step.stash = capture(&tree);
                 }
-                let ran = (replay.run)(&tree, path, &step)?;
+                let ran = if replay.connections.is_some() && member.is_some() {
+                    let view = shared::inputs(&tree, path, member, reads(&step))?;
+                    (replay.run)(&view, path, &step)?
+                } else {
+                    (replay.run)(&tree, path, &step)?
+                };
                 if let Some(params) = ran.params {
                     step.params = params;
                 }
@@ -592,7 +616,7 @@ pub fn extend(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
-    run(tree, path, steps, report)
+    run(tree, path, steps, report, shared::group(steps))
 }
 
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
@@ -607,7 +631,7 @@ pub(super) fn rebuild(
     let prior = &tree.parts[path];
     let mut work = tree.clone();
     work.parts.insert(path.clone(), rewind(tree, path, index)?);
-    let mut work = run(work, path, steps, report)?;
+    let mut work = run(work, path, steps, report, shared::group(&prior.recipe))?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
         let changed = |field: &str| {

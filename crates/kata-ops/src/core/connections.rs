@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::recipe::{
     edit::rows_by_id,
-    replay::{self, Ran, Replay, Replayed},
+    replay::{self, Ran, Replay, Replayed, shared},
 };
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Mode, Out, Receipt, input, parse, part};
@@ -88,7 +88,8 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
         if let Some((index, step, adapter)) = binding(mesh)
             && replay::reads(step).contains(removed)
             && let Ok(mut saved) = (adapter.load)(&step.stash)
-            && saved.pause_support(removed.as_str(), &tree.parts[removed]).is_ok()
+            && let Ok(view) = shared::inputs(tree, path, shared::group(&mesh.recipe), [removed.clone()])
+            && saved.pause_support(removed.as_str(), &view.parts[removed]).is_ok()
         {
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
             store(Arc::make_mut(&mut steps[index]), &saved);
@@ -172,14 +173,24 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     let rest = replay::rewind(tree, path, index)?;
     let current = replay::rewind(tree, path, index + 1)?;
     let rows = rows_by_id(&rest);
-    let resolve = |s: &str| support(tree, path, s);
+    let target = change["support"].as_str().map(parse).transpose()?;
+    let supports = replay::reads(&step).into_iter().chain(target.iter().cloned());
+    let view = shared::inputs(tree, path, shared::group(&mesh.recipe), supports)?;
+    let visible = target
+        .as_ref()
+        .filter(|_| shared::group(&mesh.recipe[..index]).is_some())
+        .and_then(|name| tree.parts.get(name));
+    let resolve = |s: &str| support(&view, path, s);
     let release = |saved: &mut Connections| {
         (adapter.release)(saved, &step.params, &rest, &current, &rows, &resolve).map_err(input)
     };
     if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
         release(&mut saved)?;
     }
-    if saved.change(change, &rest, &current, &rows, resolve).map_err(input)? {
+    if saved
+        .change(change, &rest, &current, &rows, visible, resolve)
+        .map_err(input)?
+    {
         release(&mut saved)?;
     }
     store(&mut step, &saved);

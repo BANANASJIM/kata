@@ -1,9 +1,11 @@
-use super::{Capture, Connections, Placement, Pose, Rows, State, Transfer, components, follow::Motion, labels};
+use super::{
+    Capture, Connections, Contour, Placement, Pose, Rows, State, Transfer, components, follow::Motion, labels,
+};
 use glam::Vec3;
-use kata_kernel::field::{displace_mesh, referenced, spread};
+use kata_kernel::field::{displace_mesh, spread};
 use kata_model::Mesh;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 impl Connections {
     fn poses<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Result<HashMap<u64, Pose>, String> {
@@ -49,7 +51,7 @@ impl Connections {
         lookup: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<(Mesh, Value), String> {
-        self.follow_fixed(mesh, lookup, &[], resolve)
+        self.follow_fixed(mesh, lookup, &[], resolve, self.contour())
     }
 
     pub fn follow_fixed<'a>(
@@ -58,6 +60,7 @@ impl Connections {
         lookup: &Rows,
         fixed: &[u64],
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+        contour: Contour<'_>,
     ) -> Result<(Mesh, Value), String> {
         let rest = if self.baseline.is_empty() {
             None
@@ -116,11 +119,7 @@ impl Connections {
                 motion.add_sample(id, sample, now, active, shared)?;
             }
         }
-        motion.finish(
-            mesh,
-            json!({"bound":bound, "fixed":fixed,"patches":patches}),
-            &self.offsets,
-        )
+        motion.finish(mesh, json!({"bound":bound, "fixed":fixed,"patches":patches}), contour)
     }
 
     pub fn release<'a>(
@@ -130,8 +129,9 @@ impl Connections {
         lookup: &Rows,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<(), String> {
-        let (replayed, _) = self.follow(input, lookup, resolve)?;
-        self.keep_shape(output, &replayed, lookup)
+        self.keep_shape(input, output, lookup, |saved, contour| {
+            saved.follow_fixed(input, lookup, &[], resolve, contour)
+        })
     }
 
     pub(super) fn pinned(&self, excluding: Option<&str>) -> HashSet<u64> {
@@ -161,38 +161,8 @@ impl Connections {
             .collect())
     }
 
-    // Preserve the current contour without resetting any surviving support's
-    // reference triangle. A nonuniform stretch has no exact similarity inverse.
-    pub fn keep_shape(&mut self, output: &Mesh, replayed: &Mesh, lookup: &Rows) -> Result<(), String> {
-        let pinned = self.pinned(None);
-        let free = self.free_ids(replayed, lookup, &pinned)?;
-        let used = referenced(replayed);
-        for (&id, rows) in lookup {
-            if !pinned.contains(&id)
-                && let Some(&row) = rows.iter().find(|&&i| used[i])
-            {
-                let delta = Vec3::from(output.positions[row]) - Vec3::from(replayed.positions[row]);
-                if delta == Vec3::ZERO {
-                    continue;
-                }
-                if free.contains(&id) {
-                    // A released sheet rotates from this contour on the next bind.
-                    self.baseline.insert(id, (self.baseline(id) + delta).to_array());
-                } else {
-                    self.offsets.insert(id, delta.to_array());
-                }
-            }
-        }
-        Ok(())
-    }
-
     #[must_use]
     pub fn baseline(&self, id: u64) -> Vec3 {
         self.baseline.get(&id).copied().unwrap_or_default().into()
-    }
-
-    #[must_use]
-    pub const fn offsets(&self) -> &BTreeMap<u64, [f32; 3]> {
-        &self.offsets
     }
 }

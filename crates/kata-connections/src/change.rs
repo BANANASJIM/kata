@@ -107,6 +107,7 @@ impl Connections {
         input: &Mesh,
         output: &Mesh,
         lookup: &Rows,
+        visible: Option<&Mesh>,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<bool, String> {
         if change
@@ -153,7 +154,10 @@ impl Connections {
             }
             Change::Restore { id, restore: true } => self.restore(&id),
             Change::Detach { .. } | Change::Restore { .. } => Err("use detach: true or restore: true".into()),
-            Change::Bind(target) => self.bind(target, input, output, lookup, &resolve),
+            Change::Bind(target) => {
+                let support = resolve(&target.support)?;
+                self.bind(target, input, output, lookup, (support, visible))
+            }
         }?;
         if retain {
             self.offsets.clear();
@@ -269,13 +273,13 @@ impl Connections {
         Ok(())
     }
 
-    fn bind<'a>(
+    fn bind(
         &mut self,
         mut target: Target,
         input: &Mesh,
         output: &Mesh,
         lookup: &Rows,
-        resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
+        (support, visible): (&Mesh, Option<&Mesh>),
     ) -> Result<(), String> {
         if target.id.trim().is_empty() {
             return Err("give a nonempty connection id".into());
@@ -303,14 +307,16 @@ impl Connections {
             support_ids: target.support_ids,
             bary: target.bary,
         };
-        let support = resolve(&patch.support)?;
         let keys = support.point_keys();
-        let samples = patch.samples(support, &positions)?;
+        // Pick the triangle on the visible surface. Only motion relative to a
+        // shared upstream transform should influence the captured point again.
+        let surface = visible.unwrap_or(support);
+        let samples = patch.samples(surface, &positions)?;
         let explicit = patch.bary.is_some();
         if let Some(i) = index
             && self.groups[i].point_ids.iter().any(|p| !selected.contains(p))
         {
-            self.stop(i, State::Detached, resolve)?;
+            self.stop(i, State::Detached, &|_| Ok(support))?;
         }
         if matches!(self.transfer, Transfer::Similarity) {
             let new: Vec<_> = patch
@@ -326,10 +332,18 @@ impl Connections {
         for (((&id, mut sample), row), position) in patch.point_ids.iter().zip(samples).zip(rows).zip(positions) {
             self.offsets.remove(&id);
             let base = input.positions[row];
-            let point = Vec3::from(position);
+            if visible.is_some() {
+                sample.rest = sample.position(support, &keys)?;
+            }
+            let point = if use_offset {
+                Vec3::from(position)
+            } else {
+                sample.distance = 0.;
+                surface::frame(surface, sample.anchor)?.0
+            };
             let capture = match self.transfer {
                 Transfer::LocalFrame => {
-                    let offset = if use_offset {
+                    let offset = if use_offset || visible.is_some() {
                         surface::offset(support, sample.anchor, point)?
                     } else {
                         Vec3::ZERO
@@ -337,14 +351,8 @@ impl Connections {
                     Capture::Pin(Pin::capture(id, support, &keys, sample.anchor, offset, Some(base))?)
                 }
                 Transfer::Similarity => {
-                    let target = if use_offset {
-                        point
-                    } else {
-                        sample.distance = 0.;
-                        surface::frame(support, sample.anchor)?.0
-                    };
                     let rest = Vec3::from(base) + self.baseline(id);
-                    sample.shift = Some((target - rest).to_array());
+                    sample.shift = Some((point - rest).to_array());
                     Capture::Sample(sample)
                 }
             };

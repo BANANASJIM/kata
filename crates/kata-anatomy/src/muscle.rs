@@ -7,7 +7,7 @@ use crate::structure::{spread, volume};
 pub use attachment::Binding;
 use attachment::Motion;
 use glam::{DMat3, DVec3, Vec3};
-use kata_connections::{Field, Placement, components};
+use kata_connections::{Contour, Field, Placement, components};
 use kata_kernel::field::{displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
@@ -116,7 +116,7 @@ impl Shape {
         let mut placements = HashMap::new();
         bindings[0].placements(&self.origin, bones[0], &mut placements)?;
         bindings[1].placements(&self.insertion, bones[1], &mut placements)?;
-        self.deform(mesh, lookup, placements, None)
+        self.deform(mesh, lookup, placements, Contour::default())
     }
 
     fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<Taper, String> {
@@ -176,7 +176,7 @@ impl Shape {
         mesh: &Mesh,
         lookup: &HashMap<u64, Vec<usize>>,
         mut placements: HashMap<u64, Placement>,
-        saved: Option<&kata_connections::Connections>,
+        mut contour: Contour<'_>,
     ) -> Result<(Mesh, Value), String> {
         let Taper {
             points,
@@ -204,10 +204,8 @@ impl Shape {
         }
         let mut shifts = vec![Vec3::ZERO; mesh.positions.len()];
         let ids = mesh.point_keys();
-        if let Some(saved) = saved {
-            for (edit, id) in local.iter_mut().zip(ids.iter()) {
-                *edit += saved.baseline(*id).as_dvec3();
-            }
+        for (edit, id) in local.iter_mut().zip(ids.iter()) {
+            *edit += contour.baseline(*id).as_dvec3();
         }
         let rotation = match (a.offsets.is_empty(), b.offsets.is_empty()) {
             (false, false) => a.rotation.slerp(b.rotation, 0.5),
@@ -215,7 +213,8 @@ impl Shape {
             (true, false) => b.rotation,
             (true, true) => glam::DQuat::from_mat3(&kata_kernel::field::polar_rotation(extra_frames)).normalize(),
         };
-        let prior = DMat3::from_quat(rotation) - DMat3::IDENTITY;
+        let frame = DMat3::from_quat(rotation);
+        let prior = frame - DMat3::IDENTITY;
         for rows in components(mesh, &twins) {
             // Added pins may lie on the shaped belly, where the local edit is nonzero.
             let sites = rows
@@ -228,10 +227,9 @@ impl Shape {
                     edit + field.shift(points[i] + edit)
                 });
                 shifts[i] = delta.as_vec3();
-                if pins[i].is_none()
-                    && let Some(&offset) = saved.and_then(|c| c.offsets().get(&ids[i]))
-                {
-                    shifts[i] += Vec3::from(offset);
+                if pins[i].is_none() {
+                    let point = Vec3::from(mesh.positions[i]) + shifts[i];
+                    shifts[i] += contour.shift(ids[i], i, frame, point);
                 }
                 if !shifts[i].is_finite() {
                     return Err("non-finite muscle displacement".into());

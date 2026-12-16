@@ -1,6 +1,7 @@
 //! Editable connections between named patches of a mesh and other surfaces.
 mod anchors;
 mod change;
+mod contour;
 mod field;
 mod follow;
 mod pin;
@@ -8,6 +9,7 @@ mod replay;
 mod shells;
 
 use anchors::Sample;
+pub use contour::Contour;
 pub use field::Field;
 pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};
 use kata_model::{Anchor, Mesh};
@@ -81,6 +83,8 @@ pub struct Connections {
     baseline: BTreeMap<u64, [f32; 3]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     offsets: BTreeMap<u64, [f32; 3]>,
+    #[serde(default)]
+    local_offsets: bool,
     groups: Vec<Group>,
     sites: BTreeMap<u64, Site>,
 }

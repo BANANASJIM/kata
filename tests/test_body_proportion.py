@@ -325,3 +325,70 @@ def test_local_profile_does_not_replay_a_stationary_part_on_the_same_segment(tmp
     assert edit.receipt["replay"]["rebuilt"] == [f"bar:{STEP}"]
     np.testing.assert_array_equal(edit.part("upper").positions, ch.part("upper").positions)
     np.testing.assert_allclose(edit.part("bar").positions[0], [1.2, 0, 1])
+
+
+@pytest.mark.parametrize("driver", ["lower", "spare"])
+@pytest.mark.parametrize("bridge", [True, False])
+@pytest.mark.parametrize("link_first", [True, False])
+def test_linked_members_inherit_a_shared_shift_once(
+    tmp_path: Path, driver: str, *, bridge: bool, link_first: bool
+) -> None:
+    rest = layers()
+    ids = rest.part("upper").point_ids.tolist()
+    support = "bridge" if bridge else "lower"
+    if bridge:
+        rest = rest.with_part("bridge", rest.part("upper"))
+        rest = kata.edit_connection(rest, "bridge", {"id": "bar", "support": "lower", "point_ids": ids}).value
+    link = {"id": "rim", "support": support, "point_ids": ids}
+    before = kata.edit_connection(rest, "upper", link)
+    if link_first:
+        bound = kata.body_proportion(before, driver, layout())
+    else:
+        bound = kata.edit_connection(kata.body_proportion(rest, driver, layout()), "upper", link)
+    controls = {"shift_m": {"root": [0.1, 0, 0]}}
+    direct = kata.body_proportion(before, driver, layout(), controls)
+    change = {"controls": controls}
+    path = tmp_path / "shared.kata"
+    bound.save(path)
+    opened, _ = kata.load(path)
+    preview = kata.revise(opened, driver, STEP, change, dry_run="exact")
+    assert not kata.diff(preview, opened).changed
+    edited = kata.revise(opened, driver, STEP, change)
+    assert preview.receipt["replay"] == edited.receipt["replay"]
+    for name in rest.parts():
+        np.testing.assert_allclose(edited.part(name).positions, direct.part(name).positions, atol=1e-6)
+        np.testing.assert_allclose(
+            edited.part(name).positions, rest.part(name).positions + np.array([0.1, 0, 0]), atol=1e-6
+        )
+    edited.save(path)
+    shifted, _ = kata.load(path)
+    unchanged = kata.revise(shifted, driver, STEP, change)
+    assert not unchanged.receipt["replay"]["rebuilt"]
+    local = kata.deform(shifted, displacements={"lower": [[0, 0, 0.025]] * 3})
+    np.testing.assert_allclose(
+        local.part("upper").positions, rest.part("upper").positions + np.array([0.1, 0, 0.025]), atol=1e-6
+    )
+    np.testing.assert_array_equal(local.part("spare").positions, shifted.part("spare").positions)
+    reset = kata.revise(local, driver, STEP, {"controls": None})
+    np.testing.assert_allclose(
+        reset.part("upper").positions, rest.part("upper").positions + np.array([0, 0, 0.025]), atol=1e-6
+    )
+
+
+def test_new_link_uses_the_current_position_of_a_shifted_group(tmp_path: Path) -> None:
+    rest = layers()
+    shifted = kata.body_proportion(rest, "lower", layout(), {"shift_m": {"root": [0.1, 0, 0]}})
+    link = {
+        "id": "corner",
+        "support": "lower",
+        "point_ids": shifted.part("upper").point_ids[:1].tolist(),
+        "support_ids": [shifted.part("lower").point_ids.tolist()],
+        "bary": [[1, 0, 0]],
+    }
+    edited = kata.edit_connection(shifted, "upper", link)
+    np.testing.assert_allclose(edited.part("upper").positions[0], edited.part("lower").positions[0], atol=1e-6)
+    path = tmp_path / "linked.kata"
+    edited.save(path)
+    opened, _ = kata.load(path)
+    again = kata.revise(opened, "lower", STEP, {"controls": {"shift_m": {"root": [0.2, 0, 0]}}})
+    np.testing.assert_allclose(again.part("upper").positions[0], again.part("lower").positions[0], atol=1e-6)

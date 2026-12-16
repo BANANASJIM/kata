@@ -1,11 +1,11 @@
 //! Follow independent support patches, grouped by connected shell.
-use crate::{Field, Rows, anchors::Sample, components, labels};
+use crate::{Contour, Field, Rows, anchors::Sample, components, labels};
 use glam::{DMat3, DVec3, Vec3};
-use kata_kernel::field::{Similarity, displace_mesh, radial_kernel, referenced, spread};
+use kata_kernel::field::{Similarity, displace_mesh, polar_rotation, radial_kernel, referenced, spread};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -92,7 +92,7 @@ pub fn follow_patches(
     motion.finish(
         mesh,
         json!({"bound":bound,"fixed":fixed,"patches":patches}),
-        &BTreeMap::new(),
+        Contour::default(),
     )
 }
 pub struct Motion<'a> {
@@ -194,7 +194,7 @@ impl<'a> Motion<'a> {
         self,
         source: &Mesh,
         mut notes: Value,
-        offsets: &BTreeMap<u64, [f32; 3]>,
+        mut contour: Contour<'_>,
     ) -> Result<(Mesh, Value), String> {
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
         let mut unbound = Vec::new();
@@ -206,9 +206,17 @@ impl<'a> Motion<'a> {
                 unbound.push(ids[rows[0]]);
             }
             if self.samples[shell].is_empty() {
+                for &i in rows {
+                    shifts[i] = contour.shift(ids[i], i, DMat3::IDENTITY, self.mesh.positions[i].into());
+                }
                 continue;
             }
             let fit = Similarity::fit(&self.samples[shell]).map_err(|e| e.to_string())?;
+            let rotation = if contour.rotates() {
+                polar_rotation(fit.matrix())
+            } else {
+                DMat3::IDENTITY
+            };
             let bound = self.neighbors[shell]
                 .iter()
                 .flat_map(|&s| &self.shells[s])
@@ -231,14 +239,13 @@ impl<'a> Motion<'a> {
                     }
                 }
                 .as_vec3();
+                if self.pinned[i].is_none() {
+                    let correction = contour.shift(ids[i], i, rotation, point + shifts[i]);
+                    shifts[i] += correction;
+                }
             }
         }
         for &i in self.shells.iter().flatten() {
-            if self.pinned[i].is_none()
-                && let Some(&offset) = offsets.get(&ids[i])
-            {
-                shifts[i] += Vec3::from(offset);
-            }
             let point = Vec3::from(source.positions[i]);
             let target = Vec3::from(self.mesh.positions[i]) + shifts[i];
             if !target.is_finite() {

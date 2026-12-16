@@ -29,7 +29,7 @@ fn edit<'a>(
     if saved.prepare_rebind(change, mesh, &rows)? {
         saved.release(mesh, current, &rows, &resolve)?;
     }
-    if saved.change(change, mesh, current, &rows, &resolve)? {
+    if saved.change(change, mesh, current, &rows, None, &resolve)? {
         saved.release(mesh, current, &rows, &resolve)?;
     }
     *saved = Connections::load(&json!(saved))?;
@@ -203,6 +203,75 @@ fn switching_a_support_on_one_shell_is_independent_of_the_other() -> Result<(), 
             assert!(Vec3::from(actual).abs_diff_eq(Vec3::new(x, -z, y), 1e-6));
         }
         assert_eq!(after.positions[3..], input.positions[3..]);
+    }
+    Ok(())
+}
+
+#[test]
+fn retargeting_one_split_point_at_a_time_rotates_the_whole_contour() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let rest = tile(1., 0.);
+    let turn = |[x, y, z]: [f32; 3]| [0.8_f32.mul_add(-y, 0.6 * x), 0.6_f32.mul_add(y, 0.8 * x), z];
+    let turned = Mesh {
+        positions: rest.positions.iter().copied().map(turn).collect(),
+        ..rest.clone()
+    };
+    for detach in [true, false] {
+        let mut saved = Connections::default();
+        edit(
+            &mut saved,
+            &input,
+            &input,
+            &json!({"id":"edge","support":"a","point_ids":[10,20]}),
+            |_| Ok(&rest),
+        )?;
+        let (before, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
+        let resolve = |name: &str| Ok(if name == "a" { &turned } else { &rest });
+        let split = edit(
+            &mut saved,
+            &input,
+            &before,
+            &json!({"id":"edge","split":"tip","point_ids":[10]}),
+            resolve,
+        )?;
+        let first = edit(&mut saved, &input, &split, &json!({"id":"edge","support":"b"}), resolve)?;
+        let change = if detach {
+            json!({"id":"tip","detach":true})
+        } else {
+            json!({"id":"tip","support":"b"})
+        };
+        let rebound = edit(&mut saved, &input, &first, &change, resolve)?;
+        let (after, _) = saved.follow(&input, &rows(&input), |_| Ok(&turned))?;
+        for i in 0..input.positions.len() {
+            assert!(Vec3::from(rebound.positions[i]).abs_diff_eq(before.positions[i].into(), 1e-6));
+            assert!(Vec3::from(after.positions[i]).abs_diff_eq(turn(before.positions[i]).into(), 1e-6));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn releasing_a_point_measures_the_contour_in_the_surviving_supports_current_frame() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let rest = tile(1., 0.);
+    let mut turned = tile(1., 0.);
+    std::sync::Arc::make_mut(&mut turned.positions)[2] = [0., 0., 1.];
+    let mut saved = Connections::default();
+    for change in [
+        json!({"id":"edge","support":"a","point_ids":[10,20]}),
+        json!({"id":"tip","support":"b","point_ids":[30]}),
+    ] {
+        edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    }
+    let resolve = |name: &str| Ok(if name == "a" { &turned } else { &rest });
+    let (before, _) = saved.follow(&input, &rows(&input), resolve)?;
+    let released = edit(&mut saved, &input, &before, &json!({"id":"tip","detach":true}), resolve)?;
+    for (&actual, &expected) in released.positions.iter().zip(before.positions.iter()) {
+        assert!(Vec3::from(actual).abs_diff_eq(expected.into(), 1e-6));
+    }
+    let (returned, _) = saved.follow(&input, &rows(&input), |_| Ok(&rest))?;
+    for (&actual, &[x, y, z]) in returned.positions.iter().zip(before.positions.iter()) {
+        assert!(Vec3::from(actual).abs_diff_eq(Vec3::new(x, z, -y), 1e-6));
     }
     Ok(())
 }

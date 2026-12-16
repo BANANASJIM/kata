@@ -1,6 +1,6 @@
 //! Legacy endpoints define the taper. Connection groups can change independently.
 use super::{Binding, REBIND, Shape, check_rest, follow::Settings};
-use kata_connections::{Connections, Patch, Resolve, Rows};
+use kata_connections::{Connections, Contour, Patch, Resolve, Rows};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,14 +32,15 @@ pub fn release(
     lookup: &Rows,
     resolve: &Resolve<'_>,
 ) -> Result<(), String> {
-    let (replayed, _) = if let Some(raw) = params.get("shape") {
-        let controls = Shape::deserialize(raw).map_err(|e| e.to_string())?;
-        shape(saved, &controls, input, lookup, resolve)?
-    } else {
-        let settings = Settings::deserialize(&params["settings"]).map_err(|e| e.to_string())?;
-        attach(saved, &settings, input, lookup, resolve)?
-    };
-    saved.keep_shape(output, &replayed, lookup)
+    saved.keep_shape(input, output, lookup, |saved, contour| {
+        if let Some(raw) = params.get("shape") {
+            let controls = Shape::deserialize(raw).map_err(|e| e.to_string())?;
+            shape_with_contour(saved, &controls, input, lookup, resolve, contour)
+        } else {
+            let settings = Settings::deserialize(&params["settings"]).map_err(|e| e.to_string())?;
+            attach_with_contour(saved, &settings, input, lookup, resolve, contour)
+        }
+    })
 }
 
 pub fn shape<'a>(
@@ -49,6 +50,17 @@ pub fn shape<'a>(
     lookup: &Rows,
     resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
 ) -> Result<(Mesh, Value), String> {
+    shape_with_contour(saved, shape, mesh, lookup, resolve, saved.contour())
+}
+
+fn shape_with_contour<'a>(
+    saved: &Connections,
+    shape: &Shape,
+    mesh: &Mesh,
+    lookup: &Rows,
+    resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    contour: Contour<'_>,
+) -> Result<(Mesh, Value), String> {
     if saved
         .template()
         .iter()
@@ -57,7 +69,7 @@ pub fn shape<'a>(
     {
         return Err(REBIND.into());
     }
-    let (out, mut notes) = shape.deform(mesh, lookup, saved.placements(resolve)?, Some(saved))?;
+    let (out, mut notes) = shape.deform(mesh, lookup, saved.placements(resolve)?, contour)?;
     for key in ["origin", "insertion"] {
         notes[key]["template_bone"] = notes[key]
             .as_object_mut()
@@ -76,11 +88,22 @@ pub fn attach<'a>(
     lookup: &Rows,
     resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
 ) -> Result<(Mesh, Value), String> {
+    attach_with_contour(saved, settings, mesh, lookup, resolve, saved.contour())
+}
+
+fn attach_with_contour<'a>(
+    saved: &Connections,
+    settings: &Settings,
+    mesh: &Mesh,
+    lookup: &Rows,
+    resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    contour: Contour<'_>,
+) -> Result<(Mesh, Value), String> {
     if saved.template() != settings.patches {
         return Err(REBIND.into());
     }
     check_rest(mesh, 1., 1.)?;
-    saved.follow_fixed(mesh, lookup, &settings.fixed, resolve)
+    saved.follow_fixed(mesh, lookup, &settings.fixed, resolve, contour)
 }
 
 #[cfg(test)]
