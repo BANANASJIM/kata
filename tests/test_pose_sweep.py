@@ -96,6 +96,32 @@ def test_a_small_gap_beside_a_large_one_stays_its_own() -> None:
     assert ([hole["mark"] for hole in report["hole"]], report["intended"]) == ([small["mark"]], {"hole": 1})
 
 
+def test_a_small_gap_is_not_taken_for_a_large_one_of_another_state() -> None:
+    """Each state opens one of the two gaps, and a lid lies over the other."""
+    character = torn()
+    for name, half, middle in (("window", 0.02, 0), ("tear", 0.005, 0.025)):
+        points, faces = sheet(half, -0.01)
+        points = points + np.array([middle, middle, 0])
+        # Gone means shrunk to a point behind the wall.
+        lid = kata.Part(points, faces, morphs={"go": kata.Morph(np.array([0.06, 0, -0.01]) - points)})
+        character = character.with_part(f"lid.{name}", lid)
+    poses = [{"name": n, "morphs": [{"part": f"lid.{n}", "morph": "go", "weight": 1}]} for n in ("window", "tear")]
+    holes = sweep(character, poses)["hole"]
+    assert sorted((hole["poses"], round(hole["area_mm2"], -2)) for hole in holes) == [
+        ([["tear"]], 100),
+        ([["window"]], 1600),
+    ]
+
+
+def test_two_gaps_in_one_picture_are_two() -> None:
+    """Slits 8 cm long and 1 cm wide, 1 cm apart."""
+    points, faces = sheet(0.1)
+    x, y = np.abs(points[faces].mean(1)[:, :2] - [0.005, 0]).T
+    slits = kata.Part(points, faces[~((np.abs(x - 0.01) < 0.005) & (y < 0.04))])
+    holes = sweep(kata.Character().with_part("wall", slits), [{"name": "rest"}], views=[FRONT, [10, 0]])["hole"]
+    assert [(hole["area_mm2"], len(hole["views"])) for hole in holes] == [(pytest.approx(800, rel=0.05), 2)] * 2
+
+
 @pytest.mark.parametrize(("mode", "source", "cut"), [("MASK", "texture", [True]), ("OPAQUE", None, [])])
 def test_transparency_is_told_from_missing_geometry(mode: str, source: str | None, cut: list[bool]) -> None:
     character = window()

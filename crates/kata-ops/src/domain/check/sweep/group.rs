@@ -20,8 +20,9 @@ pub struct Item {
     /// The largest size of any sighting, which the worst need not have when others show better.
     pub most: f32,
     pictures: BTreeSet<(usize, usize)>,
-    /// Faces of the worst sighting by part.
+    /// Faces of the worst sighting by part, and where they lie.
     faces: BTreeMap<usize, usize>,
+    spot: (Vec3, f32),
 }
 
 fn by_part(faces: &[(usize, u32)]) -> BTreeMap<usize, usize> {
@@ -47,7 +48,7 @@ fn rank(stage: &Stage, a: &Sighting, b: &Sighting) -> Ordering {
 }
 
 impl Item {
-    fn new(worst: Sighting) -> Self {
+    fn new(worst: Sighting, spot: (Vec3, f32)) -> Self {
         let faces = by_part(&worst.faces);
         Self {
             parts: worst.between.iter().chain(faces.keys()).copied().collect(),
@@ -56,6 +57,7 @@ impl Item {
             most: worst.size,
             pictures: BTreeSet::from([(worst.state, worst.view)]),
             faces,
+            spot,
             worst,
         }
     }
@@ -68,25 +70,28 @@ impl Item {
         self.pictures.insert((other.state, other.view));
     }
 
-    /// Whether a sighting with `shared` faces in common is this item elsewhere. A patch is if most of it lies in the
-    /// worst one, on every part. The edge of a small hole can lie on that of a large one, so most of either must agree,
-    /// and two holes in one picture are two.
+    /// Whether a patch or crossing with `shared` faces in common is this item elsewhere: on every part they touch, and
+    /// on one of them most of either is shared. So the worst one shows what it stands for.
     fn holds(&self, other: &Sighting, shared: &BTreeMap<usize, usize>) -> bool {
         let mine = by_part(&other.faces);
-        if other.kind == Kind::Hole {
-            let total = |counts: &BTreeMap<usize, usize>| counts.values().sum::<usize>();
-            return !self.pictures.contains(&(other.state, other.view))
-                && 2 * total(shared) >= total(&self.faces).max(total(&mine));
-        }
-        mine.iter().all(|(part, &count)| {
-            let known = self.faces.get(part).copied().unwrap_or_default();
-            2 * shared.get(part).copied().unwrap_or_default() >= known.min(count).max(1)
-        })
+        shared.len() == mine.len()
+            && shared
+                .iter()
+                .any(|(part, count)| 2 * count >= self.faces[part].min(mine[part]))
+    }
+
+    /// Whether a hole that has an edge face in common is this one in another picture: in the same place on the character
+    /// and of the same scale. The face alone does not tell, as a tear can lie on the edge of a wide gap.
+    fn opens(&self, other: &Sighting, (middle, reach): (Vec3, f32)) -> bool {
+        let (small, large) = (reach.min(self.spot.1), reach.max(self.spot.1));
+        !self.pictures.contains(&(other.state, other.view))
+            && large <= 2.0 * small
+            && middle.distance(self.spot.0) <= small
     }
 
     /// An `intended` entry for this item as it was found, and nothing else.
     pub fn mark(&self, stage: &Stage) -> Intended {
-        let place = (!self.worst.faces.is_empty()).then(|| stage.spot(&self.worst.faces));
+        let place = (!self.worst.faces.is_empty()).then_some(self.spot);
         let parts = self.worst.between.iter().map(|&part| stage.paths[part].to_string());
         Intended {
             kind: Some(self.worst.kind),
@@ -114,11 +119,16 @@ pub fn items(stage: &Stage, mut sightings: Vec<Sighting>) -> Vec<Item> {
                 *shared.entry(item).or_default().entry(face.0).or_default() += 1;
             }
         }
+        let spot = stage.spot(&sighting.faces);
+        let here = |item: &Item, shared| match sighting.kind {
+            Kind::Hole => item.opens(&sighting, spot),
+            _ => item.holds(&sighting, shared),
+        };
         let home = if sighting.faces.is_empty() {
             known.get(&None).map(|items| items[0])
         } else {
             let mut near = shared.iter();
-            near.find(|(item, shared)| items[**item].holds(&sighting, shared))
+            near.find(|(item, shared)| here(&items[**item], shared))
                 .map(|(item, _)| *item)
         };
         if let Some(home) = home {
@@ -129,7 +139,7 @@ pub fn items(stage: &Stage, mut sightings: Vec<Sighting>) -> Vec<Item> {
         for face in sighting.faces.iter().copied().map(Some).chain(alone) {
             known.entry(face).or_default().push(items.len());
         }
-        items.push(Item::new(sighting));
+        items.push(Item::new(sighting, spot));
     }
     items
 }
@@ -177,7 +187,7 @@ impl Intended {
         });
         let slack = stage.bundle.mark_slack;
         let place = self.at.zip(self.reach_mm).is_none_or(|(at, reach)| {
-            let (middle, found) = stage.spot(&item.worst.faces);
+            let (middle, found) = item.spot;
             let found = rounded(found * MM_PER_M);
             let near = reach.mul_add(slack, stage.bundle.mark_slack_mm);
             let away = f64::from(middle.distance(Vec3::from(at.map(|value| value as f32))) * MM_PER_M);
