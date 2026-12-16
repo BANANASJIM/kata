@@ -46,15 +46,21 @@ def meetings(
     character: kata.Character,
     poses: Sequence[dict[str, Any]] = (REST,),
     mapping: dict[str, Any] | None = None,
+    *,
+    of: set[str] | None = None,
 ) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
-    """intersecting_faces of every two parts and within each part where any meet, by pose and the two paths."""
+    """intersecting_faces of every two parts and within each part where any meet, by pose and the two paths.
+
+    `of` keeps the pairs with one of these parts.
+    """
     faces = {path: part.indices for path in character.parts() if len((part := character.part(path)).indices)}
+    pairs = [pair for pair in combinations_with_replacement(faces, 2) if of is None or of.intersection(pair)]
 
     def met(pose: dict[str, Any]) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
         points = kata.evaluate(kata.pose(character, pose, mapping))
         box = {path: (points[path].min(0), points[path].max(0)) for path in faces}
         found = {}
-        for a, b in combinations_with_replacement(faces, 2):
+        for a, b in pairs:
             if (box[a][0] > box[b][1]).any() or (box[b][0] > box[a][1]).any():
                 continue
             other = () if a == b else (points[b], faces[b])

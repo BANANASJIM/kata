@@ -34,8 +34,8 @@ def face_character() -> kata.Character:
 Counts = dict[tuple[str, str, str, str], int]
 
 
-def counted(character: kata.Character, poses: list[dict[str, Any]]) -> Counts:
-    found = meetings(character, poses).items()
+def counted(character: kata.Character, poses: list[dict[str, Any]], moved: set[str]) -> Counts:
+    found = meetings(character, poses, of=moved).items()
     return {(pose, kind, a, b): len(rows) for (pose, a, b), hits in found for kind, rows in hits.items()}
 
 
@@ -373,7 +373,6 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     poses = resolved(character)
     poses += [{"name": f"morph.{name}", "morphs": binds} for name, binds in sorted(morphs.items())]
     assert "squat_120" in {pose["name"] for pose in poses}
-    baseline = counted(character, poses)
     knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
     assert knee.mapping == character.mapping
     moved = set(receipt["moved"])
@@ -403,7 +402,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
         )
     ]
     assert carried
-    after = counted(knee, poses)
+    baseline, after = (counted(side, poses, moved) for side in (character, knee))
     creases = gate(baseline, after, moved, poses, skin)
     print(file.stem, sum(baseline.values()), sum(after.values()), "flexion contacts", creases)  # noqa: T201
 
