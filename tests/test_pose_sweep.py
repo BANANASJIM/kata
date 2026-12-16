@@ -3,6 +3,7 @@
 import json
 import signal
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -296,8 +297,11 @@ def test_an_interrupt_stops_a_long_sweep(more: dict[str, Any]) -> None:
     poses = [{"name": str(i)} for i in range(2000)]
     timer = threading.Timer(0.5, signal.raise_signal, [signal.SIGINT])
     timer.start()
+    start = time.monotonic()
     with pytest.raises(KeyboardInterrupt):
         kata.pose_sweep(window(), [poses], size=PIXELS, **more)
+    # Left alone it draws 10,000 pictures. Python also raises once such a call returns.
+    assert time.monotonic() - start < 20
 
 
 def test_the_back_of_a_face_shows_and_culled_ones_come_first() -> None:
