@@ -4,7 +4,7 @@ use parry3d::shape::TriMesh;
 use robust::{Coord3D, orient3d};
 use serde::Serialize;
 
-pub struct Surface(TriMesh);
+pub struct Surface(pub(crate) TriMesh);
 
 type Point = Coord3D<f32>;
 
@@ -45,7 +45,7 @@ fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, t
         if !(edges(s).any(|edge| crosses(edge, t)) || edges(t).any(|edge| crosses(edge, s))) {
             continue;
         }
-        let shallow = depth(s, t).min(depth(t, s)) <= f64::from(touch);
+        let shallow = extent(s, t).min(extent(t, s)) <= f64::from(touch);
         if shallow {
             &mut hits.touching
         } else {
@@ -56,7 +56,14 @@ fn classify(a: &Surface, b: &Surface, pairs: impl Iterator<Item = (u32, u32)>, t
     hits
 }
 
-fn depth(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
+/// How far two crossing triangles reach through each other's planes, the shallower side.
+#[allow(clippy::cast_possible_truncation)]
+pub(crate) fn depth(a: &Surface, b: &Surface, pair: [u32; 2]) -> f32 {
+    let (s, t) = (corners(&a.0, pair[0]), corners(&b.0, pair[1]));
+    extent(s, t).min(extent(t, s)) as f32
+}
+
+fn extent(probe: [Point; 3], [a, b, c]: [Point; 3]) -> f64 {
     let along = |from: Point, to: Point| [to.x - from.x, to.y - from.y, to.z - from.z].map(f64::from);
     let (side, other) = (along(a, b), along(a, c));
     let area = [

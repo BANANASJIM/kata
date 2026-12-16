@@ -62,13 +62,40 @@ kata.render_video(ch, {"turntable": {}}, "around.mp4", camera=cam)
 - `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing. Reviews and comparisons list the same under `warnings`.
 - `image.color`, `image.depth`, `image.position`, `image.normal`, `image.id`, `image.linear` and `image.present` are its pixels as arrays.
 - A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
-- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan.
+- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan, every state at once in `pose_sweep`.
 - `recipe` says how to draw, whatever the camera: `hide` or `only` some parts, `lighting`, `shading`, `outline`, `msaa`, `shadows`, `highlight` and `present`. Reviews of depth, features, faces, hair and anatomy take it too, like `recipe={"hide": ["hair.*"]}`. `kata.default_recipe()` lists what applies unless told.
 
 ```sh
 kata view frame in.glb --direction='[30,-10]' --part=head.face > cam.json
 kata view render in.glb face.png --camera=cam.json  # the JSON printed has the camera, to change and pass back
 ```
+
+### Checking every combination of states
+
+Holes and poke-through often show only between the poses you looked at. Name the states and the views, and `pose_sweep` draws and measures every combination.
+
+```python
+bends = [{"name": f"bend {d}", "bones": {"forearm.L": {"axis": [0, 1, 0], "degrees": d}}} for d in (0, 45, 90)]
+weights = [{"name": f"puff {w}", "morphs": [{"part": "sleeve", "morph": "puff", "weight": w}]} for w in (0, 0.5, 1)]
+png, report = kata.pose_sweep(
+    ch,
+    [bends, weights],
+    views=[[0, 0], [45, 0], [135, 20]],
+    expect=[{"part": "arm.L", "show": "covered"}, {"part": "badge", "show": "seen", "when": ["bend 0"]}],
+    intended=[{"parts": ["sleeve", "cuff"]}],
+)
+worst = report["exposed"][0]["worst"]  # state, view, pixel, point and the layers there
+kata.pose_sweep_at(
+    ch, [bends, weights], report["views"][worst["view"]], [*worst["pixel"], 1, 1]
+)  # the same spot in every state
+```
+
+- The report lists `hole`, `exposed`, `hidden`, `inside` and `pierce`, worst first. Sightings of one place join into one item over states and views, but a place whose faces change much between poses can appear several times. Tiles in the picture follow the same order. It states facts. Which overlaps and gaps are wrong is yours to judge.
+- Any background with surface all around it is a `hole`, also the space between an arm and the body. `ends` tells them apart: near 1 surfaces stop at the gap, near 0 they curve away beside it. `ends_px` counts those that stop, which shows a tear opening into a wide gap.
+- Pass an item's `mark` in `intended` to leave out that finding. It holds for the place and size you saw, with the same states and `size`, so a worse or a new one comes back. Pass the first report's views again with its marks, `views=list(report["views"].values())`. `[yaw, pitch]` frames the character anew, so even a small edit elsewhere would bring many marked holes back. `{"parts": [...]}` accepts everything between a pair of parts, optionally with `kind` and `up_to`. `allowed_contacts` stored on the character silences `pierce` as in `check`.
+- `from` is `texture` where the base texture's alpha opens the view, and `geometry` otherwise. Shading never enters, so a wrong colour with nothing reported is in the texture or shader. Every face counts as drawn from both sides. `double_sided` on an `inside` item says whether the material asks for that.
+- Views are sampled at pixel centres. Repeat with `views=[kata.frame(ch, [45, 0], at=point, radius=0.03)]` around a suspicious place, and with states closer together, to find thinner gaps. `pierce` does not depend on the views. `at` and `radius` keep only the crossings in that sphere. `not_seen_from` names the sides that no view looked at.
+- An empty report is not proof. A tear that reaches the outline in a view is open background there and no `hole`, so add views that show it closed. Surfaces that meet exactly edge on edge are no `pierce`. The report repeats this under `unchecked`.
 
 ### Reading an edit and trying it on
 
@@ -571,6 +598,53 @@ pixi run python -m examples.sheets prepare fitted.glb design.json out/sheet
 # After drawing and marking the PNGs, e.g. "front": {"crown": [480, 141], "chin": [480, 279], "sole": [480, 1059]}
 pixi run python -m examples.sheets audit out/sheet
 ```
+
+## Build and refresh a part from your own code
+
+Pass any bind-space `Part` to `freeform`, including hand-picked triangles, attributes and skin weights.
+Use `sheets` when your algorithm produces grids. Here a change of sampling runs through the same recipe as a change to a part the algorithm reads.
+
+```python
+import numpy as np
+import kata
+
+
+def band(character, n, width):
+    center = character.part("head.face").positions.mean(axis=0)
+    a, y = np.meshgrid(np.arange(n) * 2 * np.pi / n, [width, 0])
+    rim = np.stack([np.sin(a), 0 * y, np.cos(a)], -1)
+    rest = center + 0.1 * rim + y[..., None] * [0, 1, 0]
+    return kata.sheets({"band": {"rows": rest, "closed": True, "states": {"expand": rest + 0.01 * rim}}})
+
+
+rig = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
+base = kata.head_surface(rig, "head.face")
+source = {"name": "band", "reads": ["head.face"], "params": {"n": 24, "width": 0.02}}
+path = "accessory.head"
+made = kata.freeform(base, path, band(base, **source["params"]), source=source, joint="head")
+print(made.receipt["charts"])
+patch = {"params": {"n": 48}}
+plan = kata.revise(made, path, "freeform#0", patch, dry_run=True)
+print(plan.receipt["requests"])
+candidate = kata.revise(made, path, "freeform#0", patch)
+builders = {"band": band}
+while candidate.receipt["requests"]:
+    job = candidate.receipt["requests"][0]
+    sample = builders[job["name"]](candidate, **job["params"])
+    candidate = kata.freeform(candidate, job["path"], sample)
+    print(candidate.receipt["orphans"], candidate.receipt["warnings"])
+sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
+```
+
+- `source` is optional. A native save stores the declared inputs, latest sample and later edits. Your script owns the code. To refresh an independent part, call `freeform` again on the same path.
+- Each receipt lists all outstanding `requests` in dependency order. Read the first job from the latest candidate each time. Return your algorithm's output before local edits. Kata replays those edits, so returning the edited mesh would apply them twice. Keep the previous character for undo.
+- `kata.recipe(character)["requests"]` resumes the same work after loading or changing an input with `with_part`. While a sample is `pending`, previews and exports use the prior geometry. Inspect `pending` in recipe, check, conform and review reports, or `warnings` on a render, load report or export receipt.
+- Pass `source` when changing an algorithm, its dependencies or parameters. If you submit a different mesh directly and omit its parameters, Kata keeps the last declaration and flags `params_unverified` on the step. A submission on the current candidate answers the pending request for that path, even if the result is unchanged. If an inherited sample matches the last one, the receipt reminds you to check its inputs.
+- Give each driven part one way to follow other parts. If your algorithm places it, list the supports in `source.reads` and return the placed shape. To have `edit_connection` place it, give a sample independent of the support and keep `reads=[]`. You can still name the generator, revise its parameters and attach other parts to its output.
+- To switch from a connection to a generator, use `kata.edit_connection(ch, path, {"detach": True})` before supplying reads. Detaching holds the current placement. The next sample with reads replaces that placement and keeps later hand edits. Pausing or freezing retains the connection. To switch back, submit an independent sample with empty reads before connecting. Each answer replaces the source sample before local edits.
+- `sheets` connects adjacent rows and columns, with down cross across facing out. UVs default to column and row fractions. A closed ring takes one extra UV per row at its seam. States are absolute positions in meters with matching shape. See `kata.spec("sheets")` for mirroring and winding.
+- Grids keep named face regions and stable IDs at shared sample fractions. Provide stable point and face IDs for arbitrary topology. Row numbers are usable only while topology stays the same. Unplaced edits appear in `orphans` and can return with their samples. Local skin edits require the original topology. Pruning or retargeting the rig remaps both saved samples and local weights to the new joint table.
+- Use part paths, joint names and expression names from `kata.default_standard()`. A standard joint created by `append_chains` gets a mapping if missing. A rigid `joint` is reused on refresh unless you supply weights. New morphs bind to like-named expressions. Edits to bindings made with `with_mapping` survive refresh. Assign a material on the Part and use `with_image` and `with_material` for textures and material data. Choose shading separately when rendering.
 
 ## Hair sheets and garment panels
 

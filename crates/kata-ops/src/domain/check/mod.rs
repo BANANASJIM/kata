@@ -1,4 +1,5 @@
 pub mod conform;
+mod sweep;
 pub mod triage;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Ty};
@@ -189,6 +190,7 @@ pub fn check(
         _ => earlier.as_ref(),
     };
     let mut report = run(tree, given)?;
+    (report.pending, report.warnings) = crate::recipe::pending::status(tree);
     if touch.is_none() {
         report
             .defaults
@@ -243,6 +245,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             Ok(crate::Out::Json(crate::STANDARD.to_owned()))
         }),
         crate::Op::new(CHECK, run_check),
+        crate::Op::new(sweep::POSE_SWEEP, sweep::run_sweep),
+        crate::Op::new(sweep::POSE_SWEEP_AT, sweep::run_at),
         crate::Op::new(DEFAULT_THRESHOLDS, |_| {
             Ok(crate::Out::Json(crate::THRESHOLDS.to_owned()))
         }),

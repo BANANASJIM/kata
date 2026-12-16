@@ -147,6 +147,7 @@ impl Study {
         for ((role, tree), fingerprint) in self.inputs.iter().zip(&self.originals) {
             let parts: Vec<_> = tree.parts.keys().filter(|p| self.plan.includes(p)).collect();
             inputs[role.name()] = json!({"fingerprint":fingerprint,"parts":parts});
+            crate::recipe::pending::report(tree, &mut inputs[role.name()]);
             if self.plan.subdivision.contains_key(role) {
                 inputs[role.name()]["evaluated_fingerprint"] = json!(crate::fingerprint(tree));
             }

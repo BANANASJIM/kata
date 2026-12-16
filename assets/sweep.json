@@ -1,0 +1,22 @@
+{
+  "size": [1024, 1024],
+  "views": [[0, 0], [45, 0], [90, 0], [-45, 0], [-90, 0]],
+  "shading": "flat",
+  "facing_min": 0.05,
+  "top": 6,
+  "layers": 4,
+  "stacks": 8,
+  "tile": 224,
+  "tile_min_px": 64,
+  "columns": 3,
+  "marker": 6,
+  "mark": [255, 0, 200],
+  "mark_slack": 0.01,
+  "mark_slack_mm": 0.1,
+  "pictures": 20000,
+  "unchecked": [
+    "a tear that reaches the outline in a view is no hole there; add views that show it closed",
+    "gaps thinner than a pixel; go closer with frame(character, direction, at=..., radius=...)",
+    "surfaces that meet exactly edge on edge are no pierce"
+  ]
+}

@@ -76,7 +76,7 @@ fn ensure_joints(tree: &mut PartTree, data: &Data, centers: [DVec3; 2]) -> Resul
     if !missing.is_empty() {
         let rig = tree.skeleton.as_mut().expect("head joint");
         let saved = rig.bind_reference.take();
-        append_chains(rig, head, &missing).map_err(input)?;
+        append_chains(rig, Some(head), &missing).map_err(input)?;
         rig.bind_reference = saved.map(|reference| {
             reference
                 .iter()

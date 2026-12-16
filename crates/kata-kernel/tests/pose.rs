@@ -107,6 +107,23 @@ fn morphs_apply_before_skinning() {
 }
 
 #[test]
+fn poses_on_top_of_each_other_turn_one_joint_in_order() {
+    let twist = Pose {
+        joints: BTreeMap::from([(
+            "elbow".into(),
+            Turn {
+                axis: [0.0, 0.0, 1.0],
+                degrees: 90.0,
+            },
+        )]),
+        ..Pose::default()
+    };
+    let posed = pose(&arm(), &bend(90.0).then(twist), None).expect("joints exist");
+    let expected = [[0.0, 1.0, 1.0], [1.0, 1.0, 1.0], [1.0, 1.1, 1.0]];
+    assert!(near(&evaluate(&posed)[&path("arm")], &expected));
+}
+
+#[test]
 fn carry_follows_a_joint_rigidly() {
     let rest = arm();
     let posed = pose(&rest, &bend(90.0), None).expect("joints exist");

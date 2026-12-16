@@ -1,11 +1,12 @@
 pub mod coupling;
 mod glide;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::Mat4;
 use kata_kernel::weights::merged_row;
 use kata_kernel::{matrix, world_matrices};
-use kata_model::{Mesh, PartTree, Relations, Skeleton};
+use kata_model::{Mesh, PartTree, Relations, Skeleton, SkinColumns, SkinRows};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -209,38 +210,68 @@ fn index(slot: usize) -> i32 {
     i32::try_from(slot).expect("joint counts fit u16")
 }
 
+fn remap(
+    joints: &SkinRows<u16>,
+    weights: &SkinRows<f32>,
+    into: &[Option<usize>],
+    stranded: &mut BTreeSet<usize>,
+) -> Result<SkinColumns, Error> {
+    if joints.width == 0
+        || joints.width != weights.width
+        || joints.values.len() != weights.values.len()
+        || !joints.values.len().is_multiple_of(joints.width)
+    {
+        return Err(Error("invalid joint and weight rows in saved skin".into()));
+    }
+    let mut rows = Vec::with_capacity(joints.len());
+    for (src, values) in joints.iter().zip(weights.iter()) {
+        let mut mapped = vec![0; joints.width];
+        for ((to, &joint), &weight) in mapped.iter_mut().zip(src).zip(values) {
+            match into.get(usize::from(joint)) {
+                Some(Some(new)) => *to = u16::try_from(*new).expect("joint counts fit u16"),
+                Some(None) if weight != 0.0 => {
+                    stranded.insert(usize::from(joint));
+                }
+                Some(None) => {}
+                None => return Err(Error(format!("saved skin refers to unknown joint index {joint}"))),
+            }
+        }
+        rows.push(merged_row(&mapped, values));
+    }
+    Ok(kata_model::skin_columns(rows, joints.width))
+}
+
+fn bind_mesh(mesh: &mut Mesh, into: &[Option<usize>], stranded: &mut BTreeSet<usize>) -> Result<(), Error> {
+    if let (Some(j), Some(w)) = (&mut mesh.joints, &mut mesh.weights) {
+        (*j, *w) = remap(j, w, into, stranded)?;
+    }
+    Ok(())
+}
+
 fn rebind(tree: &PartTree, skeleton: Skeleton, into: &[Option<usize>]) -> Result<PartTree, Error> {
     let mut stranded = BTreeSet::new();
-    let parts = tree
-        .parts
-        .iter()
-        .map(|(path, mesh)| {
-            let (Some(joints), Some(weights)) = (&mesh.joints, &mesh.weights) else {
-                return (path.clone(), mesh.clone());
-            };
-            let mut rows = Vec::with_capacity(joints.len());
-            for (src, values) in joints.iter().zip(weights.iter()) {
-                let mut mapped = vec![0; joints.width];
-                for ((to, &joint), &weight) in mapped.iter_mut().zip(src).zip(values) {
-                    match into[usize::from(joint)] {
-                        Some(new) => *to = u16::try_from(new).expect("joint counts fit u16"),
-                        None if weight != 0.0 => {
-                            stranded.insert(usize::from(joint));
-                        }
-                        None => {}
-                    }
-                }
-                rows.push(merged_row(&mapped, values));
+    let mut parts = tree.parts.clone();
+    for mesh in parts.values_mut() {
+        bind_mesh(mesh, into, &mut stranded)?;
+        for step in &mut mesh.recipe {
+            let patch = step.skin_override().map_err(Error)?;
+            let saved = [&step.before, &step.output]
+                .into_iter()
+                .flatten()
+                .any(|m| m.joints.is_some());
+            if !saved && patch.is_none() {
+                continue;
             }
-            let (new_joints, new_weights) = kata_model::skin_columns(rows, joints.width);
-            let mesh = Mesh {
-                joints: Some(new_joints),
-                weights: Some(new_weights),
-                ..mesh.clone()
-            };
-            (path.clone(), mesh)
-        })
-        .collect();
+            let step = Arc::make_mut(step);
+            for state in [&mut step.before, &mut step.output].into_iter().flatten() {
+                bind_mesh(Arc::make_mut(state), into, &mut stranded)?;
+            }
+            if let Some((j, w)) = patch {
+                let (j, w) = remap(&j, &w, into, &mut stranded)?;
+                step.set_skin_override(Some(&j), Some(&w));
+            }
+        }
+    }
     if !stranded.is_empty() {
         let names = tree.skeleton.as_ref().map_or(&[][..], |skeleton| &skeleton.names);
         let stranded: Vec<&String> = stranded.into_iter().map(|joint| &names[joint]).collect();

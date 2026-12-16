@@ -2,7 +2,7 @@
 use crate::Column;
 use std::ops::Index;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkinRows<T> {
     pub width: usize,
     pub values: Column<T>,
@@ -108,5 +108,24 @@ impl<'a, T: Clone> IntoIterator for &'a mut SkinRows<T> {
     type IntoIter = std::slice::ChunksExactMut<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.iter_mut()
+    }
+}
+
+impl crate::Step {
+    /// Local skin overrides use the same joint table as the visible mesh and saved samples.
+    pub fn skin_override(&self) -> Result<Option<SkinColumns>, String> {
+        let Some(value) = self.stash.get("skin") else {
+            return Ok(None);
+        };
+        if value == &serde_json::json!([null, null]) {
+            return Ok(None);
+        }
+        serde_json::from_value(value.clone())
+            .map(Some)
+            .map_err(|e| format!("saved skin: {e}"))
+    }
+
+    pub fn set_skin_override(&mut self, joints: Option<&SkinRows<u16>>, weights: Option<&SkinRows<f32>>) {
+        self.stash["skin"] = serde_json::json!([joints, weights]);
     }
 }

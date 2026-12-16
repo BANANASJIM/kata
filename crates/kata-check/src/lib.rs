@@ -66,6 +66,10 @@ pub enum Measure {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<SemanticPath>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     pub problems: usize,
     pub defaults: Vec<String>,
     pub inputs: Inputs,
@@ -424,6 +428,8 @@ pub fn check(
     let totals = totals(&findings, &issues);
     Ok(Report {
         schema: REPORT_SCHEMA,
+        pending: Vec::new(),
+        warnings: Vec::new(),
         problems: findings
             .iter()
             .filter(|finding| PROBLEMS.contains(&finding.kind))

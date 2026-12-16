@@ -1,7 +1,7 @@
 mod pose;
 use std::collections::BTreeMap;
 
-use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Skeleton, Ty};
+use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Skeleton, Ty, standard::standard};
 
 use crate::spec::{CHARACTER, op, param};
 use crate::{Edit, Error, Moves, Receipt, input};
@@ -130,7 +130,7 @@ pub const RETARGET: OpSpec = op(
 
 fn run_append(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let chains: Vec<Vec<(String, [f32; 3])>> = args.json("chains")?;
-    append_chains_edit(args.character("character")?, args.str("parent")?, &chains).map(crate::Out::edit)
+    append_chains_edit(args.character("character")?, args.str_opt("parent")?, &chains).map(crate::Out::edit)
 }
 
 fn run_refit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -158,10 +158,12 @@ fn run_retarget(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 pub const APPEND: OpSpec = op(
     "append_chains",
-    "Return a character with chains under a shared parent. Joint axes inherit the parent bind frame.",
+    "Return a character with chains under a shared parent. Joint axes inherit the parent bind frame. Without a \
+     parent each chain starts a new root on the model axes, also on a character with no skeleton yet. A joint \
+     with a standard name is mapped to that name unless another joint already is.",
     &[
         CHARACTER,
-        param("parent", "joint name").of(Ty::Str),
+        param("parent", "joint name, or None for new roots").of(Ty::Union(&[Ty::Str, Ty::Nothing])),
         param(
             "chains",
             "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI",
@@ -172,32 +174,63 @@ pub const APPEND: OpSpec = op(
         ]))))
         .unit("m"),
     ],
-    &["skeleton/*"],
+    &["skeleton/*", "mapping/bones"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"]);
 
-pub fn append_chains(tree: &PartTree, parent: &str, chains: &[Vec<(String, [f32; 3])>]) -> Result<PartTree, Error> {
+pub fn append_chains(
+    tree: &PartTree,
+    parent: Option<&str>,
+    chains: &[Vec<(String, [f32; 3])>],
+) -> Result<PartTree, Error> {
     let mut tree = tree.clone();
-    let rig = tree
-        .skeleton
-        .as_mut()
-        .ok_or_else(|| Error::Input("chains need a skeleton".into()))?;
-    let id = rig
-        .names
-        .iter()
-        .position(|name| name == parent)
-        .ok_or_else(|| Error::Input(format!("no parent joint {parent}")))?;
-    let id = u16::try_from(id).map_err(input)?;
+    let rig = tree.skeleton.get_or_insert_default();
+    let id = parent
+        .map(|parent| {
+            rig.index(parent)
+                .ok_or_else(|| Error::Input(format!("no parent joint {parent}")))
+        })
+        .transpose()?
+        .map(u16::try_from)
+        .transpose()
+        .map_err(input)?;
     kata_kernel::skeleton::append_chains(rig, id, chains).map_err(Error::Input)?;
+    for (name, _) in chains
+        .iter()
+        .flatten()
+        .filter(|(name, _)| standard().joint(name).is_some())
+    {
+        tree.mapping.bones.entry(name.clone()).or_insert_with(|| name.clone());
+    }
     Ok(tree)
 }
+
+// Keep aliases that still resolve to the intended joint. A pruned alias may now refer to an ancestor.
+fn remap_rigid<'a>(old: &PartTree, tree: &mut PartTree, target: impl Fn(&str) -> Option<&'a String>) {
+    for mesh in tree.parts.values_mut() {
+        if let Some(step) = mesh.recipe.first_mut().filter(|s| s.op == crate::recipe::FREEFORM)
+            && let Some(name) = step.params["joint"].as_str()
+        {
+            let joint = old.mapping.bones.get(name).map_or(name, String::as_str);
+            if let Some(to) = target(joint)
+                && tree.mapping.bones.get(name).map_or(name, String::as_str) != to
+            {
+                std::sync::Arc::make_mut(step).params["joint"] = serde_json::json!(to);
+            }
+        }
+    }
+}
+
 pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
-    kata_rig::prune(tree, keep).map_err(input)
+    let (mut pruned, moves) = kata_rig::prune(tree, keep).map_err(input)?;
+    remap_rigid(tree, &mut pruned, |name| moves.get(name)?.as_ref());
+    Ok((pruned, moves))
 }
 
 pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
-    let renamed = kata_rig::rename(tree, names).map_err(input)?;
+    let mut renamed = kata_rig::rename(tree, names).map_err(input)?;
+    remap_rigid(tree, &mut renamed, |name| names.get(name));
     renamed
         .skeleton
         .as_ref()
@@ -213,8 +246,11 @@ pub fn retarget(
     joints: Option<&BTreeMap<String, String>>,
 ) -> Result<(PartTree, Moves), Error> {
     skeleton.validate().map_err(input)?;
-    kata_rig::retarget(tree, skeleton, joints).map_err(input)
+    let (mut retargeted, moves) = kata_rig::retarget(tree, skeleton, joints).map_err(input)?;
+    remap_rigid(tree, &mut retargeted, |name| moves.get(name)?.as_ref());
+    Ok((retargeted, moves))
 }
+
 fn moved(op: &'static str, tree: &PartTree, (edited, moves): (PartTree, Moves), lost: &str) -> Edit {
     let mut receipt = Receipt::new(op, tree, &edited);
     receipt.warnings.extend(
@@ -265,7 +301,11 @@ pub fn rename_joints_edit(tree: &PartTree, names: &BTreeMap<String, String>) -> 
     Ok(Receipt::new("rename_joints", tree, &renamed).into_edit(renamed))
 }
 
-pub fn append_chains_edit(tree: &PartTree, parent: &str, chains: &[Vec<(String, [f32; 3])>]) -> Result<Edit, Error> {
+pub fn append_chains_edit(
+    tree: &PartTree,
+    parent: Option<&str>,
+    chains: &[Vec<(String, [f32; 3])>],
+) -> Result<Edit, Error> {
     let appended = append_chains(tree, parent, chains)?;
     Ok(Receipt::new("append_chains", tree, &appended).into_edit(appended))
 }

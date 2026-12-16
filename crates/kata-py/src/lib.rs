@@ -9,7 +9,7 @@ use kata_model::{Anchor, Attribute, Carry, Column, Image, Material, Mesh, PartTr
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyKeyboardInterrupt, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde_json::json;
@@ -45,6 +45,7 @@ fn error(error: Error) -> PyErr {
         error @ Error::Gltf(_) => PyValueError::new_err(error.to_string()),
         error @ Error::Io { .. } => PyOSError::new_err(error.to_string()),
         Error::Render(message) | Error::Bundled(message) => PyRuntimeError::new_err(message),
+        error @ Error::Stopped => PyKeyboardInterrupt::new_err(error.to_string()),
     }
 }
 
@@ -829,6 +830,7 @@ impl Character {
 
 #[pyclass(frozen, module = "kata", get_all)]
 struct Report {
+    warnings: Vec<String>,
     defaults: Vec<String>,
     losses: Vec<String>,
     texture_manifest: Py<PyAny>,
@@ -838,7 +840,10 @@ struct Report {
 #[pymethods]
 impl Report {
     fn __repr__(&self) -> String {
-        format!("Report(defaults={:?}, losses={:?})", self.defaults, self.losses)
+        format!(
+            "Report(defaults={:?}, losses={:?}, warnings={:?})",
+            self.defaults, self.losses, self.warnings
+        )
     }
 }
 
@@ -1101,6 +1106,11 @@ impl Render {
 
 #[pymethods]
 impl Render {
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.frame.render.warnings.clone()
+    }
+
     #[getter]
     const fn size(&self) -> [u32; 2] {
         self.frame.render.size
@@ -1648,6 +1658,7 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
         Out::Report(report) => Bound::new(
             py,
             Report {
+                warnings: report.warnings,
                 defaults: report.defaults,
                 losses: report.losses,
                 texture_manifest: to_python(py, &kata_model::compact(serde_json::json!(report.texture_manifest)))?
@@ -1717,6 +1728,7 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
 #[pyo3(name = "_kata")]
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
+    kata_ops::stop_when(|| Python::attach(|py| py.check_signals().is_err()));
     let flush = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| {
         kata_ops::board::flush();
         kata_record::flush();
