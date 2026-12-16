@@ -18,12 +18,11 @@ mod visibility;
 pub use attach::{attach, clearance, follow};
 pub use strip::profile;
 
-use std::collections::BTreeMap;
-
 use glam::Vec3;
 use kata_garment::Pattern;
 use kata_garment::fit::{self, Contact, Solve};
 use kata_kernel::{Pose, surface};
+use kata_lib::blend::Joints;
 use kata_lib::panels::sheet_normals;
 use kata_lib::section::section;
 use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, SemanticPath, Ty};
@@ -58,8 +57,8 @@ pub const SECTION: OpSpec = op(
 
 pub const PANELS: OpSpec = op(
     "surface_panels",
-    "Build one Part from named grids of 3D points, in any number of states, with face regions, UV islands, seams \
-     and optional lining. Receipt charts {start, rows, columns} locate each grid in positions and morphs.",
+    "Build a custom mesh from your own grids of 3D points, in any number of states, as one Part with face regions, \
+     UV islands, seams and optional lining. Receipt charts {start, rows, columns} locate each grid in positions and morphs.",
     &[
         CHARACTER,
         PATH,
@@ -71,12 +70,14 @@ pub const PANELS: OpSpec = op(
              across faces out, flip turns it in. states {NAME: points [R,C,3]} gives the same grid elsewhere. \
              Each becomes a morph with normals and an expression of that name on this part. Panels without it hold still. closed joins \
              the last column to the first. mirror negates X and keeps faces out and UVs as given. joint binds a panel \
-             to a joint name or a {from, to, amount} mix of two, amount a scalar or flat list per point given. \
-             Samples within 0.1 um in every state share one point ID and normal, and stay split where only some \
+             to a joint, by its name or the standard name mapped to it, or to a {from, to, amount} mix of two. amount \
+             is a scalar or a flat list. Without body weights or blend, give every panel a joint or none. \
+             Samples within 1 um of each other in every state share one point ID and normal, and stay split where only some \
              states touch. Optional columns resamples each polyline at equal arc intervals, or sets band \
              resolution (default 2). Band projects centers and samples on body by winding, width and offset \
              scalar or per center. Optional uvs (V down the image) and normals hold a vector per point, as a grid \
-             or flat. UVs of a closed panel may add a last column for the seam. Each seam is \
+             or flat. uvs, normals and amount count the points after columns. UVs that run around a closed panel \
+             need one more column, where the image ends at the seam. Each seam is \
              two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
              counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
              adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
@@ -116,19 +117,36 @@ pub fn surface_panels(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
         return Err(Error::Input("use a separate path for the attachment surface".into()));
     }
     let body = pattern.body.as_ref().map(|p| part(tree, p.as_str())).transpose()?;
-    let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
     let (mesh, charts) =
-        kata_garment::panels(body, names, &pattern).map_err(|e| Error::Input(format!("{path}: {e}")))?;
-    let mut base = attached(tree.clone(), &target, pattern.body.as_ref());
-    drive(&mut base.mapping.expressions, &target, &mesh);
-    let edited = generated(base, target, mesh, &PANELS, &pattern)?;
-    Ok(generation_receipt(PANELS.name, tree, &edited, path, "pattern", raw)?
-        .with("charts", charts)
-        .into_edit(edited))
+        kata_garment::panels(body, Joints::of(tree), &pattern).map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    let base = attached(tree.clone(), &target, pattern.body.as_ref());
+    let loose = mesh.weights.is_none() && tree.skeleton.is_some();
+    let mut edited = generated(base, target.clone(), mesh, &PANELS, &pattern)?;
+    drive(&mut edited, &target);
+    let mut receipt = generation_receipt(PANELS.name, tree, &edited, path, "pattern", raw)?.with("charts", charts);
+    if loose {
+        receipt.warnings.push(format!(
+            "{path} follows no joint and stays behind when the character moves. Give its panels a joint or a skinned body"
+        ));
+    }
+    let later = tree
+        .parts
+        .get(&target)
+        .map_or(&[][..], |old| old.recipe.get(1..).unwrap_or_default());
+    if !later.is_empty() {
+        let steps: Vec<_> = (1..).zip(later).map(|(index, step)| step.name(index)).collect();
+        receipt.warnings.push(format!(
+            "{path}: replaced a part with later steps {}. Use revise to change the pattern and keep them",
+            steps.join(", ")
+        ));
+    }
+    Ok(receipt.into_edit(edited))
 }
 
 /// Each morph answers to the expression of its name. Binds to morphs the part no longer has go.
-fn drive(expressions: &mut BTreeMap<String, Vec<MorphBind>>, part: &SemanticPath, mesh: &Mesh) {
+fn drive(tree: &mut PartTree, part: &SemanticPath) {
+    let PartTree { parts, mapping, .. } = tree;
+    let (mesh, expressions) = (&parts[part], &mut mapping.expressions);
     let local = |bind: &MorphBind| bind.part == *part;
     expressions.retain(|_, binds| {
         let empty = binds.is_empty();
@@ -392,7 +410,11 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         patch::generator(patch::BLEND.name),
         crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
             .start()
-            .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
+            .attaches("/pattern/body")
+            .apply(|tree, path, _| {
+                drive(tree, path);
+                Ok(None)
+            }),
     ],
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),

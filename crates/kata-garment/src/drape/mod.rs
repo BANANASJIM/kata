@@ -17,7 +17,7 @@ pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_m
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
-use kata_lib::blend::Blend;
+use kata_lib::blend::{Blend, Joints};
 use kata_lib::panels::station::{self, Grid, Station, Wall};
 use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
@@ -551,7 +551,7 @@ impl Draft {
         })
     }
 
-    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, names: &[String]) -> Result<Mesh, String> {
+    fn render(&self, a: &Assembly, xyz: &[Vec3], body: Option<&Mesh>, joints: Joints<'_>) -> Result<Mesh, String> {
         if self.panels.is_empty() {
             return Err("give at least one named panel".into());
         }
@@ -594,7 +594,7 @@ impl Draft {
         crate::bind(
             &mut mesh,
             body.zip(surface.as_ref()),
-            names,
+            joints,
             &[],
             self.blend.as_ref(),
             count,

@@ -85,7 +85,7 @@ impl Fit {
         crate::bind(
             &mut mesh,
             Some((body, &colliders[0].projector)),
-            &[],
+            kata_lib::blend::Joints::of(tree),
             &[],
             None,
             count,

@@ -83,7 +83,28 @@ pub fn overrides(args: &Args<'_>) -> Result<crate::Overrides, Error> {
 }
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
     let mut reader = serde_json::Deserializer::from_str(text);
-    let value = serde_path_to_error::deserialize(&mut reader).map_err(|error| field_error(what, &error))?;
+    let value = serde_path_to_error::deserialize(&mut reader).map_err(|error| {
+        let (line, column) = (error.inner().line(), error.inner().column());
+        let rest = text
+            .lines()
+            .nth(line.saturating_sub(1))
+            .and_then(|line| line.get(column.saturating_sub(1)..));
+        // Python writes these where JSON has no number.
+        let word = ["NaN", "Infinity"]
+            .into_iter()
+            .find(|word| rest.is_some_and(|rest| rest.starts_with(word)));
+        if let Some(word) = word {
+            return Error::Problem(Box::new(crate::Problem {
+                message: format!(
+                    "{what}: {} is {}; give finite numbers",
+                    error.path(),
+                    word.to_lowercase()
+                ),
+                ..field_error(what, &error).problem()
+            }));
+        }
+        field_error(what, &error)
+    })?;
     reader.end().map_err(|error| Error::Input(format!("{what}: {error}")))?;
     Ok(value)
 }

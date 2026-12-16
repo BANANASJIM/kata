@@ -1,5 +1,6 @@
 """Grids an agent computes itself, in several states, as one part."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -174,3 +175,129 @@ def test_seams_join_in_every_state_and_grids_must_match() -> None:
     panels["a"]["states"] = {"up": right[:1]}
     with pytest.raises(ValueError, match="a: state up: give one point for each point of rows"):
         build(panels)
+
+
+def revised(character: kata.Character, panel: dict[str, Any], name: str = "a") -> kata.Edit:
+    return kata.revise(character, "cloth", "surface_panels#0", {"pattern": {"panels": {name: panel}}})
+
+
+def test_revise_matches_a_fresh_call_and_keeps_hand_edits(tmp_path: Path) -> None:
+    ring = {"rows": tube(0.03).tolist(), "states": {"wide": tube(0.06).tolist()}, "closed": True}
+    other = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], morphs={"grin": kata.Morph(np.ones((3, 3)))})
+    base = kata.Character().with_part("face", other)
+    base = base.with_mapping({"bones": {}, "expressions": {"happy": [{"part": "face", "morph": "grin", "weight": 1}]}})
+    made = kata.surface_panels(base, "cloth", {"panels": {"a": ring}}).value
+    part = made.part("cloth")
+    points = part.positions.copy()
+    points[3] += [0, 0.01, 0]
+    edited = made.with_part("cloth", part.replace(positions=points))
+    states = {"wide": None, "happy": tube(0.05).tolist(), "tall": tube(0.04).tolist()}
+    changed = revised(edited, {"states": states})
+    assert changed.receipt.warnings == []
+    kept = {name: grid for name, grid in states.items() if grid}
+    fresh = kata.surface_panels(base, "cloth", {"panels": {"a": {**ring, "states": kept}}})
+    assert changed.mapping == fresh.mapping
+    assert set(changed.mapping["expressions"]) == {"happy", "tall"}
+    assert [bind["part"] for bind in changed.mapping["expressions"]["happy"]] == ["face", "cloth"]
+    moved = changed.part("cloth").positions - fresh.part("cloth").positions
+    np.testing.assert_allclose(moved[3], [0, 0.01, 0], atol=1e-6)
+    np.testing.assert_allclose(np.delete(moved, 3, 0), 0, atol=1e-7)
+    happy = kata.pose(changed, {"name": "happy", "expressions": {"happy": 1}})
+    assert not np.array_equal(happy.part("cloth").positions, changed.part("cloth").positions)
+    (tmp_path / "out.glb").write_bytes(kata.export(changed, "gltf")[0])
+    undone = revised(changed, {"states": {"wide": ring["states"]["wide"], "happy": None, "tall": None}})
+    assert undone.mapping == edited.mapping
+    again = kata.surface_panels(edited, "cloth", {"panels": {"a": ring}})
+    assert any("edit#1" in warning and "revise" in warning for warning in again.receipt.warnings)
+
+
+def test_merging_goes_by_distance_wherever_points_fall() -> None:
+    def strip(gap: float, offset: float) -> Grid:
+        return np.array([[[x + offset, y, z] for x, z in ((0, 0), (0.1, 0), (0.1, 0.1), (gap, 0))] for y in (0.1, 0)])
+
+    for offset in np.arange(0, 2e-6, 1.7e-7):
+        for rest, state, points in ((4e-7, 4e-7, 6), (4e-7, 4e-6, 8), (4e-6, 4e-7, 8)):
+            part = build({"a": {"rows": strip(rest, offset), "states": {"s": strip(state, 2 * offset)}}})
+            assert len(np.unique(part.point_ids)) == points
+    # Neighbours under 1 um apart must not chain a whole taper into one point.
+    x, y = np.meshgrid(np.linspace(0, 1, 13), np.linspace(0, 0.1, 5))
+    taper = np.stack([x * (8e-6 + y), 1 - y, 0 * x], -1)
+    part = build({"a": {"rows": taper}})
+    np.testing.assert_allclose(part.positions, taper.reshape(-1, 3), atol=1.1e-6)
+    assert len(np.unique(part.point_ids[:13])) >= 6
+    for start in np.linspace(0, 6, 20, dtype=np.float32):
+        a, y = np.meshgrid(start + np.linspace(0, 2 * np.pi, 13, dtype=np.float32), LEVELS.astype(np.float32))
+        ring = np.stack([np.float32(0.03) * np.sin(a) + np.float32(0.055), 1.5 - y, np.float32(0.03) * np.cos(a)], -1)
+        part = build({"a": {"rows": ring}})
+        np.testing.assert_array_equal(part.point_ids[::13], part.point_ids[12::13])
+        np.testing.assert_array_equal(normals(part)[::13], normals(part)[12::13])
+
+
+def test_every_panel_follows_something_or_says_so() -> None:
+    ring = {"rows": tube(0.03), "closed": True}
+    with pytest.raises(ValueError, match="cloth: b, c: give a joint, as other panels have one, or a skinned body"):
+        build({"a": {**ring, "joint": "head"}, "b": ring, "c": ring})
+    part = build({"a": {**ring, "joint": "head"}, "b": ring}, body="body")
+    assert part.weights is not None
+    np.testing.assert_allclose(part.weights.sum(1), 1, atol=1e-6)
+    loose = kata.surface_panels(sample(), "cloth", {"panels": {"a": ring}})
+    assert any("follows no joint" in warning for warning in loose.receipt.warnings)
+    assert kata.surface_panels(kata.Character(), "cloth", {"panels": {"a": ring}}).receipt.warnings == []
+
+
+def test_joints_resolve_through_the_mapping_or_are_listed() -> None:
+    ring = {"rows": tube(0.03), "closed": True}
+    rig = kata.append_chains(kata.Character(), None, [[("root", [0, 1, 0]), ("J_Head", [0, 1.5, 0])]])
+    base = rig.with_mapping({"bones": {"head": "J_Head"}, "expressions": {}})
+    made = [
+        kata.surface_panels(base, "cloth", {"panels": {"a": {**ring, "joint": name}}}).part("cloth")
+        for name in ("head", "J_Head")
+    ]
+    for part in made:
+        assert part.joints is not None
+        assert set(part.joints[:, 0]) == {1}
+    with pytest.raises(ValueError, match="a: joint: no joint neck; joints: root, J_Head"):
+        kata.surface_panels(base, "cloth", {"panels": {"a": {**ring, "joint": "neck"}}})
+
+
+def test_ring_uvs_need_a_seam_only_when_they_run_around() -> None:
+    ring = {"rows": tube(0.03), "closed": True}
+    around = np.stack(np.meshgrid(np.arange(13) / 12, LEVELS * 10), -1)
+    with pytest.raises(ValueError, match=r"a: uvs jump back where the ring closes.* Give 13 columns"):
+        build({"a": {**ring, "uvs": around[:, :12]}})
+    part = build({"a": {**ring, "uvs": around}})
+    assert part.uvs is not None
+    assert part.uvs[12, 0] == 1
+    circled = 0.5 + 0.4 * np.stack([np.sin(TURN), np.cos(TURN)], -1) * (1 - LEVELS[:, None, None] * 10)
+    part = build({"a": {**ring, "uvs": circled}})
+    assert part.uvs is not None
+    np.testing.assert_array_equal(part.uvs[::13], part.uvs[12::13])
+
+
+def test_amounts_count_the_points_after_columns() -> None:
+    ring = {"rows": tube(0.03), "closed": True, "columns": 6}
+    mix = {"from": "spine", "to": "head", "amount": np.repeat([0, 0, 1, 1], 6)}
+    part = build({"a": {**ring, "joint": mix}})
+    assert part.joints is not None
+    assert [int(joint) for joint in part.joints[::7, 0]] == [*[part.joints[0, 0]] * 2, *[part.joints[-1, 0]] * 2]
+    with pytest.raises(ValueError, match="a: joint: amount has 48 samples; give one number or 24 samples"):
+        build({"a": {**ring, "joint": {**mix, "amount": np.zeros(48)}}})
+    assert (
+        "count the points after columns"
+        in kata.spec("surface_panels")["input_schema"]["properties"]["pattern"]["description"]
+    )
+
+
+@pytest.mark.parametrize(("value", "word"), [(np.nan, "nan"), (np.inf, "infinity"), (-np.inf, "infinity")])
+def test_numbers_that_are_not_finite_are_located(value: float, word: str) -> None:
+    rows = tube(0.03)
+    rows[3, 4, 1] = value
+    place = re.escape(f"pattern: panels.a.rows[3][4][1] is {word}; give finite numbers")
+    with pytest.raises(kata.KataError, match=place) as raised:
+        build({"a": {"rows": rows}})
+    assert raised.value.target == "pattern.panels.a.rows[3][4][1]"
+
+
+def test_the_one_line_summary_answers_a_search() -> None:
+    line = kata.spec()["ops"]["surface_panels"]
+    assert all(word in line for word in ("mesh", "own", "custom", "grids", "states"))

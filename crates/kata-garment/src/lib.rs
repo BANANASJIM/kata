@@ -5,13 +5,15 @@ pub mod seat;
 use glam::Vec3;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{self, interpolate};
-use kata_lib::blend::{Blend, Driver, Sample};
+use kata_lib::blend::{Blend, Joints, Sample};
 use kata_lib::panels::{Boundary, Layout, Panel, sheets};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
 use kata_model::{Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+
+type Influences = Vec<(u16, f32)>;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,7 +70,7 @@ fn fit(shell: &Shell, surface: &Projector, i: usize) -> Result<Vec<[f32; 3]>, St
     Ok(points)
 }
 
-pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String> {
+pub fn loft(body: &Mesh, joints: Joints<'_>, shell: &Shell) -> Result<Mesh, String> {
     let rows = shell.rows.len();
     if rows < 2 {
         return Err("a loft needs at least two rows".into());
@@ -94,7 +96,7 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
     bind(
         &mut mesh,
         Some((body, &surface)),
-        names,
+        joints,
         &[],
         shell.blend.as_ref(),
         rows * columns,
@@ -120,7 +122,7 @@ pub struct Pattern {
     pub material: Option<String>,
 }
 
-pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Result<(Mesh, Layout), String> {
+pub fn panels(body: Option<&Mesh>, joints: Joints<'_>, pattern: &Pattern) -> Result<(Mesh, Layout), String> {
     if body.is_none() && pattern.region.is_some() {
         return Err("a region needs a body".into());
     }
@@ -132,6 +134,16 @@ pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Resul
         pattern.thickness,
         pattern.hair,
     )?;
+    let skinned = body.is_some_and(|b| b.weights.is_some()) || pattern.blend.is_some();
+    let loose: Vec<_> = (pattern.panels.iter().filter(|(_, panel)| panel.joint.is_none()))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !skinned && !loose.is_empty() && loose.len() < pattern.panels.len() {
+        return Err(format!(
+            "{}: give a joint, as other panels have one, or a skinned body to take weights from",
+            loose.join(", ")
+        ));
+    }
     mesh.layer = pattern.layer;
     mesh.material.clone_from(&pattern.material);
     let count = mesh.positions.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
@@ -142,14 +154,11 @@ pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Resul
         .enumerate()
         .map(|(i, &id)| *first.entry(id).or_insert(i))
         .collect();
-    let own: Vec<_> = layout
-        .iter()
-        .flat_map(|(name, chart)| (0..chart.rows * chart.columns).map(|i| pattern.panels[name].driver(chart, i)))
-        .collect();
+    let own = driven(&mesh, joints, &pattern.panels, &layout)?;
     bind(
         &mut mesh,
         body.zip(surface.as_ref()),
-        names,
+        joints,
         &own,
         pattern.blend.as_ref(),
         count,
@@ -158,11 +167,39 @@ pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Resul
     Ok((mesh, layout))
 }
 
+/// The weights of each front sample whose panel names its own joint.
+fn driven(
+    mesh: &Mesh,
+    joints: Joints<'_>,
+    panels: &BTreeMap<SemanticPath, Panel>,
+    layout: &Layout,
+) -> Result<Vec<Option<Influences>>, String> {
+    let mut own = Vec::new();
+    for (name, chart) in layout {
+        let panel = &panels[name];
+        for i in 0..chart.rows * chart.columns {
+            let (index, count) = panel.place(chart, i);
+            let sample = Sample {
+                joints,
+                position: mesh.positions[chart.start + i],
+                index,
+                count,
+            };
+            let weights = panel.joint.as_ref().map(|driver| {
+                let mut weights = Vec::new();
+                driver.add(&sample, 1.0, &mut weights).map(|()| weights)
+            });
+            own.push(weights.transpose().map_err(|e| format!("{name}: joint: {e}"))?);
+        }
+    }
+    Ok(own)
+}
+
 fn bind(
     mesh: &mut Mesh,
     target: Option<(&Mesh, &Projector)>,
-    names: &[String],
-    own: &[Option<(&Driver, usize, usize)>],
+    joints: Joints<'_>,
+    own: &[Option<Influences>],
     blend: Option<&Blend>,
     count: usize,
     index: impl Fn(usize) -> usize,
@@ -180,18 +217,8 @@ fn bind(
     if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() || own.iter().any(Option::is_some) {
         let mut skin = Vec::with_capacity(mesh.positions.len());
         for (i, &point) in mesh.positions.iter().enumerate() {
-            let sample = |index, count| Sample {
-                names,
-                position: point,
-                index,
-                count,
-            };
-            let mut influences = if let Some((driver, index, count)) = own.get(i % count).copied().flatten() {
-                let mut weights = Vec::new();
-                driver
-                    .add(&sample(index, count), 1.0, &mut weights)
-                    .map_err(|e| format!("vertex {i}: {e}"))?;
-                weights
+            let mut influences = if let Some(Some(weights)) = own.get(i % count) {
+                weights.clone()
             } else if let Some((body, _)) = target
                 && body.weights.is_some()
             {
@@ -200,8 +227,14 @@ fn bind(
                 Vec::new()
             };
             if let Some(blend) = blend {
+                let sample = Sample {
+                    joints,
+                    position: point,
+                    index: index(i),
+                    count,
+                };
                 blend
-                    .apply(&sample(index(i), count), &mut influences)
+                    .apply(&sample, &mut influences)
                     .map_err(|e| format!("vertex {i}: {e}"))?;
             }
             skin.push(weights::normalized(influences.into_iter()));

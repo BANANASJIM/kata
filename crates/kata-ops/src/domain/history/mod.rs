@@ -62,7 +62,7 @@ pub const REVISE: OpSpec = op(
             .keyword()
             .or("False"),
     ],
-    &["<path>/*", "<parts reading path>/*"],
+    &["<path>/*", "<parts reading path>/*", "mapping/expressions"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "unknown_name"])

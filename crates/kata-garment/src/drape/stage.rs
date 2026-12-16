@@ -1,5 +1,6 @@
 //! Preview the loose assembly, then weld and solve under the same local boundary.
 use super::{Assembly, Collider, Draft, Mesh, Named, Offsets, Region, Vec3, guide, solve};
+use kata_lib::blend::Joints;
 use std::collections::HashMap;
 
 pub struct Built {
@@ -80,7 +81,7 @@ impl Assembly {
         &mut self,
         draft: &Draft,
         body: Option<&Mesh>,
-        names: &[String],
+        joints: Joints<'_>,
         colliders: &[Collider],
         region: Option<&Region>,
     ) -> Result<Built, String> {
@@ -151,7 +152,7 @@ impl Assembly {
             xyz[*i] = (xyz[*i].as_dvec3() + glam::DVec3::from(*delta)).as_vec3();
         }
         boundary.hold(&mut xyz);
-        let mesh = draft.render(self, &xyz, body, names)?;
+        let mesh = draft.render(self, &xyz, body, joints)?;
         Ok(Built {
             mesh,
             last_step_m,

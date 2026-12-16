@@ -92,8 +92,8 @@ pub fn garment_shell(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, E
 
 fn shell(tree: &PartTree, path: &str, shell: &kata_garment::Shell) -> Result<PartTree, Error> {
     let body = part(tree, shell.body.as_str())?;
-    let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
-    let mesh = kata_garment::loft(body, names, shell).map_err(|e| Error::Input(format!("{path}: {e}")))?;
+    let mesh = kata_garment::loft(body, kata_lib::blend::Joints::of(tree), shell)
+        .map_err(|e| Error::Input(format!("{path}: {e}")))?;
     let path = parse(path)?;
     generated(
         attached(tree.clone(), &path, Some(&shell.body)),

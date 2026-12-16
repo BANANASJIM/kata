@@ -301,7 +301,7 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
     sample_part = kata.garment_shell(ch, "panel", resolved).part("panel")
     assert sample_part.joints is not None
     np.testing.assert_array_equal(sample_part.joints[:, 0], [0, 2, 0, 2])
-    with pytest.raises(ValueError, match="no blend joint"):
+    with pytest.raises(ValueError, match="no joint"):
         kata.garment_shell(ch, "panel", {**params, "blend": {"target": "missing", "amount": 1}})
 
 

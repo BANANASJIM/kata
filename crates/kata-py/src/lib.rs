@@ -940,7 +940,6 @@ fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
-    kwargs.set_item("allow_nan", false)?;
     py.import("json")?
         .call_method("dumps", (value,), Some(&kwargs))
         .map_err(|raised| {

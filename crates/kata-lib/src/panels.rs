@@ -201,6 +201,20 @@ fn close<T: Copy>(flat: &[T], columns: usize) -> Vec<T> {
         .collect()
 }
 
+/// How much longer than any other step the closing step of a ring's UVs may be.
+const CLOSING: f32 = 1.5;
+/// UV steps below this are rounding.
+const TEXEL: f32 = 1e-4;
+
+/// Whether UVs run along the ring and jump back over its last edge. UVs that circle around a point do not.
+fn returns(uvs: &[[f32; 2]], columns: usize) -> bool {
+    let step = |a: [f32; 2], b: [f32; 2]| Vec2::from(a).distance(b.into());
+    uvs.chunks(columns).any(|row| {
+        let widest = row.windows(2).map(|w| step(w[0], w[1])).fold(0.0, f32::max);
+        step(row[columns - 1], row[0]) > CLOSING.mul_add(widest, TEXEL)
+    })
+}
+
 impl Band {
     fn rows(&self, surface: &Projector, columns: u16) -> Result<Vec<Vec<Point>>, String> {
         let n = self.points.len();
@@ -297,6 +311,12 @@ impl Panel {
         }
         let columns = rows[0].len();
         if let Some(uvs) = &self.uvs {
+            if self.closed && uvs.len() == rows.len() * (columns - 1) && returns(uvs, columns - 1) {
+                return Err(format!(
+                    "uvs jump back where the ring closes, which squeezes the image into one column. Give \
+                     {columns} columns, the last for the seam"
+                ));
+            }
             strip.uvs[start..].copy_from_slice(&self.samples("UVs", uvs, rows.len(), columns)?);
         }
         if self.mirror {
@@ -329,12 +349,12 @@ impl Panel {
         Ok(given.to_vec())
     }
 
-    /// The panel's own joint weights, with the place of a chart sample among the samples given.
+    /// The place of a chart sample among the panel's points, without the repeated seam, and their count.
     #[must_use]
-    pub fn driver(&self, chart: &Chart, sample: usize) -> Option<(&Driver, usize, usize)> {
-        let width = chart.columns - usize::from(self.closed);
+    pub const fn place(&self, chart: &Chart, sample: usize) -> (usize, usize) {
+        let width = chart.columns - self.closed as usize;
         let (row, column) = (sample / chart.columns, sample % chart.columns % width);
-        Some((self.joint.as_ref()?, row * width + column, chart.rows * width))
+        (row * width + column, chart.rows * width)
     }
 }
 

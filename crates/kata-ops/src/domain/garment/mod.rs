@@ -143,10 +143,15 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         return Err(input("use a separate body path"));
     }
     let body = draft.body.as_ref().map(|id| part(tree, id.as_str())).transpose()?;
-    let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
     let mut assembly = draft.assemble().map_err(input)?;
     let mut built = assembly
-        .drape(&draft, body, names, &colliders(tree, path, &draft.contacts)?, region)
+        .drape(
+            &draft,
+            body,
+            kata_lib::blend::Joints::of(tree),
+            &colliders(tree, path, &draft.contacts)?,
+            region,
+        )
         .map_err(input)?;
     if op.name == EDIT.name && draft.body.is_none() && draft.blend.is_none() {
         let before = part(tree, path)?;

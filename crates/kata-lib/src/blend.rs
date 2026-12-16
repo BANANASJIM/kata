@@ -1,5 +1,8 @@
 //! Joint weights from names and per-vertex amounts.
+use std::collections::BTreeMap;
+
 use crate::strip::Profile;
+use kata_model::PartTree;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -43,8 +46,35 @@ pub enum Axis {
     Z,
 }
 
+/// A character's joints, found by standard name through the mapping, then by their own name.
+#[derive(Clone, Copy)]
+pub struct Joints<'a> {
+    names: &'a [String],
+    bones: &'a BTreeMap<String, String>,
+}
+
+impl<'a> Joints<'a> {
+    #[must_use]
+    pub fn of(tree: &'a PartTree) -> Self {
+        Self {
+            names: tree.skeleton.as_ref().map_or(&[], |skeleton| &skeleton.names),
+            bones: &tree.mapping.bones,
+        }
+    }
+
+    fn find(&self, name: &str) -> Result<u16, String> {
+        let own = self.bones.get(name).map_or(name, String::as_str);
+        let index = self
+            .names
+            .iter()
+            .position(|known| known == own)
+            .ok_or_else(|| format!("no joint {name}; joints: {}", self.names.join(", ")))?;
+        u16::try_from(index).map_err(|e| e.to_string())
+    }
+}
+
 pub struct Sample<'a> {
-    pub names: &'a [String],
+    pub joints: Joints<'a>,
     pub position: [f32; 3],
     pub index: usize,
     pub count: usize,
@@ -79,14 +109,7 @@ impl Field {
 impl Driver {
     pub fn add(&self, sample: &Sample<'_>, factor: f32, influences: &mut Vec<(u16, f32)>) -> Result<(), String> {
         match self {
-            Self::Joint(name) => {
-                let joint = sample
-                    .names
-                    .iter()
-                    .position(|n| n == name)
-                    .ok_or_else(|| format!("no blend joint {name}"))?;
-                influences.push((u16::try_from(joint).map_err(|e| e.to_string())?, factor));
-            }
+            Self::Joint(name) => influences.push((sample.joints.find(name)?, factor)),
             Self::Mix { from, to, amount } => {
                 let t = amount.value(sample)?;
                 from.add(sample, (1.0 - t) * factor, influences)?;

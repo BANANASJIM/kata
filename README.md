@@ -710,7 +710,10 @@ longer = made.with_part("cloth.sleeve", part.replace(positions=points))
 
 - The samples you pass are the edges you get. Evaluate the same functions on fewer stations for a game mesh, with stations at the corners, tips and bends that the outline and the motion need.
 - Every state uses the grid of `rows`, so points correspond by position in the array. A state answers to the expression of its name. Use names from `kata.default_standard()["expressions"]` where they fit, split into sides such as `eye.blink.L`, along with its part paths and joint names.
-- Coincident samples become one point only when they coincide in every state, up to 0.1 um. Edges that merely touch in one state keep separate points and normals. Grid vertices always stay in place, so charts remain valid and UV seams stay split.
+- Coincident samples become one point only when they lie within 1 um of each other in every state. Edges that merely touch in one state keep separate points and normals. Grid vertices always stay in place, so charts remain valid and UV seams stay split.
+- Change a pattern with `kata.revise(ch, path, "surface_panels#0", {"pattern": ...})`. It keeps point edits made since and updates the expressions. Calling `surface_panels` again starts the part over and warns if that drops later steps. A morph you replaced by hand stays as you left it, even when you revise its state.
+- `joint` takes a joint's own name or a standard name that the mapping resolves. When one panel has a joint, the others need one too unless a skinned `body` or a `blend` covers them.
+- UVs that run around a closed ring need a last column for the seam, as above. UVs that circle a center, as on a disc, do not.
 - For a hard edge between two sheets, keep them in separate parts or supply `normals`. One part has one material. Add it with `with_image` and `with_material`, and name it in the pattern.
 
 ### Sew pieces, then check the pose

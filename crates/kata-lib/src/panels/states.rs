@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::iter::once;
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 
 use super::Point;
 use crate::mesh::vertex_normals;
@@ -10,26 +10,78 @@ use crate::mesh::vertex_normals;
 /// Positions of every sample per state, beside the rest positions.
 pub type States = BTreeMap<String, Vec<Point>>;
 
-/// Samples this close in meters are one point. It absorbs rounding such as sin(2 pi) around a closed ring.
-const COINCIDENT: f32 = 1e-7;
+/// The widest one point may be, in meters. It spans several f32 steps at head height, so rounding around a closed
+/// ring never leaves a gap.
+const COINCIDENT: f32 = 1e-6;
 
 /// Gives samples that coincide in every state the same coordinates and returns the first sample of each point.
+///
+/// The closest samples join first and no point grows past `COINCIDENT`, so a dense taper keeps its samples.
 pub fn merge(rest: &mut [Point], states: &mut States) -> Vec<u32> {
-    let mut first = HashMap::new();
-    (0_u32..)
-        .zip(0..rest.len())
-        .map(|(id, i)| {
-            let cell: Vec<_> = once(rest[i])
-                .chain(states.values().map(|state| state[i]))
-                .map(|p| (Vec3::from(p).as_dvec3() / f64::from(COINCIDENT)).round().as_i64vec3())
-                .collect();
-            let leader = *first.entry(cell).or_insert(id);
-            for points in once(&mut *rest).chain(states.values_mut().map(Vec::as_mut_slice)) {
-                points[i] = points[leader as usize];
+    let mut layers: Vec<_> = once(rest).chain(states.values_mut().map(Vec::as_mut_slice)).collect();
+    let equal = identical(&layers);
+    let gap = |i: usize, j: usize| {
+        let gaps = layers
+            .iter()
+            .map(|points| Vec3::from(points[i]).distance(points[j].into()));
+        gaps.fold(0.0, f32::max)
+    };
+    let mut pairs = neighbors(layers[0], &equal, gap);
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut group: Vec<_> = (0..equal.len()).collect();
+    let mut members: Vec<_> = group.iter().map(|&i| vec![i]).collect();
+    for (_, i, j) in pairs {
+        let (a, b) = (group[i].min(group[j]), group[i].max(group[j]));
+        let fits = |p: usize| members[b].iter().all(|&q| gap(p, q) <= COINCIDENT);
+        if a != b && members[a].iter().all(|&p| fits(p)) {
+            let joined = std::mem::take(&mut members[b]);
+            for &q in &joined {
+                group[q] = a;
             }
-            leader
+            members[a].extend(joined);
+        }
+    }
+    let leaders: Vec<_> = equal.into_iter().map(|i| group[i]).collect();
+    for points in &mut layers {
+        for (i, &leader) in leaders.iter().enumerate() {
+            points[i] = points[leader];
+        }
+    }
+    leaders
+        .into_iter()
+        .map(|i| u32::try_from(i).expect("vertex indices fit u32"))
+        .collect()
+}
+
+/// The first sample with exactly the same coordinates in every state, so whole rows at a pole cost nothing to pair.
+fn identical(layers: &[&mut [Point]]) -> Vec<usize> {
+    let mut first = HashMap::new();
+    (0..layers[0].len())
+        .map(|i| {
+            let key: Vec<_> = layers.iter().map(|points| points[i].map(f32::to_bits)).collect();
+            *first.entry(key).or_insert(i)
         })
         .collect()
+}
+
+/// Pairs of distinct samples within `COINCIDENT` in every state, with their widest gap.
+fn neighbors(rest: &[Point], equal: &[usize], gap: impl Fn(usize, usize) -> f32) -> Vec<(f32, usize, usize)> {
+    let mut cells: HashMap<IVec3, Vec<usize>> = HashMap::new();
+    let mut pairs = Vec::new();
+    for (i, &point) in rest.iter().enumerate().filter(|&(i, _)| equal[i] == i) {
+        let cell = (Vec3::from(point) / COINCIDENT).floor().as_ivec3();
+        for offset in 0..27 {
+            let beside = cell + IVec3::new(offset % 3, offset / 3 % 3, offset / 9) - IVec3::ONE;
+            for &j in cells.get(&beside).into_iter().flatten() {
+                let gap = gap(i, j);
+                if gap <= COINCIDENT {
+                    pairs.push((gap, j, i));
+                }
+            }
+        }
+        cells.entry(cell).or_default().push(i);
+    }
+    pairs
 }
 
 #[must_use]
