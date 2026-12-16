@@ -16,35 +16,18 @@ pub fn group(steps: &[Arc<Step>]) -> Option<&Step> {
         .map(AsRef::as_ref)
 }
 
-/// A retained output stops live propagation. Its stored sample still
-/// represents its declared inputs when measuring shared motion.
-pub fn inputs_of(
-    tree: &PartTree,
-    mut todo: Vec<SemanticPath>,
-    stop: &BTreeSet<SemanticPath>,
-    live: bool,
-) -> BTreeSet<SemanticPath> {
-    let mut seen = BTreeSet::new();
-    while let Some(path) = todo.pop() {
-        if seen.insert(path.clone())
-            && !stop.contains(&path)
-            && let Some(mesh) = tree.parts.get(&path)
-        {
-            todo.extend(
-                mesh.recipe
-                    .iter()
-                    .rev()
-                    .take_while(|s| !live || !super::passes(s))
-                    .flat_map(|s| reads(s)),
-            );
-        }
-    }
-    seen
-}
-
 /// Find the group members behind a support using only the reads available to a plan.
 pub fn sources(tree: &PartTree, support: SemanticPath, members: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
-    let mut seen = inputs_of(tree, vec![support], members, true);
+    let mut seen = BTreeSet::new();
+    let mut next = vec![support];
+    while let Some(path) = next.pop() {
+        if seen.insert(path.clone())
+            && !members.contains(&path)
+            && let Some(mesh) = tree.parts.get(&path)
+        {
+            next.extend(mesh.recipe.iter().flat_map(|step| reads(step)));
+        }
+    }
     seen.retain(|path| members.contains(path));
     seen
 }

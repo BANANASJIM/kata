@@ -6,6 +6,7 @@ use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, SemanticPath
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::core::connections;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, typed};
@@ -22,8 +23,8 @@ pub const SPEC: OpSpec = op(
         param("source","{name: your algorithm key, reads: [other part paths], params: JSON object}. \
         Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
         Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
-        A reference request evaluates the saved support settings at the same inputs. Answer it the same way. \
-        It measures independent support motion without replacing the visible sample. Inspect recipe for pending work.").of(Ty::Object("Source")).keyword().optional(),
+        To drive this part with edit_connection, supply a sample independent of its support and leave reads empty. \
+        To drive it through reads, detach its surface connections first. The new sample replaces the detached placement.").of(Ty::Object("Source")).keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
@@ -200,20 +201,25 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         step.stash["params_unverified"] = json!(true);
     }
     step.output = Some(Arc::new(mesh.bare()));
-    if let Some(old) = previous {
-        crate::core::connections::motion::sample(tree, &path, old, &mut step, &mut mesh)?;
-    }
     let mut report = Replayed::default();
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
     let mut value = insert_part(tree.clone(), path.clone(), mesh)?;
+    let mut replaced_placement = false;
     if let Some(old) = prior {
-        value = replay::extend(value, &path, &old.recipe[1..], &mut report)?;
+        let mut tail = old.recipe[1..].to_vec();
+        replaced_placement = !source.reads.is_empty() && connections::clear_detached_placement(&mut tail)?;
+        value = replay::extend(value, &path, &tail, &mut report)?;
     }
     expressions(&mut value, &path, prior);
     let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
+    if replaced_placement {
+        receipt.warnings.push(format!(
+            "{path}: the generator now supplies placement. Replaced the detached connection offset"
+        ));
+    }
     if answering && unchanged {
         receipt.warnings.push(format!(
             "{path}: accepted an unchanged sample. Check that it was computed from the current inputs"

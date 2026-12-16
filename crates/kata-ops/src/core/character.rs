@@ -310,6 +310,11 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         .extend(crate::recipe::pending::warnings(&crate::recipe::pending::paths(
             &loaded.0,
         )));
+    for (path, mesh) in &loaded.0.parts {
+        if let Some(reason) = super::connections::freeform_conflict(mesh.recipe.iter()) {
+            loaded.1.warnings.push(format!("{path}: {reason}"));
+        }
+    }
     Ok(loaded)
 }
 

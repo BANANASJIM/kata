@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 pub const QUERY: OpSpec = op(
     "connections",
     "Find surface connections from either the driven part or its support. Each row in connections \
-     gives the driven path, step, stable id on that path, support, source, paused and point count. motion=freeform identifies motion carried by the caller from shared_inputs, even through intermediate parts. \
+     gives the driven path, step, stable id on that path, support, source, paused and point count. \
      Pass path and id to edit_connection. Released ids for this part appear separately in detached.",
     &[
         CHARACTER,
@@ -69,14 +69,18 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         let Some((index, step, adapter)) = binding(mesh) else {
             continue;
         };
-        if driven != &key && !replay::reads(step).contains(&key) && !super::linked(step, &key) {
+        if driven != &key
+            && !replay::reads(step).contains(&key)
+            && !step.params["connections"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["support"] == path))
+        {
             continue;
         }
         let saved = (adapter.load)(&step.stash).map_err(input)?;
         if driven == &key {
             detached = saved.detached();
         }
-        let routes = super::routes(tree, mesh, step);
         let lookup = details.then(|| (rows_by_id(mesh), referenced(mesh)));
         for mut row in saved.list(details) {
             if driven != &key && row["support"] != path {
@@ -84,10 +88,6 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
             }
             row["path"] = json!(driven);
             row["step"] = json!(step.name(index));
-            if let Some((_, inputs)) = routes.iter().find(|(p, _)| row["support"] == p.as_str()) {
-                row["motion"] = json!("freeform");
-                row["shared_inputs"] = json!(inputs);
-            }
             if let Some((rows, used)) = &lookup
                 && let Err(problem) = locations(tree, mesh, rows, used, &mut row)
             {

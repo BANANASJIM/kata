@@ -1,4 +1,4 @@
-"""The same final inputs must produce the same geometry through every edit history."""
+"""A part receives motion from its generator or from its surface connection."""
 
 from pathlib import Path
 
@@ -6,13 +6,23 @@ import numpy as np
 import pytest
 
 import kata
-from tests.test_freeform_refresh import BASE, CHILD, OTHER, PART, SOURCE, STEP, link, tile
+from tests.test_freeform_refresh import BASE, CHILD, OTHER, PART, SOURCE, STEP, pair, tile
+
+CONFLICT = r"freeform.*reads.*edit_connection.*detach"
 
 
-def sample(path: str, z: float, lift: float) -> kata.Part:
-    # The two builders need not respond to the driver alike. Even the
-    # independent effect of lift depends on the current input.
-    return tile(z=0.01 + 2 * z + lift * (1 + z) if path == PART else 0.03 + z + lift)
+def link(c: kata.Character, path: str, support: str) -> kata.Edit:
+    return kata.edit_connection(
+        c, path, {"id": "link", "support": support, "point_ids": c.part(path).point_ids.tolist()}
+    )
+
+
+def height(c: kata.Character, path: str) -> float:
+    return float(c.part(path).positions[0, 2])
+
+
+def surface(z: float, lift: float) -> kata.Part:
+    return tile(z=0.01 + 2 * z + lift * (1 + z))
 
 
 def scene(route: str) -> kata.Character:
@@ -20,15 +30,14 @@ def scene(route: str) -> kata.Character:
     start = kata.deform(root, displacements={BASE: [[0, 0, 0.001]] * 6})
     source = {**SOURCE, "params": {"lift": 0.0}}
     if route in {"generator", "indirect"}:
-        parent = kata.freeform(start, PART, sample(PART, 0.001, 0), source=source)
+        parent = kata.freeform(start, PART, surface(0.001, 0), source=source)
     else:
         raw = start.with_part(PART, tile(z=0.011))
         parent = kata.layer_bind(raw, PART, {"driver": BASE}) if route == "layer" else link(raw, PART, BASE)
-    support = PART
-    if route == "indirect":
-        parent = link(parent.with_part(OTHER, tile(z=0.020)), OTHER, PART)
-        support = OTHER
-    return link(kata.freeform(parent, CHILD, sample(CHILD, 0.001, 0), source=source), CHILD, support).value
+    band = kata.freeform(parent, OTHER, tile(z=0.02))
+    reads = [OTHER] if route == "indirect" else []
+    child = kata.freeform(band, CHILD, tile(z=0.03), source={**source, "reads": reads})
+    return child.value if reads else link(child, CHILD, OTHER).value
 
 
 class History:
@@ -43,6 +52,9 @@ class History:
         self.edit = 0.0
         self.frozen = False
         self.step = kata.recipe(initial, PART)["steps"][-1]["step"]
+        self.target = BASE
+        self.held: float | None = 0.02
+        self.gap = 0.0
 
     def reopen(self) -> None:
         self.c.save(self.file)
@@ -54,20 +66,47 @@ class History:
             if not jobs:
                 break
             job = jobs[self.rng.integers(len(jobs))]
-            z = float(self.c.part(BASE).positions[0, 2])
-            part = sample(job["path"], z, job["params"]["lift"])
+            assert "reference" not in job
+            lift = job["params"]["lift"]
+            if job["path"] == PART:
+                part = surface(height(self.c, BASE), lift)
+            else:
+                base = height(self.c, OTHER) if job["reads"] else 0.02
+                part = tile(z=base + 0.01 + lift)
             self.c = kata.freeform(self.c, job["path"], part).value
 
+    def band(self) -> float:
+        return self.held if self.held is not None else height(self.c, self.target) + self.gap
+
+    def connect(self, action: str) -> None:
+        # Keep only the gap at binding or the last held height, independently
+        # of how often a driver changes and how many requests are unanswered.
+        before = self.band()
+        if action in {"add", "retarget"}:
+            self.target = PART if self.target == BASE else BASE
+            self.held = None
+            self.gap = before - height(self.c, self.target)
+            self.c = link(self.c, OTHER, self.target).value
+        else:
+            self.held = None if action == "resume" else before
+            patch = {"detach": True} if action == "detach" else {"paused": action == "pause"}
+            self.c = kata.edit_connection(self.c, OTHER, {"id": "link", **patch}).value
+        if action == "pause":
+            with pytest.raises(ValueError, match=CONFLICT):
+                kata.revise(self.c, OTHER, STEP, SOURCE)
+        np.testing.assert_allclose(self.c.part(OTHER).positions, tile(z=self.band()).positions, atol=2e-7)
+
     def compare(self) -> None:
-        # Construct the target directly, without any replay or connections.
-        z = float(self.c.part(BASE).positions[0, 2])
-        own = self.lift[PART] * (1 + z) if self.generated else 0.0
-        parent = sample(PART, z, self.lift[PART]) if self.generated else tile(z=0.01 + z)
-        child = sample(CHILD, z, self.lift[CHILD] + own)
-        for name, direct in ((PART, parent), (CHILD, child)):
+        z = height(self.c, BASE)
+        parent = surface(z, self.lift[PART]) if self.generated else tile(z=0.01 + z)
+        if not self.frozen:
+            np.testing.assert_allclose(
+                self.c.part(PART).positions, parent.positions + np.array([0, 0, self.edit]), atol=2e-7
+            )
+        for name, target in ((OTHER, self.band()), (CHILD, self.band() + 0.01 + self.lift[CHILD])):
             np.testing.assert_allclose(
                 self.c.part(name).positions,
-                direct.positions + np.array([0, 0, self.edit]),
+                tile(z=target).positions,
                 atol=2e-7,
                 err_msg=f"{self.route} {self.seed} {name}",
             )
@@ -96,18 +135,26 @@ class History:
         actions = ["deform", "revise", "sculpt", "freeze", "freeze", "save", "single", "batch", CHILD, "edit"]
         if self.generated:
             actions += [PART, PART]
-        actions *= 2
+        cycles = [
+            ["add", "pause", "resume", "retarget", "detach"],
+            ["add", "retarget", "pause", "detach"],
+            ["add", "pause", "retarget", "detach"],
+        ]
+        self.rng.shuffle(cycles)
+        links = [action for cycle in cycles for action in cycle]
+        actions = actions * 2 + ["connect"] * len(links)
         self.rng.shuffle(actions)
         for i, action in enumerate(actions):
-            if action == "save":
+            if action == "connect":
+                self.connect(links.pop(0))
+            elif action == "save":
                 self.reopen()
             elif action == "single":
                 self.answer(1)
             elif action == "batch":
                 self.answer(10)
                 assert not kata.recipe(self.c)["requests"]
-                if not self.frozen:
-                    self.compare()
+                self.compare()
             else:
                 self.change(action, i)
         assert not self.frozen
@@ -125,77 +172,79 @@ def test_edit_histories_match_direct_build(tmp_path: Path, route: str) -> None:
         History(initial, route, seed, tmp_path / "history.glb").run()
 
 
-def test_reference_survives_reopen_and_uses_the_same_input_as_the_requested_shape(tmp_path: Path) -> None:
-    c = scene("generator")
-    resize = kata.revise(c, PART, STEP, {"params": {"lift": 0.015}})
-    moved = kata.deform(resize, displacements={BASE: [[0, 0, 0.02]] * 6})
-    primary = kata.freeform(moved, PART, sample(PART, 0.021, 0.015))
-    jobs = primary.receipt["requests"]
-    assert jobs[0]["reference"]
-    assert jobs[0]["params"] == {"lift": 0.0}
-    primary.value.save(tmp_path / "pair.glb")
-    saved = kata.load(tmp_path / "pair.glb")[0]
-    assert kata.recipe(saved)["requests"] == jobs
-    pin = kata.freeform(saved, CHILD, sample(CHILD, 0.021, 0))
-    done = kata.freeform(pin, PART, sample(PART, 0.021, 0))
+@pytest.mark.parametrize("support", [BASE, PART, OTHER])
+def test_generator_reading_parts_cannot_also_follow_a_surface(support: str) -> None:
+    c = link(pair().with_part(OTHER, tile(z=0.02)), OTHER, BASE)
+    pin = kata.freeform(c, CHILD, tile(z=0.03), source=SOURCE)
+    with pytest.raises(ValueError, match=CONFLICT):
+        link(pin, CHILD, support)
+    assert not kata.connections(pin, CHILD)["connections"]
+
+
+@pytest.mark.parametrize("state", ["active", "paused", "frozen"])
+def test_attaching_first_cannot_bypass_the_rule(tmp_path: Path, state: str) -> None:
+    c = link(kata.freeform(pair(), CHILD, tile(z=0.03)), CHILD, PART)
+    if state == "paused":
+        c = kata.edit_connection(c, CHILD, {"id": "link", "paused": True})
+    if state == "frozen":
+        c = kata.revise(c, CHILD, "edit_connection#1", freeze=True)
+    c.value.save(tmp_path / "bound.glb")
+    saved = kata.load(tmp_path / "bound.glb")[0]
+    with pytest.raises(ValueError, match=CONFLICT):
+        kata.freeform(saved, CHILD, tile(z=0.03), source=SOURCE)
+    with pytest.raises(ValueError, match=CONFLICT):
+        kata.revise(saved, CHILD, STEP, SOURCE)
+    plan = kata.revise(saved, CHILD, STEP, SOURCE, dry_run=True)
+    assert any("detach" in msg for msg in plan.receipt["impact"]["conflicts"])
+    assert not plan.receipt["requests"]
+
+
+def test_one_submission_per_resize_and_explicit_replacement_stays_visible() -> None:
+    pin = kata.freeform(pair(), CHILD, tile(z=0.03), source=SOURCE)
+    with pytest.raises(ValueError, match=CONFLICT):
+        link(pin, CHILD, PART)
+    local = kata.freeform(pin, CHILD, tile(z=0.03), source={**SOURCE, "reads": []})
+    c = link(local, CHILD, PART)
+    changed = kata.revise(c, PART, STEP, {"params": {"size": 0.06}})
+    first = kata.freeform(changed, PART, tile(z=0.06))
+    assert not first.receipt["requests"]
+    again = kata.freeform(first, PART, tile(z=0.06))
+    np.testing.assert_allclose(again.part(CHILD).positions[:, 2], 0.08, atol=1e-7)
+    source = {**SOURCE, "params": {"size": 0.08}}
+    done = kata.freeform(again, PART, tile(z=0.08), source=source)
     assert not done.receipt["requests"]
-    np.testing.assert_allclose(done.part(PART).positions, primary.part(PART).positions)
-    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.051 + 0.015 * 1.021, atol=1e-7)
-    # A new input between answers invalidates both samples.
-    again = kata.sculpt(saved, BASE, "move", {"grab": [0, 0, 0.01]}, {})
-    first = again.receipt["requests"][0]
-    assert first["params"] == {"lift": 0.015}
-    assert not first.get("reference")
-    back = kata.revise(done, PART, STEP, {"params": {"lift": 0.0}})
-    restored = kata.freeform(back, PART, sample(PART, 0.021, 0))
-    assert not restored.receipt["requests"]
-    np.testing.assert_allclose(restored.part(CHILD).positions[:, 2], 0.051, atol=1e-7)
+    assert kata.recipe(done, PART)["steps"][0]["params"]["params"] == source["params"]
+    np.testing.assert_allclose(done.part(PART).positions[:, 2], 0.08)
+    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.10, atol=1e-7)
 
 
-def test_binding_starts_at_the_visible_support_then_follows_local_changes() -> None:
-    start = kata.edit_connection(scene("layer"), CHILD, {"detach": True})
-    shaped = kata.sculpt(start, PART, "a", {"grab": [0, 0, 0.004]}, {})
-    bound = link(shaped, CHILD, PART)
-    np.testing.assert_allclose(bound.part(CHILD).positions, start.part(CHILD).positions)
-    moved = kata.deform(bound, displacements={BASE: [[0, 0, 0.02]] * 6})
-    edited = kata.revise(moved, PART, "layer_bind#0", {"layer": {"offsets": [[0, 0, 0.015]] * 6}})
-    frozen = kata.revise(edited, PART, "layer_bind#0", freeze=True)
-    done = kata.freeform(frozen, CHILD, sample(CHILD, 0.021, 0))
-    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.056, atol=1e-7)
+def test_detach_then_let_the_generator_follow_the_support() -> None:
+    band = link(kata.freeform(pair(), OTHER, tile(z=0.02)), OTHER, BASE)
+    pin = link(kata.freeform(band, CHILD, tile(z=0.03)), CHILD, OTHER)
+    unlinked = kata.edit_connection(pin, CHILD, {"detach": True})
+    c = kata.freeform(unlinked, CHILD, tile(z=0.03), source={**SOURCE, "reads": [OTHER]})
+    moved = kata.deform(c, displacements={BASE: [[0, 0, 0.02]] * 6})
+    d = kata.freeform(moved, CHILD, tile(z=0.05))
+    for patch in ({"paused": True}, {"detach": True}):
+        edited = kata.edit_connection(d, OTHER, {"id": "link", **patch})
+        np.testing.assert_allclose(edited.part(CHILD).positions[:, 2], 0.05, atol=1e-7)
+        updated = kata.freeform(edited, CHILD, tile(z=height(edited, OTHER) + 0.01))
+        np.testing.assert_allclose(updated.part(CHILD).positions[:, 2], 0.05, atol=1e-7)
 
 
-def test_reject_an_opaque_support_with_a_second_unshared_input() -> None:
-    start = kata.Character().with_part(BASE, tile()).with_part("wall", tile(z=0.08))
-    support = kata.freeform(start, PART, tile(), source={**SOURCE, "reads": [BASE, "wall"]})
-    driven = kata.freeform(support, CHILD, tile(z=0.03), source=SOURCE)
-    with pytest.raises(ValueError, match="Read the support directly"):
-        link(driven, CHILD, PART)
-
-
-def test_nonuniform_input_and_resize_match_a_single_ordinary_surface_transfer() -> None:
-    def surface(c: kata.Character, size: float) -> kata.Part:
-        xyz = c.part(BASE).positions.copy()
-        xyz[:, 0] *= 1 + size
-        xyz[:, 2] = 0.01 + 2 * xyz[:, 2] + size * xyz[:, 0]
-        return tile().replace(positions=xyz)
-
-    start = scene("generator")
-    resized = kata.revise(start, PART, STEP, {"params": {"lift": 0.1}})
-    moved = kata.deform(resized, displacements={BASE: [[0, 0.001 * i, 0.003 * i] for i in range(6)]})
-    current = surface(moved, 0.1)
-    rest = surface(moved, 0)
-    child = tile().replace(positions=moved.part(BASE).positions + np.array([0.0, 0.0, 0.03]))
-    a = kata.freeform(moved, CHILD, child)
-    b = kata.freeform(a, PART, current)
-    done = kata.freeform(b, PART, rest)
-    assert not done.receipt["requests"]
-
-    # Direct build at the final driver with only the independent resize left.
-    raw = kata.Character().with_part(PART, rest).with_part(CHILD, child)
-    # Use the same attachment sites. A new nearest-point search can choose
-    # other triangles on a tilted surface.
-    site = kata.connections(start, CHILD, details=True)["connections"][0]
-    capture = {key: site[key] for key in ("id", "support", "point_ids", "support_ids", "bary")}
-    locked = kata.edit_connection(raw, CHILD, {**capture, "keep_offset": True})
-    direct = kata.deform(locked, displacements={PART: current.positions - rest.positions})
-    np.testing.assert_allclose(done.part(CHILD).positions, direct.part(CHILD).positions, atol=2e-7)
+def test_switch_after_motion_replaces_detached_placement_but_keeps_later_sculpt(tmp_path: Path) -> None:
+    start = kata.Character().with_part(BASE, tile())
+    pin = link(kata.freeform(start, CHILD, tile(z=0.03)), CHILD, BASE)
+    moved = kata.deform(pin, displacements={BASE: [[0, 0, 0.02]] * 6})
+    edited = kata.sculpt(moved, CHILD, "lift", {"grab": [0, 0, 0.004]}, {})
+    detached = kata.edit_connection(edited, CHILD, {"detach": True})
+    np.testing.assert_allclose(detached.part(CHILD).positions[:, 2], 0.054, atol=1e-7)
+    waiting = kata.revise(detached, CHILD, STEP, SOURCE)
+    waiting.value.save(tmp_path / "switch.glb")
+    saved = kata.load(tmp_path / "switch.glb")[0]
+    placed = kata.freeform(saved, CHILD, tile(z=0.05))
+    np.testing.assert_allclose(placed.part(CHILD).positions[:, 2], 0.054, atol=1e-7)
+    assert any("detached" in w for w in placed.receipt.warnings)
+    more = kata.deform(placed, displacements={BASE: [[0, 0, 0.01]] * 6})
+    done = kata.freeform(more, CHILD, tile(z=0.06))
+    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.064, atol=1e-7)

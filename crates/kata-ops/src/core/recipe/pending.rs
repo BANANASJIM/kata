@@ -9,22 +9,8 @@ use super::{FREEFORM, replay};
 
 pub fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
     let p = &step.params;
-    if step.op != FREEFORM || !p["name"].is_string() {
-        return None;
-    }
-    let mut job = json!({"path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]});
-    if let Some(params) = step.stash.get("reference_request") {
-        job["params"] = params.clone();
-        job["reference"] = json!(true);
-    }
-    Some(job)
-}
-
-// A fresh invalidation supersedes both halves of a pair of samples.
-pub(super) fn restart(step: &mut Step) {
-    if let Some(stash) = step.stash.as_object_mut() {
-        stash.remove("reference_request");
-    }
+    (step.op == FREEFORM && p["name"].is_string())
+        .then(|| json!({"path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]}))
 }
 
 pub fn waiting(step: &Step) -> bool {
@@ -61,9 +47,7 @@ pub fn report(tree: &PartTree, report: &mut Value) {
 pub fn mark(tree: &mut PartTree, path: &SemanticPath, index: usize) {
     let step = &mut tree.parts.get_mut(path).expect("reader").recipe[index];
     if step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off() {
-        let step = Arc::make_mut(step);
-        restart(step);
-        step.stash["pending"] = json!(true);
+        Arc::make_mut(step).stash["pending"] = json!(true);
     }
 }
 

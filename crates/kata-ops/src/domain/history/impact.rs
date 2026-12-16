@@ -185,6 +185,13 @@ impl Impact {
     ) -> Result<(), Error> {
         let mut grid = Grid::default();
         let begin = self.would_rebuild.len();
+        if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter()) {
+            self.block(
+                &format!("{path}:{}", tree.parts[path].recipe[start].name(start)),
+                reason.into(),
+            );
+            return Ok(());
+        }
         crate::recipe::pending::mark(tree, path, start);
         let mesh = &tree.parts[path];
         for (index, step) in mesh.recipe.iter().enumerate() {

@@ -348,9 +348,6 @@ impl Replayed {
                 let count = notes["orphans"].as_array().map_or(0, Vec::len);
                 receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
             }
-            if let Some(routes) = notes.get("shared_inputs") {
-                receipt.warnings.push(format!("{key}: freeform carries shared input motion for {routes}. Connections keep independent motion and placement offsets"));
-            }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.scope.blocked.insert(key.clone(), reason.into());
                 if notes.get("request").is_none() {
@@ -528,15 +525,15 @@ fn run(
     report: &mut Replayed,
     member: Option<&Step>,
 ) -> Result<PartTree, Error> {
+    if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter().chain(steps)) {
+        return Err(input(format!("{path}: {reason}")));
+    }
     let mut captured = BTreeSet::new();
     for step in steps {
         check_freeze(step)?;
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
-        if step.op == super::FREEFORM {
-            super::pending::restart(&mut step);
-        }
         super::edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
@@ -825,9 +822,6 @@ pub fn revise(
     }
     if !step.freeze.is_off() && step.output.is_none() {
         step.output = Some(Arc::new(rewind(tree, &key, index + 1)?.bare()));
-    }
-    if step.freeze != prior.freeze {
-        crate::core::connections::motion::freeze(tree, &key, index, &mut step)?;
     }
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
