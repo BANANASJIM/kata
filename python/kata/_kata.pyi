@@ -123,8 +123,6 @@ __all__ = [
     "pick",
     "pole_move",
     "pose",
-    "pose_sweep",
-    "pose_sweep_at",
     "preview",
     "profile",
     "prune_joints",
@@ -668,36 +666,6 @@ def check(
     *,
     top: int | None = None,
     detail: bool = False,
-) -> dict[str, Any]: ...
-def pose_sweep(
-    character: Character,
-    states: Sequence[Sequence[Mapping[str, Any]]],
-    *,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
-    at: Sequence[float] | None = None,
-    radius: float | None = None,
-    expect: Sequence[Mapping[str, Any]] | None = None,
-    intended: Sequence[Mapping[str, Any]] | None = None,
-    parts: Sequence[str] | None = None,
-    touch: float | None = None,
-    top: int | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def pose_sweep_at(
-    character: Character,
-    states: Sequence[Sequence[Mapping[str, Any]]],
-    view: Camera | Sequence[float] | Render | str | Mapping[str, Any],
-    rect: Sequence[int],
-    *,
-    at: Sequence[float] | None = None,
-    radius: float | None = None,
-    layers: int | None = None,
-    top: int | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
 def default_thresholds() -> dict[str, Any]: ...
 def default_poses() -> dict[str, Any]: ...
