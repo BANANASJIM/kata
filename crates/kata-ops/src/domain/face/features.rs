@@ -15,7 +15,7 @@ use crate::{Edit, Error, Receipt, input, part, ranges};
 
 pub const RECIPE: OpSpec = op(
     "feature_recipe",
-    "Apply independent face edits to an annotated or parametric base in order. Run deform (controls, field and solved \
+    "Apply independent face edits to an annotated base in order. Run deform (controls, field and solved \
       rest sculpts), expression_bind, layer_bind, materials and planar paint. Omitted sections do nothing. \
       Shape edits are relative to the input base. Inspect steps for subreceipts, \
       measures for actual changes and ranges for advisory bands. See examples/features",
@@ -94,7 +94,7 @@ fn sources(tree: &mut PartTree, recipe: &Recipe) {
             params["paint"] = json!(paint);
             params["paint_slot"] = json!(slot);
         } else {
-            // Keep driver history reachable by expression_bind and param_tune.
+            // Keep driver history reachable by expression_bind.
             append(
                 mesh,
                 RECIPE.name,

@@ -37,13 +37,6 @@ pub fn place(surface: &Mesh, anchor: Anchor, offset: Vec3) -> Result<Vec3, Strin
     Ok(foot + axes.world(offset))
 }
 
-pub fn follow(now: &Mesh, was: &Mesh, anchor: Anchor, offset: Vec3) -> Result<Vec3, String> {
-    if now.indices.get(anchor.face as usize) != was.indices.get(anchor.face as usize) {
-        return Err(format!("attachment face {} changed topology", anchor.face));
-    }
-    Ok(place(now, anchor, offset)? - place(was, anchor, offset)?)
-}
-
 #[must_use]
 pub fn attachments(anchors: &[Anchor], offsets: &[Vec3]) -> [(String, Attribute); 2] {
     #[allow(clippy::cast_precision_loss)]
@@ -214,7 +207,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn follow_is_exact_on_unchanged_faces_and_preserves_offset_length() {
+    fn placing_turns_the_offset_with_the_face_and_keeps_its_length() {
         let mesh = Mesh {
             positions: [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]].into(),
             indices: [[0, 1, 2]].into(),
@@ -225,13 +218,8 @@ mod tests {
             barycentric: [0.2, 0.3, 0.5],
         };
         let offset = Vec3::new(0.001, 0.005, 0.003);
-        assert_eq!(
-            follow(&mesh, &mesh, anchor, offset)
-                .expect("unchanged")
-                .to_array()
-                .map(f32::to_bits),
-            [0; 3]
-        );
+        let rest = place(&mesh, anchor, offset).expect("rest");
+        assert!(rest.abs_diff_eq(Vec3::new(0.301, 0.505, 0.003), 1e-6));
         let stretched = Mesh {
             positions: [[0., 0., 0.], [0., 2., 0.], [-1., 0., 0.]].into(),
             ..mesh.clone()
@@ -240,8 +228,8 @@ mod tests {
         assert!(moved.abs_diff_eq(Vec3::new(-0.505, 0.601, 0.003), 1e-6));
         let collapsed = Mesh {
             positions: [[0.; 3]; 3].into(),
-            ..mesh.clone()
+            ..mesh
         };
-        assert!(follow(&collapsed, &mesh, anchor, offset).is_err());
+        assert!(place(&collapsed, anchor, offset).is_err());
     }
 }

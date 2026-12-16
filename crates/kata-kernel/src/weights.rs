@@ -33,27 +33,6 @@ pub fn merged_row(joints: &[u16], weights: &[f32]) -> Vec<(u16, f32)> {
     output
 }
 
-#[must_use]
-pub fn merged(joints: [u16; 4], weights: [f32; 4]) -> ([u16; 4], [f32; 4]) {
-    let mut slots = [0; 4];
-    let mut values = [0.; 4];
-    for (i, (j, w)) in merged_row(&joints, &weights).into_iter().enumerate() {
-        slots[i] = j;
-        values[i] = w;
-    }
-    (slots, values)
-}
-
-pub fn limit(joints: &[[u16; 4]], weights: &[[f32; 4]], limit: usize) -> Result<Skin, WeightError> {
-    packed(
-        joints
-            .iter()
-            .zip(weights)
-            .map(|(joints, weights)| joints.iter().copied().zip(weights.iter().copied())),
-        limit,
-    )
-}
-
 pub fn pack(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, WeightError> {
     let joint = |column: usize| {
         u16::try_from(column).map_err(|_| WeightError(format!("{joints} joint columns; joints are numbered 0..65536")))

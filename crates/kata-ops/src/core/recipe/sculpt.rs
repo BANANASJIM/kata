@@ -86,8 +86,7 @@ pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
 }
 
 /// Where the detail steps at the top of a part begin: a sculpt stack and the edit layers over it.
-#[must_use]
-pub fn details(mesh: &Mesh) -> usize {
+fn details(mesh: &Mesh) -> usize {
     let steps = &mesh.recipe;
     let top = steps
         .iter()
@@ -189,7 +188,7 @@ pub(crate) fn replay_edit(
 }
 
 /// Puts each part's detail steps back on, drivers before the layers bound to them.
-pub fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
+fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
     let mut by_depth = BTreeMap::new();
     for path in stacks.keys() {
         by_depth

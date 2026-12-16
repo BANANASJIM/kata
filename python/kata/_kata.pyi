@@ -32,7 +32,6 @@ __all__ = [
     "anatomy_warp",
     "annotate",
     "append_chains",
-    "attach",
     "bake_rest_pose",
     "blend_weights",
     "body_cover",
@@ -80,7 +79,6 @@ __all__ = [
     "face_sheet",
     "face_threshold",
     "feature_recipe",
-    "follow",
     "frame",
     "freeform",
     "garment_drape",
@@ -96,30 +94,21 @@ __all__ = [
     "head_surface_spec",
     "intersecting_faces",
     "layer_bind",
-    "layer_check",
     "light_sweep",
-    "limit_weights",
     "load",
     "load_shading",
-    "merge_weights",
     "muscle_attach",
     "muscle_profile",
     "muscle_shape",
     "note",
     "outline_normals",
     "pack_weights",
-    "param_check",
-    "param_fit",
-    "param_generate",
-    "param_spec",
-    "param_tune",
     "part_path",
     "patch_replace",
     "pick",
     "pole_move",
     "pose",
     "preview",
-    "profile",
     "prune_joints",
     "range_guide",
     "recipe",
@@ -156,7 +145,6 @@ __all__ = [
     "skin_fit",
     "skin_paint",
     "skin_report",
-    "snapshot",
     "soft_select",
     "sources",
     "spec",
@@ -541,7 +529,6 @@ def review_relief(
     hide: Sequence[str] | None = None,
 ) -> bytes: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
-def snapshot(character: Character, model: str | None = None, *, keep: bool = False) -> None: ...
 def note(
     text: str,
     *,
@@ -804,35 +791,6 @@ def intersecting_faces(
     *,
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
-def param_spec(template: str | PathLike[str], character: Character | None = None) -> dict[str, Any]: ...
-def param_generate(
-    template: str | PathLike[str],
-    params: Mapping[str, float] | None = None,
-    *,
-    detail: bool = True,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_fit(
-    character: Character,
-    template: str | PathLike[str],
-    *,
-    detail: bool = True,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_tune(
-    character: Character,
-    template: str | PathLike[str],
-    params: Mapping[str, float] | None = None,
-    *,
-    delta: Mapping[str, float] | None = None,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_check(
-    character: Character, template: str | PathLike[str], *, poses: Sequence[Mapping[str, Any]] | None = None
-) -> dict[str, Any]: ...
-def layer_check(
-    character: Character, layers: Mapping[str, str], *, poses: Sequence[Mapping[str, Any]] | None = None
-) -> dict[str, Any]: ...
 def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
 def append_chains(
     character: Character, parent: str | None, chains: Sequence[Sequence[tuple[str, ArrayLike]]]
@@ -920,7 +878,6 @@ def skin_fit(
 def skin_correctives(
     character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None
 ) -> Edit: ...
-def merge_weights(joints: ArrayLike, weights: ArrayLike) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def blend_weights(
     joints: ArrayLike, weights: ArrayLike, limit: int = 4
 ) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
@@ -930,12 +887,8 @@ def closest_points(
 def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
-def limit_weights(
-    joints: ArrayLike, weights: ArrayLike, limit: int = 4
-) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
-def profile(value: float | ArrayLike, count: int) -> NDArray[np.float32]: ...
 def curve_sample(
     curve: Mapping[str, Any],
     *,
@@ -1011,8 +964,6 @@ def subd_fair(cage: Part, settings: Mapping[str, Any], *, level: int | None = No
 def subd_measure(
     cage: Part, target: Part, settings: Mapping[str, Any] | None = None, *, level: int | None = None
 ) -> dict[str, Any]: ...
-def attach(character: Character, path: str, surface: str, region: str | None = None) -> Edit: ...
-def follow(character: Character, path: str, was: Character) -> Edit: ...
 def clearance(
     character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
 ) -> Edit: ...

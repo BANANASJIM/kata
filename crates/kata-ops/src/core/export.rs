@@ -9,7 +9,8 @@ pub const EXPORT: OpSpec = op(
     "export",
     "Write a lossy copy in another format and return what it lost or changed; the character is unchanged. A \
      profile with a rest pose (vrm1: the T-pose VRM 1.0 requires) turns the mapped bones it aims (arms, hands, \
-     fingers) to it and bakes that as the rest, as bake_rest_pose does, and lists each turn",
+     fingers) to it and bakes that as the rest, as bake_rest_pose does, and lists each turn. For plain glTF, the manifest \
+     includes the character's own mapping when present so with_mapping can restore it",
     &[
         param("character", "a character").of(CHARACTER_TY),
         param(
@@ -113,6 +114,5 @@ pub(super) fn run_export(args: &Args<'_>) -> Result<Out, Error> {
         mapping.as_deref(),
         meta.as_deref(),
     )?;
-    crate::board::exported(&bytes);
     Ok(Out::Tuple(vec![Out::Bytes(bytes), Out::Receipt(Box::new(receipt))]))
 }

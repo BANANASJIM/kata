@@ -42,6 +42,8 @@ pub struct Entry {
     pub note: String,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub location: Option<Location>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mapping: Option<Mapping>,
 }
 
 #[derive(Debug, Serialize)]
@@ -62,6 +64,7 @@ fn entry(manifest: &mut Manifest, kind: Kind, subject: impl Into<String>, note: 
         subject: subject.into(),
         note: note.into(),
         location: None,
+        mapping: None,
     });
 }
 
@@ -82,6 +85,7 @@ fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, sem
         kind: Kind::Dropped,
         subject: format!("material {name}"),
         note: format!("{semantic} unsupported in {profile}, using {fallback}"),
+        mapping: None,
         location: Some(Location {
             profile: profile.into(),
             material: name.into(),
@@ -144,11 +148,25 @@ pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
             }
         }
     }
+    if !copy.mapping.is_empty() {
+        let mapping = std::mem::take(&mut copy.mapping);
+        manifest.push(Entry {
+            kind: Kind::Dropped,
+            subject: "mapping".into(),
+            note: format!(
+                "plain glTF keeps joints and morph targets. Bindings lost for {} bones and {} expressions",
+                mapping.bones.len(),
+                mapping.expressions.len()
+            ),
+            location: None,
+            mapping: Some(mapping),
+        });
+    }
     entry(
         &mut manifest,
         Kind::Dropped,
         "Kata extras",
-        "node metadata, recipes, relations and mapping",
+        "node metadata, recipes and relations",
     );
     Ok(Distribution {
         bytes: distribution(&mut copy)?.to_glb()?,

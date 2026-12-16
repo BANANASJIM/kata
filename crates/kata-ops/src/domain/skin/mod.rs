@@ -22,30 +22,9 @@ fn faces(mesh: &kata_model::Mesh, region: Option<&str>) -> Result<Vec<usize>, Er
     Ok(ids.iter().map(|&i| i as usize).collect())
 }
 
-pub const LIMIT_WEIGHTS: OpSpec = op(
-    "limit_weights",
-    "Per vertex: sum the weights of repeated joints, keep the largest limit influences, rescale them to sum 1 (a \
-     vertex whose kept weights sum to 0 stays as it is) and pad unused slots with joint 0, weight 0",
-    &[
-        param("joints", "joints of a part, (N, 4)")
-            .of(Ty::Array("uint16", &["N", "4"]))
-            .unit("joint index"),
-        param("weights", "weights of a part, (N, 4)")
-            .of(Ty::Array("float32", &["N", "4"]))
-            .unit("weight"),
-        LIMIT,
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[
-    Ty::Array("uint16", &["N", "4"]),
-    Ty::Array("float32", &["N", "4"]),
-]))
-.errors(&["invalid_input"]);
-
 pub const PACK_WEIGHTS: OpSpec = op(
     "pack_weights",
-    "Dense weights (N, joints) to (N, 4) runtime joints and weights, the way limit_weights does",
+    "Dense weights (N, joints) to (N, 4) runtime joints and weights, merged, limited and normalized as blend_weights does",
     &[
         param("dense", "one column per joint, (N, J)")
             .of(Ty::Array("float32", &["N", "J"]))
@@ -59,12 +38,6 @@ pub const PACK_WEIGHTS: OpSpec = op(
     Ty::Array("float32", &["N", "4"]),
 ]))
 .errors(&["invalid_input"]);
-
-fn run_merge(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let joints = args.u16("joints")?.rows::<4>("joints")?;
-    let weights = args.f32("weights")?.rows::<4>("weights")?;
-    merge_weights(joints, weights).map(|skin| crate::args::skin(&skin))
-}
 
 fn run_blend(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let joints: Vec<Vec<u16>> = args.json("joints")?;
@@ -114,12 +87,6 @@ fn run_transfer(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         args.str_opt("region")?,
     )
     .map(|rows| crate::args::weight_columns(&rows))
-}
-
-fn run_limit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let joints = args.u16("joints")?.rows::<4>("joints")?;
-    let weights = args.f32("weights")?.rows::<4>("weights")?;
-    limit_weights(joints, weights, args.json("limit")?).map(|skin| crate::args::skin(&skin))
 }
 
 fn run_pack(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -176,25 +143,6 @@ pub const TRANSFER: OpSpec = op(
 .returns(SKIN)
 .errors(&["invalid_input", "unknown_part"]);
 
-pub const MERGE: OpSpec = op(
-    "merge_weights",
-    "Sum repeated joints in encounter order, preserving total weight and padding to four slots.",
-    &[
-        param("joints", "joint indices (N, 4)")
-            .of(Ty::Array("uint16", &["N", "4"]))
-            .unit("joint index"),
-        param("weights", "weights (N, 4)")
-            .of(Ty::Array("float32", &["N", "4"]))
-            .unit("weight"),
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[
-    Ty::Array("uint16", &["N", "4"]),
-    Ty::Array("float32", &["N", "4"]),
-]))
-.errors(&["invalid_input"]);
-
 pub const BLEND: OpSpec = op(
     "blend_weights",
     "Merge, limit and normalize arbitrary-length rows. Return joints and weights (N, 4) and dropped mass (N,). \
@@ -228,12 +176,6 @@ pub fn transfer_weights(
         })
         .collect()
 }
-pub fn merge_weights(joints: &[[u16; 4]], weights: &[[f32; 4]]) -> Result<Skin, Error> {
-    matching_rows(joints.len(), weights.len())?;
-    let (joints, weights): (Vec<_>, Vec<_>) = joints.iter().zip(weights).map(|(&j, &w)| weights::merged(j, w)).unzip();
-    Ok((joints.into(), weights.into()))
-}
-
 pub fn blend_weights(joints: &[Vec<u16>], weights: &[Vec<f32>], limit: usize) -> Result<Vec<Weights>, Error> {
     matching_rows(joints.len(), weights.len())?;
     joints
@@ -253,7 +195,7 @@ pub fn blend_weights(joints: &[Vec<u16>], weights: &[Vec<f32>], limit: usize) ->
         .collect()
 }
 
-pub fn matching_rows(joints: usize, weights: usize) -> Result<(), Error> {
+fn matching_rows(joints: usize, weights: usize) -> Result<(), Error> {
     if joints != weights {
         return Err(Error::Input(format!(
             "joints has {joints} rows and weights {weights}; they need the same"
@@ -261,11 +203,6 @@ pub fn matching_rows(joints: usize, weights: usize) -> Result<(), Error> {
     }
     Ok(())
 }
-pub fn limit_weights(joints: &[[u16; 4]], weights: &[[f32; 4]], limit: usize) -> Result<Skin, Error> {
-    matching_rows(joints.len(), weights.len())?;
-    weights::limit(joints, weights, limit).map_err(input)
-}
-
 pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, Error> {
     weights::pack(dense, joints, limit).map_err(input)
 }
@@ -284,11 +221,9 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(paint::SPEC, paint::run_paint),
         crate::Op::new(samples::FIT, samples::run_fit),
         crate::Op::new(samples::CORRECT, samples::run_correctives),
-        crate::Op::new(MERGE, run_merge),
         crate::Op::new(BLEND, run_blend),
         crate::Op::new(CLOSEST, run_closest),
         crate::Op::new(TRANSFER, run_transfer),
-        crate::Op::new(LIMIT_WEIGHTS, run_limit),
         crate::Op::new(PACK_WEIGHTS, run_pack),
     ],
 };

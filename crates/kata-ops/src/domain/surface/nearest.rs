@@ -1,4 +1,4 @@
-use super::attach::REGION;
+use super::clearance::REGION;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Arg, Args, Error, Out, input, part};
 use kata_model::{JSON_TY, OpSpec, POINTS_TY, Ty};

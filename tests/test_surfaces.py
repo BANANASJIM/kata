@@ -8,7 +8,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.helpers import unchanged
+from tests.helpers import anchored, unchanged
 
 
 def contacts(character: kata.Character, path: str, *rules: dict[str, Any]) -> list[dict[str, Any]]:
@@ -64,7 +64,9 @@ def joined() -> dict[str, Any]:
     }
 
 
-def test_seam_survives_transfer_and_follow(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
     c = sample()
     pattern = joined()
     edit = kata.surface_panels(c, "vest", pattern)
@@ -85,8 +87,7 @@ def test_seam_survives_transfer_and_follow(sample_glb: Path, tmp_path: Path, cli
     cli_json("surface", "panels", sample_glb, dest, "--path=vest", f"--pattern={tmp_path}/pattern")
     assert unchanged(kata.diff(edit, kata.load(dest)[0]))
     next_body = edit.part("body").replace(positions=edit.part("body").positions + np.array([0, 0, 0.03]))
-    followed = kata.follow(edit.with_part("body", next_body), "vest", was=edit)
-    np.testing.assert_allclose(followed.part("vest").positions, vest.positions + np.array([0, 0, 0.03]), atol=1e-6)
+    np.testing.assert_allclose(anchored(vest, next_body), vest.positions + np.array([0, 0, 0.03]), atol=1e-6)
     pattern["seams"][0][0]["range"] = [0, 1]
     with pytest.raises(ValueError, match="seam 0"):
         kata.surface_panels(c, "vest", pattern)

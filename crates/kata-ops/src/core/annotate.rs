@@ -8,7 +8,7 @@ use crate::{Args, Edit, Error, Out, Receipt};
 pub const DEFAULT_STANDARD: OpSpec = op(
     "default_standard",
     "The bundled Kata standard with joints, part rules, expression controls, inference rules, geometry measured on \
-     game models by body type, anatomical measures and the parametric template schema",
+     game models by body type, and anatomical measures",
     &[],
     &[],
 )

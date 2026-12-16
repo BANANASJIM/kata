@@ -3,7 +3,7 @@
 Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling, rig and skin, no animation.
 A Rust kernel with a Python API and a Unix CLI over the same ops: `kata.spec()` (`kata spec`) lists them one line each, and `kata.spec("deform")` (`kata spec --name=deform`) gives one op's contract: signature, input and output schema with units and defaults, footprint, error codes and examples. Docstrings, `kata/_kata.pyi` (`pixi run stubs`) and CLI help come from that contract.
 
-`kata.resources(kind=None, *, index=None)` (`kata resources --kind=KIND`) lists local templates, component libraries, bases and reference characters with name, kind, absolute path, description and provenance. It reads the JSON index named by `index` or the `KATA_LOCAL_INDEX` environment variable: `{"resources": [{name, kind, path, description, provenance}]}`, paths relative to the index file. The index stays with the local assets, not in this repository.
+`kata.resources(kind=None, *, index=None)` (`kata resources --kind=KIND`) lists local component libraries, bases and reference characters with name, kind, absolute path, description and provenance. It reads the JSON index named by `index` or the `KATA_LOCAL_INDEX` environment variable: `{"resources": [{name, kind, path, description, provenance}]}`, paths relative to the index file. The index stays with the local assets, not in this repository.
 Modeling operations return an `Edit` that passes wherever a `Character` does. Read the character alone from `edit.value`. Its `edit.receipt` contains `diff`, `defaults` used, `losses`, `warnings` (undeclared changes, out-of-range values, open closures), moved `measures` and the op's own details by key; `receipt.summary()` reads at a glance, and `value, receipt = edit` unpacks. A call Kata cannot carry out raises `kata.KataError` (a `ValueError`) with `code`, `target`, `expected`, `actual` and `suggestion`; the CLI prints the same fields on stderr.
 The low-level `Character.with_*` and `without_*` methods return a `Character` directly. Use `kata.diff(before, after)` to inspect changes. `part.replace(attributes=part.attributes)` preserves column types, levels, carry rules and edge IDs. To set a schema explicitly, combine each entry of `part.attribute_specs` with its `values`. Scalar columns accept shape `(N,)` and read back as `(N, 1)`.
 
@@ -132,6 +132,20 @@ Kata describes every character in its own vocabulary, `kata.default_standard()` 
 Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
 
 The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `deform`, `deform_displace`, `render` and `export` use it when given none.
+
+Plain glTF keeps the joints and morph targets. To restore the bone and expression mappings after loading the exported GLB, save the mapping from the export manifest alongside it. When the character has a mapping, the manifest includes its value even if the export call supplies a different one. Apply it while the part paths, joint names and morph names still match.
+
+```python
+from pathlib import Path
+
+data, receipt = kata.export(character, "gltf")
+Path("plain.glb").write_bytes(data)
+mapping = next((e["mapping"] for e in receipt["manifest"] if "mapping" in e), None)
+reloaded, _ = kata.load("plain.glb")
+if mapping:
+    reloaded = reloaded.with_mapping(mapping)
+```
+
 Loading a VRM fills it from the file's humanoid and expressions and converts MToon (VRM 1.0, and VRM 0.x through MToon 1.0) to Kata's toon channels; export maps them back.
 `kata.annotate` fills the rest and normalizes: it maps joints by the source's names, names each part by role (name tokens, checked against which joints its vertices follow), adds regions and landmarks, finds and composes expressions, turns a character that faces -Z, and bakes the A-pose.
 Its report gives every joint, part, landmark and expression a status (authored, inferred, composed or missing) with confidence and evidence; `parts[].from` is the source path.
@@ -447,68 +461,9 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 - `surface_offset` moves the cage by a signed distance in meters along point normals. `surface_shell` retains the front, creates an inward lining and bridges all borders or selected `rim` edges given as stable point ID pairs. Both take an optional `scale` scalar point attribute name. Check replay notes for both directions of closest separation, flipped triangles, collapsed triangles and crossings. The shell also measures the front and lining regions after subdivision at level one. Rounding the rim can thin the edge.
 - Review with `panels=["clay", "zebra", "curvature", "error"]` and a reference. On an unchanged patch cell, `explain` returns a material `station` independent of texture UVs. Pass it back to `address` at another density or level. The step lists its strongest supported station. Local probes follow named curve controls, including a source path and step for linked controls. A single control perturbation that breaks an intersection is reported as unknown. Verify changes with `preview` on the original frame.
 
-## Parametric heads and bodies
+## Placing joints
 
-Start with a local Kata GLB template. `param_spec(template)` lists absolute defaults, suggested ranges, units and affected parts per control. Keep defaults for standard features and edit a few controls at a time. The example uses two separate templates.
-
-```python
-from pathlib import Path
-import kata
-
-head, body = Path("head.glb"), Path("body.glb")
-jaw = kata.param_spec(head)["controls"]["jaw.width"]
-shape = kata.param_generate(head, {"jaw.width": jaw["range"][0]})
-print(shape.receipt.measures, kata.param_check(shape, head))
-
-target, _ = kata.load("aligned.glb")
-fit = kata.param_fit(target, body)
-edit = kata.param_tune(fit, body, delta={"biceps": 0.1})
-print(kata.param_spec(body, edit)["params"], edit.receipt.summary())
-edit.save("variant.glb")
-```
-
-- **Generate** evaluates `P = rest + Σ column × (value − default)` and adds optional per-vertex detail `D`. Set `detail=False` to inspect P. Ranges are advisory. Generation measures compare template rest with the result.
-- **Fit** expects the same driver path and rest frame in meters. Matching indices give direct observations. Other meshes use iterative closest-point projection and a distance-weighted least-squares solve with a prior around the template defaults. The receipt's `fit` gives the correspondence method, steps, driver RMS and maximum error of P in meters, and the fraction of each sampled column's squared length retained by weighting (`support`). This measures proximity on the observed surface. It cannot certify coverage under clothes.
-- **Detail** on a fit is the residual from P to the target at the saved correspondences. The target keeps its own vertices, triangles, skeleton, weights and morphs. `fit_rms_m` compares P error with final error, zero when retaining the target. Missing driver landmarks follow the fitted surface. Use the returned character for subsequent edits. Copying only the parameters omits the target's detail.
-- **Tune** applies absolute `params` then adds `delta`. It moves each participating part by the change in P at its original coordinates. Normals turn with the surface. Native position deltas stay fixed. Joint pivots stay fixed unless the template declares `joint_anchors`. Authored expression profiles and bound layers rebuild. The driver's param step saves the template fingerprint, parameters and any projected anchors. Use the same template after save/load. Later edits add steps over it in the part's recipe, so tuning finds the saved shape after a `deform`; named `sculpt` layers and edit layers replay over the new shape. Replacing the recipe entirely requires a fresh fit.
-- **Check** compares the declared eye layers with each other and skin at rest and after skinning each sample in the optional `poses` list using the same strict triangle crossings as `intersecting_faces(touch=0)`. Look for `pass`, `fail` with part paths and face pairs, or `unknown` for missing coverage. Generation and tuning shorten a step that introduces crossings. Fitting keeps D if dropping it would introduce crossings. Inspect `receipt.losses`, `receipt["params"]` and `receipt["eyes"]` for the actual result. When a step shortens, `receipt["rejected_eyes"]` records the rejected trial. Pre-existing crossings remain reportable. Include intermediate and combined poses explicitly. Unsampled poses can still cross. Use `deform` for detail, `conform` for proportions, and `check` and `render` to review the assembled character in poses.
-
-**Template authoring** uses ordinary `Part` fields. On one driver part set `recipe={"op": "param_template", "params": definition}`. The definition schema and control vocabulary are in `kata.default_standard()["parametric"]`. For every control add a `param.<name>` position morph on the driver and on each follower it moves, in meters per unit. The optional `param.D` morph holds detail. Generation consumes these reserved morphs and keeps the other morphs. Parts with the same eye layer label form a single layer. Measures use `deform`'s span, height, tilt, width and extent definitions. See `tests/test_param.py` for a small generated template.
-
-### Static head presets and registration
-
-With a local head library, use the indexed `head-standard` template for a neutral head. Each compiled identity has its own control ranges. Inspect the units before editing. Libraries with a shared basis can also expose the identity coefficients as `head_preset` resources.
-
-```python
-import kata
-
-templates = {r["name"]: r["path"] for r in kata.resources("param_template")["resources"]}
-path = templates["head-standard"]
-head = kata.param_generate(path, detail=False)
-jaw = kata.param_spec(path)["controls"]["jaw.width"]
-variant = kata.param_tune(head, path, delta={"jaw.width": 0.2 * jaw["range"][1]})
-print(variant.receipt["params"], kata.param_check(variant, path))
-```
-
-To author a shared skin basis, start from a welded, bilaterally matched neutral `Part` in meters, symmetric about X = 0. Reserve vertex indices on the eye and lip rims, chin and nose. `Cage.build` counts mirrored pairs once and distributes the remaining handles over the surface. Build and save once per topology. The dense solve is intended for low-poly control meshes.
-
-```python
-from kata.head import Cage
-
-cage = Cage.build(neutral, landmark_ids, count=160)
-cage.template().save("skin.glb")
-params = cage.fit(aligned_skin, landmark_ids, target_points)
-result = cage.repair(params)
-if len(result.crossings) or len(result.low_area):
-    raise ValueError("Review the contact pairs and compressed triangles")
-skin = kata.param_generate("skin.glb", result.params, detail=False)
-```
-
-Supply an aligned target surface with corresponding XYZ samples in the same order as `landmark_ids`. The triangulations can differ. The result is a JSON-compatible dictionary of handle displacements in meters. Use the saved template for replay. Missing coverage and large folds require inspection. The repair step checks the skin alone.
-
-For a reference cut away under hair, optionally save `coverage = cage.fit_coverage(skin.part("head.face"), aligned_skin)` alongside the fitted parameters. After editing, `cage.trim(edited.part("head.face"), coverage)` returns static geometry clipped to that coverage. It changes topology and drops attributes. Keep the uncut model. Increase the margin around poorly matched features if clipping removes observed skin.
-
-For local edits around a fitted identity, `kata.head.FaceFrame.fields` evaluates the same anatomical displacements on skin and follower parts. Multiply each field by 0.001 for a morph controlled in mm. `kata.head.Relief.fit` fits a symmetric cubic depth sheet to XYZ observations of a thin eye layer. The author supplies the layer outline, material and occlusion order. Check the assembled layers and review side views. See `tests/test_head.py` for synthetic examples.
+To change a head or body by parameters, use [`head_surface`](#a-head-from-sections) and [`kata.body`](#building-a-body-from-sections), and [`deform`](#deform) for local shape.
 
 **Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
 
@@ -520,36 +475,15 @@ edit = kata.rig_refit(character, anchors)
 print(edit.receipt["joints"])  # world shifts in meters
 ```
 
-Use `kata skeleton refit in.glb out.glb --anchors=anchors.json` for a single edit. Set `definition["joint_anchors"] = anchors` to refit automatically on generate, fit and tune, after detail and sculpt replay and before checking poses. The target needs the named joints. Fit supplies missing driver landmarks from the template.
+Use `kata skeleton refit in.glb out.glb --anchors=anchors.json` from the CLI. Refit again after an edit that should move the pivots.
 
-**Shoulders** · Run `pixi run python examples/shoulder.py input.glb out` once on a mapped, skinned A-pose body or a rigged body template facing +Z. Use continuous `body.skin` around the shoulders and chest, with neck, ankle (`foot.L`), chest, clavicle and upper arm chains. Attach clothes after shaping. The [example](examples/shoulder.py) fits the cap to the neck level and cut, estimates arm radii from three shaft sections, preserves open boundaries and spreads clavicle pull across the chest and back. It keeps existing template controls and adds `girdle.lift`, `spread`, `arm_radius`, `trapezius`, `clavicle`, `deltoid`, `axilla` and `scapula` under the same prefix.
-
-For new shoulders, `kata.default_standard()["skeleton"]["clavicle_pivot"]` sets the fraction from midline to socket, the fraction down from neck to socket height, and the front skin weight in a front/back section. This keeps changes to projected shoulder width small as the arms rise or reach forward. Use `Profile(pivot=(lateral, drop, front))` to override these fractions when compiling. The recipe becomes surface anchors that follow subsequent edits. Importing an existing rig preserves its authored pivots.
-
-```python
-import kata
-from examples.shoulder import aim_arms, share_swing
-
-body = kata.load("out/base.glb")[0]
-variant = kata.param_tune(body, "out/template.glb", delta={"girdle.arm_radius": 0.01})
-print(variant.receipt.measures)
-reach = aim_arms(variant.value, {"L": [0, 0, 1], "R": [0, 0, 1]})
-preview = kata.pose(variant.value, reach)
-raised = next(p for p in kata.default_poses()["poses"] if p["name"] == "arms_raised")
-overhead = kata.pose(variant.value, share_swing(variant.value, raised))
-```
-
-Inspect `girdle.top_y_m.L` relative to `girdle.neck_y_m` and `girdle.socket_y_m.L`. The surface peak above each socket approximates the acromion. Compare `girdle.acromion_span_m` with `girdle.socket_span_m` before adapting the profile to another body family.
-
-Use `aim_arms` for directions with unspecified roll, such as a pose inferred from a sheet. It uses the shortest swing and includes clavicle motion. For authored `bones` poses, `share_swing` preserves upper arm world rotation including roll while moving the socket and hand. Apply it once. Save the returned pose for playback. The GLB has no automatic driver. Review high twist and crossed arms separately for folds and collisions.
-
-The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata param tune body.glb in.glb out.glb --delta='{"biceps":0.1}'` writes the character and prints its receipt. Templates, calibration data and identity assets stay outside the repository.
+For new shoulders, `kata.default_standard()["skeleton"]["clavicle_pivot"]` gives the fraction from midline to socket, the fraction down from neck to socket height, and the front skin weight in a front/back section. This keeps changes to projected shoulder width small as the arms rise or reach forward. Importing an existing rig preserves its authored pivots.
 
 ## Before modeling from a turnaround
 
 Use [the sheet example](examples/sheets/__main__.py) with a **fitted** local rest model. Pick the age, game style and body type first. `examples/sheets/__init__.py` holds the Python helpers (`from examples import sheets`). `sheets.targets("female")` starts at the commercial sample median (6.7 heads). Change the design intentionally, e.g. `heads_tall=6.4` or `7.0`. Age is an art direction input, never inferred from the drawing. Sample bands, measured by `sheets.measure`, stay independent of these choices.
 
-1. Refit the base to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform` or a local template. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
+1. Refit the base to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform`. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
 2. Save a local `design.json` like the one below. Use wearer-relative sides. Put actual fitted joints or custom attachments in `marks` in metres. Reuse the same points across pages. `preflight.json` names views that are empty or touch the border. Check that all six clay PNGs fit the canvas. Widen the common frame if a tip clips.
 3. Send each guide as image 1, an identity reference as image 2 and the matching text to image generation. Approve the front first. Use that approved design for subsequent views. Archive raw sizes, prompts and inputs. Use a head-only model in its original world coordinates with `"head_only": true` and an explicit head frame for the hair sheet. Take detail crops from approved views and record the magnification.
 4. Map actual outputs back to the guide canvas. For translation and uniform scale use `sheets.register(source, destination)` on two or more shared pixel anchors. Apply that transform to the whole panel and reserve different points for validation. Record independent picks as [x, y] from the top left in `observed.json`. Omit occluded joints. The example checks heights only for the following `rows` by default. Use centreline rows for mouth, crown (main hair cap excluding headwear and flyaways), chin, eyes and sole. Use `heel` and `toe` in profile. Only compare a 3D point when the same physical point is visible.
@@ -757,7 +691,7 @@ preview = kata.pose(edit, edit.receipt["pose"])
 ```
 
 - For a fitted profile, `kata.surface_section(ch, "body", {"origin": [0, 1, 0], "normal": [0, 1, 0], "rays": [[0, 0, 1]]})` returns cut segments with face IDs and sorted distances per ray. Check for misses and multiple hits. For trim, replace a panel's `rows` with `"band": {"points": centers, "width": 0.01, "offset": 0.002}`. The band projects onto `body` or its named `region`.
-- Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, adjust `blend` as below and call `follow` after shape changes.
+- Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, and adjust `blend` as below.
 - Use poses from the character's rig. `before` and `after` in the receipt count strict crossings separately from sampled vertex and centroid gaps. Default `closed` reports unknown on open surfaces. Use `normal` or `reverse` when local winding is trustworthy. Optional `reach` excludes distant gap samples. Strain measures absolute change in principal stretches relative to bind.
 - Solve from inner to outer with each contact part frozen. Use `mobility` to pin vertices and `initial` to supply a starting shape in the measured frame. Inspect self-crossings and strain after each solve. Omitting both `pose` and `morph` edits bind positions and updates anchor offsets. A posed solve adds a position morph and returns the pose that drives it. Pass that pose into the next layer's solve and save it alongside the native GLB. Inspect the export receipt for losses.
 
@@ -949,8 +883,8 @@ Each `amount` takes a number, a flat list of values in row order (omit duplicate
 - `kata.skin_compress(ch, "body", poses)` makes a four-slot copy for a runtime. The [receipt](examples/rig/README.md#measuring-four-slot-compression) gives the discarded weight and the displacement in every supplied pose by point ID.
 - `kata.closest_points(ch, "body", points)` and `kata.closest_points(positions, faces, points)` return NumPy columns keyed by `face`, `barycentric`, `point`, `distance` and `signed_distance`. A closed outward-wound surface gives negative distances inside, including across duplicated seam vertices. Unknown signs use NaN in Python and null in JSON.
 - `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garment shells and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
-- `kata.merge_weights(joints, weights)` combines repeated slots in order, preserving total mass. `kata.limit_weights` and `kata.pack_weights` accept four-slot and dense weights respectively.
-- `kata.profile(value, count)` expands a scalar or checks a list. `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
+- `kata.pack_weights` takes dense weights, one column per joint.
+- `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
 
 The CLI reads arrays and objects from JSON files. Generation writes a GLB and prints the diff with defaults used and any skin losses.
 
@@ -959,9 +893,7 @@ kata hair cards in.glb haired.glb --path=hair.locks --group=group.json
 kata garment shell haired.glb dressed.glb --path=dress.skirt --shell=shell.json
 kata surface closest in.glb --path=body --points=points.json
 kata skin transfer in.glb --path=body --points=points.json
-kata surface profile --value=width.json --count=3
 kata surface strip --rows=rows.json --v=v.json
-kata skin merge --joints=joints.json --weights=weights.json
 kata skin blend --joints=joints.json --weights=weights.json --limit=3
 kata skeleton append in.glb rigged.glb --parent=head --chains=chains.json
 ```
@@ -1078,7 +1010,6 @@ The fit uses bounded steps from neutral. `protect` adds soft targets for unchang
 - The bundled rig measures and draws the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. If some requested expressions lack morphs, `sheet["missing"]` lists them and `kata.face_sheet(base, **sheet["next"]["args"])` repeats the available rows. Explicit rigs keep strict checks.
 - `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
 - `face_sheet` draws one row per expression and one column per set of deform controls and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
-- `param_tune` and `deform` compose: param controls set the global head or body shape, deform controls refine it locally, in either order. Each adds a step to the driver's recipe, and `param_tune` finds its saved shape among those steps.
 
 ```sh
 kata deform run base.glb edited.glb --controls=edits.json
@@ -1089,49 +1020,26 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 ### Layered eyes
 
-Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. Map `head`, `eye.L` and `eye.R` and supply a blink on the face for closure. Use `--annotate` on a normalized base that still needs landmarks and mappings. Keep the input for revisions.
-
-```sh
-pixi run python -m kata.eyes base.glb eyes.glb --radius 1.0 > build.json
-pixi run python examples/eye_review.py base.glb eyes.glb --out review
-```
-
-The builder prints the resolved design, warnings, measurements and triangle counts. Edit the `design` object and pass that object alone as `--design design.json`. Missing fields take the defaults in `eyes.Design()`. Each generated part records the design, groups and material overrides in `recipe["params"]`. Keep the original head, pivot radius and any custom materials with the recipe.
-
-To trace one eye, use front image pixels with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Mark the full iris box (estimate the occluded edge). Supply boxes as left, top, right, bottom. The pupil center takes precedence when both boxes are present. Depth and unobserved quantities come from `prior`.
+Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and keeps hand edits.
 
 ```python
-from dataclasses import replace
 import kata
-from kata import eyes
 
 base, _ = kata.load("base.glb")
-draft = eyes.fit_front(
+fit = kata.eye_fit(
     [(20, 51), (41, 29), (70, 22), (103, 30), (120, 45)],
     [(20, 51), (40, 73), (68, 80), (100, 70), (120, 45)],
     iris=(36, 15, 98, 83),
     pupil=(59, 38, 75, 60),
     glints=[(46, 34, 54, 40)],
 )
-design = replace(draft, iris_wrap=0.75, blink_arc=0.04, lower_lift=0.05)
-head = eyes.with_radius(eyes.build(base, design), 1.0)
-print(design.warnings(), eyes.measure(head))
-pose = eyes.gaze(head, yaw=8, pitch=-6, blink=0.5)
+head = kata.eye_layers(base, design=fit["design"])
+pose = kata.eye_gaze(head, yaw=8, pitch=-6, blink=0.5)
+kata.render(head, kata.frame(head, [0, 0], part="head.face"), pose=pose).save("look.png")
 head.save("fitted.glb")
 ```
 
-Distances use each eye opening's horizontal width unless marked in meters. Positive depth recedes. `iris_out` points toward the temple and `iris_up` toward the brow. Glint positions and sizes use iris radii, with +X to screen right on **both** eyes. For meshes alone, `eyes.generate(upper, lower, design, side="L")` takes two inner-to-outer XYZ chains in meters (+X toward the character's left) and returns unskinned parts with UVs.
-
-| What to inspect | What to change |
-|---|---|
-| Opening shape and far eye at 45–65° | `contour`, `socket_depth` and `outer_depth` deform the face. Preview the field with `kata.deform(base, field=eyes.socket_field(base, design))` and check the applied step. |
-| White cutting across the iris in a side glance | Check `sclera_depth` and `sclera_bulge` against `iris_depth`, `iris_wrap` (0 faces front, 1 follows the rim plane) and `concavity` (positive raises the rim). |
-| Slender side profile or double outline | Adjust `lid_depth`, `lid_inset`, `lid_shadow`, `liner` and `lower_liner`. Compare the eyelid against the crease and wing during closure. |
-| Gaze travel and excess white | `with_radius` moves the eye pivots while preserving rest geometry. `gaze` turns toward +X and +Y in degrees and mixes blink and wide controls with `follow`. Tune `blink_arc` at half closure and `lower_lift` when looking up. External players need their own drivers for these pose weights. |
-
-By default `build` fits both sides and replaces the standard layers. Use `groups=["optics"]` to replace only iris, pupil and highlights. The other groups are `shape` (face and corrective morphs), `socket` (sclera, lid and shadow) and `ink` (lashes and crease). Rebuild dependent layers after changing the rim. Edits inside replaced layers are lost. Override the swatches with existing material IDs, e.g. `materials={"iris": "violet"}`, or a JSON map via `--materials`. Iris, pupil and each glint use separate centered disk UVs.
-
-The [review example](examples/eye_review.py) fixes cameras from the first head and saves PNGs and a `review.json` for five views, five gaze directions and three blink weights. Each model needs a left and right iris part or region in the same rest frame. `eyes.projection(head, render)` uses the frontmost ID pass, counting pupil and glints with the iris. The white bands are contiguous sclera pixels above and below the median visible iris column, or `None` if unavailable. Check color alongside the counts for hair, translucent shadows and occlusion away from that column. These are observations for the sampled views.
+`eye_fit` takes front image pixels of one eye with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Give the full iris box (estimate the occluded edge) as left, top, right, bottom. Pass any design values you want to set yourself to `design`, and existing materials with `materials={"iris": "violet"}`.
 
 ### Head turntable
 
@@ -1181,15 +1089,17 @@ profile = {"iterations": 24, "controls": {"shut": control}, "mixes": {"soft": {"
 bound, receipt = kata.expression_bind(lined, "head.face", profile)
 print(receipt["residual_m"])
 edited = kata.deform(bound, controls={"eye_size": 0.04})
-samples = [{"name": name, "expressions": {name: 1}} for name in ("soft", "shut")]
-print(kata.layer_check(edited, {"head.face": "skin", "eye.iris": "iris"}, poses=samples))
+shut = kata.evaluate(kata.pose(edited, {"name": "shut", "expressions": {"shut": 1}}))
+face, iris = "head.face", "eye.iris"
+triangles = [edited.part(path).indices for path in (face, iris)]
+print(kata.intersecting_faces(shut[face], triangles[0], shut[iris], triangles[1], touch=0)["crossing"])
 print(kata.expression_check(edited)["reversed"].get("shut"))
 ```
 
 - `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. Material, texture, shading and lighting are independent. Keep driver topology stable.
 - `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
-- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Param and deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
+- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
 - Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Use `review_overlay` for silhouettes and `review_depth` for signed depth.
 
 ### Preferred measurement ranges
@@ -1331,7 +1241,6 @@ result = getattr(kata, action["op"])(edited, **action["args"])
 - Other replacements record an `agent` step that keeps the supplied geometry. A warning marks a kept but not replayable step even after unfreezing. To let upstream changes through, restore the recipe before that step and reapply the intended edits.
 - `freeze=True` keeps a step's current output whatever its inputs do, `{"ids": [...]}` or `{"region": name}` keeps only those points and reports the jump at their border, and `False` reruns a replayable step. `replay.masked` lists the earlier steps a frozen or unreplayable output hides.
 - A single-part `deform@2` replays its field, control set and vertex displacements. Displacements require the original topology and ordering. For a changed sampling, remove the old arrays with `{"displacements": None}` and supply new rows to `kata.deform`. A deform that changes multiple parts or the skeleton keeps its output. To recompute it, call `kata.deform(original, **receipt["next"]["args"])` on the pre-deform character. Legacy records that kept only row counts need the original arrays.
-- `param_generate`, `param_fit` and `param_tune` need the external template. Match `kata.param_spec(template)["template"]` to the fingerprint in the step. Pass the file explicitly to `kata.param_tune(character, template, params)` to change the controls. The residual D travels with the mesh. There is no separate D step.
 - Check `replayable`, `kept` and `blocked` in each recipe row. When a step cannot run again, a saved output can mask upstream changes. Inspect the named conflict in a plan and the recovery instructions in the receipt. Native saves preserve recipes and kept outputs. Export drops them.
 
 ## Local sculpting
@@ -1357,7 +1266,7 @@ softer.save("detail.glb")
 
 - To flatten a bump, pass `{"flatten": {}}` with `{"region": name, "extent": feather_m}`. For a screen patch use `faces = kata.pick(image, rect=(left, top, width, height))["faces"][path]` then `{"faces": faces, "extent": feather_m}`. Each visible triangle contributes all three vertices. A list of pixels can describe an arbitrary shape. Try `{"inflate": distance_m}` to push along surface normals.
 - For a point, use a picked anchor or any `deform` point under `at`. Reach defaults to geodesic distance. Use `geodesic=False` in the selection for straight-line distance, or `mirror=True` to reflect across X=0. Grab vectors use model axes in meters. A pin protects against later brushes on this part.
-- A name addresses one layer in stack order. Use `enabled=False` to mute it, `scale=1` for full strength, or `remove=True` to drop it. Passing a new selection resamples the visible shape. Otherwise weights stay with their original vertex indices through `param_fit`, `param_tune`, `deform` and native GLB reload. Keep the topology and vertex order. Smooth, inflate and flatten use the current geometry at their place in the stack.
+- A name addresses one layer in stack order. Use `enabled=False` to mute it, `scale=1` for full strength, or `remove=True` to drop it. Passing a new selection resamples the visible shape. Otherwise weights stay with their original vertex indices through `deform` and native GLB reload. Keep the topology and vertex order. Smooth, inflate and flatten use the current geometry at their place in the stack.
 - Inspect `moved`, `folds` and `unclosed` in the receipt. Sculpt reports folds at the requested strength. Use `kata view render --pixels` or `--rect` and `kata sculpt select`, `edit` and `layers` from the CLI.
 
 ## Deform
@@ -1383,12 +1292,38 @@ print(receipt["folds"], receipt["joint_skin_mismatch"])
 
 ### Attached garments and hair
 
-The field carries included parts. For an explicit refit, edit the body alone, then call `kata.follow(lowered, "legging.L", was=base)`. It adds the change in anchor placement, preserving later edits and keeping unchanged faces bitwise local. Offsets rotate with the attachment face and retain their length under stretch. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and render both characters in the same poses.
+The field carries included parts. To have a part follow the body instead, bind it once with `kata.layer_bind(base, "legging.L", {"driver": "body.skin", "keep_skin": True})` and edit the body alone. Binding replaces the part's earlier steps and its own morphs, so revise the garment first. `kata.clearance` uses the winding of an open region to choose the outward direction. It ends the binding, so bind again before the next body edit. Transfer skin weights after refitting and render both characters in the same poses.
 
 ```sh
 # field.json contains {"parts":["body.skin"]}. controls.json contains {"knee_height":-0.02}.
-kata deform run base.glb - --field=field.json --controls=controls.json |
-  kata surface follow - followed.glb --path=legging.L --was=base.glb
+kata layer bind base.glb - --path=legging.L --layer='{"driver":"body.skin","keep_skin":true}' |
+  kata deform run - lowered.glb --field=field.json --controls=controls.json
+```
+
+A bound part keeps its offsets in model space. They do not turn with the surface, so a part that stands off a surface that turns far comes too close on one side and too far out on the other. Carry the offsets in each face's own frame instead. This keeps the part's morphs too.
+
+```python
+import numpy as np
+
+part = base.part("legging.L")
+at = kata.closest_points(base, "body.skin", part.positions)
+
+
+def frame(surface):
+    corners = surface.positions[surface.indices[at["face"]]]
+    edge = corners[:, 1] - corners[:, 0]
+    edge /= np.linalg.norm(edge, axis=1, keepdims=True)
+    normal = np.cross(edge, corners[:, 2] - corners[:, 0])
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    foot = np.einsum("nk,nkd->nd", at["barycentric"], corners)
+    return foot, np.stack([edge, np.cross(normal, edge), normal], axis=1)
+
+
+foot, axes = frame(base.part("body.skin"))
+local = np.einsum("nkd,nd->nk", axes, part.positions - foot)
+foot, axes = frame(lowered.part("body.skin"))
+placed = foot + np.einsum("nk,nkd->nd", local, axes)
+refit = lowered.with_part("legging.L", lowered.part("legging.L").replace(positions=placed))
 ```
 
 The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.

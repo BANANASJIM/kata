@@ -8,9 +8,8 @@ import pytest
 
 import kata
 from tests.helpers import PNG_MAGIC, unchanged
-from tests.synthetic import face
+from tests.synthetic import face, triangle
 from tests.test_face import BASES
-from tests.test_param import template
 
 INK = Path(__file__).parents[1] / "examples/features/ink.json"
 SKIN = "head.face"
@@ -79,9 +78,8 @@ def test_bad_recipe_identifies_the_missing_anchor_or_dependency() -> None:
         kata.feature_recipe(face(), {"layers": {"a": {"driver": "b"}, "b": {"driver": "a"}}})
 
 
-def test_paint_and_layer_sources_survive_param_history(tmp_path: Path) -> None:
-    file = template(tmp_path, "head")
-    base = kata.param_generate(file).value
+def test_paint_and_layer_sources_survive_reshaping() -> None:
+    base = triangle(SKIN)
     paint = {
         "size": [16, 16],
         "base": [0, 0, 0, 0],
@@ -90,7 +88,10 @@ def test_paint_and_layer_sources_survive_param_history(tmp_path: Path) -> None:
     source = {"driver": SKIN}
     base = base.with_part("mark", base.part(SKIN))
     edit = kata.feature_recipe(base, {"paint": {SKIN: paint, "mark": paint}, "layers": {"mark": source}})
-    tuned = kata.param_tune(edit, file, {"depth": 0.01})
+    tuned = kata.deform(edit, displacements={SKIN: [[0, 0, 0.01]] * 3})
+    np.testing.assert_allclose(
+        tuned.part(SKIN).positions, base.part(SKIN).positions + np.array([0, 0, 0.01]), atol=1e-7
+    )
     assert unchanged(kata.diff(tuned, kata.layer_bind(tuned, "mark")))
     assert tuned.images == edit.images
     layer = tuned.part("mark").recipe

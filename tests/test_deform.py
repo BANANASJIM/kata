@@ -10,7 +10,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.helpers import VRM_FILES, crossings, data, drifts, gltf_json, meetings, resolved
+from tests.helpers import VRM_FILES, anchored, crossings, data, drifts, gltf_json, meetings, resolved
 from tests.synthetic import RING, face, figure
 
 SET: dict[str, Any] = kata.deform_controls()
@@ -138,7 +138,7 @@ def test_jaw_reshape_keeps_closures_and_a_custom_field_reports_the_jaw_width(hea
     assert not drifts(edited, resolved(edited))
 
 
-def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_follows(character: kata.Character) -> None:
+def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_refits(character: kata.Character) -> None:
     character = dressed(character)
     lower = {"knee_height": -0.02}
     carried, receipt = kata.deform(character, controls=lower)
@@ -157,8 +157,11 @@ def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_follows(chara
     refit, body_only = kata.deform(character, {"parts": [SKIN]}, controls=lower)
     assert set(body_only["moved"]) == {SKIN}
     for path in ("legging.L", "legging.R"):
-        refit, followed = kata.follow(refit, path, was=character)
-        assert followed["moved"][path]["max"] == pytest.approx(0.02, abs=5e-4)
+        was = character.part(path)
+        np.testing.assert_allclose(anchored(was, before), was.positions, atol=1e-6)
+        placed = anchored(was, refit.part(SKIN))
+        assert np.linalg.norm(placed - was.positions, axis=1).max() == pytest.approx(0.02, abs=5e-4)
+        refit = refit.with_part(path, was.replace(positions=placed))
         refit, _ = kata.clearance(refit, path, SKIN, 0.003)
         part = refit.part(path)
         skin = kata.transfer_weights(refit, SKIN, part.positions)
@@ -265,7 +268,7 @@ def test_displacement_arrays_report_what_their_transport_cannot_carry(head: kata
         kata.deform(character, displacements={FACE: [[0, 0, 0]]})
 
 
-def test_hair_and_garments_record_attachments_and_follow_the_surface(character: kata.Character) -> None:
+def test_hair_and_garments_record_where_they_attach(character: kata.Character) -> None:
     crown = kata.closest_points(character, SKIN, [joint(character, "head") + np.array([0, 0.2, 0])], "scalp")
     root = crown["point"][0]
     group = {
@@ -287,17 +290,10 @@ def test_hair_and_garments_record_attachments_and_follow_the_surface(character: 
     }
     edited, receipt = kata.deform(character, raise_crown)
     assert "hair.lock" not in receipt["moved"]
-    followed, report = kata.follow(edited, "hair.lock", was=character)
-    step = followed.part("hair.lock").positions - hair.positions
-    assert np.allclose(step, [0, 0.005, 0], atol=2e-4)
-    assert report["diff"]["changed"] == ["hair.lock/positions", "hair.lock/recipe"]
-    attached, _ = kata.attach(character, "hair.lock", SKIN)
-    assert len({tuple(row) for row in attached.part("hair.lock").attributes["_ANCHOR"]}) > 1
-    with pytest.raises(ValueError, match=f"{SKIN} is attached to no surface; attach it first"):
-        kata.follow(character, SKIN, was=character)
+    assert np.allclose(anchored(hair, edited.part(SKIN)) - hair.positions, [0, 0.005, 0], atol=2e-4)
 
 
-def test_cli_deforms_previews_and_refits(
+def test_cli_binds_deforms_previews_and_clears(
     character: kata.Character, tmp_path: Path, binary: Path, cli_json: Callable[..., Any]
 ) -> None:
     dressed(character).save(tmp_path / "base.glb")
@@ -307,24 +303,25 @@ def test_cli_deforms_previews_and_refits(
     (tmp_path / "points.json").write_text(json.dumps([knee]))
     run = partial(cli_json, cwd=tmp_path)
 
+    layer = json.dumps({"driver": SKIN, "keep_skin": True})
+    run("layer", "bind", "base.glb", "bound.glb", "--path=legging.L", f"--layer={layer}")
     receipt = run(
         "deform",
         "run",
-        "base.glb",
+        "bound.glb",
         "out.glb",
         "--controls=controls.json",
         "--field=field.json",
     )
-    assert set(receipt["moved"]) == {SKIN}
+    assert set(receipt["moved"]) == {SKIN, "legging.L"}
     [moved] = run("deform", "displace", "base.glb", "--points=points.json", "--controls=controls.json")
     assert np.allclose(np.subtract(moved, knee), [0, -0.01, 0], atol=5e-4)
     assert run("deform", "controls")["controls"].keys() == SET["controls"].keys()
-    followed = run("surface", "follow", "out.glb", "followed.glb", "--path=legging.L", "--was=base.glb")
-    assert "legging.L/positions" in followed["diff"]["changed"]
+    assert "legging.L/positions" in receipt["diff"]["changed"]
     cleared = run(
         "surface",
         "clearance",
-        "followed.glb",
+        "out.glb",
         "cleared.glb",
         "--path=legging.L",
         f"--surface={SKIN}",
@@ -333,18 +330,18 @@ def test_cli_deforms_previews_and_refits(
     assert "diff" in cleared
     source = b""
     for args, expected in [
+        (["layer", "bind", "base.glb", "-", "--path=legging.L", f"--layer={layer}"], "bound.glb"),
         (
             [
                 "deform",
                 "run",
-                "base.glb",
+                "-",
                 "-",
                 "--controls=controls.json",
                 "--field=field.json",
             ],
             "out.glb",
         ),
-        (["surface", "follow", "-", "-", "--path=legging.L", "--was=base.glb"], "followed.glb"),
         (
             ["surface", "clearance", "-", "-", "--path=legging.L", f"--surface={SKIN}", "--clearance=0.003"],
             "cleared.glb",
@@ -471,9 +468,9 @@ def test_shared_target_geodesic_and_contacts_on_the_other_surface() -> None:
     assert vertex["unclosed"][0]["opening"] == pytest.approx(0.05)
 
 
-def test_invalid_field_and_attachment_inputs_are_rejected() -> None:
+def test_invalid_field_inputs_are_rejected() -> None:
     part = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
-    character = kata.Character().with_part("skin", part).with_part("badge", part)
+    character = kata.Character().with_part("skin", part)
     term = {"at": {"point": [0, 0, 0]}, "extent": 1, "falloff": [0, 1]}
     invalid: list[tuple[dict[str, Any], str]] = [
         ({"extent": 0}, "positive"),
@@ -488,31 +485,23 @@ def test_invalid_field_and_attachment_inputs_are_rejected() -> None:
             kata.deform(character, {"terms": [{**term, **change}]})
     with pytest.raises(ValueError, match="non-finite"):
         kata.deform(character, displacements={"skin": [[np.nan, 0, 0]] * 3})
-    attached, _ = kata.attach(character, "badge", "skin")
-    broken = attached.with_part("skin", part.replace(positions=[[0, 0, 0]] * 3))
-    with pytest.raises(ValueError, match="degenerate attachment face"):
-        kata.follow(broken, "badge", was=attached)
 
 
-def test_follow_preserves_later_edits_and_clearance_uses_open_face_orientation() -> None:
+def test_clearance_uses_open_face_orientation_and_keeps_authored_normals() -> None:
     skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], regions={"front": [0]})
     badge = kata.Part(
         [[0.2, 0.2, -0.001], [0.3, 0.2, -0.001], [0.2, 0.3, -0.001]], [[0, 1, 2]], normals=[[0, 1, 0]] * 3
     )
     original = kata.Character().with_part("skin", skin).with_part("badge", badge)
-    attached, _ = kata.attach(original, "badge", "skin")
-    cleared, _ = kata.clearance(attached, "badge", "skin", 0.003, region="front")
+    cleared, _ = kata.clearance(original, "badge", "skin", 0.003, region="front")
     assert np.allclose(cleared.part("badge").positions[:, 2], 0.003)
-    same, receipt = kata.follow(cleared, "badge", was=attached)
-    assert receipt["moved"] == {}
-    assert receipt["diff"]["changed"] == []
-    normals = same.part("badge").normals
+    normals = cleared.part("badge").normals
     assert normals is not None
     assert badge.normals is not None
     assert np.array_equal(normals, badge.normals)
-    raised = cleared.with_part("skin", skin.replace(positions=skin.positions + np.array([0, 0, 0.01])))
-    moved, _ = kata.follow(raised, "badge", was=attached)
-    assert np.allclose(moved.part("badge").positions[:, 2], 0.013)
+    _, receipt = kata.clearance(cleared, "badge", "skin", 0.003 - 1e-6, region="front")
+    assert receipt["moved"] == {}
+    assert receipt["diff"]["changed"] == []
 
 
 def test_crease_exemption_is_limited_to_skin_of_one_mesh_and_deep_flexion() -> None:
