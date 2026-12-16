@@ -89,7 +89,13 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
         if let Some((index, step, adapter)) = binding(mesh)
             && replay::reads(step).contains(removed)
             && let Ok(mut saved) = (adapter.load)(&step.stash)
-            && let Ok(view) = shared::inputs(tree, path, shared::group(&mesh.recipe), [removed.clone()])
+            && let Ok(view) = shared::inputs(
+                tree,
+                path,
+                shared::group(&mesh.recipe),
+                [removed.clone()],
+                &mut Replayed::default(),
+            )
             && saved.pause_support(removed.as_str(), &view.parts[removed]).is_ok()
         {
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
@@ -192,12 +198,13 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         )
     };
     let was = saved.list(false);
-    let rest = replay::rewind(tree, path, index)?;
-    let current = replay::rewind(tree, path, index + 1)?;
+    let mut seen = Replayed::default();
+    let rest = replay::rewind(tree, path, index, &mut seen)?;
+    let current = replay::rewind(tree, path, index + 1, &mut seen)?;
     let rows = rows_by_id(&rest);
     let target = change["support"].as_str().map(parse).transpose()?;
     let supports = replay::reads(&step).into_iter().chain(target.iter().cloned());
-    let view = shared::inputs(tree, path, shared::group(&mesh.recipe), supports)?;
+    let view = shared::inputs(tree, path, shared::group(&mesh.recipe), supports, &mut seen)?;
     let visible = target
         .as_ref()
         .filter(|_| shared::group(&mesh.recipe[..index]).is_some())

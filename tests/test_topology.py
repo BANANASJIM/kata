@@ -19,7 +19,9 @@ def assert_replays(part: kata.Part) -> None:
     ch = kata.Character().with_part("patch", part)
     rows = kata.recipe(ch, "patch")["steps"]
     edit = kata.revise(ch, "patch", rows[-1]["step"])
-    assert edit.receipt["replay"]["rebuilt"] == ["patch:" + rows[-1]["step"]]
+    rebuilt = edit.receipt["replay"]["rebuilt"]
+    assert rebuilt
+    assert rebuilt == ["patch:" + row["step"] for row in rows[-len(rebuilt) :]]
     assert not kata.diff(edit, ch).changed
 
 

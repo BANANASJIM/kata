@@ -12,7 +12,7 @@ use crate::recipe::{DEFORM, edit, expression, fields, layer};
 use crate::{Error, input, typed};
 
 pub const REPLAY: Replay = Replay {
-    version: 2,
+    version: 3,
     ..Replay::new(DEFORM, run).reads(reads)
 };
 

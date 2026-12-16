@@ -1,5 +1,5 @@
 {
-  "folds": {"step": 2e-05, "factor": 0.5, "attempts": 12, "min_area_ratio": 1e-05, "squashed": 0.1},
+  "folds": {"min_area_ratio": 1e-05, "squashed": 0.1},
   "gap": 0.0005,
   "tolerance": 1e-05,
   "controls": {

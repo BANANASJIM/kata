@@ -214,7 +214,7 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     replay::merge(&mut pattern, &Value::Object(change.patch));
     let base;
     let mesh = if change.local.is_some() && !replay::local_edits(mesh, DRAPE.name).is_empty() {
-        base = replay::rewind(tree, &parse(path)?, 1)?;
+        base = replay::rewind(tree, &parse(path)?, 1, &mut replay::Replayed::default())?;
         &base
     } else {
         mesh

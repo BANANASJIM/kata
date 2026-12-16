@@ -312,9 +312,10 @@ fn valid_files_with_unkept_data_load_with_losses_and_renames() {
     assert!(tree.images.is_empty());
     let text = report.losses.join("\n");
     for expected in [
-        "stored by uri",
+        "image \"image0\" not read from a.png",
         "extras inside material",
-        "textures of images stored by uri",
+        "material \"m\": dropped pbrMetallicRoughness.baseColorTexture, as image \"image0\" was not read",
+        "material \"m\": dropped toon.channels.shade.texture, as image \"image0\" was not read",
         "specVersion \"1.1\"",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");

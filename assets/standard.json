@@ -245,7 +245,16 @@
       "slots": ["sclera", "iris", "pupil", "highlight", "lid", "lid_shadow", "lashes", "line", "extra"],
       "classes": ["eye"],
       "accepts": ["eye", "head", "face"],
-      "landmarks": {"centers": "center"}
+      "landmarks": {"centers": "center"},
+      "front_uv": {
+        "iris": {
+          "center": [0.5, 0.5],
+          "radius": 0.48,
+          "u": "to the picture's right, seen from the front",
+          "v": "down",
+          "note": "radius is the coloured area's, with a pale margin outside it. Both eyes use one image. Back faces and the white ring are not covered"
+        }
+      }
     },
     "brow": {"sided": true, "classes": ["brow"], "accepts": ["brow", "head", "face"]},
     "mouth": {"slots": ["teeth", "tongue", "interior", "lining"], "classes": ["mouth"], "accepts": ["mouth", "head", "face"]},

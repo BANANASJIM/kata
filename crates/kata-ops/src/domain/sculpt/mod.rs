@@ -3,8 +3,10 @@ mod spec;
 
 use kata_kernel::field::sculpt::Layer;
 pub use kata_kernel::field::sculpt::{Brush, Selection};
+use kata_kernel::fold::Folds;
 use serde_json::{Value, json};
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::recipe::replay::Replayed;
@@ -69,7 +71,8 @@ fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bo
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
-    let (base, mut stacks) = peel(tree)?;
+    let mut replayed = Replayed::default();
+    let (base, mut stacks) = peel(tree, &mut replayed)?;
     let steps = stacks.entry(key.clone()).or_default();
     let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);
     let mut stack = at.map_or_else(|| Ok(Vec::new()), |at| read_step(&steps[at], mesh))?;
@@ -120,21 +123,12 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         stacks.remove(&key);
     }
     let mut value = base.into_owned();
-    let mut replayed = Replayed::default();
     let transport = replay_edit(tree, &mut value, &stacks, &mut replayed)?;
     let set = reshape::control_set(None)?;
     let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
     receipt.op = SCULPT.name;
     replayed.annotate(&mut receipt);
-    let mut folds = kata_kernel::fold::Samples::default();
-    folds.displacement(key.clone());
-    folds.inspect(tree, &value, set.folds)?;
-    if folds.inverted + folds.collapsed > 0 {
-        receipt.warnings.push(format!(
-            "{path}: {} inverted, {} collapsed triangles; inspect folds",
-            folds.inverted, folds.collapsed
-        ));
-    }
+    receipt.folded(&Folds::find(tree, &value, set.folds, &BTreeMap::new())?);
     if let Some(layer) = read(part(&value, path)?)?.into_iter().find(|l| l.name == name)
         && layer.mask.is_empty()
     {
@@ -145,7 +139,6 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     let layers = layers(&value, path)?;
     Ok(receipt
         .with("layers", layers)
-        .with("folds", folds)
         .with("transport", transport)
         .into_edit(value))
 }
