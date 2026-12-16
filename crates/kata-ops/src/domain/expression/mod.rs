@@ -15,7 +15,7 @@ use crate::spec::{CHARACTER, PATH, op, param};
 pub const BIND: OpSpec = op(
     crate::recipe::EXPRESSION_BIND,
     "Bake a part's semantic expression profile to named morph targets. Keep original targets, replace the binding on \
-     this part per authored control and flatten optional mixes. Param and deform edits solve the curves again",
+     this part per authored control and flatten optional mixes. Deform edits solve the curves again",
     &[CHARACTER,PATH,param("profile",
         "JSON object (file in CLI) {iterations, controls: {expression: {curves: {chain: {toward, amount, nearest, offsets}}, \
          regions: {region: {move, scale}}, basis: {native morph: weight}, min_area_ratio, offsets}}, \

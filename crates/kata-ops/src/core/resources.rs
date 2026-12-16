@@ -12,7 +12,7 @@ pub const INDEX_ENV: &str = "KATA_LOCAL_INDEX";
 
 const KIND: Param = param(
     "kind",
-    "only this kind of resource, like param_template, component_library, base or reference_character; None lists every kind",
+    "only this kind of resource, like component_library, base or reference_character; None lists every kind",
 )
 .of(Ty::Str)
 .optional();
@@ -27,15 +27,15 @@ const INDEX: Param = param(
 
 pub const RESOURCES: OpSpec = op(
     "resources",
-    "List the local resources an agent can use by path, from a local index file: param templates, component \
-     libraries, bases, reference characters, recipes. Each has a name, kind, absolute path, short description, \
+    "List the local resources an agent can use by path, from a local index file: component libraries, \
+     bases, reference characters, recipes. Each has a name, kind, absolute path, short description, \
      provenance (like local research only) and whether the path exists. Returns {index, kinds, resources}",
     &[KIND, INDEX],
     &[],
 )
 .returns(JSON_TY)
 .errors(&["invalid_input", "unknown_name", "io"])
-.examples(&["for r in kata.resources('param_template')['resources']:\n    print(r['name'], r['path'])"]);
+.examples(&["for r in kata.resources('base')['resources']:\n    print(r['name'], r['path'])"]);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

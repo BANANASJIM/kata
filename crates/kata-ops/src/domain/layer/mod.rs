@@ -10,7 +10,7 @@ use crate::spec::{CHARACTER, PATH, op, param};
 pub const BIND: OpSpec = op(
     crate::recipe::LAYER_BIND,
     "Bind a UV strip along landmark curves or bind an existing mesh to a driver surface. Keeps material and layer. \
-     Replaces skin by default, morphs and expression binds on path. Rebuilds from the saved recipe on deform and param edits",
+     Replaces skin by default, morphs and expression binds on path. Rebuilds from the saved recipe when its driver changes",
     &[CHARACTER, PATH, param("layer",
         "JSON object (file in CLI): {driver: PATH, rows: [{curve: landmark chain prefix, offsets: [[x,y,z],...], v}], \
          responses: {expression: [[dx,dy,dz],...]}}. At least two rows, one offset per mark or one for all. \

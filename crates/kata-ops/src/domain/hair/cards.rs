@@ -19,7 +19,7 @@ pub const HAIR: OpSpec = OpSpec::new(
              {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. Profiles are \
              numbers or one value per point. Each chain follows its first guide in equal arc intervals. Unlisted \
              guides follow head. With surface, every vertex of a guide is attached to the surface point closest to \
-             the guide's first point, for follow.",
+             the guide's first point.",
         )
         .of(Ty::Object("HairGroup"))
         .defaults(group_defaults)
@@ -30,8 +30,8 @@ pub const HAIR: OpSpec = OpSpec::new(
     changes: &["<path>/*", "skeleton/*"],
     knock_on: &[
         "appends <path>.<chain>.<joint> under head; weights progress from head to the last joint",
-        "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame) per vertex, and an attachment \
-         relation to the surface part",
+        "with surface: _ANCHOR (face, barycentric) and _OFFSET (in the face's frame: first edge, across, \
+         normal) per vertex, and an attachment relation to the surface part",
     ],
     side_effects: &["nonzero thickness without section switches two columns to sides+1; strips may cross each other or the body"],
 })

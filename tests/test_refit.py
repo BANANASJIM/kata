@@ -8,7 +8,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.test_param import template
+from tests.synthetic import triangle
 from tests.test_rig import bound, skeleton
 
 
@@ -35,25 +35,17 @@ def test_refit_resolves_together_and_keeps_child_and_skin(tmp_path: Path, cli_js
         kata.rig_refit(tree, {"spine": {"mix": [[anchors["hips"], 0.5]]}})
 
 
-def test_param_refits_after_detail_fit_and_tune(tmp_path: Path) -> None:
-    path = template(tmp_path)
-    tree = kata.load(path)[0].with_skeleton(skeleton(bound(sample())))
-    mesh = tree.part("body.skin")
-    source = mesh.recipe
-    assert source
+def test_landmark_anchor_puts_the_joint_back_after_reshaping() -> None:
+    tree = triangle("body.skin").with_skeleton(skeleton(bound(sample())))
     anchor = {"mix": [[{"landmark": ["body.skin", key]}, 0.5] for key in ("c", "b")]}
-    source["params"]["joint_anchors"] = {"spine": anchor}
-    tree.with_part("body.skin", mesh.replace(landmarks=mesh.landmarks | {"c": (0, (0, 0, 1))}, recipe=source)).save(
-        path
-    )
-    assert kata.param_spec(path)["joint_anchors"]["spine"] == anchor
-    made = kata.param_generate(path, {"width": 0.75})
-    np.testing.assert_allclose(kata.world_matrices(made)[1, :3, 3], [0.75, 0.5625, 0], atol=1e-7)
+    made = kata.rig_refit(tree, {"spine": anchor})
+    np.testing.assert_allclose(kata.world_matrices(made)[1, :3, 3], [0.5, 0.5625, 0], atol=1e-7)
     moved = kata.rig_refit(made, {"spine": {"joint": "head"}})
-    fitted = kata.param_fit(moved, path)
-    assert "spine" in fitted.receipt["joints"]
-    np.testing.assert_allclose(kata.world_matrices(fitted), kata.world_matrices(made), atol=2e-7)
-    fitted.save(tmp_path / "fit.glb")
-    tuned = kata.param_tune(kata.load(tmp_path / "fit.glb")[0], path, delta={"width": 0.5})
-    assert tuned.receipt["joints"]["spine"] == pytest.approx([0.25, 0, 0], abs=1e-7)
-    np.testing.assert_allclose(kata.world_matrices(tuned)[1, :3, 3], [1, 0.5625, 0], atol=1e-7)
+    np.testing.assert_allclose(
+        kata.world_matrices(kata.rig_refit(moved, {"spine": anchor})), kata.world_matrices(made), atol=2e-7
+    )
+    wide = moved.with_part(
+        "body.skin", moved.part("body.skin").replace(positions=np.array([[0, 0, 0], [1.5, 0, 0], [0, 1.125, 0]]))
+    )
+    again = kata.rig_refit(wide, {"spine": anchor})
+    np.testing.assert_allclose(kata.world_matrices(again)[1, :3, 3], [0.75, 0.5625, 0], atol=1e-7)

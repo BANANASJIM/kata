@@ -14,47 +14,6 @@ fn entries(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
     value.as_object().into_iter().flatten().map(|(k, v)| (k.as_str(), v))
 }
 
-fn eye(params: &Value, region: &str) -> Value {
-    let role = region.rsplit('.').next().unwrap_or_default();
-    let (group, keys): (&str, &[&str]) = match role {
-        "iris" => (
-            "optics",
-            &[
-                "iris_width",
-                "iris_height",
-                "iris_depth",
-                "iris_out",
-                "iris_up",
-                "iris_wrap",
-                "concavity",
-            ],
-        ),
-        "pupil" => (
-            "optics",
-            &[
-                "pupil_width",
-                "pupil_height",
-                "pupil_taper",
-                "iris_out",
-                "iris_up",
-                "iris_depth",
-            ],
-        ),
-        "highlight" => ("optics", &["glints", "glint_lift", "iris_out", "iris_up", "iris_depth"]),
-        "lashes" => ("ink", &["liner", "lower_liner", "wing", "lash_reveal"]),
-        "line" => ("ink", &["fold_gap", "fold_width", "liner"]),
-        _ => (
-            "socket",
-            &["sclera_depth", "sclera_bulge", "lid_depth", "lid_inset", "lid_shadow"],
-        ),
-    };
-    let design: serde_json::Map<_, _> = keys
-        .iter()
-        .filter_map(|&k| Some((k.to_owned(), params["design"].get(k)?.clone())))
-        .collect();
-    json!({"layer":region, "group":group, "design":design,"shared":"both eyes"})
-}
-
 fn garment(pattern: &Value, name: &str, uv: Option<[f32; 2]>) -> Value {
     let panel = &pattern["panels"][name];
     let interfaces: Vec<_> = entries(&pattern["interfaces"])
@@ -318,7 +277,6 @@ pub(super) fn describe(
                 let guide = &params["group"]["guides"][name];
                 handles = json!({"guide":name,"points":guide["points"],"width":guide["width"]});
             }
-            "eyes.build" => handles = eye(params, name),
             "surface_panels" => handles = surface(mesh, anchor, &params["pattern"], name).unwrap_or_default(),
             "garment_drape" if !params["pattern"]["panels"][name].is_null() => {
                 handles = garment(&params["pattern"], name, uv);
@@ -327,9 +285,6 @@ pub(super) fn describe(
                 let layer = &params["layer"];
                 let anchors = mesh.indices[anchor.face as usize].map(|v| &layer["anchors"][v as usize]);
                 out["driver"] = json!({"path":layer["driver"],"seam":layer["seam"],"anchors":anchors});
-            }
-            "param_generate" | "param_fit" | "param_tune" => {
-                handles = json!({"template":params["template"],"params":params["params"]});
             }
             "sculpt" => out["layers"] = json!(array(&params["layers"]).iter().map(|l| &l["name"]).collect::<Vec<_>>()),
             _ => {}

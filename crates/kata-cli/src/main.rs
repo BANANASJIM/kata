@@ -19,12 +19,6 @@ struct Verb {
 
 const VERBS: &[Verb] = &[
     Verb {
-        words: "surface profile",
-        ops: &["profile"],
-        positional: &[],
-        flags: &["value", "count"],
-    },
-    Verb {
         words: "surface strip",
         ops: &["strip"],
         positional: &[],
@@ -35,12 +29,6 @@ const VERBS: &[Verb] = &[
         ops: &["blend_weights"],
         positional: &[],
         flags: &["joints", "weights", "limit", "format"],
-    },
-    Verb {
-        words: "skin merge",
-        ops: &["merge_weights"],
-        positional: &[],
-        flags: &["joints", "weights"],
     },
     Verb {
         words: "skeleton append",
@@ -194,42 +182,6 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
-        words: "check layers",
-        ops: &["layer_check", "load"],
-        positional: &["file"],
-        flags: &["layers", "poses"],
-    },
-    Verb {
-        words: "param spec",
-        ops: &["param_spec", "load"],
-        positional: &["template"],
-        flags: &["character"],
-    },
-    Verb {
-        words: "param generate",
-        ops: &["param_generate", "save"],
-        positional: &["template", "out"],
-        flags: &["params", "detail", "poses"],
-    },
-    Verb {
-        words: "param fit",
-        ops: &["param_fit", "load", "save"],
-        positional: &["template", "file", "out"],
-        flags: &["detail", "poses"],
-    },
-    Verb {
-        words: "param tune",
-        ops: &["param_tune", "load", "save"],
-        positional: &["template", "file", "out"],
-        flags: &["params", "delta", "poses"],
-    },
-    Verb {
-        words: "param check",
-        ops: &["param_check", "load"],
-        positional: &["template", "file"],
-        flags: &["poses"],
-    },
-    Verb {
         words: "sculpt select",
         ops: &["soft_select", "load"],
         positional: &["file"],
@@ -279,18 +231,6 @@ const VERBS: &[Verb] = &[
         ops: &["deform_controls"],
         positional: &[],
         flags: &[],
-    },
-    Verb {
-        words: "surface attach",
-        ops: &["attach", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["path", "surface", "region"],
-    },
-    Verb {
-        words: "surface follow",
-        ops: &["follow", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["path", "was"],
     },
     Verb {
         words: "surface clearance",
@@ -713,7 +653,6 @@ fn main() -> ExitCode {
         ExitCode::from(code)
     };
     let result = run(&args);
-    kata_ops::board::flush();
     match result {
         Ok(output) => print(output, 0),
         Err(Failure::Found(output)) => print(output, 3),
@@ -813,17 +752,13 @@ fn run(args: &[String]) -> Result<String, Failure> {
             verb.words
         )));
     }
-    if verb.words == "surface follow" && positional[0] == STDIO && flags.get("was").is_some_and(|was| was == STDIO) {
-        return Err(Failure::Usage(
-            "surface follow needs a path for either the input or --was".into(),
-        ));
-    }
     let options = import_options(&flags)?;
     let load = |file: &str| read_character(file, options);
     let piped = pipes_out(verb, &positional, &flags)?;
     let format = flags.get("format").map_or("json", String::as_str);
     let data = match verb.words {
-        "surface profile" | "surface strip" | "skin blend" | "skin merge" => primitives(verb.words, &flags)?,
+        "surface strip" => strip(&flags)?,
+        "skin blend" => blend(&flags)?,
         "parts list" => {
             let tree = load(positional[0])?;
             let records: Vec<Value> = kata_ops::parts(&tree, flags.get("prefix").map(String::as_str))?
@@ -837,7 +772,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         words if MODELING.contains(&words) => modeling(words, &load(positional[0])?, &positional, &flags)?,
         "model convert" => {
             let (tree, report) = kata_ops::load_with(Path::new(positional[0]), options)?;
-            emit(positional[1], kata_ops::glb(&tree)?, "convert")?;
+            emit(positional[1], &kata_ops::glb(&tree)?)?;
             json!(report)
         }
         "model relink" => relink(&load(positional[0])?, positional[1], &flags)?,
@@ -860,23 +795,13 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check run" => return check(&load(positional[0])?, &flags, format, &load),
         "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
-        "check layers" => domain::param::layer_check(
-            &load(positional[0])?,
-            &needed(&flags, "layers", verb.words)?,
-            &json_flag::<Vec<_>>(&flags, "poses")?.unwrap_or_default(),
-        ),
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
         "face rig" => kata_ops::bundled("bundled face rig", kata_ops::measure::RIG)?,
-        "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
-            param(verb.words, &positional, &flags, &load)?
-        }
         "deform controls" => kata_ops::bundled("bundled control set", kata_ops::reshape::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
-        "surface attach" | "surface follow" | "surface clearance" => {
-            refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
-        }
+        "surface clearance" => clearance(&load(positional[0])?, positional[1], &flags)?,
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
         "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
@@ -940,43 +865,20 @@ fn part_field(tree: &PartTree, flags: &BTreeMap<&str, String>) -> Result<Value, 
     )
 }
 
-fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let number = |name: &str, value: &str| {
-        value
-            .parse::<usize>()
-            .map_err(|e| Failure::Usage(format!("--{name}: {e}")))
-    };
-    match verb {
-        "surface profile" => {
-            let count = flags
-                .get("count")
-                .ok_or_else(|| Failure::Usage("missing --count=N".into()))?;
-            Ok(json!(domain::surface::profile(
-                &needed(flags, "value", verb)?,
-                number("count", count)?
-            )?))
-        }
-        "surface strip" => {
-            let rows: Vec<_> = needed(flags, "rows", verb)?;
-            let v: Vec<_> = needed(flags, "v", verb)?;
-            let mesh = kata_ops::strip(&rows, &v)?;
-            Ok(Value::Object(fields(&mesh).into_iter().collect()))
-        }
-        "skin merge" => {
-            let joints: Vec<_> = needed(flags, "joints", verb)?;
-            let weights: Vec<_> = needed(flags, "weights", verb)?;
-            let (joints, weights) = domain::skin::merge_weights(&joints, &weights)?;
-            Ok(json!({"joints":joints,"weights":weights}))
-        }
-        _ => {
-            let joints: Vec<_> = needed(flags, "joints", verb)?;
-            let weights: Vec<_> = needed(flags, "weights", verb)?;
-            let limit = flags
-                .get("limit")
-                .map_or(Ok(kata_ops::INFLUENCES), |s| number("limit", s))?;
-            Ok(records(&domain::skin::blend_weights(&joints, &weights, limit)?))
-        }
-    }
+fn strip(flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let rows: Vec<_> = needed(flags, "rows", "surface strip")?;
+    let v: Vec<_> = needed(flags, "v", "surface strip")?;
+    let mesh = kata_ops::strip(&rows, &v)?;
+    Ok(Value::Object(fields(&mesh).into_iter().collect()))
+}
+
+fn blend(flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let joints: Vec<_> = needed(flags, "joints", "skin blend")?;
+    let weights: Vec<_> = needed(flags, "weights", "skin blend")?;
+    let limit = flags.get("limit").map_or(Ok(kata_ops::INFLUENCES), |value| {
+        value.parse().map_err(|e| Failure::Usage(format!("--limit: {e}")))
+    })?;
+    Ok(records(&domain::skin::blend_weights(&joints, &weights, limit)?))
 }
 
 fn records(rows: &impl serde::Serialize) -> Value {
@@ -1133,18 +1035,16 @@ fn write(file: &str, bytes: &[u8]) -> Result<(), Failure> {
     std::fs::write(file, bytes).map_err(io_failure(file))
 }
 
-fn emit(out: &str, bytes: Vec<u8>, event: &'static str) -> Result<(), Failure> {
+fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
     if out == STDIO {
         let mut stdout = std::io::stdout().lock();
         stdout
-            .write_all(&bytes)
+            .write_all(bytes)
             .and_then(|()| stdout.flush())
             .map_err(io_failure(out))
     } else {
-        write(out, &bytes)
-    }?;
-    kata_ops::board::output(Path::new(out), bytes, event);
-    Ok(())
+        write(out, bytes)
+    }
 }
 
 fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
@@ -1164,52 +1064,6 @@ fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format
     } else {
         Err(Failure::Unmet(output))
     }
-}
-
-fn param(
-    verb: &str,
-    positional: &[&str],
-    flags: &BTreeMap<&str, String>,
-    load: &impl Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<Value, Failure> {
-    let template = Path::new(positional[0]);
-    let poses: Vec<_> = json_flag(flags, "poses")?.unwrap_or_default();
-    Ok(match verb {
-        "param spec" => domain::param::spec(
-            template,
-            flags.get("character").map(|file| load(file)).transpose()?.as_ref(),
-        )?,
-        "param check" => domain::param::check(&load(positional[1])?, template, &poses)?,
-        "param generate" => written(
-            positional[1],
-            &domain::param::generate(
-                template,
-                &json_flag(flags, "params")?.unwrap_or_default(),
-                json_flag(flags, "detail")?.unwrap_or(true),
-                &poses,
-            )?,
-        )?,
-        "param fit" => written(
-            positional[2],
-            &domain::param::fit(
-                &load(positional[1])?,
-                template,
-                json_flag(flags, "detail")?.unwrap_or(true),
-                &poses,
-            )?,
-        )?,
-        "param tune" => written(
-            positional[2],
-            &domain::param::tune(
-                &load(positional[1])?,
-                template,
-                &json_flag(flags, "params")?.unwrap_or_default(),
-                &json_flag(flags, "delta")?.unwrap_or_default(),
-                &poses,
-            )?,
-        )?,
-        _ => unreachable!("param verb"),
-    })
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -1330,34 +1184,23 @@ fn relink(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {
-    emit(out, kata_ops::glb(&edit.value)?, edit.receipt.op)?;
+    emit(out, &kata_ops::glb(&edit.value)?)?;
     Ok(json!(edit.receipt))
 }
 
-fn refit(
-    words: &str,
-    tree: &PartTree,
-    out: &str,
-    flags: &BTreeMap<&str, String>,
-    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<Value, Failure> {
+fn clearance(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let flag = |name: &str| {
         flags
             .get(name)
             .map(String::as_str)
-            .ok_or_else(|| Failure::Usage(format!("{words} needs --{name}=VALUE")))
+            .ok_or_else(|| Failure::Usage(format!("surface clearance needs --{name}=VALUE")))
     };
+    let clearance = needed(flags, "clearance", "surface clearance")?;
     let region = flags.get("region").map(String::as_str);
-    let edit = match words {
-        "surface attach" => domain::surface::attach(tree, flag("path")?, flag("surface")?, region)?,
-        "surface follow" => domain::surface::follow(tree, flag("path")?, &load(flag("was")?)?)?,
-        _ => {
-            let clearance = json_flag(flags, "clearance")?
-                .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;
-            domain::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
-        }
-    };
-    written(out, &edit)
+    written(
+        out,
+        &domain::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?,
+    )
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -1370,7 +1213,7 @@ fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<
     let meta = flags.get("meta").map(read).transpose()?;
     let mapping = flags.get("mapping").map(read).transpose()?;
     let (bytes, receipt) = kata_ops::export_receipt(tree, flag("profile")?, mapping.as_deref(), meta.as_deref())?;
-    emit(out, bytes, "export")?;
+    emit(out, &bytes)?;
     if flags.get("format").is_some_and(|format| format != "json") {
         return Ok(receipt.extras["manifest"].clone());
     }

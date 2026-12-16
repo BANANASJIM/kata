@@ -36,7 +36,7 @@ pub const LAYERS: OpSpec = op(
 pub const SCULPT: OpSpec = op(
     crate::recipe::SCULPT,
     "Add or revise one named detail layer. Freeze its selection at material vertices. Replay brushes in order \
-     after param and deform changes, then carry morphs by surface and refresh expressions and bound layers. \
+     after deform changes, then carry morphs by surface and refresh expressions and bound layers. \
      See sculpt_layers for names and soft_select for a preview. Reports moved, bound, measures, folds and unclosed",
     &[
         CHARACTER, PATH,
@@ -56,7 +56,7 @@ pub const SCULPT: OpSpec = op(
     ], &[],
 ).footprint(Footprint {
     changes: &["<path>/positions", "<path>/normals", "<path>/morphs", "<path>/recipe", "<bound layers>/*", "mapping/expressions"],
-    knock_on: &["joints and attached parts stay put. Inspect transport by part and use follow for attachments"],
+    knock_on: &["joints and attached parts stay put. Inspect transport by part and bind a part with layer_bind to make it follow"],
     side_effects: &["folds report the requested result without reducing layer strength. Later brushes see earlier changes"],
 }).returns(EDIT_TY).errors(&["invalid_input", "unknown_name", "unknown_part", "bundled_data"])
 .examples(&["edit = kata.sculpt(character, hit['path'], 'tuck', {'grab': [0, 0.002, -0.001]}, {'anchor': hit['anchor'], 'extent': 0.03})\nsofter = kata.sculpt(edit, hit['path'], 'tuck', scale=0.5)"]);

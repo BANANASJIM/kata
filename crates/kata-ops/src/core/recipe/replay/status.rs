@@ -39,11 +39,13 @@ pub fn reason(step: &Step) -> String {
     if step.op == AGENT && step.output.is_some() {
         return edit::kept_reason(step);
     }
-    format!(
-        "{} is {}. Rebuild the part from the original inputs and reapply this step.",
-        step.op,
-        retention(step)
-    )
+    let next = if step.op == AGENT || crate::lookup(&step.op).is_ok() {
+        "Rebuild the part from the original inputs and reapply this step."
+    } else {
+        "Kata has no function of that name. Edits on top of the saved shape work. To reshape a surface this part \
+         follows, deform both together or bind this part to it with layer_bind first."
+    };
+    format!("{} is {}. {next}", step.op, retention(step))
 }
 
 pub fn missing_input(mesh: &Mesh, index: usize) -> Option<&'static str> {

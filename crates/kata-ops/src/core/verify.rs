@@ -436,7 +436,6 @@ pub fn verify(
     .filter_map(|(name, made)| made.then_some(name))
     .collect();
     let met = results.iter().all(|result| result.status == Status::Pass);
-    crate::board::checkpoint(new, if met { "verify.pass" } else { "verify.fail" });
     Ok(Verdict {
         met,
         summary: summary(met, &results),

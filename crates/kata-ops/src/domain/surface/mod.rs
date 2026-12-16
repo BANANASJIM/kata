@@ -1,5 +1,5 @@
-mod attach;
 mod bending;
+mod clearance;
 mod contours;
 mod curve;
 mod loft;
@@ -15,8 +15,7 @@ mod strip;
 mod subd;
 mod visibility;
 
-pub use attach::{attach, clearance, follow};
-pub use strip::profile;
+pub use clearance::clearance;
 
 use glam::Vec3;
 use kata_garment::Pattern;
@@ -71,7 +70,7 @@ pub const PANELS: OpSpec = op(
              two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
              counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
              adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
-             body transfers weights and anchors for follow. Optional blend as garment_shell, per exterior \
+             body transfers weights and anchors. Optional blend as garment_shell, per exterior \
              vertex in sorted panel order, first coincident sample wins.",
         )
         .of(Ty::Object("Pattern"))
@@ -343,18 +342,9 @@ fn run_strip(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     crate::geometry::strip(&rows, &v.values).map(|part| crate::Out::Part(Box::new(part)))
 }
 
-fn run_profile(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let count: usize = args.json("count")?;
-    let values = profile(&args.json("value")?, count)?;
-    Ok(crate::Out::F32(crate::Array {
-        values,
-        shape: vec![count],
-    }))
-}
-
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
-    summary: "build, slice, settle and measure surface sheets, and keep parts on surfaces",
+    summary: "build, slice, settle and measure surface sheets, and keep parts clear of surfaces",
     replays: &[
         crate::recipe::replay::Replay::new(subd::FAIR.name, subd::replay_fair),
         patch::generator(loft::LOFT.name),
@@ -369,7 +359,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ],
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),
-        crate::Op::new(strip::PROFILE, run_profile),
         crate::Op::new(curve::SAMPLE, curve::run_sample),
         crate::Op::new(curve::FIT, curve::run_fit),
         crate::Op::new(loft::BASIS, loft::run_basis),
@@ -398,8 +387,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(subd::FIT, subd::run_fit),
         crate::Op::new(subd::FAIR, subd::run_fair),
         crate::Op::new(subd::MEASURE, subd::run_measure),
-        crate::Op::new(attach::ATTACH, attach::run_attach),
-        crate::Op::new(attach::FOLLOW, attach::run_follow),
-        crate::Op::new(attach::CLEARANCE, attach::run_clearance),
+        crate::Op::new(clearance::CLEARANCE, clearance::run_clearance),
     ],
 };

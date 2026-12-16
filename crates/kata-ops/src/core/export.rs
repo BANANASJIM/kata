@@ -114,6 +114,5 @@ pub(super) fn run_export(args: &Args<'_>) -> Result<Out, Error> {
         mapping.as_deref(),
         meta.as_deref(),
     )?;
-    crate::board::exported(&bytes);
     Ok(Out::Tuple(vec![Out::Bytes(bytes), Out::Receipt(Box::new(receipt))]))
 }

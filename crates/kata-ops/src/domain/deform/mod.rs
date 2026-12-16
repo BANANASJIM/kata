@@ -95,8 +95,10 @@ pub const DEFORM: OpSpec = OpSpec::new(
         "joints follow nearby skinned vertices of the field's parts under its geodesic weights; a term's parts limit \
          what it moves, not the skin joints follow. Rigid group joints follow the fitted similarity. Inverse binds \
          retain the original rest transform",
-        "hair and garments in parts follow by the same field; for large edits leave them out, then follow, clearance \
-         and transfer_weights",
+        "hair and garments in parts follow by the same field; for large edits leave them out and bind them to the \
+         surface with layer_bind first, then clearance and transfer_weights. layer_bind drops a part's own morphs and \
+         keeps its offsets in model space, so on a large turn carry the offsets with the surface as the README shows. \
+         Bind again after clearance",
         "displacements move only their parts: joints, rigid groups and attached parts are not carried and are listed \
          under transport",
     ],

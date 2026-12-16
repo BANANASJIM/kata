@@ -93,8 +93,8 @@ def test_geometry_helpers_take_and_return_arrays() -> None:
         kata.vertex_normals(part.positions, [[0, 1, 9]])
     joints, weights = kata.pack_weights([[0, 2, 0, 6, 1]], limit=2)
     assert (joints.tolist(), weights.tolist()) == ([[3, 1, 0, 0]], [[0.75, 0.25, 0, 0]])
-    joints, weights = kata.limit_weights([[1, 1, 2, 0]], [[0.25, 0.25, 0.25, 0.25]])
-    assert (joints.tolist(), weights.tolist()) == ([[1, 0, 2, 0]], [[0.5, 0.25, 0.25, 0]])
+    skin = kata.blend_weights([[1, 1, 2, 0]], [[0.25, 0.25, 0.25, 0.25]])
+    assert (skin["joints"].tolist(), skin["weights"].tolist()) == ([[1, 0, 2, 0]], [[0.5, 0.25, 0.25, 0]])
     with pytest.raises(ValueError, match="one column per joint"):
         kata.pack_weights([1.0, 0.0])
 
