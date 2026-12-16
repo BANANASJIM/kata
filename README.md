@@ -128,7 +128,7 @@ A note is one step on the timeline, with the model as it was then. It is optiona
 
 ## The Kata standard
 
-Kata describes every character in its own vocabulary, `kata.default_standard()` (`assets/standard.json`, versioned): joint names like `pelvis`, `upper_arm.L` and `finger.L.index.01` with secondary namespaces (`face.*`, `spring.hair.*`, `spring.cloth.*`, `twist.*`, `corrective.*`, `extra.*`), part roles with semantic paths (`body.skin`, `head.face`, `eye.L.iris`, `hair.front`, `cloth.skirt`, `accessory.neck`...), regions and landmarks per part type, expression controls (`eye.blink.L`, `mouth.aa`...) and compounds (`happy`...), the A-pose rest (arms 40 degrees down, legs 3 degrees out), and the geometry bands `conform` judges against.
+Kata describes every character in its own vocabulary, `kata.default_standard()` (`assets/standard.json`, versioned): joint names like `pelvis`, `upper_arm.L` and `finger.L.index.01` with secondary namespaces (`face.*`, `spring.hair.*`, `spring.cloth.*`, `twist.*`, `corrective.*`, `extra.*`), part roles with semantic paths (`body.skin`, `head.face`, `eye.L.iris`, `hair.front`, `cloth.skirt`, `accessory.neck`...), regions and landmarks per part type, expression controls (`eye.blink.L`, `mouth.aa`...) and compounds (`happy`...), the A-pose rest (arms 40 degrees down, legs 3 degrees out), and, under `geometry`, body proportions and mesh counts measured on game models, with a band and a target per body type.
 Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
 
 The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `deform`, `deform_displace`, `render` and `export` use it when given none.
@@ -550,8 +550,8 @@ The CLI exposes `kata param spec|generate|fit|tune|check`. For example, `kata pa
 
 Use [the sheet example](examples/sheets/__main__.py) with a **fitted** local rest model. Pick the age, game style and body type first. `examples/sheets/__init__.py` holds the Python helpers (`from examples import sheets`). `sheets.targets("female")` starts at the commercial sample median (6.7 heads). Change the design intentionally, e.g. `heads_tall=6.4` or `7.0`. Age is an art direction input, never inferred from the drawing. Sample bands, measured by `sheets.measure`, stay independent of these choices.
 
-1. Check the mapped base with `kata.conform`. Refit it to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform` or a local template and measure again. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
-2. Save a local `design.json` like the one below. Use wearer-relative sides. Put actual fitted joints or custom attachments in `marks` in metres. Reuse the same points across pages. Inspect `preflight.json` for `conform` results, empty views and clipping warnings. Check that all six clay PNGs fit the canvas. Widen the common frame if a tip clips.
+1. Refit the base to the design before rendering, including arms, shoulder joints, hip and knees. Use `sheets.scaffold(t)` for target coordinates in metres. Adjust the shape with `kata.deform` or a local template. Include the volume of hair, shoes, skirts and asymmetric props in the block-in. Place the sole at Y=0, centre on X=Z=0 and face +Z. The example preserves this geometry. Editing the targets alone only changes the plan.
+2. Save a local `design.json` like the one below. Use wearer-relative sides. Put actual fitted joints or custom attachments in `marks` in metres. Reuse the same points across pages. `preflight.json` names views that are empty or touch the border. Check that all six clay PNGs fit the canvas. Widen the common frame if a tip clips.
 3. Send each guide as image 1, an identity reference as image 2 and the matching text to image generation. Approve the front first. Use that approved design for subsequent views. Archive raw sizes, prompts and inputs. Use a head-only model in its original world coordinates with `"head_only": true` and an explicit head frame for the hair sheet. Take detail crops from approved views and record the magnification.
 4. Map actual outputs back to the guide canvas. For translation and uniform scale use `sheets.register(source, destination)` on two or more shared pixel anchors. Apply that transform to the whole panel and reserve different points for validation. Record independent picks as [x, y] from the top left in `observed.json`. Omit occluded joints. The example checks heights only for the following `rows` by default. Use centreline rows for mouth, crown (main hair cap excluding headwear and flyaways), chin, eyes and sole. Use `heel` and `toe` in profile. Only compare a 3D point when the same physical point is visible.
 5. Review `audit.json` for out-of-band ratios, unknowns, cross-view height spread and projection residuals. The example flags errors over 0.06 head heights, an editable production tolerance. A point matching the projection can still disagree with another view. For legacy sheets without a model use `sheets.reconstruct(front, side)` on registered `Drawing` objects, then `sheets.compare` against held-out oblique, back and top drawings. The top view uses X right and Z down.
@@ -611,7 +611,7 @@ sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
 
 - `source` is optional. A native save stores the declared inputs, latest sample and later edits. Your script owns the code. To refresh an independent part, call `freeform` again on the same path.
 - Each receipt lists all outstanding `requests` in dependency order. Read the first job from the latest candidate each time. Return your algorithm's output before local edits. Kata replays those edits, so returning the edited mesh would apply them twice. Keep the previous character for undo.
-- `kata.recipe(character)["requests"]` resumes the same work after loading or changing an input with `with_part`. While a sample is `pending`, previews and exports use the prior geometry. Inspect `pending` in recipe, conform and review reports, or `warnings` on a render, load report or export receipt.
+- `kata.recipe(character)["requests"]` resumes the same work after loading or changing an input with `with_part`. While a sample is `pending`, previews and exports use the prior geometry. Inspect `pending` in recipe and review reports, or `warnings` on a render, load report or export receipt.
 - Pass `source` when changing an algorithm, its dependencies or parameters. If you submit a different mesh directly and omit its parameters, Kata keeps the last declaration and flags `params_unverified` on the step. A submission on the current candidate answers the pending request for that path, even if the result is unchanged. If an inherited sample matches the last one, the receipt reminds you to check its inputs.
 - Give each driven part one way to follow other parts. If your algorithm places it, list the supports in `source.reads` and return the placed shape. To have `edit_connection` place it, give a sample independent of the support and keep `reads=[]`. You can still name the generator, revise its parameters and attach other parts to its output.
 - To switch from a connection to a generator, use `kata.edit_connection(ch, path, {"detach": True})` before supplying reads. Detaching holds the current placement. The next sample with reads replaces that placement and keeps later hand edits. Pausing or freezing retains the connection. To switch back, submit an independent sample with empty reads before connecting. Each answer replaces the source sample before local edits.
@@ -974,15 +974,6 @@ An OUT that is a GLB may be `-`: the bytes go to stdout and the JSON the verb wo
 kata model pose in.glb - --pose=look.json | kata deform run - - --controls=edits.json | kata view render - look.png
 ```
 
-## Geometry standard
-
-`kata.conform(character, "female", mapping=None)` (`kata check conform FILE --profile=female [--mapping=FILE]`) measures a character against the geometry standard in `assets/standard.json` (`kata.default_standard()`, `kata check standard`). Each item reports `value`, `band`, `target`, `status` (`pass`, `fail` or `unknown`), the joints, parts and landmarks it used as `evidence`, and a model-space `location`. An item whose joint, part or landmark is missing is `unknown` and names what is missing in `missing`. The CLI exits 0 whatever the items judge.
-
-- Standard joints such as `upper_arm.L` resolve through the mapping by standard name, then by joint name. Joints named or mapped as `spring.*` own no vertices, so physics chains stay out of widths and the crown.
-- Standard parts resolve by semantic path (`eye.L.sclera`, `head.face`) or region (`face`, `mouth_interior`). While any part sits outside the standard paths, a part kind nobody carries is `unknown` (unlabelled or absent), not `fail`.
-- Proportions are relative to the head height H, from the chin to the crown. The crown is the top of the hair owned by `head`. A head without hair uses the scalp top and the standard's skull fraction; a face alone gives no crown.
-- The `eye.L.upper.*`/`eye.L.lower.*` and `mouth.upper.*`/`mouth.lower.*` landmarks locate the opening; its size and rings come from the face mesh's boundary loop through all of them.
-
 ## Fit a subdivision cage
 
 Start with control rows or an existing manifold polygon part in the target's coordinate frame (meters). Choose the edge flow first. Wrap rows with `closed=True` for an eyelid or limb, and add rows through a rim and down its inside wall. The solver changes the control positions while preserving topology, IDs, seams and named regions. Here a plane learns a raised profile from an independently sampled surface.
@@ -1244,7 +1235,6 @@ Pass a guide to `kata.range_guide(base, guide)` or `kata.review(base, guide=guid
 
 ```python
 guide = {
-    "profile": "female",
     "measures": {"iris": {"extent": {"part": "eye.iris", "region": "eye.L.iris", "axis": [1, 0, 0]}}},
     "bands": {"extra.iris": {"unit": "m", "best": [0.009, 0.011], "source": "synthetic example"}},
 }
@@ -1252,7 +1242,7 @@ report = kata.range_guide(base, guide)
 print(report["items"]["extra.iris"], report["outside"], report["unknown"], report["unrated"])
 ```
 
-Use `profile` for body proportions, `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `body.`, `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
+Use `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
 
 ## Review, compare and explain
 

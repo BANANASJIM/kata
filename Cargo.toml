@@ -24,14 +24,12 @@ kata-garment = { path = "crates/kata-garment" }
 kata-face = { path = "crates/kata-face" }
 kata-anatomy = { path = "crates/kata-anatomy" }
 kata-connections = { path = "crates/kata-connections" }
-kata-conform = { path = "crates/kata-conform" }
 kata-view = { path = "crates/kata-view" }
 kata-record = { path = "crates/kata-record" }
 kata-rig = { path = "crates/kata-rig" }
 kata-annotate = { path = "crates/kata-annotate" }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 glam = "0.33.12"
-indexmap = { version = "2.14.2", features = ["serde"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 fs4 = { version = "1.1.1", default-features = false, features = ["sync"] }
 font8x8 = { version = "0.3.1", default-features = false }

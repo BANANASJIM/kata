@@ -15,8 +15,7 @@ def write(path: Path, data: object) -> None:
 
 
 def prepare(base: Path, config: dict[str, Any], out: Path) -> None:
-    profile = config.get("profile", "female")
-    t = sheets.targets(profile, **config.get("targets", {}))
+    t = sheets.targets(config.get("profile", "female"), **config.get("targets", {}))
     stature = t["stature"]
     frame = sheets.Frame(
         **config.get("frame", {"size": (960, 1200), "center": (0, stature / 2, 0), "px_per_m": 920 / stature})
@@ -26,7 +25,6 @@ def prepare(base: Path, config: dict[str, Any], out: Path) -> None:
     guides = sheets.scaffold(t) | marks
     out.mkdir(parents=True, exist_ok=False)
     write(out / "plan.json", {"config": config, "frame": asdict(frame), "targets": t, "guide_m": guides})
-    checks = kata.conform(ch, profile)
     borders = []
     for view in sheets.VIEWS:
         r = frame.clay(ch, view)
@@ -36,7 +34,7 @@ def prepare(base: Path, config: dict[str, Any], out: Path) -> None:
         (out / f"{view}.png").write_bytes(r.png("color"))
         prompt = sheets.brief(frame, [view], t, config["design"], marks=marks, head_only=config.get("head_only", False))
         (out / f"{view}.txt").write_text(prompt + "\n")
-    write(out / "preflight.json", {"base": checks, "empty_or_touching_border": borders})
+    write(out / "preflight.json", {"empty_or_touching_border": borders})
     write(out / "observed.json", {key: {} for key in sheets.VIEWS})
 
 

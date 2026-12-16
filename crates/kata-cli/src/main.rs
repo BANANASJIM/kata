@@ -505,12 +505,6 @@ const VERBS: &[Verb] = &[
         flags: &["skeleton", "joints", "format"],
     },
     Verb {
-        words: "check conform",
-        ops: &["conform", "load"],
-        positional: &["file"],
-        flags: &["profile", "mapping", "format"],
-    },
-    Verb {
         words: "check standard",
         ops: &["default_standard"],
         positional: &[],
@@ -636,7 +630,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
     (
         "format",
-        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check conform: its items)",
+        "json (default) | jsonl | csv | tsv; the last three print a list one record per line",
     ),
 ];
 
@@ -815,7 +809,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
-        "check conform" => return conform(&load(positional[0])?, &flags, format),
         "check layers" => domain::param::layer_check(
             &load(positional[0])?,
             &needed(&flags, "layers", verb.words)?,
@@ -1649,19 +1642,6 @@ fn shape(value: &Value) -> Value {
         },
         _ => json!([]),
     }
-}
-
-fn conform(tree: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
-    let profile = flags
-        .get("profile")
-        .ok_or_else(|| Failure::Usage("check conform needs --profile=NAME (check standard lists them)".into()))?;
-    let report = kata_ops::measure::conform(tree, profile, json_flag(flags, "mapping")?.as_ref())?;
-    let data = if format == "json" {
-        records(&report)
-    } else {
-        records(&report.items.iter().map(kata_ops::ConformItem::row).collect::<Vec<_>>())
-    };
-    render(&data, format)
 }
 
 fn render(data: &Value, format: &str) -> Result<String, Failure> {

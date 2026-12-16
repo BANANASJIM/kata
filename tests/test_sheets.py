@@ -1,4 +1,6 @@
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -100,6 +102,15 @@ def test_repair_preserves_aspect_and_exposes_nonuniform_errors() -> None:
         sheets.register(anchors, {"heel": (0, 0)})
     with pytest.raises(ValueError, match="mirrored"):
         sheets.register(anchors, {"heel": (0, 0), "crown": (0, 100)})
+
+
+def test_the_measured_geometry_names_its_metrics_and_parents(cli_json: Callable[..., Any]) -> None:
+    standard = kata.default_standard()
+    assert cli_json("check", "standard") == standard
+    metrics, profiles = standard["geometry"]["metrics"], standard["geometry"]["profiles"]
+    for name, profile in profiles.items():
+        assert profile.get("inherits") in profiles.keys() - {name} | {None}
+        assert profile["items"].keys() <= metrics.keys()
 
 
 def test_head_uses_the_same_pose_without_requesting_a_body() -> None:

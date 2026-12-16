@@ -1,8 +1,7 @@
 //! Measurements of a character that ranges and several domains share, with the bundled data they read.
 use kata_anatomy::{Hints, Report, Standard};
-use kata_conform::Report as ConformReport;
 use kata_face::Rig;
-use kata_model::{Mapping, PartTree, SemanticPath};
+use kata_model::{PartTree, SemanticPath};
 use serde_json::Value;
 
 use crate::{Error, input, parse};
@@ -48,18 +47,6 @@ pub fn extract(
         .map(|(path, mesh)| (path.clone(), mesh.positions.clone()))
         .collect();
     kata_anatomy::extract(tree, &positions, standard, target, &parts, hints).map_err(input)
-}
-
-pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<ConformReport, Error> {
-    let mut report = kata_conform::conform(
-        tree,
-        kata_model::standard::standard(),
-        profile,
-        Some(mapping.unwrap_or(&tree.mapping)),
-    )
-    .map_err(input)?;
-    (report.pending, report.warnings) = crate::recipe::pending::status(tree);
-    Ok(report)
 }
 
 pub fn face_rig(rig: Option<Rig>) -> Result<Rig, Error> {

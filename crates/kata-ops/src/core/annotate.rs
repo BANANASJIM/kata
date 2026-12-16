@@ -1,9 +1,19 @@
 use kata_annotate::Annotation;
-use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Ty};
+use kata_model::{EDIT_TY, Footprint, JSON_TY, OpSpec, PartTree, Ty};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Edit, Error, Out, Receipt};
+
+pub const DEFAULT_STANDARD: OpSpec = op(
+    "default_standard",
+    "The bundled Kata standard with joints, part rules, expression controls, inference rules, geometry measured on \
+     game models by body type, anatomical measures and the parametric template schema",
+    &[],
+    &[],
+)
+.returns(JSON_TY)
+.errors(&["bundled_data"]);
 
 pub const ANNOTATE: OpSpec = op(
     "annotate",

@@ -1,6 +1,5 @@
 pub mod anatomy;
 pub mod body;
-pub mod check;
 pub mod chest;
 pub mod deform;
 pub mod expression;
@@ -25,7 +24,6 @@ use crate::Domain;
 pub const DOMAINS: &[&Domain] = &[
     &anatomy::DOMAIN,
     &body::DOMAIN,
-    &check::DOMAIN,
     &chest::DOMAIN,
     &deform::DOMAIN,
     &expression::DOMAIN,

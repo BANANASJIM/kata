@@ -33,7 +33,6 @@ pub use kata_model::standard::STANDARD;
 use kata_model::{OpSpec, Param, PartTree};
 
 pub use kata_annotate::Annotation;
-pub use kata_conform::{Item as ConformItem, Report as ConformReport};
 pub use kata_kernel::Pose;
 pub use kata_kernel::resample::Welded;
 pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};

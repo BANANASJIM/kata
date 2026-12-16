@@ -58,6 +58,9 @@ pub const CORE: Domain = Domain {
         Op::contract(WITHOUT_PART),
         Op::contract(MAPPING_OP),
         Op::contract(WITH_MAPPING),
+        Op::new(annotate::DEFAULT_STANDARD, |_| {
+            Ok(Out::Json(crate::STANDARD.to_owned()))
+        }),
         Op::new(annotate::ANNOTATE, annotate::run_annotate),
         Op::new(SOURCES, |_| Ok(Out::json(&character::sources()))),
         Op::contract(WITH_SKELETON),

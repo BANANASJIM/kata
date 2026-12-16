@@ -20,7 +20,6 @@ kata-garment.workspace = true
 kata-face.workspace = true
 kata-anatomy.workspace = true
 glam.workspace = true
-kata-conform.workspace = true
 kata-kernel.workspace = true
 kata-connections.workspace = true
 kata-view.workspace = true
