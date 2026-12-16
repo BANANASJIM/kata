@@ -367,12 +367,6 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
-        words: "model relink",
-        ops: &["relink_textures", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["manifest", "root"],
-    },
-    Verb {
         words: "model export",
         ops: &["export", "load"],
         positional: &["file", "out"],
@@ -729,13 +723,14 @@ fn command(args: &[String]) -> Result<&'static Verb, Failure> {
 
 fn read_character(file: &str, options: ImportOptions) -> Result<PartTree, Failure> {
     let (tree, report) = kata_ops::load_with(Path::new(file), options)?;
-    for (kind, notes) in [("default", &report.defaults), ("loss", &report.losses)] {
+    for (kind, notes) in [
+        ("warning", &report.warnings),
+        ("default", &report.defaults),
+        ("loss", &report.losses),
+    ] {
         for note in notes {
             eprintln!("{}", json!({ kind: note }));
         }
-    }
-    if let Some(next) = report.next {
-        eprintln!("{}", json!({"next": next}));
     }
     Ok(tree)
 }
@@ -775,7 +770,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
             emit(positional[1], &kata_ops::glb(&tree)?)?;
             json!(report)
         }
-        "model relink" => relink(&load(positional[0])?, positional[1], &flags)?,
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model annotate" | "model mapping" => standardize(verb.words, &load(positional[0])?, &positional, &flags)?,
         "model sources" => kata_ops::sources(),
@@ -1173,14 +1167,6 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
         ..request
     };
     written(files[1], &kata_ops::reshape::deform(tree, &request, &set)?)
-}
-
-fn relink(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let root = flags
-        .get("root")
-        .ok_or_else(|| Failure::Usage("model relink needs --root=DIR".into()))?;
-    let manifest = needed(flags, "manifest", "model relink")?;
-    written(out, &domain::shading::relink_textures(tree, manifest, Path::new(root))?)
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {

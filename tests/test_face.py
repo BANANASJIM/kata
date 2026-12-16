@@ -368,7 +368,7 @@ def test_the_default_face_controls_run_on_annotated_real_characters(file: Path) 
     assert report["unclosed"] == []
     edits = {name: control["range"][1] / 2 for name, control in CONTROLS.items()}
     edited, receipt = kata.deform(character, controls=edits)
-    assert receipt["folds"]["factor"] > 0
+    assert receipt["moved"]
     assert (receipt["unmeasured"], receipt["undeclared_measures"]) == ({}, [])
     assert set(receipt["measures"]) >= {"eye_gap", "mouth.width", "jaw_width", "brow.L.level"}
     assert character.mapping["bones"]["head"] not in receipt["joints"]
@@ -382,7 +382,7 @@ def test_every_default_control_runs_on_every_listed_base(base: dict[str, Any]) -
     assert kata.face_measure(character)["unclosed"] == []
     for name, control in SET["controls"].items():
         _, receipt = kata.deform(character, controls={name: control["range"][1] / 2})
-        assert receipt["folds"]["factor"] > 0, name
+        assert receipt["moved"], name
         assert (receipt["unmeasured"], receipt["undeclared_measures"]) == ({}, []), name
     tilted, receipt = kata.deform(character, controls={"eye_tilt": 3})
     assert np.allclose([now - was for was, now in (receipt["measures"][f"eye.{s}.tilt"] for s in "LR")], 3, atol=0.1)

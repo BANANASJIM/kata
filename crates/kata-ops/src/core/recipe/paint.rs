@@ -1,6 +1,6 @@
 //! Planar paint can live on a feature step or a bound layer.
 use kata_face::paint::{self, Paint};
-use kata_model::{Material, PartTree, SemanticPath, Step, TextureRef};
+use kata_model::{Material, PartTree, SemanticPath, Step, TextureRef, registry};
 
 use crate::{Error, Receipt, input, part, typed, with_material};
 
@@ -55,6 +55,9 @@ pub fn bake(
                 .losses
                 .push(format!("{path}: replaced base texture {}", old.image));
         }
+    }
+    if let Some(toon) = &material.toon {
+        receipt.warnings.extend(registry().outside(&name, toon));
     }
     *tree = with_material(tree, &name, material)?;
     mesh.material = Some(name);

@@ -57,19 +57,18 @@ def test_one_preview_for_new_and_existing_parts() -> None:
     assert shell.receipt["checks"][0]["status"] == "pass"
 
 
-def test_guard_exposes_requested_and_applied_strength() -> None:
+def test_a_fold_is_reported_on_the_edit_and_again_when_its_step_is_revised() -> None:
     skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
     base = kata.Character().with_part("skin", skin)
     edit = kata.deform(base, displacements={"skin": [[0, 0, 0], [-2, 0, 0], [0, 0, 0]]})
     replay(base, edit)
-    assert edit.receipt["effects"] == [{"name": "strength", "requested": 1, "actual": 0.25, "unit": "ratio"}]
-    assert edit.receipt["checks"][0]["status"] == "fail"
-    assert edit.receipt["scope"]["parts"]["skin"]["motion"]["max_mm"] == 500
+    folded = {"name": "folded faces", "requested": 0, "actual": 1, "unit": "faces", "status": "fail"}
+    assert edit.receipt["checks"] == [folded]
+    assert edit.receipt["scope"]["parts"]["skin"]["motion"]["max_mm"] == 2000
     step = edit.receipt["scope"]["parts"]["skin"]["step"]
     assert step["replayable"]
     retried = kata.revise(edit, "skin", step["step"])
-    assert retried.receipt["effects"][0] == edit.receipt["effects"][0] | {"step": "skin:" + step["step"]}
-    assert retried.receipt["checks"][0]["status"] == "fail"
+    assert retried.receipt["checks"][0] == folded | {"step": "skin:" + step["step"]}
     assert any("folds" in w for w in retried.receipt.warnings)
 
 

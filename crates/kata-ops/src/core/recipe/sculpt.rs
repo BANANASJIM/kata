@@ -125,7 +125,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut work = tree.clone();
     let transport = if rows.iter().flatten().any(|&d| d != 0.) {
         let arrays = crate::reshape::Displacements::from([(path.to_string(), rows)]);
-        crate::reshape::displace_parts(&mut work, &arrays, crate::reshape::Transport::Surface, 1.)?
+        crate::reshape::displace_parts(&mut work, &arrays, crate::reshape::Transport::Surface)?
     } else {
         Value::Null
     };

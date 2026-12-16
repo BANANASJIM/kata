@@ -309,8 +309,10 @@ def test_eye_takes_ambient_only_and_an_overlay_starts_hidden() -> None:
     assert draw(overlay, lighting=dim).channels["color"][24, 24, 0] == 102
     on = sample(channels={"eye.layer": {"value": "overlay"}, "eye.visible": {"value": True}})
     assert draw(on, lighting=dim).channels["color"][24, 24, 0] > 102
-    with pytest.raises(ValueError, match="stencil_bit"):
-        sample(channels={"stencil_bit": {"value": 8}})
+    near = sample(channels={"hair_occluder": {"value": True}, "stencil_bit": {"value": 7}})
+    with pytest.warns(UserWarning, match="stencil_bit"):
+        far = sample(channels={"hair_occluder": {"value": True}, "stencil_bit": {"value": 8}})
+    np.testing.assert_array_equal(draw(far).channels["linear"], draw(near).channels["linear"])
 
 
 @pytest.mark.local_resource

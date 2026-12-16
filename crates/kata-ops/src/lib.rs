@@ -10,7 +10,7 @@ pub use crate::core::character::{
     glb, load, load_with, part, part_path, parts, save, sources, with_image, with_mapping, with_material, with_part,
     with_relations, with_skeleton, without_image, without_material, without_part,
 };
-pub(crate) use crate::core::character::{insert_part, parse, relink_step};
+pub(crate) use crate::core::character::{insert_part, parse};
 pub(crate) use crate::core::contact::colliders;
 pub use crate::core::diff::{diff, fingerprint};
 pub use crate::core::error::{ERRORS, Error, Problem, input};

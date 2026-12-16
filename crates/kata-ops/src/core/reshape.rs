@@ -1,9 +1,10 @@
-//! Reshaping the rest shape: control sets, the field engine with its sculpt replay and fold guard, displacement
+//! Reshaping the rest shape: control sets, the field engine with its sculpt replay, displacement
 //! transport, and the receipt every reshaping op returns.
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::Vec3;
 use kata_kernel::field::{Diagnostics, FieldError, Tools, displace_mesh};
+use kata_kernel::fold::Folds;
 pub use kata_kernel::spec::FieldSpec;
 use kata_kernel::spec::{Bones, Control, Measure, controls, measure, resolve};
 use kata_kernel::surface;
@@ -119,18 +120,6 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     apply(tree, &base, request, set, Some(&stacks))
 }
 
-fn report_guard(receipt: &mut Receipt, folds: &kata_kernel::fold::Report) {
-    receipt.warnings.extend(crate::receipt::folded(folds));
-    receipt.readings.effect("strength", 1., folds.factor, "ratio");
-    receipt.readings.check(
-        "requested without folds",
-        crate::receipt::Status::tested(folds.requested.is_none()),
-        true,
-        folds.requested.is_none(),
-        "bool",
-    );
-}
-
 fn apply(
     tree: &PartTree,
     base: &PartTree,
@@ -152,34 +141,19 @@ fn apply(
     if request.displacements.is_some() && request.transport.is_none() {
         defaults.push("transport: surface".to_owned());
     }
-    let mut transport = None;
     let mut blocked = BTreeMap::new();
     let mut replayed = replay::Replayed::default();
-    let (edited, folds) = kata_kernel::fold::guard(tree, set.folds, |factor, samples| -> Result<_, Error> {
-        info = Diagnostics::default();
-        replayed = replay::Replayed::default();
-        blocked.clear();
-        let mut edited = kata_kernel::field::apply(base, &field, TOOLS, set.folds, factor, samples, &mut info)?;
-        if factor == 0.0 {
-            transport = None;
-            return Ok(tree.clone());
-        }
-        if let Some(arrays) = request.displacements {
-            for path in arrays.keys() {
-                samples.displacement(parse(path)?);
-            }
-        }
-        transport = request
-            .displacements
-            .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default(), factor))
-            .transpose()?;
-        detach_sculpts(base, &mut edited, request, &field);
-        if let Some(stacks) = stacks {
-            blocked = record::stamp(base, &mut edited, request, set);
-            sculpt::replay_edit(tree, &mut edited, stacks, &mut replayed)?;
-        }
-        Ok(edited)
-    })?;
+    let mut edited = kata_kernel::field::apply(base, &field, TOOLS, &mut info)?;
+    let transport = request
+        .displacements
+        .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default()))
+        .transpose()?;
+    detach_sculpts(base, &mut edited, request, &field);
+    if let Some(stacks) = stacks {
+        blocked = record::stamp(base, &mut edited, request, set);
+        sculpt::replay_edit(tree, &mut edited, stacks, &mut replayed)?;
+    }
+    let folds = Folds::find(tree, &edited, set.folds, &info.rigid)?;
     let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
     for (path, old) in &tree.parts {
         if crate::recipe::layer::active(old).is_some()
@@ -196,7 +170,15 @@ fn apply(
     }
     receipt.defaults = defaults;
     receipt.warnings.splice(0..0, hints.iter().cloned());
-    report_guard(&mut receipt, &folds);
+    receipt.folded(&folds);
+    let folded = folds.inverted + folds.collapsed;
+    receipt.readings.check(
+        "folded faces",
+        crate::receipt::Status::tested(folded == 0),
+        0,
+        folded,
+        "faces",
+    );
     if !info.joint_skin_mismatch.is_empty() {
         receipt.warnings.push(format!(
             "joints that left their skin by more than tolerance: {} (see joint_skin_mismatch)",
@@ -219,7 +201,6 @@ fn apply(
         }
     }
     let mut receipt = receipt
-        .with("folds", folds)
         .with("unreachable", info.unreachable)
         .with("joint_skin_mismatch", info.joint_skin_mismatch)
         .with("hints", hints);
@@ -229,12 +210,7 @@ fn apply(
     Ok(receipt.into_edit(edited))
 }
 
-pub fn displace_parts(
-    edited: &mut PartTree,
-    arrays: &Displacements,
-    policy: Transport,
-    factor: f32,
-) -> Result<Value, Error> {
+pub fn displace_parts(edited: &mut PartTree, arrays: &Displacements, policy: Transport) -> Result<Value, Error> {
     let mut joints = BTreeSet::new();
     let mut morphs = Map::new();
     let mut followers = BTreeSet::new();
@@ -248,7 +224,7 @@ pub fn displace_parts(
                 mesh.positions.len()
             )));
         }
-        let shifts: Vec<Vec3> = rows.iter().copied().map(|d| Vec3::from(d) * factor).collect();
+        let shifts: Vec<Vec3> = rows.iter().copied().map(Vec3::from).collect();
         if shifts.iter().any(|d| !d.is_finite()) {
             return Err(Error::Input(format!("non-finite displacement on {path}")));
         }
@@ -470,5 +446,5 @@ pub fn displace(
     let (base, _) = crate::recipe::sculpt::peel(tree)?;
     let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
-    kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS, set.folds).map_err(input)
+    kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS).map_err(input)
 }

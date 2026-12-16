@@ -28,7 +28,7 @@ def test_recipe_measures_the_applied_edit_and_keeps_the_pieces_live(tmp_path: Pa
     before, after = receipt.measures[key]
     assert before == kata.range_guide(base)["items"][key]["value"]
     assert after > before
-    assert receipt["steps"][0]["folds"]["factor"] == 1
+    assert receipt["steps"][0]["folds"]["faces"] == {}
     assert receipt["steps"][0]["solver_residual_m"][SKIN] < 1e-7
     assert not base.images
     assert unchanged(kata.diff(styled, kata.feature_recipe(base, recipe)))

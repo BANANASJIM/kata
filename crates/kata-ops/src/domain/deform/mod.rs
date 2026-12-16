@@ -46,8 +46,8 @@ pub const DEFORM: OpSpec = OpSpec::new(
      field, rigid groups move by one fitted similarity, joints move with nearby skin and inverse binds follow. \
      Returns the character and a receipt: diff, hints, defaults, moved vertices per part, bound (largest move), \
      joints (world moves), joint_skin_mismatch (distance in meters above tolerance), unreachable (fraction of \
-     referenced rows per geodesic term), folds (sampled minimum determinant, inverted and collapsed triangle counts, \
-     applied factor and backtracks), measures (before, after) of the control set, unmeasured (declared changes it \
+     referenced rows per geodesic term), folds (inverted and collapsed triangle counts, and faces: their indices per \
+     part, then rest or morph target), measures (before, after) of the control set, unmeasured (declared changes it \
      could not measure), undeclared_measures (measures that moved though no change names them or a prefix of them, \
      like eye.L for eye.L.width), unclosed (points that met a surface within gap in a morph target and moved more \
      than gap away from it) and, with displacements, transport (what the policy did not carry). Single-part steps replay \
@@ -104,7 +104,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
     ],
     side_effects: &[
         "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",
-        "backtracks the edit if a sampled fold is found. Use check for intersections",
+        "applies the edit as asked, folds included, and lists the folded faces under folds",
     ],
 })
 .returns(EDIT_TY)
@@ -137,7 +137,7 @@ pub const CONTROL_SET: OpSpec = crate::spec::op(
     "The bundled control set, body and face: controls (help, unit, typical range, terms per unit, the joints each may \
      move with its skin (None: any), the measures each changes), measures (span between two points, height of a point, tilt in degrees of the line from one point to \
      another, width of a part or region in a band at a point), gap for unclosed, tolerance for measures and joint \
-     motion, folds for sampling and backtracking. Face controls anchor on the standard landmarks annotate finds \
+     motion, folds for telling collapsed and already squashed triangles. Face controls anchor on the standard landmarks annotate finds \
      (eye corners and lid chains, mouth corners and lip chains, nose tip) and on brow regions",
     &[],
     &[],

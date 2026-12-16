@@ -6,9 +6,8 @@ use super::{Replay, of, reads};
 use crate::recipe::{AGENT, BODY, BODY_SURFACE, DEFORM, edit};
 
 pub fn available(step: &Step) -> Option<&'static Replay> {
-    if step.op == DEFORM
-        && (step.version < crate::reshape::record::REPLAY.version || step.stash.get("blocked").is_some())
-    {
+    // Version 1 kept only the counts of displacements.
+    if step.op == DEFORM && (step.version == 1 || step.stash.get("blocked").is_some()) {
         return None;
     }
     of(&step.op)

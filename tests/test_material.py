@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -37,10 +38,22 @@ def test_a_new_material_states_the_core_fields_and_keeps_its_toon_channels() -> 
 def test_a_bad_channel_names_the_field_what_is_expected_and_what_exists() -> None:
     with pytest.raises(ValueError, match=r"material skin: /channels/shadow_bais: no such channel.*shadow_bias"):
         character().with_material("skin", {"toon": {"channels": {"shadow_bais": {"value": 0}}}})
-    with pytest.raises(ValueError, match="/channels/spec_mask/value: 2 is outside the range"):
-        character().with_material("skin", {"toon": {"channels": {"spec_mask": {"value": 2}}}})
+    with pytest.raises(ValueError, match="/channels/spec_mask/value: expected F32"):
+        character().with_material("skin", {"toon": {"channels": {"spec_mask": {"value": "2"}}}})
     with pytest.raises(ValueError, match="uses image missing"):
         character().with_material("skin", {"toon": {"channels": {"shadow_bias": {"texture": {"image": "missing"}}}}})
+
+
+def test_a_toon_value_outside_its_range_is_kept_and_reported(tmp_path: Path) -> None:
+    note = r"material skin: /channels/spec_mask/value: 2 is outside the range \[0, 1\]"
+    with pytest.warns(UserWarning, match=note):
+        made = character().with_material("skin", {"toon": {"channels": {"spec_mask": {"value": 2}}}})
+    assert made.materials["skin"]["toon"]["channels"]["spec_mask"] == {"value": 2}
+    made.save(tmp_path / "out.glb")
+    loaded, report = kata.load(tmp_path / "out.glb")
+    assert loaded.materials == made.materials
+    assert len(report.warnings) == 1
+    assert re.fullmatch(note, report.warnings[0])
 
 
 def test_the_registry_is_in_the_standard() -> None:

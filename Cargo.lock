@@ -241,6 +241,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-url"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -851,6 +857,7 @@ name = "kata-lib"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "data-url",
  "glam 0.33.12",
  "gltf",
  "image",
@@ -865,6 +872,7 @@ dependencies = [
  "spade",
  "thiserror",
  "ufbx",
+ "urlencoding",
  "wgpu",
 ]
 
@@ -905,7 +913,6 @@ dependencies = [
  "serde_path_to_error",
  "tempfile",
  "thiserror",
- "urlencoding",
 ]
 
 [[package]]

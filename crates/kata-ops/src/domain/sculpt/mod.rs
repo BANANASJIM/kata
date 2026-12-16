@@ -3,8 +3,10 @@ mod spec;
 
 use kata_kernel::field::sculpt::Layer;
 pub use kata_kernel::field::sculpt::{Brush, Selection};
+use kata_kernel::fold::Folds;
 use serde_json::{Value, json};
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::recipe::replay::Replayed;
@@ -126,15 +128,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
     receipt.op = SCULPT.name;
     replayed.annotate(&mut receipt);
-    let mut folds = kata_kernel::fold::Samples::default();
-    folds.displacement(key.clone());
-    folds.inspect(tree, &value, set.folds)?;
-    if folds.inverted + folds.collapsed > 0 {
-        receipt.warnings.push(format!(
-            "{path}: {} inverted, {} collapsed triangles; inspect folds",
-            folds.inverted, folds.collapsed
-        ));
-    }
+    receipt.folded(&Folds::find(tree, &value, set.folds, &BTreeMap::new())?);
     if let Some(layer) = read(part(&value, path)?)?.into_iter().find(|l| l.name == name)
         && layer.mask.is_empty()
     {
@@ -145,7 +139,6 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     let layers = layers(&value, path)?;
     Ok(receipt
         .with("layers", layers)
-        .with("folds", folds)
         .with("transport", transport)
         .into_edit(value))
 }

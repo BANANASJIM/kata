@@ -4,10 +4,9 @@ mod joints;
 pub mod sculpt;
 mod similarity;
 
-use crate::fold::{self, Samples};
 pub use carry::referenced;
 pub use carry::{displace_mesh, morph_target};
-use glam::{Mat3, Vec3};
+use glam::{DMat3, Mat3, Vec3};
 pub use joints::{move_joints, rebind, worlds as rest_worlds};
 use kata_model::{Anchor, FORWARD, LEFT, Mesh, PartTree, SemanticPath, Skeleton, UP};
 use serde::{Deserialize, Serialize};
@@ -177,13 +176,15 @@ pub struct Tools {
 pub struct Diagnostics {
     pub unreachable: BTreeMap<SemanticPath, Vec<f64>>,
     pub joint_skin_mismatch: BTreeMap<String, f32>,
+    /// The fitted motion of each part a rigid group moves.
+    #[serde(skip)]
+    pub rigid: BTreeMap<SemanticPath, DMat3>,
 }
 
 type Distances = Vec<Option<f32>>;
 struct Local<'a> {
     terms: Vec<(&'a Term, Option<Distances>)>,
     surface: Option<(&'a Mesh, Project)>,
-    factor: f32,
 }
 
 impl Local<'_> {
@@ -235,7 +236,7 @@ impl Local<'_> {
                 result += sum * (envelope / total);
             }
         }
-        result * self.factor
+        result
     }
 }
 
@@ -245,14 +246,13 @@ impl Field {
         let local = Local {
             terms: self.terms.iter().map(|term| (term, None)).collect(),
             surface: None,
-            factor: 1.,
         };
         move |p| p + local.displace(None, p)
     }
 
-    /// Local bind-space response before rigid constraints, fold guards and transport.
+    /// Local bind-space response before rigid constraints and transport.
     pub fn sample(&self, path: &SemanticPath, mesh: &Mesh, tools: Tools) -> Result<Vec<Vec3>, FieldError> {
-        let local = self.local(path, mesh, tools, 1., &mut Diagnostics::default())?;
+        let local = self.local(path, mesh, tools, &mut Diagnostics::default())?;
         if local.terms.is_empty() {
             return Ok(Vec::new());
         }
@@ -276,7 +276,6 @@ impl Field {
         path: &SemanticPath,
         mesh: &'a Mesh,
         tools: Tools,
-        factor: f32,
         info: &mut Diagnostics,
     ) -> Result<Local<'a>, FieldError> {
         let mut terms = Vec::new();
@@ -309,7 +308,7 @@ impl Field {
         if !unreachable.is_empty() {
             info.unreachable.insert(path.clone(), unreachable);
         }
-        Ok(Local { terms, surface, factor })
+        Ok(Local { terms, surface })
     }
 
     fn motion(
@@ -317,7 +316,6 @@ impl Field {
         tree: &PartTree,
         group: &Rigid,
         tools: Tools,
-        factor: f32,
         info: &mut Diagnostics,
     ) -> Result<Similarity, FieldError> {
         let mut samples = Vec::new();
@@ -327,7 +325,7 @@ impl Field {
                 .parts
                 .get(path)
                 .ok_or_else(|| FieldError(format!("no rigid part {path}")))?;
-            let local = self.local(path, mesh, tools, factor, info)?;
+            let local = self.local(path, mesh, tools, info)?;
             for &v in mesh.indices.as_flattened() {
                 if !group.parts.contains(path) && !group.vertices[path].contains(&v) {
                     continue;
@@ -343,25 +341,17 @@ impl Field {
     }
 }
 
-pub fn apply(
-    tree: &PartTree,
-    field: &Field,
-    tools: Tools,
-    policy: fold::Policy,
-    factor: f32,
-    samples: &mut Samples,
-    info: &mut Diagnostics,
-) -> Result<PartTree, FieldError> {
+pub fn apply(tree: &PartTree, field: &Field, tools: Tools, info: &mut Diagnostics) -> Result<PartTree, FieldError> {
     let mut edited = tree.clone();
-    if field.terms.is_empty() || factor == 0.0 {
+    if field.terms.is_empty() {
         return Ok(edited);
     }
     let mut overrides = BTreeMap::new();
     let mut patches = BTreeMap::<&SemanticPath, BTreeMap<u32, Similarity>>::new();
     for group in &field.rigid {
-        let motion = field.motion(tree, group, tools, factor, info)?;
+        let motion = field.motion(tree, group, tools, info)?;
         for path in &group.parts {
-            samples.rigid(path, motion.matrix())?;
+            info.rigid.insert(path.clone(), motion.matrix());
             if let Some(mesh) = displace_mesh(&tree.parts[path], &|_, p| motion.shift(p)) {
                 edited.parts.insert(path.clone(), mesh);
             }
@@ -383,20 +373,16 @@ pub fn apply(
         if field.rigid.iter().any(|g| g.parts.contains(path)) {
             continue;
         }
-        let local = field.local(path, mesh, tools, factor, info)?;
+        let local = field.local(path, mesh, tools, info)?;
         if local.terms.is_empty() {
             continue;
         }
         let patch = patches.get(path);
-        let shift = |vertex: Option<usize>, p: Vec3| {
-            let motion = vertex.and_then(|v| patch?.get(&u32::try_from(v).expect("vertex index")));
-            motion.map_or_else(|| local.displace(vertex, p), |motion| motion.shift(p))
+        let shift = |vertex: usize, p: Vec3| {
+            let motion = patch.and_then(|patch| patch.get(&u32::try_from(vertex).expect("vertex index")));
+            motion.map_or_else(|| local.displace(Some(vertex), p), |motion| motion.shift(p))
         };
-        samples.sample(path, mesh, policy.step, |face, p| {
-            let corner = patch.and_then(|patch| face.iter().all(|v| patch.contains_key(v)).then_some(face[0] as usize));
-            shift(corner, p)
-        })?;
-        if let Some(mesh) = displace_mesh(mesh, &|v, p| shift(Some(v), p)) {
+        if let Some(mesh) = displace_mesh(mesh, &shift) {
             edited.parts.insert(path.clone(), mesh);
         }
     }
@@ -439,19 +425,12 @@ pub fn displace_points(
     path: Option<&SemanticPath>,
     points: &[[f32; 3]],
     tools: Tools,
-    policy: fold::Policy,
 ) -> Result<Vec<[f32; 3]>, FieldError> {
     if points.iter().any(|p| !Vec3::from(*p).is_finite()) {
         return Err(FieldError("preview points must be finite".into()));
     }
     let mut info = Diagnostics::default();
-    let (edited, report) = fold::guard(tree, policy, |factor, samples| {
-        apply(tree, field, tools, policy, factor, samples, &mut info)
-    })?;
-    let factor = report.factor;
-    if factor == 0.0 {
-        return Ok(points.to_vec());
-    }
+    let edited = apply(tree, field, tools, &mut info)?;
     if let Some(path) = path
         && tree.parts.get(path).is_some_and(|m| m.positions.as_ref() == points)
     {
@@ -468,15 +447,15 @@ pub fn displace_points(
     };
     if let Some(path) = path {
         if let Some(group) = field.rigid.iter().find(|g| g.parts.contains(path)) {
-            let motion = field.motion(tree, group, tools, factor, &mut info)?;
+            let motion = field.motion(tree, group, tools, &mut info)?;
             return Ok(moved(&|p| motion.shift(p)));
         }
         if let Some(mesh) = tree.parts.get(path) {
-            let local = field.local(path, mesh, tools, factor, &mut info)?;
+            let local = field.local(path, mesh, tools, &mut info)?;
             let mut patches = Vec::new();
             for group in &field.rigid {
                 if let Some(rows) = group.vertices.get(path) {
-                    patches.push((rows, field.motion(tree, group, tools, factor, &mut info)?));
+                    patches.push((rows, field.motion(tree, group, tools, &mut info)?));
                 }
             }
             if patches.is_empty() {
@@ -504,11 +483,7 @@ pub fn displace_points(
         .filter(|term| path.is_none_or(|p| field.covers(term, p)))
         .map(|t| (t, None))
         .collect();
-    let local = Local {
-        terms,
-        surface: None,
-        factor,
-    };
+    let local = Local { terms, surface: None };
     Ok(moved(&|p| local.displace(None, p)))
 }
 

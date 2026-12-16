@@ -84,7 +84,10 @@ def test_common_rigid_motion_carries_width_guide_and_offsets() -> None:
         p = shaped.part(name).positions
         delta[name] = p @ turn.T - p + [0.5, 0.1, 0.2]
     moved = kata.deform(shaped, displacements=delta)
-    assert next(row for row in moved.receipt["effects"] if row["name"] == "strength")["actual"] == 1
+    assert moved.receipt["folds"]["faces"] == {}
+    np.testing.assert_allclose(
+        moved.part("upper").positions - shaped.part("upper").positions, delta["upper"], atol=1e-6
+    )
     np.testing.assert_allclose(
         moved.part("muscle").positions, shaped.part("muscle").positions @ turn.T + [0.5, 0.1, 0.2], atol=1e-6
     )

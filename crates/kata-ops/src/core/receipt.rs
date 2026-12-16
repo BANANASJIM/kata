@@ -184,6 +184,24 @@ impl Receipt {
         self.repeat["args"] = args;
     }
 
+    pub fn folded(&mut self, folds: &kata_kernel::fold::Folds) {
+        let count = folds.inverted + folds.collapsed;
+        if count > 0 {
+            self.warnings.push(format!(
+                "{} inverted, {} collapsed triangles on {}; folds.faces lists them",
+                folds.inverted,
+                folds.collapsed,
+                folds
+                    .faces
+                    .keys()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        self.extras.insert("folds".into(), json!(folds));
+    }
+
     #[must_use]
     pub fn with(mut self, key: &str, value: impl Serialize) -> Self {
         self.extras.insert(key.to_owned(), json!(value));
@@ -194,15 +212,4 @@ impl Receipt {
     pub const fn into_edit(self, value: PartTree) -> Edit {
         Edit { value, receipt: self }
     }
-}
-
-/// A warning when a fold guard scaled the edit down.
-#[must_use]
-pub fn folded(report: &kata_kernel::fold::Report) -> Option<String> {
-    (report.backtracks > 0).then(|| {
-        format!(
-            "folds: applied at factor {} after {} backtracks (see folds)",
-            report.factor, report.backtracks
-        )
-    })
 }

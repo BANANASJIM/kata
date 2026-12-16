@@ -193,7 +193,7 @@ def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: 
     assert changed == set(receipt["moved"]) | {"skeleton"}
     body, was = edited.part(SKIN), character.part(SKIN)
     step = kata.recipe(reloaded, SKIN)["steps"][-1]
-    assert step["op"] == "deform@2"
+    assert step["op"] == "deform@3"
     assert step["params"]["controls"] == controls
     assert step["kept"]
     assert not step["replayable"]
@@ -362,7 +362,7 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
     assert knee.mapping == character.mapping
     moved = set(receipt["moved"])
-    assert receipt["folds"]["factor"] == 1
+    assert receipt["folds"]["faces"] == {}
     assert receipt["measures"]["knee_height.L"][1] == pytest.approx(
         receipt["measures"]["knee_height.L"][0] - 0.02, abs=1e-3
     )
@@ -393,19 +393,30 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     print(file.stem, baseline["problems"], report["problems"], "flexion contacts", creases)  # noqa: T201
 
 
-def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(head: kata.Character) -> None:
-    character = head
+def test_eye_controls_that_fold_apply_in_full_and_name_the_folded_faces(head: kata.Character) -> None:
     edits = {"eye_size": 0.1, "eye_spacing": 0.0035, "eye_height": 0.003, "eye_outer_reach": 0.003}
-    edited, receipt = kata.deform(character, controls=edits)
+    edited, receipt = kata.deform(head, controls=edits)
     folds = receipt["folds"]
-    assert folds["requested"]["min_determinant"] < 0 < folds["applied"]["min_determinant"]
-    assert folds["requested"]["inverted"] > 0
-    assert 0 < folds["factor"] < 1
-    assert folds["applied"]["inverted"] == folds["applied"]["collapsed"] == 0
-    assert np.array_equal(
-        kata.deform_displace(character, character.part(FACE).positions, controls=edits, path=FACE),
-        edited.part(FACE).positions,
-    )
+    named = [
+        (path, layer, face) for path, kinds in folds["faces"].items() for layer, rows in kinds.items() for face in rows
+    ]
+    assert len(named) == folds["inverted"] + folds["collapsed"] > 0
+    assert any("folds.faces" in warning for warning in receipt["warnings"])
+
+    def area(character: kata.Character, path: str, layer: str, face: int) -> np.ndarray:
+        part = character.part(path)
+        shift = 0 if layer == "rest" else part.morphs[layer].positions
+        a, b, c = (part.positions + shift).astype(float)[part.indices[face]]
+        return np.cross(b - a, c - a)
+
+    for row in named:
+        was, now = area(head, *row), area(edited, *row)
+        assert was @ now < 0 or np.linalg.norm(now) <= 1e-4 * np.linalg.norm(was)
+    points = head.part(FACE).positions
+    moved = kata.deform_displace(head, points, controls=edits, path=FACE)
+    assert np.array_equal(moved, edited.part(FACE).positions)
+    alone = [kata.deform_displace(head, points, controls={name: value}, path=FACE) for name, value in edits.items()]
+    assert np.abs(moved - points).max() > max(np.abs(one - points).max() for one in alone)
 
 
 def test_waist_respects_arm_skin_and_reports_a_locked_joint(character: kata.Character) -> None:
@@ -528,13 +539,13 @@ def test_default_rigid_attachment_uses_only_the_declared_region() -> None:
     assert np.array_equal(free.part("badge").positions[1], [2, 0, 0])
 
 
-def test_array_fold_retries_the_original_displacement() -> None:
-    skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+def test_array_fold_is_applied_and_named() -> None:
+    skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], [[0, 1, 2], [0, 2, 3]])
     original = kata.Character().with_part("skin", skin)
-    edited, receipt = kata.deform(original, displacements={"skin": [[0, 0, 0], [-2, 0, 0], [0, 0, 0]]})
-    folds = receipt["folds"]
-    assert folds["requested"]["min_determinant"] == pytest.approx(-1)
-    assert folds["requested"]["inverted"] == 1
-    assert folds["factor"] == 0.25
-    assert folds["applied"]["min_determinant"] == pytest.approx(0.5)
-    assert edited.part("skin").positions[1, 0] == 0.5
+    shift = [[0, 0, 0], [-2, 0, 0], [0, 0, 0], [0, 0, 0]]
+    edited, receipt = kata.deform(original, displacements={"skin": shift})
+    assert receipt["folds"] == {"inverted": 1, "collapsed": 0, "triangles": 2, "faces": {"skin": {"rest": [0]}}}
+    assert edited.part("skin").positions[1, 0] == -1
+    flat, receipt = kata.deform(original, displacements={"skin": [[0, 0, 0], [-1, 0, 0], [0, 0, 0], [0, 0, 0]]})
+    assert receipt["folds"] == {"inverted": 0, "collapsed": 1, "triangles": 2, "faces": {"skin": {"rest": [0]}}}
+    assert flat.part("skin").positions[1, 0] == 0
