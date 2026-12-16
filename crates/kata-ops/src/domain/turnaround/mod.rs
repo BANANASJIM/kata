@@ -894,6 +894,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     };
     let guides = guides(body);
     let (mut tiles, mut views, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+    let mut warnings = Vec::new();
     for drawing in &drawings {
         let (registered, axis_px) = camera(&bundle.cameras[&drawing.name], [low, high], drawing, &frame)?;
         let frame = Frame { axis_px, ..frame };
@@ -914,6 +915,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         let given = request.cameras.and_then(|cameras| cameras.get(&drawing.name));
         let view = given.map_or_else(|| registered.into(), |view| *view);
         let render = render(tree, &view, Recipe::default(), &overrides, None)?;
+        warnings.extend(crate::review::unseen([(drawing.name.clone(), &render)]));
         let reviewed = review_view(&render, drawing, &context);
         views.push(reviewed.data);
         rows.push(reviewed.rows);
@@ -931,6 +933,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         "views": views,
         "disagreements": disagreements(&drawings, body, sole_px, bundle.agreement_fraction),
         "skipped": skipped,
+        "warnings": warnings,
     });
     if rows.iter().any(|view| !view.is_empty()) {
         let views: Vec<&[parts::Row]> = rows.iter().map(Vec::as_slice).collect();

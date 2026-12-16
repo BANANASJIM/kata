@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use self::available::{available, has_iris};
 use crate::core::view::{cameras, points};
 use crate::reshape::{ControlSet, Request, SET_PARAM, deform};
-use crate::spec::{CAMERA_TY, CHARACTER, param};
+use crate::review::unseen;
+use crate::spec::{CAMERA_TY, CHARACTER, RECIPE, param};
 use crate::{Error, OpSpec, Overrides, Param, Recipe, Subject, View, input, render};
 
 mod available;
@@ -110,6 +111,7 @@ pub const SHEET: OpSpec = crate::spec::op(
         .optional()
         .keyword(),
         VIEWS.keyword(),
+        RECIPE,
         SIZE.keyword(),
         BACKEND.keyword(),
         FACE_RIG.keyword(),
@@ -154,6 +156,7 @@ pub const COMPARE: OpSpec = crate::spec::op(
             .of(Ty::Bytes)
             .optional()
             .keyword(),
+        RECIPE,
         SIZE.keyword(),
         BACKEND.keyword(),
         FACE_RIG.keyword(),
@@ -244,9 +247,15 @@ pub struct Cell {
     pub data: Value,
 }
 
-fn cell(tree: &PartTree, rig: &Rig, camera: &Camera, overrides: &Overrides, pose: &Pose) -> Result<Cell, Error> {
+fn cell(
+    tree: &PartTree,
+    rig: &Rig,
+    camera: &Camera,
+    (recipe, overrides): (&Recipe, &Overrides),
+    pose: &Pose,
+) -> Result<Cell, Error> {
     let posed = crate::pose(tree, pose, None)?;
-    let render = render(&posed, &(*camera).into(), Recipe::default(), overrides, None)?;
+    let render = render(&posed, &(*camera).into(), recipe.clone(), overrides, None)?;
     let positions = kata_kernel::evaluate(&posed);
     let mesh = rig.part(&posed).map_err(input)?;
     let names = rig.marks(mesh);
@@ -334,6 +343,7 @@ pub struct Sheet<'a> {
     pub set: Option<ControlSet>,
     pub rows: Option<Vec<String>>,
     pub views: Option<&'a [View]>,
+    pub recipe: Recipe,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
 }
@@ -374,6 +384,7 @@ pub fn sheet(tree: &PartTree, request: &Sheet, explicit: Option<Rig>) -> Result<
     let mut tiles = Vec::new();
     let mut cells = Vec::new();
     let mut missing = Vec::new();
+    let mut warnings = Vec::new();
     let mut drawn = Vec::new();
     let mut top = 0;
     for name in rows {
@@ -394,7 +405,8 @@ pub fn sheet(tree: &PartTree, request: &Sheet, explicit: Option<Rig>) -> Result<
                     render,
                     marks,
                     mut data,
-                } = cell(character, rig, camera, &overrides, &pose)?;
+                } = cell(character, rig, camera, (&request.recipe, &overrides), &pose)?;
+                warnings.extend(unseen([(format!("row {name}, view {index}"), &render)]));
                 data["row"] = json!(name);
                 data["edits"] = json!(edits);
                 data["view"] = json!(index);
@@ -423,12 +435,13 @@ pub fn sheet(tree: &PartTree, request: &Sheet, explicit: Option<Rig>) -> Result<
     if !missing.is_empty() {
         report["next"] = json!({"op": SHEET.name, "args": {
             "rows": drawn, "views": request.views.is_some().then_some(&views), "size": request.size, "backend": request.backend,
-            "edits": request.edits, "control_set": request.set
+            "edits": request.edits, "recipe": request.recipe, "control_set": request.set
         }});
     }
     report["missing"] = json!(missing);
     report["cells"] = Value::Array(cells);
     report["views"] = json!(views);
+    report["warnings"] = json!(warnings);
     let png = kata_view::sheet(&tiles, columns, rig.markers.size)?;
     Ok((png, report))
 }
@@ -436,6 +449,7 @@ pub fn sheet(tree: &PartTree, request: &Sheet, explicit: Option<Rig>) -> Result<
 pub struct Comparison<'a> {
     pub reference: &'a BTreeMap<String, [f32; 2]>,
     pub camera: Option<View>,
+    pub recipe: Recipe,
     pub expression: Option<&'a str>,
     pub image: Option<&'a [u8]>,
     pub size: Option<[u32; 2]>,
@@ -488,7 +502,7 @@ pub fn compare(
     let camera = cameras(&[view], || features(tree, rig), size)?[0];
     let posed = crate::pose(tree, &pose, None)?;
     let overrides = overrides(request.size, request.backend, rig);
-    let render = render(&posed, &camera.into(), Recipe::default(), &overrides, None)?;
+    let render = render(&posed, &camera.into(), request.recipe.clone(), &overrides, None)?;
     let positions = kata_kernel::evaluate(&posed);
     let mesh = rig.part(&posed).map_err(input)?;
     let names: Vec<&String> = request.reference.keys().collect();
@@ -539,6 +553,7 @@ pub fn compare(
     report["rms"] = json!((squares / count).sqrt());
     report["marks"] = Value::Object(marks);
     report["camera"] = json!(render.camera);
+    report["warnings"] = json!(render.unseen.as_slice());
     let png = request
         .image
         .map(|bytes| {
@@ -582,6 +597,7 @@ fn run_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         set: args.json_opt("control_set")?,
         rows: args.json_opt("rows")?,
         views: views.as_deref(),
+        recipe: crate::args::recipe(args)?,
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };
@@ -593,6 +609,7 @@ fn run_compare(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let request = Comparison {
         reference: &reference,
         camera: crate::args::view(args, "camera")?,
+        recipe: crate::args::recipe(args)?,
         expression: args.str_opt("expression")?,
         image: args.bytes_opt("image")?,
         size: args.json_opt("size")?,

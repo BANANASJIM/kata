@@ -120,6 +120,7 @@ impl Plan {
         raw.entry("scale_mm").or_insert(json!(defaults.settings.scale_mm));
         raw.entry("size").or_insert(json!(defaults.size));
         for (arg, key) in [
+            ("views", "views"),
             ("scale", "scale_mm"),
             ("size", "size"),
             ("backend", "backend"),

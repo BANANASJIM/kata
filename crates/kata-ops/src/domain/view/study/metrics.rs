@@ -104,8 +104,10 @@ pub(super) fn compare(study: &Study, receipt: &mut Value) -> Result<Vec<Render>,
     let mut visible = Vec::new();
     let mut views = Vec::new();
     let mut worst = json!({});
+    let mut warnings = super::missed::warnings(&study.plan, &study.inputs)?;
     for index in 0..study.plan.views.len() {
         let images = study.row(index, true)?;
+        warnings.extend(study.unseen(index, &images));
         let reference = &images[0];
         let mut row = json!({"view":index,"camera":reference.camera});
         for ((role, _), image) in study.inputs[1..].iter().zip(&images[1..]) {
@@ -128,5 +130,6 @@ pub(super) fn compare(study: &Study, receipt: &mut Value) -> Result<Vec<Render>,
     }
     receipt["views"] = Value::Array(views);
     receipt["worst"] = worst;
+    receipt["warnings"] = json!(warnings);
     Ok(visible)
 }

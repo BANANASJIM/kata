@@ -378,6 +378,20 @@ class Render:
     @property
     def channels(self) -> dict[str, NDArray[Any]]: ...
     @property
+    def color(self) -> NDArray[np.uint8]: ...
+    @property
+    def linear(self) -> NDArray[np.float32]: ...
+    @property
+    def depth(self) -> NDArray[np.float32]: ...
+    @property
+    def position(self) -> NDArray[np.float32]: ...
+    @property
+    def normal(self) -> NDArray[np.float32]: ...
+    @property
+    def id(self) -> NDArray[np.int32]: ...
+    @property
+    def present(self) -> NDArray[np.uint8]: ...
+    @property
     def size(self) -> list[int]: ...
     @property
     def parts(self) -> list[str]: ...
@@ -493,6 +507,7 @@ def review_depth(
     reference: Character,
     *,
     camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -503,6 +518,7 @@ def review_overlay(
     reference: Character,
     *,
     camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -513,6 +529,7 @@ def review_metrics(
     reference: Character,
     *,
     views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -576,6 +593,8 @@ def anatomy_overlay(
     size: Sequence[int] | None = None,
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
+    *,
+    recipe: Mapping[str, Any] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
@@ -742,6 +761,7 @@ def face_sheet(
     *,
     rows: Sequence[str] | None = None,
     views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
@@ -754,6 +774,7 @@ def face_compare(
     camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     expression: str | None = None,
     image: bytes | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
@@ -799,6 +820,7 @@ def hair_review(
     *,
     mode: str = "color",
     views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     features: Mapping[str, Sequence[str]] | None = None,
@@ -1110,6 +1132,7 @@ def review(
     reference: Character | None = None,
     *,
     views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,

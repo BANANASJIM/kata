@@ -156,6 +156,8 @@ pub struct Render {
     pub coverage: Vec<Coverage>,
     pub pixels: Vec<usize>,
     pub losses: Vec<String>,
+    /// What the camera leaves out that a reader of the picture would not expect; also one of the losses.
+    pub unseen: Option<String>,
     pub defaults: Vec<String>,
     pub color: Vec<[u8; 4]>,
     pub linear: Vec<[f32; 4]>,
@@ -224,8 +226,8 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
         .collect();
     let &(farthest, depth) = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
     Some(format!(
-        "camera: {} of {} parts reach behind it and are cut there, {farthest} {depth:.3} m behind; move position back \
-         or, to keep the size, give height, which looks through from any distance",
+        "camera: {} of {} parts reach behind it, up to {depth:.3} m in {farthest}, and are cut there; move position \
+         back or, to keep the size, give height, which looks through from any distance",
         parts.len(),
         scene.shown.len()
     ))
@@ -285,11 +287,12 @@ pub fn render(
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
     }
-    if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
-        losses.push(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())));
+    let unseen = if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
+        Some(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())))
     } else {
-        losses.extend(behind(&scene, &camera));
-    }
+        behind(&scene, &camera)
+    };
+    losses.extend(unseen.clone());
     let surfaces = pick::surfaces(&scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
     let depth = pick::depths(&camera, size, &surfaces, &id);
@@ -313,6 +316,7 @@ pub fn render(
         coverage,
         pixels,
         losses,
+        unseen,
         defaults,
         color,
         linear: drawn.linear,

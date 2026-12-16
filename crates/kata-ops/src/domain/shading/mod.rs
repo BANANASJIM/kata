@@ -390,6 +390,7 @@ pub fn light_sweep(
     request.size = request.size.or(Some(sweep.size));
     let mut tiles = Vec::new();
     let mut curve = Vec::new();
+    let mut unseen = None;
     for &pitch in &sweep.pitch {
         for &yaw in &sweep.yaw {
             rig.lights
@@ -399,6 +400,7 @@ pub fn light_sweep(
             request.lighting = Some(LightingChoice::Given(rig.clone()));
             let image = render(tree, &held, recipe.clone(), &request, None)?;
             held = image.camera.into();
+            unseen.clone_from(&image.unseen);
             tiles.push(Tile::new(image.size, &image.color));
             let mut debug = recipe.clone();
             debug.shading = Some("debug.shadow".into());
@@ -423,7 +425,7 @@ pub fn light_sweep(
     };
     Ok((
         kata_view::sheet(&tiles, sweep.yaw.len(), 0)?,
-        json!({"path":path,"camera":camera,"curve":curve}),
+        json!({"path":path,"camera":camera,"curve":curve,"warnings":unseen.as_slice()}),
     ))
 }
 
@@ -480,8 +482,10 @@ pub fn export_preview(
         }
         diff
     };
+    let named = [("native", &native), ("mapped", &mapped), ("readback", &readback)];
     let report = json!({
         "profile":profile,"program":program,"camera":native.camera,"manifest":manifest,
+        "warnings":crate::review::unseen(named.map(|(name, image)| (name.to_owned(), image))),
         "import_losses":import.losses,"import_defaults":import.defaults,
         "materials":{"native_to_preview":materials(&posed,&preview),"preview_to_readback":materials(&preview,&back)},
         "coverage":native.coverage,
@@ -545,9 +549,11 @@ pub fn shading_sheet(
     let mut columns = vec!["reference", "current"];
     columns.extend(variants.iter().map(|(name, _)| *name));
     columns.push("difference");
-    for view in views {
-        let draw = |character, view: &View| {
+    let mut warnings = Vec::new();
+    for (row, view) in views.iter().enumerate() {
+        let mut draw = |name: &str, character, view: &View| {
             let image = render(character, view, recipe.clone(), request, None)?;
+            warnings.extend(crate::review::unseen([(format!("view {row}, {name}"), &image)]));
             let pixels = if channel == "present" {
                 image.present().into_owned()
             } else {
@@ -555,10 +561,10 @@ pub fn shading_sheet(
             };
             Ok::<_, Error>((image.camera, Tile::new(image.size, &pixels)))
         };
-        let (camera, base) = draw(reference, view)?;
+        let (camera, base) = draw("reference", reference, view)?;
         cameras.push(camera);
         let camera = View::Camera(camera);
-        let (_, current) = draw(tree, &camera)?;
+        let (_, current) = draw("current", tree, &camera)?;
         let mut difference = base.clone();
         for (dst, pixel) in difference.image.pixels_mut().zip(current.image.pixels()) {
             for i in 0..3 {
@@ -566,14 +572,14 @@ pub fn shading_sheet(
             }
         }
         tiles.extend([base, current]);
-        for (_, variant) in variants {
-            tiles.push(draw(variant, &camera)?.1);
+        for (name, variant) in variants {
+            tiles.push(draw(name, variant, &camera)?.1);
         }
         tiles.push(difference);
     }
     Ok((
         kata_view::sheet(&tiles, columns.len(), 0)?,
-        json!({"columns":columns,"cameras":cameras,"channel":channel}),
+        json!({"columns":columns,"cameras":cameras,"channel":channel,"warnings":warnings}),
     ))
 }
 

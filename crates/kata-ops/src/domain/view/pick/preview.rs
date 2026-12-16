@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::{Area, Frame, Index, MASK, RECT, RENDER};
 use crate::Error;
+use crate::review::unseen;
 use crate::spec::{CHARACTER, op};
 
 pub const PREVIEW: OpSpec = op(
@@ -102,6 +103,7 @@ pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Frame
         })
     };
     let (inside, outside) = (report(1), report(0));
+    let warnings = unseen([("before".to_owned(), before), ("after".to_owned(), &after)]);
     let after = crate::Frame {
         render: after,
         tree,
@@ -110,5 +112,5 @@ pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Frame
         pose: frame.pose.clone(),
         channels: frame.channels.clone(),
     };
-    Ok((after, json!({"inside":inside,"outside":outside})))
+    Ok((after, json!({"inside":inside,"outside":outside,"warnings":warnings})))
 }

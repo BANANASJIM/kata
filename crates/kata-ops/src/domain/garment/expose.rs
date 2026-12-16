@@ -13,7 +13,7 @@ use kata_view::{Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::review::{BACKEND, SIZE, VIEWS, sized};
+use crate::review::{BACKEND, SIZE, VIEWS, sized, unseen};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Error, Pose, Recipe, View, bundled, input, render};
 
@@ -411,6 +411,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .map_or_else(|| rest.to_vec(), |all| all.iter().map(Some).collect());
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
     let mut summary: Seen = BTreeMap::new();
+    let mut warnings = Vec::new();
     for pose in poses {
         let moved = pose.map(|one| crate::pose(tree, one, None)).transpose()?;
         let tree = moved.as_ref().unwrap_or(tree);
@@ -422,6 +423,8 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
                 ..Recipe::default()
             };
             let render = render(tree, view, recipe, &overrides, None)?;
+            let name = pose.map_or_else(String::new, |pose| format!(", pose {}", pose.name));
+            warnings.extend(unseen([(format!("view {}{name}", data.len() % views.len()), &render)]));
             let shot = Shot::new(&render);
             let backs = shot.backs(tree, &positions, bundle.facing_min);
             let mut found = BTreeMap::new();
@@ -476,7 +479,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .collect();
     Ok((
         kata_view::sheet(&tiles, columns.max(1), 0)?,
-        json!({"views": data, "faces": summary, "colors": colors}),
+        json!({"views": data, "faces": summary, "colors": colors, "warnings": warnings}),
     ))
 }
 

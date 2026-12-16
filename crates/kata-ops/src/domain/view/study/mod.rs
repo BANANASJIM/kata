@@ -9,7 +9,7 @@ use kata_view::{Difference, Render, ReviewSettings};
 use serde_json::{Value, json};
 
 use crate::review::{self, BACKEND, FEATURES, HIDE, LAYERS, REFERENCE, SCALE, SIZE, VIEWS};
-use crate::spec::{CHARACTER, op, param};
+use crate::spec::{CHARACTER, RECIPE, op, param};
 use crate::{Arg, Args, Error, Out, Recipe, input};
 use plan::{Plan, Role};
 
@@ -55,7 +55,8 @@ const PANELS: Param = param(
 .optional();
 const ROWS: Param = param(
     "rows",
-    "Zero-based plan view indices for the sheet. Defaults to the first view. compare measures every view.",
+    "Zero-based plan view indices for the sheet. Defaults to every view of views, or the first one of plan. compare \
+     measures every view.",
 )
 .of(Ty::List(&Ty::Int))
 .unit("view index")
@@ -65,9 +66,10 @@ const ROWS: Param = param(
 pub(super) const REVIEW: OpSpec = op(
     review::REVIEW_NAME,
     "With plan, render reference, optional baseline and candidate in fixed cameras. Returns (sheet PNG, {plan, inputs, columns, views}). \
-     Reuse plan in compare and review_frame. Without a plan or comparison options, keep the relief, depth and feature review.",
+     Reuse plan in compare and review_frame. baseline, panels and rows do the same without one. Without any of these, \
+     show relief, depth and features. warnings says what a camera leaves out.",
     &[
-        CHARACTER, REFERENCE.optional(), VIEWS, SIZE, BACKEND, LAYERS, FEATURES, SCALE, HIDE,
+        CHARACTER, REFERENCE.optional(), VIEWS, RECIPE, SIZE, BACKEND, LAYERS, FEATURES, SCALE, HIDE,
         crate::ranges::GUIDE.keyword(), PLAN.optional(), BASELINE, PANELS, ROWS,
     ],
     &[],
@@ -134,7 +136,13 @@ impl Study {
         })
     }
 
-    fn receipt(&self) -> Result<Value, Error> {
+    /// What this view's camera leaves out, by role.
+    fn unseen(&self, view: usize, images: &[Render]) -> Vec<String> {
+        let named = self.inputs.iter().zip(images);
+        review::unseen(named.map(|((role, _), image)| (format!("view {view}, {}", role.name()), image)))
+    }
+
+    fn receipt(&self) -> Value {
         let mut inputs = json!({});
         for ((role, tree), fingerprint) in self.inputs.iter().zip(&self.originals) {
             let parts: Vec<_> = tree.parts.keys().filter(|p| self.plan.includes(p)).collect();
@@ -143,12 +151,11 @@ impl Study {
                 inputs[role.name()]["evaluated_fingerprint"] = json!(crate::fingerprint(tree));
             }
         }
-        Ok(json!({
+        json!({
             "inputs":inputs,
             "plan":self.plan,
             "pairing":{"min_facing":self.settings.min_facing,"max_jump_mm":self.settings.max_jump_mm},
-            "warnings":missed::warnings(&self.plan, &self.inputs)?,
-        }))
+        })
     }
 
     fn row(&self, view: usize, clay: bool) -> Result<Vec<Render>, Error> {
@@ -178,9 +185,10 @@ pub(super) fn run_review(args: &Args<'_>) -> Result<Out, Error> {
     if !["plan", "baseline", "panels", "rows"].into_iter().any(given) {
         return review::default_review(args);
     }
-    if ["views", "features", "hide", "guide"].into_iter().any(given) {
+    if ["features", "hide", "recipe", "guide"].into_iter().any(given) {
         return Err(input(
-            "for shared review use plan.views, plan.regions and plan.parts, and call range_guide separately",
+            "with plan, baseline, panels or rows use plan.regions, plan.parts and plan.lighting, and call range_guide \
+             separately",
         ));
     }
     let defaults = crate::bundled("bundled review", review::REVIEW)?;
@@ -190,7 +198,7 @@ pub(super) fn run_review(args: &Args<'_>) -> Result<Out, Error> {
 
 pub(super) fn run_compare(args: &Args<'_>) -> Result<Out, Error> {
     let study = Study::read(args, &crate::bundled("bundled review", review::REVIEW)?)?;
-    let mut receipt = study.receipt()?;
+    let mut receipt = study.receipt();
     let visible = metrics::compare(&study, &mut receipt)?;
     receipt["surface"] = surface::compare(&study, &visible)?;
     Ok(Out::json(&receipt))

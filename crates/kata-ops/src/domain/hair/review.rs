@@ -7,9 +7,9 @@ use kata_view::{Canvas, Render, Tile};
 use serde_json::{Value, json};
 
 use crate::core::view::{cameras, named, points};
-use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, sized};
-use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Error, Recipe, Subject, View, bundled, input, part, render};
+use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, sized, unseen};
+use crate::spec::{CHARACTER, PATH, RECIPE, op, param};
+use crate::{Error, Subject, View, bundled, input, part, render};
 
 pub const SPEC: OpSpec = op(
     "hair_review",
@@ -29,6 +29,7 @@ pub const SPEC: OpSpec = op(
         .or("'color'")
         .keyword(),
         VIEWS,
+        RECIPE,
         SIZE,
         BACKEND,
         param(
@@ -230,10 +231,11 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
     if !matches!(mode, "color" | "clay" | "ids" | "flow") {
         return Err(input("use color, clay, ids or flow"));
     }
-    let recipe = Recipe {
-        shading: (mode != "color").then(|| bundle.shading.clone()),
-        ..Recipe::default()
-    };
+    let mut recipe = request.recipe.clone();
+    if mode != "color" {
+        recipe.shading = Some(bundle.shading.clone());
+    }
+    let mut warnings = Vec::new();
     let bundled: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
     // The reference can be a bare head without the edited part or a rig.
     let subject = || {
@@ -243,10 +245,13 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
     let size = request.size.unwrap_or(bundle.size);
     for camera in cameras(request.views.unwrap_or(&bundled), subject, size)? {
         let render = render(tree, &camera.into(), recipe.clone(), &options, None)?;
+        let view = views.len();
+        warnings.extend(unseen([(format!("view {view}, character"), &render)]));
         let mut entry = json!({"camera":render.camera, "features":features(&render)});
         let mut masks = BTreeMap::new();
         if let Some(reference) = request.reference {
             let target = crate::render(reference, &render.camera.into(), recipe.clone(), &options, None)?;
+            warnings.extend(unseen([(format!("view {view}, reference"), &target)]));
             before.push(Tile::new(target.size, &target.color));
             let mut counts = BTreeMap::new();
             for (name, group) in request.features.into_iter().flatten() {
@@ -272,7 +277,7 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
         return Err(input("give at least one hair review view"));
     }
     before.extend(after);
-    let mut data = json!({"views":views});
+    let mut data = json!({"views":views, "warnings":warnings});
     if mode == "ids" {
         let colors: BTreeMap<_, _> = mesh.regions.keys().map(|name| (name, swatch(name))).collect();
         data["colors"] = json!(colors);

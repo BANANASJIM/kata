@@ -221,6 +221,10 @@ def test_a_turnaround_is_matched_to_the_character_and_its_differences_are_measur
     _, through = kata.review_turnaround(slab(), right, views=["front"], cameras={"front": camera})
     assert through["views"][0]["iou"] == pytest.approx(front["iou"])
     turned = camera.replace(orbit=[90, 0])
+    assert through["warnings"] == []
+    away = kata.camera(position=[0, 0, 9], direction=[180, 0])
+    _, blind = kata.review_turnaround(slab(), right, views=["front"], cameras={"front": away})
+    assert "front: camera: shows nothing" in blind["warnings"][0]
     _, through = kata.review_turnaround(slab(), right, views=["front"], cameras={"front": turned})
     assert through["views"][0]["iou"] < 0.6
     wide = sheet(tmp_path / "wide", block(40, 160), block(79, 121, top=40))

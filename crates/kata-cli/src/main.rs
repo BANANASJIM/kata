@@ -166,7 +166,16 @@ const VERBS: &[Verb] = &[
         words: "face sheet",
         ops: &["face_sheet", "load"],
         positional: &["file", "png"],
-        flags: &["edits", "rows", "views", "size", "backend", "rig", "control_set"],
+        flags: &[
+            "edits",
+            "rows",
+            "views",
+            "recipe",
+            "size",
+            "backend",
+            "rig",
+            "control_set",
+        ],
     },
     Verb {
         words: "face compare",
@@ -175,6 +184,7 @@ const VERBS: &[Verb] = &[
         flags: &[
             "reference",
             "camera",
+            "recipe",
             "expression",
             "image",
             "png",
@@ -304,25 +314,34 @@ const VERBS: &[Verb] = &[
         words: "hair review",
         ops: &["hair_review", "load"],
         positional: &["file", "png"],
-        flags: &["path", "reference", "views", "mode", "size", "backend", "features"],
+        flags: &[
+            "path",
+            "reference",
+            "views",
+            "recipe",
+            "mode",
+            "size",
+            "backend",
+            "features",
+        ],
     },
     Verb {
         words: "review depth",
         ops: &["review_depth", "load"],
         positional: &["file", "reference", "png"],
-        flags: &["camera", "size", "backend", "layers", "scale"],
+        flags: &["camera", "recipe", "size", "backend", "layers", "scale"],
     },
     Verb {
         words: "review overlay",
         ops: &["review_overlay", "load"],
         positional: &["file", "reference", "png"],
-        flags: &["camera", "size", "backend", "layers", "features"],
+        flags: &["camera", "recipe", "size", "backend", "layers", "features"],
     },
     Verb {
         words: "review metrics",
         ops: &["review_metrics", "load"],
         positional: &["file", "reference"],
-        flags: &["views", "size", "backend", "layers", "features", "scale"],
+        flags: &["views", "recipe", "size", "backend", "layers", "features", "scale"],
     },
     Verb {
         words: "review relief",
@@ -367,6 +386,7 @@ const VERBS: &[Verb] = &[
             "rows",
             "reference",
             "views",
+            "recipe",
             "size",
             "backend",
             "layers",
@@ -386,7 +406,7 @@ const VERBS: &[Verb] = &[
         words: "anatomy overlay",
         ops: &["anatomy_overlay", "load"],
         positional: &["file", "png"],
-        flags: &["report", "views", "size", "backend", "standard"],
+        flags: &["report", "views", "recipe", "size", "backend", "standard"],
     },
     Verb {
         words: "parts list",
@@ -1206,6 +1226,7 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     let views = views_flag(flags)?;
     let request = domain::anatomy::Overlay {
         views: views.as_deref(),
+        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
         size: json_flag(flags, "size")?,
         backend: named(flags, "backend")?,
     };
@@ -1232,6 +1253,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 set: json_flag(flags, "control_set")?,
                 rows: json_flag(flags, "rows")?,
                 views: views.as_deref(),
+                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
                 size,
                 backend,
             };
@@ -1253,6 +1275,7 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
             let request = domain::face::Comparison {
                 reference: &reference,
                 camera: camera_flag(flags)?,
+                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
                 expression: flags.get("expression").map(String::as_str),
                 image: image.as_deref(),
                 size,

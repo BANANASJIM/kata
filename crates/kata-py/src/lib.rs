@@ -1092,6 +1092,13 @@ struct Render {
     channels: Py<PyDict>,
 }
 
+impl Render {
+    fn channel<'py>(&self, py: Python<'py>, channel: kata_ops::Channel) -> PyResult<Bound<'py, PyAny>> {
+        let drawn = self.channels.bind(py).get_item(channel.name())?;
+        drawn.map_or_else(|| channel_array(py, &self.frame.render, channel), Ok)
+    }
+}
+
 #[pymethods]
 impl Render {
     #[getter]
@@ -1103,6 +1110,41 @@ impl Render {
     #[getter]
     fn camera(&self) -> Camera {
         self.frame.render.camera.into()
+    }
+
+    #[getter]
+    fn color<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Color)
+    }
+
+    #[getter]
+    fn linear<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Linear)
+    }
+
+    #[getter]
+    fn depth<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Depth)
+    }
+
+    #[getter]
+    fn position<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Position)
+    }
+
+    #[getter]
+    fn normal<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Normal)
+    }
+
+    #[getter]
+    fn id<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Id)
+    }
+
+    #[getter]
+    fn present<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Present)
     }
 
     #[getter]
@@ -1210,21 +1252,27 @@ fn render(
     )
 }
 
+fn channel_array<'py>(
+    py: Python<'py>,
+    render: &kata_ops::Render,
+    channel: kata_ops::Channel,
+) -> PyResult<Bound<'py, PyAny>> {
+    let [width, height] = render.size.map(|side| side as usize);
+    match channel {
+        kata_ops::Channel::Present => owned(py, render.present().as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Color => owned(py, render.color.as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Linear => owned(py, render.linear.as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Depth => owned(py, &render.depth, &[height, width]),
+        kata_ops::Channel::Position => owned(py, render.position().as_flattened(), &[height, width, 3]),
+        kata_ops::Channel::Normal => owned(py, render.normal.as_flattened(), &[height, width, 3]),
+        kata_ops::Channel::Id => owned(py, render.id.as_flattened(), &[height, width, 2]),
+    }
+}
+
 fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
-    let inner = &frame.render;
-    let [width, height] = inner.size.map(|side| side as usize);
     let arrays = PyDict::new(py);
     for &channel in &frame.channels {
-        let array = match channel {
-            kata_ops::Channel::Present => owned(py, inner.present().as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
-            kata_ops::Channel::Position => owned(py, inner.position().as_flattened(), &[height, width, 3])?,
-            kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
-            kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
-        };
-        arrays.set_item(channel.name(), array)?;
+        arrays.set_item(channel.name(), channel_array(py, &frame.render, channel)?)?;
     }
     Ok(Render {
         frame,

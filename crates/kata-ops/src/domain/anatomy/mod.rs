@@ -7,7 +7,7 @@ use kata_model::{JSON_TY, PartTree, Ty};
 use kata_view::Tile;
 use serde_json::{Value, json};
 
-use crate::spec::{CAMERA_TY, CHARACTER, param};
+use crate::spec::{CAMERA_TY, CHARACTER, RECIPE, param};
 use crate::{Error, OpSpec, Overrides, Param, Recipe, Subject, View, render};
 
 pub use kata_anatomy::{Hints, Standard};
@@ -92,6 +92,7 @@ pub const OVERLAY: OpSpec = crate::spec::op(
             .of(Ty::Choice(&["auto", "cpu"]))
             .optional(),
         STANDARD_PARAM,
+        RECIPE,
     ],
     &[],
 )
@@ -152,6 +153,7 @@ fn lines<'a>(report: &'a Report, settings: &Settings) -> Result<Vec<Line<'a>>, E
 
 pub struct Overlay<'a> {
     pub views: Option<&'a [View]>,
+    pub recipe: Recipe,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
 }
@@ -207,6 +209,7 @@ pub fn overlay(
     let landmark = color(&settings, "landmark")?;
     let mut tiles = Vec::new();
     let mut used = Vec::new();
+    let mut warnings = Vec::new();
     let mut drawn = BTreeSet::new();
     let mut rest = tree.clone();
     rest.skeleton = None;
@@ -226,7 +229,8 @@ pub fn overlay(
         let camera = view.round(&subject, request.size.unwrap_or(settings.size))?;
         let [.., forward] = camera.axes();
         let toward = (!camera.is_perspective()).then(|| axes.transpose() * -forward);
-        let render = render(&rest, &camera.into(), Recipe::default(), &overrides, None)?;
+        let render = render(&rest, &camera.into(), request.recipe.clone(), &overrides, None)?;
+        warnings.extend(crate::review::unseen([(format!("view {}", used.len()), &render)]));
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves
             .iter()
@@ -263,7 +267,7 @@ pub fn overlay(
         .collect();
     Ok((
         png,
-        json!({"views": used, "curves": drawn, "landmarks": marks.len(), "unknown": unknown}),
+        json!({"views": used, "curves": drawn, "landmarks": marks.len(), "unknown": unknown, "warnings": warnings}),
     ))
 }
 
@@ -290,6 +294,7 @@ fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let views = crate::args::views(args, "views")?;
     let request = Overlay {
         views: views.as_deref(),
+        recipe: crate::args::recipe(args)?,
         size: args.json_opt("size")?,
         backend: crate::args::backend(args)?,
     };

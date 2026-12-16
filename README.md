@@ -59,10 +59,11 @@ kata.render_video(ch, {"turntable": {}}, "around.mp4", camera=cam)
 - `replace(look_at=point)` brings the point to the middle of the picture. `orbit` and `direction` turn about `look_at`, which a camera keeps when you replace its `view`. Give one to a camera made from matrices alone.
 - Any matrix with an inverse works: off-centre, skewed, stretched, mirrored, with a tilted near plane, or only the product of projection and view. IDs, depth, positions and picks follow from it. A matrix that cannot work is refused with what to change.
 - Framing only places the camera. What stands in front is drawn. Set `near` to cut it away.
-- `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing.
+- `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing. Reviews and comparisons list the same under `warnings`.
+- `image.color`, `image.depth`, `image.position`, `image.normal`, `image.id`, `image.linear` and `image.present` are its pixels as arrays.
 - A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
 - A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan.
-- `recipe` says how to draw, whatever the camera: `hide` or `only` some parts, `lighting`, `shading`, `outline`, `msaa`, `shadows`, `highlight` and `present`. `kata.default_recipe()` lists what applies unless told.
+- `recipe` says how to draw, whatever the camera: `hide` or `only` some parts, `lighting`, `shading`, `outline`, `msaa`, `shadows`, `highlight` and `present`. Reviews of depth, features, faces, hair and anatomy take it too, like `recipe={"hide": ["hair.*"]}`. `kata.default_recipe()` lists what applies unless told.
 
 ```sh
 kata view frame in.glb --direction='[30,-10]' --part=head.face > cam.json
@@ -1298,7 +1299,7 @@ print(kata.explain(after, [(x, y)])["hits"])
 The CLI includes `explain` for the original image when given `--behind`, `--mask` (a JSON boolean matrix) or `--delta`. With just `--pixels` or `--rect` it returns the lighter `pick` result. Add `--compare` to write the candidate PNG through the same camera and include `preview` counts.
 
 ```sh
-kata view render in.glb after.png --recipe=front --size='[800,800]' \
+kata view render in.glb after.png --size='[800,800]' \
   --pixels='[[392,182]]' --rect='[370,166,44,32]' --behind=4 --delta='[0,-6]' --compare=out.glb
 ```
 

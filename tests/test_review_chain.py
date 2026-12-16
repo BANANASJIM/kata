@@ -98,7 +98,7 @@ def test_head_registration_is_reusable_without_recentering_a_revision() -> None:
     moved = ref.with_part("head.face", part.replace(positions=part.positions * 2 + offset, morphs=shapes))
     _, review = kata.review(moved, ref, plan=PLAN | {"registration": "head", "views": "sphere"})
     plan = review["plan"]
-    assert [0, -90] in [view["direction"] for view in plan["views"]]
+    assert [0, -90] in [view["derived"]["direction"] for view in plan["views"]]
     transform = plan["registration"]["candidate"]
     assert transform["scale"] == pytest.approx(0.5, abs=1e-5)
     np.testing.assert_allclose(transform["offset"], -offset / 2, atol=1e-5)

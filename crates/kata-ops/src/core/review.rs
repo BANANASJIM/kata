@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
 use crate::core::view;
-use crate::spec::{CAMERA_TY, CHARACTER, op, param};
+use crate::spec::{CAMERA_TY, CHARACTER, RECIPE, op, param};
 use crate::{Args, Error, Overrides, Recipe, Subject, View, bundled, from_name, render};
 
 pub const REVIEW_NAME: &str = "review";
@@ -100,8 +100,9 @@ pub const DEPTH_OP: OpSpec = op(
     "Signed depth difference between a character and a reference, both rendered through one camera: \
      reference depth minus character depth in millimetres, so positive is the character in front. Pixels pair when \
      both show the same layer facing the camera within the jump limit; the rest are unknown. The image uses a fixed \
-     colour scale, red in front and blue behind. The data has the scale, paired and clipped pixel counts",
-    &[CHARACTER, REFERENCE, CAMERA, SIZE, BACKEND, LAYERS, SCALE],
+     colour scale, red in front and blue behind. The data has the scale, paired and clipped pixel counts, and \
+     warnings where the camera leaves something out",
+    &[CHARACTER, REFERENCE, CAMERA, RECIPE, SIZE, BACKEND, LAYERS, SCALE],
     &[],
 )
 .returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
@@ -111,7 +112,7 @@ pub const OVERLAY_OP: OpSpec = op(
     "review_overlay",
     "Feature overlay: the pixels of the chosen features in the reference only (cyan), the character only (magenta) \
      and both (grey), differences widened for display only. The data has each feature's metrics, as review_metrics",
-    &[CHARACTER, REFERENCE, CAMERA, SIZE, BACKEND, LAYERS, FEATURES],
+    &[CHARACTER, REFERENCE, CAMERA, RECIPE, SIZE, BACKEND, LAYERS, FEATURES],
     &[],
 )
 .returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
@@ -123,7 +124,9 @@ pub const METRICS_OP: OpSpec = op(
      character pixels, IoU, centroid shift in the view plane (right, up, mm), paired pixels, median and 95th \
      percentile |depth difference| (mm) and the worst pixel with its point, part and face on both sides. Measured \
      on the raw pixels, never the image",
-    &[CHARACTER, REFERENCE, VIEWS, SIZE, BACKEND, LAYERS, FEATURES, SCALE],
+    &[
+        CHARACTER, REFERENCE, VIEWS, RECIPE, SIZE, BACKEND, LAYERS, FEATURES, SCALE,
+    ],
     &[],
 )
 .returns(JSON_TY)
@@ -169,6 +172,7 @@ pub struct Request<'a> {
     pub views: Option<&'a [View]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<Backend>,
+    pub recipe: Recipe,
     pub features: Option<&'a Groups>,
     pub layers: Option<&'a Groups>,
     pub scale: Option<f32>,
@@ -178,6 +182,7 @@ pub struct Request<'a> {
 /// The owned arguments of a review op, which a `Request` borrows.
 pub struct Arguments {
     views: Option<Vec<View>>,
+    recipe: Recipe,
     layers: Option<Groups>,
     features: Option<Groups>,
     hide: Option<Vec<String>>,
@@ -193,6 +198,7 @@ impl Arguments {
                 Some(camera) => Some(vec![camera]),
                 None => crate::args::views(args, "views")?,
             },
+            recipe: crate::args::recipe(args)?,
             layers: args.json_opt("layers")?,
             features: args.json_opt("features")?,
             hide: args.json_opt("hide")?,
@@ -211,6 +217,7 @@ impl Arguments {
             guide: None,
             reference,
             views: self.views.as_deref(),
+            recipe: self.recipe.clone(),
             size: self.size,
             backend: self.backend,
             features: self.features.as_ref(),
@@ -272,15 +279,29 @@ fn shoot(
     bundle: &Bundle,
 ) -> Result<Shot, Error> {
     let overrides = sized(request.size, bundle.size, request.backend);
-    let recipe = Recipe::default();
-    let target = render(reference, view, recipe.clone(), &overrides, None)?;
-    let fit = render(tree, &target.camera.into(), recipe, &overrides, None)?;
+    let target = render(reference, view, request.recipe.clone(), &overrides, None)?;
+    let fit = render(tree, &target.camera.into(), request.recipe.clone(), &overrides, None)?;
     let difference = Difference::new(&target, &fit, &layer_of(request.layers), &bundle.settings)?;
     Ok(Shot {
         target,
         fit,
         difference,
     })
+}
+
+/// What cameras leave out of a comparison, by picture.
+pub(crate) fn unseen<'a>(pictures: impl IntoIterator<Item = (String, &'a Render)>) -> Vec<String> {
+    let said = |(name, picture): (String, &Render)| Some(format!("{name}: {}", picture.unseen.as_ref()?));
+    pictures.into_iter().filter_map(said).collect()
+}
+
+impl Shot {
+    fn unseen(&self, view: usize) -> Vec<String> {
+        unseen([
+            (format!("view {view}, reference"), &self.target),
+            (format!("view {view}, character"), &self.fit),
+        ])
+    }
 }
 
 fn features<'a>(request: &Request<'a>, bundle: &'a Bundle) -> &'a Groups {
@@ -366,7 +387,9 @@ pub fn depth(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Err
     let shot = first_shot(tree, request, "review_depth", &bundle)?;
     let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
     let picture = shot.difference.picture(scale, &bundle.settings);
-    Ok((picture.png()?, json!(depth_data(&shot, scale))))
+    let mut data = json!(depth_data(&shot, scale));
+    data["warnings"] = json!(shot.unseen(0));
+    Ok((picture.png()?, data))
 }
 
 /// The features of the first view in two colours, target only and fit only, with their metrics.
@@ -384,7 +407,7 @@ pub fn overlay(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), E
     );
     Ok((
         picture.png()?,
-        json!({"camera": shot.target.camera, "features": reports(&shot, groups)}),
+        json!({"camera": shot.target.camera, "features": reports(&shot, groups), "warnings": shot.unseen(0)}),
     ))
 }
 
@@ -393,22 +416,23 @@ pub fn metrics(tree: &PartTree, request: &Request) -> Result<Value, Error> {
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
     let reference = needed(request, "review_metrics")?;
     let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
+    let mut warnings = Vec::new();
     let views = cameras(reference, request, &bundle)?
         .iter()
-        .map(|view| {
+        .enumerate()
+        .map(|(index, view)| {
             let shot = shoot(tree, reference, view, request, &bundle)?;
+            warnings.extend(shot.unseen(index));
             Ok(json!({"depth": depth_data(&shot, scale), "features": reports(&shot, features(request, &bundle))}))
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    Ok(json!({"views": views}))
+    Ok(json!({"views": views, "warnings": warnings}))
 }
 
 fn relief_render(tree: &PartTree, view: &View, request: &Request, bundle: &Bundle) -> Result<Render, Error> {
-    let recipe = Recipe {
-        shading: Some(bundle.shading.clone()),
-        hide: request.hide.unwrap_or_default().to_vec(),
-        ..Recipe::default()
-    };
+    let mut recipe = request.recipe.clone();
+    recipe.shading = Some(bundle.shading.clone());
+    recipe.hide.extend(request.hide.into_iter().flatten().cloned());
     render(
         tree,
         view,
@@ -436,15 +460,18 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let bundle: Bundle = bundled("bundled review", REVIEW)?;
     let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
     let groups = features(request, &bundle);
-    let (mut tiles, mut data) = (Vec::new(), Vec::new());
-    for view in cameras(request.reference.unwrap_or(tree), request, &bundle)? {
+    let (mut tiles, mut data, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
+    let cameras = cameras(request.reference.unwrap_or(tree), request, &bundle)?;
+    for (index, view) in cameras.into_iter().enumerate() {
         let Some(reference) = request.reference else {
             let render = relief_render(tree, &view, request, &bundle)?;
             tiles.push(relief_tile(&render, &bundle));
+            warnings.extend(unseen([(format!("view {index}"), &render)]));
             data.push(json!({"camera": render.camera}));
             continue;
         };
         let shot = shoot(tree, reference, &view, request, &bundle)?;
+        warnings.extend(shot.unseen(index));
         tiles.push(if request.hide.is_some() {
             relief_tile(
                 &relief_render(tree, &shot.target.camera.into(), request, &bundle)?,
@@ -465,7 +492,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         data.push(json!({"camera": shot.target.camera, "depth": depth_data(&shot, scale), "features": reports(&shot, groups)}));
     }
     let columns = if request.reference.is_some() { 3 } else { 1 };
-    let mut report = json!({"views": data});
+    let mut report = json!({"views": data, "warnings": warnings});
     if let Some(guide) = request.guide {
         report["ranges"] = crate::ranges::ranges(tree, guide)?;
     }

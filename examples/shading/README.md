@@ -1,6 +1,6 @@
 # Character shading
 
-`kata.render` defaults to `hybrid`. Start with a character facing +Z. The example uses a mapped head joint and parts named `head.face`, `hair.sheets` and `eye.L.iris`. Choose the matching paths from `c.parts()`. For a standalone head without a rig, use `{"base":"front","target":{"part":"head.face"}}` as the view.
+`kata.render` defaults to `hybrid`. Start with a character facing +Z. The example uses a mapped head joint and parts named `head.face`, `hair.sheets` and `eye.L.iris`. Choose the matching paths from `c.parts()`. For a standalone head without a rig, look through `kata.frame(c, part="head.face")`.
 
 ```python
 from pathlib import Path

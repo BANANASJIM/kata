@@ -75,8 +75,8 @@ pub const RENDER: OpSpec = op(
     "Draw a character from a camera into color (RGBA), depth (meters along the view direction), normal \
      (world space, unflipped, smooth where the part has normals) and ID channels; ID is (index into parts, face \
      index), -1 outside any part. Deterministic per backend: the same input gives the same bytes; across \
-     backends only within tolerance. Returns a Render: channels, camera, parts, summary, project(points), png(channel) and \
-     save(file, channel='color'). The summary lists the camera, recipe, options, defaults used, \
+     backends only within tolerance. Returns a Render: any channel by name, like .color or .position, channels, \
+     camera, parts, summary, project(points), png(channel) and save(file, channel='color'). The summary lists the camera, recipe, options, defaults used, \
      adapter used, and what the renderer ignored",
     &[
         CHARACTER,

@@ -424,8 +424,7 @@ def test_what_lies_behind_a_perspective_camera_is_said(stack: kata.Character) ->
     near = kata.camera(position=[0, 1.1, 0.4], look_at=[0, 1.1, 0])
     (loss,) = said(near)
     assert "1 of 4 parts" in loss
-    assert "sleeve" in loss
-    assert "0.100 m behind" in loss
+    assert "up to 0.100 m in sleeve" in loss
     assert said(near.replace(position=[0, 1.1, 0.6])) == []
     assert said(near.replace(height=1)) == []
 

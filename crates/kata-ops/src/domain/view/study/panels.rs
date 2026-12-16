@@ -2,8 +2,8 @@ use kata_model::MM_PER_M;
 use kata_view::{Channel, Render, Tile};
 use serde_json::{Value, json};
 
-use super::{Study, surface};
-use crate::{Args, Error, input, review::Bundle};
+use super::{Study, missed, surface};
+use crate::{Arg, Args, Error, input, review::Bundle};
 
 fn channel(image: &Render, channel: Channel, palette: &[[u8; 3]]) -> Tile {
     let rgba: Vec<_> = image
@@ -50,9 +50,11 @@ impl Panels<'_> {
 }
 
 pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result<(Vec<u8>, Value), Error> {
-    let rows: Vec<usize> = args
-        .json_opt("rows")?
-        .map_or_else(|| crate::typed("rows", &defaults.study["rows"]), Ok)?;
+    let rows: Vec<usize> = match args.json_opt("rows")? {
+        Some(rows) => rows,
+        None if matches!(args.get("views"), Arg::None) => crate::typed("rows", &defaults.study["rows"])?,
+        None => (0..study.plan.views.len()).collect(),
+    };
     let panels: Vec<String> = args
         .json_opt("panels")?
         .map_or_else(|| crate::typed("panels", &defaults.study["panels"]), Ok)?;
@@ -65,12 +67,14 @@ pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result
         palette: super::super::video::palette()?,
         reference: needs("error").then(|| surface::reference(study)).transpose()?,
     };
-    let mut receipt = study.receipt()?;
+    let mut receipt = study.receipt();
+    let mut warnings = missed::warnings(&study.plan, &study.inputs)?;
     let mut tiles = Vec::new();
     let mut columns = Vec::new();
     let mut views = Vec::new();
     for view in rows {
         let images = study.row(view, !needs("color"))?;
+        warnings.extend(study.unseen(view, &images));
         let clay = (needs("clay") && needs("color"))
             .then(|| study.row(view, true))
             .transpose()?;
@@ -93,5 +97,6 @@ pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result
     let png = kata_view::sheet(&tiles, columns.len(), 0)?;
     receipt["views"] = Value::Array(views);
     receipt["columns"] = Value::Array(columns);
+    receipt["warnings"] = json!(warnings);
     Ok((png, receipt))
 }

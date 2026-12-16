@@ -239,7 +239,9 @@ def test_cells_can_carry_their_own_camera(sample_glb: Path, tmp_path: Path) -> N
     sides = {"front": [0, 0], "left": [90, 0], "back": [180, 0], "above": [0, 60]}
     views = [{"label": name, "character": character, "camera": side} for name, side in sides.items()]
     summary = video(views, {"still": {}}, tmp_path / "v.png")
-    assert [cell["camera"]["derived"]["direction"] for cell in summary["cells"]] == [pytest.approx(s) for s in sides.values()]
+    assert [cell["camera"]["derived"]["direction"] for cell in summary["cells"]] == [
+        pytest.approx(s) for s in sides.values()
+    ]
     assert [cell["label"] for cell in summary["cells"]] == list(sides)
 
 

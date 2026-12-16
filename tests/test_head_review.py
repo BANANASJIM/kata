@@ -35,7 +35,7 @@ def test_orbit_registers_per_character_and_reports_each_angle(tmp_path: Path) ->
     assert '"src":"orbit.mp4"' in document
     assert '"labels":["a","b"]' in document
     assert int(probe(out)["nb_read_frames"]) == result["frame_count"] == 12
-    a, b = [c["camera"] for c in result["cells"]]
+    a, b = [c["camera"] | c["camera"]["derived"] for c in result["cells"]]
     np.testing.assert_allclose(np.subtract(b["look_at"], a["look_at"]), [1, 2, 3], atol=1e-5)
     assert a["height"] == pytest.approx(b["height"], rel=1e-5)
     label_bands = 2  # Two bands of a quarter of the cell each leave half of it.
