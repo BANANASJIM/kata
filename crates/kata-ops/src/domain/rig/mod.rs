@@ -205,12 +205,32 @@ pub fn append_chains(
     }
     Ok(tree)
 }
+
+// Keep aliases that still resolve to the intended joint. A pruned alias may now refer to an ancestor.
+fn remap_rigid<'a>(old: &PartTree, tree: &mut PartTree, target: impl Fn(&str) -> Option<&'a String>) {
+    for mesh in tree.parts.values_mut() {
+        if let Some(step) = mesh.recipe.first_mut().filter(|s| s.op == crate::recipe::FREEFORM)
+            && let Some(name) = step.params["joint"].as_str()
+        {
+            let joint = old.mapping.bones.get(name).map_or(name, String::as_str);
+            if let Some(to) = target(joint)
+                && tree.mapping.bones.get(name).map_or(name, String::as_str) != to
+            {
+                std::sync::Arc::make_mut(step).params["joint"] = serde_json::json!(to);
+            }
+        }
+    }
+}
+
 pub fn prune_joints(tree: &PartTree, keep: &[String]) -> Result<(PartTree, Moves), Error> {
-    kata_rig::prune(tree, keep).map_err(input)
+    let (mut pruned, moves) = kata_rig::prune(tree, keep).map_err(input)?;
+    remap_rigid(tree, &mut pruned, |name| moves.get(name)?.as_ref());
+    Ok((pruned, moves))
 }
 
 pub fn rename_joints(tree: &PartTree, names: &BTreeMap<String, String>) -> Result<PartTree, Error> {
-    let renamed = kata_rig::rename(tree, names).map_err(input)?;
+    let mut renamed = kata_rig::rename(tree, names).map_err(input)?;
+    remap_rigid(tree, &mut renamed, |name| names.get(name));
     renamed
         .skeleton
         .as_ref()
@@ -226,8 +246,11 @@ pub fn retarget(
     joints: Option<&BTreeMap<String, String>>,
 ) -> Result<(PartTree, Moves), Error> {
     skeleton.validate().map_err(input)?;
-    kata_rig::retarget(tree, skeleton, joints).map_err(input)
+    let (mut retargeted, moves) = kata_rig::retarget(tree, skeleton, joints).map_err(input)?;
+    remap_rigid(tree, &mut retargeted, |name| moves.get(name)?.as_ref());
+    Ok((retargeted, moves))
 }
+
 fn moved(op: &'static str, tree: &PartTree, (edited, moves): (PartTree, Moves), lost: &str) -> Edit {
     let mut receipt = Receipt::new(op, tree, &edited);
     receipt.warnings.extend(

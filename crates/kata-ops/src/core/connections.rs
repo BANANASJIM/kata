@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::recipe::{
@@ -17,7 +18,7 @@ pub const EDIT: OpSpec = op(
     "edit_connection",
     "Connect points on a part to a support surface or edit an existing connection by id. \
      When replacing a mesh, preserve point identities and support triangles. Default point IDs assume matching rows. \
-     If a freeform generator also reads the support, it owns that motion. Placement offsets still apply. Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
+     A freeform generator carries motion from shared inputs, including through other parts. Independent support motion and placement offsets still apply. Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
      Inspect receipt['was'], receipt['now'] and receipt['replay']. Keep the input to undo.",
     &[
         CHARACTER,
@@ -97,6 +98,12 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
     }
 }
 
+fn linked(step: &Step, name: &SemanticPath) -> bool {
+    step.params["connections"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["support"] == name.as_str()))
+}
+
 pub fn reads(step: &Step) -> Vec<SemanticPath> {
     step.params["connections"]
         .as_array()
@@ -129,11 +136,70 @@ pub fn resolved(step: &Step) -> Result<Option<Connections>, Error> {
     Ok(saved)
 }
 
-fn generated_supports(mesh: &Mesh) -> Vec<SemanticPath> {
-    mesh.recipe
+fn generated_inputs(tree: &PartTree, mesh: &Mesh) -> BTreeSet<SemanticPath> {
+    let inputs = mesh
+        .recipe
         .first()
-        .filter(|step| step.op == crate::recipe::FREEFORM && step.freeze.is_off())
-        .map_or_else(Vec::new, |s| replay::reads(s))
+        .filter(|s| s.op == crate::recipe::FREEFORM && s.freeze.is_off())
+        .map_or_else(Vec::new, |s| replay::reads(s));
+    shared::inputs_of(tree, inputs, &BTreeSet::new())
+}
+
+fn routes(tree: &PartTree, mesh: &Mesh, step: &Step) -> BTreeMap<SemanticPath, BTreeSet<SemanticPath>> {
+    let drivers = generated_inputs(tree, mesh);
+    let mut routes = BTreeMap::new();
+    if drivers.is_empty() || step.op != EDIT.name {
+        return routes;
+    }
+    for row in step.params["connections"].as_array().into_iter().flatten() {
+        if let Some(name) = row["support"].as_str().and_then(|s| parse(s).ok()) {
+            let common = shared::sources(tree, name.clone(), &drivers);
+            if !common.is_empty() {
+                routes.insert(name, common);
+            }
+        }
+    }
+    routes
+}
+
+/// Advance the captured reference by the shared change alone. Other edits on
+/// that support must still reach the connection, including on later replays.
+pub(super) fn advance(
+    before: &PartTree,
+    tree: &mut PartTree,
+    name: &SemanticPath,
+    roots: &BTreeSet<SemanticPath>,
+) -> Result<(), Error> {
+    let Some(previous) = before.parts.get(name) else {
+        return Ok(());
+    };
+    let current = &tree.parts[name];
+    if roots.is_empty() || previous.positions == current.positions {
+        return Ok(());
+    }
+    // Paused links are absent from the replay schedule. Their reference must
+    // still advance, otherwise resuming applies the shared delta a second time.
+    let mut updates = Vec::new();
+    for (path, mesh) in &tree.parts {
+        if mesh.recipe.first().is_none_or(|s| s.op != crate::recipe::FREEFORM) {
+            continue;
+        }
+        let Some((index, step, _)) = binding(mesh).filter(|(_, s, _)| s.op == EDIT.name && linked(s, name)) else {
+            continue;
+        };
+        let drivers = generated_inputs(tree, mesh);
+        if drivers.contains(name) || drivers.is_disjoint(roots) {
+            continue;
+        }
+        let mut saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
+        saved.advance_support(name.as_str(), previous, current).map_err(input)?;
+        updates.push((path.clone(), index, saved));
+    }
+    for (path, index, saved) in updates {
+        let step = &mut tree.parts.get_mut(&path).expect("reader").recipe[index];
+        store(Arc::make_mut(step), &saved);
+    }
+    Ok(())
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
@@ -142,23 +208,21 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     }
     let mut saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
     let source = &tree.parts[path];
-    // A fresh generator sample already includes these supports' displacement.
-    // Only change this evaluation's reference, leaving the editable captures intact.
-    let groups = step.params["connections"].as_array().expect("validated connections");
-    let shared: Vec<_> = generated_supports(source)
-        .into_iter()
-        .filter(|p| groups.iter().any(|g| g["support"] == p.as_str()))
-        .collect();
-    for name in &shared {
-        saved
-            .rebase_support(name.as_str(), part(tree, name.as_str())?)
-            .map_err(input)?;
+    let shared = routes(tree, source, step);
+    // If the support itself feeds the generator, every change to it is shared.
+    for (name, inputs) in &shared {
+        if inputs.contains(name) {
+            saved
+                .rebase_support(name.as_str(), part(tree, name.as_str())?)
+                .map_err(input)?;
+        }
     }
     let (mesh, mut notes) = saved
         .follow(source, &rows_by_id(source), |s| support(tree, path, s))
         .map_err(input)?;
     if !shared.is_empty() {
-        notes["via_freeform"] = json!(shared);
+        notes["via_freeform"] = json!(shared.keys().collect::<Vec<_>>());
+        notes["shared_inputs"] = json!(shared);
     }
     Ok(Ran {
         mesh,

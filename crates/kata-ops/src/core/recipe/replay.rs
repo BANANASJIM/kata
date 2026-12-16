@@ -348,8 +348,8 @@ impl Replayed {
                 let count = notes["orphans"].as_array().map_or(0, Vec::len);
                 receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
             }
-            if let Some(supports) = notes.get("via_freeform") {
-                receipt.warnings.push(format!("{key}: {supports} motion comes from freeform reads. The connection applies placement offsets without moving the part twice"));
+            if let Some(routes) = notes.get("shared_inputs") {
+                receipt.warnings.push(format!("{key}: freeform carries shared input motion for {routes}. Connections keep independent motion and placement offsets"));
             }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.scope.blocked.insert(key.clone(), reason.into());
@@ -681,23 +681,33 @@ pub fn replay(
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
     let work = rebuild(tree, path, index, steps, report)?;
-    downstream(work, BTreeSet::from([path.clone()]), report)
+    downstream(tree, work, BTreeSet::from([path.clone()]), report)
 }
 
 /// Replays every part that reads a changed part, drivers first, from the first step that reads one.
-pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
-    propagate(tree, changed, report, None)
+pub fn downstream(
+    before: &PartTree,
+    tree: PartTree,
+    changed: BTreeSet<SemanticPath>,
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    propagate(before, tree, changed, report, None)
 }
 
 pub(crate) fn propagate(
+    before: &PartTree,
     mut tree: PartTree,
     changed: BTreeSet<SemanticPath>,
     report: &mut Replayed,
     members: Option<&Members>,
 ) -> Result<PartTree, Error> {
+    let mut origins = shared::origins(before, &mut tree, &changed)?;
     for (next, index) in schedule(&tree, changed, members)? {
-        let steps = tree.parts[&next].recipe[index..].to_vec();
+        let mut steps = tree.parts[&next].recipe[index..].to_vec();
+        let roots = shared::carry(&mut steps, &origins);
         tree = rebuild(&tree, &next, index, &steps, report)?;
+        crate::core::connections::advance(before, &mut tree, &next, &roots)?;
+        origins.insert(next, roots);
     }
     Ok(tree)
 }
@@ -838,16 +848,13 @@ pub fn revise(
         steps.extend(mesh.recipe[index + 1..].iter().cloned());
         rebuild(tree, &key, index, &steps, &mut report)?
     };
-    let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
+    let value = propagate(tree, work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }
 
 pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Result<Step, Error> {
     let mut step = prior.clone();
     merge(&mut step.params, changes);
-    if step.op == super::FREEFORM && step.params["params"] != prior.params["params"] {
-        step.stash["params_changed"] = json!(true);
-    }
     if prior.op == super::GARMENT_DRAPE && step.params["local"] != prior.params["local"] {
         return Err(input(
             "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",

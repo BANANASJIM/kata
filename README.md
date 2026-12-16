@@ -591,8 +591,7 @@ builders = {"band": band}
 while candidate.receipt["requests"]:
     job = candidate.receipt["requests"][0]
     sample = builders[job["name"]](candidate, **job["params"])
-    source = {k: job[k] for k in ("name", "reads", "params")}
-    candidate = kata.freeform(candidate, job["path"], sample, source=source)
+    candidate = kata.freeform(candidate, job["path"], sample)
     print(candidate.receipt["orphans"], candidate.receipt["warnings"])
 sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
 ```
@@ -600,10 +599,10 @@ sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
 - `source` is optional. A native save stores the declared inputs, latest sample and later edits. Your script owns the code. To refresh an independent part, call `freeform` again on the same path.
 - Each receipt lists all outstanding `requests` in dependency order. Read the first job from the latest candidate each time. Return your algorithm's output before local edits. Kata replays those edits, so returning the edited mesh would apply them twice. Keep the previous character for undo.
 - `kata.recipe(character)["requests"]` resumes the same work after loading or changing an input with `with_part`. While a sample is `pending`, previews and exports use the prior geometry. Inspect `pending` in recipe, check, conform and review reports, or `warnings` on a render, load report or export receipt.
-- Pass `source` when changing an algorithm, its dependencies or parameters. If you submit a different mesh directly and omit its parameters, Kata keeps the last declaration and flags `params_unverified` on the step. After a parameter revision, an unchanged sample stays pending until you confirm it with an explicit source.
-- When a surface connection and `source.reads` refer to the same support, include its motion in your sample. `kata.connections` reports `motion="freeform"`. The connection keeps its placement offsets and skips that support's displacement.
+- Pass `source` when changing an algorithm, its dependencies or parameters. If you submit a different mesh directly and omit its parameters, Kata keeps the last declaration and flags `params_unverified` on the step. A submission on the current candidate answers the pending request for that path, even if the result is unchanged. If an inherited sample matches the last one, the receipt reminds you to check its inputs.
+- Include motion from declared reads in your sample. When the connection and generator share inputs, even through other parts, `kata.connections` reports `motion="freeform"` and lists `shared_inputs`. The connection keeps its placement offsets and carries independent support changes.
 - `sheets` connects adjacent rows and columns, with down cross across facing out. UVs default to column and row fractions. A closed ring takes one extra UV per row at its seam. States are absolute positions in meters with matching shape. See `kata.spec("sheets")` for mirroring and winding.
-- Grids keep named face regions and stable IDs at shared sample fractions. Provide stable point and face IDs for arbitrary topology. Row numbers are usable only while topology stays the same. Unplaced edits appear in `orphans` and can return with their samples. Local skin edits require the original topology.
+- Grids keep named face regions and stable IDs at shared sample fractions. Provide stable point and face IDs for arbitrary topology. Row numbers are usable only while topology stays the same. Unplaced edits appear in `orphans` and can return with their samples. Local skin edits require the original topology. Pruning or retargeting the rig remaps both saved samples and local weights to the new joint table.
 - Use part paths, joint names and expression names from `kata.default_standard()`. A standard joint created by `append_chains` gets a mapping if missing. A rigid `joint` is reused on refresh unless you supply weights. New morphs bind to like-named expressions. Edits to bindings made with `with_mapping` survive refresh. Assign a material on the Part and use `with_image` and `with_material` for textures and material data. Choose shading separately when rendering.
 
 ## Hair sheets and garment panels

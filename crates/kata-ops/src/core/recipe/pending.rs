@@ -44,6 +44,18 @@ pub fn report(tree: &PartTree, report: &mut Value) {
     }
 }
 
+// A caller can answer after other edits or a native save. Keep the origins of
+// this request so later connections can distinguish shared from independent motion.
+pub(super) fn causes(step: &Step) -> BTreeSet<SemanticPath> {
+    serde_json::from_value(step.stash["pending_inputs"].clone()).unwrap_or_default()
+}
+
+pub(super) fn remember(step: &mut Step, inputs: &BTreeSet<SemanticPath>) {
+    let mut all = causes(step);
+    all.extend(inputs.iter().cloned());
+    step.stash["pending_inputs"] = json!(all);
+}
+
 pub fn mark(tree: &mut PartTree, path: &SemanticPath, index: usize) {
     let step = &mut tree.parts.get_mut(path).expect("reader").recipe[index];
     if step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off() {
@@ -77,8 +89,13 @@ pub fn invalidate(tree: &mut PartTree, input: SemanticPath) -> Result<(), crate:
         .values()
         .any(|m| m.recipe.first().is_some_and(|s| s.op == FREEFORM))
     {
-        for (path, index) in replay::schedule(tree, BTreeSet::from([input]), None)? {
+        let roots = BTreeSet::from([input]);
+        for (path, index) in replay::schedule(tree, roots.clone(), None)? {
             mark(tree, &path, index);
+            let step = &mut tree.parts.get_mut(&path).expect("reader").recipe[index];
+            if waiting(step) {
+                remember(Arc::make_mut(step), &roots);
+            }
         }
     }
     Ok(())

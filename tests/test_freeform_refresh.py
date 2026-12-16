@@ -128,15 +128,30 @@ def test_shared_support_drives_once_and_reports_the_route(tmp_path: Path) -> Non
     np.testing.assert_allclose(g.part(PART).positions[:, 2], 0.045, atol=1e-7)
 
 
-def test_stale_sample_needs_explicit_confirmation_and_undeclared_change_warns() -> None:
+@pytest.mark.parametrize("patch", [{"n": 2}, {"tag": "second"}])
+def test_unchanged_answer_finishes_current_job(tmp_path: Path, patch: dict[str, int | str]) -> None:
+    attached = kata.freeform(pair(), CHILD, tile(), source={**SOURCE, "reads": [PART]})
+    a = kata.revise(attached, PART, STEP, {"params": {"n": 4}})
+    b = kata.revise(a, PART, STEP, {"params": {"n": 2, **patch}})
+    b.value.save(tmp_path / "pending.glb")
+    saved, _ = kata.load(tmp_path / "pending.glb")
+    c = kata.freeform(saved, PART, tile(z=0.01))
+    assert [job["path"] for job in c.receipt["requests"]] == [CHILD]
+    assert kata.recipe(c, PART)["steps"][0]["params"]["params"] == {"n": 2, **patch}
+    answered = kata.freeform(c, CHILD, tile())
+    assert not answered.receipt["requests"]
+    assert not kata.recipe(answered)["pending"]
+
+
+def test_unchanged_answer_and_undeclared_change_warn() -> None:
     a = pair()
     patch = {"params": {"n": 4}}
     b = kata.revise(a, PART, STEP, patch)
     c = kata.freeform(b, PART, tile(z=0.01))
-    assert c.receipt["requests"] == b.receipt["requests"]
-    assert kata.recipe(c, PART)["steps"][0]["pending"]
+    assert not c.receipt["requests"]
+    assert not kata.recipe(c, PART)["steps"][0]["pending"]
     assert any("unchanged" in s for s in c.receipt.warnings)
-    confirmed = kata.freeform(c, PART, tile(z=0.01), source={**SOURCE, **patch})
+    confirmed = kata.freeform(b, PART, tile(z=0.01), source={**SOURCE, **patch})
     assert not confirmed.receipt["requests"]
     different = kata.freeform(a, PART, tile(4))
     assert any("params" in s for s in different.receipt.warnings)
@@ -221,3 +236,68 @@ def test_supplied_skin_is_not_silently_rebound_on_copy() -> None:
     copy = kata.freeform(a, OTHER, a.part(PART), joint="neck")
     np.testing.assert_array_equal(copy.part(OTHER).joints, a.part(PART).joints)
     assert any("weights" in w for w in copy.receipt.warnings)
+
+
+def link(c: kata.Character, path: str, support: str) -> kata.Edit:
+    return kata.edit_connection(
+        c, path, {"id": "link", "support": support, "point_ids": c.part(path).point_ids.tolist()}
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_common_input_motion_arrives_once_and_support_keeps_its_own_edits(tmp_path: Path, *, reverse: bool) -> None:
+    both = kata.freeform(pair(), CHILD, tile(z=0.03), source=SOURCE)
+    attached = link(both, CHILD, PART)
+    moved = kata.deform(attached, displacements={BASE: [[0, 0, 0.02]] * 6})
+    moved.value.save(tmp_path / "pending.glb")
+    saved, _ = kata.load(tmp_path / "pending.glb")
+    order = [(PART, 0.03), (CHILD, 0.05)]
+    if reverse:
+        order.reverse()
+    first = kata.freeform(saved, order[0][0], tile(z=order[0][1]))
+    done = kata.freeform(first, order[1][0], tile(z=order[1][1]))
+    assert not done.receipt["requests"]
+    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.05, atol=1e-7)
+    row = kata.connections(done, CHILD)["connections"][0]
+    assert row["motion"] == "freeform"
+    assert row["shared_inputs"] == [BASE]
+    assert any(BASE in w and PART in w for w in done.receipt.warnings)
+
+    # The support also moves independently of the common input.
+    shifted = kata.freeform(done, PART, tile(z=0.037), source=SOURCE)
+    np.testing.assert_allclose(shifted.part(CHILD).positions[:, 2], 0.057, atol=1e-7)
+    edited = shifted.with_part(BASE, tile(z=0.04))
+    supplied = kata.freeform(edited, PART, tile(z=0.057))
+    again = kata.freeform(supplied, CHILD, tile(z=0.07))
+    np.testing.assert_allclose(again.part(CHILD).positions[:, 2], 0.077, atol=1e-7)
+
+
+def test_two_indirect_paths_through_generators_and_an_ordinary_connection() -> None:
+    a = kata.freeform(pair(), OTHER, tile(z=0.02))
+    b = link(a, OTHER, PART)
+    c = kata.freeform(b, "support", tile(z=0.03), source=SOURCE)
+    d = kata.freeform(c, CHILD, tile(z=0.04), source={**SOURCE, "reads": ["support"]})
+    e = link(d, CHILD, OTHER)
+    moved = kata.deform(e, displacements={BASE: [[0, 0, 0.025]] * 6})
+    first = kata.freeform(moved, PART, tile(z=0.035))
+    second = kata.freeform(first, "support", tile(z=0.055))
+    done = kata.freeform(second, CHILD, tile(z=0.065))
+    np.testing.assert_allclose(done.part(OTHER).positions[:, 2], 0.045, atol=1e-7)
+    np.testing.assert_allclose(done.part(CHILD).positions[:, 2], 0.065, atol=1e-7)
+    assert kata.connections(done, CHILD)["connections"][0]["shared_inputs"] == [BASE]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_resuming_shared_support_does_not_reapply_its_motion(*, split: bool) -> None:
+    both = kata.freeform(pair(), CHILD, tile(z=0.03), source=SOURCE)
+    a = link(both, CHILD, PART)
+    if split:
+        ids = a.part(CHILD).point_ids[:3].tolist()
+        a = kata.edit_connection(a, CHILD, {"id": "link", "split": "side", "point_ids": ids})
+    paused = kata.edit_connection(a, CHILD, {"id": "link", "paused": True})
+    moved = kata.deform(paused, displacements={BASE: [[0, 0, 0.02]] * 6})
+    b = kata.freeform(moved, PART, tile(z=0.03))
+    c = kata.freeform(b, CHILD, tile(z=0.05))
+    resumed = kata.edit_connection(c, CHILD, {"id": "link", "paused": False})
+    np.testing.assert_allclose(c.part(CHILD).positions[:, 2], 0.05, atol=1e-7)
+    np.testing.assert_allclose(resumed.part(CHILD).positions, c.part(CHILD).positions, atol=1e-7)

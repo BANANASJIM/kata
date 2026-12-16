@@ -21,7 +21,7 @@ pub const SPEC: OpSpec = op(
         Give stable point and face IDs when resampling, or use sheets.").of(Ty::Value("Part")),
         param("source","{name: your algorithm key, reads: [other part paths], params: JSON object}. \
         Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
-        After revising params, confirm an identical sample by passing the current source. \
+        Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
         Until you return new samples, the old geometry remains and recipe reports pending.").of(Ty::Object("Source")).keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
@@ -185,24 +185,12 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         mesh.material = mesh.material.or_else(|| old.material.clone());
         mesh.layer = mesh.layer.or(old.layer);
     }
-    let mut unverified = false;
-    if inherited && let Some(prev) = previous.filter(|_| source.name.is_some()) {
-        let same = prev.output.as_deref() == Some(&mesh);
-        if same && prev.stash["params_changed"] == true {
-            let mut receipt = Receipt::new(SPEC.name, tree, tree);
-            receipt.warnings.push(format!(
-                "{path}: unchanged sample for revised params. Rebuild it or confirm by passing source explicitly"
-            ));
-            Replayed::default().annotate(&mut receipt);
-            return Ok(Out::edit(receipt.into_edit(tree.clone())));
-        }
-        if (!same || prev.stash["params_unverified"] == true)
-            && !crate::recipe::pending::waiting(prev)
-            && !source.params.is_empty()
-        {
-            unverified = true;
-        }
-    }
+    let prior_source = previous.filter(|_| inherited && source.name.is_some());
+    let unchanged = prior_source.is_some_and(|prev| prev.output.as_deref() == Some(&mesh));
+    let answering = prior_source.is_some_and(crate::recipe::pending::waiting);
+    let unverified = prior_source.is_some_and(|prev| {
+        !answering && !source.params.is_empty() && (!unchanged || prev.stash["params_unverified"] == true)
+    });
     let mut step = Step::new(SPEC.name, json!(source));
     if let Some(info) = sample.params(crate::recipe::SHEETS) {
         step.stash = info.clone();
@@ -219,9 +207,14 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         value = replay::extend(value, &path, &old.recipe[1..], &mut report)?;
     }
     expressions(&mut value, &path, prior);
-    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let value = replay::downstream(tree, value, BTreeSet::from([path.clone()]), &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
+    if answering && unchanged {
+        receipt.warnings.push(format!(
+            "{path}: accepted an unchanged sample. Check that it was computed from the current inputs"
+        ));
+    }
     if unverified {
         receipt.warnings.push(format!("{path}: inherited params are unverified. Pass source if the inputs changed. Kata cannot infer them from the mesh"));
     }

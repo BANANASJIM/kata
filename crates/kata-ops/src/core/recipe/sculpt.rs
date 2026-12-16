@@ -183,7 +183,7 @@ pub(crate) fn replay_edit(
         })
         .collect::<BTreeSet<_>>();
     if !changed.is_empty() {
-        *edited = downstream(std::mem::take(edited), changed, report)?;
+        *edited = downstream(tree, std::mem::take(edited), changed, report)?;
     }
     Ok(transport)
 }

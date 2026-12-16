@@ -229,9 +229,9 @@ fn bad_requests_name_the_problem() {
     assert!(error.contains("eye.R.outer"));
 }
 
-fn replayed(tree: PartTree) -> PartTree {
+fn replayed(before: &PartTree, tree: PartTree) -> PartTree {
     let mut report = Replayed::default();
-    replay::downstream(tree, BTreeSet::from([path("head.face")]), &mut report).expect("replay")
+    replay::downstream(before, tree, BTreeSet::from([path("head.face")]), &mut report).expect("replay")
 }
 
 fn raised(tree: &PartTree, by: f32) -> PartTree {
@@ -248,7 +248,7 @@ fn the_steps_read_the_face_so_a_revised_head_rebuilds_the_layers() {
         let step = mesh(&tree, role).top().expect("a step");
         assert_eq!(replay::reads(step), vec![path("head.face")]);
     }
-    let after = replayed(raised(&tree, 0.01));
+    let after = replayed(&tree, raised(&tree, 0.01));
     for role in ALL {
         let (before, now) = (mesh(&tree, role), mesh(&after, role));
         let moved = before
@@ -272,7 +272,7 @@ fn a_hand_edit_survives_a_revised_head() {
     edited.positions = moved.into();
     let tree = with_part(&tree, "eye.lashes", edited).expect("an edit layer");
     assert_eq!(mesh(&tree, "lashes").recipe.len(), 2);
-    let after = replayed(raised(&tree, 0.01));
+    let after = replayed(&tree, raised(&tree, 0.01));
     let plain = generate(&raised(&tree, 0.01), &Request::default()).expect("layers").0;
     let (now, base) = (mesh(&after, "lashes"), mesh(&plain, "lashes"));
     assert!((now.positions[3][1] - base.positions[3][1] - 0.002).abs() < 1e-6);

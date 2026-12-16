@@ -266,7 +266,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         step.before = Some(Arc::new(mesh.bare()));
         current.recipe.push(Arc::new(step));
     }
-    let value = replay::propagate(work, paths, &mut report, Some(&group))?;
+    let value = replay::propagate(tree, work, paths, &mut report, Some(&group))?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value).with("proportion", &group.notes);
     report.annotate(&mut receipt);
     Ok(Out::edit(receipt.into_edit(value)))

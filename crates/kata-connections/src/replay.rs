@@ -29,6 +29,39 @@ impl Connections {
         Ok(())
     }
 
+    /// Carry the reference by the delta already delivered through another input.
+    pub fn advance_support(&mut self, name: &str, before: &Mesh, after: &Mesh) -> Result<(), String> {
+        let from = before.point_keys();
+        let to = after.point_keys();
+        for group in self
+            .groups
+            .iter()
+            .filter(|g| g.support == name && g.state != State::Detached)
+        {
+            for id in &group.point_ids {
+                let site = self.sites.get_mut(id).expect("captured site");
+                if let Capture::Sample(sample) = &mut site.capture {
+                    let poses = sample
+                        .position(before, &from)
+                        .and_then(|old| Ok((old, sample.position(after, &to)?)));
+                    let (old, new) = match poses {
+                        Err(_) if group.state == State::Paused => continue,
+                        pair => pair?,
+                    };
+                    for (i, rest) in sample.rest.iter_mut().enumerate() {
+                        let independent = Vec3::from(old[i]) - Vec3::from(*rest);
+                        if let Some(Pose::Triangle(held)) = &mut site.held {
+                            let paused = Vec3::from(old[i]) - Vec3::from(held[i]);
+                            held[i] = (Vec3::from(new[i]) - paused).to_array();
+                        }
+                        *rest = (Vec3::from(new[i]) - independent).to_array();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn poses<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Result<HashMap<u64, Pose>, String> {
         let mut poses: HashMap<_, _> = self
             .sites
