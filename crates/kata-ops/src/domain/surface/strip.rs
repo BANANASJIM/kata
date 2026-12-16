@@ -1,22 +1,7 @@
-use kata_lib::strip::Profile;
 use kata_model::Ty;
 
+use crate::OpSpec;
 use crate::spec::{op, param};
-use crate::{Error, OpSpec};
-
-pub const PROFILE: OpSpec = op(
-    "profile",
-    "Expand a scalar or check a sampled profile, returning one value per point.",
-    &[
-        param("value", "a scalar or array (JSON file in the CLI)")
-            .of(Ty::Union(&[Ty::Float, Ty::Array("float32", &["N"])]))
-            .unit("the profile's own unit"),
-        param("count", "number of points").of(Ty::Int).unit("points"),
-    ],
-    &[],
-)
-.returns(Ty::Array("float32", &["N"]))
-.errors(&["invalid_input"]);
 
 pub const STRIP: OpSpec = op(
     crate::geometry::STRIP,
@@ -36,7 +21,3 @@ pub const STRIP: OpSpec = op(
 )
 .returns(Ty::Value("Part"))
 .errors(&["invalid_input"]);
-
-pub fn profile(value: &Profile, count: usize) -> Result<Vec<f32>, Error> {
-    value.values("value", count).map_err(Error::Input)
-}

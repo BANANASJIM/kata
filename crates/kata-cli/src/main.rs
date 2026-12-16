@@ -19,12 +19,6 @@ struct Verb {
 
 const VERBS: &[Verb] = &[
     Verb {
-        words: "surface profile",
-        ops: &["profile"],
-        positional: &[],
-        flags: &["value", "count"],
-    },
-    Verb {
         words: "surface strip",
         ops: &["strip"],
         positional: &[],
@@ -35,12 +29,6 @@ const VERBS: &[Verb] = &[
         ops: &["blend_weights"],
         positional: &[],
         flags: &["joints", "weights", "limit", "format"],
-    },
-    Verb {
-        words: "skin merge",
-        ops: &["merge_weights"],
-        positional: &[],
-        flags: &["joints", "weights"],
     },
     Verb {
         words: "skeleton append",
@@ -243,18 +231,6 @@ const VERBS: &[Verb] = &[
         ops: &["deform_controls"],
         positional: &[],
         flags: &[],
-    },
-    Verb {
-        words: "surface attach",
-        ops: &["attach", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["path", "surface", "region"],
-    },
-    Verb {
-        words: "surface follow",
-        ops: &["follow", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["path", "was"],
     },
     Verb {
         words: "surface clearance",
@@ -776,17 +752,13 @@ fn run(args: &[String]) -> Result<String, Failure> {
             verb.words
         )));
     }
-    if verb.words == "surface follow" && positional[0] == STDIO && flags.get("was").is_some_and(|was| was == STDIO) {
-        return Err(Failure::Usage(
-            "surface follow needs a path for either the input or --was".into(),
-        ));
-    }
     let options = import_options(&flags)?;
     let load = |file: &str| read_character(file, options);
     let piped = pipes_out(verb, &positional, &flags)?;
     let format = flags.get("format").map_or("json", String::as_str);
     let data = match verb.words {
-        "surface profile" | "surface strip" | "skin blend" | "skin merge" => primitives(verb.words, &flags)?,
+        "surface strip" => strip(&flags)?,
+        "skin blend" => blend(&flags)?,
         "parts list" => {
             let tree = load(positional[0])?;
             let records: Vec<Value> = kata_ops::parts(&tree, flags.get("prefix").map(String::as_str))?
@@ -829,9 +801,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "face rig" => kata_ops::bundled("bundled face rig", kata_ops::measure::RIG)?,
         "deform controls" => kata_ops::bundled("bundled control set", kata_ops::reshape::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
-        "surface attach" | "surface follow" | "surface clearance" => {
-            refit(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
-        }
+        "surface clearance" => clearance(&load(positional[0])?, positional[1], &flags)?,
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
         "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
@@ -895,43 +865,20 @@ fn part_field(tree: &PartTree, flags: &BTreeMap<&str, String>) -> Result<Value, 
     )
 }
 
-fn primitives(verb: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let number = |name: &str, value: &str| {
-        value
-            .parse::<usize>()
-            .map_err(|e| Failure::Usage(format!("--{name}: {e}")))
-    };
-    match verb {
-        "surface profile" => {
-            let count = flags
-                .get("count")
-                .ok_or_else(|| Failure::Usage("missing --count=N".into()))?;
-            Ok(json!(domain::surface::profile(
-                &needed(flags, "value", verb)?,
-                number("count", count)?
-            )?))
-        }
-        "surface strip" => {
-            let rows: Vec<_> = needed(flags, "rows", verb)?;
-            let v: Vec<_> = needed(flags, "v", verb)?;
-            let mesh = kata_ops::strip(&rows, &v)?;
-            Ok(Value::Object(fields(&mesh).into_iter().collect()))
-        }
-        "skin merge" => {
-            let joints: Vec<_> = needed(flags, "joints", verb)?;
-            let weights: Vec<_> = needed(flags, "weights", verb)?;
-            let (joints, weights) = domain::skin::merge_weights(&joints, &weights)?;
-            Ok(json!({"joints":joints,"weights":weights}))
-        }
-        _ => {
-            let joints: Vec<_> = needed(flags, "joints", verb)?;
-            let weights: Vec<_> = needed(flags, "weights", verb)?;
-            let limit = flags
-                .get("limit")
-                .map_or(Ok(kata_ops::INFLUENCES), |s| number("limit", s))?;
-            Ok(records(&domain::skin::blend_weights(&joints, &weights, limit)?))
-        }
-    }
+fn strip(flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let rows: Vec<_> = needed(flags, "rows", "surface strip")?;
+    let v: Vec<_> = needed(flags, "v", "surface strip")?;
+    let mesh = kata_ops::strip(&rows, &v)?;
+    Ok(Value::Object(fields(&mesh).into_iter().collect()))
+}
+
+fn blend(flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+    let joints: Vec<_> = needed(flags, "joints", "skin blend")?;
+    let weights: Vec<_> = needed(flags, "weights", "skin blend")?;
+    let limit = flags.get("limit").map_or(Ok(kata_ops::INFLUENCES), |value| {
+        value.parse().map_err(|e| Failure::Usage(format!("--limit: {e}")))
+    })?;
+    Ok(records(&domain::skin::blend_weights(&joints, &weights, limit)?))
 }
 
 fn records(rows: &impl serde::Serialize) -> Value {
@@ -1241,30 +1188,19 @@ fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {
     Ok(json!(edit.receipt))
 }
 
-fn refit(
-    words: &str,
-    tree: &PartTree,
-    out: &str,
-    flags: &BTreeMap<&str, String>,
-    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<Value, Failure> {
+fn clearance(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let flag = |name: &str| {
         flags
             .get(name)
             .map(String::as_str)
-            .ok_or_else(|| Failure::Usage(format!("{words} needs --{name}=VALUE")))
+            .ok_or_else(|| Failure::Usage(format!("surface clearance needs --{name}=VALUE")))
     };
+    let clearance = needed(flags, "clearance", "surface clearance")?;
     let region = flags.get("region").map(String::as_str);
-    let edit = match words {
-        "surface attach" => domain::surface::attach(tree, flag("path")?, flag("surface")?, region)?,
-        "surface follow" => domain::surface::follow(tree, flag("path")?, &load(flag("was")?)?)?,
-        _ => {
-            let clearance = json_flag(flags, "clearance")?
-                .ok_or_else(|| Failure::Usage(format!("{words} needs --clearance=METERS")))?;
-            domain::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?
-        }
-    };
-    written(out, &edit)
+    written(
+        out,
+        &domain::surface::clearance(tree, flag("path")?, flag("surface")?, &clearance, region)?,
+    )
 }
 
 fn export(tree: &PartTree, out: &str, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

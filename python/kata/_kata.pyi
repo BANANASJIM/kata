@@ -32,7 +32,6 @@ __all__ = [
     "anatomy_warp",
     "annotate",
     "append_chains",
-    "attach",
     "bake_rest_pose",
     "blend_weights",
     "body_cover",
@@ -84,7 +83,6 @@ __all__ = [
     "face_sheet",
     "face_threshold",
     "feature_recipe",
-    "follow",
     "frame",
     "freeform",
     "garment_drape",
@@ -102,10 +100,8 @@ __all__ = [
     "intersecting_faces",
     "layer_bind",
     "light_sweep",
-    "limit_weights",
     "load",
     "load_shading",
-    "merge_weights",
     "muscle_attach",
     "muscle_profile",
     "muscle_shape",
@@ -118,7 +114,6 @@ __all__ = [
     "pole_move",
     "pose",
     "preview",
-    "profile",
     "prune_joints",
     "range_guide",
     "recipe",
@@ -936,7 +931,6 @@ def skin_fit(
 def skin_correctives(
     character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None
 ) -> Edit: ...
-def merge_weights(joints: ArrayLike, weights: ArrayLike) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def blend_weights(
     joints: ArrayLike, weights: ArrayLike, limit: int = 4
 ) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
@@ -946,12 +940,8 @@ def closest_points(
 def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
-def limit_weights(
-    joints: ArrayLike, weights: ArrayLike, limit: int = 4
-) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
 def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
-def profile(value: float | ArrayLike, count: int) -> NDArray[np.float32]: ...
 def curve_sample(
     curve: Mapping[str, Any],
     *,
@@ -1029,8 +1019,6 @@ def subd_fair(cage: Part, settings: Mapping[str, Any], *, level: int | None = No
 def subd_measure(
     cage: Part, target: Part, settings: Mapping[str, Any] | None = None, *, level: int | None = None
 ) -> dict[str, Any]: ...
-def attach(character: Character, path: str, surface: str, region: str | None = None) -> Edit: ...
-def follow(character: Character, path: str, was: Character) -> Edit: ...
 def clearance(
     character: Character, path: str, surface: str, clearance: float | ArrayLike, region: str | None = None
 ) -> Edit: ...

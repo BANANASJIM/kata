@@ -30,7 +30,7 @@ pub const GARMENT: OpSpec = OpSpec::new(
     knock_on: &[
         "skin keeps all influences from the closest triangle in body/region. _DROPPED_WEIGHT marks unweighted rows.",
         "each vertex is attached to its closest body/region point: _ANCHOR (face, barycentric) and _OFFSET (in the \
-         face's frame), plus an attachment relation to body, for follow",
+         face's frame: first edge, across, normal), plus an attachment relation to body",
     ],
     side_effects: &[
         "open regions have unsigned distance; authored side determines offset. The receipt warns when clearance cannot \

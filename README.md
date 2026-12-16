@@ -679,7 +679,7 @@ preview = kata.pose(edit, edit.receipt["pose"])
 ```
 
 - For a fitted profile, `kata.surface_section(ch, "body", {"origin": [0, 1, 0], "normal": [0, 1, 0], "rays": [[0, 0, 1]]})` returns cut segments with face IDs and sorted distances per ray. Check for misses and multiple hits. For trim, replace a panel's `rows` with `"band": {"points": centers, "width": 0.01, "offset": 0.002}`. The band projects onto `body` or its named `region`.
-- Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, adjust `blend` as below and call `follow` after shape changes.
+- Set `columns` to resample rows by arc length. Pair equal numbers of boundary samples using inclusive ranges, reversing one to flip it. Seams average positions and preserve separate UVs. Each named panel is a face region. Optional `thickness` adds inward lining and a rim along open edges. Set `body` to transfer skin and anchors, and adjust `blend` as below.
 - Test poses from the character's rig. Inspect strict crossings separately from sampled vertex and centroid gaps. Default `closed` reports unknown on open surfaces. Use `normal` or `reverse` when local winding is trustworthy. Optional `reach` excludes distant gap samples. Strain measures absolute change in principal stretches relative to bind.
 - Solve from inner to outer with each contact part frozen. Use `mobility` to pin vertices and `initial` to supply a starting shape in the measured frame. Inspect self-crossings and strain after each solve. Omitting both `pose` and `morph` edits bind positions and updates anchor offsets. A posed solve adds a position morph and returns the pose that drives it. Pass that pose into the next layer's solve and save it alongside the native GLB. Inspect the export receipt for losses.
 
@@ -871,8 +871,8 @@ Each `amount` takes a number, a flat list of values in row order (omit duplicate
 - `kata.skin_compress(ch, "body", poses)` makes a four-slot copy for a runtime. The [receipt](examples/rig/README.md#measuring-four-slot-compression) gives the discarded weight and the displacement in every supplied pose by point ID.
 - `kata.closest_points(ch, "body", points)` and `kata.closest_points(positions, faces, points)` return NumPy columns keyed by `face`, `barycentric`, `point`, `distance` and `signed_distance`. A closed outward-wound surface gives negative distances inside, including across duplicated seam vertices. Unknown signs use NaN in Python and null in JSON.
 - `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garment shells and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
-- `kata.merge_weights(joints, weights)` combines repeated slots in order, preserving total mass. `kata.limit_weights` and `kata.pack_weights` accept four-slot and dense weights respectively.
-- `kata.profile(value, count)` expands a scalar or checks a list. `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
+- `kata.pack_weights` takes dense weights, one column per joint.
+- `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
 
 The CLI reads arrays and objects from JSON files. Generation writes a GLB and prints the diff with defaults used and any skin losses.
 
@@ -881,9 +881,7 @@ kata hair cards in.glb haired.glb --path=hair.locks --group=group.json
 kata garment shell haired.glb dressed.glb --path=dress.skirt --shell=shell.json
 kata surface closest in.glb --path=body --points=points.json
 kata skin transfer in.glb --path=body --points=points.json
-kata surface profile --value=width.json --count=3
 kata surface strip --rows=rows.json --v=v.json
-kata skin merge --joints=joints.json --weights=weights.json
 kata skin blend --joints=joints.json --weights=weights.json --limit=3
 kata skeleton append in.glb rigged.glb --parent=head --chains=chains.json
 ```
@@ -1327,12 +1325,12 @@ print(receipt["folds"], receipt["joint_skin_mismatch"])
 
 ### Attached garments and hair
 
-The field carries included parts. For an explicit refit, edit the body alone, then call `kata.follow(lowered, "legging.L", was=base)`. It adds the change in anchor placement, preserving later edits and keeping unchanged faces bitwise local. Offsets rotate with the attachment face and retain their length under stretch. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check(refit, baseline=original)` (the earlier character is a valid baseline; no `top=0` needed).
+The field carries included parts. To have a part follow the body instead, bind it once with `kata.layer_bind(base, "legging.L", {"driver": "body.skin", "keep_skin": True})` and edit the body alone. Binding replaces the part's earlier steps, so revise the garment first. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check(refit, baseline=original)` (the earlier character is a valid baseline; no `top=0` needed).
 
 ```sh
 # field.json contains {"parts":["body.skin"]}. controls.json contains {"knee_height":-0.02}.
-kata deform run base.glb - --field=field.json --controls=controls.json |
-  kata surface follow - followed.glb --path=legging.L --was=base.glb
+kata layer bind base.glb - --path=legging.L --layer='{"driver":"body.skin","keep_skin":true}' |
+  kata deform run - lowered.glb --field=field.json --controls=controls.json
 ```
 
 The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.

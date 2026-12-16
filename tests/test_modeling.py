@@ -307,15 +307,11 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
 
 def test_building_blocks_and_provenance() -> None:
     rows = np.array([[[0, y, 1], [1, y, 0], [0, y, -1], [-1, y, 0], [0, y, 1]] for y in [1, 0]])
-    part = kata.strip(rows, kata.profile([0, 1], 2))
+    part = kata.strip(rows, [0, 1])
     assert part.normals is not None
     np.testing.assert_array_equal(part.normals[[0, 5]], part.normals[[4, 9]])
-    np.testing.assert_allclose(kata.profile(0.25, 3), [0.25] * 3)
     with pytest.raises(ValueError, match="row 1"):
         kata.strip([rows[0], rows[1, :2]], [0, 1])
-    joints, weights = kata.merge_weights([[2, 1, 2, 0]], [[0.25, 0.5, 0.25, 0]])
-    np.testing.assert_array_equal(joints, [[2, 1, 0, 0]])
-    np.testing.assert_array_equal(weights, [[0.5, 0.5, 0, 0]])
     skin = kata.blend_weights(np.array([[4, 5, 3, 4, 2, 1]]), np.array([[0.125, 0.125, 0.25, 0.125, 0.125, 0.25]]))
     np.testing.assert_array_equal(skin["joints"], [[1, 3, 4, 2]])
     np.testing.assert_allclose(skin["dropped"], [0.125])
@@ -346,13 +342,11 @@ def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable
             (tmp_path / name).write_text(json.dumps(value))
         return [f"--{name}={tmp_path / name}" for name in data]
 
-    assert cli_json("surface", "profile", *inputs(value=0.5), "--count=2") == [0.5, 0.5]
     rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
     strip = cli_json("surface", "strip", *inputs(rows=rows, v=[0, 1]))
     assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
     assert strip["recipe"]["op"] == "strip"
     flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
-    assert cli_json("skin", "merge", *flags)["weights"] == [[0.75, 0.25, 0, 0]]
     assert cli_json("skin", "blend", *flags, "--limit=1")[0]["dropped"] == 0.25
     dest = tmp_path / "joints.glb"
     chains = [[["new joint", [0, 1, 0]]]]

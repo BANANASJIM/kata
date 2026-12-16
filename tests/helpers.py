@@ -34,6 +34,19 @@ def unchanged(diff: kata.Diff) -> bool:
     return not (diff.created or diff.changed or diff.removed)
 
 
+def anchored(part: kata.Part, base: kata.Part) -> np.ndarray:
+    """Where a part's recorded anchors place its points on a surface."""
+    face, weights = part.attributes["_ANCHOR"][:, 0].astype(int), part.attributes["_ANCHOR"][:, 1:]
+    a, b, c = corners = base.positions[base.indices[face]].transpose(1, 0, 2)
+    edge = (b - a) / np.linalg.norm(b - a, axis=1, keepdims=True)
+    normal = np.cross(edge, c - a)
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    axes = np.stack([edge, np.cross(normal, edge), normal])
+    return np.asarray(
+        np.einsum("nk,knd->nd", weights, corners) + np.einsum("nk,knd->nd", part.attributes["_OFFSET"], axes)
+    )
+
+
 def crossed(sample_glb: Path) -> kata.Character:
     character, _ = kata.load(sample_glb)
     tail = character.part("hair.tail")
