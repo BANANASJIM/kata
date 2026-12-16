@@ -75,6 +75,8 @@ def test_partial_blink_has_an_arc_and_scales_lid_follow() -> None:
 
 def test_gaze_rejects_ambiguous_inputs() -> None:
     built = kata.eye_layers(face())
+    with pytest.raises(ValueError, match="forward_axis"):
+        kata.eye_gaze(built, forward_axis=[0, 0, 0])
     with pytest.raises(ValueError, match="blink"):
         kata.eye_gaze(built, blink=1.01)
     with pytest.raises(ValueError, match="target"):
@@ -131,3 +133,25 @@ def test_target_uses_each_eyes_own_azimuth() -> None:
         turn = np.arctan2(direction[0], direction[2]) - np.arctan2(frame[0, 2], frame[2, 2])
         assert gaze["expressions"][f"eye.yaw_sin.{side}"] == pytest.approx(-np.sin(turn))
         assert gaze["expressions"][f"eye.yaw_arc.{side}"] == pytest.approx(1 - np.cos(turn))
+
+
+def test_local_sight_axis_on_eye_joints_with_z_pointing_down() -> None:
+    base = kata.eye_layers(face()).value
+    rig = base.skeleton
+    assert rig is not None
+    rotations = rig.rotations.copy()
+    rotations[1:3] = [np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)]
+    base = base.with_skeleton(rig.replace(rotations=rotations))
+    rest = kata.world_matrices(base)[1:3]
+    axis = [0.0, 2.0, 0.0]
+    pose = kata.eye_gaze(base, yaw=10, pitch=5, forward_axis=axis)
+    turned = kata.world_matrices(kata.pose(base, pose))[1:3]
+    np.testing.assert_allclose(np.degrees(np.arctan2(turned[:, 0, 1], turned[:, 2, 1])), 10, atol=1e-5)
+    np.testing.assert_allclose(np.degrees(np.arcsin(turned[:, 1, 1])), 5, atol=1e-5)
+    target = rest[:, :3, 3].mean(axis=0) + np.array([0.0, 0.0, 0.4])
+    aimed = kata.eye_gaze(base, target=target.tolist(), forward_axis=axis)
+    directions = target - rest[:, :3, 3]
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    np.testing.assert_allclose(kata.world_matrices(kata.pose(base, aimed))[1:3, :3, 1], directions, atol=1e-6)
+    assert aimed["expressions"].get("eye.look_up", 0) == pytest.approx(0, abs=1e-5)
+    assert aimed["expressions"].get("eye.look_down", 0) == pytest.approx(0, abs=1e-5)

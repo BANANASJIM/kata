@@ -35,6 +35,14 @@ pub(in crate::domain::face) const GAZE: OpSpec = op(
             .keyword()
             .or("0.0"),
         param(
+            "forward_axis",
+            "Rest sight direction in each eye joint's local frame. Use the axis pointing through the iris.",
+        )
+        .of(Ty::Tuple(&[Ty::Float; 3]))
+        .unit("direction")
+        .keyword()
+        .or("[0.0, 0.0, 1.0]"),
+        param(
             "target",
             "World point [x,y,z] for both eyes. Leave yaw and pitch at zero.",
         )
@@ -148,7 +156,8 @@ pub(in crate::domain::face) fn run_gaze(args: &Args<'_>) -> Result<Out, Error> {
     let pitch: f64 = args.json("pitch")?;
     let blink: f64 = args.json("blink")?;
     let target = args.json_opt::<[f64; 3]>("target")?.map(DVec3::from);
-    let pose = gaze(tree, &data, yaw, pitch, blink, target)?;
+    let forward_axis = DVec3::from(args.json::<[f64; 3]>("forward_axis")?);
+    let pose = gaze(tree, &data, [yaw, pitch], blink, target, forward_axis)?;
     let mut result = json!(pose);
     result["bones"] = json!(pose.bones);
     result["expressions"] = json!(pose.expressions);
@@ -158,10 +167,10 @@ pub(in crate::domain::face) fn run_gaze(args: &Args<'_>) -> Result<Out, Error> {
 pub(super) fn gaze(
     tree: &PartTree,
     data: &Data,
-    yaw: f64,
-    pitch: f64,
+    [yaw, pitch]: [f64; 2],
     blink: f64,
     target: Option<DVec3>,
+    forward_axis: DVec3,
 ) -> Result<Pose, Error> {
     if target.is_some() && (yaw != 0. || pitch != 0.) {
         return Err(input("choose either target or yaw and pitch"));
@@ -182,10 +191,9 @@ pub(super) fn gaze(
     for (key, (side, _)) in eyes(data).into_iter().zip(SIDES) {
         let rest = matrix(&world[usize::from(joint(tree, &key)?)]).as_dmat4();
         let forward = rest
-            .z_axis
-            .truncate()
+            .transform_vector3(forward_axis)
             .try_normalize()
-            .ok_or_else(|| input(format!("{key} has no forward axis")))?;
+            .ok_or_else(|| input(format!("forward_axis must give a nonzero direction for {key}")))?;
         let direction = if let Some(point) = target {
             let aim = (point - rest.w_axis.truncate())
                 .try_normalize()
