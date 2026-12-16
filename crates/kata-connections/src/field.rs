@@ -2,7 +2,7 @@
 //! with different local rotations or stretch, so fit the individual pins.
 use glam::{DMat3, DVec3};
 
-pub(super) struct Field {
+pub struct Field {
     sites: Vec<(DVec3, DVec3)>,
     prior: DMat3,
 }
@@ -12,7 +12,8 @@ fn outer(a: DVec3, b: DVec3) -> DMat3 {
 }
 
 impl Field {
-    pub(super) fn new(sites: impl Iterator<Item = (DVec3, DVec3)>, prior: DMat3) -> Self {
+    #[must_use]
+    pub fn new(sites: impl Iterator<Item = (DVec3, DVec3)>, prior: DMat3) -> Self {
         let mut sites: Vec<_> = sites.collect();
         if prior == DMat3::ZERO && sites.iter().all(|&(_, d)| d == DVec3::ZERO) {
             sites.clear();
@@ -20,7 +21,8 @@ impl Field {
         Self { sites, prior }
     }
 
-    pub(super) fn shift(&self, point: DVec3) -> DVec3 {
+    #[must_use]
+    pub fn shift(&self, point: DVec3) -> DVec3 {
         if self.sites.is_empty() {
             return DVec3::ZERO;
         }

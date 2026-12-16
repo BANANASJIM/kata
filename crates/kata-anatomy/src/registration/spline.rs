@@ -23,13 +23,7 @@ pub struct Spline {
     pub offset: DVec3,
 }
 
-pub fn kernel(r2: f64, compact: bool) -> f64 {
-    if compact {
-        let r = r2.sqrt();
-        return (1. - r).max(0.).powi(4) * r.mul_add(4., 1.);
-    }
-    if r2 == 0. { 0. } else { 0.5 * r2 * r2.ln() }
-}
+pub use kata_kernel::field::radial_kernel as kernel;
 
 pub struct Basis {
     pub center: DVec3,

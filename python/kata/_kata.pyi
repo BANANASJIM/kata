@@ -48,6 +48,7 @@ __all__ = [
     "cloth_motion",
     "compare",
     "conform",
+    "connections",
     "crease",
     "curve_bind",
     "curve_fit",
@@ -63,6 +64,7 @@ __all__ = [
     "deform_displace",
     "densify",
     "diff",
+    "edit_connection",
     "evaluate",
     "explain",
     "export",
@@ -102,8 +104,6 @@ __all__ = [
     "load_shading",
     "merge_weights",
     "muscle_attach",
-    "muscle_connection",
-    "muscle_connections",
     "muscle_profile",
     "muscle_shape",
     "note",
@@ -505,6 +505,10 @@ def note(
     ask: bool = False,
     done: bool = False,
 ) -> None: ...
+def connections(character: Character, path: str, *, details: bool = False) -> dict[str, Any]: ...
+def edit_connection(
+    character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
+) -> Edit: ...
 def annotate(character: Character, source: str | None = None, rest: bool = True) -> Edit: ...
 def sources() -> dict[str, Any]: ...
 def part_path(name: str) -> str: ...
@@ -592,10 +596,6 @@ def body_proportion(
 def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> Edit: ...
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
-def muscle_connections(character: Character, path: str, *, details: bool = False) -> dict[str, Any]: ...
-def muscle_connection(
-    character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
-) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def triage(
     character: Character,

@@ -81,6 +81,7 @@ pub struct Replay {
     /// Coupled steps that cannot safely keep one member's output explain how to constrain the whole edit.
     pub freeze_error: Option<&'static str>,
     pub membership: Option<Membership>,
+    pub(crate) connections: Option<crate::core::connections::Adapter>,
     /// The op reads geometry only, never its supports' recipes.
     pub geometry_reads: bool,
     /// The step makes the part whatever it found, so nothing below it needs to run.
@@ -104,6 +105,7 @@ impl Replay {
             handles_freeze: false,
             freeze_error: None,
             membership: None,
+            connections: None,
             geometry_reads: false,
             start: false,
             undo: None,

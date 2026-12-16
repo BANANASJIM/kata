@@ -23,6 +23,7 @@ kata-hair = { path = "crates/kata-hair" }
 kata-garment = { path = "crates/kata-garment" }
 kata-face = { path = "crates/kata-face" }
 kata-anatomy = { path = "crates/kata-anatomy" }
+kata-connections = { path = "crates/kata-connections" }
 kata-check = { path = "crates/kata-check" }
 kata-conform = { path = "crates/kata-conform" }
 kata-view = { path = "crates/kata-view" }

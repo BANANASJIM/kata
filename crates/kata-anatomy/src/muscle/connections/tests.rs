@@ -1,4 +1,4 @@
-use super::{Binding, Connections, Mesh, Rows, Value, json};
+use super::{Binding, Connections, Mesh, Rows, json};
 use crate::muscle::{Shape, follow::Settings};
 use glam::Vec3;
 use serde::Deserialize;
@@ -52,31 +52,36 @@ fn release_keeps_the_rotated_offset_and_allows_the_other_end_to_move() -> Result
     let mut turned = lower;
     turned.positions = [[-1., 1., -0.1], [1., 1., -0.1], [0., -1., -0.1]].into();
     let (before, _) = shape.edit(&mesh, [&turned, &upper], &bindings, &rows)?;
-    let mut links = Connections::load(&json!(bindings))?;
-    links.change(
-        &json!({"id":"origin","detach":true}),
-        &mesh,
-        &before,
-        &rows,
-        &params,
-        |_| Ok(&turned),
-    )?;
-    let opened = Connections::load(&json!(links))?;
+    let mut links = super::load(&json!(bindings))?;
+    assert!(
+        links.change(&json!({"id":"origin","detach":true}), &mesh, &before, &rows, |_| {
+            Err("detached support was read".into())
+        })?
+    );
+    super::release(&mut links, &json!({"shape":params}), &mesh, &before, &rows, &|name| {
+        if name == "b" {
+            Ok(&upper)
+        } else {
+            Err("detached support was read".into())
+        }
+    })?;
+    let opened = super::load(&json!(links))?;
     let evaluate = |support: &Mesh| {
-        opened
-            .shape(&shape, &mesh, &rows, |name| {
-                if name == "b" {
-                    Ok(support)
-                } else {
-                    Err("released support was read".into())
-                }
-            })
-            .map(|(out, _)| out.positions)
+        super::shape(&opened, &shape, &mesh, &rows, |name| {
+            if name == "b" {
+                Ok(support)
+            } else {
+                Err("released support was read".into())
+            }
+        })
+        .map(|(out, _)| out.positions)
     };
-    assert_eq!(evaluate(&upper)?, before.positions);
-    let moved = evaluate(&plate(2.25))?;
-    assert_eq!(&moved[..2], &before.positions[..2]);
-    assert!(Vec3::from(moved[4]).abs_diff_eq(Vec3::new(-0.2, 2.25, 0.), 1e-6));
+    for dy in [0., 0.25] {
+        let moved = evaluate(&plate(2. + dy))?;
+        for (&actual, &was) in moved.iter().zip(before.positions.iter()) {
+            assert!(Vec3::from(actual).abs_diff_eq(Vec3::from(was) + Vec3::Y * dy, 1e-6));
+        }
+    }
     Ok(())
 }
 
@@ -90,23 +95,26 @@ fn paused_sheet_uses_the_last_strained_triangle_without_reading_it() -> Result<(
     strained.positions = [[-1.4, 0., -1.], [1., 0.2, -1.], [0., 0., 1.]].into();
     let (before, _) = settings.edit(&mesh, &[&strained], &links, &rows)?;
     assert_ne!(before.positions, mesh.positions);
-    let mut state = Connections::load(&json!(links))?;
-    state.change(
-        &json!({"id":"patch0","paused":true}),
-        &mesh,
-        &before,
-        &rows,
-        &Value::Null,
-        |_| Ok(&strained),
-    )?;
+    let mut state = super::load(&json!(links))?;
+    state.change(&json!({"id":"patch0","paused":true}), &mesh, &before, &rows, |_| {
+        Ok(&strained)
+    })?;
     let mut opened = Connections::load(&json!(state))?;
     let no_read = |_: &str| Err("inactive support was read".to_owned());
-    let (after, notes) = opened.attach(&settings, &mesh, &rows, no_read)?;
+    let (after, notes) = super::attach(&opened, &settings, &mesh, &rows, no_read)?;
     assert_eq!(after.positions, before.positions);
     assert_eq!(notes["unbound_component_ids"], json!([11]));
-    opened.change(&json!({"detach":true}), &mesh, &after, &rows, &Value::Null, no_read)?;
+    opened.change(&json!({"detach":true}), &mesh, &after, &rows, no_read)?;
+    super::release(
+        &mut opened,
+        &json!({"settings":settings}),
+        &mesh,
+        &after,
+        &rows,
+        &no_read,
+    )?;
     settings.fixed.push(11);
-    let (fixed, _) = opened.attach(&settings, &mesh, &rows, no_read)?;
+    let (fixed, _) = super::attach(&opened, &settings, &mesh, &rows, no_read)?;
     assert_eq!(Vec3::from(fixed.positions[0]), Vec3::from(mesh.positions[0]));
     Ok(())
 }

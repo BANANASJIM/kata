@@ -1,5 +1,5 @@
 //! Surface samples stay on the captured triangle even if another face becomes nearer.
-use super::{Patch, corners};
+use crate::{Patch, pin::corners};
 use glam::{DMat3, Vec3};
 use kata_kernel::{field::Similarity, surface};
 use kata_lib::project::Projector;
@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Deserialize, Serialize)]
-pub(in crate::muscle) struct Sample {
+pub struct Sample {
     pub anchor: Anchor,
     pub keys: [u64; 3],
-    rest: [[f32; 3]; 3],
+    pub rest: [[f32; 3]; 3],
     pub distance: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shift: Option<[f32; 3]>,
@@ -61,7 +61,7 @@ fn triangle(support: &Mesh, anchor: Anchor) -> [[f32; 3]; 3] {
 }
 
 impl Patch {
-    pub(in crate::muscle) fn samples(&self, support: &Mesh, positions: &[[f32; 3]]) -> Result<Vec<Sample>, String> {
+    pub(crate) fn samples(&self, support: &Mesh, positions: &[[f32; 3]]) -> Result<Vec<Sample>, String> {
         let keys = support.point_keys();
         let anchors = match (&self.support_ids, &self.bary) {
             (None, None) => {
@@ -91,15 +91,15 @@ impl Patch {
 }
 
 impl Sample {
-    pub(in crate::muscle) const fn face(&self) -> u32 {
+    pub(crate) const fn face(&self) -> u32 {
         self.anchor.face
     }
 
-    pub(in crate::muscle) fn distance(&self) -> f64 {
+    pub(crate) fn distance(&self) -> f64 {
         f64::from(self.distance)
     }
 
-    pub(in crate::muscle) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
+    pub(crate) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
         if corners(support, keys, self.anchor)? != self.keys {
             return Err(format!("attachment face {} changed topology", self.anchor.face));
         }
@@ -115,7 +115,7 @@ impl Sample {
     }
 
     // Move the barycentric foot exactly. Only the offset follows the local similarity.
-    pub(in crate::muscle) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<(Vec3, DMat3), String> {
+    pub(crate) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<(Vec3, DMat3), String> {
         let base = Vec3::from(self.shift.unwrap_or_default());
         if samples.iter().all(|(_, d)| *d == Vec3::ZERO) {
             return Ok((base, DMat3::ZERO));

@@ -1,10 +1,11 @@
 mod attach;
-pub(super) mod connections;
+use crate::core::connections;
 use crate::recipe::edit::rows_by_id;
 use crate::recipe::replay::{Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
 pub use attach::{ATTACH, ATTACH_REPLAY, run_attach};
+use kata_anatomy::muscle::connections as bindings;
 use kata_anatomy::muscle::{Binding, Profile, Shape};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ pub const SPEC: OpSpec = op(
     "Shape one rest muscle. Each patch follows its named bone triangle and rotated local offset. \
      receipt.muscle gives per-end point_ids, center_m and offset_m (median, p95, max at binding), \
      width_axis, depth_axis, peak_move_m and signed volume_ratio (null on open meshes). \
-     Inspect collisions separately. Bind once. Use muscle_connections and muscle_connection to change links. To change only width, revise \
+     Inspect collisions separately. Bind once. Use connections and edit_connection to change links. To change only width, revise \
      the saved step with {'shape': {'width_scale': scale}}. Replay notes give the updated measurements.",
     &[
         CHARACTER,
@@ -81,7 +82,22 @@ fn rebuild_profile(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<
     })
 }
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(connections::reads);
+const ADAPTER: connections::Adapter = connections::Adapter {
+    load: bindings::load,
+    release: bindings::release,
+};
+
+pub const REPLAY: Replay = Replay {
+    connections: Some(ADAPTER),
+    ..Replay::new(SPEC.name, rebuild).reads(|step| {
+        if step.stash.is_object() {
+            return connections::reads(step);
+        }
+        let mut paths = crate::recipe::replay::named(step, "/shape/origin/bone");
+        paths.extend(crate::recipe::replay::named(step, "/shape/insertion/bone"));
+        paths
+    })
+};
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     if let Some(name) = step
@@ -97,7 +113,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let source = &tree.parts[path];
     let rows = rows_by_id(source);
     let (mesh, notes) = if let Some(saved) = connections::resolved(step)? {
-        saved.shape(&shape, source, &rows, |s| connections::support(tree, path, s))
+        bindings::shape(&saved, &shape, source, &rows, |s| connections::support(tree, path, s))
     } else {
         let bindings = typed("muscle bindings", &step.stash)?;
         let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
@@ -116,7 +132,8 @@ fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     for (i, step) in mesh.recipe.iter().enumerate() {
         if step.op == ATTACH.name {
             return Err(input(format!(
-                "{path} already has muscle_attach. Use kata.muscle_connection to edit its connections. Shape the muscle before binding."
+                "{path} already has {}. Use kata.edit_connection to edit its connections. Shape the muscle before binding.",
+                step.op
             )));
         }
         let name = if step.op == SPEC.name {
@@ -151,6 +168,13 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
     let path = args.str("path")?;
     let key = parse(path)?;
     let mesh = unshaped(tree, path)?;
+    if let Some(step) = mesh.step(connections::EDIT.name)
+        && step.params["connections"] != json!([])
+    {
+        return Err(input(
+            "Use kata.edit_connection to release the current connections before binding new ends.",
+        ));
+    }
     let raw: Value = args.json("shape")?;
     let shape: Shape = typed("shape", &raw)?;
     let mut bindings = Vec::new();

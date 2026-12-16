@@ -25,7 +25,7 @@ def linked(first: str) -> kata.Character:
 
 
 def connections(ch: kata.Character) -> dict[str, dict[str, Any]]:
-    return {row["id"]: row for row in kata.muscle_connections(ch, "muscle", details=True)["connections"]}
+    return {row["id"]: row for row in kata.connections(ch, "muscle", details=True)["connections"]}
 
 
 def target(ch: kata.Character, name: str) -> dict[str, Any]:
@@ -40,7 +40,7 @@ def target(ch: kata.Character, name: str) -> dict[str, Any]:
 @pytest.mark.parametrize("first", ["origin", "patch0"])
 def test_split_keeps_support_samples_and_controls_after_motion(first: str, tmp_path: Path) -> None:
     body = linked(first)
-    [row] = kata.muscle_connections(body, "lower")["connections"]
+    [row] = kata.connections(body, "lower")["connections"]
     assert row["path"] == "muscle"
     assert row["id"] == first
     assert row["count"] == 4
@@ -49,7 +49,7 @@ def test_split_keeps_support_samples_and_controls_after_motion(first: str, tmp_p
     shifted = kata.deform(body, displacements={"lower": [[0.1, 0.125, 0]] * 3})
     moved = reload(shifted, tmp_path)
     before = connections(moved)
-    split = kata.muscle_connection(moved, row["path"], {"id": first, "split": "front", "point_ids": [41, 42]})
+    split = kata.edit_connection(moved, row["path"], {"id": first, "split": "front", "point_ids": [41, 42]})
     np.testing.assert_array_equal(split.part("muscle").positions, moved.part("muscle").positions)
     after = connections(split)
     assert after["front"]["point_ids"] == [41, 42]
@@ -70,16 +70,16 @@ def test_move_one_patch_with_a_later_hand_edit_and_restore_only_that_patch(first
     edited = part.positions.copy()
     edited[5, 0] += 0.03
     loaded = reload(body.with_part("muscle", part.replace(positions=edited)), tmp_path)
-    split = kata.muscle_connection(loaded, "muscle", {"id": first, "split": "front", "point_ids": [41, 42]})
+    split = kata.edit_connection(loaded, "muscle", {"id": first, "split": "front", "point_ids": [41, 42]})
     initial = connections(split)
-    detached = kata.muscle_connection(split, "muscle", {"id": "front", "detach": True})
+    detached = kata.edit_connection(split, "muscle", {"id": "front", "detach": True})
     assert connections(detached) == {key: row for key, row in initial.items() if key != "front"}
-    assert kata.muscle_connections(detached, "muscle")["detached"] == ["front"]
+    assert kata.connections(detached, "muscle")["detached"] == ["front"]
     change = target(body, "front")
-    preview = kata.muscle_connection(detached, "muscle", change, dry_run="exact")
+    preview = kata.edit_connection(detached, "muscle", change, dry_run="exact")
     assert preview.receipt["mode"] == "exact"
     assert not kata.diff(detached, preview).changed
-    moved = kata.muscle_connection(detached, "muscle", change)
+    moved = kata.edit_connection(detached, "muscle", change)
     assert preview.receipt["replay"] == moved.receipt["replay"]
     assert moved.receipt["orphans"] == 0
     assert moved.receipt["replay"]["rebuilt"][-1].startswith("muscle:edit#")
@@ -95,11 +95,11 @@ def test_move_one_patch_with_a_later_hand_edit_and_restore_only_that_patch(first
     opened = reload(moved, tmp_path)
     lifted = kata.deform(opened, displacements={"spare": [[0, 0.25, 0]] * 3})
     np.testing.assert_allclose(lifted.part("muscle").positions[:2], xyz[:2] + np.array([0, 0.25, 0]), atol=1e-6)
-    other = kata.muscle_connection(lifted, "muscle", {"id": first, "support": "upper"})
-    restored = kata.muscle_connection(other, "muscle", {"id": "front", "restore": True})
+    other = kata.edit_connection(lifted, "muscle", {"id": first, "support": "upper"})
+    restored = kata.edit_connection(other, "muscle", {"id": "front", "restore": True})
     assert connections(restored)[first] == connections(other)[first]
     assert connections(restored)["front"] == initial["front"]
-    reset = kata.muscle_connection(restored, "muscle", {"id": first, "restore": True})
+    reset = kata.edit_connection(restored, "muscle", {"id": first, "restore": True})
     np.testing.assert_allclose(reset.part("muscle").positions, edited, atol=1e-6)
 
 
@@ -107,15 +107,15 @@ def test_move_one_patch_with_a_later_hand_edit_and_restore_only_that_patch(first
 def test_pause_is_queryable_and_detach_all_survives_reopening(first: str, tmp_path: Path) -> None:
     linked_body = linked(first)
     body = kata.deform(linked_body, displacements={"lower": [[0, 0.125, 0]] * 3})
-    paused = kata.muscle_connection(body, "muscle", {"id": first, "paused": True})
-    assert kata.muscle_connections(paused, "lower")["connections"][0]["paused"]
+    paused = kata.edit_connection(body, "muscle", {"id": first, "paused": True})
+    assert kata.connections(paused, "lower")["connections"][0]["paused"]
     assert not kata.recipe(paused, "lower")["read_by"]
     moved = kata.deform(reload(paused, tmp_path), displacements={"lower": [[0, 0.25, 0]] * 3})
     assert not moved.receipt["replay"]["rebuilt"]
     np.testing.assert_array_equal(moved.part("muscle").positions, body.part("muscle").positions)
-    resumed = kata.muscle_connection(moved, "muscle", {"id": first, "paused": False})
+    resumed = kata.edit_connection(moved, "muscle", {"id": first, "paused": False})
     np.testing.assert_allclose(resumed.part("muscle").positions[:4, 1], 0.375)
-    released = kata.muscle_connection(resumed, "muscle", {"detach": True})
+    released = kata.edit_connection(resumed, "muscle", {"detach": True})
     assert released.receipt["now"] == []
     file = tmp_path / "empty.kata"
     released.save(file)
@@ -130,7 +130,7 @@ def test_pause_is_queryable_and_detach_all_survives_reopening(first: str, tmp_pa
     wide = kata.revise(still, "muscle", shape_step, controls)
     assert wide.part("muscle").positions[5, 0] > empty.part("muscle").positions[5, 0]
     assert not connections(wide)
-    new = kata.muscle_connection(wide, "muscle", {"id": "side", "support": "spare", "point_ids": [45]})
+    new = kata.edit_connection(wide, "muscle", {"id": "side", "support": "spare", "point_ids": [45]})
     assert list(connections(new)) == ["side"]
     np.testing.assert_allclose(new.part("muscle").positions[4], wide.part("muscle").positions[4], atol=1e-6)
     followed = kata.deform(new, displacements={"spare": [[0, 0.125, 0]] * 3})
@@ -143,9 +143,9 @@ def test_only_remaining_reader_follows_a_shared_tendon() -> None:
     ch = ch.with_part("second", ch.part("muscle")).with_part("tendon", ch.part("lower"))
     first = kata.muscle_attach(ch, "muscle", pins("tendon", 41))
     both = kata.muscle_attach(first, "second", pins("tendon", 41))
-    readers = {row["path"]: row["id"] for row in kata.muscle_connections(both, "tendon")["connections"]}
+    readers = {row["path"]: row["id"] for row in kata.connections(both, "tendon")["connections"]}
     assert set(readers) == {"muscle", "second"}
-    changed = kata.muscle_connection(both, "second", {"id": readers["second"], "support": "upper"})
+    changed = kata.edit_connection(both, "second", {"id": readers["second"], "support": "upper"})
     assert kata.recipe(changed, "tendon")["read_by"] == ["muscle"]
     assert not any(path.startswith("muscle/") for path in changed.receipt["diff"]["changed"])
     moved = kata.deform(changed, displacements={"tendon": [[0, 0.25, 0]] * 3})
@@ -157,26 +157,26 @@ def test_only_remaining_reader_follows_a_shared_tendon() -> None:
 def test_keep_offset_and_invalid_changes(first: str) -> None:
     ch = linked(first)
     change = target(ch, first) | {"point_ids": [41, 42], "keep_offset": True}
-    changed = kata.muscle_connection(ch, "muscle", change)
+    changed = kata.edit_connection(ch, "muscle", change)
     np.testing.assert_allclose(changed.part("muscle").positions, ch.part("muscle").positions, atol=1e-6)
     assert connections(changed)[first]["point_ids"] == [41, 42]
     assert not kata.recipe(changed, "lower")["read_by"]
     with pytest.raises(kata.KataError, match="itself"):
-        kata.muscle_connection(changed, "muscle", {"id": first, "support": "muscle"})
+        kata.edit_connection(changed, "muscle", {"id": first, "support": "muscle"})
     with pytest.raises(kata.KataError, match="triangle"):
-        kata.muscle_connection(changed, "muscle", change | {"support_ids": [[2, 2, 2]] * 2})
+        kata.edit_connection(changed, "muscle", change | {"support_ids": [[2, 2, 2]] * 2})
     with pytest.raises(kata.KataError, match="41"):
-        kata.muscle_connection(changed, "muscle", {"id": "new", "point_ids": [41], "support": "lower"})
+        kata.edit_connection(changed, "muscle", {"id": "new", "point_ids": [41], "support": "lower"})
     step = kata.recipe(changed, "muscle")["steps"][-1]["step"]
-    with pytest.raises(kata.KataError, match="muscle_connection"):
+    with pytest.raises(kata.KataError, match="edit_connection"):
         kata.revise(changed, "muscle", step, {"connections": []})
 
 
 def test_detached_belly_points_are_still_shapable(tmp_path: Path) -> None:
-    empty = kata.muscle_connection(linked("origin"), "muscle", {"detach": True})
+    empty = kata.edit_connection(linked("origin"), "muscle", {"detach": True})
     side = {"id": "middle", "support": "lower", "point_ids": [45, 46, 47, 48]}
-    attached = kata.muscle_connection(empty, "muscle", side)
-    detached = kata.muscle_connection(attached, "muscle", {"detach": True})
+    attached = kata.edit_connection(empty, "muscle", side)
+    detached = kata.edit_connection(attached, "muscle", {"detach": True})
     reopened = reload(detached, tmp_path)
     width = {"shape": {"width_scale": 1.2}}
     wide = kata.revise(reopened, "muscle", "muscle_shape#1", width)
@@ -186,11 +186,11 @@ def test_detached_belly_points_are_still_shapable(tmp_path: Path) -> None:
 def test_invalid_selection_cannot_release_other_connections() -> None:
     ch = linked("origin")
     with pytest.raises(kata.KataError, match=r"id|null"):
-        kata.muscle_connection(ch, "muscle", {"id": None, "detach": True})
+        kata.edit_connection(ch, "muscle", {"id": None, "detach": True})
     with pytest.raises(kata.KataError, match="conflicting"):
-        kata.muscle_connection(ch, "muscle", {"id": "origin", "detach": True, "paused": True})
+        kata.edit_connection(ch, "muscle", {"id": "origin", "detach": True, "paused": True})
     with pytest.raises(kata.KataError, match="subset"):
-        kata.muscle_connection(ch, "muscle", {"id": "origin", "split": "other", "point_ids": [41, 49]})
+        kata.edit_connection(ch, "muscle", {"id": "origin", "split": "other", "point_ids": [41, 49]})
 
 
 def test_query_reports_changed_triangle_and_rebinding_rejects_cycles() -> None:
@@ -202,16 +202,16 @@ def test_query_reports_changed_triangle_and_rebinding_rejects_cycles() -> None:
     assert "problem" not in stale["origin"]
     second = kata.muscle_attach(ch, "spare", pins("muscle", int(ch.part("spare").point_ids[0])))
     with pytest.raises(kata.KataError, match="cycle"):
-        kata.muscle_connection(second, "muscle", {"id": "origin", "support": "spare"})
+        kata.edit_connection(second, "muscle", {"id": "origin", "support": "spare"})
 
 
 @pytest.mark.parametrize("first", ["origin", "patch0"])
 def test_specified_gap_rotates_with_the_support_after_reopening(first: str, tmp_path: Path) -> None:
     ch = linked(first)
-    split = kata.muscle_connection(ch, "muscle", {"id": first, "split": "front", "point_ids": [41, 42]})
+    split = kata.edit_connection(ch, "muscle", {"id": first, "split": "front", "point_ids": [41, 42]})
     points = np.array([[-0.125, 0.127, -0.25], [0.376, 0.129, -0.252]])
     change = target(ch, "front") | {"positions_m": points.tolist()}
-    attached = kata.muscle_connection(split, "muscle", change)
+    attached = kata.edit_connection(split, "muscle", change)
     opened = reload(attached, tmp_path)
     record = connections(opened)["front"]
     np.testing.assert_allclose(record["positions_m"], points, atol=1e-6)
@@ -224,6 +224,47 @@ def test_specified_gap_rotates_with_the_support_after_reopening(first: str, tmp_
     np.testing.assert_allclose(moved.part("muscle").positions[:2], points @ rotation.T + shift, atol=1e-6)
     np.testing.assert_allclose(connections(moved)["front"]["targets_m"], feet @ rotation.T + shift, atol=1e-6)
     with pytest.raises(kata.KataError, match="positions_m"):
-        kata.muscle_connection(split, "muscle", change | {"positions_m": points[:1].tolist()})
+        kata.edit_connection(split, "muscle", change | {"positions_m": points[:1].tolist()})
     with pytest.raises(kata.KataError, match="keep_offset"):
-        kata.muscle_connection(split, "muscle", change | {"keep_offset": True})
+        kata.edit_connection(split, "muscle", change | {"keep_offset": True})
+
+
+@pytest.mark.parametrize("first", ["origin", "patch0"])
+def test_released_end_follows_remaining_support(first: str, tmp_path: Path) -> None:
+    body = linked(first)
+    released = kata.edit_connection(body, "muscle", {"id": first, "detach": True})
+    shifted = kata.deform(reload(released, tmp_path), displacements={"upper": [[0, 0.125, 0]] * 3})
+    np.testing.assert_allclose(
+        shifted.part("muscle").positions, body.part("muscle").positions + np.array([0, 0.125, 0]), atol=1e-6
+    )
+
+
+@pytest.mark.parametrize("first", ["origin", "patch0"])
+def test_remove_then_rebind_new_points_after_hand_edit(first: str, tmp_path: Path) -> None:
+    moved = kata.deform(linked(first), displacements={"lower": [[0, 0.125, 0]] * 3})
+    muscle = moved.part("muscle")
+    xyz = muscle.positions.copy()
+    xyz[5, 0] += 0.03
+    edited = moved.value.with_part("muscle", muscle.replace(positions=xyz))
+    missing = reload(edited.without_part("lower"), tmp_path)
+    assert connections(missing)[first]["paused"]
+    released = kata.edit_connection(missing, "muscle", {"detach": True})
+    reopened = reload(released.value.without_part("upper"), tmp_path)
+    np.testing.assert_allclose(reopened.part("muscle").positions, xyz, atol=1e-6)
+    new = kata.edit_connection(reopened, "muscle", {"id": first, "support": "spare", "point_ids": [45, 46]})
+    shifted = kata.deform(new, displacements={"spare": [[0, 0.125, 0]] * 3})
+    np.testing.assert_allclose(shifted.part("muscle").positions, xyz + np.array([0, 0.125, 0]), atol=1e-6)
+
+
+def test_release_on_plain_mesh_does_not_prevent_later_body_operations() -> None:
+    body = scene()
+    untouched = kata.edit_connection(body, "muscle", {"detach": True})
+    assert not kata.diff(untouched, body).changed
+    assert not untouched.receipt["replay"]["rebuilt"]
+    bound = kata.edit_connection(body, "muscle", {"id": "base", "support": "lower", "point_ids": [41]})
+    released = kata.edit_connection(bound, "muscle", {"detach": True})
+    profiled = kata.muscle_profile(released, "muscle", PROFILE)
+    attached = kata.muscle_attach(profiled, "muscle", pins("upper", 49))
+    assert list(connections(attached)) == ["patch0"]
+    shaped = kata.muscle_shape(released, "muscle", shape())
+    assert set(connections(shaped)) == {"origin", "insertion"}

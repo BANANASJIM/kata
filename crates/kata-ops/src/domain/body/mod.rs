@@ -97,8 +97,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(muscle::SPEC, muscle::run_muscle),
         crate::Op::new(muscle::PROFILE, muscle::run_profile),
         crate::Op::new(muscle::ATTACH, muscle::run_attach),
-        crate::Op::new(muscle::connections::QUERY, muscle::connections::run_query),
-        crate::Op::new(muscle::connections::EDIT, muscle::connections::run_edit),
         crate::Op::new(cover::SPEC, cover::run_cover),
     ],
 };

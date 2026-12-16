@@ -2,10 +2,8 @@
 use super::{bell, check_rest, unit_scale};
 use crate::registration::kernel;
 use glam::{DVec2, DVec3, Vec3};
-use kata_kernel::{
-    field::{displace_mesh, referenced},
-    least_squares,
-};
+use kata_connections::{components, labels};
+use kata_kernel::{field::displace_mesh, least_squares};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,34 +21,6 @@ pub struct Profile {
     depth_scale: f64,
     #[serde(default)]
     guide_m: [f64; 3],
-}
-
-// Split seam rows with the same ID share a vertex. Coincident points with different IDs
-// can belong to separate shells.
-pub(super) fn components(mesh: &Mesh, twins: &[u32]) -> Vec<Vec<usize>> {
-    let mut neighbors = vec![Vec::new(); twins.len()];
-    for face in mesh.indices.iter() {
-        let [a, b, c] = face.map(|i| twins[i as usize] as usize);
-        neighbors[a].push(b);
-        neighbors[b].push(c);
-        neighbors[c].push(a);
-    }
-    let mut shells = Vec::new();
-    for seed in 0..neighbors.len() {
-        if neighbors[seed].is_empty() {
-            continue;
-        }
-        let mut rows = Vec::new();
-        let mut stack = vec![seed];
-        while let Some(i) = stack.pop() {
-            if !neighbors[i].is_empty() {
-                rows.push(i);
-                stack.append(&mut neighbors[i]);
-            }
-        }
-        shells.push(rows);
-    }
-    shells
 }
 
 // Remove the quadratic trend of each transverse coordinate before scaling.
@@ -131,40 +101,6 @@ impl Profile {
         Ok(free)
     }
 
-    pub(super) fn labels(
-        fixed_ids: &[u64],
-        mesh: &Mesh,
-        lookup: &HashMap<u64, Vec<usize>>,
-    ) -> Result<(Vec<u32>, Vec<bool>), String> {
-        let used = referenced(mesh);
-        let mut twins = vec![0; mesh.positions.len()];
-        for (id, rows) in lookup {
-            let first = rows.iter().copied().find(|&i| used[i]).unwrap_or(rows[0]);
-            for &i in rows {
-                if used[i] && Vec3::from(mesh.positions[i]) != Vec3::from(mesh.positions[first]) {
-                    return Err(format!("separated seam rows for muscle point ID {id}"));
-                }
-                twins[i] = u32::try_from(first).map_err(|e| e.to_string())?;
-            }
-        }
-        let mut fixed = vec![false; twins.len()];
-        for id in fixed_ids {
-            let rows = lookup.get(id).ok_or_else(|| {
-                format!("no muscle point ID {id}. Select fixed IDs from character.part(path).point_ids")
-            })?;
-            let first = twins[rows[0]] as usize;
-            if !used[first] {
-                return Err(format!(
-                    "fixed muscle point ID {id} is unused. Select points on the surface"
-                ));
-            }
-            if std::mem::replace(&mut fixed[first], true) {
-                return Err(format!("repeated fixed muscle point ID {id}. Use distinct IDs"));
-            }
-        }
-        Ok((twins, fixed))
-    }
-
     pub fn edit(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Mesh, Value), String> {
         check_rest(mesh, self.width_scale, self.depth_scale)?;
         let axis = DVec3::from(self.long_axis)
@@ -179,7 +115,7 @@ impl Profile {
         }
         let normal = cross.normalize();
         let across = normal.cross(axis);
-        let (twins, fixed) = Self::labels(&self.fixed, mesh, lookup)?;
+        let (twins, fixed) = labels(&self.fixed, mesh, lookup)?;
         let ids = mesh.point_keys();
         let shells = components(mesh, &twins);
         let mut shifts = vec![Vec3::ZERO; twins.len()];

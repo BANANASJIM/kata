@@ -1,13 +1,13 @@
 //! Local muscle profiles, two-ended shaping and independently driven surface patches.
 mod attachment;
 pub mod connections;
-mod field;
 pub mod follow;
 mod profile;
 use crate::structure::{spread, volume};
 pub use attachment::Binding;
 use attachment::Motion;
 use glam::{DMat3, DVec3, Vec3};
+use kata_connections::{Field, Placement, components};
 use kata_kernel::field::{displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
@@ -80,7 +80,7 @@ const fn unit_scale() -> f64 {
 }
 
 const REBIND: &str =
-    "changed attachment selection requires a new muscle binding. Use muscle_connection to edit the selected patch.";
+    "changed attachment selection requires a new muscle binding. Use edit_connection to edit the selected patch.";
 
 fn check_rest(mesh: &Mesh, width: f64, depth: f64) -> Result<(), String> {
     if !(width > 0. && depth > 0. && width.is_finite() && depth.is_finite()) {
@@ -95,7 +95,6 @@ fn check_rest(mesh: &Mesh, width: f64, depth: f64) -> Result<(), String> {
 struct Taper {
     points: Vec<DVec3>,
     twins: Vec<u32>,
-    centers: [DVec3; 2],
     across: DVec3,
     normal: DVec3,
     local: Vec<DVec3>,
@@ -117,7 +116,7 @@ impl Shape {
         let mut placements = HashMap::new();
         bindings[0].placements(&self.origin, bones[0], &mut placements)?;
         bindings[1].placements(&self.insertion, bones[1], &mut placements)?;
-        self.deform(mesh, lookup, placements)
+        self.deform(mesh, lookup, placements, None)
     }
 
     fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<Taper, String> {
@@ -166,7 +165,6 @@ impl Shape {
         Ok(Taper {
             points,
             twins,
-            centers: [a, b],
             across,
             normal,
             local,
@@ -177,23 +175,23 @@ impl Shape {
         &self,
         mesh: &Mesh,
         lookup: &HashMap<u64, Vec<usize>>,
-        mut placements: HashMap<u64, attachment::Placement>,
+        mut placements: HashMap<u64, Placement>,
+        saved: Option<&kata_connections::Connections>,
     ) -> Result<(Mesh, Value), String> {
         let Taper {
             points,
             twins,
-            centers,
             across,
             normal,
-            local,
+            mut local,
         } = self.taper(mesh, lookup)?;
         let mut pins = vec![None; mesh.positions.len()];
-        let a = self.origin.follow(&mut placements, mesh, lookup, &mut pins, &local)?;
-        let b = self
-            .insertion
-            .follow(&mut placements, mesh, lookup, &mut pins, &local)?;
+        let a = self.origin.follow(&mut placements, mesh, lookup, &mut pins)?;
+        let b = self.insertion.follow(&mut placements, mesh, lookup, &mut pins)?;
+        let mut extra_frames = DMat3::ZERO;
         for (id, placement) in placements {
-            attachment::constrain(mesh, lookup, &mut pins, id, placement, &local)?;
+            extra_frames += DMat3::from_cols_array_2d(&placement.rotation);
+            attachment::constrain(mesh, lookup, &mut pins, id, placement)?;
         }
         // The geodesic graph welds coincident positions even when their
         // stable IDs differ. A selected copy constrains its representative.
@@ -205,33 +203,52 @@ impl Shape {
             }
         }
         let mut shifts = vec![Vec3::ZERO; mesh.positions.len()];
-        let prior = DMat3::from_quat(a.rotation.slerp(b.rotation, 0.5)) - DMat3::IDENTITY;
-        for rows in profile::components(mesh, &twins) {
+        let ids = mesh.point_keys();
+        if let Some(saved) = saved {
+            for (edit, id) in local.iter_mut().zip(ids.iter()) {
+                *edit += saved.baseline(*id).as_dvec3();
+            }
+        }
+        let rotation = match (a.offsets.is_empty(), b.offsets.is_empty()) {
+            (false, false) => a.rotation.slerp(b.rotation, 0.5),
+            (false, true) => a.rotation,
+            (true, false) => b.rotation,
+            (true, true) => glam::DQuat::from_mat3(&kata_kernel::field::polar_rotation(extra_frames)).normalize(),
+        };
+        let prior = DMat3::from_quat(rotation) - DMat3::IDENTITY;
+        for rows in components(mesh, &twins) {
             // Added pins may lie on the shaped belly, where the local edit is nonzero.
             let sites = rows
                 .iter()
                 .filter_map(|&i| pins[i].map(|d| (points[i] + local[i], d - local[i])));
-            let field = field::Field::new(sites, prior);
+            let field = Field::new(sites, prior);
             for i in rows {
                 let delta = pins[i].unwrap_or_else(|| {
                     let edit = local[i];
                     edit + field.shift(points[i] + edit)
                 });
-                if !delta.as_vec3().is_finite() {
+                shifts[i] = delta.as_vec3();
+                if pins[i].is_none()
+                    && let Some(&offset) = saved.and_then(|c| c.offsets().get(&ids[i]))
+                {
+                    shifts[i] += Vec3::from(offset);
+                }
+                if !shifts[i].is_finite() {
                     return Err("non-finite muscle displacement".into());
                 }
-                shifts[i] = delta.as_vec3();
             }
         }
         let out = displace_mesh(mesh, &|i, _| shifts[twins[i] as usize]).unwrap_or_else(|| mesh.clone());
         let after: Vec<_> = out.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
-        let end = |r: &Region, e: &Motion, center: DVec3| {
+        let end = |r: &Region, e: &Motion| {
+            let n = f64::from(u32::try_from(r.point_ids.len()).expect("mesh indices fit u32"));
+            let center = r.point_ids.iter().map(|id| after[lookup[id][0]]).sum::<DVec3>() / n;
             json!({
                 "bone":r.bone,
                 "count":r.point_ids.len(),
                 "point_ids":r.point_ids,
                 "offset_m":spread(e.offsets.clone()),
-                "center_m":(center+e.shift).to_array()
+                "center_m":center.to_array()
             })
         };
         let volume_ratio = if kata_lib::mesh::boundary_loops(&mesh.positions, &mesh.indices).is_empty() {
@@ -240,7 +257,7 @@ impl Shape {
             None
         };
         let notes = json!({
-            "origin":end(&self.origin,&a,centers[0]), "insertion":end(&self.insertion,&b,centers[1]),
+            "origin":end(&self.origin,&a), "insertion":end(&self.insertion,&b),
             "width_scale":self.width_scale,"depth_scale":self.depth_scale,"guide_m":self.guide_m,
             "width_axis":across.to_array(), "depth_axis":normal.to_array(),
             "volume_ratio":volume_ratio,"peak_move_m":shifts.iter().map(|d|d.length()).fold(0_f32,f32::max)});

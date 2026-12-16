@@ -1,5 +1,5 @@
-use super::{Capture, Connections, Group, Layout, Patch, Pin, Pose, Rows, Site, Source, State};
-use crate::muscle::{Shape, follow::selected_rows};
+use super::{Capture, Connections, Group, Patch, Pin, Rows, Site, Source, State, Transfer};
+use crate::follow::selected_rows;
 use glam::Vec3;
 use kata_kernel::{field::referenced, surface};
 use kata_model::Mesh;
@@ -68,21 +68,47 @@ impl Target {
 fn selection(ids: &[u64]) -> Result<HashSet<u64>, String> {
     let set: HashSet<_> = ids.iter().copied().collect();
     if ids.is_empty() || set.len() != ids.len() {
-        return Err("select one or more distinct muscle point IDs".into());
+        return Err("select one or more distinct driven point IDs".into());
     }
     Ok(set)
 }
 
 impl Connections {
+    /// Release the last patch on a shell before redirecting it, so its
+    /// entire current shape becomes the reference for the new support.
+    pub fn prepare_rebind(&mut self, change: &Value, input: &Mesh, lookup: &Rows) -> Result<bool, String> {
+        let Some(id) = change.get("id").and_then(Value::as_str) else {
+            return Ok(false);
+        };
+        if change.get("support").is_none() {
+            return Ok(false);
+        }
+        let Some(i) = self
+            .groups
+            .iter()
+            .position(|g| g.id == id && g.state != State::Detached)
+        else {
+            return Ok(false);
+        };
+        let pinned = self.pinned(Some(id));
+        let free = self.free_ids(input, lookup, &pinned)?;
+        if !self.groups[i].point_ids.iter().any(|key| free.contains(key)) {
+            return Ok(false);
+        }
+        self.stop(i, State::Detached, &|_| unreachable!("detaching never reads a support"))?;
+        self.offsets.clear();
+        Ok(true)
+    }
+
+    /// Returns whether to retain the current shape when evaluating the new selection.
     pub fn change<'a>(
         &mut self,
         change: &Value,
         input: &Mesh,
         output: &Mesh,
         lookup: &Rows,
-        shape: &Value,
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         if change
             .as_object()
             .is_some_and(|fields| fields.values().any(Value::is_null))
@@ -90,8 +116,13 @@ impl Connections {
             return Err("omit unused connection fields instead of supplying null".into());
         }
         let edit = Change::deserialize(change).map_err(|_| {
-            "unknown or conflicting muscle connection fields. Supply id and one of split, paused, restore, support or detach. Use detach alone to disconnect all"
+            "unknown or conflicting connection fields. Supply id and one of split, paused, restore, support or detach. Use detach alone to disconnect all"
         })?;
+        let retain = match &edit {
+            Change::Detach { .. } => true,
+            Change::Bind(target) => target.bary.is_none() || target.keep_offset,
+            _ => false,
+        };
         match edit {
             Change::Split { id, split, point_ids } => self.split(&id, split, point_ids),
             Change::Pause { id, paused } => {
@@ -124,38 +155,16 @@ impl Connections {
             Change::Detach { .. } | Change::Restore { .. } => Err("use detach: true or restore: true".into()),
             Change::Bind(target) => self.bind(target, input, output, lookup, &resolve),
         }?;
-        self.release_belly(shape, input, lookup)
+        if retain {
+            self.offsets.clear();
+        }
+        Ok(retain)
     }
 
-    // A released interior point keeps its last displacement relative to the belly.
-    // Later changes to width, depth and guide can still move the point.
-    fn release_belly(&mut self, shape: &Value, input: &Mesh, lookup: &Rows) -> Result<(), String> {
-        let Layout::Ends(ends) = &self.layout else {
-            return Ok(());
-        };
-        let linked: HashSet<_> = self
-            .groups
-            .iter()
-            .filter(|g| g.state != State::Detached)
-            .flat_map(|g| &g.point_ids)
-            .chain(ends.iter().flat_map(|e| &e.point_ids))
-            .collect();
-        let mut local = None;
-        for (id, site) in &mut self.sites {
-            if let Some(Pose::Pin(pin)) = &mut site.held
-                && pin.released.is_none()
-                && !linked.contains(id)
-            {
-                if local.is_none() {
-                    local = Some(
-                        Shape::deserialize(shape)
-                            .map_err(|e| e.to_string())?
-                            .taper(input, lookup)?
-                            .local,
-                    );
-                }
-                let row = lookup.get(id).ok_or_else(|| format!("missing muscle point {id}"))?[0];
-                pin.released = Some(local.as_ref().expect("computed profile")[row].to_array());
+    pub fn pause_support(&mut self, name: &str, mesh: &Mesh) -> Result<(), String> {
+        for i in 0..self.groups.len() {
+            if self.groups[i].support == name && self.groups[i].state == State::Active {
+                self.stop(i, State::Paused, &|_| Ok(mesh))?;
             }
         }
         Ok(())
@@ -165,11 +174,11 @@ impl Connections {
         self.groups
             .iter()
             .position(|g| g.id == id)
-            .ok_or_else(|| format!("unknown muscle connection {id}"))
+            .ok_or_else(|| format!("unknown connection {id}"))
     }
 
     fn split(&mut self, id: &str, split: String, point_ids: Vec<u64>) -> Result<(), String> {
-        if split.trim().is_empty() || self.groups.iter().any(|g| g.id == split) {
+        if split.trim().is_empty() || self.groups.iter().any(|g| g.id == split && g.state != State::Detached) {
             return Err("give the split a new, nonempty connection id".into());
         }
         let i = self.group(id)?;
@@ -187,6 +196,7 @@ impl Connections {
             point_ids,
             ..group.clone()
         };
+        self.groups.retain(|g| g.id != new.id);
         self.groups.push(new);
         Ok(())
     }
@@ -198,7 +208,20 @@ impl Connections {
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<(), String> {
         let group = &mut self.groups[i];
-        if group.state == State::Active {
+        if state == State::Detached {
+            let original: HashSet<_> = self.template.iter().flat_map(|p| &p.point_ids).collect();
+            for key in &group.point_ids {
+                if original.contains(key) {
+                    self.sites.get_mut(key).expect("template capture").held = None;
+                } else {
+                    self.sites.remove(key);
+                }
+            }
+            for batch in &mut self.added {
+                batch.retain(|key| self.sites.contains_key(key));
+            }
+            self.added.retain(|batch| !batch.is_empty());
+        } else if group.state == State::Active {
             let support = resolve(&group.support)?;
             let keys = support.point_keys();
             for key in &group.point_ids {
@@ -215,13 +238,16 @@ impl Connections {
         let group = &mut self.groups[i];
         let selected = selection(&group.point_ids)?;
         let covers = |ids: &[u64]| ids.iter().filter(|p| selected.contains(p)).count() == selected.len();
-        let support = match &self.layout {
-            Layout::Ends(ends) => ends.iter().find(|e| covers(&e.point_ids)).map(|e| &e.bone),
-            Layout::Sheets { patches, .. } => patches.iter().find(|p| covers(&p.point_ids)).map(|p| &p.support),
-        }
-        .ok_or_else(|| format!("no unique template for {id}. Specify its support and points"))?;
+        let support = self
+            .template
+            .iter()
+            .find(|p| covers(&p.point_ids))
+            .map(|p| &p.support)
+            .ok_or_else(|| format!("no unique template for {id}. Specify its support and points"))?;
         for key in &group.point_ids {
-            let site = self.sites.get_mut(key).expect("captured site");
+            self.baseline.remove(key);
+            self.offsets.remove(key);
+            let site = self.sites.get_mut(key).expect("template capture");
             if let Some(original) = site.original.take() {
                 site.capture = original;
             }
@@ -230,6 +256,16 @@ impl Connections {
         group.support.clone_from(support);
         group.source = Source::Template;
         group.state = State::Active;
+        if self
+            .groups
+            .iter()
+            .all(|g| g.state == State::Active && g.source == Source::Template)
+            && self.groups.iter().map(|g| g.point_ids.len()).sum::<usize>()
+                == self.template.iter().map(|p| p.point_ids.len()).sum::<usize>()
+        {
+            self.baseline.clear();
+            self.offsets.clear();
+        }
         Ok(())
     }
 
@@ -276,7 +312,7 @@ impl Connections {
         {
             self.stop(i, State::Detached, resolve)?;
         }
-        if let Layout::Sheets { added, .. } = &mut self.layout {
+        if matches!(self.transfer, Transfer::Similarity) {
             let new: Vec<_> = patch
                 .point_ids
                 .iter()
@@ -284,14 +320,15 @@ impl Connections {
                 .filter(|id| !self.sites.contains_key(id))
                 .collect();
             if !new.is_empty() {
-                added.push(new);
+                self.added.push(new);
             }
         }
         for (((&id, mut sample), row), position) in patch.point_ids.iter().zip(samples).zip(rows).zip(positions) {
+            self.offsets.remove(&id);
             let base = input.positions[row];
             let point = Vec3::from(position);
-            let capture = match self.layout {
-                Layout::Ends(_) => {
+            let capture = match self.transfer {
+                Transfer::LocalFrame => {
                     let offset = if use_offset {
                         surface::offset(support, sample.anchor, point)?
                     } else {
@@ -299,20 +336,23 @@ impl Connections {
                     };
                     Capture::Pin(Pin::capture(id, support, &keys, sample.anchor, offset, Some(base))?)
                 }
-                Layout::Sheets { .. } => {
+                Transfer::Similarity => {
                     let target = if use_offset {
                         point
                     } else {
                         sample.distance = 0.;
                         surface::frame(support, sample.anchor)?.0
                     };
-                    sample.shift = Some((target - Vec3::from(base)).to_array());
+                    let rest = Vec3::from(base) + self.baseline(id);
+                    sample.shift = Some((target - rest).to_array());
                     Capture::Sample(sample)
                 }
             };
             if let Some(site) = self.sites.get_mut(&id) {
                 let old = std::mem::replace(&mut site.capture, capture);
-                site.original.get_or_insert(old);
+                if !self.template.is_empty() {
+                    site.original.get_or_insert(old);
+                }
                 site.held = None;
             } else {
                 self.sites.insert(id, Site::new(capture));
