@@ -64,6 +64,24 @@ def test_displacements_replay_in_order_or_explain_changed_sampling(tmp_path: Pat
     np.testing.assert_array_equal(restored.part("sheet").positions, moved.part("sheet").positions)
 
 
+def test_coupled_displacements_keep_one_array_per_part_and_repeat_together(tmp_path: Path) -> None:
+    base = sheet()
+    both = base.with_part("lining", base.part("sheet"))
+    rows = len(base.part("sheet").positions)
+    offsets = {"sheet": [[0, 0, 1 / 128]] * rows, "lining": [[0, 0, 1 / 256]] * rows}
+    moved = kata.deform(both, displacements=offsets)
+    args = moved.receipt["repeat"]["args"]
+    assert args == moved.receipt["next"]["args"]
+    assert args["displacements"] == offsets
+    loaded = reload(moved.value, tmp_path)
+    repeated = kata.deform(both, **args)
+    for path, expected in offsets.items():
+        step = kata.recipe(loaded, path)["steps"][-1]
+        assert "multiple parts" in step["blocked"]
+        assert step["params"]["displacements"] == {path: expected}
+        np.testing.assert_array_equal(loaded.part(path).positions, repeated.part(path).positions)
+
+
 def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -> None:
     base = sheet()
     both = base.with_part("lining", base.part("sheet"))

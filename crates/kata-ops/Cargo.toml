@@ -23,6 +23,7 @@ glam.workspace = true
 kata-check.workspace = true
 kata-conform.workspace = true
 kata-kernel.workspace = true
+kata-connections.workspace = true
 kata-view.workspace = true
 kata-rig.workspace = true
 bytemuck.workspace = true

@@ -1,10 +1,9 @@
 //! Local cross sections without a bone binding. Each connected shell has its own centre line and taper.
 use super::{bell, check_rest, unit_scale};
-use glam::{DVec3, Vec3};
-use kata_kernel::{
-    field::{displace_mesh, geodesic, referenced},
-    least_squares,
-};
+use crate::registration::kernel;
+use glam::{DVec2, DVec3, Vec3};
+use kata_connections::{components, labels};
+use kata_kernel::{field::displace_mesh, least_squares};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,34 +21,6 @@ pub struct Profile {
     depth_scale: f64,
     #[serde(default)]
     guide_m: [f64; 3],
-}
-
-// Split seam rows with the same ID share a vertex. Coincident points with different IDs
-// can belong to separate shells.
-fn components(mesh: &Mesh, twins: &[u32]) -> Vec<Vec<usize>> {
-    let mut neighbors = vec![Vec::new(); twins.len()];
-    for face in mesh.indices.iter() {
-        let [a, b, c] = face.map(|i| twins[i as usize] as usize);
-        neighbors[a].push(b);
-        neighbors[b].push(c);
-        neighbors[c].push(a);
-    }
-    let mut shells = Vec::new();
-    for seed in 0..neighbors.len() {
-        if neighbors[seed].is_empty() {
-            continue;
-        }
-        let mut rows = Vec::new();
-        let mut stack = vec![seed];
-        while let Some(i) = stack.pop() {
-            if !neighbors[i].is_empty() {
-                rows.push(i);
-                stack.append(&mut neighbors[i]);
-            }
-        }
-        shells.push(rows);
-    }
-    shells
 }
 
 // Remove the quadratic trend of each transverse coordinate before scaling.
@@ -71,7 +42,7 @@ impl Profile {
         mesh: &Mesh,
         rows: &[usize],
         [axis, across, normal]: [DVec3; 3],
-        distances: &[f32],
+        fixed: &[bool],
         shifts: &mut [Vec3],
     ) -> Result<usize, String> {
         let points: Vec<_> = rows.iter().map(|&i| Vec3::from(mesh.positions[i]).as_dvec3()).collect();
@@ -88,24 +59,37 @@ impl Profile {
         let free = rows
             .iter()
             .zip(&weights)
-            .filter(|&(&i, &w)| distances[i] > 0. && w > 0.)
+            .filter(|&(&i, &w)| !fixed[i] && w > 0.)
             .count();
-        if free == 0 {
-            return Ok(0);
+        if free == 0
+            || (DVec3::from(self.guide_m) == DVec3::ZERO
+                && DVec2::new(self.width_scale, self.depth_scale) == DVec2::ONE)
+        {
+            return Ok(free);
         }
         let basis = [vec![1.; rows.len()], t, weights];
         let x = residual(&points, across, &basis)?;
         let z = residual(&points, normal, &basis)?;
-        // Fade over one RMS radius of this shell along its surface, without reaching through gaps.
-        let radius = (x.iter().chain(&z).map(|v| v * v).sum::<f64>()
-            / f64::from(u32::try_from(rows.len()).expect("mesh indices fit u32")))
-        .sqrt();
+        // A thin shell has two nearby surfaces. Use a single spatial field
+        // for both, tapering independently at every fixed point.
+        let radius2 = x.iter().chain(&z).map(|v| v * v).sum::<f64>()
+            / f64::from(u32::try_from(rows.len()).expect("mesh indices fit u32"));
+        let pins: Vec<_> = rows
+            .iter()
+            .zip(&points)
+            .filter_map(|(&i, &p)| fixed[i].then_some(p))
+            .collect();
         for (k, &i) in rows.iter().enumerate() {
-            if distances[i] == 0. {
+            if fixed[i] {
                 continue;
             }
-            let u = (f64::from(distances[i]) / radius).min(1.);
-            let influence = basis[2][k] * u * u * 2.0_f64.mul_add(-u, 3.);
+            let mut influence = basis[2][k];
+            for &pin in &pins {
+                let r2 = pin.distance_squared(points[k]);
+                if r2 < radius2 {
+                    influence *= 1. - kernel(r2 / radius2, true);
+                }
+            }
             let edit = DVec3::from(self.guide_m)
                 + across * (self.width_scale - 1.) * x[k]
                 + normal * (self.depth_scale - 1.) * z[k];
@@ -115,43 +99,6 @@ impl Profile {
             }
         }
         Ok(free)
-    }
-
-    fn fixed_distances(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Vec<u32>, Vec<f32>), String> {
-        let used = referenced(mesh);
-        let mut twins = vec![0; mesh.positions.len()];
-        for (id, rows) in lookup {
-            let first = rows.iter().copied().find(|&i| used[i]).unwrap_or(rows[0]);
-            for &i in rows {
-                if used[i] && Vec3::from(mesh.positions[i]) != Vec3::from(mesh.positions[first]) {
-                    return Err(format!("separated seam rows for muscle point ID {id}"));
-                }
-                twins[i] = u32::try_from(first).map_err(|e| e.to_string())?;
-            }
-        }
-        let mut seeds = Vec::new();
-        let mut fixed = vec![false; twins.len()];
-        for id in &self.fixed {
-            let rows = lookup.get(id).ok_or_else(|| {
-                format!("no muscle point ID {id}. Select fixed IDs from character.part(path).point_ids")
-            })?;
-            let first = twins[rows[0]] as usize;
-            if !used[first] {
-                return Err(format!(
-                    "fixed muscle point ID {id} is unused. Select points on the surface"
-                ));
-            }
-            if std::mem::replace(&mut fixed[first], true) {
-                return Err(format!("repeated fixed muscle point ID {id}. Use distinct IDs"));
-            }
-            seeds.push((first, 0.));
-        }
-        let distances = if seeds.is_empty() {
-            vec![f32::INFINITY; twins.len()]
-        } else {
-            geodesic::distances(mesh, &twins, seeds)
-        };
-        Ok((twins, distances))
     }
 
     pub fn edit(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Mesh, Value), String> {
@@ -168,14 +115,14 @@ impl Profile {
         }
         let normal = cross.normalize();
         let across = normal.cross(axis);
-        let (twins, distances) = self.fixed_distances(mesh, lookup)?;
+        let (twins, fixed) = labels(&self.fixed, mesh, lookup)?;
         let ids = mesh.point_keys();
         let shells = components(mesh, &twins);
         let mut shifts = vec![Vec3::ZERO; twins.len()];
         let mut movable = 0;
         let mut inactive = Vec::new();
         for rows in &shells {
-            let count = self.shell(mesh, rows, [axis, across, normal], &distances, &mut shifts)?;
+            let count = self.shell(mesh, rows, [axis, across, normal], &fixed, &mut shifts)?;
             if count == 0 {
                 inactive.push(ids[rows[0]]);
             }

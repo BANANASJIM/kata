@@ -27,12 +27,21 @@ struct Inputs {
     mapping: Option<Mapping>,
 }
 
-fn params(request: &Request, set: &ControlSet) -> Value {
-    json!({
+fn params(request: &Request, set: &ControlSet, local: Option<&SemanticPath>) -> Value {
+    let mut args = json!({
         "field": request.field, "controls": request.controls,
         "control_set": (!set.bundled).then_some(set), "mapping": request.mapping,
-        "displacements": request.displacements, "transport": request.transport,
-    })
+        "transport": request.transport,
+    });
+    // The receipt retains the whole transaction. Repeating every array on each
+    // blocked part would make multi-bone edits quadratic in the number of bones.
+    args["displacements"] = match (local, request.displacements) {
+        (Some(path), Some(arrays)) => arrays
+            .get(path.as_str())
+            .map_or(Value::Null, |rows| json!({(path.as_str()): rows})),
+        _ => json!(request.displacements),
+    };
+    args
 }
 
 pub(super) fn annotate(
@@ -41,7 +50,7 @@ pub(super) fn annotate(
     set: &ControlSet,
     blocked: BTreeMap<String, String>,
 ) {
-    receipt.repeat_with(params(request, set));
+    receipt.repeat_with(params(request, set, None));
     if !blocked.is_empty() {
         receipt.extras.insert("blocked".into(), json!(blocked));
         receipt.scope.blocked = blocked;
@@ -126,7 +135,7 @@ pub(super) fn stamp(
     for path in paths {
         let before = &tree.parts[&path];
         let mesh = edited.parts.get_mut(&path).expect("affected mesh");
-        let mut step = Step::new(DEFORM, params(request, set));
+        let mut step = Step::new(DEFORM, params(request, set, scope.map(|_| &path)));
         step.version = REPLAY.version;
         mesh.recipe.clone_from(&before.recipe);
         edit::checkpoint(&mut mesh.recipe, before);

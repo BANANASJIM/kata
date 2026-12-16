@@ -63,18 +63,4 @@ pub fn volume(points: &[DVec3], faces: &[[u32; 3]]) -> f64 {
         / 6.0
 }
 
-/// Median, 95th percentile and maximum.
-#[must_use]
-pub fn spread(mut values: Vec<f64>) -> Option<[f64; 3]> {
-    if values.is_empty() {
-        return None;
-    }
-    values.sort_by(f64::total_cmp);
-    #[allow(
-        clippy::cast_precision_loss,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
-    )]
-    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
-    Some([at(0.5), at(0.95), values[values.len() - 1]])
-}
+pub use kata_kernel::field::spread;
