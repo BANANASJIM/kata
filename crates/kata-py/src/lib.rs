@@ -931,7 +931,7 @@ impl From<kata_model::Diff> for Diff {
     }
 }
 
-/// What JSON carries for a value it has no type for: a camera, a render's view, or an array's rows.
+/// What JSON carries for a value it has no type for: a camera, a render's camera, or an array's rows.
 #[pyfunction]
 fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     if let Ok(camera) = value.cast::<Camera>() {
@@ -939,7 +939,7 @@ fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     }
     value.cast::<Render>().map_or_else(
         |_| value.call_method0("tolist"),
-        |render| to_python(value.py(), &json!({"base": render.get().frame.render.recipe})),
+        |render| to_python(value.py(), &render.get().frame.render.camera),
     )
 }
 
@@ -1096,6 +1096,13 @@ struct Render {
     channels: Py<PyDict>,
 }
 
+impl Render {
+    fn channel<'py>(&self, py: Python<'py>, channel: kata_ops::Channel) -> PyResult<Bound<'py, PyAny>> {
+        let drawn = self.channels.bind(py).get_item(channel.name())?;
+        drawn.map_or_else(|| channel_array(py, &self.frame.render, channel), Ok)
+    }
+}
+
 #[pymethods]
 impl Render {
     #[getter]
@@ -1112,6 +1119,41 @@ impl Render {
     #[getter]
     fn camera(&self) -> Camera {
         self.frame.render.camera.into()
+    }
+
+    #[getter]
+    fn color<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Color)
+    }
+
+    #[getter]
+    fn linear<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Linear)
+    }
+
+    #[getter]
+    fn depth<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Depth)
+    }
+
+    #[getter]
+    fn position<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Position)
+    }
+
+    #[getter]
+    fn normal<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Normal)
+    }
+
+    #[getter]
+    fn id<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Id)
+    }
+
+    #[getter]
+    fn present<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.channel(py, kata_ops::Channel::Present)
     }
 
     #[getter]
@@ -1162,17 +1204,14 @@ impl Render {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe=None, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
+#[pyo3(signature = (character, camera=None, *, recipe=None, pose=None, size=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
     character: &Character,
+    camera: Option<&Bound<'_, PyAny>>,
     recipe: Option<&Bound<'_, PyAny>>,
     pose: Option<&Bound<'_, PyAny>>,
-    part: Option<&str>,
-    at: Option<[f32; 3]>,
-    radius: Option<f32>,
-    isolate: Option<bool>,
     size: Option<[u32; 2]>,
     backend: Option<&str>,
     mapping: Option<&Bound<'_, PyAny>>,
@@ -1180,13 +1219,12 @@ fn render(
     lighting: Option<&Bound<'_, PyAny>>,
     shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
-    let name = recipe.and_then(|recipe| recipe.extract::<String>().ok());
-    let view = recipe.map_or_else(|| Ok(json!([0, 0])), |recipe| from_python(recipe, "recipe"))?;
-    let recipe = kata_ops::framed(&view, part, at, radius).map_err(error)?;
+    let given = camera.and_then(|camera| camera.extract::<[f64; 2]>().ok());
+    let view = camera_value(camera)?.unwrap_or_default();
+    let recipe: kata_ops::Recipe = from_python_opt(recipe, "recipe")?.unwrap_or_default();
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
-    let args = json!({"recipe": name, "part": part, "at": at, "radius": radius, "size": size});
+    let args = json!({"camera": given, "size": size});
     let overrides = kata_ops::Overrides {
-        isolate,
         size,
         backend: backend_value(backend)?,
         mapping: from_python_opt(mapping, "mapping")?,
@@ -1206,7 +1244,7 @@ fn render(
     let render = py
         .detach(|| {
             record::render(&character.0, args, || {
-                kata_ops::render_recipe(&character.0, recipe, &overrides, pose.as_ref())
+                kata_ops::render(&character.0, &view, recipe, &overrides, pose.as_ref())
             })
         })
         .map_err(error)?;
@@ -1223,21 +1261,27 @@ fn render(
     )
 }
 
+fn channel_array<'py>(
+    py: Python<'py>,
+    render: &kata_ops::Render,
+    channel: kata_ops::Channel,
+) -> PyResult<Bound<'py, PyAny>> {
+    let [width, height] = render.size.map(|side| side as usize);
+    match channel {
+        kata_ops::Channel::Present => owned(py, render.present().as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Color => owned(py, render.color.as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Linear => owned(py, render.linear.as_flattened(), &[height, width, 4]),
+        kata_ops::Channel::Depth => owned(py, &render.depth, &[height, width]),
+        kata_ops::Channel::Position => owned(py, render.position().as_flattened(), &[height, width, 3]),
+        kata_ops::Channel::Normal => owned(py, render.normal.as_flattened(), &[height, width, 3]),
+        kata_ops::Channel::Id => owned(py, render.id.as_flattened(), &[height, width, 2]),
+    }
+}
+
 fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
-    let inner = &frame.render;
-    let [width, height] = inner.size.map(|side| side as usize);
     let arrays = PyDict::new(py);
     for &channel in &frame.channels {
-        let array = match channel {
-            kata_ops::Channel::Present => owned(py, inner.present().as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
-            kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
-            kata_ops::Channel::Position => owned(py, inner.position().as_flattened(), &[height, width, 3])?,
-            kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
-            kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
-        };
-        arrays.set_item(channel.name(), array)?;
+        arrays.set_item(channel.name(), channel_array(py, &frame.render, channel)?)?;
     }
     Ok(Render {
         frame,
@@ -1245,42 +1289,50 @@ fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
     })
 }
 
-type VideoCell = (String, Py<Character>, Option<kata_ops::Recipe>);
+type VideoCell = (String, Py<Character>, Option<kata_ops::View>, Option<kata_ops::Recipe>);
 
 fn video_cell(index: usize, item: &Bound<'_, PyAny>) -> PyResult<VideoCell> {
-    let bad =
-        || PyTypeError::new_err("a cell is a Character, (label, Character[, recipe]) or {label, character, recipe}");
-    let named =
-        |label: Option<Bound<'_, PyAny>>, character: Option<Bound<'_, PyAny>>, recipe: Option<Bound<'_, PyAny>>| {
-            let label = label.map_or_else(|| Ok(index.to_string()), |label| label.extract())?;
-            let character = character.ok_or_else(bad)?.extract().map_err(|_| bad())?;
-            let recipe = recipe
-                .filter(|recipe| !recipe.is_none())
-                .map(|recipe| recipe_value(&recipe))
-                .transpose()?;
-            Ok((label, character, recipe))
-        };
+    let bad = || {
+        PyTypeError::new_err(
+            "a cell is a Character, (label, Character[, camera]) or {label, character, camera, recipe}",
+        )
+    };
+    let named = |label: Option<Bound<'_, PyAny>>,
+                 character: Option<Bound<'_, PyAny>>,
+                 camera: Option<Bound<'_, PyAny>>,
+                 recipe: Option<Bound<'_, PyAny>>| {
+        let label = label.map_or_else(|| Ok(index.to_string()), |label| label.extract())?;
+        let character = character.ok_or_else(bad)?.extract().map_err(|_| bad())?;
+        let recipe = from_python_opt(recipe.filter(|value| !value.is_none()).as_ref(), "recipe")?;
+        Ok((
+            label,
+            character,
+            camera_value(camera.filter(|value| !value.is_none()).as_ref())?,
+            recipe,
+        ))
+    };
     if let Ok(character) = item.extract::<Py<Character>>() {
-        return Ok((index.to_string(), character, None));
+        return Ok((index.to_string(), character, None, None));
     }
     if let Ok(cell) = item.cast::<PyDict>() {
         return named(
             cell.get_item("label")?,
             cell.get_item("character")?,
+            cell.get_item("camera")?,
             cell.get_item("recipe")?,
         );
     }
     let parts: Vec<Bound<'_, PyAny>> = item.try_iter().map_err(|_| bad())?.collect::<PyResult<_>>()?;
     match parts.as_slice() {
-        [label, character] => named(Some(label.clone()), Some(character.clone()), None),
-        [label, character, recipe] => named(Some(label.clone()), Some(character.clone()), Some(recipe.clone())),
+        [label, character] => named(Some(label.clone()), Some(character.clone()), None, None),
+        [label, character, camera] => named(Some(label.clone()), Some(character.clone()), Some(camera.clone()), None),
         _ => Err(bad()),
     }
 }
 
 fn video_cells(value: &Bound<'_, PyAny>) -> PyResult<Vec<VideoCell>> {
     if let Ok(character) = value.extract::<Py<Character>>() {
-        return Ok(vec![("0".to_owned(), character, None)]);
+        return Ok(vec![("0".to_owned(), character, None, None)]);
     }
     value
         .try_iter()?
@@ -1290,13 +1342,14 @@ fn video_cells(value: &Bound<'_, PyAny>) -> PyResult<Vec<VideoCell>> {
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, sequence, out, *, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
+#[pyo3(signature = (character, sequence, out, *, camera=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
 #[allow(clippy::too_many_arguments)]
 fn render_video<'py>(
     py: Python<'py>,
     character: &Bound<'py, PyAny>,
     sequence: &Bound<'py, PyAny>,
     out: PathBuf,
+    camera: Option<&Bound<'py, PyAny>>,
     recipe: Option<&Bound<'py, PyAny>>,
     fps: Option<u32>,
     size: Option<[u32; 2]>,
@@ -1313,6 +1366,7 @@ fn render_video<'py>(
         character,
         sequence,
         out,
+        camera,
         recipe,
         fps,
         size,
@@ -1325,13 +1379,14 @@ fn render_video<'py>(
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, out, *, orbit=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
+#[pyo3(signature = (character, out, *, orbit=None, camera=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
 #[allow(clippy::too_many_arguments)]
 fn review_head<'py>(
     py: Python<'py>,
     character: &Bound<'py, PyAny>,
     out: PathBuf,
     orbit: Option<&Bound<'py, PyAny>>,
+    camera: Option<&Bound<'py, PyAny>>,
     recipe: Option<&Bound<'py, PyAny>>,
     fps: Option<u32>,
     size: Option<[u32; 2]>,
@@ -1348,6 +1403,7 @@ fn review_head<'py>(
         character,
         sequence,
         out,
+        camera,
         recipe,
         fps,
         size,
@@ -1366,6 +1422,7 @@ fn write_video<'py>(
     character: &Bound<'py, PyAny>,
     sequence: kata_ops::domain::view::video::Sequence,
     out: PathBuf,
+    camera: Option<&Bound<'py, PyAny>>,
     recipe: Option<&Bound<'py, PyAny>>,
     fps: Option<u32>,
     size: Option<[u32; 2]>,
@@ -1378,14 +1435,18 @@ fn write_video<'py>(
     let held = video_cells(character)?;
     let cells: Vec<_> = held
         .iter()
-        .map(|(label, character, recipe)| kata_ops::domain::view::video::Cell {
-            label: label.clone(),
-            tree: &character.get().0,
-            recipe: recipe.clone(),
-        })
+        .map(
+            |(label, character, camera, recipe)| kata_ops::domain::view::video::Cell {
+                label: label.clone(),
+                tree: &character.get().0,
+                camera: *camera,
+                recipe: recipe.clone(),
+            },
+        )
         .collect();
     let options = kata_ops::domain::view::video::Options {
-        recipe: recipe.map(recipe_value).transpose()?,
+        camera: camera_value(camera)?,
+        recipe: from_python_opt(recipe, "recipe")?.unwrap_or_default(),
         fps,
         size,
         backend: backend_value(backend)?,
@@ -1412,8 +1473,10 @@ fn write_video<'py>(
     to_python(py, &summary)
 }
 
-fn recipe_value(value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Recipe> {
-    kata_ops::recipe_arg(&from_python(value, "recipe")?).map_err(error)
+fn camera_value(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<kata_ops::View>> {
+    let Some(value) = value else { return Ok(None) };
+    let given = from_python(value, "camera")?;
+    kata_ops::View::read(&given).map(Some).map_err(error)
 }
 
 fn backend_value(name: Option<&str>) -> PyResult<Option<kata_ops::Backend>> {

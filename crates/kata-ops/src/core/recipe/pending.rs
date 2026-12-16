@@ -40,7 +40,15 @@ pub fn report(tree: &PartTree, report: &mut Value) {
     let names = paths(tree);
     if !names.is_empty() {
         report["pending"] = json!(names);
-        report["warnings"] = json!(warnings(&names));
+        let mut said = warnings(&names);
+        said.extend(
+            report["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.as_str().map(str::to_owned)),
+        );
+        report["warnings"] = json!(said);
     }
 }
 

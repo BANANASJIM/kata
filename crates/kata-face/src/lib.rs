@@ -47,7 +47,8 @@ pub struct Rig {
 #[serde(deny_unknown_fields)]
 pub struct Sheet {
     pub rows: Vec<String>,
-    pub views: Vec<String>,
+    /// The sides the framed features are seen from, as yaw and pitch.
+    pub views: Vec<[f64; 2]>,
     pub size: [u32; 2],
 }
 

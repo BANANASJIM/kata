@@ -5,7 +5,7 @@ pub use crate::core::annotate::annotate;
 use crate::core::args;
 pub use crate::core::args::{from_json, from_name, typed};
 pub(crate) use crate::core::assets::thresholds;
-pub use crate::core::assets::{DEFAULT_POSES, RECIPES, THRESHOLDS, bundled};
+pub use crate::core::assets::{DEFAULT_POSES, RECIPE, THRESHOLDS, bundled};
 pub use crate::core::character::{
     glb, load, load_with, part, part_path, parts, save, sources, with_image, with_mapping, with_material, with_part,
     with_relations, with_skeleton, without_image, without_material, without_part,
@@ -21,11 +21,11 @@ pub use crate::core::pose::{bake_rest_pose, bake_rest_pose_edit, evaluate, pose,
 pub(crate) use crate::core::pose::{expression_pose, posed};
 pub use crate::core::receipt::{Edit, Mode, OWN_MAPPING, Receipt};
 pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
-pub use crate::core::render::{Overrides, render_recipe, render_through};
+pub use crate::core::render::{Overrides, defaults as render_defaults, render};
 pub use crate::core::resources::{INDEX_ENV, resources};
 pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::verify::{Expect, ProblemCount, Surprise, Verdict, verify};
-pub use crate::core::view::{framed, recipe, recipe_arg};
+pub use crate::core::view::{Subject, View};
 use crate::core::{assets, export, geometry, receipt, render, spec, validate};
 pub use crate::core::{board, measure, ranges, recipe, reshape, review};
 pub use crate::domain::DOMAINS;

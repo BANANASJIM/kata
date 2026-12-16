@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use crate::Error;
 
 pub const DEFAULT_POSES: &str = include_str!("../../../../assets/poses.json");
-pub const RECIPES: &str = include_str!("../../../../assets/recipes.json");
+pub const RECIPE: &str = include_str!("../../../../assets/recipe.json");
 pub const THRESHOLDS: &str = include_str!("../../../../assets/check.json");
 
 #[derive(serde::Deserialize)]
@@ -14,7 +14,7 @@ pub struct Thresholds {
     pub self_contact: Vec<String>,
     pub rank: Vec<kata_check::Measure>,
     pub top: usize,
-    pub views: Vec<String>,
+    pub views: Vec<[f64; 2]>,
 }
 
 pub fn thresholds() -> Result<Thresholds, Error> {

@@ -116,18 +116,21 @@ impl Camera {
             Some(_) => {}
         }
         let front = self.matrix().row(2);
+        // Adding zero turns -0 into 0.
+        let plain = |value: f64| value + 0.;
         let derived = Derived {
-            position: self.eye().to_array(),
+            position: self.eye().to_array().map(plain),
             direction: [
                 flat.x.atan2(flat.z).to_degrees(),
                 toward.y.clamp(-1., 1.).asin().to_degrees(),
-            ],
-            up: right.cross(forward).to_array(),
+            ]
+            .map(plain),
+            up: right.cross(forward).to_array().map(plain),
             fov: scale
                 .filter(|_| perspective)
                 .map(|scale| 2. * scale.recip().atan().to_degrees()),
             height: scale.filter(|_| !perspective).map(|scale| 2. / scale),
-            offset: self.offset(),
+            offset: self.offset().map(plain),
             near,
             far,
             near_plane: (front / front.truncate().length()).to_array(),

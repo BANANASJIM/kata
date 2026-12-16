@@ -1,35 +1,37 @@
 //! Clay views of the shells in E under the shared review relief, front and turned.
+use glam::DVec3;
 use image::RgbaImage;
-use kata_view::{Backend, Recipe, Target};
+use kata_view::{Backend, Camera, Lens};
 
 use super::super::shell::Shell;
 use super::page::Page;
 use super::{Ctx, Panel, row};
-use crate::{Error, Overrides, render_recipe};
+use crate::{Error, Overrides, Recipe, render};
 
 /// One shell seen from `yaw` degrees to character left, its normals rebuilt from the geometry or as stored.
 pub(super) fn front(ctx: &Ctx, shell: &Shell, yaw: f32, stored: bool) -> Result<RgbaImage, Error> {
     let grid = ctx.gap.settings.grid;
-    let (sin, cos) = yaw.to_radians().sin_cos();
-    let radius = (grid.height as f64 / (2.0 * grid.pixels_per_e)) as f32;
-    let top = grid.top as f32;
+    let [width, height] = [grid.width as f64, grid.height as f64];
+    let half = height / (2.0 * grid.pixels_per_e);
+    let center = DVec3::Y * (grid.top - half);
+    let [toward, up] = kata_view::side([yaw.into(), 0.]);
+    let camera = Camera::looking(
+        center + toward * half,
+        center,
+        up,
+        Lens::Height(half * 2.0),
+        width / height,
+    )?;
     let recipe = Recipe {
-        direction: [sin, 0.0, cos],
-        up: [0.0, 1.0, 0.0],
-        margin: 0.0,
-        target: Target::Point {
-            at: [0.0, top - radius, 0.0],
-            radius,
-        },
         shading: Some(ctx.bundle.shading.clone()),
-        ..crate::recipe("front")?
+        ..Recipe::default()
     };
     let overrides = Overrides {
         size: Some([grid.width, grid.height].map(|n| u32::try_from(n).expect("a grid fits"))),
         backend: Some(Backend::Cpu),
         ..Overrides::default()
     };
-    let render = render_recipe(&shell.tree(stored), recipe, &overrides, None)?;
+    let render = render(&shell.tree(stored), &camera.into(), recipe, &overrides, None)?;
     let covered: Vec<bool> = render.id.iter().map(|id| id[0] >= 0).collect();
     Ok(kata_view::relief(&render, &covered, &ctx.bundle.settings).image)
 }

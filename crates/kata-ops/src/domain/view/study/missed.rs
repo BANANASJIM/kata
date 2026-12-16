@@ -5,18 +5,10 @@ use super::plan::{Plan, Role};
 use crate::Error;
 
 /// How far selected points reach past the edge of a view, in meters, negative when all are inside.
-fn past(points: &[[f32; 3]], plan: &Plan, view: usize) -> Result<f32, Error> {
-    let camera = plan.camera(view)?;
-    #[allow(clippy::cast_precision_loss)]
-    let half = plan.size.map(|side| side as f32 * 0.5);
-    #[allow(clippy::cast_possible_truncation)]
-    let scale = camera.pixel(plan.size, 0.) as f32;
-    let out = |at: f32, half: f32| (at - half).abs() - half;
-    let reach = camera
-        .project(plan.size, points)
-        .into_iter()
-        .map(|[x, y, _]| out(x, half[0]).max(out(y, half[1])));
-    Ok(reach.fold(f32::NEG_INFINITY, f32::max) * scale)
+fn past(points: &[[f32; 3]], plan: &Plan, view: usize) -> Result<f64, Error> {
+    let camera = plan.camera(view)?.fill(plan.size);
+    let reach = points.iter().map(|&point| camera.past(point));
+    Ok(reach.fold(f64::NEG_INFINITY, f64::max))
 }
 
 pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<String>, Error> {
@@ -30,7 +22,7 @@ pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<S
         })
         .collect();
     let (reference, others) = clouds.split_first().expect("a study has a reference");
-    let mut worst: Vec<Option<(usize, f32)>> = vec![None; others.len()];
+    let mut worst: Vec<Option<(usize, f64)>> = vec![None; others.len()];
     for view in 0..plan.views.len() {
         // A close-up leaves out part of the reference on purpose.
         if past(&reference.1, plan, view)? > 0. {
@@ -49,10 +41,10 @@ pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<S
         .filter_map(|((role, _), worst)| {
             let (view, reach) = worst?;
             Some(format!(
-                "{} reaches up to {:.1} mm outside the frame, most in view {view}; pixels there are not compared. \
-                 Frame every input with framing='union' and no at or radius",
+                "{} reaches up to {:.1} mm outside what a view shows, most in view {view}; that is not compared. \
+                 Frame every input with framing='union', or give cameras that hold them",
                 role.name(),
-                reach * MM_PER_M,
+                reach * f64::from(MM_PER_M),
             ))
         })
         .collect())

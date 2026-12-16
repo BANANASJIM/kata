@@ -34,7 +34,7 @@ pub use program::{
 };
 pub use recipe::{
     Aim, Backend, Bloom, Frame, Glow, Highlight, Light, Lighting, LightingChoice, Mark, Options, OutlineScale, Present,
-    Projection, Recipe, Rim, Shading, Shadows, Shape, Site, Target,
+    Recipe, Rim, Shading, Shadows, Site,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -43,29 +43,21 @@ pub use review::{
     Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
     selected_faces,
 };
-pub use scene::hides as selects;
+pub use scene::selects;
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("target {target:?} matches no part; parts: {known}")]
-    Target { target: String, known: String },
-    #[error("hide {pattern:?} matches no part; * matches any text; parts: {known}")]
-    Hide { pattern: String, known: String },
+    #[error("{pattern:?} matches no part; * matches any text; parts: {known}")]
+    Pattern { pattern: String, known: String },
     #[error("highlight kind {kind:?} has no colour; options.highlight.colors names: {known}")]
     Highlight { kind: String, known: String },
     #[error("{count} lights are more than the renderer holds, {max}")]
     Lights { count: usize, max: usize },
     #[error("no lighting {name}; options.lighting names: {known}; or give a lighting value")]
     Lighting { name: String, known: String },
-    #[error("target bone {0} was not resolved to bounds; the caller resolves bones through the skeleton")]
-    Unresolved(String),
-    #[error(
-        "direction and up must be non-zero and not parallel; change up, like [0, 1, 0] for a side view or [0, 0, 1] for a top view"
-    )]
-    Direction,
     #[error("{0}")]
     Camera(String),
     #[error("size {0:?} must be at least one pixel each way")]
@@ -153,7 +145,6 @@ pub struct Render {
     pub size: [u32; 2],
     /// The camera of this picture, widened to its shape.
     pub camera: Camera,
-    pub bounds: [[f32; 3]; 2],
     pub recipe: Recipe,
     pub options: Options,
     pub adapter: Adapter,
@@ -167,6 +158,8 @@ pub struct Render {
     pub coverage: Vec<Coverage>,
     pub pixels: Vec<usize>,
     pub losses: Vec<String>,
+    /// What the camera leaves out that a reader of the picture would not expect; also one of the losses.
+    pub unseen: Option<String>,
     pub defaults: Vec<String>,
     pub color: Vec<[u8; 4]>,
     pub linear: Vec<[f32; 4]>,
@@ -175,20 +168,9 @@ pub struct Render {
     pub id: Vec<[i32; 2]>,
 }
 
-pub fn render(
-    tree: &PartTree,
-    geometry: &BTreeMap<SemanticPath, Geometry>,
-    recipe: &Recipe,
-    options: &Options,
-) -> Result<Render, Error> {
-    render_through(tree, geometry, recipe, options, &Setup::default())
-}
-
 /// What the caller resolves beyond the recipe.
 #[derive(Clone, Debug, Default)]
 pub struct Setup<'a> {
-    /// Draw from this camera, so two renders compare pixel for pixel.
-    pub camera: Option<&'a Camera>,
     pub frames: Frames,
     /// Draw with this program instead of the recipe's.
     pub program: Option<&'a Program>,
@@ -246,17 +228,17 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
         .collect();
     let &(farthest, depth) = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
     Some(format!(
-        "camera: {} of {} parts reach behind it and are cut there, {farthest} {depth:.3} m behind; move position back \
-         or, to keep the size, give height, which looks through from any distance",
+        "camera: {} of {} parts reach behind it, up to {depth:.3} m in {farthest}, and are cut there; move position \
+         back or, to keep the size, give height, which looks through from any distance",
         parts.len(),
         scene.shown.len()
     ))
 }
 
-/// Like [`render`], with what [`Setup`] gives.
-pub fn render_through(
+pub fn render(
     tree: &PartTree,
     geometry: &BTreeMap<SemanticPath, Geometry>,
+    given: &Camera,
     recipe: &Recipe,
     options: &Options,
     setup: &Setup,
@@ -267,10 +249,6 @@ pub fn render_through(
     }
     check_display(recipe)?;
     let scene = Scene::new(tree, geometry, recipe)?;
-    let given = match setup.camera.or(recipe.camera.as_ref()) {
-        Some(camera) => *camera,
-        None => scene.camera(recipe, size)?,
-    };
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
     let named;
@@ -296,7 +274,7 @@ pub fn render_through(
         drawn.mirror(size);
     }
     let mut defaults = lit.fallbacks();
-    if camera != given {
+    if camera != *given {
         defaults.push(format!(
             "camera: shows more on two sides to fill a picture of {size:?}; its own shape is {:.4} wide to 1 high",
             given.values().aspect
@@ -311,11 +289,12 @@ pub fn render_through(
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
         pixels[*part as usize] += 1;
     }
-    if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
-        losses.push(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())));
+    let unseen = if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
+        Some(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())))
     } else {
-        losses.extend(behind(&scene, &camera));
-    }
+        behind(&scene, &camera)
+    };
+    losses.extend(unseen.clone());
     let surfaces = pick::surfaces(&scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
     let depth = pick::depths(&camera, size, &surfaces, &id);
@@ -324,7 +303,6 @@ pub fn render_through(
         warnings: Vec::new(),
         size,
         camera,
-        bounds: scene.shape.bounds(),
         recipe: recipe.clone(),
         options: options.clone(),
         adapter: drawn.adapter,
@@ -342,6 +320,7 @@ pub fn render_through(
         coverage,
         pixels,
         losses,
+        unseen,
         defaults,
         color,
         linear: drawn.linear,

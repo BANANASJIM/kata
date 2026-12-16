@@ -28,7 +28,8 @@ def test_one_frozen_plan_for_three_inputs_and_every_panel() -> None:
     gap = kata.compare(new, ref, plan=frozen, baseline=old)
     assert gap["plan"] == frozen
     assert gap["inputs"] == review["inputs"]
-    assert [r["angles"] for r in gap["views"]] == [[0, 0], [90, 0], [180, 0], [270, 0], [0, 90], [0, -90]]
+    sides = [r["camera"]["derived"]["direction"] for r in gap["views"]]
+    np.testing.assert_allclose(sides, [[0, 0], [90, 0], [180, 0], [-90, 0], [0, 90], [0, -90]], atol=1e-6)
     front = gap["views"][0]
     assert front["camera"] == review["views"][0]["camera"]
     assert front["delta"]["all"]["overlap_mean_mm"] < 0
@@ -97,7 +98,7 @@ def test_head_registration_is_reusable_without_recentering_a_revision() -> None:
     moved = ref.with_part("head.face", part.replace(positions=part.positions * 2 + offset, morphs=shapes))
     _, review = kata.review(moved, ref, plan=PLAN | {"registration": "head", "views": "sphere"})
     plan = review["plan"]
-    assert [0, -90] in plan["views"]
+    assert [0, -90] in [view["derived"]["direction"] for view in plan["views"]]
     transform = plan["registration"]["candidate"]
     assert transform["scale"] == pytest.approx(0.5, abs=1e-5)
     np.testing.assert_allclose(transform["offset"], -offset / 2, atol=1e-5)

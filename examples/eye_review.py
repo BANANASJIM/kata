@@ -4,7 +4,6 @@ import argparse
 import json
 from itertools import product
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -16,19 +15,13 @@ LOOKS = [(0, 0), (12, 0), (-12, 0), (0, 10), (0, -10)]
 BLINKS = [0, 0.5, 1]
 
 
-def camera(base: kata.Character, yaw: float, pitch: float) -> dict[str, Any]:
+def camera(base: kata.Character, yaw: float, pitch: float) -> kata.Camera:
     face = base.part("head.face")
     corners = [face.landmarks[f"eye.{side}.{end}"] for side in ("L", "R") for end in ("inner", "outer")]
     xyz = np.array([weights @ face.positions[face.indices[tri]] for tri, weights in corners])
     center = (xyz.min(0) + xyz.max(0)) / 2
     radius = float(np.ptp(xyz[:, 0])) * 0.68
-    return {
-        "direction": [yaw, pitch],
-        "at": center.tolist(),
-        "radius": radius,
-        "margin": 0,
-        "shading": "hybrid",
-    }
+    return kata.frame(base, [yaw, pitch], at=center.tolist(), radius=radius, margin=0)
 
 
 def review(files: list[Path], out: Path) -> None:
@@ -36,13 +29,13 @@ def review(files: list[Path], out: Path) -> None:
     models = [kata.load(path)[0] for path in files]
     samples = []
     for index, (view, look, blink) in enumerate(product(VIEWS, LOOKS, BLINKS)):
-        recipe = camera(models[0], *view)
+        looking = camera(models[0], *view)
         frames = []
         for column, model in enumerate(models):
             pose = eyes.gaze(model, *look, blink=blink)
-            image = kata.render(model, recipe, pose=pose, size=(640, 640), channels=["color", "id"])
+            image = kata.render(model, looking, pose=pose, size=(640, 640), channels=["color", "id"])
             name = f"{index:03}-{column}.png"
-            (out / name).write_bytes(image.png("color"))
+            image.save(out / name)
             frames.append(
                 {
                     "image": name,
@@ -51,7 +44,7 @@ def review(files: list[Path], out: Path) -> None:
                     "layers": eyes.visible_pixels(model, image),
                 }
             )
-        samples.append({"view": view, "camera": recipe, "gaze": look, "blink": blink, "frames": frames})
+        samples.append({"view": view, "camera": looking.to_dict(), "gaze": look, "blink": blink, "frames": frames})
     models_info = [{"file": str(path), "measures": eyes.measure(c)} for path, c in zip(files, models, strict=True)]
     (out / "review.json").write_text(json.dumps({"models": models_info, "samples": samples}, indent=2))
 

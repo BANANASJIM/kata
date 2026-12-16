@@ -64,7 +64,6 @@ def test_turntable_has_its_frame_count_and_duration(sample_glb: Path, tmp_path: 
     assert [frame["values"]["angle"] for frame in summary["frames"]] == [30.0 * i for i in range(12)]
     assert "turntable.degrees: 360.0 (bundled)" in summary["defaults"]
     assert summary["adapter"]["kind"] != "Cpu"
-    assert summary["cells"][0]["recipe"]["target"].keys() == {"point"}
     encoder = summary["encoder"]
     assert encoder["ffmpeg"].startswith("ffmpeg version")
     assert encoder["x264"].startswith("core ")
@@ -90,7 +89,7 @@ def test_a_sweep_and_explicit_frames_resolve_to_labels_and_values(sample_glb: Pa
     sweep = {"sweep": {"morph": {"part": "body", "morph": "blink"}, "frames": 3}}
     summary = video(character, sweep, tmp_path / "s.mp4")
     assert [frame["values"]["weight"] for frame in summary["frames"]] == [0.0, 0.5, 1.0]
-    frames = [{"label": "a"}, {"label": "b", "direction": [1, 0, 0]}]
+    frames = [{"label": "a"}, {"label": "b", "camera": [90, 0]}]
     assert [frame["label"] for frame in video(character, {"frames": frames}, tmp_path / "f.mp4")["frames"]] == [
         "a",
         "b",
@@ -145,7 +144,7 @@ def test_a_still_grid_is_a_comparison_sheet(sample_glb: Path, tmp_path: Path) ->
         ({"frames": []}, {}, "no frames"),
         ({"poses": {"set": {"schema": 2, "poses": []}}}, {}, "no frames"),
         ({"turntable": {}}, {"fps": 0}, "fps must be positive"),
-        ({"frames": [{"direction": [0, 1, 0], "up": [0, 1, 0]}]}, {}, "frame 0"),
+        ({"frames": [{"camera": [0, 120]}]}, {}, "frame 0"),
         ({"turntable": {}}, {"size": (8, 8)}, "too small"),
         ({"turntable": {}}, {"size": (99, 99)}, "even"),
         ({"turntable": {}}, {"channel": "chroma"}, "unknown channel"),
@@ -210,7 +209,7 @@ def pixels(image: Path, size: tuple[int, int]) -> np.ndarray:
 
 def test_every_turntable_frame_differs(sample_glb: Path, tmp_path: Path) -> None:
     character, _ = kata.load(sample_glb)
-    video(character, {"turntable": {"frames": 8}}, tmp_path / "t.mp4", recipe="front")
+    video(character, {"turntable": {"frames": 8}}, tmp_path / "t.mp4", camera=[0, 0])
     hashes = frame_hashes(tmp_path / "t.mp4")
     assert len(hashes) == 8
     assert len(set(hashes)) == 8
@@ -235,22 +234,22 @@ def test_key_frames_hold_and_the_summary_maps_frames_to_holds(sample_glb: Path, 
     assert "frames[1].hold: 1.0 (bundled)" in summary["defaults"]
 
 
-def test_cells_can_carry_their_own_recipe(sample_glb: Path, tmp_path: Path) -> None:
+def test_cells_can_carry_their_own_camera(sample_glb: Path, tmp_path: Path) -> None:
     character, _ = kata.load(sample_glb)
-    views = [
-        {"label": name, "character": character, "recipe": name} for name in ("front", "left", "back", "three_quarter")
-    ]
+    sides = {"front": [0, 0], "left": [90, 0], "back": [180, 0], "above": [0, 60]}
+    views = [{"label": name, "character": character, "camera": side} for name, side in sides.items()]
     summary = video(views, {"still": {}}, tmp_path / "v.png")
-    assert [cell["recipe"]["direction"] for cell in summary["cells"]][:2] == [[0, 0, 1], [1, 0, 0]]
-    assert [cell["label"] for cell in summary["cells"]] == ["front", "left", "back", "three_quarter"]
+    assert [cell["camera"]["derived"]["direction"] for cell in summary["cells"]] == [
+        pytest.approx(s) for s in sides.values()
+    ]
+    assert [cell["label"] for cell in summary["cells"]] == list(sides)
 
 
 def test_the_figure_clears_the_label_bands(sample_glb: Path, tmp_path: Path) -> None:
     character, _ = kata.load(sample_glb)
-    summary = video(character, {"still": {}}, tmp_path / "s.png", recipe="front")
+    video(character, {"still": {}}, tmp_path / "s.png", camera=[0, 0])
     overlay = kata.default_video()["overlay"]
     band = overlay["margin"] + 8 * overlay["scale"] + 2 * overlay["padding"]
-    assert summary["cells"][0]["recipe"]["margin"] >= 1 / (1 - 2 * band / SIZE[1]) - 1
     labeled = pixels(tmp_path / "s.png", SIZE)
     figure = np.any(labeled != labeled[0, 0], axis=2)
     assert figure[band:-band].any()
@@ -261,7 +260,7 @@ def test_a_failed_render_leaves_no_file_behind(sample_glb: Path, tmp_path: Path)
     character, _ = kata.load(sample_glb)
     out = tmp_path / "x.mp4"
     with pytest.raises(ValueError, match="frame 0"):
-        video(character, {"frames": [{"direction": [0, 1, 0], "up": [0, 1, 0]}]}, out)
+        video(character, {"frames": [{"camera": [0, 120]}]}, out)
     lacking = {"name": "p", "morphs": [{"part": "nope", "morph": "m", "weight": 1}]}
     with pytest.raises(ValueError, match="lacks"):
         video(character, {"turntable": {"pose": lacking}}, out)
@@ -286,7 +285,10 @@ def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_pa
     character, _ = kata.load(sample_glb)
     out = tmp_path / "side.png"
     summary = kata.render_video(
-        [("toon", character, "front"), ("clay", character, {"base": "front", "shading": "clay"})],
+        [
+            {"label": "toon", "character": character},
+            {"label": "clay", "character": character, "recipe": {"shading": "clay"}},
+        ],
         {"still": {}},
         out,
         size=SIZE,

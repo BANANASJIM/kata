@@ -3,6 +3,7 @@ import os
 import struct
 import subprocess
 from base64 import b64decode
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -124,3 +125,25 @@ def window(image: kata.Render, x: int, y: int, width: int, height: int) -> kata.
     """The camera of these pixels of a picture."""
     across, down = image.size
     return image.camera.replace(crop=[x / across, y / down, width / across, height / down])
+
+
+def fit(  # noqa: PLR0913
+    character: kata.Character,
+    direction: Sequence[float] = (0, 0),
+    part: str = "*",
+    *,
+    margin: float = 0.05,
+    aspect: float = 1,
+    fov: float | None = None,
+) -> kata.Camera:
+    """A camera tight round the bounding box of a part, to count pixels by."""
+    paths = {path for path in character.parts() if part in ("*", path) or path.startswith(f"{part}.")}
+    points = np.concatenate([rows for path, rows in kata.evaluate(character).items() if path in paths])
+    low, high = points.min(0), points.max(0)
+    side = kata.frame(character, direction)
+    across, up, deep = np.abs(side.view[:3, :3]) @ (high - low)
+    tall = max(up, across / aspect) * (1 + margin)
+    lens = {"height": tall} if fov is None else {"fov": fov}
+    away = np.linalg.norm(high - low) / 2 if fov is None else deep / 2 + tall / 2 / np.tan(np.radians(fov) / 2)
+    middle = (low + high) / 2
+    return kata.camera(position=middle + side.view[2, :3] * away, look_at=middle, up=side.up, aspect=aspect, **lens)

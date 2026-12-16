@@ -1,6 +1,6 @@
 [package]
 name = "kata-view"
-description = "Kata L1: deterministic headless readback rendering: color, depth, normal and part/face ID channels from fixed camera recipes"
+description = "Kata L1: deterministic headless readback rendering: color, depth, normal and part/face ID channels through any camera"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

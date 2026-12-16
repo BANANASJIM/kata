@@ -39,7 +39,7 @@ fn bad<T>(message: impl Into<String>) -> Result<T, Error> {
 
 fn positive(name: &str, value: Option<f64>) -> Result<Option<f64>, Error> {
     match value {
-        Some(value) if value <= 0. => bad(format!("{name} is {value}; give a number above 0")),
+        Some(value) if !value.is_normal() || value < 0. => bad(format!("{name} is {value}; give a number above 0")),
         value => Ok(value),
     }
 }
@@ -239,6 +239,28 @@ impl Camera {
         let [.., forward] = self.axes();
         let depth = (DVec3::from(point.map(f64::from)) - self.eye()).dot(forward);
         (self.is_perspective() && depth < 0.).then_some(-depth)
+    }
+
+    /// How far a point lies outside what it shows, in metres past the side it is farthest beyond. Below zero it
+    /// is inside.
+    #[must_use]
+    pub fn past(&self, point: [f32; 3]) -> f64 {
+        if let Some(depth) = self.behind(point) {
+            return depth;
+        }
+        let matrix = self.matrix();
+        let at = DVec3::from(point.map(f64::from)).extend(1.);
+        let [row_x, row_y, row_z, row_w] = [0, 1, 2, 3].map(|row| matrix.row(row));
+        let sides = [
+            row_w - row_x,
+            row_w + row_x,
+            row_w - row_y,
+            row_w + row_y,
+            row_z,
+            row_w - row_z,
+        ];
+        let reach = sides.map(|side| -side.dot(at) / side.truncate().length());
+        reach.into_iter().fold(f64::NEG_INFINITY, f64::max)
     }
 
     /// Why none of these points are in the picture, and a camera that shows them.

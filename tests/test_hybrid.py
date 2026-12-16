@@ -24,7 +24,7 @@ def sample(**toon: object) -> kata.Character:
 
 
 def draw(c: kata.Character, shader: str = "hybrid", lighting: dict[str, Any] = KEY) -> kata.Render:
-    return kata.render(c, "front", shading=shader, lighting=lighting, size=(48, 48))
+    return kata.render(c, [0, 0], shading=shader, lighting=lighting, size=(48, 48))
 
 
 def test_sparse_ramp_rows_use_integer_ids_and_interpolate_cool_colors(tmp_path: Path) -> None:
@@ -94,7 +94,7 @@ def test_face_chart_and_locked_light_sweep(tmp_path: Path) -> None:
     assert loaded.images == edited.images
     assert "TEXCOORD_1" in loaded.part("panel").attributes
     np.testing.assert_array_equal(loaded.part("panel").uvs, c.part("panel").uvs)
-    sheet, report = kata.light_sweep(loaded, "panel", "front", size=(48, 48))
+    sheet, report = kata.light_sweep(loaded, "panel", [0, 0], size=(48, 48))
     assert struct.unpack_from(">II", sheet, 16) == (7 * 48, 2 * 48)
     curve = np.array([p["shadow"] for p in report["curve"]]).reshape(2, 7)
     np.testing.assert_allclose(curve, curve[:, ::-1], atol=0.01)
@@ -114,14 +114,10 @@ def cylinder() -> kata.Character:
 @pytest.mark.parametrize(("fov", "radius"), [(20, 2), (45, 2), (55, 4)])
 def test_hull_is_two_pixels_and_never_changes_geometry(fov: int, radius: int) -> None:
     c = kata.outline_normals(cylinder(), "panel")
-    recipe = {
-        "base": "front",
-        "projection": {"perspective": {"fov": fov}},
-        "target": {"point": {"at": [0, 0, 0], "radius": radius}},
-    }
+    camera = kata.frame(c, at=[0, 0, 0], radius=radius, fov=fov)
 
     def image(model: kata.Character, shader: str) -> kata.Render:
-        return kata.render(model, recipe, shading=shader, size=(256, 192))
+        return kata.render(model, camera, shading=shader, size=(256, 192))
 
     r = image(c, "hybrid")
     flat = image(c, "flat")
@@ -173,7 +169,7 @@ def test_profile_preview_and_readback(profile: str, program: str, tmp_path: Path
     back, _ = kata.load(path)
     assert "head.face.threshold" not in back.images
     assert ("toon" in back.materials["head.face.face"]) == (profile == "vrm1")
-    sheet, report = kata.export_preview(c, profile, "front", size=(48, 48), mapping={"bones": BONES}, meta=META)
+    sheet, report = kata.export_preview(c, profile, [0, 0], size=(48, 48), mapping={"bones": BONES}, meta=META)
     assert struct.unpack_from(">II", sheet, 16) == (144, 48)
     assert report["program"] == program
     assert report["preview_to_readback_pixels"] == 0
@@ -215,7 +211,7 @@ def test_oblique_iris_parallax_and_highlight_motion() -> None:
         }
         r = kata.render(
             c.with_material("surface", mat),
-            "yaw_p45",
+            [45, 0],
             lighting=KEY | {"time": time, "ambient": {"color": [1, 1, 1], "intensity": 0.15}},
             size=(48, 48),
         )
@@ -238,10 +234,11 @@ def test_oblique_iris_parallax_and_highlight_motion() -> None:
 def test_present_is_separate_and_variants_share_each_camera() -> None:
     c = sample(channels={"matcap": {"value": [1.5, 0, 0]}})
     display = {"exposure": -1, "tint": [1, 0.8, 0.5], "bloom": {"threshold": 0.6, "sigma": 3, "strength": 0.5}}
-    recipe = {"base": "front", "present": display}
+    recipe = {"present": display}
     r = kata.render(
         c,
-        recipe,
+        [0, 0],
+        recipe=recipe,
         size=(48, 48),
         lighting=KEY,
         channels=["color", "id", "normal", "depth", "linear", "present"],
@@ -254,7 +251,8 @@ def test_present_is_separate_and_variants_share_each_camera() -> None:
     sheet, report = kata.shading_sheet(
         c,
         sample(),
-        [recipe, "yaw_p30"],
+        [[0, 0], [30, 0]],
+        recipe=recipe,
         variants={"alternative": sample()},
         size=(48, 48),
         channel="present",
@@ -320,6 +318,6 @@ def test_eye_takes_ambient_only_and_an_overlay_starts_hidden() -> None:
 def test_real_character_preview_matches_exported_materials_in_both_profiles(file: Path) -> None:
     c, _ = kata.load(file)
     for profile in ("vrm1", "gltf"):
-        _, report = kata.export_preview(c, profile, "front", size=(192, 256), meta=META)
+        _, report = kata.export_preview(c, profile, [0, 0], size=(192, 256), meta=META)
         assert not any(report["materials"]["preview_to_readback"].values())
         assert report["preview_to_readback_pixels"] == 0

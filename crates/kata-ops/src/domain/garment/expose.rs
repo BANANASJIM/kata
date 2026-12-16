@@ -13,9 +13,9 @@ use kata_view::{Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::review::{BACKEND, SIZE, VIEWS, sized, views};
+use crate::review::{BACKEND, SIZE, VIEWS, sized, unseen};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Pose, bundled, input, render_recipe};
+use crate::{Error, Pose, Recipe, View, bundled, input, render};
 
 pub const EXPOSURE: &str = include_str!("../../../../../assets/exposure.json");
 
@@ -104,7 +104,7 @@ struct Speckle {
 struct Bundle {
     size: [u32; 2],
     shading: String,
-    views: Vec<String>,
+    views: Vec<[f64; 2]>,
     dim: f32,
     expand: usize,
     worst: usize,
@@ -116,7 +116,7 @@ struct Bundle {
 
 #[derive(Default)]
 pub struct Request<'a> {
-    pub views: Option<&'a [Value]>,
+    pub views: Option<&'a [View]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
     pub rules: Option<&'a BTreeMap<String, Rule>>,
@@ -402,6 +402,8 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     if rules.is_empty() {
         return Err(input("give at least one exposure rule"));
     }
+    let bundled: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
+    let views = request.views.unwrap_or(&bundled);
     let overrides = sized(request.size, bundle.size, request.backend);
     let rest = [None];
     let poses: Vec<Option<&Pose>> = request
@@ -409,17 +411,20 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .map_or_else(|| rest.to_vec(), |all| all.iter().map(Some).collect());
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
     let mut summary: Seen = BTreeMap::new();
+    let mut warnings = Vec::new();
     for pose in poses {
         let moved = pose.map(|one| crate::pose(tree, one, None)).transpose()?;
         let tree = moved.as_ref().unwrap_or(tree);
         let positions = crate::evaluate(tree);
-        for (name, mut recipe) in views(request.views, &bundle.views)? {
-            recipe.shading = Some(bundle.shading.clone());
-            recipe
-                .hide
-                .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-            let label = pose.map_or_else(|| name.clone(), |pose| format!("{name}@{}", pose.name));
-            let render = render_recipe(tree, recipe, &overrides, None)?;
+        for view in views {
+            let recipe = Recipe {
+                shading: Some(bundle.shading.clone()),
+                hide: request.hide.unwrap_or_default().to_vec(),
+                ..Recipe::default()
+            };
+            let render = render(tree, view, recipe, &overrides, None)?;
+            let name = pose.map_or_else(String::new, |pose| format!(", pose {}", pose.name));
+            warnings.extend(unseen([(format!("view {}{name}", data.len() % views.len()), &render)]));
             let shot = Shot::new(&render);
             let backs = shot.backs(tree, &positions, bundle.facing_min);
             let mut found = BTreeMap::new();
@@ -446,7 +451,8 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
                 .collect();
             tiles.push(paint(&shot, &bundle, &refs));
             data.push(json!({
-                "view": label,
+                "camera": render.camera,
+                "pose": pose.map(|pose| &pose.name),
                 "rules": found,
                 "speckle": {"pixels": speckle.pixels, "pairs": pairs, "worst": speckle.worst},
             }));
@@ -473,12 +479,12 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .collect();
     Ok((
         kata_view::sheet(&tiles, columns.max(1), 0)?,
-        json!({"views": data, "faces": summary, "colors": colors}),
+        json!({"views": data, "faces": summary, "colors": colors, "warnings": warnings}),
     ))
 }
 
 pub(super) fn run_review_exposure(args: &crate::Args<'_>) -> Result<crate::Out, crate::Error> {
-    let views: Option<Vec<Value>> = args.json_opt("views")?;
+    let views = crate::args::views(args, "views")?;
     let hide: Option<Vec<String>> = args.json_opt("hide")?;
     let rules = args.json_opt("rules")?;
     let poses: Option<Vec<Pose>> = args.json_opt("poses")?;

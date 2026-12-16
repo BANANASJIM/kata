@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import fit
 from tests.test_hybrid import KEY, draw, sample
 from tests.test_shading import png
 
@@ -73,14 +74,14 @@ def test_redistribution_preserves_a_uniform_field_and_raw_measurements() -> None
     c = sample(channels={"shade": {"value": [0.2, 0.2, 0.2]}})
     light = KEY | {"lights": [KEY["lights"][0] | {"intensity": 0.5}]}
     bloom = {"threshold": 0.2, "sigma": 1, "strength": 0.6, "redistribute": True}
-    recipe = {"base": "front", "present": {"bloom": bloom}}
-    r = kata.render(c, recipe, lighting=light, size=(48, 48), channels=["present", "color", "linear"])
+    recipe = {"present": {"bloom": bloom}}
+    r = kata.render(c, fit(c), recipe=recipe, lighting=light, size=(48, 48), channels=["present", "color", "linear"])
     np.testing.assert_array_equal(r.channels["linear"], draw(c, lighting=light).channels["linear"])
     np.testing.assert_array_equal(r.channels["color"][24, 24], r.channels["present"][24, 24])
     assert np.any(r.channels["color"] != r.channels["present"])
     bloom["strength"] = 1.1
     with pytest.raises(kata.KataError, match="redistribute"):
-        kata.render(c, recipe)
+        kata.render(c, recipe=recipe)
 
 
 def test_crown_band_fades_in_ramp_shadow_even_without_a_caster() -> None:
