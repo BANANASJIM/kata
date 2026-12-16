@@ -41,7 +41,8 @@ pub(super) struct Joints {
 pub(super) struct Disk {
     pub iris: [usize; 2],
     pub other: [usize; 2],
-    pub uv: [f64; 2],
+    pub iris_uv: [f64; 2],
+    pub other_uv: [f64; 2],
     pub lift: BTreeMap<String, f64>,
 }
 

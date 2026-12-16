@@ -218,7 +218,14 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
         let weights = mesh.weights.as_mut().expect("eye skin").iter_mut();
         for (i, (j, w)) in joints.zip(weights).enumerate() {
             let row = (i % (n / 2)) / data.disk.iris[0];
+            if row == 0 {
+                continue;
+            }
             let t = row as f32 / data.socket.rows as f32;
+            // Keep the eye weight in slot zero for turn(), padding unused joint indices with zero.
+            if row == data.socket.rows {
+                j[0] = 0;
+            }
             j[1] = head;
             w.fill(0.);
             w[..2].copy_from_slice(&[1. - t, t]);
