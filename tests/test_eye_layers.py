@@ -42,6 +42,10 @@ def test_both_irises_share_one_front_image() -> None:
 
 def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
     built = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
+    sclera = built.part("eye.sclera")
+    assert sclera.joints is not None
+    assert sclera.weights is not None
+    assert not sclera.joints[sclera.weights == 0].any()
     iris = built.part("eye.iris")
     center = iris.positions[0]
     cornea = built.part("eye.cornea")
