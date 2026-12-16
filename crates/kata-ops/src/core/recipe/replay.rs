@@ -1,5 +1,6 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
 mod generator;
+pub(crate) mod shared;
 mod status;
 pub use generator::{local_edits, reapply};
 pub use status::lineage;
@@ -58,6 +59,15 @@ pub fn escape(name: &str) -> String {
 /// Find the design variables near a hit using stable control IDs and region names.
 pub type Parameters = fn(&Step, &[(u64, f64)], &[&str]) -> Result<Vec<Parameter>, Error>;
 
+/// A shared parameter edit can leave individual members' geometry untouched.
+pub struct Members {
+    pub op: &'static str,
+    pub unchanged: BTreeSet<SemanticPath>,
+    pub notes: Value,
+}
+
+type Membership = fn(&PartTree, &SemanticPath, &Step, &Step) -> Result<Members, Error>;
+
 /// How an op's steps run again.
 #[derive(Clone, Copy)]
 pub struct Replay {
@@ -69,6 +79,12 @@ pub struct Replay {
     pub parameters: Option<Parameters>,
     /// The handler applies the partial freeze before measuring the final mesh.
     pub handles_freeze: bool,
+    /// Coupled steps that cannot safely keep one member's output explain how to constrain the whole edit.
+    pub freeze_error: Option<&'static str>,
+    pub membership: Option<Membership>,
+    pub(crate) connections: Option<crate::core::connections::Adapter>,
+    /// The op reads geometry only, never its supports' recipes.
+    pub geometry_reads: bool,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
     pub undo: Option<Undo>,
@@ -88,6 +104,10 @@ impl Replay {
             recapture: None,
             parameters: None,
             handles_freeze: false,
+            freeze_error: None,
+            membership: None,
+            connections: None,
+            geometry_reads: false,
             start: false,
             undo: None,
             reads: None,
@@ -123,6 +143,14 @@ impl Replay {
     pub const fn reads(self, reads: Reads) -> Self {
         Self {
             reads: Some(reads),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn geometry_reads(self) -> Self {
+        Self {
+            geometry_reads: true,
             ..self
         }
     }
@@ -438,9 +466,21 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     } else {
         let mut tree = tree.clone();
         tree.parts.insert(path.clone(), rewind(&tree, path, from)?);
-        run(tree, path, &steps[from..=from], &mut Replayed::default())?
+        run(
+            tree,
+            path,
+            &steps[from..=from],
+            &mut Replayed::default(),
+            shared::group(steps),
+        )?
     };
-    let tree = run(start, path, &steps[from + 1..index], &mut Replayed::default())?;
+    let tree = run(
+        start,
+        path,
+        &steps[from + 1..index],
+        &mut Replayed::default(),
+        shared::group(steps),
+    )?;
     Ok(tree.parts[path].clone())
 }
 
@@ -451,10 +491,26 @@ pub(crate) fn passes(step: &Step) -> bool {
     step.output.is_some() && (step.freeze == Freeze::Whole(true) || available(step).is_none())
 }
 
+fn check_freeze(step: &Step) -> Result<(), Error> {
+    if !step.freeze.is_off()
+        && let Some(reason) = available(step).and_then(|rule| rule.freeze_error)
+    {
+        return Err(input(reason));
+    }
+    Ok(())
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
-fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mut Replayed) -> Result<PartTree, Error> {
+fn run(
+    mut tree: PartTree,
+    path: &SemanticPath,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+    member: Option<&Step>,
+) -> Result<PartTree, Error> {
     let mut captured = BTreeSet::new();
     for step in steps {
+        check_freeze(step)?;
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
@@ -481,7 +537,12 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 {
                     step.stash = capture(&tree);
                 }
-                let ran = (replay.run)(&tree, path, &step)?;
+                let ran = if replay.connections.is_some() && member.is_some() {
+                    let view = shared::inputs(&tree, path, member, reads(&step))?;
+                    (replay.run)(&view, path, &step)?
+                } else {
+                    (replay.run)(&tree, path, &step)?
+                };
                 if let Some(params) = ran.params {
                     step.params = params;
                 }
@@ -564,7 +625,7 @@ pub fn extend(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
-    run(tree, path, steps, report)
+    run(tree, path, steps, report, shared::group(steps))
 }
 
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
@@ -579,7 +640,7 @@ pub(super) fn rebuild(
     let prior = &tree.parts[path];
     let mut work = tree.clone();
     work.parts.insert(path.clone(), rewind(tree, path, index)?);
-    let mut work = run(work, path, steps, report)?;
+    let mut work = run(work, path, steps, report, shared::group(&prior.recipe))?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
         let changed = |field: &str| {
@@ -618,24 +679,44 @@ pub fn replay(
 }
 
 /// Replays every part that reads a changed part, drivers first, from the first step that reads one.
-pub fn downstream(
+pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
+    propagate(tree, changed, report, None)
+}
+
+pub(crate) fn propagate(
     mut tree: PartTree,
     changed: BTreeSet<SemanticPath>,
     report: &mut Replayed,
+    members: Option<&Members>,
 ) -> Result<PartTree, Error> {
-    for (next, index) in schedule(&tree, changed)? {
+    for (next, index) in schedule(&tree, changed, members)? {
         let steps = tree.parts[&next].recipe[index..].to_vec();
         tree = rebuild(&tree, &next, index, &steps, report)?;
     }
     Ok(tree)
 }
 
-pub(crate) fn schedule(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Result<Vec<(SemanticPath, usize)>, Error> {
+pub(crate) fn schedule(
+    tree: &PartTree,
+    changed: BTreeSet<SemanticPath>,
+    members: Option<&Members>,
+) -> Result<Vec<(SemanticPath, usize)>, Error> {
+    let scoped = members.map(|group| (group, changed.clone()));
+    let affected = |path: &SemanticPath, step: &Step, read: &SemanticPath| {
+        let Some((group, _)) = scoped.as_ref().filter(|(_, roots)| roots.contains(read)) else {
+            return true;
+        };
+        if step.op == group.op {
+            return !group.unchanged.contains(path);
+        }
+        !group.unchanged.contains(read) || !available(step).is_some_and(|op| op.geometry_reads)
+    };
     let first = |tree: &PartTree, path: &SemanticPath, changed: &BTreeSet<SemanticPath>| {
-        tree.parts[path]
-            .recipe
-            .iter()
-            .position(|step| reads(step).iter().any(|read| changed.contains(read)))
+        tree.parts[path].recipe.iter().position(|step| {
+            reads(step)
+                .iter()
+                .any(|read| changed.contains(read) && affected(path, step, read))
+        })
     };
     let mut reached = changed.clone();
     loop {
@@ -695,6 +776,19 @@ fn masked(mesh: &Mesh, path: &SemanticPath, report: &mut Replayed) {
     }
 }
 
+pub(crate) fn membership(
+    tree: &PartTree,
+    path: &SemanticPath,
+    prior: &Step,
+    proposed: &Step,
+) -> Result<Option<Members>, Error> {
+    available(prior)
+        .and_then(|rule| rule.membership)
+        .filter(|_| prior.reads.is_empty())
+        .map(|resolve| resolve(tree, path, prior, proposed))
+        .transpose()
+}
+
 /// Change the parameters of one step and replay from it.
 pub fn revise(
     tree: &PartTree,
@@ -717,10 +811,21 @@ pub fn revise(
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
-    let mut steps = vec![Arc::new(step)];
-    steps.extend(mesh.recipe[index + 1..].iter().cloned());
+    let group = membership(tree, &key, prior, &step)?;
     let mut report = Replayed::default();
-    let value = replay(tree, &key, index, &steps, &mut report)?;
+    let work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {
+        let mut work = tree.clone();
+        report
+            .notes
+            .insert(label(&key, &mesh.recipe, index), group.notes.clone());
+        work.parts.get_mut(&key).expect("existing driver").recipe[index] = Arc::new(step);
+        work
+    } else {
+        let mut steps = vec![Arc::new(step)];
+        steps.extend(mesh.recipe[index + 1..].iter().cloned());
+        rebuild(tree, &key, index, &steps, &mut report)?
+    };
+    let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }
 
@@ -744,6 +849,7 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
         }
         step.freeze = freeze;
     }
+    check_freeze(&step)?;
     Ok(step)
 }
 

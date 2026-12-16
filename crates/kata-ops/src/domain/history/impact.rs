@@ -330,10 +330,18 @@ pub(super) fn preview(
             format!("cannot run again. {}", replay::reason(old)),
         );
     }
+    let group = replay::membership(tree, &key, old, &proposed)?;
+    if let Some(warnings) = group.as_ref().and_then(|group| group.notes["warnings"].as_array()) {
+        impact
+            .conflicts
+            .extend(warnings.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
-    impact.visit(&draft, &key, index, stride)?;
-    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]))?;
+    if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
+        impact.visit(&draft, &key, index, stride)?;
+    }
+    let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]), group.as_ref())?;
     for (reader, first) in downstream {
         if reads.contains(&reader) {
             impact

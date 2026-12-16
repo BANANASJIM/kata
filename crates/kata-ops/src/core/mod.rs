@@ -3,6 +3,7 @@ pub mod args;
 pub mod assets;
 pub mod board;
 pub mod character;
+pub mod connections;
 pub mod contact;
 pub mod diff;
 pub mod error;
@@ -37,7 +38,7 @@ use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
 pub const CORE: Domain = Domain {
     name: "core",
     summary: "characters and their parts, files, discovery, poses, diffs, verification and review",
-    replays: &[],
+    replays: &[connections::REPLAY],
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
@@ -53,6 +54,8 @@ pub const CORE: Domain = Domain {
         Op::contract(note::NOTE),
         Op::contract(PARTS),
         Op::contract(PART),
+        Op::new(connections::QUERY, connections::run_query),
+        Op::new(connections::EDIT, connections::run_edit),
         Op::contract(WITH_PART),
         Op::contract(WITHOUT_PART),
         Op::contract(MAPPING_OP),

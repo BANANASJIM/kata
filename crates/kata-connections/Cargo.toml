@@ -1,0 +1,21 @@
+[package]
+name = "kata-connections"
+description = "Kata: editable connections between mesh patches and support surfaces"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+kata-model.workspace = true
+kata-kernel.workspace = true
+kata-lib.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

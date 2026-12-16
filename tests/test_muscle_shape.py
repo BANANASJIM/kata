@@ -155,3 +155,18 @@ def test_do_not_stack_muscle_bindings(tmp_path: Path) -> None:
     np.testing.assert_allclose(
         moved.part("muscle").positions, tuned.part("muscle").positions + np.array([0.001, 0, 0]), atol=1e-6
     )
+
+
+def test_bone_motion_reaches_the_welded_row_for_a_different_pin_id() -> None:
+    body = scene()
+    mesh = body.part("muscle")
+    points = np.vstack([mesh.positions, mesh.positions[8:12]])
+    faces = mesh.indices.copy()
+    faces[2:4] += 4
+    body = body.with_part("muscle", kata.Part(points, faces, point_ids=list(range(41, 57))))
+    params = shape()
+    params["insertion"]["point_ids"] = [53, 54, 55, 56]
+    bound = kata.muscle_shape(body, "muscle", params)
+    moved = kata.deform(bound, displacements={"upper": [[0, 0.1, 0]] * 3})
+    np.testing.assert_allclose(moved.part("muscle").positions[8:16, 1], 2.1)
+    assert moved.receipt["replay"]["notes"]["muscle:muscle_shape#1"]["peak_move_m"] == pytest.approx(0.1)

@@ -511,3 +511,28 @@ pub fn displace_points(
     };
     Ok(moved(&|p| local.displace(None, p)))
 }
+
+/// Median, 95th percentile and maximum.
+#[must_use]
+pub fn spread(mut values: Vec<f64>) -> Option<[f64; 3]> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let at = |q: f64| values[((values.len() - 1) as f64 * q).round() as usize];
+    Some([at(0.5), at(0.95), values[values.len() - 1]])
+}
+
+#[must_use]
+pub fn radial_kernel(r2: f64, compact: bool) -> f64 {
+    if compact {
+        let r = r2.sqrt();
+        return (1. - r).max(0.).powi(4) * r.mul_add(4., 1.);
+    }
+    if r2 == 0. { 0. } else { 0.5 * r2 * r2.ln() }
+}
