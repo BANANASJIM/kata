@@ -974,8 +974,6 @@ An OUT that is a GLB may be `-`: the bytes go to stdout and the JSON the verb wo
 kata model pose in.glb - --pose=look.json | kata deform run - - --controls=edits.json | kata check run -
 ```
 
-`kata.verify(old, new, expect, check=None, control_set=None)` (`kata model verify OLD NEW --expect=FILE [--check=REPORT] [--control_set=FILE]`) checks what a script did against what the agent wrote down, one result per claim: `pass`, `fail` or `unknown`, with the location that decided it. `may_change` and `must_change` are globs over diff field paths (`*` matches any run of characters); `problems.max` bounds the problem count of a check report of `new` you pass in, and is unknown without one, with a report of another character, or when that report skipped poses; `measures` bounds a measure of the control set (or an inline measure) by `min`, `max` or `max_change` from `old`, reports it when given no bound, and is unknown where it cannot be measured. `met` is true only when every claim passes; `summary` lists the rest. The CLI exits 4 when not met.
-
 ## Geometry standard
 
 `kata.conform(character, "female", mapping=None)` (`kata check conform FILE --profile=female [--mapping=FILE]`) measures a character against the geometry standard in `assets/standard.json` (`kata.default_standard()`, `kata check standard`). Each item reports `value`, `band`, `target`, `status` (`pass`, `fail` or `unknown`), the joints, parts and landmarks it used as `evidence`, and a model-space `location`. An item whose joint, part or landmark is missing is `unknown` and names what is missing in `missing`. The CLI exits 0 whatever the items judge.

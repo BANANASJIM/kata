@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::spec::{op, param};
 use crate::{Args, Error, Out};
 
-/// A fingerprint of every field of the character, as check reports and verify name it.
+/// A fingerprint of every field of the character, as check reports name it.
 #[must_use]
 pub fn fingerprint(tree: &PartTree) -> String {
     let fields = fields(tree);

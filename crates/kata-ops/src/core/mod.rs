@@ -25,7 +25,6 @@ pub mod spec;
 pub mod structure;
 pub mod subdivision;
 pub mod validate;
-pub mod verify;
 pub mod view;
 
 use character::{
@@ -37,7 +36,7 @@ use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
 
 pub const CORE: Domain = Domain {
     name: "core",
-    summary: "characters and their parts, files, discovery, poses, diffs, verification and review",
+    summary: "characters and their parts, files, discovery, poses, diffs and review",
     replays: &[connections::REPLAY],
     ops: &[
         Op::contract(spec::SPEC),
@@ -47,7 +46,6 @@ pub const CORE: Domain = Domain {
         Op::new(review::OVERLAY_OP, review::run_review_overlay),
         Op::new(review::METRICS_OP, review::run_review_metrics),
         Op::new(review::RELIEF_OP, review::run_review_relief),
-        Op::new(verify::VERIFY, verify::run_verify),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::new(board::SNAPSHOT, board::run_snapshot),

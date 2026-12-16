@@ -24,7 +24,6 @@ pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
 pub use crate::core::render::{Overrides, defaults as render_defaults, render};
 pub use crate::core::resources::{INDEX_ENV, resources};
 pub use crate::core::spec::{lookup, ops, spec};
-pub use crate::core::verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 pub use crate::core::view::{Subject, View};
 use crate::core::{assets, export, geometry, receipt, render, spec, validate};
 pub use crate::core::{board, measure, ranges, recipe, reshape, review};

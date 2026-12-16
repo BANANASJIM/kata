@@ -475,12 +475,6 @@ const VERBS: &[Verb] = &[
         flags: &["pose", "mapping"],
     },
     Verb {
-        words: "model verify",
-        ops: &["verify", "load"],
-        positional: &["old", "new"],
-        flags: &["expect", "check", "control_set", "detail", "format"],
-    },
-    Verb {
         words: "skeleton get",
         ops: &["skeleton", "load"],
         positional: &["file"],
@@ -679,14 +673,12 @@ const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, rendering failed (no usable Vulkan adapter, or PNG encoding), or a bundled asset failed to parse (a bug in kata)
   2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout
-  4  model verify: the expectation was not met; the verdict is on stdout";
+  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout";
 
 enum Failure {
     Usage(String),
     Ops(Error),
     Found(String),
-    Unmet(String),
 }
 
 impl From<Error> for Failure {
@@ -717,7 +709,6 @@ fn main() -> ExitCode {
     match result {
         Ok(output) => print(output, 0),
         Err(Failure::Found(output)) => print(output, 3),
-        Err(Failure::Unmet(output)) => print(output, 4),
         Err(Failure::Usage(message)) => fail(2, "usage", message),
         Err(Failure::Ops(error @ (Error::Input(_) | Error::Problem(_)))) => structured(2, "usage", &error),
         Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
@@ -807,11 +798,10 @@ fn run(args: &[String]) -> Result<String, Failure> {
     }
     let verb = command(args)?;
     let (positional, flags) = split(verb, args)?;
-    if matches!(verb.words, "model verify" | "model diff") && positional.iter().all(|file| *file == STDIO) {
-        return Err(Failure::Usage(format!(
-            "{} reads two files and stdin holds only one; give a path for one of them",
-            verb.words
-        )));
+    if verb.words == "model diff" && positional.iter().all(|file| *file == STDIO) {
+        return Err(Failure::Usage(
+            "model diff reads two files and stdin holds only one; give a path for one of them".into(),
+        ));
     }
     if verb.words == "surface follow" && positional[0] == STDIO && flags.get("was").is_some_and(|was| was == STDIO) {
         return Err(Failure::Usage(
@@ -844,7 +834,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model export" => export(&load(positional[0])?, positional[1], &flags)?,
         "model annotate" | "model mapping" => standardize(verb.words, &load(positional[0])?, &positional, &flags)?,
         "model sources" => kata_ops::sources(),
-        "model verify" => return verify(&load(positional[0])?, &load(positional[1])?, &flags, format),
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
         "view recipe" => kata_ops::render_defaults()?,
@@ -1145,25 +1134,6 @@ fn emit(out: &str, bytes: Vec<u8>, event: &'static str) -> Result<(), Failure> {
     }?;
     kata_ops::board::output(Path::new(out), bytes, event);
     Ok(())
-}
-
-fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
-    let expect = needed(flags, "expect", "model verify")?;
-    let set = kata_ops::reshape::control_set(json_flag(flags, "control_set")?)?;
-    let verdict = kata_ops::verify(
-        old,
-        new,
-        &expect,
-        json_flag(flags, "check")?.as_ref(),
-        &set,
-        json_flag(flags, "detail")?.unwrap_or_default(),
-    )?;
-    let output = render(&records(&verdict), format)?;
-    if verdict.met {
-        Ok(output)
-    } else {
-        Err(Failure::Unmet(output))
-    }
 }
 
 fn param(

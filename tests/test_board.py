@@ -138,16 +138,14 @@ os.environ["KATA_BOARD_SESSION"] = "recipe"
 kata.revise(c, INK, "edit#1", freeze=True, dry_run="exact")
 os.environ["KATA_BOARD_MODEL"] = "frozen"
 kata.revise(c, INK, "edit#1", freeze=True)
-os.environ["KATA_BOARD_MODEL"] = "checked"
-kata.verify(c, c, {})
 report(task="Lids", agent="Astra", status="done", step="Ready")
 """)
     [session] = store.sessions()
     assert session["step"] == "Ready"
     assert session["status"] == "done"
     assert session["history"][-1]["step"] == "Ready"
-    assert server.tracks("recipe") == {"frozen": [1], "checked": [1]}
-    assert {e["step"] for e in session["history"]} == {"Ready", "revise", "verify.pass"}
+    assert server.tracks("recipe") == {"frozen": [1]}
+    assert {e["step"] for e in session["history"]} == {"Ready", "revise"}
 
 
 def test_cli_retention_and_displacement(

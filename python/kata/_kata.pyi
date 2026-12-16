@@ -204,7 +204,6 @@ __all__ = [
     "tissue_solve",
     "transfer_weights",
     "triage",
-    "verify",
     "vertex_normals",
     "weld",
     "world_matrices",
@@ -550,15 +549,6 @@ def review_relief(
     backend: str | None = None,
     hide: Sequence[str] | None = None,
 ) -> bytes: ...
-def verify(
-    old: Character,
-    new: Character,
-    expect: Mapping[str, Any],
-    check: Mapping[str, Any] | None = None,
-    control_set: Mapping[str, Any] | None = None,
-    *,
-    detail: bool = False,
-) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def snapshot(character: Character, model: str | None = None, *, keep: bool = False) -> None: ...
 def note(
