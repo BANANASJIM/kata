@@ -1,3 +1,5 @@
+mod morph;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -59,7 +61,7 @@ const fn core_attribute(name: &Semantic) -> bool {
 }
 
 pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Error> {
-    let Gltf { document, blob } = Gltf::from_slice(bytes)?;
+    let Gltf { document, blob } = morph::parse(bytes)?;
     let buffers = gltf::import_buffers(&document, base, blob)?;
     let data = |buffer: gltf::Buffer| Some(&*buffers[buffer.index()]);
     let mut report = Report::default();
@@ -163,7 +165,7 @@ fn read_node_extras(node: &Node, report: &mut Report) -> Result<Option<KataExtra
 
 fn remap_skin(part: &mut Mesh, remap: Option<&[u16]>, path: &SemanticPath, report: &mut Report) -> Result<(), Error> {
     match (remap, &part.joints) {
-        (Some(remap), Some(joints)) => part.joints = Some(remapped(joints, remap, path)?),
+        (Some(remap), Some(_)) => remap_joints(part, remap, path)?,
         (None, Some(_)) => {
             (part.joints, part.weights) = (None, None);
             report.losses.push(format!(
@@ -224,23 +226,23 @@ fn primitive_path(
     Ok(crate::import::uniquify(tree, &path, '.', report)?)
 }
 
-fn remapped(joints: &SkinRows<u16>, remap: &[u16], path: &SemanticPath) -> Result<SkinRows<u16>, Error> {
-    let values = joints
-        .values
-        .iter()
-        .map(|&local| {
-            remap.get(usize::from(local)).copied().ok_or_else(|| {
-                Error::Unsupported(format!(
-                    "part {path} uses joint {local} of a skin with {} joints",
-                    remap.len()
-                ))
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(SkinRows {
-        width: joints.width,
-        values,
-    })
+fn remap_joints(part: &mut Mesh, remap: &[u16], path: &SemanticPath) -> Result<(), Error> {
+    let (Some(joints), Some(weights)) = (&mut part.joints, &part.weights) else {
+        return Ok(());
+    };
+    for (joint, &weight) in Arc::make_mut(&mut joints.values).iter_mut().zip(weights.values.iter()) {
+        let mapped = remap.get(usize::from(*joint)).ok_or_else(|| {
+            Error::Unsupported(format!(
+                "part {path} uses joint {joint} of a skin with {} joints",
+                remap.len()
+            ))
+        })?;
+        // Local joint zero can be a real influence or padding. Keep padding zero across skins.
+        if *joint != 0 || weight != 0.0 {
+            *joint = *mapped;
+        }
+    }
+    Ok(())
 }
 
 pub fn part_path(name: &str, report: &mut Report) -> Result<SemanticPath, PathError> {
@@ -876,34 +878,29 @@ fn read_primitive<'s>(
         }
     }
     let mut morphs = Vec::new();
-    for (index, (deltas, normals, tangents)) in reader.read_morph_targets().enumerate() {
+    for (index, target) in primitive.morph_targets().enumerate() {
         let name = extras.target_names.get(index).cloned().unwrap_or_else(|| {
             report
                 .defaults
                 .push(format!("part {path}: morph {index} named \"{index}\" (no targetNames)"));
             index.to_string()
         });
-        if tangents.is_some() {
+        if target.tangents().is_some() {
             report
                 .losses
                 .push(format!("dropped tangent deltas of morph {name} in part {path}"));
         }
-        let positions = deltas.map_or_else(
-            || {
-                report
-                    .defaults
-                    .push(format!("part {path}: morph {name} has no POSITION deltas; used zeros"));
-                vec![[0.0; 3]; positions.len()].into()
-            },
-            Iterator::collect,
-        );
-        morphs.push((
-            name,
-            Morph {
-                positions,
-                normals: normals.map(Iterator::collect),
-            },
-        ));
+        let decode = |a| morph::deltas(a, positions.len(), data.clone());
+        let normals = target.normals().map(decode).transpose()?;
+        let positions = if let Some(accessor) = target.positions() {
+            decode(accessor)?
+        } else {
+            report
+                .defaults
+                .push(format!("part {path}: morph {name} has no POSITION deltas; used zeros"));
+            vec![[0.0; 3]; positions.len()].into()
+        };
+        morphs.push((name, Morph { positions, normals }));
     }
     Ok(Mesh {
         indices: flat.as_chunks().0.into(),
@@ -1365,8 +1362,8 @@ impl Stored<'_> {
         let names: MeshExtras = parse_extras(mesh.extras())?;
         let data = |buffer: gltf::Buffer| Some(&*self.buffers[buffer.index()]);
         let mut part = read_primitive(&primitive, path, &names, data, report)?;
-        if let (Some(remap), Some(joints)) = (self.remap, &part.joints) {
-            part.joints = Some(remapped(joints, remap, path)?);
+        if let Some(remap) = self.remap {
+            remap_joints(&mut part, remap, path)?;
         }
         part.material = primitive.material().index().map(|index| self.materials[index].clone());
         if let Some(kata) = kata_extras(mesh.extras())? {
