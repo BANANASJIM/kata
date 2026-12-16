@@ -39,8 +39,12 @@ fn changes<'a, T: PartialEq + Serialize + 'a>(
 #[must_use]
 pub fn record(old: &Mesh, new: &Mesh, changed: &[&str]) -> Step {
     let mut step = Step::new(FIELDS, json!({"changed":changed}));
+    if changed.contains(&"joints") || changed.contains(&"weights") {
+        step.stash["skin"] = json!([new.joints, new.weights]);
+    }
     for &field in changed {
         step.stash[field] = match field {
+            "joints" | "weights" => continue,
             "attributes" => changes(&old.attributes, &new.attributes),
             "landmarks" => changes(&old.landmarks, &new.landmarks),
             "regions" => changes(&old.regions, &new.regions),
@@ -82,6 +86,11 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     for (key, value) in data {
         match key.as_str() {
             "topology" => {}
+            "skin" => {
+                (mesh.joints, mesh.weights) = typed(key, value)?;
+                mesh.validate().map_err(input)?;
+                crate::validate::check_skin(path, &mesh, tree.skeleton.as_ref())?;
+            }
             "attributes" => apply(&mut mesh.attributes, value)?,
             "landmarks" => apply(&mut mesh.landmarks, value)?,
             "regions" => apply(&mut mesh.regions, value)?,

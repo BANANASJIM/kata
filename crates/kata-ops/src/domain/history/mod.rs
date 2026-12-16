@@ -17,7 +17,7 @@ pub const RECIPE: OpSpec = op(
     "The steps that made the character's parts. With path, {steps, read_by}: one row per step of that part (step \
      name, op@version, its full parameters, the other parts it reads, freeze, kept, replayable, blocked with recovery instructions when unavailable and a \
      summary of the arrays it keeps, like an edit layer's points, and pending for freeform samples) and the parts whose steps read it. Without path, \
-     {parts: each part's steps in brief, reads: [reader, read] pairs}. revise changes a step and replays what follows",
+     {parts: each part's steps in brief, reads: [reader, read] pairs, pending: paths awaiting samples, requests: all outstanding jobs in dependency order}. revise changes a step and replays what follows",
     &[CHARACTER, PATH.optional()],
     &[],
 )
@@ -89,7 +89,10 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
         .map(|(index, step)| {
             let mut row = replay::lineage(mesh, index);
             if step.op == freeform::SPEC.name {
-                row["pending"] = json!(step.stash["pending"] == true);
+                row["pending"] = json!(crate::recipe::pending::waiting(step));
+                if step.stash["params_unverified"] == true {
+                    row["params_unverified"] = json!(true);
+                }
             }
             row["params"] = step.params.clone();
             row["stash"] = summary(step);
@@ -118,7 +121,12 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
             .enumerate()
             .map(|(index, step)| {
                 let frozen = if step.freeze.is_off() { "" } else { " frozen" };
-                json!(format!("{} {}@{}{frozen}", step.name(index), step.op, step.version))
+                let status = if crate::recipe::pending::waiting(step) {
+                    " pending"
+                } else {
+                    frozen
+                };
+                json!(format!("{} {}@{}{status}", step.name(index), step.op, step.version))
             })
             .collect();
         for read in mesh.recipe.iter().flat_map(|step| replay::reads(step)) {
@@ -129,7 +137,11 @@ pub fn recipe(tree: &PartTree, path: Option<&str>) -> Result<Value, Error> {
         }
         parts.insert(path.to_string(), json!(steps));
     }
-    Ok(json!({"parts": parts, "reads": reads}))
+    let mut report = json!({"parts": parts, "reads": reads});
+    let pending = crate::recipe::pending::paths(tree);
+    report["pending"] = json!(pending);
+    report["requests"] = json!(crate::recipe::pending::requests(tree, &pending));
+    Ok(report)
 }
 
 fn revision(path: &str, step: &str, changes: &Value, freeze: Option<&Freeze>, dry_run: impl serde::Serialize) -> Value {

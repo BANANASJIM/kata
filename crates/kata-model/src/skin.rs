@@ -2,7 +2,7 @@
 use crate::Column;
 use std::ops::Index;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SkinRows<T> {
     pub width: usize,
     pub values: Column<T>,

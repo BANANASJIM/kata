@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 pub const QUERY: OpSpec = op(
     "connections",
     "Find surface connections from either the driven part or its support. Each row in connections \
-     gives the driven path, step, stable id on that path, support, source, paused and point count. \
+     gives the driven path, step, stable id on that path, support, source, paused and point count. motion=freeform means the caller handles support movement. \
      Pass path and id to edit_connection. Released ids for this part appear separately in detached.",
     &[
         CHARACTER,
@@ -88,6 +88,13 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
             }
             row["path"] = json!(driven);
             row["step"] = json!(step.name(index));
+            if step.op == super::EDIT.name
+                && super::generated_supports(mesh)
+                    .iter()
+                    .any(|p| row["support"] == p.as_str())
+            {
+                row["motion"] = json!("freeform");
+            }
             if let Some((rows, used)) = &lookup
                 && let Err(problem) = locations(tree, mesh, rows, used, &mut row)
             {

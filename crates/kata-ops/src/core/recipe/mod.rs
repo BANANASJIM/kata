@@ -4,6 +4,7 @@ pub mod expression;
 pub mod fields;
 pub mod layer;
 pub mod paint;
+pub(crate) mod pending;
 pub mod replay;
 pub mod sculpt;
 pub mod stations;

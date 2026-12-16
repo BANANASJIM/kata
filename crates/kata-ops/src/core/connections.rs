@@ -17,7 +17,7 @@ pub const EDIT: OpSpec = op(
     "edit_connection",
     "Connect points on a part to a support surface or edit an existing connection by id. \
      When replacing a mesh, preserve point identities and support triangles. Default point IDs assume matching rows. \
-     Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
+     If a freeform generator also reads the support, it owns that motion. Placement offsets still apply. Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
      Inspect receipt['was'], receipt['now'] and receipt['replay']. Keep the input to undo.",
     &[
         CHARACTER,
@@ -129,15 +129,37 @@ pub fn resolved(step: &Step) -> Result<Option<Connections>, Error> {
     Ok(saved)
 }
 
+fn generated_supports(mesh: &Mesh) -> Vec<SemanticPath> {
+    mesh.recipe
+        .first()
+        .filter(|step| step.op == crate::recipe::FREEFORM && step.freeze.is_off())
+        .map_or_else(Vec::new, |s| replay::reads(s))
+}
+
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     if step.params.as_object().is_none_or(|p| p.len() != 1) {
         return Err(input("Use kata.edit_connection to change the saved connections"));
     }
-    let saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
+    let mut saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
     let source = &tree.parts[path];
-    let (mesh, notes) = saved
+    // A fresh generator sample already includes these supports' displacement.
+    // Only change this evaluation's reference, leaving the editable captures intact.
+    let groups = step.params["connections"].as_array().expect("validated connections");
+    let shared: Vec<_> = generated_supports(source)
+        .into_iter()
+        .filter(|p| groups.iter().any(|g| g["support"] == p.as_str()))
+        .collect();
+    for name in &shared {
+        saved
+            .rebase_support(name.as_str(), part(tree, name.as_str())?)
+            .map_err(input)?;
+    }
+    let (mesh, mut notes) = saved
         .follow(source, &rows_by_id(source), |s| support(tree, path, s))
         .map_err(input)?;
+    if !shared.is_empty() {
+        notes["via_freeform"] = json!(shared);
+    }
     Ok(Ran {
         mesh,
         notes,

@@ -829,6 +829,7 @@ impl Character {
 
 #[pyclass(frozen, module = "kata", get_all)]
 struct Report {
+    warnings: Vec<String>,
     defaults: Vec<String>,
     losses: Vec<String>,
     texture_manifest: Py<PyAny>,
@@ -838,7 +839,10 @@ struct Report {
 #[pymethods]
 impl Report {
     fn __repr__(&self) -> String {
-        format!("Report(defaults={:?}, losses={:?})", self.defaults, self.losses)
+        format!(
+            "Report(defaults={:?}, losses={:?}, warnings={:?})",
+            self.defaults, self.losses, self.warnings
+        )
     }
 }
 
@@ -985,6 +989,11 @@ struct Render {
 
 #[pymethods]
 impl Render {
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.frame.render.warnings.clone()
+    }
+
     #[getter]
     const fn size(&self) -> [u32; 2] {
         self.frame.render.size
@@ -1439,6 +1448,7 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
         Out::Report(report) => Bound::new(
             py,
             Report {
+                warnings: report.warnings,
                 defaults: report.defaults,
                 losses: report.losses,
                 texture_manifest: to_python(py, &kata_model::compact(serde_json::json!(report.texture_manifest)))?

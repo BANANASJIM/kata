@@ -249,8 +249,6 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
-    pub requests: Vec<Value>,
-    #[serde(skip)]
     pub constraints: BTreeMap<String, Value>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
@@ -267,15 +265,14 @@ pub struct Replayed {
 
 impl Replayed {
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
-        receipt.extras.insert("requests".into(), json!(self.requests));
+        receipt.extras.entry("requests").or_insert_with(|| json!([]));
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
         receipt.scope.kept.clone_from(&self.kept);
         receipt.scope.masked.clone_from(&self.masked);
         let orphans = self.orphans();
         if orphans > 0 {
             receipt.warnings.push(format!(
-                "{orphans} edited points are orphans, their point and polygon gone; their layers keep them (see \
-             replay.notes)"
+                "Orphaned edits: {orphans}. No reliable point or polygon match. Layers retain them (see replay.notes)"
             ));
         }
         self.report_steps(receipt);
@@ -335,9 +332,14 @@ impl Replayed {
                 let count = notes["orphans"].as_array().map_or(0, Vec::len);
                 receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
             }
+            if let Some(supports) = notes.get("via_freeform") {
+                receipt.warnings.push(format!("{key}: {supports} motion comes from freeform reads. The connection applies placement offsets without moving the part twice"));
+            }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.scope.blocked.insert(key.clone(), reason.into());
-                receipt.warnings.push(format!("{key}: {reason}"));
+                if notes.get("request").is_none() {
+                    receipt.warnings.push(format!("{key}: {reason}"));
+                }
             }
         }
     }
@@ -514,6 +516,7 @@ fn run(
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
+        super::edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
@@ -546,9 +549,8 @@ fn run(
                 if let Some(params) = ran.params {
                     step.params = params;
                 }
-                if let Some(request) = ran.notes.get("request") {
+                if ran.notes.get("request").is_some() {
                     step.stash["pending"] = json!(true);
-                    report.requests.push(request.clone());
                     report.kept.push(name.clone());
                 } else {
                     report.rebuilt.push(name.clone());
@@ -732,9 +734,20 @@ pub(crate) fn schedule(
         reached.extend(more);
     }
     // Keep the edited roots in the sort so a path back to one is a cycle.
-    let mut pending = reached;
-    let mut order = Vec::new();
     let mut done = changed;
+    let mut order = Vec::new();
+    for next in ordered(tree, reached)? {
+        if !done.contains(&next) {
+            let index = first(tree, &next, &done).expect("a reading step");
+            order.push((next.clone(), index));
+        }
+        done.insert(next);
+    }
+    Ok(order)
+}
+
+pub(super) fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
+    let mut order = Vec::new();
     while !pending.is_empty() {
         let next = pending
             .iter()
@@ -748,11 +761,7 @@ pub(crate) fn schedule(
             .cloned()
             .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
         pending.remove(&next);
-        if !done.contains(&next) {
-            let index = first(tree, &next, &done).expect("a reading step");
-            order.push((next.clone(), index));
-        }
-        done.insert(next);
+        order.push(next);
     }
     Ok(order)
 }
@@ -832,6 +841,9 @@ pub fn revise(
 pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Result<Step, Error> {
     let mut step = prior.clone();
     merge(&mut step.params, changes);
+    if step.op == super::FREEFORM && step.params["params"] != prior.params["params"] {
+        step.stash["params_changed"] = json!(true);
+    }
     if prior.op == super::GARMENT_DRAPE && step.params["local"] != prior.params["local"] {
         return Err(input(
             "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",

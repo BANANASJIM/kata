@@ -88,6 +88,7 @@ pub fn render_through(
     pose: Option<&Pose>,
     camera: Option<&kata_view::Camera>,
 ) -> Result<Render, Error> {
+    let pending = crate::recipe::pending::paths(tree);
     let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
     let mut defaults = vec!["shading: the bundled base and background".to_owned()];
     if recipe.lighting.is_none() && overrides.lighting.is_none() {
@@ -176,6 +177,8 @@ pub fn render_through(
     let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
+    render.warnings = crate::recipe::pending::warnings(&pending);
+    render.pending = pending.into_iter().cloned().collect();
     Ok(render)
 }
 

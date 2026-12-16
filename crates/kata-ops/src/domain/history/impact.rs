@@ -178,13 +178,14 @@ impl Impact {
 
     fn visit(
         &mut self,
-        tree: &PartTree,
+        tree: &mut PartTree,
         path: &SemanticPath,
         start: usize,
         stride: Option<usize>,
     ) -> Result<(), Error> {
         let mut grid = Grid::default();
         let begin = self.would_rebuild.len();
+        crate::recipe::pending::mark(tree, path, start);
         let mesh = &tree.parts[path];
         for (index, step) in mesh.recipe.iter().enumerate() {
             if subdivision::has_constraints(step) {
@@ -204,7 +205,6 @@ impl Impact {
                 grid = Grid::default();
                 continue;
             }
-            self.requests.extend(super::freeform::request(path, step));
             for read in replay::reads(step) {
                 if !tree.parts.contains_key(&read) {
                     self.conflicts.push(format!("{key}: missing input {read}"));
@@ -339,7 +339,7 @@ pub(super) fn preview(
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
     if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
-        impact.visit(&draft, &key, index, stride)?;
+        impact.visit(&mut draft, &key, index, stride)?;
     }
     let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]), group.as_ref())?;
     for (reader, first) in downstream {
@@ -348,8 +348,9 @@ pub(super) fn preview(
                 .conflicts
                 .push(format!("{path} and {reader} form a dependency cycle"));
         }
-        impact.visit(&draft, &reader, first, stride)?;
+        impact.visit(&mut draft, &reader, first, stride)?;
     }
+    impact.requests = crate::recipe::pending::requests(&draft, &crate::recipe::pending::paths(&draft));
     let proposed = &draft.parts[&key].recipe[index];
     let mut receipt = Receipt {
         op: super::REVISE.name,

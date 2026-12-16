@@ -588,17 +588,23 @@ plan = kata.revise(made, path, "freeform#0", patch, dry_run=True)
 print(plan.receipt["requests"])
 candidate = kata.revise(made, path, "freeform#0", patch)
 builders = {"band": band}
-for job in candidate.receipt["requests"]:
+while candidate.receipt["requests"]:
+    job = candidate.receipt["requests"][0]
     sample = builders[job["name"]](candidate, **job["params"])
-    candidate = kata.freeform(candidate, job["path"], sample)
+    source = {k: job[k] for k in ("name", "reads", "params")}
+    candidate = kata.freeform(candidate, job["path"], sample, source=source)
     print(candidate.receipt["orphans"], candidate.receipt["warnings"])
 sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
 ```
 
-- `source` is optional. The name selects code in your script. A native save stores the inputs, latest sample and later steps. It never loads code. `revise` on an input, or a fresh `freeform` submission on its path, lists affected builders in dependency order. Process the original request list once, reading from the latest candidate. A request keeps the old sample until answered. Even an exact dry run can only measure that sample. Inspect `pending` in `kata.recipe(candidate, path)["steps"][0]` after reopening. Revise the step again to request its inputs. Low-level `with_part` records edits. Revise the edited step to replay its readers.
-- Return the fresh output before local edits. Reusing the path replays those edits. Passing the already edited mesh would apply them twice. Keep the previous character for undo. To change algorithms or dependencies, supply a new source. To update a single surface without a named algorithm, call `freeform` again.
-- `sheets` connects adjacent rows and columns, with down cross across facing out. UVs default to column and row fractions. A closed ring takes one extra UV per row at its seam. States are absolute positions in meters with matching shape. See `kata.spec("sheets")` for mirroring and winding. Grids keep named face regions and stable IDs at shared sample fractions. For arbitrary topology provide your own stable point and face IDs. Without them row order defines identity. Check the receipt for orphans when samples disappear.
-- Use part paths, joint names and expression names from `kata.default_standard()`. A standard joint created by `append_chains` gets a mapping if missing. A rigid `joint` is reused on refresh unless you supply weights. Each morph binds to the like-named expression. Edit compounds with `with_mapping`. Assign a material on the Part and use `with_image` and `with_material` for textures and material data. Choose shading separately when rendering.
+- `source` is optional. A native save stores the declared inputs, latest sample and later edits. Your script owns the code. To refresh an independent part, call `freeform` again on the same path.
+- Each receipt lists all outstanding `requests` in dependency order. Read the first job from the latest candidate each time. Return your algorithm's output before local edits. Kata replays those edits, so returning the edited mesh would apply them twice. Keep the previous character for undo.
+- `kata.recipe(character)["requests"]` resumes the same work after loading or changing an input with `with_part`. While a sample is `pending`, previews and exports use the prior geometry. Inspect `pending` in recipe, check, conform and review reports, or `warnings` on a render, load report or export receipt.
+- Pass `source` when changing an algorithm, its dependencies or parameters. If you submit a different mesh directly and omit its parameters, Kata keeps the last declaration and flags `params_unverified` on the step. After a parameter revision, an unchanged sample stays pending until you confirm it with an explicit source.
+- When a surface connection and `source.reads` refer to the same support, include its motion in your sample. `kata.connections` reports `motion="freeform"`. The connection keeps its placement offsets and skips that support's displacement.
+- `sheets` connects adjacent rows and columns, with down cross across facing out. UVs default to column and row fractions. A closed ring takes one extra UV per row at its seam. States are absolute positions in meters with matching shape. See `kata.spec("sheets")` for mirroring and winding.
+- Grids keep named face regions and stable IDs at shared sample fractions. Provide stable point and face IDs for arbitrary topology. Row numbers are usable only while topology stays the same. Unplaced edits appear in `orphans` and can return with their samples. Local skin edits require the original topology.
+- Use part paths, joint names and expression names from `kata.default_standard()`. A standard joint created by `append_chains` gets a mapping if missing. A rigid `joint` is reused on refresh unless you supply weights. New morphs bind to like-named expressions. Edits to bindings made with `with_mapping` survive refresh. Assign a material on the Part and use `with_image` and `with_material` for textures and material data. Choose shading separately when rendering.
 
 ## Hair sheets and garment panels
 

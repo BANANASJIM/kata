@@ -8,6 +8,27 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 impl Connections {
+    /// Measure subsequent motion from the supplied surface. Explicit placement offsets still apply.
+    pub fn rebase_support(&mut self, name: &str, support: &Mesh) -> Result<(), String> {
+        let keys = support.point_keys();
+        for group in self
+            .groups
+            .iter()
+            .filter(|g| g.support == name && g.state != State::Detached)
+        {
+            for id in &group.point_ids {
+                let site = self.sites.get_mut(id).expect("captured site");
+                if let Capture::Sample(sample) = &mut site.capture {
+                    sample.rest = match site.held {
+                        Some(Pose::Triangle(held)) => held,
+                        _ => sample.position(support, &keys)?,
+                    };
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn poses<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Result<HashMap<u64, Pose>, String> {
         let mut poses: HashMap<_, _> = self
             .sites

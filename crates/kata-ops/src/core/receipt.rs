@@ -138,6 +138,15 @@ impl Receipt {
     pub fn new(op: &'static str, before: &PartTree, after: &PartTree) -> Self {
         let mut receipt = Self { op, ..Self::default() };
         receipt.refresh(before, after);
+        let pending = crate::recipe::pending::paths(after);
+        if !pending.is_empty() {
+            receipt.warnings.extend(crate::recipe::pending::warnings(&pending));
+            receipt.extras.insert("pending".into(), json!(pending));
+            receipt.extras.insert(
+                "requests".into(),
+                json!(crate::recipe::pending::requests(after, &pending)),
+            );
+        }
         receipt
     }
 

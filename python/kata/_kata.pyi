@@ -364,6 +364,8 @@ class Character:
 @final
 class Report:
     @property
+    def warnings(self) -> list[str]: ...
+    @property
     def defaults(self) -> list[str]: ...
     @property
     def losses(self) -> list[str]: ...
@@ -374,6 +376,8 @@ class Report:
 
 @final
 class Render:
+    @property
+    def warnings(self) -> list[str]: ...
     @property
     def channels(self) -> dict[str, NDArray[Any]]: ...
     @property
