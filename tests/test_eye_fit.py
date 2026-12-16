@@ -88,3 +88,37 @@ def test_invalid_front_or_profile_observations() -> None:
         kata.eye_fit(UPPER, LOWER, profile={"corner_px": 4})
     with pytest.raises(ValueError, match="calibration"):
         kata.eye_fit(UPPER, LOWER, profile={"width_px": 0, "socket_px": 4})
+
+
+def test_profile_pairs_points_without_shifting_the_front_trace() -> None:
+    rim = {"upper": [40, 32, 60], "lower": [40, 41, 48, 60]}
+    fit = kata.eye_fit(UPPER, LOWER, profile={"width_px": 200, "rim_px": rim, "socket_px": 2})
+    design = fit["design"]
+    assert design["contour"]["recess"] == {"upper": [0, -0.04, 0.1], "lower": [0, 0.005, 0.04, 0.1]}
+    assert design["socket_depth"] == 0.01
+    fitted = kata.eye_layers(face(), design=design)
+    flat = kata.eye_layers(face(), design={**design, "contour": {**design["contour"], "recess": None}})
+    np.testing.assert_allclose(
+        fitted.part("head.face").positions[:, :2], flat.part("head.face").positions[:, :2], atol=1e-7
+    )
+    for side in "LR":
+        curve = fitted.receipt["curves"][f"eye.{side}.upper"]
+        points = np.array([curve["controls"][key] for key in curve["order"]])
+        assert points[1:-1, 2].max() > points[0, 2]
+        assert points[0, 2] - points[-1, 2] == pytest.approx(0.1 * np.ptp(points[:, 0]), abs=1e-7)
+    patch = {"contour": {"recess": {"upper": [0, 0.04, 0.1]}}}
+    edited = kata.revise(fitted, "head.face", "eye_rig#1", {"design": patch})
+    a, b = (c.part("head.face").positions for c in (fitted, edited))
+    np.testing.assert_array_equal(a[:, :2], b[:, :2])
+    assert (a[:, 2] - b[:, 2]).max() > 0.001
+
+
+def test_profile_requires_a_calibrated_pair_and_shared_corners() -> None:
+    rim = {"upper": [2, 4, 6], "lower": [2, 3, 4, 6]}
+    with pytest.raises(ValueError, match="width_px"):
+        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim})
+    with pytest.raises(ValueError, match="replaces"):
+        kata.eye_fit(UPPER, LOWER, profile={"rim_px": rim, "corner_px": 4, "width_px": 100})
+    for lower in ([2, 5, 6], [2, 3, 4, 7], [0, 3, 4, 6]):
+        with pytest.raises(ValueError, match=r"per front point|corner"):
+            kata.eye_fit(UPPER, LOWER, profile={"rim_px": {**rim, "lower": lower}, "width_px": 100})

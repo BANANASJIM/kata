@@ -50,7 +50,8 @@ const DESIGN: kata_model::Param = param(
     "design",
     "Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
-    Trace contour.upper and lower inner to outer about the opening center, +Y up. Glints use iris radii.",
+    Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
+    holds matching upper and lower depths back from the inner corner. Glints use iris radii.",
 )
 .of(Ty::Object("EyeDesign"))
 .defaults(design_defaults)

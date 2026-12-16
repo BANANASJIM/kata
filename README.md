@@ -1040,9 +1040,11 @@ kata.render(head, kata.frame(head, [0, 0], part="head.face"), pose=pose).save("l
 head.save("fitted.glb")
 ```
 
-On an imported rig, check the eye joints' local axes in `kata.world_matrices(head)`. By default `eye_gaze` aims local +Z. If local +X points through each iris, use `kata.eye_gaze(head, yaw=10, forward_axis=[1, 0, 0])`. The same axis applies to point targets. This changes the sight direction used to calculate the turn and leaves the pivots in place.
+On an imported rig, check the eye joints' local axes in `kata.world_matrices(head)`. By default `eye_gaze` aims local +Z. If local +X points through each iris, use `kata.eye_gaze(head, yaw=10, forward_axis=[1, 0, 0])`. Both eyes use the same local vector, including for point targets. If the two joints use different local sight axes, supply separate joint turns to `kata.pose`. This changes the sight direction used to calculate the turn and leaves the pivots in place.
 
-`eye_fit` takes front image pixels of one eye with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Give the full iris box (estimate the occluded edge) as left, top, right, bottom. Pass any design values you want to set yourself to `design`, and existing materials with `materials={"iris": "violet"}`.
+`eye_fit` takes front image pixels of one eye with Y down. Follow the skin rim from nose to temple on both lids, including both corners. Give the full iris box (estimate the occluded edge) as left, top, right, bottom. Use `prior` for unmeasured design values and pass existing materials to `eye_layers` with `materials={"iris": "violet"}`.
+
+For a registered profile with the nose pointing left, pair each front lid point with the X pixel of the **same point** in profile. Use the front opening width at the profile's scale. The two traces share their corners. For example, with three upper points and four lower points use `profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}}`. Inspect `fit["design"]["contour"]["recess"]` for signed depths in opening widths, positive backward from the inner corner. This profile replaces the default globe fit, including `corner_recess` and `lid_overhang`. The optional `socket_px` still shifts the entire opening. Adjusting recess leaves the front trace fixed. When hair hides the correspondences, omit the trace or label your inferred depths. For just the corner offset use `corner_px` with `spacing_px` instead.
 
 ### Head turntable
 
