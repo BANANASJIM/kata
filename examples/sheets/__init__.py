@@ -57,18 +57,17 @@ class Frame:
     def clay(self, character: kata.Character, view: str) -> kata.Render:
         """The caller supplies one fitted rest character. Never auto-fit per view."""
         direction, up = _axes(view)
-        # Move along the optical axis only. A tight crop can otherwise clip the near side.
-        depth = max(
-            (float((character.part(n).positions @ direction).max(initial=-np.inf)) for n in character.parts()),
-            default=-math.inf,
-        )
-        offset = max(0.0, depth - math.sumprod(direction, self.center))
         return kata.render(
             character,
-            {"base": "front", "direction": direction, "up": up, "margin": 0, "shading": "clay"},
+            kata.camera(
+                position=[x + d for x, d in zip(self.center, direction, strict=True)],
+                look_at=self.center,
+                up=up,
+                height=self.size[1] / self.px_per_m,
+                aspect=self.size[0] / self.size[1],
+            ),
+            recipe={"shading": "clay"},
             size=self.size,
-            at=[x + offset * d for x, d in zip(self.center, direction, strict=True)],
-            radius=min(self.size) / (2 * self.px_per_m),
             channels=["color", "id", "depth", "normal"],
         )
 

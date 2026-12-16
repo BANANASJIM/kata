@@ -151,7 +151,7 @@ impl Arg<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 format!("{{{}}}", entries.join(","))
             }
-            Self::Frame(frame) => serde_json::to_string(&frame.render.recipe).expect("a recipe serializes"),
+            Self::Frame(frame) => serde_json::to_string(&frame.render.camera).expect("a camera serializes"),
             Self::Camera(camera) => serde_json::to_string(camera).expect("a camera serializes"),
             Self::File(_)
             | Self::Bytes(_)

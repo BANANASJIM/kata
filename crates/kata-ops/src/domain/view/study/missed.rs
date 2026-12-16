@@ -6,17 +6,15 @@ use crate::Error;
 
 /// How far selected points reach past the edge of a view, in meters, negative when all are inside.
 fn past(points: &[[f32; 3]], plan: &Plan, view: usize) -> Result<f32, Error> {
-    let camera = plan.camera(view)?;
+    let camera = plan.camera(view)?.fill(plan.size);
     #[allow(clippy::cast_precision_loss)]
     let half = plan.size.map(|side| side as f32 * 0.5);
     #[allow(clippy::cast_possible_truncation)]
-    let scale = camera.pixel(plan.size, 0.) as f32;
+    let scale = |depth: f32| camera.pixel(plan.size, f64::from(depth)) as f32;
     let out = |at: f32, half: f32| (at - half).abs() - half;
-    let reach = camera
-        .project(plan.size, points)
-        .into_iter()
-        .map(|[x, y, _]| out(x, half[0]).max(out(y, half[1])));
-    Ok(reach.fold(f32::NEG_INFINITY, f32::max) * scale)
+    let seen = camera.project(plan.size, points).into_iter();
+    let reach = seen.map(|[x, y, depth]| out(x, half[0]).max(out(y, half[1])) * scale(depth));
+    Ok(reach.fold(f32::NEG_INFINITY, f32::max))
 }
 
 pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<String>, Error> {
@@ -50,7 +48,7 @@ pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<S
             let (view, reach) = worst?;
             Some(format!(
                 "{} reaches up to {:.1} mm outside the frame, most in view {view}; pixels there are not compared. \
-                 Frame every input with framing='union' and no at or radius",
+                 Frame every input with framing='union', or give cameras that hold them",
                 role.name(),
                 reach * MM_PER_M,
             ))

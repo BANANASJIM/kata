@@ -1,7 +1,6 @@
-import json
 import os
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC, crossed, data, window
+from tests.helpers import PNG_MAGIC, crossed, data
 
 CHANNELS = {
     "color": (4, np.uint8),
@@ -20,18 +19,18 @@ CHANNELS = {
 }
 
 
-type View = str | Sequence[float] | kata.Camera | kata.Render | Mapping[str, Any]
-
-
-def draw(character: kata.Character, recipe: View, **kwargs: Any) -> kata.Render:  # noqa: ANN401
-    return kata.render(character, recipe, **({"size": (64, 64)} | kwargs))
+def draw(
+    character: kata.Character,
+    camera: Sequence[float] | kata.Camera = (0, 0),
+    **kwargs: Any,  # noqa: ANN401
+) -> kata.Render:
+    return kata.render(character, camera, **({"size": (64, 64)} | kwargs))
 
 
 def test_every_channel_has_its_shape_and_the_ids_map_to_parts(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     render = draw(
         character,
-        "front",
     )
     assert set(render.channels) == set(CHANNELS)
     for name, (width, dtype) in CHANNELS.items():
@@ -59,7 +58,7 @@ def test_rendering_twice_gives_identical_bytes(sample_glb: Path) -> None:
     first, second = (
         draw(
             character,
-            "three_quarter",
+            [30, 10],
         )
         for _ in range(2)
     )
@@ -74,96 +73,20 @@ def test_a_pose_moves_the_pixels(sample_glb: Path) -> None:
     nod = {"name": "nod", "joints": {"head": {"axis": [0, 0, 1], "degrees": 90}}}
     rest = draw(
         character,
-        "front",
         channels=["id"],
     )
     nodded = draw(
         character,
-        "front",
         pose=nod,
         channels=["id"],
     )
     assert not np.array_equal(rest.channels["id"], nodded.channels["id"])
 
 
-def test_a_part_or_a_finding_frames_the_view(sample_glb: Path) -> None:
-    character = crossed(sample_glb)
-    finding = next(f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection")
-    framed = draw(
-        character,
-        "detail",
-        at=finding["at"],
-        radius=2 * finding["size"],
-    )
-    assert any(part["pixels"] for part in framed.summary["parts"])
-    only = draw(
-        character,
-        "front",
-        part="hair.tail",
-        isolate=True,
-    )
-    assert only.parts == ["hair.tail"]
-
-
-def test_bad_inputs_say_what_to_do(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    with pytest.raises(ValueError, match="matches no part; parts: body"):
-        draw(
-            character,
-            "front",
-            part="cape",
-        )
-    with pytest.raises(ValueError, match="radius needs at"):
-        draw(
-            character,
-            "front",
-            radius=0.1,
-        )
-    with pytest.raises(ValueError, match="no recipe nope; bundled: back, closeup, detail"):
-        draw(
-            character,
-            "nope",
-        )
-    with pytest.raises(ValueError, match="unknown channel"):
-        draw(
-            character,
-            "front",
-            channels=["albedo"],
-        )
-
-
-def test_a_bone_target_frames_the_vertices_skinned_to_it(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    recipe = {**kata.default_recipes()["recipes"]["front"], "target": {"bone": "neck"}}
-    mapping = {"bones": {"neck": "head"}}
-    render = draw(
-        character,
-        recipe,
-        mapping=mapping,
-    )
-    assert render.summary["recipe"]["target"]["bounds"]["max"][1] > 1.5
-    with pytest.raises(ValueError, match="no joint tail for bone tail"):
-        draw(
-            character,
-            {**recipe, "target": {"bone": "tail"}},
-        )
-
-
-def test_a_direction_parallel_to_up_is_refused(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    recipe = {**kata.default_recipes()["recipes"]["front"], "up": [0, 0, 1]}
-    with pytest.raises(ValueError, match="change up"):
-        draw(
-            character,
-            recipe,
-        )
-
-
 def test_project_maps_world_points_to_the_pixels_that_show_them(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
     render = draw(
         character,
-        "front",
     )
     center = kata.evaluate(character)["body"].mean(axis=0)
     x, y, depth = render.project([center])[0]
@@ -180,10 +103,9 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
         "render",
         sample_glb,
         out,
-        "--recipe=left",
+        "--camera=[90, 0]",
         "--channel=id",
         "--size=[32,32]",
-        "--part=hair",
         "--lighting=character",
     )
     assert out.read_bytes().startswith(PNG_MAGIC)
@@ -204,11 +126,11 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     ]
     finding = max(findings, key=lambda f: f["count"])
     shots = {
-        "front": {"recipe": "front"},
-        "face": {"recipe": "face_closeup", "mapping": mapping},
-        "finding": {"recipe": "detail", "at": finding["at"], "radius": max(2 * finding["size"], 0.03)},
+        "front": {},
+        "face": {"camera": kata.frame(character, bone="head", fov=30, mapping=mapping), "mapping": mapping},
+        "finding": {"camera": kata.frame(character, [30, 15], at=finding["at"], radius=max(2 * finding["size"], 0.03))},
     }
-    kata.render(character, "front", size=(16, 16))
+    kata.render(character, size=(16, 16))
     for name, shot in shots.items():
         start = time.perf_counter()
         render = kata.render(character, **shot)
@@ -221,60 +143,32 @@ def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     print(render.summary["losses"])  # noqa: T201
 
 
-def test_review_angles_are_bundled_recipes_that_turn_the_view(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    recipes = kata.default_recipes()["recipes"]
-    angles = [name for name in recipes if name.startswith(("yaw_", "pitch_", "head_"))]
-    turns = [f"{side}{degrees}" for side in "pn" for degrees in (30, 45, 60, 90, 135)]
-    expected = [f"yaw_{turn}" for turn in turns] + ["yaw_180", "pitch_p20", "pitch_n20"]
-    expected += ["head_front", "head_yaw_180", "head_pitch_p20", "head_pitch_n20"]
-    expected += [f"head_yaw_{turn}" for turn in turns]
-    assert sorted(angles) == sorted(expected)
-    body = [tuple(recipes[name]["direction"]) for name in ["front", *angles] if not name.startswith("head_")]
-    assert len(set(body)) == len(body)
-    assert {tuple(recipes[name]["direction"]) for name in angles if name.startswith("head_")} <= set(body)
-    assert all(draw(character, name, channels=["depth"]) for name in angles)
-
-
-def test_head_views_keep_one_magnification_across_angles(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    halves = {
-        name: draw(character, name).camera.height or 0
-        for name in ("head_front", "head_yaw_p45", "head_yaw_n90", "head_pitch_p20")
-    }
-    assert max(halves.values()) - min(halves.values()) < 1e-6, halves
-
-
-def test_a_recipe_can_name_its_base_and_change_fields(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    framed = draw(character, {"base": "yaw_p30", "margin": 0.5})
-    assert framed.summary["recipe"]["margin"] == 0.5
-    assert framed.summary["recipe"]["direction"] == kata.default_recipes()["recipes"]["yaw_p30"]["direction"]
-    with pytest.raises(ValueError, match="no recipe nope"):
-        draw(character, {"base": "nope"})
-
-
 def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: Path) -> None:
     character = crossed(sample_glb)
-    toon = draw(character, "front", channels=["color"])
-    clay = draw(character, {"base": "front", "shading": "clay"}, channels=["color"])
+    toon = draw(character, channels=["color"])
+    clay = draw(character, recipe={"shading": "clay"}, channels=["color"])
     assert (clay.summary["recipe"]["shading"], clay.summary["program"]["name"]) == ("clay", "clay")
     assert toon.channels["color"][..., :3].tobytes() != clay.channels["color"][..., :3].tobytes()
     assert clay.channels["color"][0, 0, :3].tolist() == [102, 102, 102]
-    hidden = draw(character, {"base": "front", "hide": ["hair.*"]})
+    hidden = draw(character, recipe={"hide": ["hair.*"]})
     assert hidden.parts == ["body"]
     assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]
+    assert draw(character, recipe={"only": ["hair.tail"]}).parts == ["hair.tail"]
+    assert hidden.camera == toon.camera
     findings = [f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection"]
-    marked = draw(character, {"base": "front", "highlight": findings})
+    marked = draw(character, recipe={"highlight": findings})
     assert marked.summary["highlights"][0]["kind"] == "intersection"
     assert marked.summary["highlights"][0]["pixels"] > 0
     assert "highlight" not in marked.summary["recipe"]
+    with pytest.raises(ValueError, match=r"cape.*matches no part; .*parts: body"):
+        draw(character, recipe={"only": ["cape"]})
+    for wrong in ("front", 3):
+        with pytest.raises(ValueError, match=r"kata\.frame\(character"):
+            kata.render(character, wrong)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="unknown channel"):
+        draw(character, channels=["albedo"])
     with pytest.raises(ValueError, match="colour"):
-        draw(character, {"base": "front", "highlight": [{**findings[0], "kind": "gap"}]})
-
-
-def ids(render: kata.Render) -> bytes:
-    return bytes(render.channels["id"].tobytes())
+        draw(character, recipe={"highlight": [{**findings[0], "kind": "gap"}]})
 
 
 def boxes(**centers: tuple[float, float, float]) -> kata.Character:
@@ -287,84 +181,19 @@ def boxes(**centers: tuple[float, float, float]) -> kata.Character:
     return character
 
 
-@pytest.mark.parametrize(("angles", "name"), [([0, 0], "front"), ([90, 0], "left"), ([180, 0], "back")])
-def test_angles_are_a_view_anywhere_a_named_one_is(sample_glb: Path, angles: list[float], name: str) -> None:
-    character, _ = kata.load(sample_glb)
-    assert ids(draw(character, angles)) == ids(draw(character, name))
-    assert ids(draw(character, {"direction": angles})) == ids(draw(character, name))
-
-
-def test_left_out_fields_take_the_readable_default(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    default = kata.default_recipes()["default"]
-    below = draw(character, {"direction": [0.3, -1, 0.5]}).summary["recipe"]
-    assert {key: below[key] for key in default if key != "direction"} == {
-        key: value for key, value in default.items() if key != "direction"
-    } | {"margin": pytest.approx(default["margin"])}
-    for pole in ([0, 1, 0], [0, -1, 0]):
-        straight = draw(character, {"direction": pole})
-        assert ids(straight) == ids(draw(character, [0, 90 * pole[1]]))
-
-
-def test_a_render_is_a_view_to_look_on_from(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    first = draw(character, [20, -15], part="hair.tail")
-    assert ids(draw(character, first)) == ids(first)
-    assert ids(draw(character, first.summary["recipe"])) == ids(first)
-    turned = draw(character, {"base": first, "turn": [25, 40]})
-    assert ids(turned) == ids(draw(character, [45, 25], part="hair.tail"))
-    back = draw(character, {"base": turned, "direction": [20, -15]})
-    assert ids(back) == ids(first)
-
-
-@pytest.mark.parametrize("name", ["front", "three_quarter"])
-def test_zoom_enlarges_the_middle_of_the_same_picture_and_compounds(sample_glb: Path, name: str) -> None:
-    character, _ = kata.load(sample_glb)
-    middle = draw(character, window(draw(character, name), 24, 24, 16, 16))
-    close = draw(character, {"base": name, "zoom": 4})
-    np.testing.assert_array_equal(close.channels["id"], middle.channels["id"])
-    again = draw(character, {"base": draw(character, {"base": name, "zoom": 2}), "zoom": 2})
-    assert ids(again) == ids(close)
-
-
-def test_looking_at_a_point_centres_it_and_keeps_the_scale_until_a_radius_sets_it(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    whole = draw(character, [30, 10])
-    target = kata.evaluate(character)["hair.tail"].mean(axis=0).tolist()
-    moved = draw(character, {"base": whole, "at": target})
-    assert moved.camera.height == whole.camera.height
-    assert moved.camera.position != whole.camera.position
-    assert moved.project([target])[0][:2] == pytest.approx([32, 32], abs=1e-3)
-    near = draw(character, {"base": moved, "radius": 0.05})
-    assert near.project([target])[0][:2] == pytest.approx([32, 32], abs=1e-3)
-    assert ids(near) == ids(draw(character, [30, 10], at=target, radius=0.05))
-    assert near.summary["recipe"]["target"]["point"]["radius"] == pytest.approx(0.05)
-
-
-def test_framing_draws_what_stands_in_front_until_the_camera_cuts_it() -> None:
-    character = boxes(seen=(0, 0, 0), before=(0, 0, 1))
-    around = {"at": (0, 0, 0), "radius": 0.15}
-    for angles, shown in ([0, 0], "before"), ([180, 0], "seen"):
-        image = draw(character, angles, **around)
-        assert {p["path"] for p in image.summary["parts"] if p["pixels"]} == {shown}
-    camera = draw(character, "front", **around).camera
-    for seen, name in ((camera, "before"), (camera.replace(near=0), "seen")):
-        assert {p["path"] for p in draw(character, seen).summary["parts"] if p["pixels"]} == {name}
-
-
 def shown(render: kata.Render) -> set[str]:
     return {part["path"] for part in render.summary["parts"] if part["pixels"]}
 
 
 def test_comparisons_draw_what_only_one_side_has_in_front_through_one_camera() -> None:
     bare, covered = boxes(seen=(0, 0, 0)), boxes(seen=(0, 0, 0), before=(0, 0, 1))
-    view = {"direction": [0, 0], "at": [0, 0, 0], "radius": 0.15}
+    view = kata.frame(bare, at=[0, 0, 0], radius=0.15)
     image = draw(bare, view)
     after, _ = kata.preview(image, covered)
     assert shown(after) == shown(draw(covered, view)) == {"before"}
     assert after.camera == image.camera
     for character, reference in ((covered, bare), (bare, covered)):
-        _, data = kata.review_depth(character, reference, view=view, size=(64, 64))
+        _, data = kata.review_depth(character, reference, camera=view, size=(64, 64))
         assert data["paired_pixels"] == 0
     features = {"before": ["before"], "seen": ["seen"]}
     metrics = kata.review_metrics(covered, bare, views=[view], size=(64, 64), features=features)
@@ -386,93 +215,7 @@ def test_a_plan_draws_what_is_in_front_and_warns_about_what_is_outside_its_frame
         assert "view 0" in kata.review(beside, bare, plan=given)[1]["warnings"][0]
     assert kata.compare(bare, bare, plan=plan)["warnings"] == []
     assert kata.compare(beside, bare, plan=plan | {"framing": "union"})["warnings"] == []
-    assert kata.compare(beside, bare, plan=plan | {"at": [0, 0, 0], "radius": 0.05})["warnings"] == []
-
-
-def test_framing_something_new_from_a_zoomed_view_drops_its_zoom(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    point = kata.evaluate(character)["hair.tail"].mean(axis=0).tolist()
-    close = draw(character, {"base": [30, 10], "at": point, "zoom": 8})
-    fresh = draw(character, [30, 10], at=point, radius=0.05)
-    assert ids(draw(character, {"base": close, "at": point, "radius": 0.05})) == ids(fresh)
-    assert ids(draw(character, {"base": close, "radius": 0.05})) == ids(fresh)
-    assert ids(draw(character, close, radius=0.05)) == ids(fresh)
-    part = draw(character, [30, 10], part="hair.tail")
-    for view in ({"base": close, "part": "hair.tail"}, {"base": close, "target": {"part": "hair.tail"}}):
-        assert ids(draw(character, view)) == ids(part)
-    for whole in (close, close.summary["recipe"]):
-        assert ids(draw(character, whole, part="hair.tail")) == ids(part)
-        assert ids(draw(character, whole, radius=0.05)) == ids(fresh)
-    twice = draw(character, {"direction": [30, 10], "part": "hair.tail", "zoom": 2})
-    assert ids(draw(character, {"direction": [30, 10], "zoom": 2}, part="hair.tail")) == ids(twice)
-    assert ids(draw(character, {"base": close, "part": "hair.tail", "zoom": 2})) == ids(twice)
-
-
-@pytest.mark.parametrize(
-    ("view", "said"),
-    [
-        ({"base": "nope", "zom": 3, "margin": "x"}, ["no recipe nope", "zom", "margin: invalid type"]),
-        ({"base": {"base": "front", "zom": 3}, "margin": -2}, ["zom", "margin: give a fraction"]),
-        ({"zoom": float("nan")}, ["recipe: ", "nan"]),
-        ({"part": "hair", "radius": 0.1}, ["radius frames a point, not a part"]),
-        ({"projection": "perspective"}, ['{"perspective": {"fov": 30}}']),
-        ({"projection": {"perspective": {"fov": 0}}}, ['{"perspective": {"fov": 30}}']),
-    ],
-)
-def test_view_errors_name_the_mistake_and_the_right_form(sample_glb: Path, view: View, said: list[str]) -> None:
-    character, _ = kata.load(sample_glb)
-    with pytest.raises(kata.KataError) as raised:
-        draw(character, view)
-    for part in said:
-        assert part in str(raised.value)
-
-
-def test_one_error_lists_every_wrong_field_and_a_call_that_works(sample_glb: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    with pytest.raises(kata.KataError) as raised:
-        draw(character, {"yaw": 30, "margin": "wide", "direction": [0, 120], "up": [0, 1], "zoom": -1, "radius": 1})
-    message = str(raised.value)
-    for part in (
-        "yaw",
-        "margin: invalid type",
-        "[yaw, pitch] in degrees",
-        "up: invalid length",
-        "zoom",
-        "radius needs",
-    ):
-        assert part in message
-    call = raised.value.suggestion
-    assert call
-    assert call in message
-    assert eval(call, {"kata": kata, "character": character})  # noqa: S307
-
-
-def test_reviews_and_videos_take_the_same_views(sample_glb: Path, tmp_path: Path) -> None:
-    character, _ = kata.load(sample_glb)
-    seen = draw(character, [30, -20], part="hair.tail")
-    png, data = kata.review(
-        character, character, views=[[30, -20], seen, {"base": seen, "turn": [9, 0]}], size=(48, 48)
-    )
-    assert png.startswith(PNG_MAGIC)
-    assert len(data["views"]) == 3
-    for view in ([30, -20], seen):
-        assert kata.review_depth(character, character, view=view, size=(48, 48))[0].startswith(PNG_MAGIC)
-    aimed = tmp_path / "aimed.png"
-    frames = {"frames": [{"direction": [30, -20]}]}
-    turned = tmp_path / "turned.png"
-    kata.render_video(character, {"still": {}}, turned, size=(48, 48), recipe=seen, label=False)
-    kata.render_video(character, frames, aimed, size=(48, 48), recipe={"base": seen, "turn": [70, 0]}, label=False)
-    assert aimed.read_bytes() == turned.read_bytes()
-
-
-def test_the_cli_takes_angles_and_goes_on_from_a_printed_view(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    out, size = tmp_path / "view.png", "--size=[32,32]"
-    first = cli_json("view", "render", sample_glb, out, "--recipe=[30,-20]", size)
-    view = json.dumps({"base": first["recipe"], "turn": [10, 5], "zoom": 2})
-    second = cli_json("view", "render", sample_glb, out, f"--recipe={view}", size)
-    assert second["recipe"]["zoom"] == 2
-    assert second["recipe"]["direction"] == pytest.approx(
-        cli_json("view", "render", sample_glb, out, "--recipe=[40,-15]", size)["recipe"]["direction"]
+    assert (
+        kata.compare(beside, bare, plan=plan | {"views": [kata.frame(bare, at=[0, 0, 0], radius=0.05)]})["warnings"]
+        == []
     )

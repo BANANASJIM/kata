@@ -34,14 +34,22 @@ pub const MAPPING: Param = param(
 .of(Ty::Object("Mapping"));
 /// A toon shading program, as `load_shading` and the shading options take it.
 pub const PROGRAM_TY: Ty = Ty::Object("ShadingProgram");
-/// A view, as `core::view` reads it.
-pub const VIEW_TY: Ty = Ty::Union(&[
+/// A camera argument, as `core::view` reads it.
+pub const CAMERA_TY: Ty = Ty::Union(&[
     Ty::Value("Camera"),
-    Ty::Tuple(&[Ty::Float, Ty::Float]),
     Ty::Value("Render"),
-    Ty::Str,
-    Ty::Object("Recipe"),
+    Ty::Tuple(&[Ty::Float, Ty::Float]),
+    Ty::Object("CameraFields"),
 ]);
+/// How to draw, for an op that shows colour.
+pub const RECIPE: Param = param(
+    "recipe",
+    "how to draw, as for render; None is default_recipe()[\"recipe\"]",
+)
+.of(Ty::Object("Recipe"))
+.unit("as for render")
+.optional()
+.keyword();
 pub const CHARACTER: Param = param("character", "a character").of(CHARACTER_TY);
 pub const TOUCH: Param = param(
     "touch",

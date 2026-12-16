@@ -74,7 +74,7 @@ pub(super) fn sheet(study: &Study, args: &Args<'_>, defaults: &Bundle) -> Result
         let clay = (needs("clay") && needs("color"))
             .then(|| study.row(view, true))
             .transpose()?;
-        views.push(json!({"view":view,"angles":study.plan.views[view],"camera":images[0].camera}));
+        views.push(json!({"view":view,"camera":images[0].camera}));
         for panel in &panels {
             let pair = matches!(panel.as_str(), "depth_delta" | "error" | "overlay");
             let row = if panel == "clay" {

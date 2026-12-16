@@ -104,10 +104,10 @@ pub(super) fn compare(study: &Study, receipt: &mut Value) -> Result<Vec<Render>,
     let mut visible = Vec::new();
     let mut views = Vec::new();
     let mut worst = json!({});
-    for (index, angles) in study.plan.views.iter().enumerate() {
+    for index in 0..study.plan.views.len() {
         let images = study.row(index, true)?;
         let reference = &images[0];
-        let mut row = json!({"view":index,"angles":angles,"camera":reference.camera});
+        let mut row = json!({"view":index,"camera":reference.camera});
         for ((role, _), image) in study.inputs[1..].iter().zip(&images[1..]) {
             let difference = study.difference(reference, image)?;
             for (name, region) in &study.plan.regions {

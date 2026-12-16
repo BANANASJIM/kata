@@ -4,11 +4,11 @@ use glam::{DMat3, DVec3};
 
 use kata_anatomy::{Found, Report};
 use kata_model::{JSON_TY, PartTree, Ty};
-use kata_view::{Recipe, Target, Tile};
+use kata_view::Tile;
 use serde_json::{Value, json};
 
-use crate::spec::{CHARACTER, VIEW_TY, param};
-use crate::{Error, OpSpec, Overrides, Param, render_recipe};
+use crate::spec::{CAMERA_TY, CHARACTER, param};
+use crate::{Error, OpSpec, Overrides, Param, Recipe, Subject, View, render};
 
 pub use kata_anatomy::{Hints, Standard};
 
@@ -68,7 +68,7 @@ pub const EXTRACT: OpSpec = crate::spec::op(
 
 pub const OVERLAY: OpSpec = crate::spec::op(
     "anatomy_overlay",
-    "Draw an anatomy report over renders: one image per view in a row, a camera as it is and any other view framing the report's points, \
+    "Draw an anatomy report over renders: one image per view in a row, [yaw, pitch] framing the report's points, \
      curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what was \
      drawn or skipped as unknown",
     &[
@@ -76,9 +76,9 @@ pub const OVERLAY: OpSpec = crate::spec::op(
         param("report", "what anatomy returned; a JSON file in the CLI").of(Ty::Object("AnatomyReport")),
         param(
             "views",
-            "views as for render; inline JSON in the CLI; None is the standard's overlay views",
+            "cameras as for render, where [yaw, pitch] turns from the anatomy's own front; inline JSON in the CLI; None is the standard's overlay views",
         )
-        .of(Ty::List(&VIEW_TY))
+        .of(Ty::List(&CAMERA_TY))
         .unit("degrees")
         .optional(),
         param(
@@ -106,7 +106,7 @@ fn single(p: [f64; 3]) -> [f32; 3] {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
-    views: Vec<Value>,
+    views: Vec<[f64; 2]>,
     size: [u32; 2],
     marker: u32,
     colors: BTreeMap<String, [u8; 4]>,
@@ -151,7 +151,7 @@ fn lines<'a>(report: &'a Report, settings: &Settings) -> Result<Vec<Line<'a>>, E
 }
 
 pub struct Overlay<'a> {
-    pub views: Option<&'a [Recipe]>,
+    pub views: Option<&'a [View]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
 }
@@ -174,11 +174,7 @@ pub fn overlay(
 ) -> Result<(Vec<u8>, Value), Error> {
     let settings: Settings = serde_json::from_value(standard.overlay.clone())
         .map_err(|error| Error::Input(format!("the standard's overlay: {error}")))?;
-    let bundled = settings
-        .views
-        .iter()
-        .map(crate::recipe_arg)
-        .collect::<Result<Vec<_>, _>>()?;
+    let bundled: Vec<View> = settings.views.iter().copied().map(View::side).collect();
     let views = request.views.unwrap_or(&bundled);
     if views.is_empty() {
         return Err(Error::Input("give at least one overlay view".into()));
@@ -198,7 +194,11 @@ pub fn overlay(
     if points.is_empty() {
         return Err(Error::Input("the report has no known landmark or curve to draw".into()));
     }
-    let [min, max] = kata_model::bounds(points);
+    let wide = points.iter().map(|point| DVec3::from(point.map(f64::from)));
+    let subject = Subject::part(
+        &wide.collect::<Vec<_>>(),
+        crate::core::view::points(&kata_kernel::evaluate(tree), |_| true),
+    )?;
     let overrides = Overrides {
         size: Some(request.size.unwrap_or(settings.size)),
         backend: request.backend,
@@ -218,20 +218,15 @@ pub fn overlay(
         .scale
         .known()
         .map_or(DMat3::IDENTITY, |scale| DMat3::from_cols_array_2d(&scale.axes));
-    for local in views {
-        let mut recipe = local.clone();
-        let orient = |v: [f32; 3]| single((axes * DVec3::from(v.map(f64::from))).to_array());
-        let toward = if let Some(camera) = &recipe.camera {
-            let [.., forward] = camera.axes();
-            (!camera.is_perspective()).then(|| axes.transpose() * -forward)
-        } else {
-            recipe.direction = orient(local.direction);
-            recipe.up = orient(local.up);
-            recipe.frame(Target::Bounds { min, max });
-            matches!(recipe.projection, kata_view::Projection::Orthographic)
-                .then(|| DVec3::from(local.direction.map(f64::from)).normalize())
+    for view in views {
+        let view = match *view {
+            View::Side(side) => View::Side(side.map(|axis| axes * axis)),
+            View::Camera(camera) => camera.into(),
         };
-        let render = render_recipe(&rest, recipe.clone(), &overrides, None)?;
+        let camera = view.round(&subject, request.size.unwrap_or(settings.size))?;
+        let [.., forward] = camera.axes();
+        let toward = (!camera.is_perspective()).then(|| axes.transpose() * -forward);
+        let render = render(&rest, &camera.into(), Recipe::default(), &overrides, None)?;
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves
             .iter()
@@ -250,7 +245,7 @@ pub fn overlay(
             .map(|p| ([p[0], p[1]], landmark))
             .collect();
         tiles.push(tile);
-        used.push(recipe);
+        used.push(render.camera);
     }
     let png = kata_view::sheet(&tiles, tiles.len(), settings.marker)?;
     let unknown: Vec<&String> = report
@@ -292,7 +287,7 @@ fn run_extract(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 
 fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let report = args.json("report")?;
-    let views = crate::args::recipes(args, "views")?;
+    let views = crate::args::views(args, "views")?;
     let request = Overlay {
         views: views.as_deref(),
         size: args.json_opt("size")?,

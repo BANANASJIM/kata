@@ -1394,9 +1394,7 @@
     },
     "overlay": {
       "views": [
-        "front", "left",
-        {"direction": [-1, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.08},
-        {"direction": [1, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "target": "whole", "margin": 0.08}
+        [0, 0], [90, 0], [-45, 0], [45, 0]
       ],
       "size": [768, 768],
       "marker": 4,

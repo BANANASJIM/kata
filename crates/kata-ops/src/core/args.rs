@@ -1,10 +1,10 @@
 //! Reading op arguments and shaping op results, shared by every handler.
 
-use kata_view::{Backend, Recipe};
+use kata_view::Backend;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::{Args, Error, Out, recipe_arg};
+use crate::{Args, Error, Out, Recipe, View};
 
 /// An error the front end reports as data, whatever its kind.
 pub fn as_problem(error: &Error) -> Error {
@@ -17,17 +17,19 @@ pub fn backend(args: &Args<'_>) -> Result<Option<Backend>, Error> {
         .transpose()
 }
 
-pub fn recipe(args: &Args<'_>, name: &str) -> Result<Recipe, Error> {
-    recipe_arg(&args.json::<Value>(name)?)
+/// The camera argument of an op, or the default where it is left out.
+pub fn view(args: &Args<'_>, name: &str) -> Result<Option<View>, Error> {
+    args.json_opt::<Value>(name)?.as_ref().map(View::read).transpose()
 }
 
-pub fn recipe_opt(args: &Args<'_>, name: &str) -> Result<Option<Recipe>, Error> {
-    args.json_opt::<Value>(name)?.as_ref().map(recipe_arg).transpose()
+/// How an op is asked to draw.
+pub fn recipe(args: &Args<'_>) -> Result<Recipe, Error> {
+    Ok(args.json_opt("recipe")?.unwrap_or_default())
 }
 
-pub fn recipes(args: &Args<'_>, name: &str) -> Result<Option<Vec<Recipe>>, Error> {
+pub fn views(args: &Args<'_>, name: &str) -> Result<Option<Vec<View>>, Error> {
     args.json_opt::<Vec<Value>>(name)?
-        .map(|views| views.iter().map(recipe_arg).collect())
+        .map(|views| views.iter().map(View::read).collect())
         .transpose()
 }
 

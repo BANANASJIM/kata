@@ -138,10 +138,8 @@ def test_lid_correctives_and_visible_closure() -> None:
     for blink in (0, 1):
         render = kata.render(
             ch,
-            "front",
+            kata.frame(ch, at=ch.part("eye.iris").positions.mean(0).tolist(), radius=0.076),
             pose=eyes.gaze(ch, blink=blink),
-            at=ch.part("eye.iris").positions.mean(0).tolist(),
-            radius=0.076,
             size=(512, 512),
             channels=["id"],
         )
@@ -165,7 +163,7 @@ def test_projection_reads_sided_parts_with_custom_subregions() -> None:
         indices = iris.indices[iris.regions[path]]
         part = iris.replace(indices=indices, regions={"detail": np.arange(len(indices))}, landmarks={})
         ch = ch.with_part(path, part)
-    render = kata.render(ch, "front", at=iris.positions.mean(0).tolist(), radius=0.076, channels=["id"])
+    render = kata.render(ch, kata.frame(ch, at=iris.positions.mean(0).tolist(), radius=0.076), channels=["id"])
     visible = eyes.projection(ch, render)
     assert all(data["iris_px"] for data in visible.values())
     assert eyes.visible_pixels(ch, render)["detail"] == sum(data["iris_px"] or 0 for data in visible.values())

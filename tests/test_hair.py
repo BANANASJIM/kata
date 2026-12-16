@@ -202,10 +202,7 @@ def test_cli_and_review(tmp_path: Path, sample_glb: Path, cli_json: Callable[...
     before = kata.hair_layout(sample(), PATH, pair())
     after = kata.hair_edit(before, PATH, batch)
     assert unchanged(kata.diff(after, kata.load(last)[0]))
-    views: list[str | dict[str, Any]] = [
-        {"base": "front", "target": {"point": {"at": [0, 0, 0], "radius": 0.12}}},
-        "yaw_p30",
-    ]
+    views = [kata.frame(after, side, at=[0, 0, 0], radius=0.12).to_dict() for side in ([0, 0], [30, 0])]
     features = {"sweep": ["sweep"]}
     images = set()
     for mode in ["color", "clay", "ids", "flow"]:
@@ -328,7 +325,7 @@ def test_cut_mass_units_taper_and_diagnostics() -> None:
 
 def test_review_attributes_reference_feature_pixels_to_visible_locks() -> None:
     hair = kata.hair_layout(kata.Character(), PATH, pair())
-    views = [{"base": "front", "target": {"point": {"at": [0, 0.03, 0], "radius": 0.13}}}]
+    views = [kata.frame(hair, at=[0, 0.03, 0], radius=0.13)]
     features = {"one": ["sweep"], "all": [PATH], "missing": ["eye.*"]}
     _, report = kata.hair_review(hair, PATH, hair, views=views, features=features, size=(180, 180))
     view = report["views"][0]

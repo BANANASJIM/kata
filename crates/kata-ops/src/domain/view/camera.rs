@@ -1,12 +1,11 @@
 //! Making a camera: from values or matrices, or placed round a character.
-use glam::DVec3;
-use kata_model::{CHARACTER_TY, OpSpec, PartTree, SemanticPath, Ty};
-use kata_view::{CAMERA_FIELDS, Camera, Hold};
+use kata_model::{CHARACTER_TY, OpSpec, Ty};
+use kata_view::{CAMERA_FIELDS, Camera};
 use serde_json::{Map, Value};
 
-use crate::core::render::bone_points;
+use crate::core::view::{Subject, follows, named, points};
 use crate::spec::{MAPPING, op, param};
-use crate::{Arg, Args, Error, Out, input};
+use crate::{Args, Error, Out, input};
 
 const CAMERA_TY: Ty = Ty::Value("Camera");
 const PAIR: Ty = Ty::Tuple(&[Ty::Float, Ty::Float]);
@@ -21,7 +20,8 @@ pub(super) const CAMERA: OpSpec = op(
      what they do not have, with the reason in notes; near_plane is the near plane as [a, b, c, d] in the world. In \
      JSON a camera is view, projection, aspect and look_at; what those mean stands under derived, which is not read \
      back. \
-     camera.replace(field=value, ...) takes the same fields, changes those and keeps the rest. A render's camera is \
+     camera.replace(field=value, ...) takes the same fields, changes those and keeps the rest. camera.to_dict() is the \
+     fields it is made of, to keep, and goes wherever a camera does. A render's camera is \
      the exact one of that picture. World axes are right-handed, +Y up, in meters. The camera looks along the -Z of its \
      view. Matrices multiply column vectors, [x, y, z, w] = projection @ view @ [point, 1], and clip space runs -1..1 \
      right and up, and 0 at the near plane to 1 at the far one. Any invertible matrix draws, picks and measures right; \
@@ -207,7 +207,7 @@ pub(super) const FRAME: OpSpec = op(
     &[],
 )
 .returns(CAMERA_TY)
-.errors(&["invalid_input"])
+.errors(&["invalid_input", "unknown_part"])
 .examples(&[
     "cam = kata.frame(character, [30, -10], part=\"head.face\")\nkata.render(character, cam).save(\"face.png\")",
 ]);
@@ -224,80 +224,36 @@ pub(super) fn run_camera(args: &Args<'_>) -> Result<Out, Error> {
     Ok(Out::Camera(Box::new(Camera::read(&Value::Object(fields))?)))
 }
 
-/// The points to hold of one character, and all of them.
-fn points(tree: &PartTree, args: &Args<'_>) -> Result<[Vec<DVec3>; 2], Error> {
-    let positions = crate::evaluate(tree);
-    let gather = |rows: &mut dyn Iterator<Item = &[[f32; 3]]>| -> Vec<DVec3> {
-        rows.flatten().map(|point| DVec3::from(point.map(f64::from))).collect()
-    };
-    let whole = gather(&mut positions.values().map(|rows| &rows[..]));
-    let held = if let Some(pattern) = args.str_opt("part")? {
-        let chosen = positions.iter().filter(|(path, _)| kata_view::selects(pattern, path));
-        let held = gather(&mut chosen.map(|(_, rows)| &rows[..]));
-        if held.is_empty() {
-            let known: Vec<&str> = tree.parts.keys().map(SemanticPath::as_str).collect();
-            return Err(input(format!("no part {pattern}; parts: {}", known.join(", "))));
-        }
-        held
-    } else if let Some(bone) = args.str_opt("bone")? {
-        let mapping = args.json_opt("mapping")?;
-        let held = bone_points(tree, &positions, bone, Some(mapping.as_ref().unwrap_or(&tree.mapping)))?;
-        gather(&mut std::iter::once(&held[..]))
-    } else {
-        whole.clone()
-    };
-    Ok([held, whole])
-}
-
 pub(super) fn run_frame(args: &Args<'_>) -> Result<Out, Error> {
-    let given = ["part", "bone", "at"].map(|name| !matches!(args.get(name), Arg::None));
-    if given.into_iter().filter(|&on| on).count() > 1 {
-        return Err(input("give one of part, bone, or at with radius"));
-    }
-    let (mut held, mut whole) = (Vec::new(), Vec::new());
-    for tree in args.characters("character")? {
-        let [some, all] = points(tree, args)?;
-        held.extend(some);
-        whole.extend(all);
-    }
-    let margin = 1. + args.json::<f64>("margin")?;
-    let (center, shape) = match (args.json_opt::<[f64; 3]>("at")?, args.json_opt::<f64>("radius")?) {
-        (Some(at), Some(radius)) => (DVec3::from(at), Hold::Sphere(radius * margin)),
-        (None, None) if !held.is_empty() => {
-            let low = held.iter().copied().reduce(DVec3::min).expect("points");
-            let high = held.iter().copied().reduce(DVec3::max).expect("points");
-            let center = (low + high) * 0.5;
-            let reach =
-                |measure: &dyn Fn(DVec3) -> f64| held.iter().map(|&point| measure(point - center)).fold(0., f64::max);
-            let shape = if given == [false; 3] {
-                Hold::Upright {
-                    radius: reach(&|offset| offset.x.hypot(offset.z)) * margin,
-                    half: (high.y - low.y) * 0.5 * margin,
-                }
-            } else {
-                Hold::Sphere(reach(&DVec3::length) * margin)
-            };
-            (center, shape)
+    let trees = args.characters("character")?;
+    let posed: Vec<_> = trees.iter().map(|tree| crate::evaluate(tree)).collect();
+    let around = || posed.iter().flat_map(|positions| points(positions, |_| true)).collect();
+    let mapping = args.json_opt("mapping")?;
+    let at = (args.json_opt::<[f64; 3]>("at")?, args.json_opt::<f64>("radius")?);
+    let subject = match (args.str_opt("part")?, args.str_opt("bone")?, at) {
+        (None, None, (None, None)) => Subject::whole(around())?,
+        (None, None, (Some(at), Some(radius))) => Subject::sphere(at.into(), radius, around()),
+        (Some(pattern), None, (None, None)) => {
+            let held = trees
+                .iter()
+                .zip(&posed)
+                .map(|(tree, positions)| named(tree, positions, pattern));
+            Subject::part(&held.collect::<Result<Vec<_>, _>>()?.concat(), around())?
         }
-        (None, None) => return Err(input("the character has no geometry to frame")),
+        (None, Some(bone), (None, None)) => {
+            let held = trees
+                .iter()
+                .zip(&posed)
+                .map(|(tree, positions)| follows(tree, positions, bone, mapping.as_ref()));
+            Subject::part(&held.collect::<Result<Vec<_>, _>>()?.concat(), around())?
+        }
         _ => {
             return Err(input(
-                "at and radius go together: a point in meters and how many meters round it to hold",
+                "give one of part, bone, or at with radius, the meters round that point to hold",
             ));
         }
     };
     let side = kata_view::aim(&args.json::<Vec<f64>>("direction")?)?;
-    let back = whole
-        .iter()
-        .map(|&point| (point - center).dot(side[0]))
-        .fold(0., f64::max);
-    let camera = Camera::around(
-        center,
-        shape,
-        side,
-        args.json_opt("fov")?,
-        args.json("aspect")?,
-        back * margin,
-    )?;
+    let camera = subject.frame(side, args.json_opt("fov")?, args.json("margin")?, args.json("aspect")?)?;
     Ok(Out::Camera(Box::new(camera)))
 }

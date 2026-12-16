@@ -1,17 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use glam::Vec3;
 use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob};
 
 use crate::bind::{self, Coverage};
 use crate::program::Program;
-use crate::recipe::{Projection, Recipe, Shape, Target};
-use crate::{Camera, Error, Geometry, Lens};
+use crate::recipe::Recipe;
+use crate::{Error, Geometry};
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
     pub hidden: Vec<SemanticPath>,
-    pub shape: Shape,
 }
 
 pub struct Shown<'a> {
@@ -27,61 +25,21 @@ impl<'a> Scene<'a> {
         geometry: &'a BTreeMap<SemanticPath, Geometry>,
         recipe: &Recipe,
     ) -> Result<Self, Error> {
-        let prefix = match &recipe.target {
-            Target::Part(path) => Some(path),
-            _ => None,
-        };
-        let within = |path: &SemanticPath| prefix.is_none_or(|prefix| path.is_within(prefix));
-        let framed = || {
-            geometry
-                .iter()
-                .filter(|(path, _)| within(path))
-                .flat_map(|(_, geometry)| geometry.positions.iter().copied().map(Vec3::from))
-        };
-        let shape = match &recipe.target {
-            Target::Point { at, radius } => Shape::Sphere {
-                center: (*at).into(),
-                radius: *radius,
-            },
-            Target::Bounds { min, max } => Shape::Box([(*min).into(), (*max).into()]),
-            Target::Bone(bone) | Target::BoneSphere(bone) => return Err(Error::Unresolved(bone.clone())),
-            Target::Whole | Target::Part(_) => {
-                if framed().next().is_none() {
-                    return Err(Error::Target {
-                        target: prefix.map_or_else(String::new, ToString::to_string),
-                        known: geometry.keys().map(SemanticPath::as_str).collect::<Vec<_>>().join(", "),
-                    });
-                }
-                Shape::Box(kata_model::bounds(framed().map(|p| p.to_array())).map(Vec3::from))
-            }
-        };
-        let known = || {
-            tree.parts
-                .keys()
-                .map(SemanticPath::as_str)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        if let Some(pattern) = recipe
-            .hide
-            .iter()
-            .find(|pattern| !tree.parts.keys().any(|path| hides(pattern, path)))
-        {
-            return Err(Error::Hide {
+        let mut named = recipe.hide.iter().chain(recipe.only.iter().flatten());
+        if let Some(pattern) = named.find(|pattern| !tree.parts.keys().any(|path| selects(pattern, path))) {
+            let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
+            return Err(Error::Pattern {
                 pattern: pattern.clone(),
-                known: known(),
+                known: known.join(", "),
             });
         }
-        let hidden: Vec<SemanticPath> = tree
-            .parts
-            .keys()
-            .filter(|path| recipe.hide.iter().any(|pattern| hides(pattern, path)))
-            .cloned()
-            .collect();
+        let any = |patterns: &[String], path| patterns.iter().any(|pattern| selects(pattern, path));
+        let visible = |path| !any(&recipe.hide, path) && recipe.only.as_ref().is_none_or(|only| any(only, path));
+        let hidden: Vec<SemanticPath> = tree.parts.keys().filter(|path| !visible(path)).cloned().collect();
         let shown = tree
             .parts
             .iter()
-            .filter(|(path, _)| (!recipe.isolate || within(path)) && !hidden.contains(path))
+            .filter(|(path, _)| visible(path))
             .map(|(path, mesh)| {
                 let posed = &geometry[path];
                 Shown {
@@ -95,37 +53,7 @@ impl<'a> Scene<'a> {
                 }
             })
             .collect();
-        Ok(Self { shown, hidden, shape })
-    }
-
-    /// The camera that frames the recipe's target in a picture of this size. Its place cuts nothing.
-    pub fn camera(&self, recipe: &Recipe, size: [u32; 2]) -> Result<Camera, Error> {
-        let [forward, right, up] = recipe.axes()?;
-        let aspect = f64::from(size[0]) / f64::from(size[1]);
-        let scale = 1. + f64::from(recipe.margin);
-        let (center, radius, [x, y, z]) = match self.shape {
-            Shape::Sphere { center, radius } => (center, radius, [radius, radius, 0.].map(f64::from)),
-            Shape::Box([low, high]) => {
-                let half = (high - low) * 0.5;
-                let extent = |axis: Vec3| f64::from(half.abs().dot(axis.abs()));
-                ((low + high) * 0.5, half.length(), [right, up, forward].map(extent))
-            }
-        };
-        let zoom = f64::from(recipe.zoom);
-        let (lens, distance) = match recipe.projection {
-            Projection::Orthographic => (Lens::Height(2. * y.max(x / aspect) * scale / zoom), 0.),
-            Projection::Perspective { fov } => {
-                let tangent = (f64::from(fov).to_radians() * 0.5).tan();
-                let distance = match self.shape {
-                    Shape::Sphere { .. } => x * scale / tangent.min(tangent * aspect).atan().sin(),
-                    Shape::Box(_) => (y / tangent).max(x / (tangent * aspect)).mul_add(scale, z),
-                };
-                (Lens::Fov(2. * (tangent / zoom).atan().to_degrees()), distance)
-            }
-        };
-        let point = recipe.at.map_or(center, Vec3::from).as_dvec3();
-        let eye = point - forward.as_dvec3() * distance.max(f64::from(radius));
-        Camera::looking(eye, point, up.as_dvec3(), lens, aspect)
+        Ok(Self { shown, hidden })
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.
@@ -196,7 +124,7 @@ impl<'a> Scene<'a> {
 }
 
 #[must_use]
-pub fn hides(pattern: &str, path: &SemanticPath) -> bool {
+pub fn selects(pattern: &str, path: &SemanticPath) -> bool {
     matches_name(pattern, path.as_str())
 }
 

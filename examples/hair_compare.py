@@ -64,8 +64,8 @@ def compare(
             raise ValueError(msg)
 
     def render(c: kata.Character, yaw: float, pitch: float) -> tuple[NDArray[np.bool_], NDArray[np.float32]]:
-        recipe = {"direction": [yaw, pitch], "at": list(center), "radius": radius, "margin": 0, "shading": "clay"}
-        image = kata.render(c, recipe, size=(320, 320), channels=["id", "depth"])
+        camera = kata.frame(pair, [yaw, pitch], at=center, radius=radius, margin=0)
+        image = kata.render(c, camera, recipe={"shading": "clay"}, size=(320, 320), channels=["id", "depth"])
         return image.channels["id"][:, :, 0] >= 0, image.channels["depth"]
 
     rows = []

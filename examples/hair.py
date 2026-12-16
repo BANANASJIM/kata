@@ -409,7 +409,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     c = kata.load(args.base)[0] if args.base else kata.Character()
     bob, waves = design(c, rose=False), design(c, rose=True)
-    views = [{"base": v, "target": {"part": PATH}} for v in ("front", "yaw_p45", "left", "back")]
+    views = [[0, 0], [45, 0], [90, 0], [180, 0]]
     for name, hair in [("lagoon", bob), ("rose", waves)]:
         hair.save(args.out / (name + ".glb"))
         for mode in ("color", "clay", "ids", "flow"):

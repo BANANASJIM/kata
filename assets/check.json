@@ -3,5 +3,5 @@
   "self_contact": ["hair_cards"],
   "rank": ["visible", "size", "poses", "count"],
   "top": 10,
-  "views": ["front", "back", "left", "right"]
+  "views": [[0, 0], [180, 0], [90, 0], [-90, 0]]
 }

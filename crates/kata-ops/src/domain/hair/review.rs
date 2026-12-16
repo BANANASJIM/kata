@@ -6,14 +6,15 @@ use kata_model::{Attribute, JSON_TY, Mesh, OpSpec, PartTree, Ty};
 use kata_view::{Canvas, Render, Tile};
 use serde_json::{Value, json};
 
+use crate::core::view::{cameras, named, points};
 use crate::review::{BACKEND, Bundle, REFERENCE, REVIEW, Request, SIZE, VIEWS, sized};
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Error, bundled, input, part, render_recipe, render_through};
+use crate::{Error, Recipe, Subject, View, bundled, input, part, render};
 
 pub const SPEC: OpSpec = op(
     "hair_review",
     "Compare hair through matched cameras. One column per view, optional reference row first. \
-     Default views frame the named part. Returns PNG and visible pixels by lock ID and requested feature.",
+     [yaw, pitch] frames the named part, as the default views do. Returns PNG and visible pixels by lock ID and requested feature.",
     &[
         CHARACTER,
         PATH,
@@ -22,7 +23,7 @@ pub const SPEC: OpSpec = op(
             "mode",
             "color uses the recipe, clay drops paint, ids colors visible regions and labels \
               those that fit, flow draws root-to-tip UV strokes in cyan and highlight axes in gold. \
-              Give an inline view with target.point for detail.",
+              Give a camera from frame for detail.",
         )
         .of(Ty::Choice(&["color", "clay", "ids", "flow"]))
         .or("'color'")
@@ -50,7 +51,7 @@ pub const SPEC: OpSpec = op(
     "bundled_data",
     "render",
 ])
-.examples(&["png, report = kata.hair_review(hair, 'hair.bob', mode='ids', views=['head_front'])"]);
+.examples(&["png, report = kata.hair_review(hair, 'hair.bob', mode='ids', views=[[0, 0]])"]);
 
 // Stable swatches even if a lock is hidden or a new one sorts before it.
 fn swatch(name: &str) -> [u8; 3] {
@@ -226,24 +227,26 @@ pub fn review(tree: &PartTree, path: &str, mode: &str, request: &Request) -> Res
             })
             .collect::<BTreeMap<_, _>>()
     };
-    for (label, mut recipe) in crate::review::views(request.views, &bundle.views)? {
-        match mode {
-            "color" => (),
-            "clay" | "ids" | "flow" => recipe.shading = Some(bundle.shading.clone()),
-            _ => return Err(input("use color, clay, ids or flow")),
-        }
-        // The reference can be a bare head without the edited part or a rig.
-        if request.views.is_none() {
-            recipe.target = kata_view::Target::Part(crate::parse(path)?);
-        }
-        let render = render_recipe(tree, recipe.clone(), &options, None)?;
-        let mut entry = json!({"view":label, "features":features(&render)});
+    if !matches!(mode, "color" | "clay" | "ids" | "flow") {
+        return Err(input("use color, clay, ids or flow"));
+    }
+    let recipe = Recipe {
+        shading: (mode != "color").then(|| bundle.shading.clone()),
+        ..Recipe::default()
+    };
+    let bundled: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
+    // The reference can be a bare head without the edited part or a rig.
+    let subject = || {
+        let positions = kata_kernel::evaluate(tree);
+        Subject::part(&named(tree, &positions, path)?, points(&positions, |_| true))
+    };
+    let size = request.size.unwrap_or(bundle.size);
+    for camera in cameras(request.views.unwrap_or(&bundled), subject, size)? {
+        let render = render(tree, &camera.into(), recipe.clone(), &options, None)?;
+        let mut entry = json!({"camera":render.camera, "features":features(&render)});
         let mut masks = BTreeMap::new();
         if let Some(reference) = request.reference {
-            if !recipe.isolate {
-                recipe.target = kata_view::Target::Whole;
-            }
-            let target = render_through(reference, recipe, &options, None, Some(&render.camera))?;
+            let target = crate::render(reference, &render.camera.into(), recipe.clone(), &options, None)?;
             before.push(Tile::new(target.size, &target.color));
             let mut counts = BTreeMap::new();
             for (name, group) in request.features.into_iter().flatten() {

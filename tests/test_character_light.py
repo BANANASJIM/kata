@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import window
+from tests.helpers import fit, window
 from tests.test_hybrid import KEY, PLANE, sample
 from tests.test_shading import png
 
@@ -15,8 +15,8 @@ SIDE = KEY | {"lights": [KEY["lights"][0] | {"direction": [1, 0, 1]}]}
 
 
 def render(c: kata.Character, shader: str = "hybrid", *, key: dict[str, Any] = SIDE, **settings: object) -> kata.Render:
-    recipe = {"base": "front", "shadows": {"resolution": 256}, **settings}
-    return kata.render(c, recipe, shading=shader, size=(96, 96), lighting=key)
+    recipe = {"shadows": {"resolution": 256}, **settings}
+    return kata.render(c, fit(c), recipe=recipe, shading=shader, size=(96, 96), lighting=key)
 
 
 def overlap(receiver: str, caster: str) -> kata.Character:
@@ -53,7 +53,8 @@ def test_cutouts_and_crop_are_consistent_and_a_missing_key_casts_nothing() -> No
     part = window(render(c, "debug.cast"), 36, 36, 24, 24)
     crop = kata.render(
         c,
-        {"base": "front", "camera": part, "shadows": {"resolution": 256}},
+        part,
+        recipe={"shadows": {"resolution": 256}},
         shading="debug.cast",
         size=(24, 24),
         lighting=SIDE,
@@ -130,8 +131,8 @@ def test_custom_program_can_read_the_maps_and_raw_output_ignores_msaa() -> None:
     )
     assert program["reads"]["material"] == ["shadows"]
     c = overlap("skin", "cloth")
-    recipe = {"base": "front", "msaa": True, "shadows": {"resolution": 256}}
-    frame = kata.render(c, recipe, shading=program, lighting=SIDE, size=(96, 96))
+    recipe = {"msaa": True, "shadows": {"resolution": 256}}
+    frame = kata.render(c, fit(c), recipe=recipe, shading=program, lighting=SIDE, size=(96, 96))
     np.testing.assert_array_equal(frame.channels["linear"], render(c, "debug.cast").channels["linear"])
 
 

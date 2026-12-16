@@ -10,7 +10,7 @@ use crate::spec::{CHARACTER, op};
 
 pub const PREVIEW: OpSpec = op(
     "preview",
-    "Render a candidate character through the original camera, crop, pose, shader and lighting. Returns (Render, report). \
+    "Render a candidate character through the original camera, pose, shader and lighting. Returns (Render, report). \
      inside and outside count changed color pixels, depth changes over 1 micron, and ID transitions by part and region \
      (null for background). Each bbox encloses all three kinds of change as [x,y,width,height]. Without a selection \
      inside is the entire window. Compare png('color') and use explain on either render",
@@ -56,12 +56,12 @@ pub fn preview(frame: &Frame, candidate: &PartTree, area: Area) -> Result<(Frame
 
     let before = &frame.render;
     let selected = area.selection(before, &[])?;
-    let after = crate::render_through(
+    let after = crate::render(
         &tree,
+        &before.camera.into(),
         before.recipe.clone(),
         &frame.overrides,
         frame.pose.as_ref(),
-        Some(&before.camera),
     )?;
     let old = Index::new(before, &frame.tree);
     let new = Index::new(&after, &tree);

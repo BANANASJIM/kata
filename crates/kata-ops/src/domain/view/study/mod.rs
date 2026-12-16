@@ -10,16 +10,15 @@ use serde_json::{Value, json};
 
 use crate::review::{self, BACKEND, FEATURES, HIDE, LAYERS, REFERENCE, SCALE, SIZE, VIEWS};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Arg, Args, Error, Out, input};
+use crate::{Arg, Args, Error, Out, Recipe, input};
 use plan::{Plan, Role};
 
 const PLAN: Param = param(
     "plan",
-    "Shared orthographic review. Pass {} to start or reuse the returned plan unchanged. \
-     views: [[yaw,pitch],...] in degrees, 'sphere' or {steps,pitches} as in review_head. \
-     at [x,y,z] and radius in registered meters default to framing the selected reference. \
-     Views draw whatever any input has in front, but the frame fits the reference. warnings says when another input \
-     reaches outside it. Use framing='union' to frame all inputs. Reuse the resolved plan for a fixed camera. \
+    "Shared cameras for every input. Pass {} to start or reuse the returned plan unchanged. \
+     views: a list of cameras as for render, 'sphere' or {steps, pitches} as in review_head. [yaw, pitch] frames the \
+     selected reference, or every input with framing='union'. The returned plan holds exact cameras. \
+     warnings says when another input reaches outside a view that shows all of the reference. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \
      each {scale,offset} maps evaluated meters to scale * point + offset. Default identity. \
      subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
@@ -91,7 +90,7 @@ pub(super) const COMPARE: OpSpec = op(
 
 pub(super) const FRAME: OpSpec = op(
     "review_frame",
-    "Recover a registered color Render with raw channels, original recipe and stable IDs for explain and preview.",
+    "Recover a registered color Render with raw channels, stable IDs for explain and preview.",
     &[
         CHARACTER,
         param("view", "Zero-based view index.").of(Ty::Int).unit("view index"),
@@ -153,13 +152,14 @@ impl Study {
     }
 
     fn row(&self, view: usize, clay: bool) -> Result<Vec<Render>, Error> {
-        let recipe = self.plan.recipe(view, clay.then(|| self.clay.clone()))?;
-        let camera = self.plan.camera(view)?;
+        let recipe = Recipe {
+            shading: clay.then(|| self.clay.clone()),
+            ..Recipe::default()
+        };
+        let camera = self.plan.camera(view)?.into();
         self.inputs
             .iter()
-            .map(|(role, tree)| {
-                crate::render_through(tree, recipe.clone(), &self.plan.options(*role), None, Some(&camera))
-            })
+            .map(|(role, tree)| crate::render(tree, &camera, recipe.clone(), &self.plan.options(*role), None))
             .collect()
     }
 
@@ -213,8 +213,7 @@ pub(super) fn run_frame(args: &Args<'_>) -> Result<Out, Error> {
         .transpose()?
         .unwrap_or_default();
     let view = args.json("view")?;
-    let camera = plan.camera(view)?;
-    let render = crate::render_through(&tree, plan.recipe(view, None)?, &overrides, None, Some(&camera))?;
+    let render = crate::render(&tree, &plan.camera(view)?.into(), Recipe::default(), &overrides, None)?;
     Ok(Out::Render(Box::new(crate::Frame {
         render,
         tree,

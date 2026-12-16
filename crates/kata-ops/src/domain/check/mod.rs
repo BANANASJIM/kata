@@ -92,7 +92,7 @@ fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let report: crate::CheckReport = args.json("report")?;
     let poses: Option<crate::PoseSet> = args.json_opt("poses")?;
     let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
-    let views: Option<Vec<String>> = args.json_opt("views")?;
+    let views = crate::args::views(args, "views")?;
     let request = triage::Request {
         poses: poses.as_ref(),
         mapping: mapping.as_ref(),

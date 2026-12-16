@@ -57,7 +57,7 @@ def test_surface_feather_handles_seams_and_pin_can_be_released_after_grab() -> N
 
 def test_render_selection_resolves_the_right_island_and_feeds_all_brushes() -> None:
     ch = patch()
-    image = kata.render(ch, "front", size=(120, 120))
+    image = kata.render(ch, [0, 0], size=(120, 120))
     picked = kata.pick(image, [(15, 105)], rect=(15, 104, 3, 3))
     [hit] = picked["hits"]
     assert hit["anchor"]["face"] == 2

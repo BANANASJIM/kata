@@ -4,14 +4,8 @@
     640,
     640
   ],
-  "views": [
-    "head_front",
-    "head_yaw_p45",
-    "head_yaw_n45",
-    "head_yaw_180",
-    "head_yaw_p135",
-    "head_yaw_n135"
-  ],
+  "views": [[0, 0], [45, 0], [-45, 0], [180, 0], [135, 0], [-135, 0]],
+  "bone": "head",
   "probe": {"fraction": 0.01, "design_mm": 0.1, "m": 0.0001},
   "study": {
     "views": [[0, 0]],

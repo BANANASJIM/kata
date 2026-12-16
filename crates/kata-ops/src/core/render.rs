@@ -6,7 +6,8 @@ use kata_model::{Column, HAIR_HIGHLIGHT, Mapping, OUTLINE_NORMAL, PartTree, SHAD
 use kata_view::{Backend, Recipe, Render};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, RECIPES, bundled};
+use crate::core::view::{Subject, View, points};
+use crate::{Error, RECIPE, bundled};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -43,7 +44,6 @@ pub struct Overrides {
     pub registration: Registration,
     pub review_regions: BTreeMap<String, crate::review::Region>,
     pub include: Option<Vec<String>>,
-    pub isolate: Option<bool>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<Backend>,
     pub mapping: Option<Mapping>,
@@ -66,28 +66,26 @@ impl Overrides {
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub options: kata_view::Options,
-    pub default: Recipe,
-    pub recipes: BTreeMap<String, Recipe>,
 }
 
-pub fn render_recipe(
-    tree: &PartTree,
-    recipe: Recipe,
-    overrides: &Overrides,
-    pose: Option<&Pose>,
-) -> Result<Render, Error> {
-    render_through(tree, recipe, overrides, pose, None)
+/// What drawing takes where a caller says nothing.
+pub fn defaults() -> Result<serde_json::Value, Error> {
+    Ok(serde_json::json!({"recipe": Recipe::default(), "options": options()?}))
 }
 
-/// [`render_recipe`] from the camera of another render, so the two compare pixel for pixel; a bone target is not resolved then.
-pub fn render_through(
+pub fn options() -> Result<kata_view::Options, Error> {
+    Ok(bundled::<Bundle>("bundled recipe", RECIPE)?.options)
+}
+
+/// Draw a character from a camera, or from a side with the whole of it in the picture.
+pub fn render(
     tree: &PartTree,
+    view: &View,
     mut recipe: Recipe,
     overrides: &Overrides,
     pose: Option<&Pose>,
-    camera: Option<&kata_view::Camera>,
 ) -> Result<Render, Error> {
-    let mut options = bundled::<Bundle>("bundled recipes", RECIPES)?.options;
+    let mut options = options()?;
     let mut defaults = vec!["shading: the bundled base and background".to_owned()];
     if recipe.lighting.is_none() && overrides.lighting.is_none() {
         defaults.push(format!("lighting: {} (bundled)", options.shading.lighting));
@@ -100,7 +98,6 @@ pub fn render_through(
     }
     options.size = overrides.size.unwrap_or(options.size);
     options.backend = overrides.backend.unwrap_or(options.backend);
-    recipe.isolate = overrides.isolate.unwrap_or(recipe.isolate);
     recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
     let program = match &overrides.shading {
         Some(kata_view::ShadingChoice::Named(name)) => {
@@ -120,27 +117,10 @@ pub fn render_through(
     let selected = overrides.selection(tree);
     let tree = selected.as_ref().unwrap_or(tree);
     let positions = overrides.registration.positions(tree);
-    if camera.is_some()
-        && matches!(
-            recipe.target,
-            kata_view::Target::Bone(_) | kata_view::Target::BoneSphere(_)
-        )
-    {
-        recipe.target = kata_view::Target::Whole;
-    }
-    if let kata_view::Target::Bone(bone) | kata_view::Target::BoneSphere(bone) = &recipe.target {
-        let mapping = Some(overrides.mapping.as_ref().unwrap_or(&tree.mapping));
-        let [min, max] = kata_model::bounds(bone_points(tree, &positions, bone, mapping)?);
-        recipe.target = if matches!(recipe.target, kata_view::Target::BoneSphere(_)) {
-            let (low, high) = (glam::Vec3::from(min), glam::Vec3::from(max));
-            kata_view::Target::Point {
-                at: ((low + high) * 0.5).to_array(),
-                radius: (high - low).length() * 0.5,
-            }
-        } else {
-            kata_view::Target::Bounds { min, max }
-        };
-    }
+    let camera = match view {
+        View::Camera(camera) => *camera,
+        side @ View::Side(_) => side.round(&Subject::whole(points(&positions, |_| true))?, options.size)?,
+    };
     let mut normals = kata_kernel::evaluate_normals(tree);
     let mut shaded;
     let tree = if tree.parts.values().any(|m| {
@@ -163,11 +143,10 @@ pub fn render_through(
         .collect();
     let mapping = overrides.mapping.as_ref().unwrap_or(&tree.mapping);
     let setup = kata_view::Setup {
-        camera,
         frames: frames(tree, &options.frames, mapping),
         program: program.as_ref(),
     };
-    let mut render = kata_view::render_through(tree, &geometry, &recipe, &options, &setup)?;
+    let mut render = kata_view::render(tree, &geometry, &camera, &recipe, &options, &setup)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
     Ok(render)
@@ -197,10 +176,11 @@ pub fn bone_points(
     bone: &str,
     mapping: Option<&Mapping>,
 ) -> Result<Vec<[f32; 3]>, Error> {
-    let skeleton = tree
-        .skeleton
-        .as_ref()
-        .ok_or_else(|| Error::Input(format!("target bone {bone} needs a skeleton")))?;
+    let skeleton = tree.skeleton.as_ref().ok_or_else(|| {
+        Error::Input(format!(
+            "no skeleton to find bone {bone} in; give a camera or frame a part or a point"
+        ))
+    })?;
     let joint = mapping
         .and_then(|mapping| mapping.bones.get(bone))
         .map_or(bone, String::as_str);

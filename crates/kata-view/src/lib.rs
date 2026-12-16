@@ -34,7 +34,7 @@ pub use program::{
 };
 pub use recipe::{
     Aim, Backend, Bloom, Frame, Glow, Highlight, Light, Lighting, LightingChoice, Mark, Options, OutlineScale, Present,
-    Projection, Recipe, Rim, Shading, Shadows, Shape, Site, Target,
+    Recipe, Rim, Shading, Shadows, Site,
 };
 
 pub use canvas::{Canvas, Overlay};
@@ -43,29 +43,21 @@ pub use review::{
     Difference, FeatureReport, RampStop, Settings as ReviewSettings, mask, measure, overlay, ramp, relief,
     selected_faces,
 };
-pub use scene::hides as selects;
+pub use scene::selects;
 pub use sheet::{Tile, sheet};
 
 use scene::Scene;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("target {target:?} matches no part; parts: {known}")]
-    Target { target: String, known: String },
-    #[error("hide {pattern:?} matches no part; * matches any text; parts: {known}")]
-    Hide { pattern: String, known: String },
+    #[error("{pattern:?} matches no part; * matches any text; parts: {known}")]
+    Pattern { pattern: String, known: String },
     #[error("highlight kind {kind:?} has no colour; options.highlight.colors names: {known}")]
     Highlight { kind: String, known: String },
     #[error("{count} lights are more than the renderer holds, {max}")]
     Lights { count: usize, max: usize },
     #[error("no lighting {name}; options.lighting names: {known}; or give a lighting value")]
     Lighting { name: String, known: String },
-    #[error("target bone {0} was not resolved to bounds; the caller resolves bones through the skeleton")]
-    Unresolved(String),
-    #[error(
-        "direction and up must be non-zero and not parallel; change up, like [0, 1, 0] for a side view or [0, 0, 1] for a top view"
-    )]
-    Direction,
     #[error("{0}")]
     Camera(String),
     #[error("size {0:?} must be at least one pixel each way")]
@@ -151,7 +143,6 @@ pub struct Render {
     pub size: [u32; 2],
     /// The camera of this picture, widened to its shape.
     pub camera: Camera,
-    pub bounds: [[f32; 3]; 2],
     pub recipe: Recipe,
     pub options: Options,
     pub adapter: Adapter,
@@ -173,20 +164,9 @@ pub struct Render {
     pub id: Vec<[i32; 2]>,
 }
 
-pub fn render(
-    tree: &PartTree,
-    geometry: &BTreeMap<SemanticPath, Geometry>,
-    recipe: &Recipe,
-    options: &Options,
-) -> Result<Render, Error> {
-    render_through(tree, geometry, recipe, options, &Setup::default())
-}
-
 /// What the caller resolves beyond the recipe.
 #[derive(Clone, Debug, Default)]
 pub struct Setup<'a> {
-    /// Draw from this camera, so two renders compare pixel for pixel.
-    pub camera: Option<&'a Camera>,
     pub frames: Frames,
     /// Draw with this program instead of the recipe's.
     pub program: Option<&'a Program>,
@@ -251,10 +231,10 @@ fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
     ))
 }
 
-/// Like [`render`], with what [`Setup`] gives.
-pub fn render_through(
+pub fn render(
     tree: &PartTree,
     geometry: &BTreeMap<SemanticPath, Geometry>,
+    given: &Camera,
     recipe: &Recipe,
     options: &Options,
     setup: &Setup,
@@ -265,10 +245,6 @@ pub fn render_through(
     }
     check_display(recipe)?;
     let scene = Scene::new(tree, geometry, recipe)?;
-    let given = match setup.camera.or(recipe.camera.as_ref()) {
-        Some(camera) => *camera,
-        None => scene.camera(recipe, size)?,
-    };
     let camera = given.fill(size);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
     let named;
@@ -294,7 +270,7 @@ pub fn render_through(
         drawn.mirror(size);
     }
     let mut defaults = lit.fallbacks();
-    if camera != given {
+    if camera != *given {
         defaults.push(format!(
             "camera: shows more on two sides to fill a picture of {size:?}; its own shape is {:.4} wide to 1 high",
             given.values().aspect
@@ -320,7 +296,6 @@ pub fn render_through(
     Ok(Render {
         size,
         camera,
-        bounds: scene.shape.bounds(),
         recipe: recipe.clone(),
         options: options.clone(),
         adapter: drawn.adapter,

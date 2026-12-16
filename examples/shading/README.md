@@ -24,16 +24,18 @@ def style(c, path, role, **values):
 c = style(c, "hair.sheets", "hair", hair_width=0.055)
 c = style(c, "eye.L.iris", "eye", **{"eye.layer": "iris", "eye.parallax": "offset"})
 alt = style(c, "eye.L.iris", "eye", **{"eye.parallax": "pom", "eye.caustic": 0.5})
-views = [{"base": "front", "target": {"part": "eye.L.iris"}}, "closeup", "three_quarter"]
-png, comparison = kata.shading_sheet(c, ref, views, variants={"depth": alt}, size=(512, 512))
+face = kata.frame(c, bone="head", fov=30)
+drawn = {"lighting": "character", "msaa": True, "outline": {"unit": "screen_ratio", "scale": 1}}
+views = [kata.frame(c, part="eye.L.iris"), face, [30, 10]]
+png, comparison = kata.shading_sheet(c, ref, views, variants={"depth": alt}, recipe=drawn, size=(512, 512))
 Path("looks.png").write_bytes(png)
-png, sweep = kata.light_sweep(c, "head.face", "closeup")
+png, sweep = kata.light_sweep(c, "head.face", face)
 Path("sweep.png").write_bytes(png)
 print([point["shadow"] for point in sweep["curve"]])
 c.save("look.glb")
 ```
 
-Each row of `shading_sheet` locks the camera to the reference. Columns contain reference, current, named variants in sorted order, and the absolute current/reference difference in sRGB. Supply posed characters or change the lighting in a view. `light_sweep` measures mean shadow weight on the named part's visible pixels. A fully hidden part gives `None`.
+Each row of `shading_sheet` locks the camera to the reference. Columns contain reference, current, named variants in sorted order, and the absolute current/reference difference in sRGB. Supply posed characters, or change the lighting in `recipe`. `light_sweep` measures mean shadow weight on the named part's visible pixels. A fully hidden part gives `None`.
 
 ## Author and bind
 
@@ -101,10 +103,9 @@ c = style(
         "sheen": [0.24, 0.21, 0.28],
     },
 )
-view = {"base": "closeup", "msaa": True, "shadows": {"resolution": 2048, "fringe_follow": 0.38}}
+drawn["shadows"] = {"resolution": 2048, "fringe_follow": 0.38}
 for mode in ("hybrid", "debug.ramp", "debug.cast", "debug.scatter", "debug.fiber"):
-    frame = kata.render(c, view, shading=mode)
-    Path(f"{mode}.png").write_bytes(frame.png("color"))
+    kata.render(c, face, recipe=drawn, shading=mode).save(f"{mode}.png")
 ```
 
 - **Skin** uses the ratio of target to reference RGB to preserve local variation. Use a nonzero reference in each channel. Match the face, ears and body by sampling each source separately and giving them a shared target. Bind a linear red-channel `skin.mask` texture to keep the effect off other regions of an atlas. The mask controls tint, form and scattering. Class defaults for the ramp, lines and shadows still apply across the material. Flat and PBR previews keep the source colour.
@@ -115,7 +116,7 @@ for mode in ("hybrid", "debug.ramp", "debug.cast", "debug.scatter", "debug.fiber
 - **Projection** uses the first directional light. Set `shadow.cast` per material, `shadow.receive` for strength and `shadow.fringe` to select the hair-only map. That map includes casters with `hair_occluder` and blends from head forward at `fringe_follow=0` to the key at 1. Set `shadows.resolution` to 0 to disable both maps. Alpha cutouts and translucent casters use the picking test. Set `shadow.radius` in texels and raise `shadow.bias` to reduce self-shadowing. Excess bias separates contacts. `shadow_bias` is the independent ramp offset.
 - **Paint** supplies a minimum occlusion through `shadow.paint`, even with the maps off. `shadow.lift` restores a fraction of the difference in luminance between shade and base, with a gain limit to preserve dark colours. `debug.cast` shows the stronger of painted and received occlusion. `debug.ramp` isolates the ramp shadow and `debug.shadow` includes both. In custom WGSL, `cast_shadow(g.position, s.normal, false, 1.2, 1.0)` returns raw projected occlusion in [0, 1]. Use a geometric normal for bias on detailed surfaces. Pass true for the hair map.
 - **Line and light** controls include `outline.recess` to push the hull depth back in local line widths and `outline.lighten` to lighten automatic lines on lit edges. Explicit line colours take precedence. `hair.volume` blends the diffuse normals toward the shared crown and widens the ramp. `rim.directional` favours the key-facing edge.
-- **Sampling** evaluates colour at four sample positions per pixel and uses derivative filtering on hard shading transitions when `msaa` is true. The closeup and gameplay recipes enable it. Picking, depth, normals and raw diagnostic passes always sample pixel centres. Custom programs can call `filtered_ramp` with the usual `regional_ramp` arguments and a final pixel footprint such as `fwidth(x)`.
+- **Sampling** evaluates colour at four sample positions per pixel and uses derivative filtering on hard shading transitions when `msaa` is true. Picking, depth, normals and raw diagnostic passes always sample pixel centres. Custom programs can call `filtered_ramp` with the usual `regional_ramp` arguments and a final pixel footprint such as `fwidth(x)`.
 
 ## Inspect and deliver
 
@@ -124,13 +125,12 @@ bundle = kata.default_shading()
 program = bundle["programs"]["hybrid"]
 program["manifest"]["params"]["rim"]["default"] = False
 custom = kata.load_shading(program["manifest"], program["source"])
-frame = kata.render(c, "closeup", shading=custom)
+frame = kata.render(c, face, recipe=drawn, shading=custom)
 print(frame.summary["coverage"], frame.summary["losses"])
-threshold = kata.render(c, "closeup", shading="debug.face.threshold").channels["linear"]
+threshold = kata.render(c, face, shading="debug.face.threshold").channels["linear"]
 display = {"exposure": -0.1, "bloom": {"threshold": 0.8, "sigma": 9, "strength": 0.2, "redistribute": True}}
-still = kata.render(c, {"base": "closeup", "present": display}, channels=["present"])
-Path("still.png").write_bytes(still.png("present"))
-png, report = kata.export_preview(c, "gltf", "closeup")
+kata.render(c, face, recipe=drawn | {"present": display}).save("still.png", "present")
+png, report = kata.export_preview(c, "gltf", face)
 Path("delivery.png").write_bytes(png)
 print(report["manifest"], report["materials"], report["preview_to_readback_pixels"])
 ```

@@ -3,12 +3,9 @@
 use std::collections::BTreeMap;
 
 use kata_model::{Material, Mesh, PartTree, SemanticPath};
-use kata_view::{Geometry, Options, Recipe, Render, render};
+use kata_view::{Camera, Geometry, Options, Recipe, Render, Setup};
 
-const RECIPE: &str = r#"{
-    "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-    "target": "whole", "margin": 0.0
-}"#;
+const RECIPE: &str = r#"{"msaa": false}"#;
 const OPTIONS: &str = r#"{
     "size": [8, 8],
     "shading": {
@@ -51,11 +48,14 @@ fn quad(material: Option<Material>) -> (PartTree, BTreeMap<SemanticPath, Geometr
 
 fn draw(material: Option<Material>, recipe: &str, options: &str) -> Render {
     let (tree, geometry) = quad(material);
-    render(
+    let camera = serde_json::json!({"position": [1, 0.5, 3], "look_at": [1, 0.5, 0], "height": 2});
+    kata_view::render(
         &tree,
         &geometry,
+        &Camera::read(&camera).expect("camera"),
         &serde_json::from_str::<Recipe>(recipe).expect("recipe"),
         &serde_json::from_str::<Options>(options).expect("options"),
+        &Setup::default(),
     )
     .expect("render")
 }
@@ -79,46 +79,14 @@ fn close(actual: [u8; 4], expected: [u8; 4]) {
 }
 
 #[test]
-fn the_orthographic_camera_frames_the_box_and_sits_in_front_of_it() {
-    let camera = draw(None, RECIPE, OPTIONS).camera;
-    let values = camera.values().derived;
-    assert_eq!((values.height, values.fov), (Some(2.0), None));
-    assert_eq!(
-        camera.basis().map(|axis| axis.to_array()),
-        [[1., 0., 0.], [0., 1., 0.], [0., 0., -1.]]
-    );
-    let eye = [1.0, 0.5, 1.25f64.sqrt()];
-    assert!(camera.eye().abs_diff_eq(eye.into(), 1e-6), "{}", camera.eye());
-}
-
-#[test]
-fn the_perspective_camera_backs_off_until_the_box_fits() {
-    let perspective = RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 20}}"#);
-    let camera = draw(None, &perspective, OPTIONS).camera;
-    assert!((camera.values().derived.fov.expect("an angle") - 20.0).abs() < 1e-6);
-    let away = 10f64.to_radians().tan().recip();
-    assert!((camera.eye().z - away).abs() < 1e-6, "{}", camera.eye());
-}
-
-#[test]
 fn clay_is_the_clay_colour_lit_by_the_lights() {
     close(
-        draw(
-            None,
-            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
-            OPTIONS,
-        )
-        .color[CENTER],
+        draw(None, r#"{"shading": "clay"}"#, OPTIONS).color[CENTER],
         [CLAY, CLAY, CLAY, 255],
     );
     let dim = OPTIONS.replace(r#""intensity": 1.0"#, r#""intensity": 0.2"#);
     close(
-        draw(
-            None,
-            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
-            &dim,
-        )
-        .color[CENTER],
+        draw(None, r#"{"shading": "clay"}"#, &dim).color[CENTER],
         [DIM, DIM, DIM, 255],
     );
 }

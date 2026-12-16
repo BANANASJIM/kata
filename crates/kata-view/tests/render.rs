@@ -1,12 +1,9 @@
 use std::collections::BTreeMap;
 
 use kata_model::{AlphaMode, Image, Material, Mesh, PartTree, Pbr, SemanticPath, TextureRef};
-use kata_view::{Basis, Channel, Frame, Frames, Geometry, Options, Recipe, Render, Setup, render, render_through};
+use kata_view::{Basis, Camera, Channel, Frame, Frames, Geometry, Options, Recipe, Render, Setup};
 
-const RECIPE: &str = r#"{
-    "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-    "target": "whole", "margin": 0.0
-}"#;
+const RECIPE: &str = r#"{"msaa": false}"#;
 const OPTIONS: &str = r#"{
     "size": [8, 8],
     "shading": {
@@ -56,6 +53,25 @@ fn scene(parts: &[(&str, Mesh)]) -> (PartTree, BTreeMap<SemanticPath, Geometry>)
         },
         positions,
     )
+}
+
+/// Looks at the middle of the quad from the front, two metres of it high.
+fn front() -> Camera {
+    camera(r#"{"position": [1, 0.5, 3], "look_at": [1, 0.5, 0], "height": 2}"#)
+}
+
+fn camera(fields: &str) -> Camera {
+    Camera::read(&serde_json::from_str(fields).expect("fields")).expect("camera")
+}
+
+/// [`kata_view::render`] from the front.
+fn render(
+    tree: &PartTree,
+    geometry: &BTreeMap<SemanticPath, Geometry>,
+    recipe: &Recipe,
+    options: &Options,
+) -> Result<Render, kata_view::Error> {
+    kata_view::render(tree, geometry, &front(), recipe, options, &Setup::default())
 }
 
 fn draw(parts: &[(&str, Mesh)], recipe: &str, options: &str) -> Render {
@@ -110,10 +126,15 @@ fn the_nearer_part_wins_each_pixel() {
 
 #[test]
 fn the_same_input_gives_identical_bytes() {
-    let perspective = RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 30}}"#);
-    for recipe in [RECIPE, perspective.as_str()] {
-        let parts = [("a", quad(0.0)), ("b", quad(0.3))];
-        let (first, second) = (draw(&parts, recipe, OPTIONS), draw(&parts, recipe, OPTIONS));
+    let (tree, positions) = scene(&[("a", quad(0.0)), ("b", quad(0.3))]);
+    let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
+    let perspective = camera(r#"{"position": [1, 0.5, 4], "look_at": [1, 0.5, 0], "fov": 30}"#);
+    for camera in [front(), perspective] {
+        let draw = || {
+            let recipe = Recipe::default();
+            kata_view::render(&tree, &positions, &camera, &recipe, &options, &Setup::default()).expect("render")
+        };
+        let (first, second) = (draw(), draw());
         for channel in [Channel::Color, Channel::Depth, Channel::Normal, Channel::Id] {
             assert_eq!(first.png(channel).expect("png"), second.png(channel).expect("png"));
         }
@@ -122,47 +143,28 @@ fn the_same_input_gives_identical_bytes() {
 }
 
 #[test]
-fn a_part_target_frames_and_isolates_that_part() {
+fn only_leaves_the_rest_undrawn() {
     let parts = [("a.left", quad(0.0)), ("b", quad(-5.0))];
-    let image = draw(&parts, &RECIPE.replace(r#""whole""#, r#"{"part": "a"}"#), OPTIONS);
-    assert_eq!(image.pixels, [32, 0]);
-    let isolated = draw(
-        &parts,
-        &RECIPE
-            .replace(r#""whole""#, r#"{"part": "a"}"#)
-            .replace(r#""margin""#, r#""isolate": true, "margin""#),
-        OPTIONS,
-    );
-    assert_eq!(isolated.parts.len(), 1);
-}
-
-#[test]
-fn an_unknown_target_names_the_parts() {
-    let (tree, positions) = scene(&[("quad", quad(0.0))]);
-    let recipe = serde_json::from_str::<Recipe>(&RECIPE.replace(r#""whole""#, r#"{"part": "hair"}"#)).expect("recipe");
-    let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
-    let message = render(&tree, &positions, &recipe, &options)
-        .expect_err("no hair")
-        .to_string();
-    assert!(message.contains("quad"), "{message}");
-}
-
-#[test]
-fn a_direction_parallel_to_up_asks_to_change_up() {
-    let (tree, positions) = scene(&[("quad", quad(0.0))]);
-    let recipe =
-        serde_json::from_str::<Recipe>(&RECIPE.replace(r#""up": [0, 1, 0]"#, r#""up": [0, 0, 1]"#)).expect("recipe");
-    let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
-    let message = render(&tree, &positions, &recipe, &options)
-        .expect_err("parallel")
-        .to_string();
-    assert!(message.contains("change up"), "{message}");
+    assert_eq!(draw(&parts, RECIPE, OPTIONS).pixels, [32, 0]);
+    let alone = draw(&parts, &with(RECIPE, r#""only": ["a"]"#), OPTIONS);
+    assert_eq!(alone.parts.len(), 1);
+    assert_eq!(alone.hidden.len(), 1);
 }
 
 #[test]
 fn normals_stay_unflipped_and_depth_is_metric() {
-    let back = RECIPE.replace(r#""direction": [0, 0, 1]"#, r#""direction": [0, 0, -1]"#);
-    let image = draw(&[("quad", quad(0.0))], &back, OPTIONS);
+    let (tree, positions) = scene(&[("quad", quad(0.0))]);
+    let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
+    let back = camera(r#"{"position": [1, 0.5, -3], "look_at": [1, 0.5, 0], "height": 2}"#);
+    let image = kata_view::render(
+        &tree,
+        &positions,
+        &back,
+        &Recipe::default(),
+        &options,
+        &Setup::default(),
+    );
+    let image = image.expect("render");
     let hit = image.id.iter().position(|id| id[0] == 0).expect("a hit");
     assert!((image.normal[hit][2] - 1.0).abs() < 1e-6);
     assert!((image.depth[hit] - image.camera.eye().as_vec3().z.abs()).abs() < 1e-4);
@@ -266,7 +268,7 @@ fn a_masked_texel_leaves_the_pixel_empty() {
 }
 
 fn with(recipe: &str, field: &str) -> String {
-    recipe.replace(r#""margin""#, &format!(r#"{field}, "margin""#))
+    recipe.replace(r#""msaa""#, &format!(r#"{field}, "msaa""#))
 }
 
 #[test]
@@ -503,7 +505,7 @@ fn a_light_turns_with_its_frame_and_falls_back_to_the_camera() {
             frames,
             ..Setup::default()
         };
-        render_through(&tree, &positions, &recipe, &options, &setup).expect("render")
+        kata_view::render(&tree, &positions, &front(), &recipe, &options, &setup).expect("render")
     };
     let turned: Basis = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
     let upright: Basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -546,8 +548,13 @@ fn a_named_lighting_must_exist_and_a_rim_lights_the_silhouette() {
         r#""time": 0"#,
         r#""rim": {"color": [1, 0, 0], "intensity": 1.0, "power": 1}, "time": 0"#,
     );
-    let tilted = with(RECIPE, r#""direction": [0, 0.8, 0.6]"#).replacen(r#""direction": [0, 0, 1], "#, "", 1);
-    let [plain, rimmed] = [OPTIONS, rim.as_str()].map(|options| draw(&[("quad", quad(0.0))], &tilted, options));
+    let (tree, positions) = scene(&[("quad", quad(0.0))]);
+    let tilted = camera(r#"{"position": [1, 2.9, 1.8], "look_at": [1, 0.5, 0], "height": 2}"#);
+    let [plain, rimmed] = [OPTIONS, rim.as_str()].map(|options| {
+        let options = serde_json::from_str::<Options>(options).expect("options");
+        let recipe = Recipe::default();
+        kata_view::render(&tree, &positions, &tilted, &recipe, &options, &Setup::default()).expect("render")
+    });
     let center = 3 * 8 + 3;
     assert!(
         rimmed.linear[center][0] > plain.linear[center][0] + 0.1,
@@ -595,9 +602,10 @@ fn an_agent_input_reads_its_texture_decoded_by_scale_and_offset() {
             ..Setup::default()
         };
         let options = serde_json::from_str(OPTIONS).expect("options");
-        render_through(
+        kata_view::render(
             tree,
             &positions,
+            &front(),
             &serde_json::from_str(RECIPE).expect("recipe"),
             &options,
             &setup,

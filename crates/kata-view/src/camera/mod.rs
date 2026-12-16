@@ -39,7 +39,7 @@ fn bad<T>(message: impl Into<String>) -> Result<T, Error> {
 
 fn positive(name: &str, value: Option<f64>) -> Result<Option<f64>, Error> {
     match value {
-        Some(value) if value <= 0. => bad(format!("{name} is {value}; give a number above 0")),
+        Some(value) if !value.is_normal() || value < 0. => bad(format!("{name} is {value}; give a number above 0")),
         value => Ok(value),
     }
 }

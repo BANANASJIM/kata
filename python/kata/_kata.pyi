@@ -56,7 +56,7 @@ __all__ = [
     "curve_fit",
     "curve_sample",
     "default_poses",
-    "default_recipes",
+    "default_recipe",
     "default_shading",
     "default_standard",
     "default_thresholds",
@@ -492,7 +492,7 @@ def review_depth(
     character: Character,
     reference: Character,
     *,
-    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -502,7 +502,7 @@ def review_overlay(
     character: Character,
     reference: Character,
     *,
-    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -512,7 +512,7 @@ def review_metrics(
     character: Character,
     reference: Character,
     *,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -522,7 +522,7 @@ def review_metrics(
 def review_relief(
     character: Character,
     *,
-    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     hide: Sequence[str] | None = None,
@@ -572,7 +572,7 @@ def anatomy(
 def anatomy_overlay(
     character: Character,
     report: Mapping[str, Any],
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     standard: Mapping[str, Any] | None = None,
@@ -644,7 +644,7 @@ def triage(
     *,
     poses: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
-    views: Sequence[str] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     top: int | None = None,
     backend: str | None = None,
 ) -> dict[str, Any]: ...
@@ -741,7 +741,7 @@ def face_sheet(
     edits: Sequence[Mapping[str, float]] | None = None,
     *,
     rows: Sequence[str] | None = None,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rig: Mapping[str, Any] | None = None,
@@ -751,7 +751,7 @@ def face_compare(
     character: Character,
     reference: Mapping[str, Sequence[float]],
     *,
-    view: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     expression: str | None = None,
     image: bytes | None = None,
     size: Sequence[int] | None = None,
@@ -766,7 +766,7 @@ def garment_review(character: Character, path: str, review: Mapping[str, Any]) -
 def review_exposure(
     character: Character,
     *,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     rules: Mapping[str, Mapping[str, Any]] | None = None,
@@ -798,7 +798,7 @@ def hair_review(
     reference: Character | None = None,
     *,
     mode: str = "color",
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     features: Mapping[str, Sequence[str]] | None = None,
@@ -884,8 +884,9 @@ def shading_normals(
 def light_sweep(
     character: Character,
     path: str,
-    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any],
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
     *,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
@@ -894,8 +895,9 @@ def light_sweep(
 def export_preview(
     character: Character,
     profile: str,
-    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any],
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
     *,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
@@ -904,9 +906,10 @@ def export_preview(
 def shading_sheet(
     character: Character,
     reference: Character,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]],
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]],
     *,
     variants: Mapping[str, Character] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
@@ -1063,6 +1066,7 @@ def review_turnaround(
     turnaround: str | PathLike[str],
     *,
     views: Sequence[str] | None = None,
+    cameras: Mapping[str, Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     backend: str | None = None,
     top: str | None = None,
     background: int | None = None,
@@ -1105,7 +1109,7 @@ def review(
     character: Character,
     reference: Character | None = None,
     *,
-    views: Sequence[Camera | Sequence[float] | Render | str | Mapping[str, Any]] | None = None,
+    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     layers: Mapping[str, Sequence[str]] | None = None,
@@ -1155,13 +1159,10 @@ def preview(
 ) -> tuple[Render, dict[str, Any]]: ...
 def render(
     character: Character,
-    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
     *,
+    recipe: Mapping[str, Any] | None = None,
     pose: Mapping[str, Any] | None = None,
-    part: str | None = None,
-    at: Sequence[float] | None = None,
-    radius: float | None = None,
-    isolate: bool | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
     mapping: Mapping[str, Any] | None = None,
@@ -1174,13 +1175,14 @@ def review_head(
     | Sequence[
         Character
         | tuple[str, Character]
-        | tuple[str, Character, Camera | Sequence[float] | Render | str | Mapping[str, Any]]
+        | tuple[str, Character, Camera | Render | Sequence[float] | Mapping[str, Any]]
         | Mapping[str, Any]
     ],
     out: str | PathLike[str],
     *,
     orbit: Mapping[str, Any] | None = None,
-    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     fps: int | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
@@ -1194,13 +1196,14 @@ def render_video(
     | Sequence[
         Character
         | tuple[str, Character]
-        | tuple[str, Character, Camera | Sequence[float] | Render | str | Mapping[str, Any]]
+        | tuple[str, Character, Camera | Render | Sequence[float] | Mapping[str, Any]]
         | Mapping[str, Any]
     ],
     sequence: Mapping[str, Any],
     out: str | PathLike[str],
     *,
-    recipe: Camera | Sequence[float] | Render | str | Mapping[str, Any] | None = None,
+    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
+    recipe: Mapping[str, Any] | None = None,
     fps: int | None = None,
     size: Sequence[int] | None = None,
     backend: str | None = None,
@@ -1210,4 +1213,4 @@ def render_video(
     columns: int | None = None,
 ) -> dict[str, Any]: ...
 def default_video() -> dict[str, Any]: ...
-def default_recipes() -> dict[str, Any]: ...
+def default_recipe() -> dict[str, Any]: ...

@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_model::{MM_PER_M, PartTree, SemanticPath};
-use kata_view::{Backend, Camera, Hold, LightingChoice, Recipe, Target};
+use kata_view::{Backend, Camera, LightingChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::video::Orbit;
-use crate::core::view::axes;
+use crate::core::view::{Subject, View, cameras, points};
 use crate::render::Registration;
 use crate::review::{Bundle, Groups};
 use crate::{Args, Error, Overrides, input, typed};
@@ -42,7 +42,7 @@ pub(super) enum Sampling {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
-    pub views: Vec<[f32; 2]>,
+    pub views: Vec<Camera>,
     pub size: [u32; 2],
     #[serde(default)]
     backend: Backend,
@@ -52,29 +52,24 @@ pub(super) struct Plan {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub subdivision: BTreeMap<Role, crate::core::subdivision::Levels>,
     pub registration: BTreeMap<Role, Registration>,
-    at: [f32; 3],
-    radius: f32,
     pub samples: Sampling,
     pub scale_mm: f32,
     pub layers: Option<Groups>,
 }
 
-fn angles(value: &Value) -> Result<Vec<[f32; 2]>, Error> {
-    let mut orbit = Orbit::default();
-    if value.is_array() {
-        orbit.views = Some(typed("plan.views", value)?);
-    } else if value != "sphere" {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Rings {
-            steps: u32,
-            pitches: Vec<f32>,
-        }
-        let rings: Rings = typed("plan.views: give 'sphere', {steps,pitches} or [[yaw,pitch],...]", value)?;
-        orbit.steps = rings.steps;
-        orbit.pitches = rings.pitches;
+fn views(value: &Value) -> Result<Vec<View>, Error> {
+    if let Value::Array(views) = value {
+        return views.iter().map(View::read).collect();
     }
-    orbit.angles()
+    let orbit: Orbit = if value == "sphere" {
+        Orbit::default()
+    } else {
+        typed(
+            "plan.views: give 'sphere', {steps, pitches} or a list of cameras",
+            value,
+        )?
+    };
+    Ok(orbit.sides()?.into_iter().map(View::side).collect())
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -96,39 +91,22 @@ fn heads(inputs: &[(Role, PartTree)]) -> Result<Value, Error> {
     Ok(registrations)
 }
 
-fn frame(raw: &mut serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) -> Result<(), Error> {
+/// What `[yaw, pitch]` frames: the selected parts of the reference, or of every input.
+fn subject(raw: &serde_json::Map<String, Value>, inputs: &[(Role, PartTree)]) -> Result<Subject, Error> {
     let parts: Vec<String> = typed("plan.parts", &raw["parts"])?;
-    let framed = match raw.remove("framing") {
-        None => &inputs[..1],
-        Some(v) if v == "union" => inputs,
-        _ => return Err(input("framing must be 'union' or omitted")),
-    };
-    if ["at", "radius"].iter().all(|k| raw.contains_key(*k)) {
-        return Ok(());
-    }
-    let mut positions = Vec::new();
-    for (role, tree) in framed {
+    let mut held = Vec::new();
+    for (role, tree) in inputs {
         let transform: Registration = typed("registration", &raw["registration"][role.name()])?;
-        positions.extend(transform.positions(tree));
+        held.extend(points(&transform.positions(tree), |path| {
+            parts.iter().any(|p| kata_view::selects(p, path))
+        }));
     }
-    let mut points = positions
-        .iter()
-        .filter(|(path, _)| parts.iter().any(|p| kata_view::selects(p, path)))
-        .flat_map(|(_, vertices)| vertices.iter().copied());
-    if points.clone().next().is_none() {
+    if held.is_empty() {
         return Err(input(
             "plan.parts selects no reference geometry, include the reference part paths",
         ));
     }
-    let [lo, hi] = kata_model::bounds(&mut points).map(Vec3::from);
-    let at = Vec3::from(typed::<[f32; 3]>(
-        "plan.at",
-        raw.entry("at").or_insert_with(|| json!(((lo + hi) * 0.5).to_array())),
-    )?);
-    let reach = (lo - at).abs().max((hi - at).abs()).length();
-    raw.entry("radius")
-        .or_insert(json!(reach * (1. + crate::recipe("front")?.margin)));
-    Ok(())
+    Subject::part(&held, held.clone())
 }
 
 impl Plan {
@@ -162,7 +140,6 @@ impl Plan {
                     .or_insert(json!(tuning.tolerance(feature) * f64::from(MM_PER_M)));
             }
         }
-        raw["views"] = json!(angles(&raw["views"])?);
         if raw.get("registration").is_some_and(|v| v == "head") {
             raw["registration"] = heads(inputs)?;
         }
@@ -183,27 +160,24 @@ impl Plan {
                 }
             }
         }
-        frame(&mut raw, inputs)?;
+        let framed = match raw.remove("framing") {
+            None => &inputs[..1],
+            Some(v) if v == "union" => &inputs[..],
+            _ => return Err(input("framing must be 'union' or omitted")),
+        };
+        let size = typed("plan.size", &raw["size"])?;
+        raw["views"] = json!(cameras(&views(&raw["views"])?, || subject(&raw, framed), size)?);
         let plan: Self = typed("plan", &Value::Object(raw))?;
         plan.validate()?;
         Ok(plan)
     }
 
     pub fn validate(&self) -> Result<(), Error> {
-        if self.views.is_empty()
-            || self
-                .views
-                .iter()
-                .any(|[yaw, pitch]| !yaw.is_finite() || !(-90.0..=90.).contains(pitch))
-        {
-            return Err(input("give at least one finite view, pitch between -90 and 90 degrees"));
+        if self.views.is_empty() {
+            return Err(input("give at least one view"));
         }
-        if self.size.contains(&0)
-            || self.radius <= 0.
-            || self.scale_mm <= 0.
-            || matches!(self.samples, Sampling::Area(0))
-        {
-            return Err(input("use positive size, radius, scale_mm and samples"));
+        if self.size.contains(&0) || self.scale_mm <= 0. || matches!(self.samples, Sampling::Area(0)) {
+            return Err(input("use positive size, scale_mm and samples"));
         }
         if let Sampling::Visible { view } = self.samples
             && view >= self.views.len()
@@ -242,41 +216,9 @@ impl Plan {
         }
     }
 
-    pub fn recipe(&self, view: usize, shading: Option<String>) -> Result<Recipe, Error> {
-        let &[yaw, pitch] = self.angles(view)?;
-        let [direction, up] = axes(yaw, pitch);
-        Ok(Recipe {
-            direction,
-            up,
-            margin: 0.,
-            target: Target::Point {
-                at: self.at,
-                radius: self.radius,
-            },
-            shading,
-            ..crate::recipe("front")?
-        })
-    }
-
     /// The camera every role shares in a view, whatever each has in front of it.
     pub fn camera(&self, view: usize) -> Result<Camera, Error> {
-        let &[yaw, pitch] = self.angles(view)?;
-        let side = kata_view::side([yaw, pitch].map(f64::from));
-        let center = Vec3::from(self.at).as_dvec3();
-        let [width, height] = self.size.map(f64::from);
-        Ok(Camera::around(
-            center,
-            Hold::Sphere(self.radius.into()),
-            side,
-            None,
-            width / height,
-            0.,
-        )?)
-    }
-
-    fn angles(&self, view: usize) -> Result<&[f32; 2], Error> {
-        self.views
-            .get(view)
-            .ok_or_else(|| input(format!("view {view} outside 0..{}", self.views.len())))
+        let camera = self.views.get(view).copied();
+        camera.ok_or_else(|| input(format!("view {view} outside 0..{}", self.views.len())))
     }
 }
