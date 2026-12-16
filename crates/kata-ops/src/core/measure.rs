@@ -51,13 +51,15 @@ pub fn extract(
 }
 
 pub fn conform(tree: &PartTree, profile: &str, mapping: Option<&Mapping>) -> Result<ConformReport, Error> {
-    kata_conform::conform(
+    let mut report = kata_conform::conform(
         tree,
         kata_model::standard::standard(),
         profile,
         Some(mapping.unwrap_or(&tree.mapping)),
     )
-    .map_err(input)
+    .map_err(input)?;
+    (report.pending, report.warnings) = crate::recipe::pending::status(tree);
+    Ok(report)
 }
 
 pub fn face_rig(rig: Option<Rig>) -> Result<Rig, Error> {

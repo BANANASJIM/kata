@@ -13,6 +13,7 @@ use crate::{Edit, Error, Receipt, input, parse, part, typed};
 
 #[derive(Default, Serialize)]
 struct Impact {
+    requests: Vec<Value>,
     would_rebuild: Vec<String>,
     kept: Vec<String>,
     masked: BTreeMap<String, Vec<String>>,
@@ -177,13 +178,21 @@ impl Impact {
 
     fn visit(
         &mut self,
-        tree: &PartTree,
+        tree: &mut PartTree,
         path: &SemanticPath,
         start: usize,
         stride: Option<usize>,
     ) -> Result<(), Error> {
         let mut grid = Grid::default();
         let begin = self.would_rebuild.len();
+        if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter()) {
+            self.block(
+                &format!("{path}:{}", tree.parts[path].recipe[start].name(start)),
+                reason.into(),
+            );
+            return Ok(());
+        }
+        crate::recipe::pending::mark(tree, path, start);
         let mesh = &tree.parts[path];
         for (index, step) in mesh.recipe.iter().enumerate() {
             if subdivision::has_constraints(step) {
@@ -337,7 +346,7 @@ pub(super) fn preview(
     let mut draft = tree.clone();
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
     if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
-        impact.visit(&draft, &key, index, stride)?;
+        impact.visit(&mut draft, &key, index, stride)?;
     }
     let downstream = replay::schedule(&draft, BTreeSet::from([key.clone()]), group.as_ref())?;
     for (reader, first) in downstream {
@@ -346,8 +355,9 @@ pub(super) fn preview(
                 .conflicts
                 .push(format!("{path} and {reader} form a dependency cycle"));
         }
-        impact.visit(&draft, &reader, first, stride)?;
+        impact.visit(&mut draft, &reader, first, stride)?;
     }
+    impact.requests = crate::recipe::pending::requests(&draft, &crate::recipe::pending::paths(&draft));
     let proposed = &draft.parts[&key].recipe[index];
     let mut receipt = Receipt {
         op: super::REVISE.name,
@@ -366,6 +376,7 @@ pub(super) fn preview(
     .with("stride", stride)
     .with("freeze", &proposed.freeze)
     .with("reads", json!({"before":replay::reads(old),"after":reads}))
+    .with("requests", &impact.requests)
     .with("impact", &impact)
     .with("evaluation", if stride.is_some() { "coarse_patches" } else { "plan" })
     .with("constraints", Value::Null)

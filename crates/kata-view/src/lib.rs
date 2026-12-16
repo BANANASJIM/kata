@@ -148,6 +148,8 @@ pub struct Geometry {
 
 #[derive(Clone, Debug)]
 pub struct Render {
+    pub pending: Vec<SemanticPath>,
+    pub warnings: Vec<String>,
     pub size: [u32; 2],
     /// The camera of this picture, widened to its shape.
     pub camera: Camera,
@@ -318,6 +320,8 @@ pub fn render_through(
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();
     let depth = pick::depths(&camera, size, &surfaces, &id);
     Ok(Render {
+        pending: Vec::new(),
+        warnings: Vec::new(),
         size,
         camera,
         bounds: scene.shape.bounds(),
@@ -349,6 +353,10 @@ pub fn render_through(
 
 #[derive(Debug, Serialize)]
 pub struct Summary<'a> {
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub pending: &'a [SemanticPath],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub warnings: &'a [String],
     pub size: [u32; 2],
     pub adapter: &'a Adapter,
     pub recipe: &'a Recipe,
@@ -376,6 +384,8 @@ impl Render {
     #[must_use]
     pub fn summary(&self) -> Summary<'_> {
         Summary {
+            pending: &self.pending,
+            warnings: &self.warnings,
             size: self.size,
             adapter: &self.adapter,
             recipe: &self.recipe,

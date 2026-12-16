@@ -190,6 +190,7 @@ pub fn check(
         _ => earlier.as_ref(),
     };
     let mut report = run(tree, given)?;
+    (report.pending, report.warnings) = crate::recipe::pending::status(tree);
     if touch.is_none() {
         report
             .defaults

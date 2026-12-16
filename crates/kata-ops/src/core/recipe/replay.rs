@@ -264,15 +264,31 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    fn record(&mut self, name: &str, step: &mut Step, ran: Ran) -> Mesh {
+        if let Some(params) = ran.params {
+            step.params = params;
+        }
+        if ran.notes.get("request").is_some() {
+            step.stash["pending"] = json!(true);
+            self.kept.push(name.to_owned());
+        } else {
+            self.rebuilt.push(name.to_owned());
+        }
+        if !ran.notes.is_null() {
+            self.notes.insert(name.to_owned(), ran.notes);
+        }
+        ran.mesh
+    }
+
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
+        receipt.extras.entry("requests").or_insert_with(|| json!([]));
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
         receipt.scope.kept.clone_from(&self.kept);
         receipt.scope.masked.clone_from(&self.masked);
         let orphans = self.orphans();
         if orphans > 0 {
             receipt.warnings.push(format!(
-                "{orphans} edited points are orphans, their point and polygon gone; their layers keep them (see \
-             replay.notes)"
+                "{orphans} edited points are orphans. No reliable point or polygon match. Layers retain them (see replay.notes)"
             ));
         }
         self.report_steps(receipt);
@@ -334,7 +350,9 @@ impl Replayed {
             }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.scope.blocked.insert(key.clone(), reason.into());
-                receipt.warnings.push(format!("{key}: {reason}"));
+                if notes.get("request").is_none() {
+                    receipt.warnings.push(format!("{key}: {reason}"));
+                }
             }
         }
     }
@@ -424,7 +442,9 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     if let Some(before) = &steps[index].before {
         return Ok(with_steps(before, &steps[..index]));
     }
-    if passes(&steps[index]) || available(&steps[index]).is_some_and(|replay| replay.start) {
+    // A replayable frozen step still needs its input when it is unfrozen.
+    // After loading, the visible mesh also includes all later edits.
+    if available(&steps[index]).map_or_else(|| passes(&steps[index]), |replay| replay.start) {
         return Ok(with_steps(mesh, &steps[..index]));
     }
     if available(&steps[index]).is_none() {
@@ -505,12 +525,16 @@ fn run(
     report: &mut Replayed,
     member: Option<&Step>,
 ) -> Result<PartTree, Error> {
+    if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter().chain(steps)) {
+        return Err(input(format!("{path}: {reason}")));
+    }
     let mut captured = BTreeSet::new();
     for step in steps {
         check_freeze(step)?;
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
+        super::edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
@@ -540,14 +564,7 @@ fn run(
                 } else {
                     (replay.run)(&tree, path, &step)?
                 };
-                if let Some(params) = ran.params {
-                    step.params = params;
-                }
-                if !ran.notes.is_null() {
-                    report.notes.insert(name.clone(), ran.notes);
-                }
-                report.rebuilt.push(name.clone());
-                let mut mesh = ran.mesh;
+                let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
                     && !replay.handles_freeze
@@ -723,9 +740,20 @@ pub(crate) fn schedule(
         reached.extend(more);
     }
     // Keep the edited roots in the sort so a path back to one is a cycle.
-    let mut pending = reached;
-    let mut order = Vec::new();
     let mut done = changed;
+    let mut order = Vec::new();
+    for next in ordered(tree, reached)? {
+        if !done.contains(&next) {
+            let index = first(tree, &next, &done).expect("a reading step");
+            order.push((next.clone(), index));
+        }
+        done.insert(next);
+    }
+    Ok(order)
+}
+
+pub(super) fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
+    let mut order = Vec::new();
     while !pending.is_empty() {
         let next = pending
             .iter()
@@ -739,11 +767,7 @@ pub(crate) fn schedule(
             .cloned()
             .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
         pending.remove(&next);
-        if !done.contains(&next) {
-            let index = first(tree, &next, &done).expect("a reading step");
-            order.push((next.clone(), index));
-        }
-        done.insert(next);
+        order.push(next);
     }
     Ok(order)
 }
@@ -829,7 +853,7 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
         ));
     }
     if let Some(freeze) = freeze {
-        if freeze.is_off() && available(&step).is_some() {
+        if freeze.is_off() && available(&step).is_some() && step.op != super::FREEFORM {
             step.output = None;
         }
         if step.op == super::GARMENT_DRAPE

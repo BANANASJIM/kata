@@ -1,5 +1,5 @@
 //! Keep free points in the frame of the supports that still drive them.
-use super::{Connections, Mesh, Rows, Value};
+use super::{Connections, Mesh, Rows, State, Value};
 use glam::{DMat3, Vec3};
 use std::collections::BTreeMap;
 
@@ -50,6 +50,16 @@ impl Connections {
             saved: Some(self),
             capture: None,
         }
+    }
+
+    /// Detaching the last patch keeps the current placement as a baseline.
+    /// A new source that supplies placement replaces that baseline.
+    pub fn clear_detached_placement(&mut self) -> bool {
+        if self.baseline.is_empty() || self.groups.iter().any(|g| g.state != State::Detached) {
+            return false;
+        }
+        self.baseline.clear();
+        true
     }
 
     // A nonuniform stretch has no exact similarity inverse. Preserve the

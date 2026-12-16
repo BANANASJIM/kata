@@ -1,3 +1,4 @@
+mod sheets;
 use kata_model::{FACES_TY, JSON_TY, OpSpec, POINTS_TY, Ty};
 
 use kata_kernel::resample::Welded;
@@ -151,6 +152,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "geometry on raw arrays: normals, welds, boundaries and crossings",
     replays: &[],
     ops: &[
+        crate::Op::new(sheets::SPEC, sheets::run),
         crate::Op::new(VERTEX_NORMALS, run_vertex_normals),
         crate::Op::new(WELD, run_weld),
         crate::Op::new(BOUNDARY_LOOPS, run_boundary_loops),

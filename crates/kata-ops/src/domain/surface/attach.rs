@@ -99,6 +99,7 @@ fn stamped(
     append(&mut mesh, op, params);
     let mut edited = tree.clone();
     edited.parts.insert(path.clone(), mesh);
+    crate::recipe::pending::invalidate(&mut edited, path.clone())?;
     let receipt = Receipt::new(op, tree, &edited).with("moved", crate::reshape::moved(tree, &edited)?);
     Ok(receipt.into_edit(edited))
 }
