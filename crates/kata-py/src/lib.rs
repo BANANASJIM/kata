@@ -732,7 +732,7 @@ impl Character {
     }
 
     fn with_material(&self, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
-        let material: Material = kata_ops::from_json(&format!("material {name}"), &dumps(material)?)
+        let material: Material = kata_ops::from_json(&format!("material {name}"), &dumps(material, "material")?)
             .map_err(|cause| error(cause.suggest("kata.spec('with_material')")))?;
         record::made_by("with_material", &self.0, json!({"name": name}), None, || {
             kata_ops::with_material(&self.0, name, material)
@@ -932,16 +932,24 @@ impl From<kata_model::Diff> for Diff {
 fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     value.cast::<Render>().map_or_else(
         |_| value.call_method0("tolist"),
-        |render| to_python(value.py(), &render.get().frame.render.recipe),
+        |render| to_python(value.py(), &json!({"base": render.get().frame.render.recipe})),
     )
 }
 
-fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
+fn dumps(value: &Bound<'_, PyAny>, what: &str) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
+    kwargs.set_item("allow_nan", false)?;
     py.import("json")?
-        .call_method("dumps", (value,), Some(&kwargs))?
+        .call_method("dumps", (value,), Some(&kwargs))
+        .map_err(|raised| {
+            if raised.is_instance_of::<PyValueError>(py) {
+                error(Error::Input(format!("{what}: {}", raised.value(py))))
+            } else {
+                raised
+            }
+        })?
         .extract()
 }
 
@@ -957,7 +965,7 @@ fn from_python_opt<T: serde::de::DeserializeOwned>(
 }
 
 fn from_python<T: serde::de::DeserializeOwned>(value: &Bound<'_, PyAny>, what: &str) -> PyResult<T> {
-    kata_ops::from_json(what, &dumps(value)?).map_err(error)
+    kata_ops::from_json(what, &dumps(value, what)?).map_err(error)
 }
 
 fn to_python<'py>(py: Python<'py>, value: &impl serde::Serialize) -> PyResult<Bound<'py, PyAny>> {
@@ -1015,7 +1023,7 @@ fn render(
     character: &Character,
     recipe: &Bound<'_, PyAny>,
     pose: Option<&Bound<'_, PyAny>>,
-    part: Option<String>,
+    part: Option<&str>,
     at: Option<[f32; 3]>,
     radius: Option<f32>,
     isolate: Option<bool>,
@@ -1028,13 +1036,11 @@ fn render(
     shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
     let name = recipe.extract::<String>().ok();
-    let recipe = recipe_value(recipe)?;
+    let view = from_python(recipe, "recipe")?;
+    let recipe = kata_ops::framed(&view, part, at, radius).map_err(error)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
     let args = json!({"recipe": name, "part": part, "at": at, "radius": radius, "size": size, "crop": crop});
     let overrides = kata_ops::Overrides {
-        part,
-        at,
-        radius,
         isolate,
         size,
         crop,
@@ -1332,7 +1338,7 @@ fn native_map(ty: &Ty) -> Option<&'static Ty> {
 fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<kata_ops::Arg<'a>> {
     use kata_ops::{Arg, Array};
     let Ok(given) = value.py().import("numpy")?.call_method1("asarray", (value,)) else {
-        return Ok(Arg::Json(dumps(value)?));
+        return Ok(Arg::Json(dumps(value, name)?));
     };
     let shape: Vec<usize> = given.getattr("shape")?.extract()?;
     let tail = shape.get(1..).unwrap_or_default();
@@ -1353,7 +1359,7 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
             values: array(&given, name, dtype, tail)?,
             shape,
         }),
-        _ => Arg::Json(dumps(value)?),
+        _ => Arg::Json(dumps(value, name)?),
     })
 }
 
@@ -1367,7 +1373,10 @@ fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<ka
         Ty::Union(options) => {
             let some = || options.iter().find(|option| **option != Ty::Nothing);
             let option = options.iter().find(|option| fits(option, value)).or_else(some);
-            option.map_or_else(|| Ok(Arg::Json(dumps(value)?)), |option| argument(name, option, value))
+            option.map_or_else(
+                || Ok(Arg::Json(dumps(value, name)?)),
+                |option| argument(name, option, value),
+            )
         }
         Ty::Array(dtype, _) => numeric(name, dtype, value),
         Ty::Value("Character") => value
@@ -1392,7 +1401,7 @@ fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<ka
         Ty::Float => value.extract().map(Arg::Float),
         Ty::File => value.extract().map(Arg::File),
         Ty::Bytes => value.extract().map(Arg::Bytes),
-        _ => Ok(Arg::Json(dumps(value)?)),
+        _ => Ok(Arg::Json(dumps(value, name)?)),
     }
 }
 

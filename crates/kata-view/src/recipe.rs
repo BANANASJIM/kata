@@ -23,7 +23,7 @@ pub struct Recipe {
     /// Enlarges the picture about its centre. The camera stays where it is.
     #[serde(default = "unit", skip_serializing_if = "is_unit")]
     pub zoom: f32,
-    /// An orthographic camera backs off until it cuts nothing drawn. Otherwise it stands on the target's bounding sphere.
+    /// An orthographic view cuts nothing drawn. Otherwise it starts at the target's bounding sphere.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear: bool,
     #[serde(default)]
@@ -58,10 +58,11 @@ const fn is_unit(value: &f32) -> bool {
 }
 
 impl Recipe {
-    /// Frame a target, dropping a point looked at before.
+    /// Frame a target at its own scale, dropping the point and the zoom that went with the one before.
     pub fn frame(&mut self, target: Target) {
         self.target = target;
         self.at = None;
+        self.zoom = unit();
     }
 
     /// The camera's forward, right and up, or an error when direction and up give none.
@@ -348,14 +349,9 @@ impl Camera {
         })
     }
 
-    /// Step back from drawn geometry whose nearest point is `nearest` ahead. The room left lets an edit of it stay in front.
-    pub fn back_off(&mut self, nearest: f32) {
-        if let Lens::Orthographic { half_height } = self.lens
-            && nearest < self.near
-        {
-            let step = self.near + half_height - nearest;
-            self.eye = (Vec3::from(self.eye) - Vec3::from(self.forward) * step).to_array();
-        }
+    #[must_use]
+    pub const fn orthographic(&self) -> bool {
+        matches!(self.lens, Lens::Orthographic { .. })
     }
 
     #[must_use]
