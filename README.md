@@ -669,6 +669,50 @@ last.save("last.glb")
 - U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
 - Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"at": [0, 0, 0.09], "radius": 0.06}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
 
+### Hand over your own grids
+
+When you write the surface equations yourself, give `surface_panels` the sampled points. It connects faces, closes rings, mirrors, merges poles and seams, and turns further states into morphs. This cuff has ruffles, a flared state and a weight that fades into the hand.
+
+```python
+import numpy as np
+import kata
+
+
+def cuff(turns, down, flare):
+    a, t = np.meshgrid(turns * 2 * np.pi, down)
+    radius = 0.035 + 0.02 * t + t**2 * (0.004 * np.cos(9 * a) + flare * 0.03)
+    return np.stack([radius * np.sin(a), 1.1 - 0.08 * t, radius * np.cos(a)], -1) + [0.4, 0, 0]
+
+
+turns, down = np.arange(36) / 36, np.array([0, 0.4, 0.75, 1])
+panel = {
+    "rows": cuff(turns, down, 0),
+    "states": {"flared": cuff(turns, down, 1)},
+    "uvs": np.stack(np.meshgrid(np.arange(37) / 36, down), -1),
+    "closed": True,
+}
+arm = kata.append_chains(kata.Character(), None, [[("forearm.L", [0.4, 1.3, 0]), ("hand.L", [0.4, 1.08, 0])]])
+arm = kata.append_chains(arm, None, [[("forearm.R", [-0.4, 1.3, 0]), ("hand.R", [-0.4, 1.08, 0])]])
+panels = {}
+for side in "LR":
+    joint = {"from": f"forearm.{side}", "to": f"hand.{side}", "amount": np.repeat(down * 0.5, len(turns))}
+    panels[f"cuff.{side}"] = {**panel, "mirror": side == "R", "joint": joint}
+made = kata.surface_panels(arm, "cloth.sleeve", {"panels": panels})
+flared = kata.pose(made, {"name": "flared", "expressions": {"flared": 1}})
+
+# Read a grid back, change it and return it.
+part, chart = made.part("cloth.sleeve"), made.receipt["charts"]["cuff.L"]
+points = part.positions.copy()
+grid = points[chart["start"] :][: chart["rows"] * chart["columns"]].reshape(chart["rows"], chart["columns"], 3)
+grid[-1, :, 1] -= 0.01
+longer = made.with_part("cloth.sleeve", part.replace(positions=points))
+```
+
+- The samples you pass are the edges you get. Evaluate the same functions on fewer stations for a game mesh, with stations at the corners, tips and bends that the outline and the motion need.
+- Every state uses the grid of `rows`, so points correspond by position in the array. A state answers to the expression of its name. Use names from `kata.default_standard()["expressions"]` where they fit, split into sides such as `eye.blink.L`, along with its part paths and joint names.
+- Coincident samples become one point only when they coincide in every state, up to 0.1 um. Edges that merely touch in one state keep separate points and normals. Grid vertices always stay in place, so charts remain valid and UV seams stay split.
+- For a hard edge between two sheets, keep them in separate parts or supply `normals`. One part has one material. Add it with `with_image` and `with_material`, and name it in the pattern.
+
 ### Sew pieces, then check the pose
 
 Each panel is a 3D grid in meters. The cross product of the down-row and across-column directions points out. This example assumes a left thigh joint named `Thigh.L` and splits the skirt above into two charts. One seam ends early to leave a slit. Use the same construction with `hair=True` for locks that meet at the roots and split at their tips.

@@ -35,6 +35,14 @@ impl Mesh {
         )
     }
 
+    /// Makes each row a copy of the point at its leader row, where rows that lead themselves keep their derived ID.
+    pub fn share_points(&mut self, leaders: &[u32]) {
+        self.point_ids = (0_u32..)
+            .zip(leaders)
+            .any(|(row, &leader)| row != leader)
+            .then(|| leaders.iter().map(|&row| element_id(&[POINT, row.into()])).collect());
+    }
+
     /// The ID of each polygon: `face_ids` when given, otherwise one derived from the polygon number.
     #[must_use]
     pub fn face_keys(&self) -> Cow<'_, [u64]> {

@@ -1,25 +1,55 @@
 //! Open sheets with independent UV charts and coincident sewn boundaries.
+pub mod states;
 pub mod station;
-use crate::mesh::{position_remap, vertex_normals};
+use crate::blend::Driver;
+use crate::mesh::position_remap;
 use crate::polyline::arc_lengths;
 use crate::project::Projector;
 use crate::strip::{Profile, Strip};
 use crate::topology::{average_by_leader, edge_key};
 use glam::{Vec2, Vec3};
-use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, SemanticPath};
-use serde::{Deserialize, Serialize};
+use kata_model::{Attribute, Column, HAIR_FLOW, Mesh, Morph, SemanticPath};
+use serde::{Deserialize, Deserializer, Serialize};
+use states::{States, flat};
 use std::collections::BTreeMap;
 
 type Point = [f32; 3];
+type Rows = Vec<Vec<Point>>;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Panel {
     pub rows: Option<Vec<Vec<Point>>>,
     pub band: Option<Band>,
+    /// The same grid in other states, by morph name.
+    #[serde(default)]
+    pub states: BTreeMap<String, Vec<Vec<Point>>>,
     pub columns: Option<u16>,
+    #[serde(default, deserialize_with = "row_major")]
     pub uvs: Option<Vec<[f32; 2]>>,
+    #[serde(default, deserialize_with = "row_major")]
     pub normals: Option<Vec<Point>>,
+    #[serde(default)]
+    pub closed: bool,
+    #[serde(default)]
+    pub flip: bool,
+    #[serde(default)]
+    pub mirror: bool,
+    pub joint: Option<Driver>,
+}
+
+/// One value per sample, as a grid like `rows` or already flat.
+fn row_major<'de, D: Deserializer<'de>, T: Deserialize<'de>>(input: D) -> Result<Option<Vec<T>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Samples<T> {
+        Flat(Vec<T>),
+        Grid(Vec<Vec<T>>),
+    }
+    Ok(Option::deserialize(input)?.map(|samples| match samples {
+        Samples::Flat(flat) => flat,
+        Samples::Grid(rows) => rows.into_iter().flatten().collect(),
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -136,25 +166,39 @@ fn sew(points: &mut [Point], layout: &Layout, seams: &[[Boundary; 2]]) -> Result
     Ok(())
 }
 
-fn resample(row: &[Point], columns: u16) -> Result<Vec<Point>, String> {
+/// Equal arc intervals as (sample, fraction toward the next).
+fn stations(row: &[Point], columns: u16) -> Vec<(usize, f32)> {
     let lengths = arc_lengths(row, |a, b| Vec3::from(a).distance(b.into()));
     let total = lengths[lengths.len() - 1];
-    let Some(&first) = row.first() else {
-        return Err("empty row".into());
-    };
-    let mut result = vec![first];
+    let mut result = vec![(0, 0.0)];
     for j in 1..columns - 1 {
         let distance = total * (f32::from(j) / f32::from(columns - 1));
         let i = lengths.partition_point(|&s| s <= distance);
         result.push(if i == row.len() {
-            row[i - 1]
+            (i - 1, 0.0)
         } else {
-            let fraction = (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]);
-            Vec3::from(row[i - 1]).lerp(row[i].into(), fraction).to_array()
+            (i - 1, (distance - lengths[i - 1]) / (lengths[i] - lengths[i - 1]))
         });
     }
-    result.push(row[row.len() - 1]);
-    Ok(result)
+    result.push((row.len() - 1, 0.0));
+    result
+}
+
+fn resample(row: &[Point], stations: &[(usize, f32)]) -> Vec<Point> {
+    stations
+        .iter()
+        .map(|&(i, fraction)| {
+            let next = row[(i + 1).min(row.len() - 1)];
+            Vec3::from(row[i]).lerp(next.into(), fraction).to_array()
+        })
+        .collect()
+}
+
+/// Repeat the first sample of each row after its last.
+fn close<T: Copy>(flat: &[T], columns: usize) -> Vec<T> {
+    flat.chunks(columns)
+        .flat_map(|row| row.iter().copied().chain([row[0]]))
+        .collect()
 }
 
 impl Band {
@@ -194,43 +238,103 @@ impl Band {
 }
 
 impl Panel {
-    fn append(&self, strip: &mut Strip, surface: Option<&Projector>) -> Result<Chart, String> {
+    /// The sampled rest rows and the same samples in each state.
+    fn grids(&self, surface: Option<&Projector>) -> Result<(Rows, BTreeMap<String, Rows>), String> {
         if self.columns.is_some_and(|c| c < 2) {
             return Err("give at least two columns".into());
         }
-        let rows = match (&self.rows, &self.band) {
-            (Some(rows), None) => {
-                if let Some(n) = self.columns {
-                    rows.iter().map(|r| resample(r, n)).collect::<Result<_, _>>()?
-                } else {
-                    rows.clone()
-                }
+        let mut shaped = self.states.clone();
+        let mut rows = match (&self.rows, &self.band) {
+            (Some(rows), None) => rows.clone(),
+            (None, Some(b)) if self.states.is_empty() => {
+                b.rows(surface.ok_or("a band needs a body")?, self.columns.unwrap_or(2))?
             }
-            (None, Some(b)) => b.rows(surface.ok_or("a band needs a body")?, self.columns.unwrap_or(2))?,
+            (None, Some(_)) => return Err("states need rows".into()),
             _ => return Err("give either rows or a band".into()),
         };
         if rows.len() < 2 {
             return Err("give at least two rows".into());
         }
-        let start = strip.positions.len();
+        if rows.iter().any(Vec::is_empty) {
+            return Err("empty row".into());
+        }
+        if let Some((name, _)) = shaped
+            .iter()
+            .find(|(_, state)| !state.iter().map(Vec::len).eq(rows.iter().map(Vec::len)))
+        {
+            return Err(format!("state {name}: give one point for each point of rows"));
+        }
+        if self.closed {
+            for row in shaped.values_mut().flatten().chain(&mut rows) {
+                row.push(row[0]);
+            }
+        }
+        if let (Some(n), Some(_)) = (self.columns, &self.rows) {
+            for (i, row) in rows.iter_mut().enumerate() {
+                let stations = stations(row, n + u16::from(self.closed));
+                for row in shaped.values_mut().map(|state| &mut state[i]).chain([row]) {
+                    *row = resample(row, &stations);
+                }
+            }
+        }
+        Ok((rows, shaped))
+    }
+
+    fn append(&self, strip: &mut Strip, states: &mut States, surface: Option<&Projector>) -> Result<Chart, String> {
+        let (rows, shaped) = self.grids(surface)?;
+        let (start, faces) = (strip.positions.len(), strip.indices.len());
         let last = u16::try_from(rows.len() - 1).map_err(|_| "too many rows")?;
         for (i, row) in (0..=last).zip(&rows) {
             strip
                 .row(row, f32::from(i) / f32::from(last), i == 0)
                 .map_err(|e| format!("row {i}: {e}"))?;
         }
-        let n = strip.positions.len() - start;
-        if self.uvs.as_ref().is_some_and(|v| v.len() != n) || self.normals.as_ref().is_some_and(|v| v.len() != n) {
-            return Err(format!("give {n} UVs or normals in row order"));
+        for (name, points) in states.iter_mut() {
+            match shaped.get(name) {
+                Some(state) => points.extend(state.iter().flatten()),
+                None => points.extend_from_slice(&strip.positions[start..]),
+            }
         }
+        let columns = rows[0].len();
         if let Some(uvs) = &self.uvs {
-            strip.uvs[start..].copy_from_slice(uvs);
+            strip.uvs[start..].copy_from_slice(&self.samples("UVs", uvs, rows.len(), columns)?);
+        }
+        if self.mirror {
+            for points in states.values_mut().chain([&mut strip.positions]) {
+                for point in &mut points[start..] {
+                    point[0] = -point[0];
+                }
+            }
+        }
+        if self.mirror != self.flip {
+            for face in &mut strip.indices[faces..] {
+                face.swap(1, 2);
+            }
         }
         Ok(Chart {
             start,
             rows: rows.len(),
-            columns: rows[0].len(),
+            columns,
         })
+    }
+
+    /// Per-sample values of the chart. A closed panel may leave out the repeated seam.
+    fn samples<T: Copy>(&self, what: &str, given: &[T], rows: usize, columns: usize) -> Result<Vec<T>, String> {
+        if self.closed && given.len() == rows * (columns - 1) {
+            return Ok(close(given, columns - 1));
+        }
+        if given.len() != rows * columns {
+            return Err(format!("give {} {what} in row order", rows * columns));
+        }
+        Ok(given.to_vec())
+    }
+
+    /// The panel's own joint weights, with the place of a chart sample among the samples given.
+    #[must_use]
+    pub fn driver(&self, chart: &Chart, sample: usize) -> Option<(&Driver, usize, usize)> {
+        let width = chart.columns - usize::from(self.closed);
+        let (row, column) = (sample / chart.columns, sample % chart.columns % width);
+        Some((self.joint.as_ref()?, row * width + column, chart.rows * width))
     }
 }
 
@@ -238,15 +342,8 @@ impl Panel {
 /// Give them the normal of a used copy, including after refitting.
 #[must_use]
 pub fn sheet_normals(positions: &[Point], faces: &[[u32; 3]]) -> (Vec<Point>, Vec<u32>) {
-    let mut normals = vertex_normals(positions, faces).to_vec();
     let twin = position_remap(positions);
-    for &i in faces.as_flattened() {
-        normals[twin[i as usize] as usize] = normals[i as usize];
-    }
-    for (i, &j) in twin.iter().enumerate() {
-        normals[i] = normals[j as usize];
-    }
-    (normals, twin)
+    (states::normals(positions, faces, &twin), twin)
 }
 
 pub fn sheets(
@@ -261,11 +358,20 @@ pub fn sheets(
     }
     let mut strip = Strip::default();
     let mut layout = Layout::new();
+    let mut states: States = panels
+        .values()
+        .flat_map(|panel| panel.states.keys())
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
     for (name, panel) in panels {
-        let chart = panel.append(&mut strip, surface).map_err(|e| format!("{name}: {e}"))?;
+        let chart = panel
+            .append(&mut strip, &mut states, surface)
+            .map_err(|e| format!("{name}: {e}"))?;
         layout.insert(name.clone(), chart);
     }
-    sew(&mut strip.positions, &layout, seams)?;
+    for points in states.values_mut().chain([&mut strip.positions]) {
+        sew(points, &layout, seams)?;
+    }
     // Collapsed edges (a parting point or pointed tip) make a fan.
     let mut regions = BTreeMap::new();
     let mut faces = std::mem::take(&mut strip.indices).into_iter();
@@ -273,8 +379,11 @@ pub fn sheets(
     for (name, c) in &layout {
         let start = strip.indices.len();
         for face in faces.by_ref().take(2 * (c.rows - 1) * (c.columns - 1)) {
-            let [a, b, d] = face.map(|i| Vec3::from(strip.positions[i as usize]));
-            if (b - a).cross(d - a).length_squared() > 0.0 {
+            if states
+                .values()
+                .chain([&strip.positions])
+                .any(|points| !flat(points, face))
+            {
                 strip.indices.push(face);
             }
         }
@@ -292,14 +401,21 @@ pub fn sheets(
             }
         }
     }
-    let mut mesh = finish(strip, regions, thickness)?;
+    let mut mesh = finish(strip, states, regions, thickness)?;
     if thickness > 0. {
         flow.extend_from_within(..);
     }
     let normals = std::sync::Arc::make_mut(mesh.normals.as_mut().expect("sheet normals"));
     for (name, c) in &layout {
-        if let Some(rows) = &panels[name].normals {
-            normals[c.start..c.start + rows.len()].copy_from_slice(rows);
+        let panel = &panels[name];
+        if let Some(rows) = &panel.normals {
+            let side = if panel.mirror { -1.0 } else { 1.0 };
+            for (normal, [x, y, z]) in normals[c.start..]
+                .iter_mut()
+                .zip(panel.samples("normals", rows, c.rows, c.columns)?)
+            {
+                *normal = [side * x, y, z];
+            }
         }
     }
     if hair {
@@ -309,9 +425,20 @@ pub fn sheets(
 }
 
 /// Build a render surface for arbitrary triangulated panels, with the same
-/// normal and lining treatment as rectangular sheets.
-pub fn finish(mut strip: Strip, mut regions: BTreeMap<String, Column<u32>>, thickness: f32) -> Result<Mesh, String> {
-    let (mut normals, twin) = sheet_normals(&strip.positions, &strip.indices);
+/// normal and lining treatment as rectangular sheets. States become morphs.
+pub fn finish(
+    mut strip: Strip,
+    mut states: States,
+    mut regions: BTreeMap<String, Column<u32>>,
+    thickness: f32,
+) -> Result<Mesh, String> {
+    let mut points = states::merge(&mut strip.positions, &mut states);
+    let mut normals = states::normals(&strip.positions, &strip.indices, &points);
+    let mut turned: States = states
+        .iter()
+        .map(|(name, state)| (name.clone(), states::normals(state, &strip.indices, &points)))
+        .collect();
+    states::fill(&mut normals, &mut turned);
     if thickness != 0.0 {
         if thickness < 0.0 {
             return Err("give nonnegative thickness".into());
@@ -319,16 +446,48 @@ pub fn finish(mut strip: Strip, mut regions: BTreeMap<String, Column<u32>>, thic
         if regions.contains_key("lining") || regions.contains_key("rim") {
             return Err("rename panel lining or rim when adding thickness".into());
         }
-        thicken(&mut strip, &mut normals, &mut regions, &twin, thickness)?;
+        thicken(&mut strip, &mut regions, &points)?;
+        for (state, turned) in states.values_mut().zip(turned.values_mut()) {
+            line(state, turned, thickness);
+        }
+        line(&mut strip.positions, &mut normals, thickness);
+        let stride = count_u32(points.len())?;
+        points.extend_from_within(..);
+        for id in &mut points[stride as usize..] {
+            *id += stride;
+        }
     }
-    Ok(Mesh {
+    let delta = |from: &[Point], to: &[Point]| {
+        from.iter()
+            .zip(to)
+            .map(|(&a, &b)| (Vec3::from(b) - Vec3::from(a)).to_array())
+            .collect()
+    };
+    let mut mesh = Mesh {
+        morphs: states
+            .iter()
+            .zip(turned.values())
+            .map(|((name, state), turned)| {
+                let morph = Morph {
+                    positions: delta(&strip.positions, state),
+                    normals: Some(delta(&normals, turned)),
+                };
+                (name.clone(), morph)
+            })
+            .collect(),
         positions: strip.positions.into(),
         indices: strip.indices.into(),
         uvs: Some(strip.uvs.into()),
         normals: Some(normals.into()),
         regions,
         ..Mesh::default()
-    })
+    };
+    mesh.share_points(&points);
+    Ok(mesh)
+}
+
+fn count_u32(count: usize) -> Result<u32, String> {
+    u32::try_from(count).map_err(|e| e.to_string())
 }
 
 pub fn face_range(start: usize, end: usize) -> Result<Column<u32>, String> {
@@ -338,14 +497,9 @@ pub fn face_range(start: usize, end: usize) -> Result<Column<u32>, String> {
         .map_err(|e| e.to_string())
 }
 
-fn thicken(
-    strip: &mut Strip,
-    normals: &mut Vec<Point>,
-    regions: &mut BTreeMap<String, Column<u32>>,
-    twin: &[u32],
-    depth: f32,
-) -> Result<(), String> {
-    let stride = u32::try_from(strip.positions.len()).map_err(|e| e.to_string())?;
+/// Faces and UVs of the inner wall, whose samples follow the outer ones in the same order.
+fn thicken(strip: &mut Strip, regions: &mut BTreeMap<String, Column<u32>>, twin: &[u32]) -> Result<(), String> {
+    let stride = count_u32(strip.positions.len())?;
     let mut edges = BTreeMap::new();
     let count = strip.indices.len();
     for i in 0..count {
@@ -364,12 +518,14 @@ fn thicken(
         strip.indices.extend([[b, a, a + stride], [b, a + stride, b + stride]]);
     }
     regions.insert("rim".into(), face_range(2 * count, strip.indices.len())?);
-    for &i in twin {
-        let first = Vec3::from(strip.positions[i as usize]);
-        let v = Vec3::from(normals[i as usize]);
-        strip.positions.push((first - depth * v).to_array());
-        normals.push((-v).to_array());
-    }
     strip.uvs.extend_from_within(..);
     Ok(())
+}
+
+fn line(points: &mut Vec<Point>, normals: &mut Vec<Point>, depth: f32) {
+    for i in 0..points.len() {
+        let normal = Vec3::from(normals[i]);
+        points.push((Vec3::from(points[i]) - depth * normal).to_array());
+        normals.push((-normal).to_array());
+    }
 }

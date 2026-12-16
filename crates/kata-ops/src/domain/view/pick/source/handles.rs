@@ -130,7 +130,7 @@ fn surface(mesh: &Mesh, anchor: Anchor, pattern: &Value, name: &str) -> Option<V
         let cols = panel["columns"].as_u64().map_or_else(
             || rows.first().map_or(2, |row| array(row).len()),
             |n| usize::try_from(n).unwrap_or_default(),
-        );
+        ) + usize::from(panel["closed"] == true);
         let count = if rows.is_empty() {
             array(&panel["band"]["points"]).len()
         } else {

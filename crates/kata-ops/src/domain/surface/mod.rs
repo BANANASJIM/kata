@@ -18,13 +18,15 @@ mod visibility;
 pub use attach::{attach, clearance, follow};
 pub use strip::profile;
 
+use std::collections::BTreeMap;
+
 use glam::Vec3;
 use kata_garment::Pattern;
 use kata_garment::fit::{self, Contact, Solve};
 use kata_kernel::{Pose, surface};
 use kata_lib::panels::sheet_normals;
 use kata_lib::section::section;
-use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, Ty};
+use kata_model::{EDIT_TY, JSON_TY, Mesh, Morph, MorphBind, SemanticPath, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -56,18 +58,25 @@ pub const SECTION: OpSpec = op(
 
 pub const PANELS: OpSpec = op(
     "surface_panels",
-    "Sew named 3D panels into one Part with face regions, UV islands and optional lining. Receipt \
-     charts locate the front vertices.",
+    "Build one Part from named grids of 3D points, in any number of states, with face regions, UV islands, seams \
+     and optional lining. Receipt charts {start, rows, columns} locate each grid in positions and morphs.",
     &[
         CHARACTER,
         PATH,
         param(
             "pattern",
-            "{panels: {NAME: {rows: points [R,C,3] or band: {points, width, offset}, columns, uvs, normals}}, \
+            "{panels: {NAME: {rows: points [R,C,3] or band: {points, width, offset}, states, closed, flip, \
+             mirror, columns, uvs, normals, joint}}, \
              seams, thickness, layer, material, hair, body, region, blend}. Give rows or a band. Down cross \
-             across faces out. Optional columns resamples each polyline at equal arc intervals, or sets band \
+             across faces out, flip turns it in. states {NAME: points [R,C,3]} gives the same grid elsewhere. \
+             Each becomes a morph with normals and an expression of that name on this part. Panels without it hold still. closed joins \
+             the last column to the first. mirror negates X and keeps faces out and UVs as given. joint binds a panel \
+             to a joint name or a {from, to, amount} mix of two, amount a scalar or flat list per point given. \
+             Samples within 0.1 um in every state share one point ID and normal, and stay split where only some \
+             states touch. Optional columns resamples each polyline at equal arc intervals, or sets band \
              resolution (default 2). Band projects centers and samples on body by winding, width and offset \
-             scalar or per center. Optional uvs and normals are flat row-major lists of vectors. Each seam is \
+             scalar or per center. Optional uvs (V down the image) and normals hold a vector per point, as a grid \
+             or flat. UVs of a closed panel may add a last column for the seam. Each seam is \
              two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
              counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
              adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
@@ -78,11 +87,13 @@ pub const PANELS: OpSpec = op(
         .defaults(pattern_defaults)
         .unit("m"),
     ],
-    &["<path>/*", "relations/attachments"],
+    &["<path>/*", "relations/attachments", "mapping/expressions"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
 .examples(&[
+    "edit = kata.surface_panels(character, 'cloth.sleeve', {'material': 'cotton', 'panels': {'cuff.L': {'rows': \
+             ring, 'states': {'flared': wide}, 'uvs': uvs, 'closed': True, 'joint': 'hand.L'}}})",
     "edit = kata.surface_panels(character, 'cloth.panel', {'panels': {'front': {'rows': rows}}, \
              'body': 'body', 'thickness': 0.001})",
 ]);
@@ -108,16 +119,32 @@ pub fn surface_panels(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
     let names = tree.skeleton.as_ref().map_or(&[][..], |s| &s.names);
     let (mesh, charts) =
         kata_garment::panels(body, names, &pattern).map_err(|e| Error::Input(format!("{path}: {e}")))?;
-    let edited = generated(
-        attached(tree.clone(), &target, pattern.body.as_ref()),
-        target,
-        mesh,
-        &PANELS,
-        &pattern,
-    )?;
+    let mut base = attached(tree.clone(), &target, pattern.body.as_ref());
+    drive(&mut base.mapping.expressions, &target, &mesh);
+    let edited = generated(base, target, mesh, &PANELS, &pattern)?;
     Ok(generation_receipt(PANELS.name, tree, &edited, path, "pattern", raw)?
         .with("charts", charts)
         .into_edit(edited))
+}
+
+/// Each morph answers to the expression of its name. Binds to morphs the part no longer has go.
+fn drive(expressions: &mut BTreeMap<String, Vec<MorphBind>>, part: &SemanticPath, mesh: &Mesh) {
+    let local = |bind: &MorphBind| bind.part == *part;
+    expressions.retain(|_, binds| {
+        let empty = binds.is_empty();
+        binds.retain(|bind| !local(bind) || mesh.morphs.iter().any(|(name, _)| *name == bind.morph));
+        empty || !binds.is_empty()
+    });
+    for (name, _) in &mesh.morphs {
+        let binds = expressions.entry(name.clone()).or_default();
+        if !binds.iter().any(local) {
+            binds.push(MorphBind {
+                part: part.clone(),
+                morph: name.clone(),
+                weight: 1.0,
+            });
+        }
+    }
 }
 
 macro_rules! contacts {

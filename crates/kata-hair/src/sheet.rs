@@ -200,13 +200,11 @@ impl Lock {
     }
 }
 
-const fn panel(rows: Vec<Vec<Point>>, uvs: Vec<[f32; 2]>) -> Panel {
+fn panel(rows: Vec<Vec<Point>>, uvs: Vec<[f32; 2]>) -> Panel {
     Panel {
         rows: Some(rows),
         uvs: Some(uvs),
-        band: None,
-        columns: None,
-        normals: None,
+        ..Panel::default()
     }
 }
 

@@ -1,4 +1,5 @@
-use kata_lib::strip::Profile;
+//! Joint weights from names and per-vertex amounts.
+use crate::strip::Profile;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,7 +43,7 @@ pub enum Axis {
     Z,
 }
 
-pub(crate) struct Sample<'a> {
+pub struct Sample<'a> {
     pub names: &'a [String],
     pub position: [f32; 3],
     pub index: usize,
@@ -76,7 +77,7 @@ impl Field {
 }
 
 impl Driver {
-    fn add(&self, sample: &Sample<'_>, factor: f32, influences: &mut Vec<(u16, f32)>) -> Result<(), String> {
+    pub fn add(&self, sample: &Sample<'_>, factor: f32, influences: &mut Vec<(u16, f32)>) -> Result<(), String> {
         match self {
             Self::Joint(name) => {
                 let joint = sample
@@ -97,7 +98,7 @@ impl Driver {
 }
 
 impl Blend {
-    pub(crate) fn apply(&self, sample: &Sample<'_>, influences: &mut Vec<(u16, f32)>) -> Result<(), String> {
+    pub fn apply(&self, sample: &Sample<'_>, influences: &mut Vec<(u16, f32)>) -> Result<(), String> {
         let t = self.amount.value(sample)?;
         for (_, weight) in &mut *influences {
             *weight *= 1.0 - t;

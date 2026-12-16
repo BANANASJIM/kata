@@ -17,6 +17,7 @@ pub use solve::{Cloth, Fit, Fitted, Layer, MotionReport, MotionSettings, cloth_m
 use std::collections::BTreeMap;
 
 use glam::{Vec2, Vec3};
+use kata_lib::blend::Blend;
 use kata_lib::panels::station::{self, Grid, Station, Wall};
 use kata_lib::panels::{Boundary, Chart, Layout, Side, boundary, leaders};
 use kata_lib::strip::Strip;
@@ -24,10 +25,7 @@ use kata_lib::topology::edge_key;
 use kata_model::{Mesh, SemanticPath as Id};
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    blend::Blend,
-    fit::{Collider, Contact},
-};
+use crate::fit::{Collider, Contact};
 
 type Named<T> = BTreeMap<Id, T>;
 type Point = [f32; 3];
@@ -588,7 +586,7 @@ impl Draft {
         let surface = body
             .map(|m| kata_lib::project::Projector::new(m, self.region.as_deref()))
             .transpose()?;
-        let mut mesh = kata_lib::panels::finish(strip, regions, self.thickness)?;
+        let mut mesh = kata_lib::panels::finish(strip, BTreeMap::new(), regions, self.thickness)?;
         station::identify(&mut mesh, self.samples(a));
         mesh.layer = self.layer;
         mesh.material.clone_from(&self.material);
@@ -597,6 +595,7 @@ impl Draft {
             &mut mesh,
             body.zip(surface.as_ref()),
             names,
+            &[],
             self.blend.as_ref(),
             count,
             |i| a.leader[i % count],

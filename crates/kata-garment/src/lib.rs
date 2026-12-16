@@ -1,18 +1,17 @@
-pub mod blend;
 pub mod drape;
 pub mod fit;
 pub mod seat;
 
-use blend::{Blend, Sample};
 use glam::Vec3;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{self, interpolate};
+use kata_lib::blend::{Blend, Driver, Sample};
 use kata_lib::panels::{Boundary, Layout, Panel, sheets};
 use kata_lib::project::Projector;
 use kata_lib::strip::{Profile, Strip};
 use kata_model::{Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +95,7 @@ pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String
         &mut mesh,
         Some((body, &surface)),
         names,
+        &[],
         shell.blend.as_ref(),
         rows * columns,
         |i| i / stride * columns + (i % stride) % columns,
@@ -134,15 +134,26 @@ pub fn panels(body: Option<&Mesh>, names: &[String], pattern: &Pattern) -> Resul
     )?;
     mesh.layer = pattern.layer;
     mesh.material.clone_from(&pattern.material);
-    let twin = kata_lib::mesh::position_remap(&mesh.positions);
-    let count = twin.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
+    let count = mesh.positions.len() / if pattern.thickness > 0.0 { 2 } else { 1 };
+    let mut first = HashMap::new();
+    let points: Vec<_> = mesh
+        .point_keys()
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| *first.entry(id).or_insert(i))
+        .collect();
+    let own: Vec<_> = layout
+        .iter()
+        .flat_map(|(name, chart)| (0..chart.rows * chart.columns).map(|i| pattern.panels[name].driver(chart, i)))
+        .collect();
     bind(
         &mut mesh,
         body.zip(surface.as_ref()),
         names,
+        &own,
         pattern.blend.as_ref(),
         count,
-        |i| twin[i % count] as usize,
+        |i| points[i % count],
     )?;
     Ok((mesh, layout))
 }
@@ -151,6 +162,7 @@ fn bind(
     mesh: &mut Mesh,
     target: Option<(&Mesh, &Projector)>,
     names: &[String],
+    own: &[Option<(&Driver, usize, usize)>],
     blend: Option<&Blend>,
     count: usize,
     index: impl Fn(usize) -> usize,
@@ -165,10 +177,22 @@ fn bind(
             .collect::<Result<_, _>>()?;
         mesh.attributes.extend(attachments(&anchors, &offsets));
     }
-    if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() {
+    if target.is_some_and(|(b, _)| b.weights.is_some()) || blend.is_some() || own.iter().any(Option::is_some) {
         let mut skin = Vec::with_capacity(mesh.positions.len());
         for (i, &point) in mesh.positions.iter().enumerate() {
-            let mut influences = if let Some((body, _)) = target
+            let sample = |index, count| Sample {
+                names,
+                position: point,
+                index,
+                count,
+            };
+            let mut influences = if let Some((driver, index, count)) = own.get(i % count).copied().flatten() {
+                let mut weights = Vec::new();
+                driver
+                    .add(&sample(index, count), 1.0, &mut weights)
+                    .map_err(|e| format!("vertex {i}: {e}"))?;
+                weights
+            } else if let Some((body, _)) = target
                 && body.weights.is_some()
             {
                 interpolate(body, anchors[i]).map_err(|e| format!("vertex {i}: {e}"))?
@@ -176,14 +200,8 @@ fn bind(
                 Vec::new()
             };
             if let Some(blend) = blend {
-                let sample = Sample {
-                    names,
-                    position: point,
-                    index: index(i),
-                    count,
-                };
                 blend
-                    .apply(&sample, &mut influences)
+                    .apply(&sample(index(i), count), &mut influences)
                     .map_err(|e| format!("vertex {i}: {e}"))?;
             }
             skin.push(weights::normalized(influences.into_iter()));

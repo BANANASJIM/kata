@@ -1,3 +1,4 @@
+pub mod blend;
 mod fbx;
 pub mod gltf;
 pub mod import;

@@ -86,6 +86,7 @@ impl Fit {
             &mut mesh,
             Some((body, &colliders[0].projector)),
             &[],
+            &[],
             None,
             count,
             |i| leader[i],
