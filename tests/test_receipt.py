@@ -1,5 +1,8 @@
 import json
+from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 
 import kata
@@ -57,20 +60,49 @@ def test_one_preview_for_new_and_existing_parts() -> None:
     assert shell.receipt["checks"][0]["status"] == "pass"
 
 
-def test_guard_exposes_requested_and_applied_strength() -> None:
+def test_a_fold_is_reported_on_the_edit_and_again_when_its_step_is_revised() -> None:
     skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
     base = kata.Character().with_part("skin", skin)
     edit = kata.deform(base, displacements={"skin": [[0, 0, 0], [-2, 0, 0], [0, 0, 0]]})
     replay(base, edit)
-    assert edit.receipt["effects"] == [{"name": "strength", "requested": 1, "actual": 0.25, "unit": "ratio"}]
-    assert edit.receipt["checks"][0]["status"] == "fail"
-    assert edit.receipt["scope"]["parts"]["skin"]["motion"]["max_mm"] == 500
+    folded = {"name": "folded faces", "requested": 0, "actual": 1, "unit": "faces", "status": "fail"}
+    assert edit.receipt["checks"] == [folded]
+    assert edit.receipt["scope"]["parts"]["skin"]["motion"]["max_mm"] == 2000
     step = edit.receipt["scope"]["parts"]["skin"]["step"]
     assert step["replayable"]
     retried = kata.revise(edit, "skin", step["step"])
-    assert retried.receipt["effects"][0] == edit.receipt["effects"][0] | {"step": "skin:" + step["step"]}
-    assert retried.receipt["checks"][0]["status"] == "fail"
+    assert retried.receipt["checks"][0] == folded | {"step": "skin:" + step["step"]}
     assert any("folds" in w for w in retried.receipt.warnings)
+
+
+def test_an_edit_names_the_earlier_steps_it_had_to_run_again(tmp_path: Path) -> None:
+    skin = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    base = kata.Character().with_part("skin", skin)
+    folded = kata.deform(base, displacements={"skin": [[0, 0, 0], [-2, 0, 0], [0, 0, 0]]}).value
+    nudged = folded.part("skin").positions + np.array([0, 0, 0.01])
+    by_hand = folded.with_part("skin", folded.part("skin").replace(positions=nudged))
+    spot = {"at": {"point": [0, 0, 0]}, "extent": 0.5, "geodesic": False}
+    sculpted = kata.sculpt(folded, "skin", "top", {"grab": [0, 0, 0.01]}, spot).value
+    raised = sculpted.part("skin").positions + np.array([0, 0, 0.01])
+    both = sculpted.with_part("skin", sculpted.part("skin").replace(positions=raised))
+    edits: list[tuple[kata.Character, str, dict[str, Any]]] = [
+        (by_hand, "revise", {"step": "edit#2"}),
+        (by_hand, "revise", {"step": "deform#1", "freeze": True}),
+        (both, "sculpt", {"name": "top", "scale": 0.5}),
+        (both, "deform", {"displacements": {"skin": [[0, 0, 0.01]] * 3}}),
+    ]
+    for number, (character, op, args) in enumerate(edits):
+        file = tmp_path / f"{number}.glb"
+        character.save(file)
+        file.write_bytes(file.read_bytes().replace(b'"version":3', b'"version":2'))
+        old = kata.load(file)[0]
+        assert kata.recipe(old, "skin")["steps"][1]["op"] == "deform@2"
+        where = {} if op == "deform" else {"path": "skin"}
+        receipt = getattr(kata, op)(old, **where, **args).receipt
+        assert receipt["replay"]["notes"]["skin:deform#1"]["folds"]["inverted"] == 1
+        assert receipt["scope"]["rebuilt"].count("skin:deform#1") == 1
+        assert "ran on newer op versions: skin:deform#1" in receipt.warnings
+        assert any(note.startswith("skin:deform#1: 1 inverted") for note in receipt.warnings)
 
 
 def test_frozen_lock_in_the_request_but_outside_the_rebuild() -> None:

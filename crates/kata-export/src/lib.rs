@@ -221,7 +221,7 @@ pub fn vrm(
     }
     let stripped = strip(tree, &mut manifest);
     let mut target = stripped.clone();
-    let materials = mtoon::map(&mut target, &profile.name, &mut manifest);
+    let materials = mtoon::map(&mut target, profile, &mut manifest)?;
     let mut built = distribution(&mut target)?;
     entry(
         &mut manifest,

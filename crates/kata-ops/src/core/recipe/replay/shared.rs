@@ -37,13 +37,14 @@ pub fn inputs<'a>(
     path: &SemanticPath,
     member: Option<&Step>,
     supports: impl IntoIterator<Item = SemanticPath>,
+    report: &mut Replayed,
 ) -> Result<Cow<'a, PartTree>, Error> {
     let mut view = Cow::Borrowed(tree);
     if let Some(member) = member {
         let driver = member.reads.first().unwrap_or(path);
         let mut visited = BTreeMap::from([(path.clone(), None)]);
         for support in supports {
-            project(&mut view, &support, &member.op, driver, &mut visited)?;
+            project(&mut view, &support, &member.op, driver, &mut visited, report)?;
         }
     }
     Ok(view)
@@ -55,6 +56,7 @@ fn project(
     op: &str,
     driver: &SemanticPath,
     visited: &mut BTreeMap<SemanticPath, Option<bool>>,
+    report: &mut Replayed,
 ) -> Result<bool, Error> {
     if let Some(prior) = visited.get(path) {
         return prior.ok_or_else(|| input(format!("cycle through {path} in the {op} group on {driver}")));
@@ -73,19 +75,21 @@ fn project(
             continue;
         }
         for parent in reads(step) {
-            if &parent != path && project(view, &parent, op, driver, visited)? {
+            if &parent != path && project(view, &parent, op, driver, visited, report)? {
                 start = Some(start.map_or(index, |prior| prior.min(index)));
             }
         }
     }
     if let Some(index) = start {
         let mut work = view.as_ref().clone();
-        work.parts.insert(path.clone(), rewind(view, path, index)?);
+        work.parts.insert(path.clone(), rewind(view, path, index, report)?);
         let mut tail = steps[index..].to_vec();
         if let Some(i) = member {
             tail.remove(i - index);
         }
-        let projected = run(work, path, &tail, &mut Replayed::default(), None)?;
+        let mut earlier = Replayed::default();
+        let projected = run(work, path, &tail, &mut earlier, None)?;
+        report.absorb(earlier);
         view.to_mut().parts.insert(path.clone(), projected.parts[path].clone());
     }
     visited.insert(path.clone(), Some(start.is_some()));

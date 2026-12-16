@@ -115,6 +115,9 @@ pub struct PartType {
     pub regions: bool,
     #[serde(default)]
     pub landmarks: Landmarks,
+    /// How a slot's front faces lie in its image, for agents to read.
+    #[serde(default)]
+    pub front_uv: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

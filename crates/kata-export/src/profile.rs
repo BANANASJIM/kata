@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 
 use crate::Error;
 
@@ -16,6 +16,9 @@ pub struct Profile {
     pub humanoid: Vec<Bone>,
     pub uniform_scale_tolerance: f32,
     pub expressions: Expressions,
+    /// The lowest and highest value the format allows in an `MToon` field.
+    #[serde(default)]
+    pub mtoon_ranges: BTreeMap<String, [Option<Number>; 2]>,
     pub meta: MetaRules,
     pub rest: Rest,
     pub not_written: Vec<String>,

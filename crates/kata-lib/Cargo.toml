@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 bytemuck.workspace = true
+data-url = "0.3"
 wgpu.workspace = true
 pollster.workspace = true
 glam.workspace = true
@@ -25,6 +26,7 @@ spade = "2.15.1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+urlencoding.workspace = true
 ufbx = "0.11"
 
 [lints]

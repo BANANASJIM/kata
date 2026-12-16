@@ -177,7 +177,7 @@ impl Registry {
     /// The first thing wrong with a semantic material, as a JSON pointer, what was expected and what exists.
     ///
     /// # Errors
-    /// Names the field, the expected type or range, the value found and the fields that exist.
+    /// Names the field, the expected type, the value found and the fields that exist.
     pub fn validate(&self, toon: &Toon) -> Result<(), String> {
         for (name, channel) in &toon.channels {
             let Some(def) = self.channels.get(name) else {
@@ -211,16 +211,6 @@ impl Registry {
                         def.choices.join(", ")
                     ));
                 }
-                if let Some([low, high]) = def.range {
-                    let outside = value
-                        .as_f64()
-                        .into_iter()
-                        .chain(value.as_array().into_iter().flatten().filter_map(Value::as_f64))
-                        .find(|number| *number < f64::from(low) || *number > f64::from(high));
-                    if let Some(number) = outside {
-                        return Err(format!("{pointer}: {number} is outside the range [{low}, {high}]"));
-                    }
-                }
             }
             if channel.texture.is_some() && def.color_space.is_none() {
                 return Err(format!("/channels/{name}/texture: this channel takes no texture"));
@@ -238,6 +228,22 @@ impl Registry {
             }
         }
         Ok(())
+    }
+
+    /// A note for each constant outside its channel's range.
+    pub fn outside(&self, material: &str, toon: &Toon) -> impl Iterator<Item = String> {
+        toon.channels.iter().filter_map(move |(name, channel)| {
+            let [low, high] = self.channels.get(name)?.range?;
+            let value = channel.value.as_ref()?;
+            let number = value
+                .as_f64()
+                .into_iter()
+                .chain(value.as_array().into_iter().flatten().filter_map(Value::as_f64))
+                .find(|number| *number < f64::from(low) || *number > f64::from(high))?;
+            Some(format!(
+                "material {material}: /channels/{name}/value: {number} is outside the range [{low}, {high}]"
+            ))
+        })
     }
 
     fn validate_stops(&self, toon: &Toon, stops: &[crate::Stop], path: &str) -> Result<(), String> {

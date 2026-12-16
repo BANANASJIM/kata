@@ -99,7 +99,7 @@ fn details(mesh: &Mesh) -> usize {
 }
 
 /// The tree with every part's detail steps taken off, and those steps by part.
-pub fn peel(tree: &PartTree) -> Result<(Cow<'_, PartTree>, Stacks), Error> {
+pub fn peel<'a>(tree: &'a PartTree, report: &mut Replayed) -> Result<(Cow<'a, PartTree>, Stacks), Error> {
     let mut base = Cow::Borrowed(tree);
     let mut stacks = Stacks::new();
     for (path, mesh) in &tree.parts {
@@ -108,7 +108,7 @@ pub fn peel(tree: &PartTree) -> Result<(Cow<'_, PartTree>, Stacks), Error> {
             continue;
         }
         stacks.insert(path.clone(), mesh.recipe[from..].to_vec());
-        let clean = super::replay::rewind(tree, path, from)?;
+        let clean = super::replay::rewind(tree, path, from, report)?;
         base.to_mut().parts.insert(path.clone(), clean);
     }
     if !stacks.is_empty() {
@@ -125,7 +125,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut work = tree.clone();
     let transport = if rows.iter().flatten().any(|&d| d != 0.) {
         let arrays = crate::reshape::Displacements::from([(path.to_string(), rows)]);
-        crate::reshape::displace_parts(&mut work, &arrays, crate::reshape::Transport::Surface, 1.)?
+        crate::reshape::displace_parts(&mut work, &arrays, crate::reshape::Transport::Surface)?
     } else {
         Value::Null
     };

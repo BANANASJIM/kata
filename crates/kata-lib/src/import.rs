@@ -171,7 +171,7 @@ const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG_MAGIC: &[u8] = b"\xff\xd8\xff";
 const BMP_MAGIC: &[u8] = b"BM";
 
-fn image_from(data: &[u8]) -> Result<(Image, Option<&'static str>), String> {
+pub(crate) fn image_from(data: &[u8]) -> Result<(Image, Option<&'static str>), String> {
     let kept = |mime_type: &str| Image {
         mime_type: mime_type.into(),
         data: data.into(),

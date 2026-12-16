@@ -4,6 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 
+use data_url::DataUrl;
 use glam::Mat4;
 use gltf::accessor::{Dimensions, Iter};
 use gltf::binary::{Glb, Header};
@@ -20,7 +21,7 @@ use kata_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::import::Names;
+use crate::import::{Names, image_from};
 use serde_json::{Value, json};
 
 use crate::mtoon::{self, MToon};
@@ -65,7 +66,7 @@ pub fn read(bytes: &[u8], base: Option<&Path>) -> Result<(PartTree, Report), Err
     let json = Glb::from_slice(bytes).map_or(Cow::Borrowed(bytes), |glb| glb.json);
     let root: Value = serde_json::from_slice(&json)?;
     let edge = vrm::Edge::of(&root);
-    let library = read_library(&root, edge.as_ref(), &document, &buffers, &mut report)?;
+    let library = read_library(&root, edge.as_ref(), &document, &buffers, base, &mut report)?;
     report
         .losses
         .extend(dropped_document_parts(&document, &library.kept_extensions));
@@ -438,7 +439,7 @@ struct Library {
     kept_extensions: BTreeSet<String>,
 }
 
-type Texture = Option<(String, Option<Sampler>)>;
+type Texture = (String, Option<Sampler>);
 pub type TextureLookup<'a> = dyn Fn(&str, Option<Sampler>) -> Result<usize, Error> + 'a;
 
 /// Turns each `{index}` texture reference into the image and sampler it names.
@@ -509,7 +510,7 @@ fn sampler_json(sampler: Sampler) -> Value {
     Value::Object(json)
 }
 
-fn clean(value: &mut Value, dropped: &dyn Fn(&Value) -> bool, lost: &mut BTreeSet<&'static str>) {
+fn clean(value: &mut Value, lost: &mut BTreeSet<&'static str>) {
     match value {
         Value::Object(map) => {
             let is_texture = map.contains_key("index");
@@ -519,46 +520,23 @@ fn clean(value: &mut Value, dropped: &dyn Fn(&Value) -> bool, lost: &mut BTreeSe
             if !is_texture && map.remove("extensions").is_some() {
                 lost.insert("extensions");
             }
-            let before = map.len();
-            map.retain(|_, item| !item.get("index").is_some_and(dropped));
-            if map.len() != before {
-                lost.insert("textures of images stored by uri");
-            }
             map.iter_mut()
                 .filter(|(key, _)| *key != "extensions")
-                .for_each(|(_, item)| clean(item, dropped, lost));
+                .for_each(|(_, item)| clean(item, lost));
         }
-        Value::Array(items) => items.iter_mut().for_each(|item| clean(item, dropped, lost)),
+        Value::Array(items) => items.iter_mut().for_each(|item| clean(item, lost)),
         _ => {}
     }
 }
 
-fn read_textures(document: &Document, root: &Value, image_names: &[Option<String>]) -> Vec<Texture> {
+fn read_textures(document: &Document, root: &Value, image_names: &[String]) -> Vec<Texture> {
     document
         .textures()
         .map(|texture| {
-            let image = image_names[texture.source().index()].clone()?;
-            Some((image, read_sampler(root, texture.index())))
+            let image = image_names[texture.source().index()].clone();
+            (image, read_sampler(root, texture.index()))
         })
         .collect()
-}
-
-fn defer_textures(material: &mut Material, name: &str, report: &mut Report) {
-    let manifest = &mut report.texture_manifest;
-    if !manifest.images.is_empty() {
-        let mut slots = BTreeMap::new();
-        for (key, slot) in material.texture_slots_mut() {
-            if let Some(texture) = slot.take_if(|texture| manifest.images.contains_key(&texture.image)) {
-                slots.insert(key, texture);
-            }
-        }
-        if !slots.is_empty() {
-            manifest.bindings.insert(name.to_owned(), slots);
-            report.losses.push(format!(
-                "deferred textures of images stored by uri inside material {name:?}"
-            ));
-        }
-    }
 }
 
 fn read_library(
@@ -566,20 +544,11 @@ fn read_library(
     edge: Option<&vrm::Edge>,
     document: &Document,
     buffers: &[gltf::buffer::Data],
+    base: Option<&Path>,
     report: &mut Report,
 ) -> Result<Library, Error> {
-    let (images, image_names) = read_images(document, buffers, report);
+    let (images, image_names) = read_images(document, buffers, base, report);
     let textures = read_textures(document, root, &image_names);
-    let texture_names: Vec<Option<&String>> = textures
-        .iter()
-        .map(|texture| texture.as_ref().map(|(image, _)| image))
-        .collect();
-    let dropped = |index: &Value| {
-        index
-            .as_u64()
-            .and_then(|index| usize::try_from(index).ok())
-            .is_some_and(|index| textures.get(index) == Some(&None))
-    };
     let mut materials = BTreeMap::new();
     let mut names = Vec::new();
     let mut taken = Names::default();
@@ -603,13 +572,13 @@ fn read_library(
         );
         lift_extensions(map, &name, report);
         let mut lost = BTreeSet::new();
-        clean(&mut value, &dropped, &mut lost);
+        clean(&mut value, &mut lost);
         report.losses.extend(
             lost.into_iter()
                 .map(|what| format!("dropped {what} inside material {name:?}")),
         );
         name_textures(&mut value, &|index| {
-            textures.get(index).cloned().flatten().ok_or_else(|| {
+            textures.get(index).cloned().ok_or_else(|| {
                 Error::Unsupported(format!(
                     "material {name:?} uses texture {index}; the file has {} textures",
                     textures.len()
@@ -637,11 +606,19 @@ fn read_library(
             registry()
                 .validate(toon)
                 .map_err(|message| Error::Unsupported(format!("material {name:?}: {message}")))?;
+            report.warnings.extend(registry().outside(&name, toon));
         }
         if let Some(migration) = &migration {
-            migrate(migration, index, &mut material, &texture_names, report).then(|| migrated.push(name.clone()));
+            migrate(migration, index, &mut material, &textures, report).then(|| migrated.push(name.clone()));
         }
-        defer_textures(&mut material, &name, report);
+        for (slot, texture) in material.texture_slots_mut() {
+            if let Some(texture) = texture.take_if(|texture| !images.contains_key(&texture.image)) {
+                report.losses.push(format!(
+                    "material {name:?}: dropped {slot}, as image {:?} was not read",
+                    texture.image
+                ));
+            }
+        }
         kept_extensions.extend(extension_names(&material));
         materials.insert(name.clone(), material);
         names.push(name);
@@ -719,29 +696,52 @@ fn lift_spec_gloss(
     }
 }
 
-type Images = (BTreeMap<String, Image>, Vec<Option<String>>);
+/// The image a URI gives: inline data, or a file named relative to the glTF's directory.
+fn read_uri(uri: &str, base: Option<&Path>) -> Result<(Image, Option<&'static str>), String> {
+    if uri.starts_with("data:") {
+        let url = DataUrl::process(uri).map_err(|error| format!("{error:?}"))?;
+        let (data, _) = url.decode_to_vec().map_err(|error| format!("{error:?}"))?;
+        return image_from(&data);
+    }
+    let path = urlencoding::decode(uri).map_err(|error| error.to_string())?;
+    let path = path.strip_prefix("file://").unwrap_or(&path);
+    let base = base.ok_or("no directory to look in")?;
+    image_from(&std::fs::read(base.join(path)).map_err(|error| error.to_string())?)
+}
 
-fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut Report) -> Images {
+type Images = (BTreeMap<String, Image>, Vec<String>);
+
+fn read_images(
+    document: &Document,
+    buffers: &[gltf::buffer::Data],
+    base: Option<&Path>,
+    report: &mut Report,
+) -> Images {
     let mut images = BTreeMap::new();
     let mut taken = Names::default();
-    let mut image_names: Vec<Option<String>> = Vec::new();
+    let mut image_names = Vec::new();
     for image in document.images() {
         let name = taken.unique(image.name().unwrap_or_default(), "image", image.index(), report);
         let (view, mime_type) = match image.source() {
             Source::View { view, mime_type } => (view, mime_type),
             Source::Uri { uri, .. } => {
-                if uri.starts_with("data:") {
-                    report
-                        .losses
-                        .push(format!("dropped image {name:?}: stored by uri (inline data)"));
-                    image_names.push(None);
-                } else {
-                    report
-                        .losses
-                        .push(format!("image {name:?} stored by uri {uri:?}; see texture_manifest"));
-                    report.texture_manifest.images.insert(name.clone(), uri.to_owned());
-                    image_names.push(Some(name));
+                match read_uri(uri, base) {
+                    Ok((image, converted)) => {
+                        if let Some(format) = converted {
+                            report
+                                .defaults
+                                .push(format!("image {name:?} converted from {format} to PNG"));
+                        }
+                        images.insert(name.clone(), image);
+                    }
+                    Err(reason) => {
+                        let uri = if uri.starts_with("data:") { "inline data" } else { uri };
+                        report
+                            .losses
+                            .push(format!("image {name:?} not read from {uri}: {reason}"));
+                    }
                 }
+                image_names.push(name);
                 continue;
             }
         };
@@ -754,7 +754,7 @@ fn read_images(document: &Document, buffers: &[gltf::buffer::Data], report: &mut
                 data: data.into(),
             },
         );
-        image_names.push(Some(name));
+        image_names.push(name);
     }
     (images, image_names)
 }
@@ -763,13 +763,12 @@ fn migrate(
     migration: &vrm::Migration,
     index: usize,
     material: &mut Material,
-    textures: &[Option<&String>],
+    textures: &[Texture],
     report: &mut Report,
 ) -> bool {
     let image = |texture: u64| {
-        usize::try_from(texture)
-            .ok()
-            .and_then(|texture| textures.get(texture).copied().flatten().cloned())
+        let (image, _) = textures.get(usize::try_from(texture).ok()?)?;
+        Some(image.clone())
     };
     match migration.material(index, material, &image) {
         Some(Ok(converted)) => {

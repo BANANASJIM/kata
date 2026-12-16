@@ -92,8 +92,6 @@ fn validation_names_the_pointer_what_was_expected_and_what_exists() {
     );
     let message = check(json!({"channels": {"shade": {"value": [1, 1]}}}));
     assert!(message.starts_with("/channels/shade/value: expected Vec3"), "{message}");
-    let message = check(json!({"channels": {"spec_mask": {"value": 2}}}));
-    assert!(message.contains("outside the range [0, 1]"), "{message}");
     let message = check(json!({"channels": {"order.z_write": {"texture": {"image": "a"}}}}));
     assert!(message.contains("takes no texture"), "{message}");
     let message = check(json!({"ramp": {"stops": [{"at": 0, "color": "base"}, {"at": -1, "color": "base"}]}}));
@@ -102,6 +100,24 @@ fn validation_names_the_pointer_what_was_expected_and_what_exists() {
     assert!(
         message.starts_with("/ramp/stops/0/color") && message.contains("shade"),
         "{message}"
+    );
+}
+
+#[test]
+fn a_value_outside_its_range_is_valid_and_noted() {
+    let toon: Toon = serde_json::from_value(json!({"channels": {
+        "spec_mask": {"value": 2}, "hair_flow": {"value": [0.5, -1.5]}, "rim_mask": {"value": 1},
+        "studio.fuzz": {"value": 9}
+    }}))
+    .expect("toon");
+    assert_eq!(registry().validate(&toon), Ok(()));
+    let notes: Vec<_> = registry().outside("skin", &toon).collect();
+    assert_eq!(
+        notes,
+        [
+            "material skin: /channels/hair_flow/value: -1.5 is outside the range [-1, 1]",
+            "material skin: /channels/spec_mask/value: 2 is outside the range [0, 1]"
+        ]
     );
 }
 

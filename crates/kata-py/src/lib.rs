@@ -3,13 +3,14 @@ mod record;
 use receipt::Receipt;
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::path::PathBuf;
 
 use kata_model::{Anchor, Attribute, Carry, Column, Image, Material, Mesh, PartTree, Ty, Values};
 use kata_ops::Error;
 use numpy::ndarray::{ArrayView, IxDyn};
 use numpy::{Element, PyArray, PyArrayMethods, PyReadonlyArrayDyn, PyUntypedArrayMethods};
-use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyOSError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use serde_json::json;
@@ -731,14 +732,22 @@ impl Character {
         .map_err(error)
     }
 
-    fn with_material(&self, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
+    fn with_material(&self, py: Python<'_>, name: &str, material: &Bound<'_, PyAny>) -> PyResult<Self> {
         let material: Material = kata_ops::from_json(&format!("material {name}"), &dumps(material, "material")?)
             .map_err(|cause| error(cause.suggest("kata.spec('with_material')")))?;
-        record::made_by("with_material", &self.0, json!({"name": name}), None, || {
+        let outside: Vec<_> = material
+            .toon
+            .iter()
+            .flat_map(|toon| kata_model::registry().outside(name, toon))
+            .collect();
+        let made = record::made_by("with_material", &self.0, json!({"name": name}), None, || {
             kata_ops::with_material(&self.0, name, material)
         })
-        .map(Self)
-        .map_err(error)
+        .map_err(error)?;
+        for note in outside {
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &CString::new(note)?, 1)?;
+        }
+        Ok(Self(made))
     }
 
     fn without_material(&self, name: &str) -> PyResult<Self> {
@@ -832,8 +841,6 @@ struct Report {
     warnings: Vec<String>,
     defaults: Vec<String>,
     losses: Vec<String>,
-    texture_manifest: Py<PyAny>,
-    next: Py<PyAny>,
 }
 
 #[pymethods]
@@ -1660,9 +1667,6 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
                 warnings: report.warnings,
                 defaults: report.defaults,
                 losses: report.losses,
-                texture_manifest: to_python(py, &kata_model::compact(serde_json::json!(report.texture_manifest)))?
-                    .unbind(),
-                next: to_python(py, &report.next)?.unbind(),
             },
         )?
         .into_any(),

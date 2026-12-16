@@ -59,7 +59,10 @@ pub const LOAD: OpSpec = op(
         "Read a ",
         formats!(),
         " file (FBX and PMX convert to meters, +Y up, +Z forward); also returns a report of defaults used and of \
-         what the file had that Kata does not keep. External glTF images are deferred. Inspect report.texture_manifest and call kata.relink_textures(character, **report.next['args']) when report.next is present."
+         what the file had that Kata does not keep. glTF images come with it, from the file, data URIs and the \
+         files beside it. losses names each image it could not read, with its path and the material slots left \
+         empty. Put the file in place and load again, or set it with with_image and with_material. warnings \
+         names toon values outside their range, kept as they are"
     ),
     &[SOURCE, MMD_UNIT],
     &[],
@@ -206,13 +209,14 @@ pub const WITH_MATERIAL: OpSpec = op(
              Channel names, types, ranges, units, defaults and texture encodings are \
              default_standard()[\"materials\"]; your own channels start with studio.; a channel's value is its \
              constant, baseTint multiplies the base colour, a texture decodes as sample * scale + offset. \
+             A constant outside its range is kept and raises a UserWarning. \
              Textures are {image: NAME, texCoord, extensions: {KHR_texture_transform}, sampler: {magFilter, minFilter, wrapS, wrapT}}. A channel or \
              ramp the material leaves out takes its class's value, then the registry default (ramp stops -0.1 \
              shade, 0.1 base). A core field you leave out takes the initial value of a new material: \
              baseColorFactor [1,1,1,1], metallicFactor 0, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode \
              OPAQUE, alphaCutoff 0.5 (MASK only), doubleSided false. export writes the toon object as \
              VRMC_materials_mtoon 1.0 (shift = -(a+b)/2 and toony = 1-(b-a)/2 for a two-colour ramp from a to \
-             b) and lists what MToon cannot hold",
+             b), writes a value MToon does not allow at its limit and lists what changed or was lost",
         )
         .of(Ty::Object("Material")),
     ],
@@ -275,10 +279,6 @@ pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
     load_with(file, ImportOptions::default())
 }
 
-pub fn relink_step(manifest: &kata_model::TextureManifest, root: &Path) -> Value {
-    json!({"op":"relink_textures","args":{"manifest":kata_model::compact(json!(manifest)), "root":root}})
-}
-
 pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Report), Error> {
     let io = |source| Error::Io {
         file: file.display().to_string(),
@@ -291,13 +291,6 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         bytes = std::fs::read(file).map_err(io)?;
     }
     let mut loaded = import::read(&bytes, file.parent(), options)?;
-    if !loaded.1.texture_manifest.is_empty() {
-        let root = file
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        loaded.1.next = Some(relink_step(&loaded.1.texture_manifest, root));
-    }
     loaded
         .0
         .skeleton

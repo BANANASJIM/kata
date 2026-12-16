@@ -280,6 +280,24 @@ impl Replayed {
         ran.mesh
     }
 
+    /// Adds the steps that ran to rebuild an input. Their constraints are of a shape that later steps changed.
+    fn absorb(&mut self, earlier: Self) {
+        for (list, more) in [
+            (&mut self.rebuilt, earlier.rebuilt),
+            (&mut self.kept, earlier.kept),
+            (&mut self.upgraded, earlier.upgraded),
+        ] {
+            for name in more {
+                if !list.contains(&name) {
+                    list.push(name);
+                }
+            }
+        }
+        for (name, notes) in earlier.notes {
+            self.notes.entry(name).or_insert(notes);
+        }
+    }
+
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
@@ -429,8 +447,8 @@ fn with_steps(mesh: &Mesh, steps: &[Arc<Step>]) -> Mesh {
     }
 }
 
-/// The part as step `index` found it, with the steps before it.
-pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh, Error> {
+/// The part as step `index` found it, with the steps before it. The report gains those that had to run again.
+pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut Replayed) -> Result<Mesh, Error> {
     let mesh = &tree.parts[path];
     let steps = &mesh.recipe;
     if index >= steps.len() {
@@ -475,6 +493,7 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
                 steps[index].name(index)
             ))
         })?;
+    let mut earlier = Replayed::default();
     let start = if let Some(output) = &steps[from].output {
         let mut tree = tree.clone();
         let state = with_steps(output, &steps[..=from]);
@@ -482,22 +501,12 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
         tree
     } else {
         let mut tree = tree.clone();
-        tree.parts.insert(path.clone(), rewind(&tree, path, from)?);
-        run(
-            tree,
-            path,
-            &steps[from..=from],
-            &mut Replayed::default(),
-            shared::group(steps),
-        )?
+        tree.parts
+            .insert(path.clone(), rewind(&tree, path, from, &mut earlier)?);
+        run(tree, path, &steps[from..=from], &mut earlier, shared::group(steps))?
     };
-    let tree = run(
-        start,
-        path,
-        &steps[from + 1..index],
-        &mut Replayed::default(),
-        shared::group(steps),
-    )?;
+    let tree = run(start, path, &steps[from + 1..index], &mut earlier, shared::group(steps))?;
+    report.absorb(earlier);
     Ok(tree.parts[path].clone())
 }
 
@@ -559,7 +568,7 @@ fn run(
                     step.stash = capture(&tree);
                 }
                 let ran = if replay.connections.is_some() && member.is_some() {
-                    let view = shared::inputs(&tree, path, member, reads(&step))?;
+                    let view = shared::inputs(&tree, path, member, reads(&step), report)?;
                     (replay.run)(&view, path, &step)?
                 } else {
                     (replay.run)(&tree, path, &step)?
@@ -647,7 +656,7 @@ pub(super) fn rebuild(
 ) -> Result<PartTree, Error> {
     let prior = &tree.parts[path];
     let mut work = tree.clone();
-    work.parts.insert(path.clone(), rewind(tree, path, index)?);
+    work.parts.insert(path.clone(), rewind(tree, path, index, report)?);
     let mut work = run(work, path, steps, report, shared::group(&prior.recipe))?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
@@ -820,14 +829,14 @@ pub fn revise(
     if available(prior).is_none() && (step.params != prior.params || (step.output.is_none() && step.freeze.is_off())) {
         return Err(input(format!("{path}:{name} cannot run again. {}", reason(prior))));
     }
+    let mut report = Replayed::default();
     if !step.freeze.is_off() && step.output.is_none() {
-        step.output = Some(Arc::new(rewind(tree, &key, index + 1)?.bare()));
+        step.output = Some(Arc::new(rewind(tree, &key, index + 1, &mut report)?.bare()));
     }
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
     let group = membership(tree, &key, prior, &step)?;
-    let mut report = Replayed::default();
     let work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {
         let mut work = tree.clone();
         report
