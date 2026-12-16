@@ -30,6 +30,16 @@ def test_optics_and_lids_share_bindings_with_their_drivers() -> None:
     assert "eye.pupil_small" in built.mapping["expressions"]
 
 
+def test_both_irises_share_one_front_image() -> None:
+    iris = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).part("eye.iris")
+    assert iris.uvs is not None
+    for xyz, uv in zip(np.split(iris.positions, 2), np.split(iris.uvs, 2), strict=True):
+        xy = xyz[:, :2]
+        low, high = xy.min(axis=0), xy.max(axis=0)
+        unit_disk = 2 * (xy - low) / (high - low) - 1
+        np.testing.assert_allclose(uv, 0.5 + unit_disk * [0.48, -0.48], atol=1e-6)
+
+
 def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
     built = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
     iris = built.part("eye.iris")

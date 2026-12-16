@@ -88,10 +88,8 @@ impl Eye<'_> {
                 _ => self.iris(p),
             })
             .collect();
-        let uv = points
-            .iter()
-            .map(|&p| p * DVec2::from(s.uv) + DVec2::splat(0.5))
-            .collect();
+        let scale = DVec2::from(if role == "iris" { s.iris_uv } else { s.other_uv });
+        let uv = points.iter().map(|&p| p * scale + DVec2::splat(0.5)).collect();
         Patch {
             xyz,
             triangles,
