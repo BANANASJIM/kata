@@ -142,7 +142,7 @@ pub struct Crossing {
 
 const TILE: usize = 16;
 // Merge shared-edge hits on a single surface within one micrometre.
-pub const SAME: f32 = 1e-6;
+const SAME: f32 = 1e-6;
 
 struct Ray {
     origin: glam::DVec3,
@@ -184,71 +184,45 @@ impl Ray {
 impl Render {
     /// Visit selected window offsets once in input order. Keep only candidates for occupied tiles.
     /// The actual ID pass decides the first surface even at subpixel edges and cutouts.
-    #[allow(clippy::cast_sign_loss)]
-    pub fn behind(&self, offsets: &[usize], limit: usize, mut visit: impl FnMut(usize, &[Crossing])) {
-        if limit == 0 {
-            for &i in offsets {
-                visit(i, &[]);
-            }
-            return;
-        }
-        let mut deeper = Vec::new();
-        self.layers(offsets, |i, crossings| {
-            let [part, face] = self.id[i];
-            deeper.clear();
-            if part >= 0 {
-                let drawn = (part as usize, face.cast_unsigned());
-                deeper.extend(
-                    crossings
-                        .iter()
-                        .filter(|hit| (hit.part, hit.anchor.face) != drawn && hit.depth > self.depth[i] + SAME)
-                        .take(limit),
-                );
-            }
-            visit(i, &deeper);
-        });
-    }
-
-    /// Every surface along the ray of each window offset, nearest first, drawn there or not: a texel the alpha test
-    /// cut away still has its crossing. Visits the offsets once in input order.
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    pub fn layers(&self, offsets: &[usize], mut visit: impl FnMut(usize, &[Crossing])) {
-        if offsets.is_empty() {
-            return;
-        }
+    pub fn behind(&self, offsets: &[usize], limit: usize, mut visit: impl FnMut(usize, &[Crossing])) {
         let [width, height] = self.size.map(|n| n as usize);
         let columns = width.div_ceil(TILE);
         let tile = |i: usize| i / width / TILE * columns + i % width / TILE;
         let mut tiles = vec![None; columns * height.div_ceil(TILE)];
-        for &i in offsets {
-            tiles[tile(i)] = Some(Vec::new());
-        }
-        for (part, surface) in self.surfaces.iter().enumerate() {
-            let projected = self.camera.project(&surface.points);
-            for (face, triangle) in surface.indices.iter().enumerate() {
-                let corners = triangle.map(|v| projected[v as usize]);
-                if corners.iter().all(|p| p[2] < self.camera.near) {
-                    continue;
+        if limit > 0 && offsets.iter().any(|&i| self.id.get(i).is_some_and(|id| id[0] >= 0)) {
+            for &i in offsets {
+                if self.id.get(i).is_some_and(|id| id[0] >= 0) {
+                    tiles[tile(i)] = Some(Vec::new());
                 }
-                let span = |axis: usize, size: usize| {
-                    // A perspective triangle crossing the eye plane has an unbounded projection.
-                    if !self.camera.orthographic() && corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
-                        return 0..size.div_ceil(TILE);
+            }
+            for (part, surface) in self.surfaces.iter().enumerate() {
+                let projected = self.camera.project(&surface.points);
+                for (face, triangle) in surface.indices.iter().enumerate() {
+                    let corners = triangle.map(|v| projected[v as usize]);
+                    if corners.iter().all(|p| p[2] < self.camera.near) {
+                        continue;
                     }
-                    let low = corners.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
-                    let high = corners.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
-                    let end = (high.ceil() as usize).min(size);
-                    low as usize / TILE..end.div_ceil(TILE)
-                };
-                let xs = span(0, width);
-                for y in span(1, height) {
-                    for x in xs.clone() {
-                        if let Some(list) = &mut tiles[y * columns + x] {
-                            list.push((part, face as u32));
+                    let span = |axis: usize, size: usize| {
+                        // A perspective triangle crossing the eye plane has an unbounded projection.
+                        if corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
+                            return 0..size.div_ceil(TILE);
+                        }
+                        let low = corners.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+                        let high = corners.iter().map(|p| p[axis]).fold(f32::NEG_INFINITY, f32::max);
+                        let end = (high.ceil() as usize).min(size);
+                        low as usize / TILE..end.div_ceil(TILE)
+                    };
+                    let xs = span(0, width);
+                    for y in span(1, height) {
+                        for x in xs.clone() {
+                            if let Some(list) = &mut tiles[y * columns + x] {
+                                list.push((part, face as u32));
+                            }
                         }
                     }
                 }
@@ -258,6 +232,11 @@ impl Render {
         let forward = Vec3::from(self.camera.forward).as_dvec3();
         let mut found = Vec::new();
         for &i in offsets {
+            let Some(&[part, face]) = self.id.get(i) else { continue };
+            if limit == 0 || part < 0 {
+                visit(i, &[]);
+                continue;
+            }
             let center = [(i % width) as f32 + 0.5, (i / width) as f32 + 0.5];
             let sample = Vec3::from(self.camera.unproject(center, 1.)).as_dvec3();
             let ray = match self.camera.lens {
@@ -271,8 +250,13 @@ impl Render {
                 },
             };
             found.clear();
-            for &(part, face) in tiles[tile(i)].as_deref().unwrap_or_default() {
-                found.extend(ray.intersect(&self.surfaces[part], part, face, &self.camera));
+            for &(p, f) in tiles[tile(i)].as_deref().unwrap_or_default() {
+                if (p, f) != (part as usize, face as u32)
+                    && let Some(hit) = ray.intersect(&self.surfaces[p], p, f, &self.camera)
+                    && hit.depth > self.depth[i] + SAME
+                {
+                    found.push(hit);
+                }
             }
             found.sort_unstable_by(|a, b| {
                 a.depth
@@ -280,61 +264,7 @@ impl Render {
                     .then((a.part, a.anchor.face).cmp(&(b.part, b.anchor.face)))
             });
             found.dedup_by(|b, a| a.part == b.part && b.depth - a.depth <= SAME);
-            visit(i, &found);
+            visit(i, &found[..found.len().min(limit)]);
         }
     }
-
-    /// How squarely the surface drawn at a window offset turns its back on the viewer, by its winding: the cosine
-    /// between the face normal and the viewing ray, negative on a front side. None on the background.
-    #[must_use]
-    pub fn away(&self, index: usize) -> Option<f32> {
-        let [part, face] = self.id[index];
-        let surface = self.surfaces.get(usize::try_from(part).ok()?)?;
-        let [a, b, c] = surface.indices[face.cast_unsigned() as usize].map(|v| Vec3::from(surface.points[v as usize]));
-        let ray = match self.camera.lens {
-            crate::Lens::Orthographic { .. } => Vec3::from(self.camera.forward),
-            crate::Lens::Perspective { .. } => {
-                (Vec3::from(self.pixel_point(index)) - Vec3::from(self.camera.eye)).normalize_or_zero()
-            }
-        };
-        Some((b - a).cross(c - a).normalize_or_zero().dot(ray))
-    }
-}
-
-/// Connected groups of window offsets that carry the same label, largest first; None joins no group.
-#[must_use]
-pub fn patches<T: PartialEq>(labels: &[Option<T>], width: usize) -> Vec<Vec<usize>> {
-    let mut seen = vec![false; labels.len()];
-    let mut groups = Vec::new();
-    for start in 0..labels.len() {
-        if labels[start].is_none() || std::mem::replace(&mut seen[start], true) {
-            continue;
-        }
-        let (mut stack, mut group) = (vec![start], Vec::new());
-        while let Some(at) = stack.pop() {
-            group.push(at);
-            for next in beside(at, width, labels.len()) {
-                if !seen[next] && labels[next] == labels[start] {
-                    seen[next] = true;
-                    stack.push(next);
-                }
-            }
-        }
-        groups.push(group);
-    }
-    groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
-    groups
-}
-
-/// The window offsets that share a side with one.
-pub fn beside(at: usize, width: usize, count: usize) -> impl Iterator<Item = usize> {
-    let x = at % width;
-    [
-        (x > 0).then(|| at - 1),
-        (x + 1 < width).then(|| at + 1),
-        at.checked_sub(width),
-        Some(at + width).filter(|&next| next < count),
-    ]
-    .into_iter()
-    .flatten()
 }
