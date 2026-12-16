@@ -60,6 +60,30 @@ def test_material_errors_say_what_is_valid(call: Callable[[kata.Character], obje
         call(humanoid())
 
 
+def test_gltf_manifest_can_restore_the_source_mapping(tmp_path: Path) -> None:
+    bind = {"part": "head.face", "morph": "blink", "weight": 0.5}
+    mapping = {"bones": BONES, "expressions": {"eye.half": [bind]}}
+    character = humanoid().with_mapping(mapping)
+    plain, receipt = kata.export(character, "gltf")
+    unmapped, other = kata.export(humanoid(), "gltf")
+    assert plain == unmapped
+    assert all("mapping" not in e for e in other["manifest"])
+    path = tmp_path / "plain.glb"
+    path.write_bytes(plain)
+    back, _ = kata.load(path)
+    assert not back.mapping
+    assert "blink" in back.part("head.face").morphs
+    [loss] = [e for e in receipt["manifest"] if e["subject"] == "mapping"]
+    assert loss["kind"] == "dropped"
+    assert loss["mapping"] == character.mapping == mapping
+    _, override = kata.export(character, "gltf", mapping={"bones": BONES})
+    assert loss in override["manifest"]
+    restored = back.with_mapping(loss["mapping"])
+    half = kata.pose(restored, {"name": "half", "expressions": {"eye.half": 1}})
+    delta = kata.evaluate(half)["head.face"] - kata.evaluate(back)["head.face"]
+    np.testing.assert_allclose(delta[:, 1], -0.005, atol=1e-7)
+
+
 def test_vrm_export_passes_the_validator(tmp_path: Path) -> None:
     character = humanoid()
     expressions = {"eye.blink": [{"part": "head.face", "morph": "blink", "weight": 1.0}]}

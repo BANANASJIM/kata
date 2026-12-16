@@ -132,6 +132,20 @@ Kata describes every character in its own vocabulary, `kata.default_standard()` 
 Source formats are edge data, one map per source in `assets/sources/` (`kata.sources()`): VRM 0.x and 1.0, VRoid, MMD/PMX, Mixamo and a generic map.
 
 The character carries its mapping, `{bones: {Kata joint: joint}, expressions: {Kata expression: binds}}`; `pose`, `check`, `deform`, `deform_displace`, `render` and `export` use it when given none.
+
+Plain glTF keeps the joints and morph targets. To restore the bone and expression mappings after loading the exported GLB, save the mapping from the export manifest alongside it. When the character has a mapping, the manifest includes its value even if the export call supplies a different one. Apply it while the part paths, joint names and morph names still match.
+
+```python
+from pathlib import Path
+
+data, receipt = kata.export(character, "gltf")
+Path("plain.glb").write_bytes(data)
+mapping = next((e["mapping"] for e in receipt["manifest"] if "mapping" in e), None)
+reloaded, _ = kata.load("plain.glb")
+if mapping:
+    reloaded = reloaded.with_mapping(mapping)
+```
+
 Loading a VRM fills it from the file's humanoid and expressions and converts MToon (VRM 1.0, and VRM 0.x through MToon 1.0) to Kata's toon channels; export maps them back.
 `kata.annotate` fills the rest and normalizes: it maps joints by the source's names, names each part by role (name tokens, checked against which joints its vertices follow), adds regions and landmarks, finds and composes expressions, turns a character that faces -Z, and bakes the A-pose.
 Its report gives every joint, part, landmark and expression a status (authored, inferred, composed or missing) with confidence and evidence; `parts[].from` is the source path.
