@@ -9,8 +9,22 @@ use super::{FREEFORM, replay};
 
 pub fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
     let p = &step.params;
-    (step.op == FREEFORM && p["name"].is_string())
-        .then(|| json!({"path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]}))
+    if step.op != FREEFORM || !p["name"].is_string() {
+        return None;
+    }
+    let mut job = json!({"path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]});
+    if let Some(params) = step.stash.get("reference_request") {
+        job["params"] = params.clone();
+        job["reference"] = json!(true);
+    }
+    Some(job)
+}
+
+// A fresh invalidation supersedes both halves of a pair of samples.
+pub(super) fn restart(step: &mut Step) {
+    if let Some(stash) = step.stash.as_object_mut() {
+        stash.remove("reference_request");
+    }
 }
 
 pub fn waiting(step: &Step) -> bool {
@@ -44,22 +58,12 @@ pub fn report(tree: &PartTree, report: &mut Value) {
     }
 }
 
-// A caller can answer after other edits or a native save. Keep the origins of
-// this request so later connections can distinguish shared from independent motion.
-pub(super) fn causes(step: &Step) -> BTreeSet<SemanticPath> {
-    serde_json::from_value(step.stash["pending_inputs"].clone()).unwrap_or_default()
-}
-
-pub(super) fn remember(step: &mut Step, inputs: &BTreeSet<SemanticPath>) {
-    let mut all = causes(step);
-    all.extend(inputs.iter().cloned());
-    step.stash["pending_inputs"] = json!(all);
-}
-
 pub fn mark(tree: &mut PartTree, path: &SemanticPath, index: usize) {
     let step = &mut tree.parts.get_mut(path).expect("reader").recipe[index];
     if step.op == FREEFORM && step.params["name"].is_string() && step.freeze.is_off() {
-        Arc::make_mut(step).stash["pending"] = json!(true);
+        let step = Arc::make_mut(step);
+        restart(step);
+        step.stash["pending"] = json!(true);
     }
 }
 
@@ -89,13 +93,8 @@ pub fn invalidate(tree: &mut PartTree, input: SemanticPath) -> Result<(), crate:
         .values()
         .any(|m| m.recipe.first().is_some_and(|s| s.op == FREEFORM))
     {
-        let roots = BTreeSet::from([input]);
-        for (path, index) in replay::schedule(tree, roots.clone(), None)? {
+        for (path, index) in replay::schedule(tree, BTreeSet::from([input]), None)? {
             mark(tree, &path, index);
-            let step = &mut tree.parts.get_mut(&path).expect("reader").recipe[index];
-            if waiting(step) {
-                remember(Arc::make_mut(step), &roots);
-            }
         }
     }
     Ok(())

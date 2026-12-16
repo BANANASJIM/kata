@@ -1,7 +1,7 @@
 //! A member already receives its own transform from a shared operation. Read
 //! only the independent motion of its supports, including through other parts.
 use super::{Replayed, available, reads, rewind, run};
-use crate::{Error, input, recipe::pending};
+use crate::{Error, input};
 use kata_model::{PartTree, SemanticPath, Step};
 use std::{
     borrow::Cow,
@@ -16,11 +16,13 @@ pub fn group(steps: &[Arc<Step>]) -> Option<&Step> {
         .map(AsRef::as_ref)
 }
 
-/// All live inputs, stopping at a frozen or otherwise retained output.
+/// A retained output stops live propagation. Its stored sample still
+/// represents its declared inputs when measuring shared motion.
 pub fn inputs_of(
     tree: &PartTree,
     mut todo: Vec<SemanticPath>,
     stop: &BTreeSet<SemanticPath>,
+    live: bool,
 ) -> BTreeSet<SemanticPath> {
     let mut seen = BTreeSet::new();
     while let Some(path) = todo.pop() {
@@ -32,7 +34,7 @@ pub fn inputs_of(
                 mesh.recipe
                     .iter()
                     .rev()
-                    .take_while(|s| !super::passes(s))
+                    .take_while(|s| !live || !super::passes(s))
                     .flat_map(|s| reads(s)),
             );
         }
@@ -42,7 +44,7 @@ pub fn inputs_of(
 
 /// Find the group members behind a support using only the reads available to a plan.
 pub fn sources(tree: &PartTree, support: SemanticPath, members: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
-    let mut seen = inputs_of(tree, vec![support], members);
+    let mut seen = inputs_of(tree, vec![support], members, true);
     seen.retain(|path| members.contains(path));
     seen
 }
@@ -105,43 +107,4 @@ fn project(
     }
     visited.insert(path.clone(), Some(start.is_some()));
     Ok(start.is_some())
-}
-
-pub type Origins = BTreeMap<SemanticPath, BTreeSet<SemanticPath>>;
-
-pub fn origins(before: &PartTree, tree: &mut PartTree, changed: &BTreeSet<SemanticPath>) -> Result<Origins, Error> {
-    let mut result = Origins::new();
-    for path in changed {
-        let mut roots = BTreeSet::from([path.clone()]);
-        if let Some(old) = before.parts.get(path).and_then(|m| m.recipe.first())
-            && pending::waiting(old)
-            && tree.parts[path].recipe.first().is_some_and(|s| !pending::waiting(s))
-        {
-            roots.extend(pending::causes(old));
-            crate::core::connections::advance(before, tree, path, &roots)?;
-        }
-        result.insert(path.clone(), roots);
-    }
-    Ok(result)
-}
-
-/// Follow the same ordered edges as replay. Each reader carries only the changes
-/// that reached it, even when a single operation edited several unrelated roots.
-pub fn carry(steps: &mut [Arc<Step>], origins: &Origins) -> BTreeSet<SemanticPath> {
-    let mut roots = BTreeSet::new();
-    for step in steps {
-        if super::passes(step) {
-            roots.clear();
-            continue;
-        }
-        for input in reads(step) {
-            if let Some(causes) = origins.get(&input) {
-                roots.extend(causes.iter().cloned());
-            }
-        }
-        if step.op == crate::recipe::FREEFORM && !roots.is_empty() {
-            pending::remember(Arc::make_mut(step), &roots);
-        }
-    }
-    roots
 }

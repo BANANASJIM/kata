@@ -22,7 +22,8 @@ pub const SPEC: OpSpec = op(
         param("source","{name: your algorithm key, reads: [other part paths], params: JSON object}. \
         Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
         Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
-        Until you return new samples, the old geometry remains and recipe reports pending.").of(Ty::Object("Source")).keyword().optional(),
+        A reference request evaluates the saved support settings at the same inputs. Answer it the same way. \
+        It measures independent support motion without replacing the visible sample. Inspect recipe for pending work.").of(Ty::Object("Source")).keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
@@ -199,6 +200,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         step.stash["params_unverified"] = json!(true);
     }
     step.output = Some(Arc::new(mesh.bare()));
+    if let Some(old) = previous {
+        crate::core::connections::motion::sample(tree, &path, old, &mut step, &mut mesh)?;
+    }
     let mut report = Replayed::default();
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
@@ -207,7 +211,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         value = replay::extend(value, &path, &old.recipe[1..], &mut report)?;
     }
     expressions(&mut value, &path, prior);
-    let value = replay::downstream(tree, value, BTreeSet::from([path.clone()]), &mut report)?;
+    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     if answering && unchanged {

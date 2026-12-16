@@ -9,52 +9,27 @@ use std::collections::{HashMap, HashSet};
 
 impl Connections {
     /// Measure subsequent motion from the supplied surface. Explicit placement offsets still apply.
-    pub fn rebase_support(&mut self, name: &str, support: &Mesh) -> Result<(), String> {
+    pub fn rebase_support(&mut self, name: &str, support: &Mesh, binding: Option<&str>) -> Result<(), String> {
         let keys = support.point_keys();
         for group in self
             .groups
             .iter()
-            .filter(|g| g.support == name && g.state != State::Detached)
+            .filter(|g| g.support == name && g.state == State::Active)
         {
             for id in &group.point_ids {
                 let site = self.sites.get_mut(id).expect("captured site");
                 if let Capture::Sample(sample) = &mut site.capture {
-                    sample.rest = match site.held {
-                        Some(Pose::Triangle(held)) => held,
-                        _ => sample.position(support, &keys)?,
-                    };
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Carry the reference by the delta already delivered through another input.
-    pub fn advance_support(&mut self, name: &str, before: &Mesh, after: &Mesh) -> Result<(), String> {
-        let from = before.point_keys();
-        let to = after.point_keys();
-        for group in self
-            .groups
-            .iter()
-            .filter(|g| g.support == name && g.state != State::Detached)
-        {
-            for id in &group.point_ids {
-                let site = self.sites.get_mut(id).expect("captured site");
-                if let Capture::Sample(sample) = &mut site.capture {
-                    let poses = sample
-                        .position(before, &from)
-                        .and_then(|old| Ok((old, sample.position(after, &to)?)));
-                    let (old, new) = match poses {
-                        Err(_) if group.state == State::Paused => continue,
-                        pair => pair?,
-                    };
-                    for (i, rest) in sample.rest.iter_mut().enumerate() {
-                        let independent = Vec3::from(old[i]) - Vec3::from(*rest);
-                        if let Some(Pose::Triangle(held)) = &mut site.held {
-                            let paused = Vec3::from(old[i]) - Vec3::from(held[i]);
-                            held[i] = (Vec3::from(new[i]) - paused).to_array();
+                    let reference = sample.position(support, &keys)?;
+                    if binding == Some(&group.id) {
+                        if sample.rest != reference {
+                            sample.local = Some(std::array::from_fn(|i| {
+                                (Vec3::from(sample.rest[i]) - Vec3::from(reference[i])).to_array()
+                            }));
                         }
-                        *rest = (Vec3::from(new[i]) - independent).to_array();
+                    } else {
+                        sample.rest = sample.local.map_or(reference, |local| {
+                            std::array::from_fn(|i| (Vec3::from(reference[i]) + Vec3::from(local[i])).to_array())
+                        });
                     }
                 }
             }

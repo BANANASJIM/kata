@@ -11,6 +11,7 @@ use kata_connections::{Connections, Resolve, Rows};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
+pub mod motion;
 mod query;
 pub use query::{QUERY, run_query};
 
@@ -18,7 +19,7 @@ pub const EDIT: OpSpec = op(
     "edit_connection",
     "Connect points on a part to a support surface or edit an existing connection by id. \
      When replacing a mesh, preserve point identities and support triangles. Default point IDs assume matching rows. \
-     A freeform generator carries motion from shared inputs, including through other parts. Independent support motion and placement offsets still apply. Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
+     A freeform generator carries motion from shared inputs, including through other parts. The connection transfers only differences from the support at the same inputs with its original settings. This can request a reference sample. If a support mixes shared and private inputs, read it directly or detach. Only the driven part and its dependents replay. Later hand edits stay in the recipe. \
      Inspect receipt['was'], receipt['now'] and receipt['replay']. Keep the input to undo.",
     &[
         CHARACTER,
@@ -78,8 +79,11 @@ pub fn binding(mesh: &Mesh) -> Option<(usize, &Step, Adapter)> {
 }
 
 fn store(step: &mut Step, saved: &Connections) {
-    step.params["connections"] = Value::Array(saved.list(false));
+    let references = step.stash.get("references").cloned();
     step.stash = json!(saved);
+    if let Some(references) = references {
+        step.stash["references"] = references;
+    }
 }
 
 // Record the last pose before removing a support. Each paused group remains editable,
@@ -90,10 +94,20 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
             && replay::reads(step).contains(removed)
             && let Ok(mut saved) = (adapter.load)(&step.stash)
             && let Ok(view) = shared::inputs(tree, path, shared::group(&mesh.recipe), [removed.clone()])
+            && motion::measure(
+                tree,
+                &mut saved,
+                &routes(tree, mesh, step),
+                &step.stash["references"],
+                None,
+            )
+            .is_ok()
             && saved.pause_support(removed.as_str(), &view.parts[removed]).is_ok()
         {
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
-            store(Arc::make_mut(&mut steps[index]), &saved);
+            let step = Arc::make_mut(&mut steps[index]);
+            step.params["connections"] = Value::Array(saved.list(false));
+            store(step, &saved);
         }
     }
 }
@@ -140,9 +154,9 @@ fn generated_inputs(tree: &PartTree, mesh: &Mesh) -> BTreeSet<SemanticPath> {
     let inputs = mesh
         .recipe
         .first()
-        .filter(|s| s.op == crate::recipe::FREEFORM && s.freeze.is_off())
+        .filter(|s| s.op == crate::recipe::FREEFORM)
         .map_or_else(Vec::new, |s| replay::reads(s));
-    shared::inputs_of(tree, inputs, &BTreeSet::new())
+    shared::inputs_of(tree, inputs, &BTreeSet::new(), false)
 }
 
 fn routes(tree: &PartTree, mesh: &Mesh, step: &Step) -> BTreeMap<SemanticPath, BTreeSet<SemanticPath>> {
@@ -152,54 +166,17 @@ fn routes(tree: &PartTree, mesh: &Mesh, step: &Step) -> BTreeMap<SemanticPath, B
         return routes;
     }
     for row in step.params["connections"].as_array().into_iter().flatten() {
-        if let Some(name) = row["support"].as_str().and_then(|s| parse(s).ok()) {
-            let common = shared::sources(tree, name.clone(), &drivers);
+        if let Some(name) = row["support"].as_str().and_then(|s| parse(s).ok())
+            && tree.parts.contains_key(&name)
+        {
+            let mut common = shared::inputs_of(tree, vec![name.clone()], &drivers, false);
+            common.retain(|p| drivers.contains(p));
             if !common.is_empty() {
                 routes.insert(name, common);
             }
         }
     }
     routes
-}
-
-/// Advance the captured reference by the shared change alone. Other edits on
-/// that support must still reach the connection, including on later replays.
-pub(super) fn advance(
-    before: &PartTree,
-    tree: &mut PartTree,
-    name: &SemanticPath,
-    roots: &BTreeSet<SemanticPath>,
-) -> Result<(), Error> {
-    let Some(previous) = before.parts.get(name) else {
-        return Ok(());
-    };
-    let current = &tree.parts[name];
-    if roots.is_empty() || previous.positions == current.positions {
-        return Ok(());
-    }
-    // Paused links are absent from the replay schedule. Their reference must
-    // still advance, otherwise resuming applies the shared delta a second time.
-    let mut updates = Vec::new();
-    for (path, mesh) in &tree.parts {
-        if mesh.recipe.first().is_none_or(|s| s.op != crate::recipe::FREEFORM) {
-            continue;
-        }
-        let Some((index, step, _)) = binding(mesh).filter(|(_, s, _)| s.op == EDIT.name && linked(s, name)) else {
-            continue;
-        };
-        let drivers = generated_inputs(tree, mesh);
-        if drivers.contains(name) || drivers.is_disjoint(roots) {
-            continue;
-        }
-        let mut saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
-        saved.advance_support(name.as_str(), previous, current).map_err(input)?;
-        updates.push((path.clone(), index, saved));
-    }
-    for (path, index, saved) in updates {
-        let step = &mut tree.parts.get_mut(&path).expect("reader").recipe[index];
-        store(Arc::make_mut(step), &saved);
-    }
-    Ok(())
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
@@ -209,14 +186,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
     let source = &tree.parts[path];
     let shared = routes(tree, source, step);
-    // If the support itself feeds the generator, every change to it is shared.
-    for (name, inputs) in &shared {
-        if inputs.contains(name) {
-            saved
-                .rebase_support(name.as_str(), part(tree, name.as_str())?)
-                .map_err(input)?;
-        }
-    }
+    motion::measure(tree, &mut saved, &shared, &step.stash["references"], None)?;
     let (mesh, mut notes) = saved
         .follow(source, &rows_by_id(source), |s| support(tree, path, s))
         .map_err(input)?;
@@ -256,6 +226,8 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         )
     };
     let was = saved.list(false);
+    let shared = routes(tree, mesh, &step);
+    motion::measure(tree, &mut saved, &shared, &step.stash["references"], None)?;
     let rest = replay::rewind(tree, path, index)?;
     let current = replay::rewind(tree, path, index + 1)?;
     let rows = rows_by_id(&rest);
@@ -278,6 +250,18 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         .map_err(input)?
     {
         release(&mut saved)?;
+    }
+    step.params["connections"] = Value::Array(saved.list(false));
+    let shared = routes(tree, mesh, &step);
+    motion::capture(tree, &shared, &mut step)?;
+    if target.is_some() && !shared.is_empty() {
+        motion::measure(
+            tree,
+            &mut saved,
+            &shared,
+            &step.stash["references"],
+            change["id"].as_str(),
+        )?;
     }
     store(&mut step, &saved);
     if existing.is_none() && step.params["connections"] == json!([]) {

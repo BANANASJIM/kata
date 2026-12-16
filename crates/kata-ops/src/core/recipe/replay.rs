@@ -445,7 +445,9 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Mesh
     if let Some(before) = &steps[index].before {
         return Ok(with_steps(before, &steps[..index]));
     }
-    if passes(&steps[index]) || available(&steps[index]).is_some_and(|replay| replay.start) {
+    // A replayable frozen step still needs its input when it is unfrozen.
+    // After loading, the visible mesh also includes all later edits.
+    if available(&steps[index]).map_or_else(|| passes(&steps[index]), |replay| replay.start) {
         return Ok(with_steps(mesh, &steps[..index]));
     }
     if available(&steps[index]).is_none() {
@@ -532,6 +534,9 @@ fn run(
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
+        if step.op == super::FREEFORM {
+            super::pending::restart(&mut step);
+        }
         super::edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
@@ -681,33 +686,23 @@ pub fn replay(
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
     let work = rebuild(tree, path, index, steps, report)?;
-    downstream(tree, work, BTreeSet::from([path.clone()]), report)
+    downstream(work, BTreeSet::from([path.clone()]), report)
 }
 
 /// Replays every part that reads a changed part, drivers first, from the first step that reads one.
-pub fn downstream(
-    before: &PartTree,
-    tree: PartTree,
-    changed: BTreeSet<SemanticPath>,
-    report: &mut Replayed,
-) -> Result<PartTree, Error> {
-    propagate(before, tree, changed, report, None)
+pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
+    propagate(tree, changed, report, None)
 }
 
 pub(crate) fn propagate(
-    before: &PartTree,
     mut tree: PartTree,
     changed: BTreeSet<SemanticPath>,
     report: &mut Replayed,
     members: Option<&Members>,
 ) -> Result<PartTree, Error> {
-    let mut origins = shared::origins(before, &mut tree, &changed)?;
     for (next, index) in schedule(&tree, changed, members)? {
-        let mut steps = tree.parts[&next].recipe[index..].to_vec();
-        let roots = shared::carry(&mut steps, &origins);
+        let steps = tree.parts[&next].recipe[index..].to_vec();
         tree = rebuild(&tree, &next, index, &steps, report)?;
-        crate::core::connections::advance(before, &mut tree, &next, &roots)?;
-        origins.insert(next, roots);
     }
     Ok(tree)
 }
@@ -831,6 +826,9 @@ pub fn revise(
     if !step.freeze.is_off() && step.output.is_none() {
         step.output = Some(Arc::new(rewind(tree, &key, index + 1)?.bare()));
     }
+    if step.freeze != prior.freeze {
+        crate::core::connections::motion::freeze(tree, &key, index, &mut step)?;
+    }
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
@@ -848,7 +846,7 @@ pub fn revise(
         steps.extend(mesh.recipe[index + 1..].iter().cloned());
         rebuild(tree, &key, index, &steps, &mut report)?
     };
-    let value = propagate(tree, work, BTreeSet::from([key]), &mut report, group.as_ref())?;
+    let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }
 

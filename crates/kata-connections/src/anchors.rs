@@ -15,6 +15,9 @@ pub struct Sample {
     pub distance: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shift: Option<[f32; 3]>,
+    /// The support may already have local edits at binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<[[f32; 3]; 3]>,
 }
 
 type Triangle = [u64; 3];
@@ -84,6 +87,7 @@ impl Patch {
                     rest: triangle(support, anchor),
                     distance: foot.distance(p.into()),
                     shift: None,
+                    local: None,
                 })
             })
             .collect()
