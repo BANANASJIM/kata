@@ -9,6 +9,9 @@ use crate::{Error, Problem, RECIPES, bundled, parse, typed};
 
 const CALL: &str = r#"kata.render(character, {"direction": [30, -10], "at": [0, 1.4, 0.1], "radius": 0.1})"#;
 
+const PROJECTION: &str =
+    r#"projection: give "orthographic" or {"perspective": {"fov": 30}}, fov in degrees between 0 and 180"#;
+
 pub fn recipe(name: &str) -> Result<Recipe, Error> {
     let mut bundle: Bundle = bundled("bundled recipes", RECIPES)?;
     bundle.recipes.remove(name).ok_or_else(|| {
@@ -53,9 +56,14 @@ fn upright([x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 /// Frame a part or a point over what the view framed. A point without a radius keeps the scale.
-pub fn aim(view: &mut Recipe, part: Option<&str>, at: Option<[f32; 3]>, radius: Option<f32>) -> Result<(), Error> {
-    if part.is_some() && (at.is_some() || radius.is_some()) {
-        return Err(Error::Input("give part or at, not both; zoom enlarges a part".into()));
+fn aim(view: &mut Recipe, part: Option<&str>, at: Option<[f32; 3]>, radius: Option<f32>) -> Result<(), Error> {
+    if part.is_some() && at.is_some() {
+        return Err(Error::Input("give part or at, not both".into()));
+    }
+    if part.is_some() && radius.is_some() {
+        return Err(Error::Input(
+            "radius frames a point, not a part; enlarge a part with zoom".into(),
+        ));
     }
     if let Some(part) = part {
         view.frame(Target::Part(parse(part)?));
@@ -72,13 +80,13 @@ pub fn aim(view: &mut Recipe, part: Option<&str>, at: Option<[f32; 3]>, radius: 
     Ok(())
 }
 
-/// Every problem of one view, gathered so one error can list them all.
+/// Every problem of one view and its bases, gathered so one error can list them all.
 #[derive(Default)]
-struct Problems(Vec<String>);
+struct Problems(Vec<Error>);
 
 impl Problems {
     fn keep<T>(&mut self, result: Result<T, Error>) -> Option<T> {
-        result.map_err(|error| self.0.push(error.to_string())).ok()
+        result.map_err(|error| self.0.push(error)).ok()
     }
 
     fn take<T: DeserializeOwned>(&mut self, fields: &mut Map<String, Value>, key: &str) -> Option<T> {
@@ -88,17 +96,26 @@ impl Problems {
 
     fn require(&mut self, ok: bool, message: &str) {
         if !ok {
-            self.0.push(message.to_owned());
+            self.0.push(Error::Input(message.to_owned()));
         }
     }
 
-    fn finish(self, view: Recipe, given: &Value) -> Result<Recipe, Error> {
-        if self.0.is_empty() {
-            return Ok(view);
+    fn finish(mut self, view: Recipe, given: &Value) -> Result<Recipe, Error> {
+        match self.0.as_slice() {
+            [] => return Ok(view),
+            [Error::Problem(one)] if one.code == "unknown_name" => return Err(self.0.remove(0)),
+            _ => (),
+        }
+        let mut listed: Vec<String> = Vec::new();
+        for message in self.0.iter().map(ToString::to_string) {
+            // A view repeats what its base has wrong.
+            if !listed.contains(&message) {
+                listed.push(message);
+            }
         }
         Err(Error::Problem(Box::new(Problem {
             code: "invalid_input",
-            message: format!("view: {}. A valid call: {CALL}", self.0.join("; ")),
+            message: format!("view: {}. A valid call: {CALL}", listed.join("; ")),
             target: Some("view".into()),
             actual: Some(given.clone()),
             suggestion: Some(CALL.into()),
@@ -109,16 +126,44 @@ impl Problems {
 
 /// A view from a bundled name, [yaw, pitch], or fields over a `base` view, which is the bundled default when left out.
 pub fn recipe_arg(given: &Value) -> Result<Recipe, Error> {
+    let default = bundled::<Bundle>("bundled recipes", RECIPES)?.default;
+    let mut problems = Problems::default();
+    let view = read(given, default, &mut problems);
+    problems.finish(view, given)
+}
+
+/// A view with part, at and radius given beside it. They frame anew over the view. A zoom named in a partial view is
+/// for the new frame, while one in a whole recipe went with the old.
+pub fn framed(given: &Value, part: Option<&str>, at: Option<[f32; 3]>, radius: Option<f32>) -> Result<Recipe, Error> {
+    let mut over = Map::new();
+    for (key, value) in [("part", json!(part)), ("at", json!(at)), ("radius", json!(radius))] {
+        if !value.is_null() {
+            over.insert(key.into(), value);
+        }
+    }
+    if over.is_empty() {
+        return recipe_arg(given);
+    }
+    let mut base = given.clone();
+    if typed::<Recipe>("recipe", given).is_err()
+        && let Some(zoom) = base.as_object_mut().and_then(|fields| fields.remove("zoom"))
+    {
+        over.insert("zoom".into(), zoom);
+    }
+    over.insert("base".into(), base);
+    recipe_arg(&Value::Object(over))
+}
+
+fn read(given: &Value, default: Recipe, problems: &mut Problems) -> Recipe {
     let mut fields = match given {
-        Value::String(name) => return recipe(name),
+        Value::String(name) => return problems.keep(recipe(name)).unwrap_or(default),
         Value::Object(fields) => fields.clone(),
         angles => Map::from_iter([("direction".to_owned(), angles.clone())]),
     };
     let mut view = match fields.remove("base") {
-        Some(base) => recipe_arg(&base)?,
-        None => bundled::<Bundle>("bundled recipes", RECIPES)?.default,
+        Some(base) => read(&base, default, problems),
+        None => default,
     };
-    let mut problems = Problems::default();
     // A near plane placed by hand asks for its cut.
     view.clear &= !fields.contains_key("near");
     let direction: Option<Vec<f32>> = problems.take(&mut fields, "direction");
@@ -132,6 +177,13 @@ pub fn recipe_arg(given: &Value) -> Result<Recipe, Error> {
         view.direction = direction;
         view.up = up.unwrap_or_else(|| upright(direction));
     }
+    if let Some(projection) = fields.remove("projection") {
+        match typed("projection", &projection) {
+            Ok(Projection::Perspective { fov }) if !(0. < fov && fov < 180.) => problems.require(false, PROJECTION),
+            Ok(projection) => view.projection = projection,
+            Err(_) => problems.require(false, PROJECTION),
+        }
+    }
     if let Some(target) = problems.take(&mut fields, "target") {
         problems.require(
             part.is_none() && radius.is_none(),
@@ -139,24 +191,7 @@ pub fn recipe_arg(given: &Value) -> Result<Recipe, Error> {
         );
         view.frame(target);
     }
-    let highlight = std::mem::take(&mut view.highlight);
-    let mut merged = json!(view);
-    let mut known = None;
-    for (key, value) in fields {
-        let before = merged.clone();
-        merged[&key] = value;
-        if let Err(error) = typed::<Recipe>(&key, &merged) {
-            let message = error.to_string();
-            let (problem, names) = message.split_once(", expected one of ").unwrap_or((&message, ""));
-            problems.0.push(problem.to_owned());
-            known = (!names.is_empty()).then(|| names.to_owned()).or(known);
-            merged = before;
-        }
-    }
-    view = typed("view", &merged)?;
-    if view.highlight.is_empty() {
-        view.highlight = highlight;
-    }
+    view = replace(view, fields, problems);
     problems.keep(aim(&mut view, part.as_deref(), at, radius));
     if let Some([yaw, pitch]) = turn
         && let Ok([forward, right, up]) = view.axes()
@@ -165,24 +200,42 @@ pub fn recipe_arg(given: &Value) -> Result<Recipe, Error> {
         view.direction = (rotation * -forward).to_array();
         view.up = (rotation * up).to_array();
     }
-    view.zoom *= zoom.unwrap_or(1.);
+    let zoom = zoom.unwrap_or(1.);
+    view.zoom *= zoom;
     problems.keep(view.axes().map_err(Error::from));
-    problems.require(view.zoom > 0., "zoom: give a factor above 0");
+    problems.require(zoom > 0., "zoom: give a factor above 0");
     problems.require(view.margin > -1., "margin: give a fraction above -1");
     problems.require(view.near >= 0., "near: give meters from the camera, not below 0");
-    if let Projection::Perspective { fov } = view.projection {
-        problems.require(
-            0. < fov && fov < 180.,
-            "projection: give a fov between 0 and 180 degrees",
-        );
-    }
     if let Target::Point { radius, .. } = view.target {
         problems.require(radius > 0., "radius: give meters above 0");
     }
-    if let Some(names) = known {
-        problems
-            .0
-            .push(format!("fields: `base`, `turn`, `part`, `radius`, {names}"));
+    view
+}
+
+/// Put the remaining fields over the view, each on its own, so one bad field does not hide another.
+fn replace(mut view: Recipe, fields: Map<String, Value>, problems: &mut Problems) -> Recipe {
+    let mut known = None;
+    for (key, value) in fields {
+        // Marks stay out of a recipe's JSON.
+        let marks = std::mem::take(&mut view.highlight);
+        let mut merged = json!(view);
+        merged[&key] = value;
+        match typed::<Recipe>(&key, &merged) {
+            Ok(changed) => view = changed,
+            Err(error) => {
+                let message = error.to_string();
+                let (problem, names) = message.split_once(", expected one of ").unwrap_or((&message, ""));
+                problems.0.push(Error::Input(problem.to_owned()));
+                known = (!names.is_empty()).then(|| names.to_owned()).or(known);
+            }
+        }
+        if key != "highlight" {
+            view.highlight = marks;
+        }
     }
-    problems.finish(view, given)
+    if let Some(names) = known {
+        let fields = format!("fields: `base`, `turn`, `part`, `radius`, {names}");
+        problems.0.push(Error::Input(fields));
+    }
+    view
 }

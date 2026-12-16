@@ -228,7 +228,7 @@ pub fn render_through(
         Some(camera) => *camera,
         None => scene.camera(recipe, options.size, window)?,
     };
-    camera.far = scene.far(&camera);
+    scene.clip(&mut camera, recipe);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
     let named;
     let program = if let Some(program) = setup.program {
@@ -272,7 +272,7 @@ pub fn render_through(
         recipe,
         options,
     )?;
-    let losses = scene.losses(tree, program);
+    let losses = scene.losses(tree, program, &camera, recipe);
     let coverage = scene.coverage(tree, program, options.shading.base);
     let mut pixels = vec![0; scene.shown.len()];
     for [part, _] in drawn.id.iter().filter(|[part, _]| *part != u32::MAX) {
