@@ -1,3 +1,4 @@
+use super::connections;
 use crate::receipt::Readings;
 use crate::recipe::{
     append_reported,
@@ -28,8 +29,8 @@ pub const ATTACH: OpSpec = op(
             concat!(
                 "patches is a nonempty list of {support: part path, point_ids: stable IDs on the driven muscle}. ",
                 "Optional support_ids and bary list one oriented support triangle by stable point IDs and three ",
-                "barycentric weights per driven ID. Omit both to bind nearest faces. To change patches start ",
-                "from before binding. Optional fixed lists driven IDs to leave stationary. All selections must ",
+                "barycentric weights per driven ID. Omit both to bind nearest faces. To change patches use ",
+                "muscle_connections and muscle_connection. Optional fixed lists driven IDs to leave stationary. All selections must ",
                 "be disjoint. To protect pins during local shape edits, also include the attached IDs in the ",
                 "upstream muscle_profile fixed list.",
             ),
@@ -48,14 +49,7 @@ pub const ATTACH: OpSpec = op(
 .errors(&["invalid_input", "unknown_part"])
 .examples(&["linked = kata.muscle_attach(ch, path, {'patches': [{'support': bone, 'point_ids': ids}]})"]);
 
-pub const ATTACH_REPLAY: Replay = Replay::new(ATTACH.name, rebuild).reads(|step| {
-    step.params["settings"]["patches"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| parse(p["support"].as_str()?).ok())
-        .collect()
-});
+pub const ATTACH_REPLAY: Replay = Replay::new(ATTACH.name, rebuild).reads(connections::reads);
 
 fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) -> Result<Vec<&'a Mesh>, Error> {
     settings
@@ -74,18 +68,22 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     if let Some(name) = step
         .params
         .as_object()
-        .and_then(|p| p.keys().find(|k| *k != "settings"))
+        .and_then(|p| p.keys().find(|k| *k != "settings" && *k != "connections"))
     {
         return Err(input(format!(
             "unknown muscle_attach parameter {name}. Revise controls under settings"
         )));
     }
     let settings: Settings = typed("settings", &step.params["settings"])?;
-    let links: Vec<Link> = typed("muscle attachment binding", &step.stash)?;
     let source = &tree.parts[path];
-    let (mesh, mut notes) = settings
-        .edit(source, &supports(tree, path, &settings)?, &links, &rows_by_id(source))
-        .map_err(input)?;
+    let rows = rows_by_id(source);
+    let (mesh, mut notes) = if let Some(saved) = connections::resolved(step)? {
+        saved.attach(&settings, source, &rows, |s| connections::support(tree, path, s))
+    } else {
+        let links: Vec<Link> = typed("muscle attachment binding", &step.stash)?;
+        settings.edit(source, &supports(tree, path, &settings)?, &links, &rows)
+    }
+    .map_err(input)?;
     let unbound = notes["unbound_component_ids"].as_array().expect("unbound shells").len();
     let mut readings = Readings::default();
     readings.effect("unbound muscle shells", Value::Null, unbound, "shells");
@@ -112,7 +110,7 @@ pub fn run_attach(args: &Args<'_>) -> Result<Out, Error> {
         .find(|step| step.op == ATTACH.name || step.op == super::SPEC.name)
     {
         return Err(input(format!(
-            "{path} already has {}. Start from before binding.",
+            "{path} already has {}. Use kata.muscle_connections to find ids and kata.muscle_connection to edit one.",
             step.op
         )));
     }

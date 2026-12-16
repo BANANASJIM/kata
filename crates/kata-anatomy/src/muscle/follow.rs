@@ -2,7 +2,7 @@
 mod anchors;
 
 use super::{Profile, attachment::corners, check_rest, field::Field, profile::components, spread};
-use anchors::Sample;
+pub(super) use anchors::Sample;
 use glam::{DMat3, DVec3, Vec3};
 use kata_kernel::field::{Similarity, displace_mesh, referenced};
 use kata_model::Mesh;
@@ -14,11 +14,11 @@ use std::collections::HashMap;
 #[serde(deny_unknown_fields)]
 pub struct Patch {
     pub support: String,
-    point_ids: Vec<u64>,
+    pub(super) point_ids: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    support_ids: Option<Vec<[u64; 3]>>,
+    pub(super) support_ids: Option<Vec<[u64; 3]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    bary: Option<Vec<[f32; 3]>>,
+    pub(super) bary: Option<Vec<[f32; 3]>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -26,16 +26,28 @@ pub struct Patch {
 pub struct Settings {
     pub patches: Vec<Patch>,
     #[serde(default)]
-    fixed: Vec<u64>,
+    pub(super) fixed: Vec<u64>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Link {
-    patch: Patch,
-    samples: Vec<Sample>,
+    pub(super) patch: Patch,
+    pub(super) samples: Vec<Sample>,
 }
 
 type Rows = HashMap<u64, Vec<usize>>;
+
+pub(super) fn selected_rows(used: &[bool], lookup: &Rows, point_ids: &[u64]) -> Result<Vec<usize>, String> {
+    point_ids
+        .iter()
+        .map(|p| {
+            lookup
+                .get(p)
+                .and_then(|rows| rows.iter().copied().find(|&i| used[i]))
+                .ok_or_else(|| format!("missing or unused muscle point ID {p}"))
+        })
+        .collect()
+}
 
 impl Settings {
     pub fn bind(&self, mesh: &Mesh, supports: &[&Mesh], lookup: &Rows) -> Result<Vec<Link>, String> {
@@ -50,17 +62,10 @@ impl Settings {
                 if patch.point_ids.is_empty() {
                     return Err(format!("select point IDs on the muscle for {}", patch.support));
                 }
-                let points = patch
-                    .point_ids
-                    .iter()
-                    .map(|id| {
-                        let row = lookup
-                            .get(id)
-                            .and_then(|rows| rows.iter().find(|&&i| used[i]))
-                            .ok_or_else(|| format!("missing or unused muscle point ID {id}"))?;
-                        Ok(mesh.positions[*row])
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
+                let points = selected_rows(&used, lookup, &patch.point_ids)?
+                    .into_iter()
+                    .map(|row| mesh.positions[row])
+                    .collect::<Vec<_>>();
                 let samples = patch
                     .samples(support, &points)
                     .map_err(|e| format!("{}: {e}", patch.support))?;
@@ -81,16 +86,16 @@ impl Settings {
     ) -> Result<(Mesh, Value), String> {
         check_rest(mesh, 1., 1.)?;
         if self.patches.len() != supports.len() || links.len() != self.patches.len() || links.is_empty() {
-            return Err("changed attachment patches require a new muscle binding".into());
+            return Err(crate::muscle::REBIND.into());
         }
         let mut motion = Motion::new(mesh, lookup, &self.fixed)?;
         let mut patches = Vec::new();
         for ((patch, support), link) in self.patches.iter().zip(supports).zip(links) {
             if *patch != link.patch || link.samples.len() != patch.point_ids.len() {
-                return Err("changed attachment selection requires a new muscle binding".into());
+                return Err(crate::muscle::REBIND.into());
             }
             motion
-                .add(link, support, lookup)
+                .add(link, support)
                 .map_err(|e| format!("{}: {e}", patch.support))?;
             patches.push(json!({
                 "support":patch.support, "count":patch.point_ids.len(), "explicit":patch.bary.is_some(),
@@ -102,8 +107,10 @@ impl Settings {
     }
 }
 
-struct Motion<'a> {
+pub(super) struct Motion<'a> {
     mesh: &'a Mesh,
+    lookup: &'a Rows,
+    active: Vec<bool>,
     twins: Vec<u32>,
     shells: Vec<Vec<usize>>,
     shell_of: Vec<Option<usize>>,
@@ -114,7 +121,7 @@ struct Motion<'a> {
 }
 
 impl<'a> Motion<'a> {
-    fn new(mesh: &'a Mesh, lookup: &Rows, fixed: &[u64]) -> Result<Self, String> {
+    pub(super) fn new(mesh: &'a Mesh, lookup: &'a Rows, fixed: &[u64]) -> Result<Self, String> {
         let (twins, fixed_rows) = Profile::labels(fixed, mesh, lookup)?;
         let shells = components(mesh, &twins);
         let mut shell_of = vec![None; twins.len()];
@@ -129,6 +136,8 @@ impl<'a> Motion<'a> {
             .collect();
         Ok(Self {
             mesh,
+            lookup,
+            active: vec![false; shells.len()],
             samples: vec![vec![]; shells.len()],
             bounds: shells
                 .iter()
@@ -142,28 +151,41 @@ impl<'a> Motion<'a> {
         })
     }
 
-    fn add(&mut self, link: &Link, support: &Mesh, lookup: &Rows) -> Result<(), String> {
+    fn add(&mut self, link: &Link, support: &Mesh) -> Result<(), String> {
         let keys = support.point_keys();
         let mut shared = HashMap::<u32, Vec<usize>>::new();
         for (&id, sample) in link.patch.point_ids.iter().zip(&link.samples) {
-            let missing = || format!("missing or unused attached muscle point ID {id}");
-            let i = self.twins[lookup.get(&id).ok_or_else(missing)?[0]] as usize;
-            let shell = self.shell_of[i].ok_or_else(missing)?;
-            if self.pinned[i].is_some() {
-                return Err(format!("repeated or overlapping muscle point ID {id}"));
-            }
-            let corners = sample.shifts(support, &keys)?;
-            let (motion, gradient) = sample.pin(&corners, self.mesh.positions[i].into())?;
-            self.pinned[i] = Some((motion.as_dvec3(), gradient));
-            self.samples[shell].extend(corners);
-            if self.shells.len() > 1 {
-                let others = shared.entry(sample.face()).or_default();
-                if !others.contains(&shell) {
-                    for &other in others.iter() {
-                        self.connect(shell, other);
-                    }
-                    others.push(shell);
+            self.add_sample(id, sample, sample.position(support, &keys)?, true, &mut shared)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_sample(
+        &mut self,
+        id: u64,
+        sample: &Sample,
+        position: [[f32; 3]; 3],
+        active: bool,
+        shared: &mut HashMap<u32, Vec<usize>>,
+    ) -> Result<(), String> {
+        let missing = || format!("missing or unused attached muscle point ID {id}");
+        let i = self.twins[self.lookup.get(&id).ok_or_else(missing)?[0]] as usize;
+        let shell = self.shell_of[i].ok_or_else(missing)?;
+        if self.pinned[i].is_some() {
+            return Err(format!("repeated or overlapping muscle point ID {id}"));
+        }
+        let corners = sample.shifts(position);
+        let (motion, gradient) = sample.pin(&corners, self.mesh.positions[i].into())?;
+        self.pinned[i] = Some((motion.as_dvec3(), gradient));
+        self.samples[shell].extend(corners);
+        self.active[shell] |= active;
+        if self.shells.len() > 1 {
+            let others = shared.entry(sample.face()).or_default();
+            if !others.contains(&shell) {
+                for &other in others.iter() {
+                    self.connect(shell, other);
                 }
+                others.push(shell);
             }
         }
         Ok(())
@@ -180,15 +202,17 @@ impl<'a> Motion<'a> {
         }
     }
 
-    fn finish(self, mut notes: Value) -> Result<(Mesh, Value), String> {
+    pub(super) fn finish(self, mut notes: Value) -> Result<(Mesh, Value), String> {
         let mut shifts = vec![Vec3::ZERO; self.twins.len()];
         let mut unbound = Vec::new();
         let ids = self.mesh.point_keys();
         let mut peak = 0_f32;
         let mut moved = 0;
         for (shell, rows) in self.shells.iter().enumerate() {
-            if self.samples[shell].is_empty() {
+            if !self.active[shell] {
                 unbound.push(ids[rows[0]]);
+            }
+            if self.samples[shell].is_empty() {
                 continue;
             }
             let fit = Similarity::fit(&self.samples[shell]).map_err(|e| e.to_string())?;

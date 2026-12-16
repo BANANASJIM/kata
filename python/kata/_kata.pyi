@@ -102,6 +102,8 @@ __all__ = [
     "load_shading",
     "merge_weights",
     "muscle_attach",
+    "muscle_connection",
+    "muscle_connections",
     "muscle_profile",
     "muscle_shape",
     "note",
@@ -590,6 +592,10 @@ def body_proportion(
 def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> Edit: ...
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
+def muscle_connections(character: Character, path: str, *, details: bool = False) -> dict[str, Any]: ...
+def muscle_connection(
+    character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
+) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def triage(
     character: Character,

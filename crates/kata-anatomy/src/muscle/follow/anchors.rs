@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct Sample {
-    anchor: Anchor,
-    keys: [u64; 3],
+pub(in crate::muscle) struct Sample {
+    pub anchor: Anchor,
+    pub keys: [u64; 3],
     rest: [[f32; 3]; 3],
-    distance: f32,
+    pub distance: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift: Option<[f32; 3]>,
 }
 
 type Triangle = [u64; 3];
@@ -59,7 +61,7 @@ fn triangle(support: &Mesh, anchor: Anchor) -> [[f32; 3]; 3] {
 }
 
 impl Patch {
-    pub(super) fn samples(&self, support: &Mesh, positions: &[[f32; 3]]) -> Result<Vec<Sample>, String> {
+    pub(in crate::muscle) fn samples(&self, support: &Mesh, positions: &[[f32; 3]]) -> Result<Vec<Sample>, String> {
         let keys = support.point_keys();
         let anchors = match (&self.support_ids, &self.bary) {
             (None, None) => {
@@ -81,6 +83,7 @@ impl Patch {
                     keys: corners(support, &keys, anchor)?,
                     rest: triangle(support, anchor),
                     distance: foot.distance(p.into()),
+                    shift: None,
                 })
             })
             .collect()
@@ -88,37 +91,41 @@ impl Patch {
 }
 
 impl Sample {
-    pub(super) const fn face(&self) -> u32 {
+    pub(in crate::muscle) const fn face(&self) -> u32 {
         self.anchor.face
     }
 
-    pub(super) fn distance(&self) -> f64 {
+    pub(in crate::muscle) fn distance(&self) -> f64 {
         f64::from(self.distance)
     }
 
-    pub(super) fn shifts(&self, support: &Mesh, keys: &[u64]) -> Result<[(Vec3, Vec3); 3], String> {
+    pub(in crate::muscle) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
         if corners(support, keys, self.anchor)? != self.keys {
             return Err(format!("attachment face {} changed topology", self.anchor.face));
         }
         surface::frame(support, self.anchor)?;
-        let now = triangle(support, self.anchor);
-        Ok(std::array::from_fn(|i| {
+        Ok(triangle(support, self.anchor))
+    }
+
+    pub(super) fn shifts(&self, now: [[f32; 3]; 3]) -> [(Vec3, Vec3); 3] {
+        std::array::from_fn(|i| {
             let before = Vec3::from(self.rest[i]);
             (before, Vec3::from(now[i]) - before)
-        }))
+        })
     }
 
     // Move the barycentric foot exactly. Only the offset follows the local similarity.
-    pub(super) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<(Vec3, DMat3), String> {
+    pub(in crate::muscle) fn pin(&self, samples: &[(Vec3, Vec3); 3], point: Vec3) -> Result<(Vec3, DMat3), String> {
+        let base = Vec3::from(self.shift.unwrap_or_default());
         if samples.iter().all(|(_, d)| *d == Vec3::ZERO) {
-            return Ok((Vec3::ZERO, DMat3::ZERO));
+            return Ok((base, DMat3::ZERO));
         }
         let fit = Similarity::fit(samples).map_err(|e| e.to_string())?;
         let weights = self.anchor.barycentric;
         let foot = samples.iter().zip(weights).map(|(&(p, _), w)| p * w).sum::<Vec3>();
         let shift = samples.iter().zip(weights).map(|(&(_, d), w)| d * w).sum::<Vec3>();
         Ok((
-            shift + (fit.shift(point) - fit.shift(foot)),
+            base + shift + (fit.shift(point + base) - fit.shift(foot)),
             fit.matrix() - DMat3::IDENTITY,
         ))
     }

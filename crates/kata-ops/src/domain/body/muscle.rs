@@ -1,6 +1,7 @@
 mod attach;
+pub(super) mod connections;
 use crate::recipe::edit::rows_by_id;
-use crate::recipe::replay::{self, Ran, Replay};
+use crate::recipe::replay::{Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
 pub use attach::{ATTACH, ATTACH_REPLAY, run_attach};
@@ -13,7 +14,7 @@ pub const SPEC: OpSpec = op(
     "Shape one rest muscle. Each patch follows its named bone triangle and rotated local offset. \
      receipt.muscle gives per-end point_ids, center_m and offset_m (median, p95, max at binding), \
      width_axis, depth_axis, peak_move_m and signed volume_ratio (null on open meshes). \
-     Inspect collisions separately. Bind once per muscle. Keep both selections fixed. To change only width, revise \
+     Inspect collisions separately. Bind once. Use muscle_connections and muscle_connection to change links. To change only width, revise \
      the saved step with {'shape': {'width_scale': scale}}. Replay notes give the updated measurements.",
     &[
         CHARACTER,
@@ -80,24 +81,29 @@ fn rebuild_profile(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<
     })
 }
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| {
-    let mut paths = replay::named(step, "/shape/origin/bone");
-    paths.extend(replay::named(step, "/shape/insertion/bone"));
-    paths
-});
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(connections::reads);
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step.params.as_object().and_then(|p| p.keys().find(|k| *k != "shape")) {
+    if let Some(name) = step
+        .params
+        .as_object()
+        .and_then(|p| p.keys().find(|k| *k != "shape" && *k != "connections"))
+    {
         return Err(input(format!(
             "unknown muscle_shape parameter {name}; revise controls under shape"
         )));
     }
     let shape: Shape = typed("shape", &step.params["shape"])?;
-    let bindings = typed("muscle bindings", &step.stash)?;
-    let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
-    let (mesh, notes) = shape
-        .edit(&tree.parts[path], bones, &bindings, &rows_by_id(&tree.parts[path]))
-        .map_err(input)?;
+    let source = &tree.parts[path];
+    let rows = rows_by_id(source);
+    let (mesh, notes) = if let Some(saved) = connections::resolved(step)? {
+        saved.shape(&shape, source, &rows, |s| connections::support(tree, path, s))
+    } else {
+        let bindings = typed("muscle bindings", &step.stash)?;
+        let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
+        shape.edit(source, bones, &bindings, &rows)
+    }
+    .map_err(input)?;
     Ok(Ran {
         mesh,
         notes,
@@ -110,7 +116,7 @@ fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     for (i, step) in mesh.recipe.iter().enumerate() {
         if step.op == ATTACH.name {
             return Err(input(format!(
-                "{path} already has muscle_attach. Shape the muscle before binding."
+                "{path} already has muscle_attach. Use kata.muscle_connection to edit its connections. Shape the muscle before binding."
             )));
         }
         let name = if step.op == SPEC.name {
