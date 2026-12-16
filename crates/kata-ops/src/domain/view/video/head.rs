@@ -1,5 +1,5 @@
 //! A camera registered on the face, with latitude rings and reproducible individual views.
-use glam::{Quat, Vec3};
+use glam::Vec3;
 use kata_view::{Recipe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use super::sequence::Frame;
 use super::{Cell, require};
 use crate::Error;
+use crate::core::view::axes;
 use crate::measure::{anatomy_standard, extract};
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -121,17 +122,11 @@ impl Orbit {
                 )));
             };
             let at = Vec3::from(scale.origin.map(|x| x as f32)) + Vec3::from(self.center) * scale.e as f32;
-            recipe.target = Target::Point {
+            recipe.frame(Target::Point {
                 at: at.to_array(),
                 radius: self.radius * scale.e as f32,
-            };
+            });
         }
         Ok(())
     }
-}
-
-pub fn axes(yaw: f32, pitch: f32) -> ([f32; 3], [f32; 3]) {
-    // Rotate up as well, including at the poles.
-    let rotation = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians());
-    ((rotation * Vec3::Z).to_array(), (rotation * Vec3::Y).to_array())
 }

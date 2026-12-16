@@ -148,13 +148,13 @@ impl Arg<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 format!("{{{}}}", entries.join(","))
             }
+            Self::Frame(frame) => serde_json::to_string(&frame.render.recipe).expect("a recipe serializes"),
             Self::File(_)
             | Self::Bytes(_)
             | Self::Character(_)
             | Self::Part(_)
             | Self::Skeleton(_)
-            | Self::Render(_)
-            | Self::Frame(_) => {
+            | Self::Render(_) => {
                 return None;
             }
         })

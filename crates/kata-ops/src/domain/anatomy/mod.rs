@@ -7,7 +7,7 @@ use kata_model::{JSON_TY, PartTree, Ty};
 use kata_view::{Recipe, Target, Tile};
 use serde_json::{Value, json};
 
-use crate::spec::{CHARACTER, param};
+use crate::spec::{CHARACTER, VIEW_TY, param};
 use crate::{Error, OpSpec, Overrides, Param, render_recipe};
 
 pub use kata_anatomy::{Hints, Standard};
@@ -76,9 +76,10 @@ pub const OVERLAY: OpSpec = crate::spec::op(
         param("report", "what anatomy returned; a JSON file in the CLI").of(Ty::Object("AnatomyReport")),
         param(
             "views",
-            "recipe names or values; inline JSON in the CLI; None is the standard's overlay views",
+            "views as for render; inline JSON in the CLI; None is the standard's overlay views",
         )
-        .of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
+        .of(Ty::List(&VIEW_TY))
+        .unit("degrees")
         .optional(),
         param(
             "size",
@@ -103,16 +104,9 @@ fn single(p: [f64; 3]) -> [f32; 3] {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum View {
-    Name(String),
-    Recipe(Recipe),
-}
-
-#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
-    views: Vec<View>,
+    views: Vec<Value>,
     size: [u32; 2],
     marker: u32,
     colors: BTreeMap<String, [u8; 4]>,
@@ -188,10 +182,7 @@ pub fn overlay(
     let bundled = settings
         .views
         .iter()
-        .map(|view| match view {
-            View::Name(name) => crate::recipe(name),
-            View::Recipe(recipe) => Ok(recipe.clone()),
-        })
+        .map(crate::recipe_arg)
         .collect::<Result<Vec<_>, _>>()?;
     let views = request.views.unwrap_or(&bundled);
     if views.is_empty() {
@@ -242,7 +233,7 @@ pub fn overlay(
         let orient = |v: [f32; 3]| single((axes * DVec3::from(v.map(f64::from))).to_array());
         recipe.direction = orient(local.direction);
         recipe.up = orient(local.up);
-        recipe.target = Target::Bounds { min, max };
+        recipe.frame(Target::Bounds { min, max });
         let render = render_recipe(&rest, recipe.clone(), &overrides, None)?;
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves

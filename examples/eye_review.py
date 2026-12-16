@@ -22,17 +22,10 @@ def camera(base: kata.Character, yaw: float, pitch: float) -> dict[str, Any]:
     xyz = np.array([weights @ face.positions[face.indices[tri]] for tri, weights in corners])
     center = (xyz.min(0) + xyz.max(0)) / 2
     radius = float(np.ptp(xyz[:, 0])) * 0.68
-    sy, sp = np.sin(np.radians([yaw, pitch]))
-    cy, cp = np.cos(np.radians([yaw, pitch]))
-    direction = np.array([sy * cp, sp, cy * cp])
-    # Leave depth for the nose and bangs in front of this small orthographic target.
-    point = {"at": (center + direction * radius * 5).tolist(), "radius": radius}
     return {
-        "direction": direction.tolist(),
-        "up": [-sy * sp, cp, -cy * sp],
-        "projection": "orthographic",
-        "near": 0.01,
-        "target": {"point": point},
+        "direction": [yaw, pitch],
+        "at": center.tolist(),
+        "radius": radius,
         "margin": 0,
         "shading": "hybrid",
     }

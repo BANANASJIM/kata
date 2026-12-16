@@ -6,7 +6,8 @@ use kata_view::{Backend, LightingChoice, Recipe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::super::video::{Orbit, axes};
+use super::super::video::Orbit;
+use crate::core::view::axes;
 use crate::render::Registration;
 use crate::review::{Bundle, Groups};
 use crate::{Args, Error, Overrides, input, typed};

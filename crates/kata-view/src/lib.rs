@@ -226,7 +226,7 @@ pub fn render_through(
     let scene = Scene::new(tree, geometry, recipe)?;
     let mut camera = match setup.camera {
         Some(camera) => *camera,
-        None => Camera::fit(recipe, scene.shape, options.size, window)?,
+        None => scene.camera(recipe, options.size, window)?,
     };
     camera.far = scene.far(&camera);
     let lit = light::resolve(recipe, options, &setup.frames, &camera)?;

@@ -21,10 +21,11 @@ pub use crate::core::pose::{bake_rest_pose, bake_rest_pose_edit, evaluate, pose,
 pub(crate) use crate::core::pose::{expression_pose, posed};
 pub use crate::core::receipt::{Edit, Mode, OWN_MAPPING, Receipt};
 pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
-pub use crate::core::render::{Overrides, recipe, recipe_arg, recipe_value, render_recipe, render_through};
+pub use crate::core::render::{Overrides, render_recipe, render_through};
 pub use crate::core::resources::{INDEX_ENV, resources};
 pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::verify::{Expect, ProblemCount, Surprise, Verdict, verify};
+pub use crate::core::view::{recipe, recipe_arg};
 use crate::core::{assets, export, geometry, receipt, render, spec, validate};
 pub use crate::core::{board, measure, ranges, recipe, reshape, review};
 pub use crate::domain::DOMAINS;

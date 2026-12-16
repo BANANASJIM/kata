@@ -927,13 +927,19 @@ impl From<kata_model::Diff> for Diff {
     }
 }
 
+/// What JSON carries for a value it has no type for: a render's view, or an array's rows.
+#[pyfunction]
+fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    value.cast::<Render>().map_or_else(
+        |_| value.call_method0("tolist"),
+        |render| to_python(value.py(), &render.get().frame.render.recipe),
+    )
+}
+
 fn dumps(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let py = value.py();
     let kwargs = PyDict::new(py);
-    kwargs.set_item(
-        "default",
-        py.import("operator")?.call_method1("methodcaller", ("tolist",))?,
-    )?;
+    kwargs.set_item("default", wrap_pyfunction!(plain, py)?)?;
     py.import("json")?
         .call_method("dumps", (value,), Some(&kwargs))?
         .extract()

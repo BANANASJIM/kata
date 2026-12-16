@@ -64,17 +64,7 @@ def compare(
             raise ValueError(msg)
 
     def render(c: kata.Character, yaw: float, pitch: float) -> tuple[NDArray[np.bool_], NDArray[np.float32]]:
-        x, y = np.sin(np.radians([yaw, pitch]))
-        u, v = np.cos(np.radians([yaw, pitch]))
-        recipe = {
-            "direction": [x * v, y, u * v],
-            "up": [-x * y, v, -u * y],
-            "target": {"point": {"at": list(center), "radius": radius}},
-            "projection": "orthographic",
-            "margin": 0,
-            "near": 0.01,
-            "shading": "clay",
-        }
+        recipe = {"direction": [yaw, pitch], "at": list(center), "radius": radius, "margin": 0, "shading": "clay"}
         image = kata.render(c, recipe, size=(320, 320), channels=["id", "depth"])
         return image.channels["id"][:, :, 0] >= 0, image.channels["depth"]
 

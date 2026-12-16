@@ -98,14 +98,25 @@ impl<'a> Scene<'a> {
         Ok(Self { shown, hidden, shape })
     }
 
-    pub fn far(&self, camera: &Camera) -> f32 {
+    fn depths(&self, camera: &Camera) -> impl Iterator<Item = f32> {
         let (eye, forward) = (Vec3::from(camera.eye), Vec3::from(camera.forward));
         self.shown
             .iter()
             .flat_map(|part| part.points.iter())
-            .map(|&point| (Vec3::from(point) - eye).dot(forward))
-            .fold(camera.near, f32::max)
-            + camera.near
+            .map(move |&point| (Vec3::from(point) - eye).dot(forward))
+    }
+
+    pub fn camera(&self, recipe: &Recipe, frame: [u32; 2], window: [u32; 4]) -> Result<Camera, Error> {
+        let mut camera = Camera::fit(recipe, self.shape, frame, window)?;
+        if recipe.clear {
+            let nearest = self.depths(&camera).fold(f32::INFINITY, f32::min);
+            camera.back_off(nearest);
+        }
+        Ok(camera)
+    }
+
+    pub fn far(&self, camera: &Camera) -> f32 {
+        self.depths(camera).fold(camera.near, f32::max) + camera.near
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.

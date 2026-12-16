@@ -25,6 +25,7 @@ pub mod structure;
 pub mod subdivision;
 pub mod validate;
 pub mod verify;
+pub mod view;
 
 use character::{
     LOAD, MAPPING_OP, PART, PART_PATH, PARTS, SAVE, SKELETON, SOURCES, WITH_IMAGE, WITH_MAPPING, WITH_MATERIAL,

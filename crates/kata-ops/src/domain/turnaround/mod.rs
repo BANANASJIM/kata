@@ -464,7 +464,7 @@ fn recipe(
     let half = right.abs() * (width * 0.5 * metre)
         + up.abs() * (height * 0.5 * metre)
         + forward.abs() * ((bounds[1] - bounds[0]).length() * 0.5 + 0.1);
-    let recipe = crate::recipe_value(json!({
+    let recipe = crate::recipe_arg(&json!({
         "direction": spec.direction, "up": spec.up, "projection": "orthographic", "near": bundle.near,
         "target": {"bounds": {"min": (centre - half).to_array(), "max": (centre + half).to_array()}},
         "margin": 0.0

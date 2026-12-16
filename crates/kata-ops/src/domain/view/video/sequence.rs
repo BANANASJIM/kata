@@ -93,7 +93,7 @@ pub struct FrameIn {
     pub hold: Option<f32>,
     pub label: Option<String>,
     pub pose: Option<Pose>,
-    pub direction: Option<[f32; 3]>,
+    pub direction: Option<Vec<f32>>,
     pub up: Option<[f32; 3]>,
 }
 
@@ -145,7 +145,7 @@ impl Sequence {
             Self::Turntable(input) => turntable(input, bundled.turntable, defaults),
             Self::Poses(input) => poses(input, bundled, defaults)?,
             Self::Sweep(input) => sweep(input, bundled.sweep, defaults)?,
-            Self::Frames(input) => frames(input, bundled.hold, defaults),
+            Self::Frames(input) => frames(input, bundled.hold, defaults)?,
             Self::Still(input) => (
                 vec![Frame {
                     pose: input.pose.clone(),
@@ -281,21 +281,24 @@ fn sweep(
     Ok((frames, false, value))
 }
 
-fn frames(input: &[FrameIn], hold: f32, defaults: &mut Vec<String>) -> (Vec<Frame>, bool, Value) {
+fn frames(input: &[FrameIn], hold: f32, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, bool, Value), Error> {
     let frames = input
         .iter()
         .enumerate()
-        .map(|(index, frame)| Frame {
-            seconds: Some(pick(frame.hold, hold, &format!("frames[{index}].hold"), defaults)),
-            pose: frame.pose.clone(),
-            direction: frame.direction,
-            up: frame.up,
-            label: frame.label.clone().unwrap_or_else(|| index.to_string()),
-            values: Map::new(),
-            ..Frame::default()
+        .map(|(index, frame)| {
+            let seen = frame.direction.as_deref().map(crate::core::view::sight).transpose()?;
+            Ok(Frame {
+                seconds: Some(pick(frame.hold, hold, &format!("frames[{index}].hold"), defaults)),
+                pose: frame.pose.clone(),
+                direction: seen.map(|(direction, _)| direction),
+                up: frame.up.or_else(|| seen.and_then(|(_, up)| up)),
+                label: frame.label.clone().unwrap_or_else(|| index.to_string()),
+                values: Map::new(),
+                ..Frame::default()
+            })
         })
-        .collect();
-    (frames, false, json!({"frames": input.len()}))
+        .collect::<Result<_, Error>>()?;
+    Ok((frames, false, json!({"frames": input.len()})))
 }
 
 fn lerp(from: &Pose, to: &Pose, amount: f32) -> Pose {

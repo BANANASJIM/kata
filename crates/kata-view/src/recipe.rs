@@ -17,6 +17,15 @@ pub struct Recipe {
     pub near: f32,
     pub target: Target,
     pub margin: f32,
+    /// Look here instead of at the target's centre. The target still sets the scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f32; 3]>,
+    /// Enlarges the picture about its centre. The camera stays where it is.
+    #[serde(default = "unit", skip_serializing_if = "is_unit")]
+    pub zoom: f32,
+    /// An orthographic camera backs off until it cuts nothing drawn. Otherwise it stands on the target's bounding sphere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
     #[serde(default)]
     pub isolate: bool,
     /// The shading program, by built-in name; None is `options.shading.program`.
@@ -37,6 +46,33 @@ pub struct Recipe {
     pub shadows: Shadows,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub present: Option<Present>,
+}
+
+const fn unit() -> f32 {
+    1.
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_unit(value: &f32) -> bool {
+    value.to_bits() == unit().to_bits()
+}
+
+impl Recipe {
+    /// Frame a target, dropping a point looked at before.
+    pub fn frame(&mut self, target: Target) {
+        self.target = target;
+        self.at = None;
+    }
+
+    /// The camera's forward, right and up, or an error when direction and up give none.
+    pub fn axes(&self) -> Result<[Vec3; 3], Error> {
+        let forward = -Vec3::from(self.direction).try_normalize().ok_or(Error::Direction)?;
+        let right = forward
+            .cross(Vec3::from(self.up))
+            .try_normalize()
+            .ok_or(Error::Direction)?;
+        Ok([forward, right, right.cross(forward)])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,13 +301,7 @@ pub enum Lens {
 
 impl Camera {
     pub fn fit(recipe: &Recipe, shape: Shape, frame: [u32; 2], window: [u32; 4]) -> Result<Self, Error> {
-        let direction = Vec3::from(recipe.direction).try_normalize().ok_or(Error::Direction)?;
-        let forward = -direction;
-        let right = forward
-            .cross(Vec3::from(recipe.up))
-            .try_normalize()
-            .ok_or(Error::Direction)?;
-        let up = right.cross(forward);
+        let [forward, right, up] = recipe.axes()?;
         #[allow(clippy::cast_precision_loss)]
         let aspect = frame[0] as f32 / frame[1] as f32;
         let scale = 1.0 + recipe.margin;
@@ -288,7 +318,7 @@ impl Camera {
         let (lens, distance) = match recipe.projection {
             Projection::Orthographic => (
                 Lens::Orthographic {
-                    half_height: y.max(x / aspect) * scale,
+                    half_height: y.max(x / aspect) * scale / recipe.zoom,
                 },
                 0.0,
             ),
@@ -299,10 +329,12 @@ impl Camera {
                     Shape::Sphere { .. } => radius * scale / tight.atan().sin(),
                     Shape::Box(_) => (y / tan_half_fov).max(x / (tan_half_fov * aspect)).mul_add(scale, z),
                 };
+                let tan_half_fov = tan_half_fov / recipe.zoom;
                 (Lens::Perspective { tan_half_fov }, distance)
             }
         };
         let distance = distance.max(radius + recipe.near);
+        let center = recipe.at.map_or(center, Vec3::from);
         Ok(Self {
             eye: (center - forward * distance).to_array(),
             forward: forward.to_array(),
@@ -314,6 +346,16 @@ impl Camera {
             frame,
             window,
         })
+    }
+
+    /// Step back from drawn geometry whose nearest point is `nearest` ahead. The room left lets an edit of it stay in front.
+    pub fn back_off(&mut self, nearest: f32) {
+        if let Lens::Orthographic { half_height } = self.lens
+            && nearest < self.near
+        {
+            let step = self.near + half_height - nearest;
+            self.eye = (Vec3::from(self.eye) - Vec3::from(self.forward) * step).to_array();
+        }
     }
 
     #[must_use]
