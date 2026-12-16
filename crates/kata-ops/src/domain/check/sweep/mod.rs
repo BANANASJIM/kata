@@ -37,6 +37,8 @@ struct Bundle {
     mark_slack_mm: f64,
     /// Most pictures one call draws.
     pictures: usize,
+    /// What an empty report does not rule out.
+    unchecked: Vec<String>,
 }
 
 const STATES: Param = param(
@@ -64,8 +66,9 @@ pub const POSE_SWEEP: OpSpec = op(
     "pose_sweep",
     "Combine states, look from every view and report facts, never a verdict: hole (background with surface all \
      around it), exposed (a part seen where expect says covered), hidden (a part covered where expect says seen), \
-     inside (the back of a face), pierce (surfaces through each other, depth_mm deep). Findings on shared faces are \
-     one item over all states and views, the largest first. Holes go by ends, the share of their edge where a surface \
+     inside (the back of a face), pierce (surfaces through each other, depth_mm deep). Sightings \
+     of one place join into one item over states and views, the largest first. A place whose faces change much between \
+     poses can appear as several items. Holes go by ends, the share of their edge where a surface \
      stops rather than turns away: near 1 a gap in or between sheets, near 0 the space beside a limb. ends_px counts \
      those steps, as a tear can open into such a space. Crossings whose \
      faces show go before the rest, and culled backs before double-sided ones. An item has its parts, size (area_mm2, \
@@ -74,7 +77,9 @@ pub const POSE_SWEEP: OpSpec = op(
      first. A layer marked cut is removed there by the base texture's alpha, and from says whether geometry or \
      texture makes the finding. Shading plays no part. A hole lists the surfaces on its edge as layers. A view keeps \
      its frame over all states, and views holds the recipes, ready for render. A gap thinner than a pixel can be \
-     missed, so go closer with at and radius. Returns a picture with one tile per item, plain beside marked, and the \
+     missed, so go closer with at and radius. A tear that reaches the outline in a view is open background there and \
+     no hole, so add views that show it closed. Surfaces that meet exactly edge on edge are no pierce. unchecked \
+     repeats these three in the report, as an empty list does not rule them out. Returns a picture with one tile per item, plain beside marked, and the \
      report. not_seen_from lists the sides of the character no view looks at. Ask pose_sweep_at about a pixel",
     &[
         CHARACTER,
@@ -96,8 +101,10 @@ pub const POSE_SWEEP: OpSpec = op(
             "intended",
             "findings to leave out and only count: [{kind (default any), parts: patterns that together match all its \
              parts, at, reach_mm, up_to, ends_px}], with parts or at. An item's mark covers that finding alone, at its \
-             place and size, with the same states, views and size. A larger one comes back. up_to bounds the size, in \
-             the item's unit. \
+             place and size, with the same states and size. A larger one comes back. With marks, pass \
+             list(report['views'].values()) of the report they came from as views: a named view frames the character \
+             anew, and a small edit elsewhere then brings many marked holes back. up_to bounds the size, in the \
+             item's unit. \
              The character's allowed_contacts (with_relations) also silence pierce. Inline JSON in the CLI",
         )
         .of(Ty::List(&Ty::Object("IntendedFinding")))

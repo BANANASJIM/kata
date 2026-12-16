@@ -107,6 +107,7 @@ pub fn sweep(stage: &Stage, ask: &Ask) -> Result<(Vec<u8>, Value), Error> {
     report.insert("states".into(), json!(stage.count()));
     report.insert("pictures".into(), json!(stage.count() * stage.views.len()));
     report.insert("not_seen_from".into(), json!(stage.unseen()));
+    report.insert("unchecked".into(), json!(stage.bundle.unchecked));
     report.insert(
         "views".into(),
         stage

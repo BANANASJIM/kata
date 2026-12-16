@@ -77,11 +77,12 @@ kata.pose_sweep_at(
 )  # the same spot in every state
 ```
 
-- The report lists `hole`, `exposed`, `hidden`, `inside` and `pierce`, worst first, one item per finding over all states and views. Tiles in the picture follow the same order. It states facts. Which overlaps and gaps are wrong is yours to judge.
+- The report lists `hole`, `exposed`, `hidden`, `inside` and `pierce`, worst first. Sightings of one place join into one item over states and views, but a place whose faces change much between poses can appear several times. Tiles in the picture follow the same order. It states facts. Which overlaps and gaps are wrong is yours to judge.
 - Any background with surface all around it is a `hole`, also the space between an arm and the body. `ends` tells them apart: near 1 surfaces stop at the gap, near 0 they curve away beside it. `ends_px` counts those that stop, which shows a tear opening into a wide gap.
-- Pass an item's `mark` in `intended` to leave out that finding. It holds for the place and size you saw, with the same states, views and `size`, so a worse or a new one comes back. `{"parts": [...]}` accepts everything between a pair of parts, optionally with `kind` and `up_to`. `allowed_contacts` stored on the character silences `pierce` as in `check`.
+- Pass an item's `mark` in `intended` to leave out that finding. It holds for the place and size you saw, with the same states and `size`, so a worse or a new one comes back. Pass the first report's views again with its marks, `views=list(report["views"].values())`. A named view frames the character anew, so even a small edit elsewhere would bring many marked holes back. `{"parts": [...]}` accepts everything between a pair of parts, optionally with `kind` and `up_to`. `allowed_contacts` stored on the character silences `pierce` as in `check`.
 - `from` is `texture` where the base texture's alpha opens the view, and `geometry` otherwise. Shading never enters, so a wrong colour with nothing reported is in the texture or shader. Every face counts as drawn from both sides. `double_sided` on an `inside` item says whether the material asks for that.
 - Views are sampled at pixel centres. Repeat with `at` and `radius` around a suspicious place, and with states closer together, to find thinner gaps. `pierce` does not depend on the views. `not_seen_from` names the sides that no view looked at.
+- An empty report is not proof. A tear that reaches the outline in a view is open background there and no `hole`, so add views that show it closed. Surfaces that meet exactly edge on edge are no `pierce`. The report repeats this under `unchecked`.
 
 ### Reading an edit and trying it on
 

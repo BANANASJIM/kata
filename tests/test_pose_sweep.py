@@ -98,6 +98,17 @@ def test_a_small_gap_beside_a_large_one_stays_its_own() -> None:
     assert sweep(sound, poses, views=views, intended=[{**large["mark"], "ends_px": large["ends_px"] - 10}])["hole"]
 
 
+def test_marks_hold_through_an_edit_elsewhere_with_the_views_of_their_report() -> None:
+    def beside(reach: float) -> kata.Character:
+        points, faces = sheet(0.02)
+        return torn().with_part("far", kata.Part(points + np.array([reach, 0.0031, 0]), faces))
+
+    first = sweep(beside(0.2), [{"name": "rest"}], views=["front"], size=[90, 90])
+    marks = {"intended": [hole["mark"] for hole in first["hole"]], "size": [90, 90]}
+    again = sweep(beside(0.2137), [{"name": "rest"}], views=list(first["views"].values()), **marks)
+    assert (again["hole"], again["intended"]) == ([], {"hole": 2})
+
+
 def test_a_small_gap_is_not_taken_for_a_large_one_of_another_state() -> None:
     """Each state opens one of the two gaps, and a lid lies over the other."""
     character = torn()
@@ -287,7 +298,9 @@ def test_what_cannot_be_swept_is_refused_and_small_pictures_are_not() -> None:
 
 def test_the_report_names_the_sides_nobody_looked_at() -> None:
     poses = slid(0)
-    assert kata.pose_sweep(window(), [poses])[1]["not_seen_from"] == ["back", "above", "below"]
+    report = kata.pose_sweep(window(), [poses])[1]
+    assert report["not_seen_from"] == ["back", "above", "below"]
+    assert ["outline" in report["unchecked"][0], "edge on edge" in report["unchecked"][-1]] == [True, True]
     around = [[yaw, 0] for yaw in (0, 90, 180, 270)] + [[0, 90], [0, -90]]
     assert sweep(window(), poses, views=around)["not_seen_from"] == []
 
