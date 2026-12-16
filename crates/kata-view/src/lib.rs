@@ -28,7 +28,7 @@ pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, a
 pub use diagnostic::{curvature, heat, zebra};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
-pub use pick::{Crossing, SurfaceHit};
+pub use pick::{Crossing, SAME, SurfaceHit, beside, patches};
 pub use program::{
     ABI, ABI_SOURCE, DEBUG, Input, Manifest, Param, Pass, Program, ProgramValue, Reads, ShadingChoice, builtins,
 };

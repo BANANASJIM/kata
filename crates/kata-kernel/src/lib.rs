@@ -98,6 +98,29 @@ pub fn resolve(pose: &Pose, mapping: Option<&Mapping>) -> Result<Pose, PoseError
     })
 }
 
+impl Pose {
+    /// This resolved pose with `next` on top: turns of one joint follow each other, morph weights add up.
+    #[must_use]
+    pub fn then(mut self, next: Self) -> Self {
+        for (joint, turn) in next.joints {
+            self.joints
+                .entry(joint)
+                .and_modify(|first| {
+                    if let (Some(a), Some(b)) = (rotation(first), rotation(&turn)) {
+                        let (axis, radians) = (b * a).to_axis_angle();
+                        *first = Turn {
+                            axis: axis.to_array(),
+                            degrees: radians.to_degrees(),
+                        };
+                    }
+                })
+                .or_insert(turn);
+        }
+        self.morphs.extend(next.morphs);
+        self
+    }
+}
+
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, PoseError> {
     let pose = &resolve(pose, mapping)?;
     let bad: Vec<_> = pose
