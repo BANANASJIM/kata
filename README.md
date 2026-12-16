@@ -54,8 +54,11 @@ sheet, report = kata.review(candidate, ch, views=[[0, 90], cam, around])
 
 - Yaw 0 faces the character, 90 looks at its left side (+X) and 180 at its back. Pitch 90 looks down from above, -90 up from below.
 - `position`, `look_at`, `direction`, `up`, `fov` or `height`, `offset`, `near`, `far`, `aspect`, `view`, `projection` and `matrix` all set a camera, and all read back from one. A value its matrices do not have is `None`, and `notes` says why. `kata.spec("camera")` has the matrix convention.
+- The matrices are the camera. In JSON, change `view`, `projection`, `aspect` or `look_at`, or add any field above, like `"fov": 20`. What stands under `derived` is for reading.
+- `replace(look_at=point)` brings the point to the middle of the picture. `orbit` and `direction` turn about `look_at`, which a camera keeps when you replace its `view`. Give one to a camera made from matrices alone.
 - Any matrix with an inverse works: off-centre, skewed, stretched, mirrored, with a tilted near plane, or only the product of projection and view. IDs, depth, positions and picks follow from it. A matrix that cannot work is refused with what to change.
 - Framing only places the camera. What stands in front is drawn. Set `near` to cut it away.
+- `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing.
 - A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
 - A view is also a name from `kata.default_recipes()["recipes"]`, or fields over such a `base`: `turn`, `zoom`, `part`, `at`, `radius`, `margin`, `lighting`, `shading` and the rest in `kata.spec("render")`.
 

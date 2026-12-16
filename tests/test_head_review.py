@@ -47,6 +47,14 @@ def test_orbit_registers_per_character_and_reports_each_angle(tmp_path: Path) ->
     assert all(c["head.face"] > 0 for c in frames[0]["values"]["visible_pixels"])
 
 
+def test_a_camera_from_matrices_orbits_the_head(tmp_path: Path) -> None:
+    ch = face()
+    camera = kata.camera(view=kata.frame(ch, [20, 0], part="head.face", fov=30).view, fov=30)
+    out = tmp_path / "side.png"
+    review = kata.review_head(ch, out, recipe=camera, orbit={"views": [[120, 10]]}, size=(64, 64), label=False)
+    assert review["frames"][0]["values"]["visible_pixels"][0]["head.face"] > 100
+
+
 def test_head_cli_matches_python_at_one_view(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     ch, _ = kata.load(sample_glb)
     r = kata.default_recipes()["recipes"]["front"]

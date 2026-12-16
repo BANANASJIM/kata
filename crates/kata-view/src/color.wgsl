@@ -1,16 +1,15 @@
 @fragment
 fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location(0) vec4<f32> {
-    let across = cross(dpdy(in.world), dpdx(in.world));
+    // Screen Y increases downwards. Use the visible side of the triangle to orient
+    // two-sided skin even when the shading normal crosses grazing inside it.
+    let side = cross(dpdy(in.world), dpdx(in.world));
     let base = kata_base(kata_base_uv(in));
-    if (!MOVE_ALPHA && !kata_drawn(base.a)) || (IS_HULL && in.width <= 0.0) {
+    if !kata_between(in.world) || (!MOVE_ALPHA && !kata_drawn(base.a)) || (IS_HULL && in.width <= 0.0) {
         discard;
     }
     let normal = normalize(in.normal);
     let perspective = kata_host.params.y > 0.5;
     let view = select(kata_host.forward.xyz, normalize(in.world - kata_host.eye.xyz), perspective);
-    // Use the visible side of the triangle to orient two-sided skin even when the
-    // shading normal crosses grazing inside it. A mirrored picture turns the cross product.
-    let side = select(across, -across, dot(across, view) > 0.0);
     let art = normalize(in.art);
     let oriented = select(art, -art, dot(art, side) < 0.0);
     // Keep the tangent component continuous and Surface.normal in the view hemisphere.

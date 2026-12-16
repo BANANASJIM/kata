@@ -128,6 +128,17 @@ fn frame_recipe(base: &Recipe, frame: &Frame) -> Result<Recipe, Error> {
     Ok(recipe)
 }
 
+/// Let a camera from matrices turn about the middle of its character.
+fn center(cells: &[Cell], recipes: &mut [Recipe]) {
+    for (cell, recipe) in cells.iter().zip(recipes) {
+        if let Some(camera) = &mut recipe.camera {
+            let points = crate::evaluate(cell.tree);
+            let [low, high] = kata_model::bounds(points.values().flat_map(|rows| rows.iter().copied()));
+            *camera = camera.about(((Vec3::from(low) + Vec3::from(high)) * 0.5).as_dvec3());
+        }
+    }
+}
+
 struct Plan {
     fps: u32,
     cell_size: [u32; 2],
@@ -176,6 +187,7 @@ fn plan(
     if let Sequence::Head(orbit) = sequence {
         orbit.register(cells, &mut recipes)?;
     }
+    center(cells, &mut recipes);
     let mut resolved = sequence.resolve(
         &Bundled {
             hold: bundled.hold,

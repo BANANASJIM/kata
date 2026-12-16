@@ -24,7 +24,7 @@ use kata_model::{Column, PartTree, SemanticPath};
 use serde::Serialize;
 
 pub use bind::{Coverage, Defaulted, Loss, Source};
-pub use camera::{Camera, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
+pub use camera::{Camera, Derived, FIELDS as CAMERA_FIELDS, Hold, Lens, Values, aim, side};
 pub use diagnostic::{curvature, heat, zebra};
 pub use gpu::Adapter;
 pub use light::{Basis, Frames, LIGHTS, Lit, LitLight};
@@ -232,6 +232,25 @@ fn display(linear: &mut [[f32; 4]], background: [f32; 3]) -> Vec<[u8; 4]> {
         .collect()
 }
 
+/// What a perspective camera stands too near to show.
+fn behind(scene: &Scene, camera: &Camera) -> Option<String> {
+    let parts: Vec<(&str, f64)> = scene
+        .shown
+        .iter()
+        .filter_map(|part| {
+            let depths = part.points.iter().filter_map(|&point| camera.behind(point));
+            Some((part.path.as_str(), depths.reduce(f64::max)?))
+        })
+        .collect();
+    let &(farthest, depth) = parts.iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(format!(
+        "camera: {} of {} parts reach behind it and are cut there, {farthest} {depth:.3} m behind; move position back \
+         or, to keep the size, give height, which looks through from any distance",
+        parts.len(),
+        scene.shown.len()
+    ))
+}
+
 /// Like [`render`], with what [`Setup`] gives.
 pub fn render_through(
     tree: &PartTree,
@@ -271,6 +290,9 @@ pub fn render_through(
         matrix: camera.drawing(geometry.values().flat_map(|posed| posed.positions.iter().copied())),
     };
     let mut drawn = gpu::draw(tree, &scene, &view, options)?;
+    if camera.mirrored() {
+        drawn.mirror(size);
+    }
     let mut defaults = lit.fallbacks();
     if camera != given {
         defaults.push(format!(
@@ -289,6 +311,8 @@ pub fn render_through(
     }
     if pixels.iter().all(|&count| count == 0) && !scene.shown.is_empty() {
         losses.push(camera.missing(scene.shown.iter().flat_map(|part| part.points.iter().copied())));
+    } else {
+        losses.extend(behind(&scene, &camera));
     }
     let surfaces = pick::surfaces(&scene);
     let id: Vec<_> = drawn.id.iter().map(|id| id.map(u32::cast_signed)).collect();

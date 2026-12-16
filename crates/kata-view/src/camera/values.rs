@@ -1,5 +1,5 @@
 //! A camera as plain values, read from its matrices.
-use glam::DMat4;
+use glam::{DMat4, DVec2};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
@@ -7,14 +7,21 @@ use super::{Camera, RIGID};
 
 pub(super) type Rows = [[f64; 4]; 4];
 
-/// What a camera reads back as, and what it reads from.
+/// All that a camera is, in the fields that set it.
 #[derive(Clone, Debug, Serialize)]
 pub struct Values {
     pub view: Rows,
     pub projection: Rows,
     pub aspect: f64,
-    pub position: [f64; 3],
     pub look_at: Option<[f64; 3]>,
+    /// Written for a reader, and not read back.
+    pub derived: Derived,
+}
+
+/// What a camera's matrices mean.
+#[derive(Clone, Debug, Serialize)]
+pub struct Derived {
+    pub position: [f64; 3],
     /// Yaw and pitch of the side it looks from, in degrees.
     pub direction: [f64; 2],
     pub up: [f64; 3],
@@ -64,7 +71,7 @@ impl Camera {
         if !perspective && (self.projection.z_axis.x != 0. || self.projection.z_axis.y != 0.) {
             notes.push("the rays run oblique to direction: projection[0][2] or [1][2] is not 0".to_owned());
         }
-        if plane.determinant() < 0. {
+        if self.mirrored() {
             notes.push("the picture is mirrored".to_owned());
         }
         let stretch = plane.determinant().abs() / plane.row(1).length_squared() * self.aspect;
@@ -88,13 +95,29 @@ impl Camera {
             near = None;
             notes.push("the near plane lies behind the camera".to_owned());
         }
+        if self.projection.row(3).truncate().truncate() != DVec2::ZERO {
+            notes.push(
+                "the picture narrows toward one side though the rays are parallel, so height, near and far hold in its \
+                 middle"
+                    .to_owned(),
+            );
+        }
+        match self.look_at {
+            None => notes.push(
+                "no look_at is known, so orbit needs one and direction turns on the spot; give look_at, the point to \
+                 turn about"
+                    .to_owned(),
+            ),
+            Some(point) if !self.ahead(point) => notes.push(
+                "look_at is not straight ahead: orbit and direction turn about it, and a new position keeps direction; \
+                 replace(look_at=...) turns to it"
+                    .to_owned(),
+            ),
+            Some(_) => {}
+        }
         let front = self.matrix().row(2);
-        Values {
-            view: rows(self.view),
-            projection: rows(self.projection),
-            aspect: self.aspect,
+        let derived = Derived {
             position: self.eye().to_array(),
-            look_at: self.look_at.map(|point| point.to_array()),
             direction: [
                 flat.x.atan2(flat.z).to_degrees(),
                 toward.y.clamp(-1., 1.).asin().to_degrees(),
@@ -109,6 +132,13 @@ impl Camera {
             far,
             near_plane: (front / front.truncate().length()).to_array(),
             notes,
+        };
+        Values {
+            view: rows(self.view),
+            projection: rows(self.projection),
+            aspect: self.aspect,
+            look_at: self.look_at.map(|point| point.to_array()),
+            derived,
         }
     }
 }

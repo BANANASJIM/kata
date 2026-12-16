@@ -5,7 +5,7 @@ struct KataGeometry {
 
 @fragment
 fn kata_geometry(in: KataVarying, @builtin(primitive_index) face: u32) -> KataGeometry {
-    if !kata_picked(kata_base(kata_base_uv(in)).a) {
+    if !kata_between(in.world) || !kata_picked(kata_base(kata_base_uv(in)).a) {
         discard;
     }
     var out: KataGeometry;

@@ -1011,20 +1011,21 @@ struct Camera {
 impl From<kata_ops::Camera> for Camera {
     fn from(camera: kata_ops::Camera) -> Self {
         let values = camera.values();
+        let derived = values.derived;
         Self {
             inner: camera,
-            position: values.position,
+            position: derived.position,
             look_at: values.look_at,
-            direction: values.direction,
-            up: values.up,
-            fov: values.fov,
-            height: values.height,
-            offset: values.offset,
-            near: values.near,
-            far: values.far,
-            near_plane: values.near_plane,
+            direction: derived.direction,
+            up: derived.up,
+            fov: derived.fov,
+            height: derived.height,
+            offset: derived.offset,
+            near: derived.near,
+            far: derived.far,
+            near_plane: derived.near_plane,
             aspect: values.aspect,
-            notes: values.notes,
+            notes: derived.notes,
         }
     }
 }
@@ -1051,6 +1052,13 @@ impl Camera {
         let fields = fields.map_or_else(|| Ok(json!({})), |fields| from_python(fields, "camera"))?;
         let changed = self.inner.replace(&fields).map_err(|cause| error(cause.into()))?;
         Ok(changed.into())
+    }
+
+    /// What the camera is, as JSON values to keep, change and pass wherever a camera goes.
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let fields = to_python(py, &self.inner)?;
+        fields.del_item("derived")?;
+        Ok(fields)
     }
 
     fn __eq__(&self, other: &Self) -> bool {

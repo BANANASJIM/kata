@@ -96,10 +96,11 @@ impl Orbit {
     pub(super) fn register(&self, cells: &[Cell], recipes: &mut [Recipe]) -> Result<(), Error> {
         let standard = anatomy_standard(None)?;
         for (cell, recipe) in cells.iter().zip(recipes) {
-            if recipe.camera.is_some() {
+            if recipe.camera.is_some_and(|camera| camera.turns_about().is_some()) {
                 continue;
             }
-            if let Target::Point { at, radius } = recipe.target {
+            if let (None, Target::Point { at, radius }) = (&recipe.camera, &recipe.target) {
+                let (at, radius) = (*at, *radius);
                 require(
                     Vec3::from(at).is_finite() && radius.is_finite() && radius > 0.,
                     "give a finite target.point.at and positive radius",
@@ -109,11 +110,15 @@ impl Orbit {
             let report = extract(cell.tree, "head", None, &kata_anatomy::Hints::default(), &standard);
             let Some(scale) = report.as_ref().ok().and_then(|r| r.scale.known()) else {
                 return Err(Error::Input(format!(
-                    "cannot register head for {}: check anatomy on head.face or give a recipe with target.point (at and radius)",
+                    "cannot register head for {}: check anatomy on head.face, or give a recipe with target.point (at and radius) or a camera with look_at",
                     cell.label
                 )));
             };
             let at = Vec3::from(scale.origin.map(|x| x as f32)) + Vec3::from(self.center) * scale.e as f32;
+            if let Some(camera) = &mut recipe.camera {
+                *camera = camera.about(at.as_dvec3());
+                continue;
+            }
             recipe.frame(Target::Point {
                 at: at.to_array(),
                 radius: self.radius * scale.e as f32,

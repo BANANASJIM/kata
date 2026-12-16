@@ -81,7 +81,7 @@ fn close(actual: [u8; 4], expected: [u8; 4]) {
 #[test]
 fn the_orthographic_camera_frames_the_box_and_sits_in_front_of_it() {
     let camera = draw(None, RECIPE, OPTIONS).camera;
-    let values = camera.values();
+    let values = camera.values().derived;
     assert_eq!((values.height, values.fov), (Some(2.0), None));
     assert_eq!(
         camera.basis().map(|axis| axis.to_array()),
@@ -95,7 +95,7 @@ fn the_orthographic_camera_frames_the_box_and_sits_in_front_of_it() {
 fn the_perspective_camera_backs_off_until_the_box_fits() {
     let perspective = RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 20}}"#);
     let camera = draw(None, &perspective, OPTIONS).camera;
-    assert!((camera.values().fov.expect("an angle") - 20.0).abs() < 1e-6);
+    assert!((camera.values().derived.fov.expect("an angle") - 20.0).abs() < 1e-6);
     let away = 10f64.to_radians().tan().recip();
     assert!((camera.eye().z - away).abs() < 1e-6, "{}", camera.eye());
 }

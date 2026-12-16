@@ -46,6 +46,7 @@ pub(super) struct KataHost {
     up: [f32; 4],
     viewport: [f32; 4],
     crown: [f32; 4],
+    planes: [[f32; 4]; 2],
 }
 
 impl KataHost {
@@ -78,6 +79,7 @@ impl KataHost {
             up: xyz(up, 0.0),
             viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
             crown,
+            planes: camera.planes().map(|plane| plane.to_array()),
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Placing a camera: from an eye toward a point, or round what it should hold.
-use glam::{DMat3, DMat4, DQuat, DVec3, DVec4};
+use glam::dcamera::rh::proj::directx;
+use glam::dcamera::rh::view::look_to_mat4;
+use glam::{DMat4, DQuat, DVec3};
 
 use super::{Camera, SINGULAR, bad, positive};
 use crate::Error;
@@ -38,13 +40,6 @@ impl Lens {
             }
         }
     }
-}
-
-pub(super) fn placed(eye: DVec3, forward: DVec3, up: DVec3) -> DMat4 {
-    let right = forward.cross(up).normalize();
-    let up = right.cross(forward);
-    let turn = DMat3::from_cols(right, up, -forward).transpose();
-    DMat4::from_mat3_translation(turn, -(turn * eye))
 }
 
 /// The up that keeps the horizon level. Looking straight down or up it stays as it was, or is that of the pole.
@@ -87,30 +82,19 @@ pub(super) fn direction(given: &[f64]) -> Result<(DVec3, Option<DVec3>), Error> 
 
 impl Camera {
     pub(super) fn perspective(view: DMat4, fov: f64, aspect: f64) -> Self {
-        let up = (fov.to_radians() * 0.5).tan().recip();
         Self {
             view,
-            projection: DMat4::from_cols(
-                DVec4::X * (up / aspect),
-                DVec4::Y * up,
-                DVec4::new(0., 0., -1., -1.),
-                DVec4::Z * -NEAR,
-            ),
+            projection: directx::perspective_infinite(fov.to_radians(), aspect, NEAR),
             aspect,
             look_at: None,
         }
     }
 
     fn orthographic(view: DMat4, height: f64, aspect: f64) -> Self {
-        let up = 2. / height;
+        let [across, up] = [height * aspect * 0.5, height * 0.5];
         Self {
             view,
-            projection: DMat4::from_cols(
-                DVec4::X * (up / aspect),
-                DVec4::Y * up,
-                DVec4::Z * -0.5 / REACH,
-                DVec4::new(0., 0., 0.5, 1.),
-            ),
+            projection: directx::orthographic(-across, across, -up, up, -REACH, REACH),
             aspect,
             look_at: None,
         }
@@ -126,7 +110,7 @@ impl Camera {
                  [0, 1, 0] from the side or [0, 0, -1] from above",
             );
         };
-        let view = placed(eye, forward, up);
+        let view = look_to_mat4(eye, forward, up);
         Ok(Self {
             look_at: Some(point),
             ..lens.camera(view, aspect)?

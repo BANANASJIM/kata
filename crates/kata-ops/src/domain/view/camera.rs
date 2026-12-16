@@ -17,20 +17,29 @@ const MATRIX: Ty = Ty::Array("float64", &["4", "4"]);
 pub(super) const CAMERA: OpSpec = op(
     "camera",
     "A camera set by values, by matrices, or by matrices with values over them. Every function that looks at a \
-     character takes it. All of it reads back as attributes of the same names: matrices as arrays, None for what its \
-     matrices do not have, with the reason in notes; near_plane is the near plane as [a, b, c, d] in the world. \
+     character takes it. Its matrices are the camera, and all else is read from them, under the same names: None for \
+     what they do not have, with the reason in notes; near_plane is the near plane as [a, b, c, d] in the world. In \
+     JSON a camera is view, projection, aspect and look_at; what those mean stands under derived, which is not read \
+     back. \
      camera.replace(field=value, ...) takes the same fields, changes those and keeps the rest. A render's camera is \
      the exact one of that picture. World axes are right-handed, +Y up, in meters. The camera looks along the -Z of its \
      view. Matrices multiply column vectors, [x, y, z, w] = projection @ view @ [point, 1], and clip space runs -1..1 \
      right and up, and 0 at the near plane to 1 at the far one. Any invertible matrix draws, picks and measures right; \
      one that also scales, or gives only the product, is split into a rigid view and a projection with the same product",
     &[
-        param("position", "where the camera is; replace keeps it looking at look_at")
+        param(
+            "position",
+            "where the camera is; replace keeps it looking at what it looks at",
+        )
             .of(POINT)
             .unit("m")
             .optional()
             .keyword(),
-        param("look_at", "the point to look at, which orbit and direction also turn about")
+        param(
+            "look_at",
+            "the point to look at, which comes to the middle of the picture and which orbit and direction turn about. \
+             With view or matrix it only says what to turn about",
+        )
             .of(POINT)
             .unit("m")
             .optional()
@@ -38,7 +47,7 @@ pub(super) const CAMERA: OpSpec = op(
         param(
             "direction",
             "the side to look from, as [yaw, pitch] like frame or [x, y, z] toward the camera; without position the \
-             camera moves round look_at",
+             camera moves round look_at, or turns on the spot when it has none",
         )
         .of(SIDE)
         .unit("degrees")

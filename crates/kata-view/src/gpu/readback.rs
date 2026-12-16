@@ -12,6 +12,16 @@ pub struct Drawn {
     pub linear: Vec<[f32; 4]>,
 }
 
+impl Drawn {
+    /// Swap left and right. A mirrored camera is drawn the other way round, so that every face keeps its front.
+    pub fn mirror(&mut self, [width, _]: [u32; 2]) {
+        let width = width as usize;
+        self.id.chunks_exact_mut(width).for_each(<[_]>::reverse);
+        self.surface.chunks_exact_mut(width).for_each(<[_]>::reverse);
+        self.linear.chunks_exact_mut(width).for_each(<[_]>::reverse);
+    }
+}
+
 pub(super) fn read_images(
     context: &Context,
     mut encoder: wgpu::CommandEncoder,

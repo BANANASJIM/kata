@@ -78,6 +78,7 @@ WIDE = SIZE[0] / SIZE[1]
 LENS = perspective(40, WIDE, 0.05, 20)
 FLAT = orthographic(1.6, WIDE, -5, 5)
 FRONT = LENS @ VIEW
+NARROW = edited(FLAT, (3, 0, 0.3), (3, 1, -0.2))
 KINDS: dict[str, dict[str, Any]] = {
     "perspective": {"view": VIEW, "projection": LENS},
     "orthographic": {"view": VIEW, "projection": FLAT},
@@ -89,6 +90,11 @@ KINDS: dict[str, dict[str, Any]] = {
         "projection": edited(LENS, (2, 0, 0.3), (2, 1, -0.2), (2, 2, -1), (2, 3, -2.1)),
     },
     "oblique rays": {"view": VIEW, "projection": edited(FLAT, (0, 2, 0.3), (1, 2, 0.2))},
+    "oblique rays that end at the near plane": {
+        "view": VIEW,
+        "projection": edited(FLAT, (0, 2, 0.8), (0, 3, 1.9), (2, 0, -0.2)),
+        "aspect": WIDE,
+    },
     "stretched": {"view": VIEW, "projection": edited(LENS, (0, 0, 1.0)), "aspect": WIDE},
     "mirrored": {"view": VIEW, "projection": edited(LENS, (0, 0, -LENS[0, 0]))},
     "without far": {"view": VIEW, "projection": edited(LENS, (2, 2, -1), (2, 3, -0.05))},
@@ -99,9 +105,16 @@ KINDS: dict[str, dict[str, Any]] = {
     "product": {"matrix": FRONT},
     "orthographic product": {"matrix": -3 * FLAT @ VIEW},
     "scaled view": {"view": np.diag([2, 2, 2, 1]) @ VIEW, "projection": LENS},
+    "tilted near plane from afar": {
+        "view": look([90, 70, 220], POINT),
+        "projection": edited(perspective(0.4, WIDE, 0.05, 1e9), (2, 0, 0.3), (2, 1, -0.2)),
+    },
+    "parallel rays that narrow": {"view": VIEW, "projection": NARROW},
+    "product of parallel rays that narrow": {"matrix": NARROW @ VIEW},
 }
 # What a given matrix means, where that is not the product of the given two.
 MEANT = {"gl": FRONT, "reversed": FRONT, "product": FRONT, "orthographic product": FLAT @ VIEW}
+MEANT["product of parallel rays that narrow"] = NARROW @ VIEW
 
 
 def cast(character: kata.Character, matrix: Floats) -> tuple[Floats, NDArray[np.int64], NDArray[np.bool]]:
@@ -201,7 +214,8 @@ def test_values_read_back_and_one_change_keeps_the_rest() -> None:
         changed = camera.replace(**{name: value})
         assert getattr(changed, name) == pytest.approx(value), name
         for other in kept:
-            if other != name:
+            # What it is to look at comes to the middle.
+            if other != name and (name, other) != ("look_at", "offset"):
                 assert getattr(changed, other) == pytest.approx(getattr(camera, other)), (name, other)
         x, y, _, w = changed.matrix @ [*(changed.look_at or []), 1]
         assert (x / w, y / w) == pytest.approx(tuple(changed.offset))
@@ -229,6 +243,89 @@ def test_matrices_read_back_as_given_and_hand_edits_stay() -> None:
     assert np.linalg.norm(plane[:3]) == pytest.approx(1)
     on = np.linalg.inv(skewed.matrix) @ [0.2, -0.4, 0, 1]
     assert plane @ (on / on[3]) == pytest.approx(0, abs=1e-9)
+
+
+def test_a_saved_camera_is_its_matrices_and_every_edit_of_them_counts(stack: kata.Character) -> None:
+    for given in KINDS.values():
+        camera = kata.camera(**given)
+        image = kata.render(stack, camera, size=SIZE)
+        saved = json.loads(json.dumps(image.summary["camera"]))
+        assert kata.render(stack, saved, size=SIZE).camera == image.camera
+        assert kata.camera(**image.camera.to_dict()) == image.camera
+    camera = kata.camera(position=EYE, look_at=POINT, fov=40, aspect=WIDE, near=0.1)
+    saved = kata.render(stack, camera, size=SIZE).summary["camera"]
+    for name, row, column, value in (
+        ("projection", 0, 2, 0.3), ("projection", 1, 1, 1.5), ("projection", 0, 1, 0.4), ("view", 0, 3, -0.4),
+        ("view", 2, 3, -3.0),
+    ):  # fmt: skip
+        changed = json.loads(json.dumps(saved))
+        changed[name][row][column] = value
+        image = kata.render(stack, changed, size=SIZE)
+        np.testing.assert_array_equal(image.camera.view, changed["view"])
+        np.testing.assert_array_equal(image.camera.projection, changed["projection"])
+        assert (image.channels["id"] != kata.render(stack, saved, size=SIZE).channels["id"]).any()
+    assert kata.render(stack, {**saved, "fov": 20}, size=SIZE).camera.fov == pytest.approx(20)
+    with pytest.raises(kata.KataError, match="no field zoom"):
+        kata.render(stack, {**saved, "zoom": 2}, size=SIZE)
+
+
+def test_a_camera_from_matrices_turns_about_a_point_and_says_when_it_has_none() -> None:
+    camera = kata.camera(position=EYE, look_at=POINT)
+    cropped = camera.replace(crop=[0.5, 0, 0.5, 0.5])
+    target = [0.2, 0.9, 0.1]
+    assert cropped.replace(look_at=target).offset == pytest.approx([0, 0])
+    assert cropped.replace(look_at=target, offset=[0.1, 0.2]).offset == pytest.approx([0.1, 0.2])
+    side = look([2, 1.2, 0.4], [0.3, 1.1, 0.2])
+    turned = camera.replace(view=side)
+    np.testing.assert_array_equal(turned.view, side)
+    assert turned.look_at == POINT
+    assert any("not straight ahead" in note for note in turned.notes)
+    np.testing.assert_allclose(turned.replace(position=[1, 1, 1]).view[:3, :3], side[:3, :3], atol=1e-12)
+    bare = kata.camera(view=side)
+    assert any("give look_at" in note for note in bare.notes)
+    with pytest.raises(kata.KataError, match="give look_at"):
+        bare.replace(orbit=[30, 0])
+    for start in (turned, bare.replace(view=side, look_at=POINT)):
+        around = start.replace(orbit=[30, 0])
+        for moved in (around, start.replace(direction=around.direction)):
+            seen = [each.view @ [*POINT, 1] for each in (start, moved)]
+            np.testing.assert_allclose(seen[1], seen[0], atol=1e-9)
+        assert around.direction[0] - start.direction[0] == pytest.approx(30)
+
+
+def test_a_mirrored_picture_is_the_mirror_image(stack: kata.Character) -> None:
+    toon = {
+        "channels": {"shade": {"value": [0.3, 0.2, 0.5]}, "outline.color": {"value": [0, 0, 0]}},
+        "outline": {"mode": "hull", "width": 8, "unit": "world_mm"},
+    }
+    inked = stack.with_material("ink", {"toon": toon, "doubleSided": True})
+    for path in stack.parts():
+        inked = inked.with_part(path, stack.part(path).replace(material="ink"))
+    inked = inked.with_part("head.face", inked.part("chest")).without_part("chest")
+    for kind in ("perspective", "off centre", "orthographic"):
+        camera = kata.camera(**KINDS[kind])
+        mirrored = camera.replace(projection=np.diag([-1, 1, 1, 1]) @ camera.projection)
+        assert "the picture is mirrored" in mirrored.notes
+        for recipe in ({}, {"shading": "hybrid", "msaa": True}):
+            plain, other = (kata.render(inked, {"camera": each, **recipe}, size=SIZE) for each in (camera, mirrored))
+            for name, channel in plain.channels.items():
+                np.testing.assert_array_equal(other.channels[name], channel[:, ::-1], err_msg=name)
+
+
+def test_an_outline_moved_back_stays_at_the_farthest_edge(stack: kata.Character) -> None:
+    def ink(recess: float, camera: kata.Camera) -> int:
+        channels = {"outline.color": {"value": [0, 0, 0]}, "outline.recess": {"value": recess}}
+        toon = {"channels": channels, "outline": {"mode": "hull", "width": 20, "unit": "world_mm"}}
+        inked = kata.Character().with_material("ink", {"toon": toon})
+        inked = inked.with_part("body", stack.part("body").replace(material="ink"))
+        image = kata.render(inked, camera, size=(128, 128))
+        outside = image.channels["id"][..., 0] < 0
+        return int((image.channels["color"][outside][:, :3].sum(-1) < 30).sum())
+
+    for direction in ([0, 0], [40, 10]):
+        for fov in (None, 30):
+            camera = kata.frame(stack, direction, part="body", fov=fov)
+            assert ink(0, camera) == ink(3, camera) > 200
 
 
 def test_orbit_and_crop_go_on_from_a_camera(stack: kata.Character) -> None:
@@ -291,6 +388,7 @@ def test_a_picture_is_a_camera_and_saves_in_one_call(stack: kata.Character, tmp_
         ({"view": VIEW, "projection": edited(LENS, (2, 2, 1), (2, 3, 0))}, "near equals far"),
         ({"view": VIEW, "projection": edited(LENS, (1, 1, 0))}, "y row 1 is empty"),
         ({"view": VIEW, "projection": REVERSED @ LENS}, 'clip="reversed"'),
+        ({"view": VIEW, "projection": edited(FLAT, (3, 0, 1), (3, 3, 0), (0, 3, 0.5), (0, 0, 0))}, "at infinity"),
         ({"view": VIEW, "fov": 180}, "between 0 and 180"),
         ({"view": VIEW, "near": -1}, "above 0"),
         ({"view": VIEW, "near": 2, "far": 1}, "far above near"),
@@ -317,6 +415,20 @@ def test_an_empty_picture_says_where_the_model_is_and_how_to_see_it(stack: kata.
         assert (kata.render(stack, camera, size=SIZE).channels["id"][..., 0] >= 0).any()
 
 
+def test_what_lies_behind_a_perspective_camera_is_said(stack: kata.Character) -> None:
+    def said(camera: kata.Camera) -> list[str]:
+        losses: list[str] = kata.render(stack, camera, size=SIZE).summary["losses"]
+        return [loss for loss in losses if loss.startswith("camera: ")]
+
+    near = kata.camera(position=[0, 1.1, 0.4], look_at=[0, 1.1, 0])
+    (loss,) = said(near)
+    assert "1 of 4 parts" in loss
+    assert "sleeve" in loss
+    assert "0.100 m behind" in loss
+    assert said(near.replace(position=[0, 1.1, 0.6])) == []
+    assert said(near.replace(height=1)) == []
+
+
 def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Character, tmp_path: Path) -> None:
     camera = kata.camera(view=VIEW, projection=edited(LENS, (0, 2, 0.4)), look_at=None)
     drawn = kata.render(stack, camera, size=SIZE)
@@ -340,6 +452,12 @@ def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Charact
     turned = tmp_path / "turned.png"
     table = {"turntable": {"frames": 1, "start": 70}}
     kata.render_video(stack, table, turned, size=SIZE, recipe=turning, label=False)
-    for file, seen in (still, camera), (turned, turning.replace(orbit=[70, 0])):
+    loose = tmp_path / "loose.png"
+    kata.render_video(stack, table, loose, size=SIZE, recipe=camera, label=False)
+    ends = np.concatenate([stack.part(path).positions for path in stack.parts()])
+    middle = kata.camera(view=VIEW, projection=camera.projection, look_at=(ends.min(0) + ends.max(0)) / 2)
+    for file, seen in (
+        (still, camera), (turned, turning.replace(orbit=[70, 0])), (loose, middle.replace(orbit=[70, 0])),
+    ):  # fmt: skip
         tile = kata.render(stack, seen, size=SIZE).channels["color"][..., :3]
         np.testing.assert_array_equal(pixels(file, SIZE), tile)

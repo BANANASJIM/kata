@@ -13,6 +13,7 @@ struct KataHost {
     up: vec4<f32>,
     viewport: vec4<f32>,
     crown: vec4<f32>,
+    planes: array<vec4<f32>, 2>,
 }
 
 struct KataMaterial {
@@ -88,6 +89,12 @@ fn kata_base_uv(v: KataVarying) -> vec2<f32> {
 
 fn kata_base(uv: vec2<f32>) -> vec4<f32> {
     return kata_material.base * textureSampleLevel(kata_base_texture, kata_base_sampler, kata_uv(uv, kata_material.uv,kata_material.transform), 0.0);
+}
+
+// Whether a point lies beyond the near plane and before the far one.
+fn kata_between(world: vec3<f32>) -> bool {
+    let point = vec4<f32>(world, 1.0);
+    return dot(kata_host.planes[0], point) >= 0.0 && dot(kata_host.planes[1], point) >= 0.0;
 }
 
 // Whether the geometry pass sees a texel: a mask by its cutoff, a blend by the pick opacity.
