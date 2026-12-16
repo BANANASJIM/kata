@@ -94,6 +94,7 @@ def test_a_small_gap_beside_a_large_one_stays_its_own() -> None:
 
     report = sweep(torn(), poses, views=views, intended=[large["mark"]])
     assert ([hole["mark"] for hole in report["hole"]], report["intended"]) == ([small["mark"]], {"hole": 1})
+    assert sweep(sound, poses, views=views, intended=[{**large["mark"], "ends_px": large["ends_px"] - 10}])["hole"]
 
 
 def test_a_small_gap_is_not_taken_for_a_large_one_of_another_state() -> None:
@@ -110,6 +111,24 @@ def test_a_small_gap_is_not_taken_for_a_large_one_of_another_state() -> None:
     assert sorted((hole["poses"], round(hole["area_mm2"], -2)) for hole in holes) == [
         ([["tear"]], 100),
         ([["window"]], 1600),
+    ]
+
+
+def test_a_gap_that_a_state_widens_shows_both_ways() -> None:
+    """A slit of 8 cm whose lids leave only its middle open. The narrow gap lies on the edge of the wide one."""
+    points, faces = sheet(0.1)
+    x, y = np.abs(points[faces].mean(1)[:, :2] - [0.005, 0.005]).T
+    character = kata.Character().with_part("wall", kata.Part(points, faces[~((x < 0.005) & (y < 0.045))]))
+    for name, side in (("above", 1), ("below", -1)):
+        corners, quads = sheet(0.02, -0.001)
+        corners = corners + np.array([0.005, 0.005 + side * 0.025, 0])
+        lid = kata.Part(corners, quads, morphs={"go": kata.Morph(np.array([0.06, 0, -0.01]) - corners)})
+        character = character.with_part(f"lid.{name}", lid)
+    binds = [{"part": f"lid.{name}", "morph": "go", "weight": 1} for name in ("above", "below")]
+    holes = sweep(character, [{"name": "shut"}, {"name": "open", "morphs": binds}])["hole"]
+    assert sorted((hole["area_mm2"], hole["poses"]) for hole in holes) == [
+        (pytest.approx(100, rel=0.05), [["shut"]]),
+        (pytest.approx(900, rel=0.05), [["open"]]),
     ]
 
 
@@ -272,12 +291,13 @@ def test_the_report_names_the_sides_nobody_looked_at() -> None:
     assert sweep(window(), poses, views=around)["not_seen_from"] == []
 
 
-def test_an_interrupt_stops_a_long_sweep() -> None:
+@pytest.mark.parametrize("more", [{}, {"at": [0, 0, 0], "radius": 0.1}])
+def test_an_interrupt_stops_a_long_sweep(more: dict[str, Any]) -> None:
     poses = [{"name": str(i)} for i in range(2000)]
     timer = threading.Timer(0.5, signal.raise_signal, [signal.SIGINT])
     timer.start()
     with pytest.raises(KeyboardInterrupt):
-        kata.pose_sweep(window(), [poses], size=PIXELS)
+        kata.pose_sweep(window(), [poses], size=PIXELS, **more)
 
 
 def test_the_back_of_a_face_shows_and_culled_ones_come_first() -> None:

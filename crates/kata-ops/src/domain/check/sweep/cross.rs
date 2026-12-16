@@ -71,7 +71,7 @@ impl Pairs {
                 );
                 places(first, second, &hits.crossing)
                     .into_iter()
-                    .filter(|place| place.depth > self.touch && within(place.at))
+                    .filter(|place| within(place.at))
                     .map(move |place| {
                         let on =
                             |part, faces: &BTreeSet<u32>| faces.iter().map(|&face| (part, face)).collect::<Vec<_>>();

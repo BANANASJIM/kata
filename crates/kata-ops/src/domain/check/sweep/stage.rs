@@ -156,7 +156,9 @@ impl<'a> Stage<'a> {
             size: Some([1, 1]),
             ..self.overrides.clone()
         };
-        for state in 0..self.count() {
+        // Fixed targets need no look at the states.
+        let states = if targets.is_empty() { 0 } else { self.count() };
+        for state in 0..states {
             crate::proceed()?;
             let posed = self.posed(state)?;
             for (_, recipe, corners) in &mut targets {
