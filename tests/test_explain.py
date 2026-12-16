@@ -6,7 +6,6 @@ import numpy as np
 import pytest
 
 import kata
-from kata import eyes
 from tests.conftest import sample
 from tests.synthetic import face
 from tests.test_garment import gathered
@@ -279,13 +278,12 @@ def test_garment_and_sheet_sources() -> None:
 
 
 def test_eye_layers_and_local_controls() -> None:
-    ch = eyes.build(face())
+    ch = kata.eye_layers(face()).value
     r = kata.render(ch, "front", part="eye.iris", isolate=True, size=(200, 100))
     groups = kata.explain(r, behind=0)["groups"]
-    assert {g["sample"]["handles"]["layer"] for g in groups} == {"eye.L.iris", "eye.R.iris"}
+    assert [g["sample"]["regions"] for g in groups] == [["eye.L.iris"], ["eye.R.iris"]]
     hit = groups[0]["sample"]
-    assert hit["handles"]["design"]["iris_width"] == pytest.approx(eyes.Design().iris_width)
-    assert hit["handles"]["group"] == "optics"
+    assert hit["recipe"] == ["eye_layers"]
     assert hit["landmarks"]
     up = next(probe for probe in hit["deform"] if "eye_height" in probe["controls"])
     assert up["delta_px"][1] < 0
