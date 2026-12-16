@@ -8,6 +8,7 @@ pub mod muscle;
 pub mod nearest;
 mod openings;
 pub mod probes;
+pub mod proportion;
 pub mod rays;
 pub mod registration;
 pub mod response;

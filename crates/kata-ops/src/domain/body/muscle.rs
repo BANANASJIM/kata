@@ -1,7 +1,11 @@
+mod attach;
+use crate::core::connections;
 use crate::recipe::edit::rows_by_id;
-use crate::recipe::replay::{self, Ran, Replay};
+use crate::recipe::replay::{Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
+pub use attach::{ATTACH, ATTACH_REPLAY, run_attach};
+use kata_anatomy::muscle::connections as bindings;
 use kata_anatomy::muscle::{Binding, Profile, Shape};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
@@ -11,7 +15,7 @@ pub const SPEC: OpSpec = op(
     "Shape one rest muscle. Each patch follows its named bone triangle and rotated local offset. \
      receipt.muscle gives per-end point_ids, center_m and offset_m (median, p95, max at binding), \
      width_axis, depth_axis, peak_move_m and signed volume_ratio (null on open meshes). \
-     Inspect collisions separately. Bind once per muscle. Keep both selections fixed. To change only width, revise \
+     Inspect collisions separately. Bind once. Use connections and edit_connection to change links. To change only width, revise \
      the saved step with {'shape': {'width_scale': scale}}. Replay notes give the updated measurements.",
     &[
         CHARACTER,
@@ -49,9 +53,9 @@ pub const PROFILE: OpSpec = op(
             "Supply long_axis and width_axis as XYZ directions. Width projects perpendicular to the long axis. \
              Depth runs along long_axis cross width. Supply fixed as distinct stable IDs from \
              character.part(path).point_ids, or [] to protect only the ends. Each shell scales around its fitted \
-             centre line, tapering to zero at the axial extremes and fixed points. Use a mesh without morphs \
+             centre line, tapering to zero at axial extremes and spatially around fixed points. Use a mesh without morphs \
              with at least one free interior point. Optional width_scale and depth_scale are positive midsection \
-             multipliers (both default 1). guide_m moves the middle by XYZ metres (default zero)."
+             multipliers of local offsets, not overall extents (both default 1). guide_m moves the middle by XYZ metres (default zero)."
         ).of(Ty::Object("MuscleProfile")).defaults(Shape::defaults),
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
@@ -78,24 +82,44 @@ fn rebuild_profile(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<
     })
 }
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| {
-    let mut paths = replay::named(step, "/shape/origin/bone");
-    paths.extend(replay::named(step, "/shape/insertion/bone"));
-    paths
-});
+const ADAPTER: connections::Adapter = connections::Adapter {
+    load: bindings::load,
+    release: bindings::release,
+};
+
+pub const REPLAY: Replay = Replay {
+    connections: Some(ADAPTER),
+    ..Replay::new(SPEC.name, rebuild).reads(|step| {
+        if step.stash.is_object() {
+            return connections::reads(step);
+        }
+        let mut paths = crate::recipe::replay::named(step, "/shape/origin/bone");
+        paths.extend(crate::recipe::replay::named(step, "/shape/insertion/bone"));
+        paths
+    })
+};
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step.params.as_object().and_then(|p| p.keys().find(|k| *k != "shape")) {
+    if let Some(name) = step
+        .params
+        .as_object()
+        .and_then(|p| p.keys().find(|k| *k != "shape" && *k != "connections"))
+    {
         return Err(input(format!(
             "unknown muscle_shape parameter {name}; revise controls under shape"
         )));
     }
     let shape: Shape = typed("shape", &step.params["shape"])?;
-    let bindings = typed("muscle bindings", &step.stash)?;
-    let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
-    let (mesh, notes) = shape
-        .edit(&tree.parts[path], bones, &bindings, &rows_by_id(&tree.parts[path]))
-        .map_err(input)?;
+    let source = &tree.parts[path];
+    let rows = rows_by_id(source);
+    let (mesh, notes) = if let Some(saved) = connections::resolved(step)? {
+        bindings::shape(&saved, &shape, source, &rows, |s| connections::support(tree, path, s))
+    } else {
+        let bindings = typed("muscle bindings", &step.stash)?;
+        let bones = [part(tree, &shape.origin.bone)?, part(tree, &shape.insertion.bone)?];
+        shape.edit(source, bones, &bindings, &rows)
+    }
+    .map_err(input)?;
     Ok(Ran {
         mesh,
         notes,
@@ -106,6 +130,12 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
     let mesh = part(tree, path)?;
     for (i, step) in mesh.recipe.iter().enumerate() {
+        if step.op == ATTACH.name {
+            return Err(input(format!(
+                "{path} already has {}. Use kata.edit_connection to edit its connections. Shape the muscle before binding.",
+                step.op
+            )));
+        }
         let name = if step.op == SPEC.name {
             "shape"
         } else if step.op == PROFILE.name {
@@ -138,6 +168,13 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
     let path = args.str("path")?;
     let key = parse(path)?;
     let mesh = unshaped(tree, path)?;
+    if let Some(step) = mesh.step(connections::EDIT.name)
+        && step.params["connections"] != json!([])
+    {
+        return Err(input(
+            "Use kata.edit_connection to release the current connections before binding new ends.",
+        ));
+    }
     let raw: Value = args.json("shape")?;
     let shape: Shape = typed("shape", &raw)?;
     let mut bindings = Vec::new();

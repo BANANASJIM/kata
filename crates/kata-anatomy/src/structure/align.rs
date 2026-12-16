@@ -56,7 +56,7 @@ pub struct Body {
     pub passes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Transform {
     source: [[f64; 3]; 3],
     start: [f64; 3],
@@ -74,9 +74,29 @@ pub struct Transform {
 impl Transform {
     #[must_use]
     pub fn apply(&self, point: DVec3) -> DVec3 {
+        self.apply_section(point, |_| [1.; 2])
+    }
+
+    pub(crate) fn roll(&mut self, radians: f64) {
+        let target = DMat3::from_cols_array_2d(&self.target);
+        self.target = (target * DMat3::from_rotation_x(radians)).to_cols_array_2d();
+    }
+
+    pub(crate) fn apply_section(&self, point: DVec3, section: impl FnOnce(f64) -> [f64; 2]) -> DVec3 {
         let source = DMat3::from_cols_array_2d(&self.source);
         let mut local = source.transpose() * (point - DVec3::from(self.start));
         let axial = local.x;
+        let [width, depth] = section(axial / self.length);
+        // Pure profile edits leave all untouched stations bit-identical.
+        #[allow(clippy::float_cmp)]
+        if self.source == self.target
+            && self.start == self.end
+            && [self.length, self.size, self.twist] == [self.reach, 1., 0.]
+        {
+            return point + source * DVec3::new(0., local.y * (depth - 1.), local.z * (width - 1.));
+        }
+        local.y *= depth;
+        local.z *= width;
         local *= self.size;
         if let Some(fraction) = self.ends {
             let cap = fraction * self.length;
@@ -159,17 +179,23 @@ pub fn landmark(landmarks: &Landmarks, name: &str) -> Result<DVec3, Error> {
     point(landmarks, name)
 }
 
+fn transverse(axis: DVec3, direction: DVec3) -> Option<DVec3> {
+    // A vanishing squared sine loses the frame to rounding. Cross twice to re-orthogonalize.
+    let normal = axis.cross(direction.try_normalize()?);
+    (normal.length_squared() > f64::EPSILON).then(|| normal.normalize().cross(axis))
+}
+
 fn frame(landmarks: &Landmarks, segment: &Segment) -> Result<(DVec3, DMat3, f64), Error> {
     let start = point(landmarks, &segment.axis[0])?;
     let along = point(landmarks, &segment.axis[1])? - start;
-    let e1 = along.normalize();
+    let e1 = along
+        .try_normalize()
+        .ok_or_else(|| Error(format!("segment {}: give distinct axis landmarks", segment.name)))?;
     let side = match &segment.side {
         Side::Direction(d) => DVec3::from(*d),
         Side::Pair([a, b]) => point(landmarks, a)? - point(landmarks, b)?,
     };
-    let e2 = side
-        .reject_from_normalized(e1)
-        .try_normalize()
+    let e2 = transverse(e1, side)
         .ok_or_else(|| Error(format!("segment {}: its side is parallel to its axis", segment.name)))?;
     Ok((start, DMat3::from_cols(e1, e2, e1.cross(e2)), along.length()))
 }
@@ -189,11 +215,17 @@ pub fn segment_transform(
     let long = segment.kind == Kind::Long;
     let size = if long { body.unwrap_or(ratio) } else { ratio };
     let twist = if let Some([a, b]) = &segment.twist {
-        let mapped = rt * rs.transpose() * (point(source, a)? - point(source, b)?);
-        let wanted = point(target, a)? - point(target, b)?;
-        let e1 = rt.x_axis;
-        let (u, v) = (mapped.reject_from_normalized(e1), wanted.reject_from_normalized(e1));
-        u.cross(v).dot(e1).atan2(u.dot(v))
+        let direction = |axis, marks| {
+            transverse(axis, point(marks, a)? - point(marks, b)?).ok_or_else(|| {
+                Error(format!(
+                    "segment {}: twist landmarks must span a transverse direction in both source and target",
+                    segment.name
+                ))
+            })
+        };
+        let u = rt * rs.transpose() * direction(rs.x_axis, source)?;
+        let v = direction(rt.x_axis, target)?;
+        u.cross(v).dot(rt.x_axis).atan2(u.dot(v))
     } else {
         0.0
     };

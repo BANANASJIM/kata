@@ -108,10 +108,10 @@ pub const WITH_PART: OpSpec = op(
 
 pub const WITHOUT_PART: OpSpec = op(
     "without_part",
-    "Return a new character without this part; expression binds to it go, and an expression left with no binds \
-     goes too",
+    "Remove this part and expression binds to it, dropping expressions left without binds. \
+     Connections to the removed support pause until you retarget, resume or detach them.",
     &[PATH],
-    &["<path>/*", "mapping/expressions.*"],
+    &["<path>/*", "mapping/expressions.*", "<dependent parts>/recipe"],
 )
 .returns(CHARACTER_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -364,14 +364,15 @@ pub fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result
 pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     part(tree, path)?;
     let path = parse(path)?;
-    let mut tree = tree.clone();
-    tree.parts.remove(&path);
-    tree.mapping.expressions.retain(|_, binds| {
+    let mut result = tree.clone();
+    super::connections::before_removal(tree, &path, &mut result);
+    result.parts.remove(&path);
+    result.mapping.expressions.retain(|_, binds| {
         let before = binds.len();
         binds.retain(|bind| bind.part != path);
         before == 0 || !binds.is_empty()
     });
-    Ok(tree)
+    Ok(result)
 }
 
 pub fn with_mapping(tree: &PartTree, mapping: Mapping) -> Result<PartTree, Error> {

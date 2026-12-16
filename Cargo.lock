@@ -708,6 +708,7 @@ name = "kata-anatomy"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.12",
+ "kata-connections",
  "kata-kernel",
  "kata-lib",
  "kata-model",
@@ -765,6 +766,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "kata-connections"
+version = "0.1.0"
+dependencies = [
+ "glam 0.33.12",
+ "kata-kernel",
+ "kata-lib",
+ "kata-model",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -877,6 +890,7 @@ dependencies = [
  "kata-annotate",
  "kata-check",
  "kata-conform",
+ "kata-connections",
  "kata-export",
  "kata-face",
  "kata-garment",
