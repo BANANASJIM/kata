@@ -24,7 +24,6 @@ pub mod spec;
 pub mod structure;
 pub mod subdivision;
 pub mod validate;
-pub mod verify;
 pub mod view;
 
 use character::{
@@ -32,11 +31,11 @@ use character::{
     WITH_PART, WITH_RELATIONS, WITH_SKELETON, WITHOUT_IMAGE, WITHOUT_MATERIAL, WITHOUT_PART,
 };
 use op::{Domain, Op, Out};
-use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
+use pose::{BAKE_REST_POSE, DEFAULT_POSES, EVALUATE, POSE_OP, WORLD_MATRICES};
 
 pub const CORE: Domain = Domain {
     name: "core",
-    summary: "characters and their parts, files, discovery, poses, diffs, verification and review",
+    summary: "characters and their parts, files, discovery, poses, diffs and review",
     replays: &[connections::REPLAY],
     ops: &[
         Op::contract(spec::SPEC),
@@ -46,7 +45,6 @@ pub const CORE: Domain = Domain {
         Op::new(review::OVERLAY_OP, review::run_review_overlay),
         Op::new(review::METRICS_OP, review::run_review_metrics),
         Op::new(review::RELIEF_OP, review::run_review_relief),
-        Op::new(verify::VERIFY, verify::run_verify),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::contract(note::NOTE),
@@ -58,6 +56,9 @@ pub const CORE: Domain = Domain {
         Op::contract(WITHOUT_PART),
         Op::contract(MAPPING_OP),
         Op::contract(WITH_MAPPING),
+        Op::new(annotate::DEFAULT_STANDARD, |_| {
+            Ok(Out::Json(crate::STANDARD.to_owned()))
+        }),
         Op::new(annotate::ANNOTATE, annotate::run_annotate),
         Op::new(SOURCES, |_| Ok(Out::json(&character::sources()))),
         Op::contract(WITH_SKELETON),
@@ -69,6 +70,7 @@ pub const CORE: Domain = Domain {
         Op::contract(WITHOUT_IMAGE),
         Op::new(export::EXPORT, export::run_export),
         Op::contract(WITH_RELATIONS),
+        Op::new(DEFAULT_POSES, |_| Ok(Out::Json(crate::DEFAULT_POSES.to_owned()))),
         Op::new(POSE_OP, pose::run_pose),
         Op::new(BAKE_REST_POSE, pose::run_bake_rest_pose),
         Op::new(EVALUATE, pose::run_evaluate),

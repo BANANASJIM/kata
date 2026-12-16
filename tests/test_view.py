@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC, crossed, data
+from tests.helpers import PNG_MAGIC, crossed, crossings, data
 
 CHANNELS = {
     "color": (4, np.uint8),
@@ -121,14 +121,13 @@ def test_cli_writes_a_png_and_reports_pixels_per_part(
 def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
     character, _ = kata.load(os.environ["KATA_PERLICA_GLB"])
     mapping = data("perlica-mapping")
-    findings = [
-        f for f in kata.check(character, mapping=mapping, detail=True)["findings"] if f["kind"] == "intersection"
-    ]
-    finding = max(findings, key=lambda f: f["count"])
+    (_, path, _), hits = max(crossings(character).items(), key=lambda item: len(item[1]))
+    at = kata.evaluate(character)[path][character.part(path).indices[hits[:, 0]]].reshape(-1, 3)
+    reach = max(2 * float(np.ptp(at, axis=0).max()), 0.03)
     shots = {
         "front": {},
         "face": {"camera": kata.frame(character, bone="head", fov=30, mapping=mapping), "mapping": mapping},
-        "finding": {"camera": kata.frame(character, [30, 15], at=finding["at"], radius=max(2 * finding["size"], 0.03))},
+        "crossing": {"camera": kata.frame(character, [30, 15], at=at.mean(0), radius=reach)},
     }
     kata.render(character, size=(16, 16))
     for name, shot in shots.items():
@@ -155,7 +154,14 @@ def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: 
     assert hidden.summary["hidden"] == ["hair.bangs", "hair.tail"]
     assert draw(character, recipe={"only": ["hair.tail"]}).parts == ["hair.tail"]
     assert hidden.camera == toon.camera
-    findings = [f for f in kata.check(character, detail=True)["findings"] if f["kind"] == "intersection"]
+    findings: list[dict[str, Any]] = [
+        {
+            "kind": "intersection",
+            "a": {"path": a, "faces": [[int(face), int(face)] for face in hits[:, 0]]},
+            "b": {"path": b, "faces": [[int(face), int(face)] for face in hits[:, 1]]},
+        }
+        for (_, a, b), hits in crossings(character).items()
+    ]
     marked = draw(character, recipe={"highlight": findings})
     assert marked.summary["highlights"][0]["kind"] == "intersection"
     assert marked.summary["highlights"][0]["pixels"] > 0

@@ -5,7 +5,6 @@ import pytest
 
 import kata
 from tests.synthetic import face
-from tests.test_conform import proportions
 
 
 def test_guide_places_values_and_keeps_visual_choice_separate_from_sample() -> None:
@@ -33,13 +32,12 @@ def test_guide_places_values_and_keeps_visual_choice_separate_from_sample() -> N
         assert data["ranges"] == r
 
 
-def test_guide_profiles_and_bad_or_absent_evidence(tmp_path: Path, cli_json: Any) -> None:  # noqa: ANN401
-    ch = proportions()
-    file = tmp_path / "body.glb"
+def test_bad_or_absent_evidence(tmp_path: Path, cli_json: Any) -> None:  # noqa: ANN401
+    ch = face().without_part("brow")
+    file = tmp_path / "head.glb"
     ch.save(file)
-    r = cli_json("review", "ranges", file, '--guide={"profile":"female"}')
-    assert r == kata.range_guide(ch, {"profile": "female"})
-    assert r["items"]["body.heads_tall"]["value"] is not None
+    r = cli_json("review", "ranges", file, '--guide={"name":"plain"}')
+    assert r == kata.range_guide(ch, {"name": "plain"})
     assert r["items"]["head.eye_width"]["band"]["sample"]
     assert r["items"]["face.brow.L.width"]["status"] == "unknown"
     bad = {"unit": "m", "best": [0, 1], "source": "test"}
@@ -49,10 +47,3 @@ def test_guide_profiles_and_bad_or_absent_evidence(tmp_path: Path, cli_json: Any
         kata.range_guide(ch, {"bands": {"typo": bad}})
     with pytest.raises(kata.KataError, match="ordered"):
         kata.range_guide(ch, {"bands": {"deform.eye_gap": {**bad, "best": [1, 0]}}})
-
-
-def test_proportions_resolve_annotated_eye_regions() -> None:
-    ch = proportions().without_part("eye.L.sclera").without_part("eye.R.sclera")
-    ch = ch.with_part("eye.sclera", face().part("eye.sclera"))
-    white = next(item for item in kata.conform(ch, "female")["items"] if item["id"] == "eye_white_width")
-    assert "eye.sclera:eye.L.sclera+eye.R.sclera" in white["evidence"]["parts"]

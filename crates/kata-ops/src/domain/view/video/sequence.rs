@@ -2,13 +2,13 @@
 use std::collections::BTreeMap;
 
 use glam::{Quat, Vec3};
-use kata_check::{POSES_SCHEMA, PoseSet};
 use kata_kernel::{Pose, Turn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::pick;
-use crate::{Error, View};
+use crate::core::pose::POSES_SCHEMA;
+use crate::{Error, PoseSet, View};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

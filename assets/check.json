@@ -1,7 +1,0 @@
-{
-  "touch": 0.00001,
-  "self_contact": ["hair_cards"],
-  "rank": ["visible", "size", "poses", "count"],
-  "top": 10,
-  "views": [[0, 0], [180, 0], [90, 0], [-90, 0]]
-}

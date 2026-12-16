@@ -40,7 +40,7 @@ pub const PRUNE_JOINTS: OpSpec = op(
     "prune_joints",
     "Return a new character with only these joints. Each removed joint's weights go to its nearest kept \
      ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their joint's \
-     weights (one whose joint has no destination keeps its name, and check skips it). Pruning every joint leaves \
+     weights (one whose joint has no destination keeps its name). Pruning every joint leaves \
      no skeleton. The receipt's moves maps each removed joint to the joint that took its weights, or None",
     &[
         CHARACTER,

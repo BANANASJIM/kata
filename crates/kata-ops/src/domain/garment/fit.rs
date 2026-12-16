@@ -17,7 +17,7 @@ pub(super) const SPEC: OpSpec = op(
         PATH,
         param(
             "fit",
-            "{body: {part, region, side, clearance, reach} as surface_review, align: [[from,to],...] point pairs as \
+            "{body: {part, region, side, clearance, reach} as surface_settle, align: [[from,to],...] point pairs as \
              deform for an initial similarity, pins: fixed garment vertex rows after alignment, friction, solve: as \
              garment_drape}. Equal positions simulate together. Use normal for an outward open skin. steps=0 previews alignment.",
         )

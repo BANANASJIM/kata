@@ -259,18 +259,18 @@ impl Patch {
         if let Some(request) = &mut self.fairness {
             request.strength /= (stride as f64).powi(6);
         }
-        let (mesh, report) = self.evaluate(None, false)?;
+        let (mesh, report) = self.evaluate(false)?;
         Ok(
             json!({"columns":self.columns,"rows":self.rows,"positions":mesh.positions,"indices":mesh.indices,
             "budget_enforced":false, "patch":report}),
         )
     }
 
-    pub fn build(&self, current: Option<&Mesh>) -> Result<(Mesh, Value), String> {
-        self.evaluate(current, true)
+    pub fn build(&self) -> Result<(Mesh, Value), String> {
+        self.evaluate(true)
     }
 
-    fn evaluate(&self, current: Option<&Mesh>, enforce: bool) -> Result<(Mesh, Value), String> {
+    fn evaluate(&self, enforce: bool) -> Result<(Mesh, Value), String> {
         let (curves, closed) = self.checked()?;
         let u = refined(&self.columns, closed[0]);
         let v = refined(&self.rows, closed[1]);
@@ -284,15 +284,7 @@ impl Patch {
             .collect::<Vec<_>>();
         let mut mesh = super::grid(&points, self.columns.len(), closed[0], closed[1])?;
         identify(&mut mesh, &self.columns, &self.rows);
-        if let Some(current) = current {
-            if current.point_keys() != mesh.point_keys()
-                || current.indices != mesh.indices
-                || current.polygon_sizes != mesh.polygon_sizes
-            {
-                return Err("patch topology changed; compare the edited mesh with review".into());
-            }
-            mesh = current.clone();
-        } else if self.space == Space::Limit {
+        if self.space == Space::Limit {
             let (cage, error) = super::interpolate(&mut mesh, super::Settings::default().cg_iterations, points.len())?;
             mesh.positions = cage.into();
             report["inverse_max_mm"] = json!(error * f64::from(kata_model::MM_PER_M));
@@ -307,9 +299,7 @@ impl Patch {
                 .collect::<Vec<_>>()
         };
         let mut sampled = points(&cage.positions);
-        if let Some(request) = &self.fairness
-            && current.is_none()
-        {
+        if let Some(request) = &self.fairness {
             let mut before = json!({});
             measure::audit(&sampled, &target, &u, &v, closed, &mut before);
             let grid = fair::Grid {

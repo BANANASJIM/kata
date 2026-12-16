@@ -89,16 +89,10 @@ impl<'a> Collider<'a> {
         )
     }
 
-    fn inspect(
-        &self,
-        target: &kata_lib::intersect::Surface,
-        mesh: &Mesh,
-        visit: &mut impl FnMut(Option<&SemanticPath>, &[[u32; 2]]),
-    ) -> Gap {
+    fn inspect(&self, target: &kata_lib::intersect::Surface, mesh: &Mesh) -> Gap {
         let selection = self.rule.region.as_ref().map(|r| &self.mesh.regions[r]);
         let other = surface(&self.mesh.positions, &self.faces()).expect("projector has triangles");
         let hits = intersecting_faces(target, &other, 0.0).crossing;
-        visit(Some(&self.rule.part), &hits);
         let mut report = Gap {
             part: self.rule.part.clone(),
             crossings: hits.len(),
@@ -222,23 +216,13 @@ impl Review {
 }
 
 pub fn review(rest: &Mesh, mesh: &Mesh, colliders: &[Collider]) -> Result<Review, String> {
-    review_with(rest, mesh, colliders, |_, _| {})
-}
-
-pub(crate) fn review_with(
-    rest: &Mesh,
-    mesh: &Mesh,
-    colliders: &[Collider],
-    mut visit: impl FnMut(Option<&SemanticPath>, &[[u32; 2]]),
-) -> Result<Review, String> {
     let target = surface(&mesh.positions, &mesh.indices).ok_or("need a part with triangles")?;
     let hits = self_intersecting_faces(&target, 0.0).crossing;
-    visit(None, &hits);
     Ok(Review {
         strain: strain(&rest.positions, mesh, 0..rest.indices.len()),
         self_crossings: hits.len(),
         first_self: hits.first().copied(),
-        contacts: colliders.iter().map(|c| c.inspect(&target, mesh, &mut visit)).collect(),
+        contacts: colliders.iter().map(|c| c.inspect(&target, mesh)).collect(),
     })
 }
 

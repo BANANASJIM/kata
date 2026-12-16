@@ -363,53 +363,6 @@ def test_a_real_base_is_reviewed_against_the_whale_turnaround() -> None:
         Path(out, "whale.json").write_text(json.dumps(data, indent=1))
 
 
-def plate(box: tuple[float, float, float, float], z: float, *, flip: bool = False) -> kata.Part:
-    x0, x1, y0, y1 = box
-    positions = [[x0, y0, z], [x1, y0, z], [x0, y1, z], [x1, y1, z]]
-    return kata.Part(positions, [[0, 2, 1], [2, 3, 1]] if flip else [[0, 1, 2], [2, 1, 3]])
-
-
-def framed(*, hole: bool) -> kata.Character:
-    character = kata.Character().with_part("body.skin", plate((-0.3, 0.3, -0.3, 0.3), 0.0))
-    cloth = [(-0.3, -0.05, -0.3, 0.3), (0.05, 0.3, -0.3, 0.3), (-0.05, 0.05, -0.3, -0.05), (-0.05, 0.05, 0.05, 0.3)]
-    if not hole:
-        cloth.append((-0.05, 0.05, -0.05, 0.05))
-    for index, box in enumerate(cloth):
-        character = character.with_part(f"dress.p{index}", plate(box, 0.01))
-    return character
-
-
-RULES = {
-    "skin": {"covered": ["body"], "cover": ["dress.*"], "enclosed": {"reach": 0.2, "directions": 6, "behind_mm": 5}},
-    "inside": {"covered": ["dress.*"], "back_faces": True},
-}
-
-
-def test_exposure_finds_skin_in_a_gap_and_the_inside_of_a_garment() -> None:
-    options: dict[str, Any] = {"views": [[0, 0]], "size": (256, 256), "rules": RULES}
-    _, open_gap = kata.review_exposure(framed(hole=True), **options)
-    _, closed = kata.review_exposure(framed(hole=False), **options)
-    gap = open_gap["views"][0]["rules"]["skin"]
-    assert gap["area_mm2"] == pytest.approx(100 * 100, rel=0.1)
-    assert gap["worst"][0]["part"] == "body.skin"
-    assert gap["worst"][0]["point"][:2] == pytest.approx([0, 0], abs=0.01)
-    assert closed["views"][0]["rules"]["skin"]["pixels"] == 0
-    assert open_gap["views"][0]["rules"]["inside"]["pixels"] == 0
-    flipped = framed(hole=False).with_part("dress.p0", plate((-0.3, -0.05, -0.3, 0.3), 0.01, flip=True))
-    _, data = kata.review_exposure(flipped, **options)
-    assert data["views"][0]["rules"]["inside"]["parts"].keys() == {"dress.p0"}
-
-
 def test_the_default_review_includes_back_views() -> None:
     views = json.loads(Path("assets/review.json").read_text())["views"]
     assert {(180, 0), (135, 0), (-135, 0)} <= {tuple(view) for view in views}
-
-
-@pytest.mark.local_resource
-def test_exposure_finds_the_back_armhole_of_the_whale_garment(tmp_path: Path) -> None:
-    character, _ = kata.load(Path(os.environ["KATA_LOCAL_GARMENT_WHALE"]))
-    png, data = kata.review_exposure(character, views=[[180, 0], [135, 0], [-135, 0]])
-    (tmp_path / "whale.png").write_bytes(png)
-    back = data["views"][0]["rules"]["skin_under_garment"]
-    assert back["area_mm2"] > 500
-    assert any(cluster["part"] == "body.skin" and cluster["point"][1] > 1.0 for cluster in back["worst"])

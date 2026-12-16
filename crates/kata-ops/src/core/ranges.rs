@@ -6,14 +6,13 @@ use kata_model::{JSON_TY, OpSpec, Param, PartTree, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::measure::{anatomy_standard, conform, extract, face_rig};
+use crate::measure::{anatomy_standard, extract, face_rig};
 use crate::spec::{CHARACTER, op, param};
 use crate::{Error, input};
 
 pub const GUIDE: Param = param(
     "guide",
-    "JSON object (file in CLI) with optional name, style (anatomy distribution), profile (conform body), measures \
-     (extra deform measures), rig (face_rig), and bands keyed by returned measure ID: {unit, best: [low, high], \
+    "JSON object (file in CLI) with optional name, style (anatomy distribution), measures (extra deform measures), rig (face_rig), and bands keyed by returned measure ID: {unit, best: [low, high], \
      source, optional sample: [p10,p50,p90] and n}. Best overrides the statistical interval. See range_guide",
 )
 .of(Ty::Object("RangeGuide"))
@@ -21,7 +20,7 @@ pub const GUIDE: Param = param(
 
 pub const RANGES: OpSpec = op(
     "range_guide",
-    "Locate current head anatomy, body proportions (with profile), neutral face and deform measures in preferred \
+    "Locate current head anatomy, neutral face and deform measures in preferred \
      intervals. None uses pooled anatomy. Position is 0 at low, 1 at high and continues outside. Drift is signed \
      distance from the nearest boundary when outside. Unknown means missing evidence, unrated means no interval",
     &[CHARACTER, GUIDE],
@@ -29,13 +28,12 @@ pub const RANGES: OpSpec = op(
 )
 .returns(JSON_TY)
 .errors(&["invalid_input", "bundled_data"])
-.examples(&["report = kata.range_guide(character, {'profile': 'female'})\nprint(report['outside'])"]);
+.examples(&["report = kata.range_guide(character)\nprint(report['outside'])"]);
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Guide {
     name: String,
-    profile: Option<String>,
     style: Option<String>,
     bands: BTreeMap<String, Band>,
     measures: BTreeMap<String, Measure>,
@@ -130,23 +128,6 @@ impl Report {
                 n: Some(dist.n),
             });
             self.add(guide, name.clone(), &spec.unit, value, band.as_ref())?;
-        }
-        if let Some(profile) = &guide.profile {
-            for item in conform(tree, profile, None)?
-                .items
-                .into_iter()
-                .filter(|i| i.family == "proportion")
-            {
-                let unit = serde_json::from_value::<String>(json!(item.unit)).map_err(input)?;
-                let band = item.band[0].zip(item.band[1]).map(|bounds| Band {
-                    unit: unit.clone(),
-                    best: bounds.into(),
-                    source: format!("conform {profile}"),
-                    sample: None,
-                    n: None,
-                });
-                self.add(guide, format!("body.{}", item.id), &unit, item.value, band.as_ref())?;
-            }
         }
         Ok(())
     }

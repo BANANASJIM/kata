@@ -10,7 +10,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.helpers import VRM_FILES, anchored, data, gltf_json
+from tests.helpers import VRM_FILES, anchored, crossings, data, drifts, gltf_json, meetings, resolved
 from tests.synthetic import RING, face, figure
 
 SET: dict[str, Any] = kata.deform_controls()
@@ -31,8 +31,20 @@ def face_character() -> kata.Character:
     return face()
 
 
+Counts = dict[tuple[str, str, str, str], int]
+
+
+def counted(character: kata.Character, poses: list[dict[str, Any]], moved: set[str]) -> Counts:
+    found = meetings(character, poses, of=moved).items()
+    return {(pose, kind, a, b): len(rows) for (pose, a, b), hits in found for kind, rows in hits.items()}
+
+
 def gate(
-    report: dict[str, Any], moved: set[str], poses: list[dict[str, Any]], skin: dict[str, int]
+    before: Counts,
+    after: Counts,
+    moved: set[str],
+    poses: list[dict[str, Any]],
+    skin: dict[str, int],
 ) -> list[dict[str, Any]]:
     bent = {
         pose["name"]
@@ -44,14 +56,15 @@ def gate(
     }
     creases = []
     failures = []
-    for change in report["delta"]["changes"]:
-        a, b = change["a"], change["b"]
-        before, after = change["before"], change["after"]
-        if not moved.intersection((a, b)) or after <= before:
+    for kind, a, b in {tuple(of) for _, *of in before | after}:
+        was, now = ({p: n for (p, *of), n in side.items() if of == [kind, a, b]} for side in (before, after))
+        old, new = sum(was.values()), sum(now.values())
+        if not moved.intersection((a, b)) or new <= old:
             continue
-        if set(change["poses"]) <= bent and a in skin and skin[a] == skin.get(b):
+        change = {"kind": kind, "a": a, "b": b, "before": old, "after": new}
+        if {p for p in was | now if was.get(p, 0) != now.get(p, 0)} <= bent and a in skin and skin[a] == skin.get(b):
             creases.append(change)
-        elif after > before + max(GATE["k"], GATE["epsilon"] * before):
+        elif new > old + max(GATE["k"], GATE["epsilon"] * old):
             failures.append(change)
     assert not failures, failures
     return creases
@@ -102,7 +115,8 @@ def test_jaw_reshape_keeps_closures_and_a_custom_field_reports_the_jaw_width(hea
         for name, measures in face.items():
             for feature in ("mouth", "eye.L", "eye.R"):
                 assert after[name]["features"][feature]["opening"] == measures["features"][feature]["opening"]
-        assert kata.check(edited)["problems"] == 0
+        assert not crossings(edited, resolved(edited))
+        assert not drifts(edited, resolved(edited))
     field = {
         "terms": [
             {
@@ -120,7 +134,8 @@ def test_jaw_reshape_keeps_closures_and_a_custom_field_reports_the_jaw_width(hea
     assert receipt["measures"][JAW_WIDTH][1] > receipt["measures"][JAW_WIDTH][0]
     assert (receipt["undeclared_measures"], receipt["unclosed"], receipt["joints"]) == ([], [], {})
     assert kata.face_measure(edited)["unclosed"] == []
-    assert kata.check(edited)["problems"] == 0
+    assert not crossings(edited, resolved(edited))
+    assert not drifts(edited, resolved(edited))
 
 
 def test_lowering_the_knee_moves_contour_and_joint_and_the_legging_refits(character: kata.Character) -> None:
@@ -355,10 +370,9 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
     for path in character.parts():
         for name in character.part(path).morphs:
             morphs.setdefault(name, []).append({"part": path, "morph": name, "weight": 1.0})
-    poses = kata.default_poses()["poses"]
+    poses = resolved(character)
     poses += [{"name": f"morph.{name}", "morphs": binds} for name, binds in sorted(morphs.items())]
-    baseline = kata.check(character, poses={"schema": 2, "poses": poses})
-    assert "squat_120" in baseline["coverage"]["poses"]
+    assert "squat_120" in {pose["name"] for pose in poses}
     knee, receipt = kata.deform(character, controls={"knee_height": -0.02})
     assert knee.mapping == character.mapping
     moved = set(receipt["moved"])
@@ -388,9 +402,9 @@ def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
         )
     ]
     assert carried
-    report = kata.check(knee, poses={"schema": 2, "poses": poses}, baseline=character)
-    creases = gate(report, moved, poses, skin)
-    print(file.stem, baseline["problems"], report["problems"], "flexion contacts", creases)  # noqa: T201
+    baseline, after = (counted(side, poses, moved) for side in (character, knee))
+    creases = gate(baseline, after, moved, poses, skin)
+    print(file.stem, sum(baseline.values()), sum(after.values()), "flexion contacts", creases)  # noqa: T201
 
 
 def test_combined_eye_controls_backtrack_and_preview_the_applied_edit(head: kata.Character) -> None:
@@ -491,18 +505,17 @@ def test_clearance_uses_open_face_orientation_and_keeps_authored_normals() -> No
 
 def test_crease_exemption_is_limited_to_skin_of_one_mesh_and_deep_flexion() -> None:
     poses = kata.default_poses()["poses"]
-    change = {"poses": ["squat_120"], "a": "body", "b": "patch", "before": 0, "after": GATE["k"] + 1, "kind": "touch"}
-    report = {"delta": {"changes": [change]}}
+    deep, shallow = (("squat_120", "touching", "body", "patch"), ("squat_30", "touching", "body", "patch"))
+    grown = GATE["k"] + 1
     same = {"body": 1, "patch": 1}
-    assert gate(report, {"patch"}, poses, same) == [change]
+    change = {"kind": "touching", "a": "body", "b": "patch", "before": 0, "after": grown}
+    assert gate({}, {deep: grown}, {"patch"}, poses, same) == [change]
     with pytest.raises(AssertionError):
-        gate(report, {"body"}, poses, {"body": 1, "patch": 2})
-    change["poses"] = ["squat_30"]
+        gate({}, {deep: grown}, {"body"}, poses, {"body": 1, "patch": 2})
     with pytest.raises(AssertionError):
-        gate(report, {"body"}, poses, same)
-    change.update(before=200, after=221)
+        gate({}, {shallow: grown}, {"body"}, poses, same)
     with pytest.raises(AssertionError):
-        gate(report, {"patch"}, poses, same)
+        gate({shallow: 200}, {shallow: 221}, {"patch"}, poses, same)
 
 
 def test_default_rigid_attachment_uses_only_the_declared_region() -> None:

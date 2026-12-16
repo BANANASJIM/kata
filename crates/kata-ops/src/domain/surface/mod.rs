@@ -19,7 +19,7 @@ pub use clearance::clearance;
 
 use glam::Vec3;
 use kata_garment::Pattern;
-use kata_garment::fit::{self, Contact, Solve};
+use kata_garment::fit::{self, Solve};
 use kata_kernel::{Pose, surface};
 use kata_lib::panels::sheet_normals;
 use kata_lib::section::section;
@@ -119,41 +119,6 @@ pub fn surface_panels(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, 
         .into_edit(edited))
 }
 
-macro_rules! contacts {
-    () => {
-        "contacts is a list of {part, optional region, side: closed (default, open gives \
-             unknown)|normal|reverse|unsigned, clearance: minimum gap (default 0), reach: optional \
-             max nearest distance}. normal and reverse use the closest triangle's oriented plane, \
-             local evidence only. reach excludes gap samples, never crossings."
-    };
-}
-
-pub const REVIEW: OpSpec = op(
-    "surface_review",
-    "Measure bind or posed fit. Each frame reports strict crossings, minimum gap at vertices and \
-     centroids, unknown samples and absolute principal strain relative to bind (p95, max, face).",
-    &[
-        CHARACTER,
-        PATH,
-        param(
-            "review",
-            concat!(
-                "{poses: optional list as in pose, contacts: optional list}. Omit poses to measure bind. ",
-                contacts!()
-            ),
-        )
-        .of(Ty::Object("SurfaceReview"))
-        .unit("m, strain as fraction"),
-    ],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["invalid_input", "unknown_part"])
-.examples(&[
-    "audit = kata.surface_review(character, 'skirt', {'contacts':[{'part':'body','side':'normal'}], \
-             'poses':kata.default_poses()['poses']})",
-]);
-
 pub const SETTLE: OpSpec = op(
     "surface_settle",
     "Project a sheet against frozen surfaces in list order. Edit bind or add a named corrective morph \
@@ -163,15 +128,16 @@ pub const SETTLE: OpSpec = op(
         PATH,
         param(
             "settings",
-            concat!(
-                "{solve: {iterations, contacts, mobility, initial, weld, centroids, stretch, bend, tether}, pose, morph}. \
+            "{solve: {iterations, contacts, mobility, initial, weld, centroids, stretch, bend, tether}, pose, morph}. \
              Give both pose and new morph name or neither. Apply the pose in the receipt to see the corrective. mobility is scalar or per \
              vertex, 0 pins, default 1. Each iteration projects rest edges (stretch 1), opposite vertices \
              (bend 0), pulls toward input (tether 0) then projects vertex contacts. Coefficients in [0,1]. \
              weld (true) moves equal bind positions together. centroids (false) also projects face centers. \
-             Optional initial positions [N,3] in the measured frame seed the solve. Self crossings are measured only. ",
-                contacts!()
-            ),
+             Optional initial positions [N,3] in the measured frame seed the solve. Self crossings are measured only. \
+             contacts is a list of {part, optional region, side: closed (default, open gives \
+             unknown)|normal|reverse|unsigned, clearance: minimum gap (default 0), reach: optional \
+             max nearest distance}. normal and reverse use the closest triangle's oriented plane, \
+             local evidence only. reach excludes gap samples, never crossings.",
         )
         .of(Ty::Object("SurfaceSettle"))
         .defaults(solve_defaults)
@@ -190,14 +156,6 @@ pub const SETTLE: OpSpec = op(
 .examples(&["edit = kata.surface_settle(character, 'skirt', \
              {'solve':{'iterations':20,'contacts':[{'part':'body','side':'normal','clearance':0.003}]}})"]);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Audit {
-    poses: Option<Vec<Pose>>,
-    #[serde(default)]
-    contacts: Vec<Contact>,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -208,24 +166,6 @@ struct Settings {
 
 fn solve_defaults() -> Value {
     defaults::<Settings>(&json!({"solve":{"iterations":0,"contacts":[]}}))
-}
-
-pub fn surface_review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
-    let audit: Audit = typed("review", raw)?;
-    let rest = part(tree, path)?;
-    let mut frames = Vec::new();
-    let poses = audit
-        .poses
-        .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
-    for pose in &poses {
-        let current = crate::posed(tree, pose.as_ref())?;
-        let colliders = crate::colliders(&current, path, &audit.contacts)?;
-        let report = fit::review(rest, part(&current, path)?, &colliders).map_err(input)?;
-        let mut row = json!(report);
-        row["pose"] = json!(pose.as_ref().map(|p| &p.name));
-        frames.push(row);
-    }
-    Ok(json!({"path":path,"contacts":audit.contacts,"frames":frames}))
 }
 
 fn update_offsets(tree: &PartTree, path: &str, mesh: &mut Mesh) -> Result<(), Error> {
@@ -323,11 +263,6 @@ fn run_section(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     surface_section(args.character("character")?, args.str("path")?, &plane).map(|report| crate::Out::json(&report))
 }
 
-fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let review: Value = args.json("review")?;
-    surface_review(args.character("character")?, args.str("path")?, &review).map(|report| crate::Out::json(&report))
-}
-
 fn run_settle(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let settings: Value = args.json("settings")?;
     surface_settle(args.character("character")?, args.str("path")?, &settings).map(crate::Out::edit)
@@ -369,7 +304,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(patch::SWEEP, patch::run_sweep),
         crate::Op::new(patch::COONS, patch::run_coons),
         crate::Op::new(patch::BLEND, patch::run_blend),
-        crate::Op::new(patch::INSPECT, patch::run_inspect),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(rays::SPEC, rays::run_rays),
@@ -380,7 +314,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(probes::SPEC, probes::run_probes),
         crate::Op::new(spans::SPEC, spans::run_spans),
         crate::Op::new(contours::SPEC, contours::run_contours),
-        crate::Op::new(REVIEW, run_review),
         crate::Op::new(SETTLE, run_settle),
         crate::Op::new(subd::CAGE_ROWS, subd::run_cage),
         crate::Op::new(subd::EVALUATE, subd::run_evaluate),
