@@ -36,9 +36,6 @@ OTHERS: dict[str, Review] = {
     "panels": lambda ch, ref, cam: kata.review(ch, ref, views=[cam], size=SIZE, panels=["color"]),
     "compare": lambda ch, ref, cam: (None, kata.compare(ch, ref, plan={"views": [cam], "size": SIZE})),
     "preview": lambda ch, ref, cam: kata.preview(kata.render(ref, cam, size=SIZE), ch),
-    "exposure": lambda ch, _, cam: kata.review_exposure(
-        ch, views=[cam], size=SIZE, rules={"veil": {"covered": ["veil"]}}
-    ),
 }
 
 

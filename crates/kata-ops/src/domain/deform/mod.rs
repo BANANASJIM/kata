@@ -104,7 +104,8 @@ pub const DEFORM: OpSpec = OpSpec::new(
     ],
     side_effects: &[
         "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",
-        "applies the edit as asked, folds included, and lists the folded faces under folds",
+        "applies the edit as asked, folds included, and lists the folded faces under folds. Surfaces that cross are \
+         not looked for",
     ],
 })
 .returns(EDIT_TY)

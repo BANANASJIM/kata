@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC, VRM_FILES
+from tests.helpers import PNG_MAGIC, REST, VRM_FILES, crossings, drifts
 from tests.synthetic import face
 
 RIG: dict[str, Any] = kata.face_rig()
@@ -72,10 +72,9 @@ def test_moved_eyes_still_turn_and_close_without_crossing_the_lids(base: kata.Ch
     edited, _ = kata.deform(base, controls={"eye_spacing": 0.0035, "eye_size": 0.1})
     shapes = [{"name": name, "expressions": {name: 1.0}} for name in base.mapping["expressions"]]
     looks = [{"name": f"look.{i}", "bones": dict.fromkeys(EYES, turn)} for i, turn in enumerate(LOOKS)]
-    report = kata.check(edited, poses={"schema": 2, "poses": [{"name": "rest"}, *shapes, *looks]})
-    assert report["coverage"]["skipped_poses"] == []
-    assert not set(EYES) & set(report["coverage"]["unturned_joints"])
-    assert report["problems"] == 0, [f for f in report["findings"] if f["kind"] == "intersection"]
+    poses = [REST, *shapes, *looks]
+    assert not crossings(edited, poses)
+    assert not drifts(edited, poses)
 
 
 def test_eye_fields_keep_the_bridge_of_the_nose_within_the_eyes_motion(base: kata.Character) -> None:
@@ -315,7 +314,7 @@ def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, 
     steps = [
         ["model", "pose", "base.glb", "-", "--pose=pose.json"],
         ["deform", "run", "-", "-", "--controls=edits.json"],
-        ["check", "run", "-"],
+        ["parts", "list", "-"],
     ]
 
     def call(*args: str) -> subprocess.CompletedProcess[bytes]:
@@ -339,7 +338,7 @@ def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, 
 
     posed = call("model", "pose", "base.glb", "posed.glb", "--pose=pose.json")
     edited = call("deform", "run", "posed.glb", "edited.glb", "--controls=edits.json")
-    checked = call("check", "run", "edited.glb")
+    listed = call("parts", "list", "edited.glb")
     glb, errors, _ = piped(2)
     assert glb == (tmp_path / "edited.glb").read_bytes()
     reports = [
@@ -347,7 +346,7 @@ def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, 
     ]
     assert reports == [json.loads(posed.stdout), json.loads(edited.stdout)]
     report, _, code = piped(3)
-    assert (report, code) == (checked.stdout, checked.returncode)
+    assert (report, code) == (listed.stdout, 0)
     terminal_master, terminal = os.openpty()
     refused = subprocess.run(  # noqa: S603
         [binary, *steps[0]], stdout=terminal, stderr=subprocess.PIPE, check=False, cwd=tmp_path

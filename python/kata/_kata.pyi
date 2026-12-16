@@ -41,14 +41,12 @@ __all__ = [
     "boundary_loops",
     "cage_topology",
     "camera",
-    "check",
     "chest_mount",
     "chest_profile",
     "clearance",
     "closest_points",
     "cloth_motion",
     "compare",
-    "conform",
     "connections",
     "crease",
     "curve_bind",
@@ -58,7 +56,6 @@ __all__ = [
     "default_recipe",
     "default_shading",
     "default_standard",
-    "default_thresholds",
     "default_video",
     "deform",
     "deform_controls",
@@ -77,7 +74,6 @@ __all__ = [
     "eye_layers",
     "eye_rig",
     "face_compare",
-    "face_gap",
     "face_measure",
     "face_rig",
     "face_sheet",
@@ -89,7 +85,6 @@ __all__ = [
     "garment_edit",
     "garment_fit",
     "garment_motion",
-    "garment_review",
     "garment_shell",
     "hair_cards",
     "hair_edit",
@@ -126,7 +121,6 @@ __all__ = [
     "retarget",
     "review",
     "review_depth",
-    "review_exposure",
     "review_frame",
     "review_head",
     "review_metrics",
@@ -167,7 +161,6 @@ __all__ = [
     "surface_blend",
     "surface_contours",
     "surface_coons",
-    "surface_inspect",
     "surface_layer",
     "surface_loft",
     "surface_nearest",
@@ -177,7 +170,6 @@ __all__ = [
     "surface_rays",
     "surface_relief",
     "surface_response",
-    "surface_review",
     "surface_section",
     "surface_settle",
     "surface_shell",
@@ -190,8 +182,6 @@ __all__ = [
     "tissue_mesh",
     "tissue_solve",
     "transfer_weights",
-    "triage",
-    "verify",
     "vertex_normals",
     "weld",
     "world_matrices",
@@ -533,15 +523,6 @@ def review_relief(
     backend: str | None = None,
     hide: Sequence[str] | None = None,
 ) -> bytes: ...
-def verify(
-    old: Character,
-    new: Character,
-    expect: Mapping[str, Any],
-    check: Mapping[str, Any] | None = None,
-    control_set: Mapping[str, Any] | None = None,
-    *,
-    detail: bool = False,
-) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(
     text: str,
@@ -555,12 +536,14 @@ def connections(character: Character, path: str, *, details: bool = False) -> di
 def edit_connection(
     character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
 ) -> Edit: ...
+def default_standard() -> dict[str, Any]: ...
 def annotate(character: Character, source: str | None = None, rest: bool = True) -> Edit: ...
 def sources() -> dict[str, Any]: ...
 def part_path(name: str) -> str: ...
 def export(
     character: Character, profile: str, mapping: Mapping[str, Any] | None = None, meta: Mapping[str, Any] | None = None
 ) -> tuple[bytes, Receipt]: ...
+def default_poses() -> dict[str, Any]: ...
 def pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def bake_rest_pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def evaluate(character: Character) -> dict[str, NDArray[np.float32]]: ...
@@ -645,31 +628,6 @@ def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> E
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
-def triage(
-    character: Character,
-    report: Mapping[str, Any],
-    *,
-    poses: Mapping[str, Any] | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    top: int | None = None,
-    backend: str | None = None,
-) -> dict[str, Any]: ...
-def conform(character: Character, profile: str, *, mapping: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
-def default_standard() -> dict[str, Any]: ...
-def check(
-    character: Character,
-    poses: Mapping[str, Any] | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    relations: Mapping[str, Any] | None = None,
-    touch: float | None = None,
-    baseline: Character | Mapping[str, Any] | None = None,
-    *,
-    top: int | None = None,
-    detail: bool = False,
-) -> dict[str, Any]: ...
-def default_thresholds() -> dict[str, Any]: ...
-def default_poses() -> dict[str, Any]: ...
 def chest_mount(
     character: Character,
     path: str,
@@ -771,17 +729,6 @@ def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> 
 def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def garment_edit(character: Character, path: str, edit: Mapping[str, Any]) -> Edit: ...
-def garment_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
-def review_exposure(
-    character: Character,
-    *,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rules: Mapping[str, Mapping[str, Any]] | None = None,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-    hide: Sequence[str] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def garment_motion(
     character: Character,
     path: str,
@@ -972,7 +919,6 @@ def surface_shell(
 def surface_sweep(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
 def surface_coons(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
 def surface_blend(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
-def surface_inspect(character: Character, path: str) -> dict[str, Any]: ...
 def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_rays(character: Character, path: str, rays: Mapping[str, Any]) -> dict[str, Any]: ...
@@ -1002,7 +948,6 @@ def surface_bending(
 def surface_probe_order(candidates: ArrayLike, targets: ArrayLike, noise: ArrayLike, count: int) -> dict[str, Any]: ...
 def surface_spans(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_contours(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
-def surface_review(character: Character, path: str, review: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_settle(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Part: ...
 def subd_evaluate(
@@ -1106,18 +1051,6 @@ def compare(
     character: Character, reference: Character, *, plan: Mapping[str, Any], baseline: Character | None = None
 ) -> dict[str, Any]: ...
 def review_frame(character: Character, view: int, *, plan: Mapping[str, Any], role: str = "candidate") -> Render: ...
-def face_gap(
-    character: Character,
-    reference: Character,
-    *,
-    baseline: Character | None = None,
-    parts: Sequence[str] | None = None,
-    hints: Mapping[str, Any] | None = None,
-    largest: bool | None = None,
-    panel: str | None = None,
-    title: str | None = None,
-    probes: Sequence[Sequence[float]] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def address(
     character: Character, path: str, anchor: Mapping[str, Any], *, level: int | None = None
 ) -> dict[str, Any]: ...

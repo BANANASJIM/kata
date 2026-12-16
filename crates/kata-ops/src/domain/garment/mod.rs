@@ -1,16 +1,11 @@
 //! The part is the bake. Keep the design independent of the current result.
 mod boundary;
-pub mod expose;
 mod fit;
 mod motion;
 mod shell;
 
-use kata_garment::{
-    drape::{Cut, Draft, Fold, Interface, Local, Outline, Region},
-    fit::Contact,
-};
-use kata_kernel::Pose;
-use kata_model::{EDIT_TY, JSON_TY, OpSpec, PartTree, Ty};
+use kata_garment::drape::{Cut, Draft, Fold, Interface, Local, Region};
+use kata_model::{EDIT_TY, OpSpec, PartTree, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::garment_shell;
@@ -29,7 +24,7 @@ const CHANGES: &[&str] = &[
 pub const DRAPE: OpSpec = op(
     crate::recipe::GARMENT_DRAPE,
     "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
-     Receipt charts, fit and last_step_m measure the result. Use garment_review for contact and pose reports.",
+     Receipt charts, fit and last_step_m measure the result.",
     &[
         CHARACTER,
         PATH,
@@ -38,7 +33,7 @@ pub const DRAPE: OpSpec = op(
             "{panels: {ID: {rest: [width,height] or XY grid or {outline:[[x,y],...]}, rows: XYZ placement grid, resolution: [rows,columns], pins: \
              [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric, shape_rest, pleat, pulls}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance, machine}}, \
              seams: {ID: [interface,interface]}, pins: [interface], folds: {ID: {panel,line: \
-             [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_review, body, region, blend, \
+             [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_settle, body, region, blend, \
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
              shape), down cross across faces out. For outlines, grid spans the bounding box, resolution adds interior samples. Use perimeter: {panel, range:[a,b]} instead of edges, index N closes to zero. Directed edges as surface_panels, lists concatenate intervals. Whole \
              shorter edges refine. A whole edge matches a chain by material arc. gather divides stitch lengths. allowance is cut margin beyond the stitch line. \
@@ -94,28 +89,6 @@ pub const EDIT: OpSpec = op(
 .errors(&["invalid_input", "unknown_part"])
 .examples(&["edit = kata.garment_edit(dress, 'dress', {'patch': {'folds': {'third': {'post': 0.004}}}, 'local': {'fold': \
                  'third'}})"]);
-
-pub const REVIEW: OpSpec = op(
-    "garment_review",
-    "Measure the current mesh by panel, fold and seam. Strain compares to material, surface.strain to bind. \
-     Crossings include panel UV and interface arcs in m. worst_edge separates flat, gathered and mixed rest lengths from residual elastic strain. threads report chord lengths and peak load in N. stack samples signed gaps and reversals at tacked returns. Missing outline hits are null.",
-    &[
-        CHARACTER,
-        PATH,
-        param(
-            "review",
-            "{contacts, poses as surface_review, outline: [{height: Y, axis: horizontal XYZ, extent: [min,max], panel: \
-             optional region}]}. Defaults to pattern contacts and bind. Outline gives signed projected errors at both \
-             section extrema.",
-        )
-        .of(Ty::Object("GarmentReview"))
-        .unit("m, strain as fraction"),
-    ],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["invalid_input", "unknown_part"])
-.examples(&["report = kata.garment_review(dress, 'dress', {'poses': kata.default_poses()['poses']})"]);
 
 fn pattern_defaults() -> Value {
     let mut out = defaults::<Draft>(&json!({"panels":{}}));
@@ -261,44 +234,6 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     Ok(result)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Query {
-    contacts: Option<Vec<Contact>>,
-    poses: Option<Vec<Pose>>,
-    #[serde(default)]
-    outline: Vec<Outline>,
-}
-
-pub fn review(tree: &PartTree, path: &str, raw: &Value) -> Result<Value, Error> {
-    let query: Query = typed("review", raw)?;
-    let mesh = part(tree, path)?;
-    let draft: Draft = typed("recipe.pattern", garment_pattern(mesh)?)?;
-    let assembly = draft.assemble().map_err(input)?;
-    let rules = query.contacts.as_deref().unwrap_or(&draft.contacts);
-    let poses = query
-        .poses
-        .map_or_else(|| vec![None], |poses| poses.into_iter().map(Some).collect());
-    let mut frames = Vec::new();
-    for (index, pose) in poses.iter().enumerate() {
-        let current = crate::posed(tree, pose.as_ref())?;
-        let report = assembly
-            .review(
-                &draft,
-                mesh,
-                part(&current, path)?,
-                &colliders(&current, path, rules)?,
-                &query.outline,
-            )
-            .map_err(input)?;
-        let mut row = json!(report);
-        row["pose"] = json!(pose.as_ref().map(|p| &p.name));
-        row["frame"] = json!(index);
-        frames.push(row);
-    }
-    Ok(json!({"path":path,"contacts":rules,"frames":frames}))
-}
-
 fn run_drape(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let pattern: Value = args.json("pattern")?;
     drape(args.character("character")?, args.str("path")?, &pattern).map(crate::Out::edit)
@@ -309,14 +244,9 @@ fn run_edit(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     edit(args.character("character")?, args.str("path")?, &patch).map(crate::Out::edit)
 }
 
-fn run_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let request: Value = args.json("review")?;
-    review(args.character("character")?, args.str("path")?, &request).map(|report| crate::Out::json(&report))
-}
-
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "garment",
-    summary: "garments sewn from named panels, their exposure, and cloth baked against a moving body",
+    summary: "garments sewn from named panels, and cloth baked against a moving body",
     replays: &[
         replay::Replay::new(fit::SPEC.name, replay::call)
             .attaches("/fit/body/part")
@@ -341,8 +271,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(fit::SPEC, fit::run_fit),
         crate::Op::new(DRAPE, run_drape),
         crate::Op::new(EDIT, run_edit),
-        crate::Op::new(REVIEW, run_review),
-        crate::Op::new(expose::SPEC, expose::run_review_exposure),
         crate::Op::new(motion::GARMENT_MOTION, motion::run_garment_motion),
         crate::Op::new(motion::CLOTH_MOTION, motion::run_cloth_motion),
     ],

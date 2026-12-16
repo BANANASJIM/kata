@@ -31,7 +31,7 @@ pub const EXPLAIN: OpSpec = op(
             .optional(),
         param(
             "sample",
-            "A sample from compare worst.fit or worst.reference, pick, address or face_gap. Use separately from pixels, rect and mask. \
+            "A sample from compare worst.fit or worst.reference, pick or address. Use separately from pixels, rect and mask. \
              Returns sample even if occluded, after checking face_id and point_ids. Steps name revise targets.",
         )
         .of(Ty::Object("SurfaceAddress"))

@@ -43,8 +43,9 @@ const NAME: Param = param("name", "name of the material or image").of(Ty::Str);
 const MAPPING_VALUE: Param = param("mapping", mapping_shape!()).of(Ty::Object("Mapping"));
 const RELATIONS: Param = param(
     "relations",
-    "allowed_contacts [{a,b}] cover both paths and descendants, including self contact. \
-     rigid_attachments [{part,region?,joint,tolerance}] measure skin drift in meters after morphs. \
+    "allowed_contacts [{a,b}] name paths meant to touch, descendants and self contact included. \
+     rigid_attachments [{part,region?,joint,tolerance}] name what one joint carries rigidly through deform and a \
+     rest pose change, tolerance in meters. allowed_contacts and tolerance are only stored. \
      drivers map destination joint to {source,weight,roll?} for local rest-relative rotation. \
      Finite weights outside [0,1] extrapolate in native poses and are reported in extrapolated_drivers. \
      VRM constraints require weights in [0,1]. Set roll to X, Y or Z for twist about a local destination axis. \
@@ -125,7 +126,7 @@ pub const MAPPING_OP: OpSpec = op(
     concat!(
         "The character's mapping: ",
         mapping_shape!(),
-        "; pose, check, deform, render and export use it when given no mapping"
+        "; pose, deform, render and export use it when given no mapping"
     ),
     &[],
     &[],

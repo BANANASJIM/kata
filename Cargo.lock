@@ -682,8 +682,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -740,19 +738,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kata-check"
-version = "0.1.0"
-dependencies = [
- "kata-kernel",
- "kata-lib",
- "kata-model",
- "rayon",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "kata-cli"
 version = "0.1.0"
 dependencies = [
@@ -760,18 +745,6 @@ dependencies = [
  "kata-ops",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "kata-conform"
-version = "0.1.0"
-dependencies = [
- "kata-kernel",
- "kata-lib",
- "kata-model",
- "serde",
- "serde_json",
- "thiserror",
 ]
 
 [[package]]
@@ -881,7 +854,6 @@ name = "kata-model"
 version = "0.1.0"
 dependencies = [
  "glam 0.33.12",
- "indexmap",
  "serde",
  "serde_json",
  "thiserror",
@@ -896,8 +868,6 @@ dependencies = [
  "image",
  "kata-anatomy",
  "kata-annotate",
- "kata-check",
- "kata-conform",
  "kata-connections",
  "kata-export",
  "kata-face",

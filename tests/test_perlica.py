@@ -1,12 +1,11 @@
 import os
-import time
 from typing import Any
 
 import numpy as np
 import pytest
 
 import kata
-from tests.helpers import data
+from tests.helpers import crossings, data, drifts, resolved
 
 pytestmark = pytest.mark.local_resource
 
@@ -48,15 +47,12 @@ def arms(name: str, ribbon: float, upper: float) -> dict[str, Any]:
 ARMS = (arms("t_pose", 37, -37), arms("raise", 84, -68))
 
 
-def poses(*items: dict[str, Any]) -> dict[str, Any]:
-    return {"schema": 2, "poses": list(items)}
-
-
-def counts(report: dict[str, Any], a: str, b: str) -> dict[str, int]:
+def between(hits: dict[tuple[str, str, str], np.ndarray], a: str, b: str) -> dict[str, int]:
+    """Crossing pairs between parts whose paths hold these words, by pose."""
     found: dict[str, int] = {}
-    for f in report["findings"]:
-        if a in f["a"]["path"] and b in f["b"]["path"]:
-            found[f["pose"]] = found.get(f["pose"], 0) + f["count"]
+    for (pose, *pair), rows in hits.items():
+        if a in pair[0] and b in pair[1]:
+            found[pose] = found.get(pose, 0) + len(rows)
     return found
 
 
@@ -80,60 +76,46 @@ def rebind(character: kata.Character, joint: str) -> kata.Character:
     return character.with_part("07_Coat_Ribbon", ribbon.replace(joints=joints, weights=weights))
 
 
-def test_default_poses_report(perlica: kata.Character) -> None:
-    start = time.perf_counter()
-    report = kata.check(perlica, mapping=MAPPING)
-    seconds = time.perf_counter() - start
-    coverage = report["coverage"]
-    print(f"{seconds:.2f}s", len(coverage["poses"]), "poses", len(coverage["parts"]), "parts", report["problems"])  # noqa: T201
-    print(coverage["skipped_poses"], report["defaults"])  # noqa: T201
-    expressions = [pose["name"] for pose in kata.default_poses()["poses"] if "expressions" in pose]
-    assert [skip["what"] for skip in coverage["skipped_poses"]] == expressions
-    assert coverage["part_pairs"] == len(coverage["parts"]) * (len(coverage["parts"]) - 1) // 2
+def test_default_poses_resolve_through_the_mapping_except_expressions(perlica: kata.Character) -> None:
+    poses = resolved(perlica, MAPPING)
+    assert poses == [pose for pose in kata.default_poses()["poses"] if "expressions" not in pose]
+    for pose in poses:
+        kata.pose(perlica, pose, MAPPING)
 
 
 def test_skirt_compensation_tuned_at_one_knee_angle_fails_at_the_others(perlica: kata.Character) -> None:
     sweep = [squat(f"knee_{k}", k, -50, 7) for k in (30, 45, 60, 75, 89, 105, 120)]
-    report = kata.check(perlica, poses=poses(squat("raw", 89, 0, 0), *sweep), detail=True)
-    failing = counts(report, "Tights", "Pleated")
+    failing = between(crossings(perlica, [squat("raw", 89, 0, 0), *sweep]), "Tights", "Pleated")
     print(failing)  # noqa: T201
     assert "raw" in failing
     assert sorted(set(failing) - {"raw"}) == sorted(f"knee_{k}" for k in (30, 45, 60, 75, 105, 120))
 
 
-def test_baseline_delta_flags_a_rise_hidden_by_a_fall(perlica: kata.Character) -> None:
-    raw = kata.check(perlica, poses=poses(squat("squat", 89, 0, 0)), top=0)
-    tuned = kata.check(perlica, poses=poses(squat("squat", 89, -20, 0)), baseline=raw)
-    changes = {(c["a"], c["b"]): (c["before"], c["after"]) for c in tuned["delta"]["changes"]}
-    print(changes)  # noqa: T201
-    shell = changes[("03_Anatomy_Tights.L", "07_Coat_Shell.L")]
-    pleated = changes[("03_Anatomy_Tights.L", "04_Dress_Pleated_shell")]
+def test_a_skirt_turn_that_clears_the_coat_digs_into_the_dress(perlica: kata.Character) -> None:
+    raw, tuned = (crossings(perlica, [squat("squat", 89, pivot, 0)]) for pivot in (0, -20))
+    shell, pleated = (
+        [len(hits.get(("squat", "03_Anatomy_Tights.L", other), ())) for hits in (raw, tuned)]
+        for other in ("07_Coat_Shell.L", "04_Dress_Pleated_shell")
+    )
     assert shell[1] == 0 < shell[0]
     assert pleated[1] > pleated[0]
 
 
 def test_epaulet_base_bound_to_the_ribbon_detaches_and_rebinding_fixes_it(perlica: kata.Character) -> None:
-    assert "Ribbon.L" in kata.check(perlica, mapping=MAPPING)["coverage"]["unturned_joints"]
-    shipped = kata.check(perlica, poses=poses(*ARMS), detail=True)
-    detached = [f for f in shipped["findings"] if f["kind"] == "detached"]
-    print([(f["pose"], f["count"], round(f["size"] * 1000, 1), f["a"]["joints"]) for f in detached])  # noqa: T201
-    assert {f["pose"] for f in detached} == {"t_pose", "raise"}
-    assert all(f["a"]["regions"] == ["epaulet_base"] and f["a"]["joints"] == ["Ribbon.L"] for f in detached)
-    fixed = kata.check(rebind(perlica, "UpperArm.L"), poses=poses(*ARMS), baseline=perlica, detail=True)
-    assert [f for f in fixed["findings"] if f["kind"] == "detached"] == []
-    assert fixed["delta"]["decreased"] >= len({(f["a"]["path"], f["b"]["path"]) for f in detached})
+    detached = drifts(perlica, ARMS)
+    print(detached)  # noqa: T201
+    assert {pose for pose, _, _ in detached} == {"t_pose", "raise"}
+    assert not drifts(rebind(perlica, "UpperArm.L"), ARMS)
 
 
-def test_seeded_faults_are_localized_and_flagged_against_the_baseline(perlica: kata.Character) -> None:
+def test_seeded_faults_show_only_at_the_parts_they_touch(perlica: kata.Character) -> None:
     clean = rebind(perlica, "UpperArm.L")
     epaulet = clean.part("07_Coat_Epaulet.L")
     sunk = clean.with_part("07_Coat_Epaulet.L", epaulet.replace(positions=epaulet.positions - [0, 0, 0.03]))
     wrong = rebind(sunk, "Clavicle.R")
-    report = kata.check(wrong, poses=poses(*ARMS), baseline=clean, detail=True)
-    rose = {(c["kind"], c["a"], c["b"]) for c in report["delta"]["changes"] if c["after"] > c["before"]}
+    before, after = crossings(clean, ARMS), crossings(wrong, ARMS)
+    rose = {at[1:] for at, hits in after.items() if len(hits) > len(before.get(at, ()))}
     print(sorted(rose))  # noqa: T201
     assert all("07_Coat_Epaulet.L" in pair or "07_Coat_Ribbon" in pair for pair in rose)
-    assert ("detached", "07_Coat_Ribbon", "UpperArm.L") in rose
-    assert any(kind == "intersection" and "07_Coat_Epaulet.L" in (a, b) for kind, a, b in rose)
-    moved = [f for f in report["findings"] if f["kind"] == "detached"]
-    assert all(f["a"]["joints"] == ["Clavicle.R"] for f in moved)
+    assert any("07_Coat_Epaulet.L" in pair for pair in rose)
+    assert {at[1:] for at in drifts(wrong, ARMS)} == {("07_Coat_Ribbon", "UpperArm.L")}

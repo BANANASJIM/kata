@@ -1,3 +1,5 @@
+import json
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
@@ -93,3 +95,27 @@ def test_structural_errors_say_what_is_valid(
     character, _ = kata.load(sample_glb)
     with pytest.raises((ValueError, TypeError), match=message):
         call(character)
+
+
+def test_cli_refuses_two_stdins_and_formatted_pipes(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
+    def run(*args: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run([binary, *args], input=b"", capture_output=True, check=False, cwd=tmp_path)  # noqa: S603
+
+    done = run("model", "diff", "-", "-")
+    assert (done.returncode, json.loads(done.stderr)["code"]) == (2, "usage")
+    assert b"stdin holds only one" in done.stderr
+    done = run("model", "convert", str(sample_glb), "-", "--format=csv")
+    assert (done.returncode, done.stdout) == (2, b"")
+
+
+@pytest.mark.parametrize(("name", "separator"), [("csv", ","), ("tsv", "\t")])
+def test_cli_prints_a_list_as_a_table(
+    sample_glb: Path, cli: Callable[..., subprocess.CompletedProcess[str]], name: str, separator: str
+) -> None:
+    records = json.loads(cli("parts", "list", sample_glb).stdout)
+    done = cli("parts", "list", sample_glb, f"--format={name}")
+    assert done.returncode == 0, done.stderr
+    header, *rows = [line.split(separator) for line in done.stdout.splitlines()]
+    assert header == ["path", "vertices", "faces", "skinned", "morphs"] == list(records[0])
+    assert rows[0] == ["body", "4", "2", "true", "1"]
+    assert [row[0] for row in rows] == [record["path"] for record in records]

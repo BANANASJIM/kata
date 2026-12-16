@@ -1,6 +1,5 @@
 mod address;
 mod camera;
-mod gap;
 pub mod pick;
 mod study;
 pub mod video;
@@ -92,7 +91,8 @@ pub const RENDER: OpSpec = op(
         param(
             "recipe",
             "how to draw, whatever the camera: {hide: [PATH or glob like hair.* to leave out, with everything under \
-             it], only: [the same, to draw alone], highlight: [check findings to colour by kind, with a legend], \
+             it], only: [the same, to draw alone], highlight: [{kind: intersection | contact | touch | detached, a: {path, faces: \
+             [[first, last], ...]}, b: the same, optional} to colour by kind, with a legend], \
              shading: the name of a built-in program as for the shading argument, lighting: as the lighting argument, \
              outline: {unit: screen_ratio | world_mm, scale}, how outline widths scale, msaa: true for four colour \
              samples and filtered steps, shadows: {resolution: texels per side, default 2048, set 0 to disable, \
@@ -328,7 +328,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(study::REVIEW, study::run_review),
         crate::Op::new(study::COMPARE, study::run_compare),
         crate::Op::new(study::FRAME, study::run_frame),
-        crate::Op::new(gap::FACE_GAP, gap::run_face_gap),
         crate::Op::new(address::ADDRESS, address::run_address),
         crate::Op::new(pick::PICK, run_pick),
         crate::Op::new(pick::EXPLAIN, run_explain),

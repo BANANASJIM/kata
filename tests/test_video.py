@@ -82,6 +82,8 @@ def test_default_poses_make_a_video_and_between_adds_interpolated_frames(sample_
     )
     assert [frame["values"].get("t") for frame in mixed["frames"]] == [None, 0.25, 0.5, 0.75, None]
     assert mixed["frame_count"] == 5
+    bare = {"poses": {"set": {"poses": pair["poses"]}, "between": 3, "hold": 0}}
+    assert video(character, bare, tmp_path / "r.mp4", mapping=default_mapping())["frames"] == mixed["frames"]
 
 
 def test_a_sweep_and_explicit_frames_resolve_to_labels_and_values(sample_glb: Path, tmp_path: Path) -> None:

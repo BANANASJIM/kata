@@ -1,17 +1,7 @@
 //! Report actual exterior geometry against flat cloth, independent of pose.
-use super::{Assembly, Collider, Draft, Id, Mesh, Named, Vec3};
+use super::{Assembly, Draft, Id, Mesh, Named, Vec3};
 use crate::fit;
-use kata_lib::section::{Plane, section};
-use serde::{Deserialize, Serialize};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Outline {
-    pub height: f32,
-    pub axis: [f32; 3],
-    pub extent: [f32; 2],
-    pub panel: Option<String>,
-}
+use serde::Serialize;
 
 #[derive(Serialize)]
 struct Site {
@@ -70,30 +60,6 @@ pub struct Measures {
     folds: Named<FoldReport>,
 }
 
-#[derive(Serialize)]
-struct Extent {
-    actual_m: f32,
-    error_m: f32,
-    site: Site,
-}
-
-#[derive(Serialize)]
-struct Crossing {
-    other: Option<Id>,
-    count: usize,
-    first: Site,
-    second: Option<Site>,
-}
-
-#[derive(Serialize)]
-pub struct Review {
-    #[serde(flatten)]
-    measures: Measures,
-    outline: Vec<[Option<Extent>; 2]>,
-    crossings: Vec<Crossing>,
-    surface: fit::Review,
-}
-
 struct Labels<'a> {
     mesh: &'a Mesh,
     assembly: &'a Assembly,
@@ -133,35 +99,6 @@ impl Labels<'_> {
             interface_arc_m: ids.iter().flat_map(|&i| self.arcs[i].iter().cloned()).collect(),
             folds,
         }
-    }
-
-    fn outline(&self, goal: &Outline) -> Result<[Option<Extent>; 2], String> {
-        let axis = Vec3::from(goal.axis)
-            .reject_from_normalized(Vec3::Y)
-            .try_normalize()
-            .ok_or("give a horizontal outline axis")?;
-        let cut = section(
-            self.mesh,
-            &Plane {
-                origin: [0., goal.height, 0.],
-                normal: Vec3::Y.to_array(),
-                region: goal.panel.clone(),
-                rays: vec![],
-            },
-        )?;
-        let hits = cut
-            .segments
-            .iter()
-            .flat_map(|s| s.points.map(|p| (Vec3::from(p).dot(axis), s.face)));
-        let lo = hits.clone().min_by(|a, b| a.0.total_cmp(&b.0));
-        let hi = hits.max_by(|a, b| a.0.total_cmp(&b.0));
-        Ok(std::array::from_fn(|i| {
-            [lo, hi][i].map(|(actual_m, face)| Extent {
-                actual_m,
-                error_m: actual_m - goal.extent[i],
-                site: self.site(face),
-            })
-        }))
     }
 
     fn measures(&self) -> Measures {
@@ -319,47 +256,5 @@ impl Assembly {
 
     pub fn measures(&self, draft: &Draft, mesh: &Mesh) -> Result<Measures, String> {
         Ok(self.labels(draft, mesh)?.measures())
-    }
-
-    pub fn review(
-        &self,
-        draft: &Draft,
-        rest: &Mesh,
-        mesh: &Mesh,
-        colliders: &[Collider],
-        outline: &[Outline],
-    ) -> Result<Review, String> {
-        self.guides(draft)?;
-        let labels = self.labels(draft, mesh)?;
-        let mut crossings = Vec::new();
-        let surface = fit::review_with(rest, mesh, colliders, |other, hits| {
-            let mut by_panel = std::collections::BTreeMap::new();
-            for &[i, j] in hits {
-                let key = (
-                    labels.names[i as usize],
-                    other.is_none().then(|| labels.names[j as usize]),
-                );
-                let index = by_panel.entry(key).or_insert_with(|| {
-                    crossings.push(Crossing {
-                        other: other.cloned(),
-                        count: 0,
-                        first: labels.site(i as usize),
-                        second: other.is_none().then(|| labels.site(j as usize)),
-                    });
-                    crossings.len() - 1
-                });
-                crossings[*index].count += 1;
-            }
-        })?;
-        let outline = outline
-            .iter()
-            .map(|goal| labels.outline(goal))
-            .collect::<Result<_, _>>()?;
-        Ok(Review {
-            measures: labels.measures(),
-            outline,
-            crossings,
-            surface,
-        })
     }
 }

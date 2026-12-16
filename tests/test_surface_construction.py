@@ -48,7 +48,6 @@ def test_coons_orientation_corner_validation_and_half_step_error() -> None:
     assert report["limit"]["all_mm"]["samples"] == 81
     assert report["limit"]["boundary_mm"]["left"]["max"] > 0.1
     assert report["limit"]["section_curvature"]["u"]["per_mm"]["max"] > 0
-    assert kata.surface_inspect(out, "sheet")["limit"] == report["limit"]
     assert point(out, [0.5, 0.75], 2) == pytest.approx([0.01, 0.015, 0], abs=1e-7)
 
 
@@ -66,15 +65,15 @@ def test_loft_single_guide_landmarks_and_hand_edit_through_resampling(tmp_path: 
     xyz = part.positions.copy()
     xyz[7, 2] += 0.001
     hand = out.with_part("sheet", part.replace(positions=xyz))
-    assert kata.surface_inspect(hand, "sheet")["limit"]["stations_mm"]["max"] > 0.4
     file = tmp_path / "sheet.glb"
     hand.save(file)
-    revised = kata.revise(
-        kata.load(file)[0], "sheet", "surface_loft#0", {"patch": {"columns": np.linspace(0, 1, 9).tolist()}}
-    )
+    denser = {"patch": {"columns": np.linspace(0, 1, 9).tolist()}}
+    revised = kata.revise(kata.load(file)[0], "sheet", "surface_loft#0", denser)
     assert revised.receipt["orphans"] == 0
     assert revised.part("sheet").point_ids[13] == part.point_ids[7]
-    assert kata.surface_inspect(revised, "sheet")["limit"]["stations_mm"]["max"] > 0.4
+    plain = kata.revise(out, "sheet", "surface_loft#0", denser).part("sheet")
+    lifted = revised.part("sheet").positions - plain.positions
+    assert np.linalg.norm(lifted[13]) == pytest.approx(0.001, abs=1e-6)
 
 
 def test_live_curve_dependency_probe_and_preview() -> None:
@@ -103,7 +102,7 @@ def test_live_curve_dependency_probe_and_preview() -> None:
     )
 
 
-def test_transition_measures_the_edited_strip() -> None:
+def test_transition_meets_its_supports_without_a_kink() -> None:
     curves = {"before": section(-0.01), "start": section(0), "end": section(0.02), "after": section(0.03)}
     out = kata.surface_blend(
         kata.Character(), "sheet", GRID | {"curves": curves, "scales": [1, 1]} | {k: k for k in curves}
@@ -112,13 +111,6 @@ def test_transition_measures_the_edited_strip() -> None:
     for side in ("start", "end"):
         assert report[side]["normal_angle_deg"]["max"] == 0
         assert report[side]["undefined"] == 0
-    part = out.part("sheet")
-    xyz = part.positions.copy()
-    xyz[7, 2] += 0.002
-    hand = out.with_part("sheet", part.replace(positions=xyz))
-    drift = kata.surface_inspect(hand, "sheet")["join"]["start"]
-    assert drift["gap_mm"] == report["start"]["gap_mm"]
-    assert drift["normal_angle_deg"]["max"] > 5
 
 
 def test_sweep_twist_and_periodic_transport() -> None:
@@ -190,8 +182,6 @@ def test_shell_material_address_at_multiple_levels() -> None:
             assert point(out, uv, level, lining=True) == pytest.approx([*target, -0.001], abs=1e-7)
     with pytest.raises(kata.KataError, match="material cell"):
         kata.address(raw, "sheet", {"uv": [0.5, 0.5], "lining": True})
-    with pytest.raises(kata.KataError, match="topology"):
-        kata.surface_inspect(out, "sheet")
 
 
 def test_shell_edges_use_geometric_identity_across_a_uv_split() -> None:

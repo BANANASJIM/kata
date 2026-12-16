@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import folded
 from tests.test_garment import edge, gathered, panel
 
 
@@ -51,11 +52,10 @@ def test_separate_baste_weld_and_replay(backend: str, tmp_path: Path) -> None:
     assert final.receipt["fit"]["seams"]["join"]["gap_m"] == 0
     assert final.receipt["sewing_backend"] == basted.receipt["backend"]
     assert np.ptp(final.part("dress").positions[63:84, 2]) > 0.001
-    frame = kata.garment_review(final, "dress", {})["frames"][0]
-    assert frame["frame"] == 0
-    worst = frame["panels"]["skirt"]["worst_edge"]
+    skirt_fit = final.receipt["fit"]["panels"]["skirt"]
+    worst = skirt_fit["worst_edge"]
     assert worst["actual_m"] / worst["rest_m"] - 1 == pytest.approx(worst["elastic"], abs=1e-6)
-    assert len(frame["panels"]["skirt"]["worst"]["panel_uv"]) == 3
+    assert len(skirt_fit["worst"]["panel_uv"]) == 3
 
 
 def test_elastic_draws_in_unpaired_cloth_without_changing_mass() -> None:
@@ -88,7 +88,7 @@ def test_turn_allowance_into_a_pressed_flap(side: str) -> None:
     other = kata.garment_edit(c, "dress", {"patch": change})
     np.testing.assert_allclose(-z, other.part("dress").positions[:, 2], atol=1e-7)
     pressed = kata.garment_edit(other, "dress", {"patch": {"solve": {"steps": 6, "self_gap": 0.0005}}})
-    assert not kata.garment_review(pressed, "dress", {})["frames"][0]["crossings"]
+    assert not folded(pressed, "dress")
 
 
 def test_strip_follows_turns_and_pulls_against_anchor() -> None:
@@ -227,7 +227,7 @@ def test_release_opens_bottom_of_pressed_returns(backend: str) -> None:
     assert stack["samples"] > 0
     assert stack["min_gap_m"] > 0
     assert stack["reversed"] == 0
-    assert not kata.garment_review(released, "skirt", {})["frames"][0]["crossings"]
+    assert not folded(released, "skirt")
     with pytest.raises(ValueError, match="release"):
         kata.garment_edit(e, "skirt", {"patch": {"panels": {"x": {"pleat": {"release": [0.1, 0.05]}}}}})
 

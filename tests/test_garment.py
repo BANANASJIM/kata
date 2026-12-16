@@ -8,7 +8,7 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.helpers import unchanged
+from tests.helpers import crossings, folded, unchanged
 
 
 def panel(z: float = 0.0) -> dict[str, Any]:
@@ -184,7 +184,7 @@ def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
     assert free.part("dress").positions[4:, 2].max() < -0.01
 
 
-def test_cli_review_names_crossing_and_section_extrema(
+def test_cli_drapes_and_edits_like_python_and_contact_clears_a_crossing(
     sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
 ) -> None:
     tilted = {
@@ -192,13 +192,8 @@ def test_cli_review_names_crossing_and_section_extrema(
         "rows": [[[x, y, z] for x in [0.01, 0.09]] for y, z in [(1.62, 0.03), (1.48, -0.04)]],
     }
     pattern = {"body": "body", "panels": {"front": tilted}, "solve": {"steps": 0}}
-    review = {
-        "contacts": [{"part": "body", "side": "normal"}],
-        "poses": [{"name": "neutral"}],
-        "outline": [{"height": 3.15, "axis": [1, 0, 0], "extent": [0, 0.1]}],
-    }
     patch = {"patch": {"layer": 4}}
-    for name, data in [("pattern", pattern), ("edit", patch), ("review", review)]:
+    for name, data in [("pattern", pattern), ("edit", patch)]:
         (tmp_path / name).write_text(json.dumps(data))
     first = tmp_path / "dress.glb"
     second = tmp_path / "changed.glb"
@@ -206,16 +201,12 @@ def test_cli_review_names_crossing_and_section_extrema(
     cli_json("garment", "edit", first, second, "--path=dress", f"--edit={tmp_path}/edit")
     saved = kata.load(second)[0]
     assert saved.part("dress").layer == 4
-    report = kata.garment_review(saved, "dress", review)
-    assert cli_json("garment", "review", second, "--path=dress", f"--review={tmp_path}/review") == report
-    frame = report["frames"][0]
-    assert frame["pose"] == "neutral"
-    assert frame["crossings"][0]["first"]["panel"] == "front"
-    assert frame["crossings"][0]["other"] == "body"
-    assert frame["outline"][0][0]["error_m"] == pytest.approx(0.01)
-    assert frame["outline"][0][1]["error_m"] == pytest.approx(-0.01)
+    python = kata.garment_drape(kata.load(sample_glb)[0], "dress", pattern)
+    assert unchanged(kata.diff(kata.garment_edit(python, "dress", patch), saved))
+    assert ("rest", "body", "dress") in crossings(saved)
+    contacts = [{"part": "body", "side": "normal"}]
     refit = kata.garment_edit(
-        saved, "dress", {"patch": {"contacts": review["contacts"], "solve": {"steps": 4, "gravity": [0, 0, 0]}}}
+        saved, "dress", {"patch": {"contacts": contacts, "solve": {"steps": 4, "gravity": [0, 0, 0]}}}
     )
     assert refit.part("dress").positions[:, 2].min() > -1e-6
 
@@ -325,7 +316,7 @@ def test_attachment_keeps_the_underlying_pattern_and_existing_offsets() -> None:
     patch = {"panels": {"skirt": {"rows": panel(0.02)["rows"]}}}
     changed = kata.garment_edit(bound, "dress", {"patch": patch})
     np.testing.assert_allclose(changed.part("trim").positions[:, 2], 0.02, atol=1e-6)
-    assert "lace" in kata.garment_review(changed, "trim", {})["frames"][0]["panels"]
+    assert "lace" in kata.garment_edit(changed, "trim", {}).receipt["fit"]["panels"]
 
 
 def test_local_edit_retains_manual_skin_and_reports_invalid_guides() -> None:
@@ -431,7 +422,7 @@ def test_pleats_consume_the_cut_width_and_stitch_only_the_specified_length(kind:
     if kind in {"knife", "box"}:
         assert np.min(np.diff(hem[:, 0])) < 0
     edit = kata.garment_edit(c, "dress", {"patch": {"solve": {"steps": 6, "self_gap": 0.0005}}})
-    assert not kata.garment_review(edit, "dress", {})["frames"][0]["crossings"]
+    assert not folded(edit, "dress")
 
 
 def test_rigid_trim_seats_on_crossing_edges_and_replays() -> None:
