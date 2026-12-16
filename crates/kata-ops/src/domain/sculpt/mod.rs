@@ -71,7 +71,8 @@ fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bo
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
-    let (base, mut stacks) = peel(tree)?;
+    let mut replayed = Replayed::default();
+    let (base, mut stacks) = peel(tree, &mut replayed)?;
     let steps = stacks.entry(key.clone()).or_default();
     let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);
     let mut stack = at.map_or_else(|| Ok(Vec::new()), |at| read_step(&steps[at], mesh))?;
@@ -122,7 +123,6 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         stacks.remove(&key);
     }
     let mut value = base.into_owned();
-    let mut replayed = Replayed::default();
     let transport = replay_edit(tree, &mut value, &stacks, &mut replayed)?;
     let set = reshape::control_set(None)?;
     let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;

@@ -7,12 +7,17 @@ use kata_model::{
     TextureRef, Toon, compact, registry,
 };
 use serde_json::{Value, json};
+use std::cmp::Ordering;
 
-use crate::{Error, Kind, Manifest, entry};
+use crate::{Error, Kind, Manifest, Profile, entry};
 
 /// Only upload textures that survive the mapping. The preview and writer use
 /// the same `MToon` values, including approximations and defaulted fields.
-pub fn map(tree: &mut PartTree, profile: &str, manifest: &mut Manifest) -> Vec<(usize, String, MToon)> {
+pub fn map(
+    tree: &mut PartTree,
+    profile: &Profile,
+    manifest: &mut Manifest,
+) -> Result<Vec<(usize, String, MToon)>, Error> {
     let mut mapped = Vec::new();
     for (index, (name, material)) in tree.materials.iter().enumerate() {
         let Some(toon) = &material.toon else { continue };
@@ -24,23 +29,59 @@ pub fn map(tree: &mut PartTree, profile: &str, manifest: &mut Manifest) -> Vec<(
                 .filter(|k| !toon.channels.contains_key(*k)),
         ) {
             if !MAPPED.contains(&semantic.as_str()) {
-                crate::lost(tree, manifest, name, profile, semantic, "mtoon");
+                crate::lost(tree, manifest, name, &profile.name, semantic, "mtoon");
             }
         }
         if let Some(ramp) = &toon.ramp {
             if !ramp.rows.is_empty() {
-                crate::lost(tree, manifest, name, profile, "ramp.rows", "default ramp");
+                crate::lost(tree, manifest, name, &profile.name, "ramp.rows", "default ramp");
             }
             if ramp.stops.iter().any(|stop| stop.cool.is_some()) {
-                crate::lost(tree, manifest, name, profile, "ramp.cool", "warm stops");
+                crate::lost(tree, manifest, name, &profile.name, "ramp.cool", "warm stops");
             }
         }
-        mapped.push((index, name.clone(), mtoon(name, material, toon, manifest)));
+        let value = within(mtoon(name, material, toon, manifest), profile, name, manifest)?;
+        mapped.push((index, name.clone(), value));
     }
     for (_, name, value) in &mapped {
         tree.materials.get_mut(name).expect("mapped material").toon = Some(value.clone().into_toon());
     }
-    mapped
+    Ok(mapped)
+}
+
+/// The nearest values the format allows, each change in the manifest.
+fn within(material: MToon, profile: &Profile, name: &str, manifest: &mut Manifest) -> Result<MToon, Error> {
+    let mut value = serde_json::to_value(material).map_err(gltf::Error::from)?;
+    for (field, [low, high]) in &profile.mtoon_ranges {
+        let asked = value[field].clone();
+        let numbers = match &mut value[field] {
+            Value::Array(items) => items.iter_mut().collect(),
+            one => vec![one],
+        };
+        for number in numbers {
+            let was = number.as_f64();
+            for (limit, beyond) in [(low, Ordering::Less), (high, Ordering::Greater)] {
+                if let Some(limit) = limit
+                    && was.is_some()
+                    && was.partial_cmp(&limit.as_f64()) == Some(beyond)
+                {
+                    *number = json!(limit);
+                }
+            }
+        }
+        if value[field] != asked {
+            entry(
+                manifest,
+                Kind::Converted,
+                format!("material {name}"),
+                format!(
+                    "mtoon.{field} {asked} is outside what {} allows; wrote {}",
+                    profile.name, value[field]
+                ),
+            );
+        }
+    }
+    Ok(serde_json::from_value(value).map_err(gltf::Error::from)?)
 }
 
 pub fn write(mapped: Vec<(usize, String, MToon)>, built: &mut Built, manifest: &mut Manifest) -> Result<(), Error> {
@@ -174,7 +215,7 @@ fn mtoon(name: &str, material: &Material, toon: &Toon, manifest: &mut Manifest) 
     MToon {
         transparent_with_z_write: stated(toon, "order.z_write").and_then(|channel| channel.value?.as_bool()),
         render_queue_offset_number: stated(toon, "order.queue_offset")
-            .and_then(|channel| channel.value?.as_i64()?.try_into().ok()),
+            .and_then(|channel| i32::try_from(channel.value?.as_i64()?.clamp(i32::MIN.into(), i32::MAX.into())).ok()),
         shade_color_factor: shade_color,
         shade_multiply_texture: shade_texture,
         shading_shift_factor: shift.map(|shift| shift + constant),

@@ -279,6 +279,39 @@ def test_vrm_export_flags_a_palm_off_the_t_pose(across: list[float], expected: l
     assert palms == expected
 
 
+def test_toon_values_vrm_does_not_allow_are_written_at_its_limit_and_listed(tmp_path: Path) -> None:
+    channels = {
+        "order.queue_offset": (30, "renderQueueOffsetNumber", 9),
+        "shade": ([2, 0.5, -1], "shadeColorFactor", [1, 0.5, 0]),
+        "gi_equalization": (-1, "giEqualizationFactor", 0),
+        "matcap": ([2, 2, 2], "matcapFactor", [1, 1, 1]),
+        "rim.color": ([0, 3, 0], "parametricRimColorFactor", [0, 1, 0]),
+        "rim.lighting_mix": (4, "rimLightingMixFactor", 1),
+        "rim.fresnel_power": (-2, "parametricRimFresnelPowerFactor", 0),
+        "outline.color": ([0, 0, 5], "outlineColorFactor", [0, 0, 1]),
+        "outline.lighting_mix": (4, "outlineLightingMixFactor", 1),
+        "rim.lift": (4, "parametricRimLiftFactor", 4),
+        "uv_animation.scroll_x": (-7, "uvAnimationScrollXSpeedFactor", -7),
+    }
+    toon = {
+        "channels": {name: {"value": value} for name, (value, _, _) in channels.items()},
+        "outline": {"mode": "hull", "width": -0.5, "unit": "screen_ratio"},
+    }
+    with pytest.warns(UserWarning, match="outside the range"):
+        character = humanoid().with_material("skin", {"toon": toon})
+    data, receipt = kata.export(character, "vrm1", {"bones": BONES}, META)
+    file = tmp_path / "far.vrm"
+    file.write_bytes(data)
+    validate(file)
+    mtoon = gltf_json(file)["materials"][0]["extensions"]["VRMC_materials_mtoon"]
+    expected = {field: written for _, field, written in channels.values()} | {"outlineWidthFactor": 0}
+    assert {field: mtoon[field] for field in expected} == expected
+    notes = [e["note"] for e in receipt["manifest"] if e["kind"] == "converted" and e["subject"] == "material skin"]
+    listed = {note.split()[0].removeprefix("mtoon.") for note in notes if "outside what vrm1 allows" in note}
+    assert listed == expected.keys() - {"parametricRimLiftFactor", "uvAnimationScrollXSpeedFactor"}
+    assert "mtoon.renderQueueOffsetNumber 30 is outside what vrm1 allows; wrote 9" in notes
+
+
 def test_a_two_colour_ramp_exports_as_mtoon_shift_and_toony_and_survives_a_second_export(tmp_path: Path) -> None:
     low, high = -0.235, 0.145
     ramp = {"stops": [{"at": low, "color": "shade"}, {"at": high, "color": "base"}], "interpolation": "linear"}

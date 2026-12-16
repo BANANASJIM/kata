@@ -61,6 +61,19 @@
     {"name": "rightLittleDistal", "parent": "rightLittleIntermediate", "required": false, "requiresParent": true}
   ],
   "expressions": {"preset": ["happy", "angry", "sad", "relaxed", "surprised", "aa", "ih", "ou", "ee", "oh", "blink", "blinkLeft", "blinkRight", "lookUp", "lookDown", "lookLeft", "lookRight", "neutral"], "weightRange": [0.0, 1.0]},
+  "mtoonRanges": {
+    "renderQueueOffsetNumber": [-9, 9],
+    "shadeColorFactor": [0, 1],
+    "shadingToonyFactor": [0, 1],
+    "giEqualizationFactor": [0, 1],
+    "matcapFactor": [0, 1],
+    "parametricRimColorFactor": [0, 1],
+    "rimLightingMixFactor": [0, 1],
+    "parametricRimFresnelPowerFactor": [0, null],
+    "outlineWidthFactor": [0, null],
+    "outlineColorFactor": [0, 1],
+    "outlineLightingMixFactor": [0, 1]
+  },
   "meta": {
     "required": ["name", "authors"],
     "defaults": {"licenseUrl": "https://vrm.dev/licenses/1.0/"},

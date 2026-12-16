@@ -215,7 +215,7 @@ pub const WITH_MATERIAL: OpSpec = op(
              baseColorFactor [1,1,1,1], metallicFactor 0, roughnessFactor 1, emissiveFactor [0,0,0], alphaMode \
              OPAQUE, alphaCutoff 0.5 (MASK only), doubleSided false. export writes the toon object as \
              VRMC_materials_mtoon 1.0 (shift = -(a+b)/2 and toony = 1-(b-a)/2 for a two-colour ramp from a to \
-             b) and lists what MToon cannot hold",
+             b), writes a value MToon does not allow at its limit and lists what changed or was lost",
         )
         .of(Ty::Object("Material")),
     ],

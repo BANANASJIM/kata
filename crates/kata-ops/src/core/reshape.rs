@@ -116,8 +116,9 @@ fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, fie
 }
 
 pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
-    let (base, stacks) = sculpt::peel(tree)?;
-    apply(tree, &base, request, set, Some(&stacks))
+    let mut replayed = replay::Replayed::default();
+    let (base, stacks) = sculpt::peel(tree, &mut replayed)?;
+    apply(tree, &base, request, set, Some((&stacks, replayed)))
 }
 
 fn apply(
@@ -125,7 +126,7 @@ fn apply(
     base: &PartTree,
     request: &Request,
     set: &ControlSet,
-    stacks: Option<&sculpt::Stacks>,
+    mut detail: Option<(&sculpt::Stacks, replay::Replayed)>,
 ) -> Result<Edit, Error> {
     let (spec, hints) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
@@ -142,16 +143,15 @@ fn apply(
         defaults.push("transport: surface".to_owned());
     }
     let mut blocked = BTreeMap::new();
-    let mut replayed = replay::Replayed::default();
     let mut edited = kata_kernel::field::apply(base, &field, TOOLS, &mut info)?;
     let transport = request
         .displacements
         .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default()))
         .transpose()?;
     detach_sculpts(base, &mut edited, request, &field);
-    if let Some(stacks) = stacks {
+    if let Some((stacks, replayed)) = &mut detail {
         blocked = record::stamp(base, &mut edited, request, set);
-        sculpt::replay_edit(tree, &mut edited, stacks, &mut replayed)?;
+        sculpt::replay_edit(tree, &mut edited, stacks, replayed)?;
     }
     let folds = Folds::find(tree, &edited, set.folds, &info.rigid)?;
     let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
@@ -164,7 +164,7 @@ fn apply(
             ));
         }
     }
-    if stacks.is_some() {
+    if let Some((_, replayed)) = &detail {
         record::annotate(&mut receipt, request, set, blocked);
         replayed.annotate(&mut receipt);
     }
@@ -443,7 +443,7 @@ pub fn displace(
     }
     let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let (base, _) = crate::recipe::sculpt::peel(tree)?;
+    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default())?;
     let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
     kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS).map_err(input)

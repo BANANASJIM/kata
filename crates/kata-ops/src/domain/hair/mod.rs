@@ -171,7 +171,12 @@ pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
     let edits = replay::local_edits(mesh, LAYOUT.name);
-    let mut base = replay::rewind(tree, &key, mesh.recipe.len() - edits.len())?;
+    let mut base = replay::rewind(
+        tree,
+        &key,
+        mesh.recipe.len() - edits.len(),
+        &mut replay::Replayed::default(),
+    )?;
     base.material.clone_from(&mesh.material);
     base.layer = mesh.layer;
     let source = base

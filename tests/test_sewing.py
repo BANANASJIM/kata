@@ -308,7 +308,11 @@ def test_revise_drivers_replays_panels_and_alignment() -> None:
     assert alignment["reads"] == ["form", "guide"]
     patch = {"pattern": {"panels": {"piece": {"rows": panel(0.02)["rows"]}}}}
     updated = kata.revise(fitted, "guide", "garment_drape#0", patch)
-    assert updated.receipt["replay"]["rebuilt"] == ["guide:garment_drape#0", "cloth:garment_fit#1"]
+    assert updated.receipt["replay"]["rebuilt"] == [
+        "guide:garment_drape#0",
+        "cloth:garment_drape#0",
+        "cloth:garment_fit#1",
+    ]
     np.testing.assert_allclose(updated.part("cloth").positions[:, 2], 0.02, atol=1e-7)
 
     frozen = kata.revise(fitted, "cloth", alignment["step"], freeze=True)
