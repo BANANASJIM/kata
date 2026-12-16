@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use kata_model::{Param, PartTree, Ty};
 use kata_ops::{Arg, Args, Out};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Failure, Verb, inline, inspect, json_flag, write};
 
@@ -31,7 +31,7 @@ pub fn run(
 ) -> Result<Value, Failure> {
     let op = kata_ops::lookup(verb.ops[0])?;
     let file = |key| verb.positional.iter().position(|&s| s == key).map(|i| files[i]);
-    let tree = load(files[0])?;
+    let tree = file("file").map(load).transpose()?;
     let reference = file("reference")
         .or_else(|| flags.get("reference").map(String::as_str))
         .map(load)
@@ -40,7 +40,7 @@ pub fn run(
     let mut args = Args::default();
     for param in op.spec.params {
         let arg = match param.name {
-            "character" => Arg::Character(&tree),
+            "character" => Arg::Character(tree.as_ref().expect("a character file")),
             "reference" => reference.as_ref().map_or(Arg::None, Arg::Character),
             "baseline" => baseline.as_ref().map_or(Arg::None, Arg::Character),
             "turnaround" => Arg::File(file("turnaround").expect("turnaround path").into()),
@@ -59,6 +59,7 @@ pub fn run(
             return Ok(Value::Null);
         }
         Out::Json(data) => data,
+        Out::Camera(camera) => return Ok(json!(camera)),
         Out::Render(frame) => return inspect(&frame, png(), flags, load),
         _ => unreachable!("review output"),
     };

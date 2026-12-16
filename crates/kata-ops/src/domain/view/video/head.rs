@@ -1,24 +1,20 @@
-//! A camera registered on the face, with latitude rings and reproducible individual views.
-use glam::Vec3;
-use kata_view::{Recipe, Target};
+//! Looking at a head from rings of sides, or from a list of them.
+use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::sequence::Frame;
 use super::{Cell, require};
-use crate::Error;
-use crate::core::view::axes;
+use crate::core::view::points;
 use crate::measure::{anatomy_standard, extract};
+use crate::{Error, Subject};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Orbit {
     pub steps: u32,
-    pub pitches: Vec<f32>,
-    pub views: Option<Vec<[f32; 2]>>,
-    pub center: [f32; 3],
-    pub radius: f32,
-    pub padding: f32,
+    pub pitches: Vec<f64>,
+    pub views: Option<Vec<[f64; 2]>>,
 }
 
 impl Default for Orbit {
@@ -27,34 +23,21 @@ impl Default for Orbit {
             steps: 72,
             pitches: vec![0., 30., 60., 90., -30., -60., -90.],
             views: None,
-            center: [0., 1.45, -0.85],
-            radius: 2.1,
-            padding: 0.,
         }
     }
 }
 
 impl Orbit {
-    pub(super) fn frames(&self) -> Result<(Vec<Frame>, bool, Value), Error> {
-        require(
-            self.radius.is_finite() && self.radius > 0. && Vec3::from(self.center).is_finite(),
-            "give a finite head center and positive finite radius",
-        )?;
-        require(
-            self.padding.is_finite() && self.padding >= 0.,
-            "give nonnegative finite head padding",
-        )?;
+    pub(super) fn frames(&self) -> Result<(Vec<Frame>, Value), Error> {
         let frames = self
-            .angles()?
+            .sides()?
             .into_iter()
             .map(|[yaw, pitch]| {
                 let seconds = (self.views.is_none() && pitch.abs() >= 90.).then_some(0.5);
-                let (direction, up) = axes(yaw, pitch);
+                let [direction, up] = kata_view::side([yaw, pitch]).map(|axis| axis.to_array());
                 Frame {
-                    direction: Some(direction),
-                    up: Some(up),
+                    side: Some([yaw, pitch]),
                     seconds,
-                    padding: self.padding,
                     label: format!("Y{yaw:.1} P{pitch:.1}"),
                     values: serde_json::Map::from_iter([
                         ("yaw".into(), json!(yaw)),
@@ -66,13 +49,12 @@ impl Orbit {
                 }
             })
             .collect();
-        Ok((frames, false, json!({"head": self})))
+        Ok((frames, json!({"head": self})))
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    pub(crate) fn angles(&self) -> Result<Vec<[f32; 2]>, Error> {
+    pub(crate) fn sides(&self) -> Result<Vec<[f64; 2]>, Error> {
         let mut frames = Vec::new();
-        let mut add = |yaw: f32, pitch: f32| {
+        let mut add = |yaw: f64, pitch: f64| {
             require(
                 yaw.is_finite() && (-90.0..=90.0).contains(&pitch),
                 "use finite yaw and pitch between -90 and 90 degrees",
@@ -91,42 +73,41 @@ impl Orbit {
                     add(0., pitch)?;
                 } else {
                     for i in 0..self.steps {
-                        add(360. * i as f32 / self.steps as f32, pitch)?;
+                        add(360. * f64::from(i) / f64::from(self.steps), pitch)?;
                     }
                 }
             }
         }
         Ok(frames)
     }
+}
 
-    #[allow(clippy::cast_possible_truncation)]
-    pub(super) fn register(&self, cells: &[Cell], recipes: &mut [Recipe]) -> Result<(), Error> {
-        let standard = anatomy_standard(None)?;
-        for (cell, recipe) in cells.iter().zip(recipes) {
-            require(
-                self.padding == 0. || recipe.projection == kata_view::Projection::Orthographic,
-                "head padding needs an orthographic recipe",
-            )?;
-            if let Target::Point { at, radius } = recipe.target {
-                require(
-                    Vec3::from(at).is_finite() && radius.is_finite() && radius > 0.,
-                    "give a finite target.point.at and positive radius",
-                )?;
-                continue;
-            }
-            let report = extract(cell.tree, "head", None, &kata_anatomy::Hints::default(), &standard);
-            let Some(scale) = report.as_ref().ok().and_then(|r| r.scale.known()) else {
-                return Err(Error::Input(format!(
-                    "cannot register head for {}: check anatomy on head.face or give a recipe with target.point (at and radius)",
-                    cell.label
-                )));
-            };
-            let at = Vec3::from(scale.origin.map(|x| x as f32)) + Vec3::from(self.center) * scale.e as f32;
-            recipe.frame(Target::Point {
-                at: at.to_array(),
-                radius: self.radius * scale.e as f32,
-            });
-        }
-        Ok(())
+/// The head of a character by its anatomy, in eye-to-chin units from the anatomy's origin.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Head {
+    center: [f64; 3],
+    radius: f64,
+}
+
+impl Head {
+    pub fn subject(&self, cell: &Cell) -> Result<Subject, Error> {
+        let around = points(&kata_kernel::evaluate(cell.tree), |_| true);
+        let report = extract(
+            cell.tree,
+            "head",
+            None,
+            &kata_anatomy::Hints::default(),
+            &anatomy_standard(None)?,
+        );
+        let Some(scale) = report.as_ref().ok().and_then(|report| report.scale.known()) else {
+            return Err(Error::Input(format!(
+                "cannot find the head of {}: check anatomy on head.face, or give a camera with look_at, like \
+                 kata.frame(character, bone=\"head\")",
+                cell.label
+            )));
+        };
+        let center = DVec3::from(scale.origin) + DVec3::from(self.center) * scale.e;
+        Ok(Subject::sphere(center, self.radius * scale.e, around))
     }
 }

@@ -22,13 +22,13 @@ use readback::read_images;
 use textures::{load_images, texture_descriptor};
 use uniforms::camera_group;
 
-use crate::Error;
 use crate::draw::{Draw, Mode, crown, schedule};
 use crate::light::{Basis, Lit};
 use crate::program::Program;
-use crate::recipe::{Camera, Options};
+use crate::recipe::Options;
 use crate::scene::Scene;
 use crate::vertices::{self, Vertex};
+use crate::{Camera, Error};
 
 pub use context::Adapter;
 pub use readback::Drawn;
@@ -45,6 +45,8 @@ pub struct View<'a> {
     pub head: Basis,
     pub program: &'a Program,
     pub size: [u32; 2],
+    /// The camera's matrix with the depth range to draw in.
+    pub matrix: glam::Mat4,
     pub outline: Option<crate::OutlineScale>,
     pub shadows: crate::Shadows,
     pub msaa: bool,
@@ -82,7 +84,7 @@ fn draw_with(
         &layouts.camera,
         view,
         crown(scene, &materials, view.head),
-        camera.matrix(),
+        view.matrix,
     );
     let views = load_images(context, tree, scene, &materials, program, options, &active)?;
     let paths = scene.shown.iter().map(|part| part.path.as_str());

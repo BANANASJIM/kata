@@ -23,8 +23,7 @@ pub fn heat(image: &Render, settings: &ReviewSettings, scale: f32, distance: imp
 
 #[must_use]
 pub fn zebra(image: &Render, settings: &ReviewSettings) -> Tile {
-    let incoming = Vec3::from(image.camera.forward);
-    let up = Vec3::from(image.camera.up);
+    let [_, up, incoming] = image.camera.basis();
     tile(image, settings, |i| {
         let n = Vec3::from(image.normal[i]);
         let wave = (incoming.reflect(n).dot(up) * settings.zebra_cycles * std::f32::consts::TAU).cos();
@@ -40,8 +39,7 @@ pub fn zebra(image: &Render, settings: &ReviewSettings) -> Tile {
 #[must_use]
 pub fn curvature(image: &Render, settings: &ReviewSettings) -> Tile {
     let [w, h] = image.size;
-    let right = Vec3::from(image.camera.right);
-    let up = Vec3::from(image.camera.up);
+    let [right, up, _] = image.camera.basis();
     tile(image, settings, |i| {
         let [x, y] = image.pixel(i);
         if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
@@ -53,7 +51,7 @@ pub fn curvature(image: &Render, settings: &ReviewSettings) -> Tile {
         };
         let dx = normal(i + 1)? - normal(i - 1)?;
         let dy = normal(i - w as usize)? - normal(i + w as usize)?;
-        let span = 2. * image.camera.pixel(image.depth[i]) * MM_PER_M;
+        let span = 2. * image.scale(image.depth[i]) * MM_PER_M;
         Some(ramp(
             &settings.ramp,
             (dx.dot(right) + dy.dot(up)) / span / settings.curvature_per_mm,

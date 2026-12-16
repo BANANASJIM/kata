@@ -15,8 +15,6 @@ pub enum Error {
     Io { file: String, source: std::io::Error },
     #[error("{0}")]
     Render(String),
-    #[error("stopped by the caller")]
-    Stopped,
 }
 
 /// An error as data: what went wrong, where, what would have been valid, and what to try.
@@ -63,7 +61,6 @@ pub const ERRORS: &[(&str, &str)] = &[
         "render",
         "rendering failed: no usable Vulkan adapter, or image encoding",
     ),
-    ("stopped", "the caller interrupted a long op"),
 ];
 
 impl Error {
@@ -121,7 +118,6 @@ impl Error {
             Self::Gltf(_) => plain("gltf"),
             Self::Io { .. } => plain("io"),
             Self::Render(_) => plain("render"),
-            Self::Stopped => plain("stopped"),
         }
     }
 }

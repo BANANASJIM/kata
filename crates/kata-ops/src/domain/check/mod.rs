@@ -1,5 +1,4 @@
 pub mod conform;
-mod sweep;
 pub mod triage;
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Ty};
@@ -93,7 +92,7 @@ fn run_triage(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let report: crate::CheckReport = args.json("report")?;
     let poses: Option<crate::PoseSet> = args.json_opt("poses")?;
     let mapping: Option<kata_model::Mapping> = args.json_opt("mapping")?;
-    let views: Option<Vec<String>> = args.json_opt("views")?;
+    let views = crate::args::views(args, "views")?;
     let request = triage::Request {
         poses: poses.as_ref(),
         mapping: mapping.as_ref(),
@@ -245,8 +244,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             Ok(crate::Out::Json(crate::STANDARD.to_owned()))
         }),
         crate::Op::new(CHECK, run_check),
-        crate::Op::new(sweep::POSE_SWEEP, sweep::run_sweep),
-        crate::Op::new(sweep::POSE_SWEEP_AT, sweep::run_at),
         crate::Op::new(DEFAULT_THRESHOLDS, |_| {
             Ok(crate::Out::Json(crate::THRESHOLDS.to_owned()))
         }),

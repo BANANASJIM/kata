@@ -15,10 +15,9 @@ use kata_model::{
 use kata_view::{ABI, ABI_SOURCE, Aim, LIGHTS, LightingChoice, Program, Recipe, Tile, threshold};
 use serde_json::{Map, Value, json};
 
-use crate::spec::{CHARACTER, MAPPING, PATH, VIEW_TY, op, param};
+use crate::spec::{CAMERA_TY, CHARACTER, MAPPING, PATH, op, param};
 use crate::{
-    Edit, Error, Overrides, RECIPES, Receipt, bundled, input, part, render_through, with_image, with_material,
-    with_part,
+    Edit, Error, Overrides, RECIPE, Receipt, View, bundled, input, part, render, with_image, with_material, with_part,
 };
 
 pub const DEFAULT_SHADING: OpSpec = op(
@@ -65,11 +64,11 @@ pub const LOAD_SHADING: OpSpec = op(
 .returns(crate::spec::PROGRAM_TY)
 .errors(&["invalid_input", "io"])
 .examples(&[
-    "rim = kata.load_shading(\"examples/shading/rim.json\")\nr = kata.render(c, \"closeup\", shading=rim)\nprint(r.summary[\"coverage\"])",
+    "rim = kata.load_shading(\"examples/shading/rim.json\")\nr = kata.render(c, shading=rim)\nprint(r.summary[\"coverage\"])",
 ]);
 
 pub fn default_shading() -> Result<Value, Error> {
-    let bundle: Value = bundled("bundled recipes", RECIPES)?;
+    let bundle: Value = bundled("bundled recipe", RECIPE)?;
     let programs: Map<String, Value> = kata_view::builtins()
         .map(|(manifest, source)| {
             (
@@ -108,8 +107,8 @@ pub fn load_file(manifest: &Path) -> Result<Program, Error> {
 }
 
 const SWEEP: &str = include_str!("../../../../../assets/shading/sweep.json");
-const RECIPE: Param = param("recipe", "a view as for render, held fixed")
-    .of(VIEW_TY)
+const CAMERA: Param = param("camera", "as for render, held fixed")
+    .of(CAMERA_TY)
     .unit("degrees");
 const SIZE: Param = param("size", "tile width and height in pixels")
     .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
@@ -174,7 +173,8 @@ pub const LIGHT_SWEEP: OpSpec = op(
     &[
         CHARACTER,
         PATH,
-        RECIPE,
+        CAMERA,
+        crate::spec::RECIPE,
         SIZE,
         BACKEND,
         MAPPING.optional().keyword(),
@@ -366,6 +366,7 @@ struct Sweep {
 pub fn light_sweep(
     tree: &PartTree,
     path: &str,
+    view: &View,
     recipe: &Recipe,
     mut request: Overrides,
     overrides: Option<Map<String, Value>>,
@@ -378,17 +379,18 @@ pub fn light_sweep(
     let mut rig = match sweep.lighting {
         LightingChoice::Given(rig) => rig,
         LightingChoice::Named(name) => Box::new(
-            bundled::<crate::render::Bundle>("recipes", RECIPES)?
+            bundled::<crate::render::Bundle>("bundled recipe", RECIPE)?
                 .options
                 .lighting
                 .remove(&name)
                 .ok_or_else(|| input(format!("unknown lighting rig {name}")))?,
         ),
     };
-    let mut camera = None;
+    let mut held = *view;
     request.size = request.size.or(Some(sweep.size));
     let mut tiles = Vec::new();
     let mut curve = Vec::new();
+    let mut unseen = None;
     for &pitch in &sweep.pitch {
         for &yaw in &sweep.yaw {
             rig.lights
@@ -396,12 +398,13 @@ pub fn light_sweep(
                 .ok_or_else(|| input("lighting needs a key light"))?
                 .direction = Aim::Angles { yaw, pitch };
             request.lighting = Some(LightingChoice::Given(rig.clone()));
-            let image = render_through(tree, recipe.clone(), &request, None, camera.as_ref())?;
-            let camera = camera.get_or_insert(image.camera);
+            let image = render(tree, &held, recipe.clone(), &request, None)?;
+            held = image.camera.into();
+            unseen.clone_from(&image.unseen);
             tiles.push(Tile::new(image.size, &image.color));
             let mut debug = recipe.clone();
             debug.shading = Some("debug.shadow".into());
-            let weights = render_through(tree, debug, &request, None, Some(camera))?;
+            let weights = render(tree, &held, debug, &request, None)?;
             let mut sum = 0.;
             let mut pixels = 0u32;
             for (id, rgb) in weights.id.iter().zip(&weights.linear) {
@@ -417,9 +420,12 @@ pub fn light_sweep(
             curve.push(json!({"yaw":yaw,"pitch":pitch,"pixels":pixels,"shadow":(pixels!=0).then(||sum/f64::from(pixels)),"key":image.lit.lights[0]}));
         }
     }
+    let View::Camera(camera) = held else {
+        unreachable!("a sweep draws")
+    };
     Ok((
         kata_view::sheet(&tiles, sweep.yaw.len(), 0)?,
-        json!({"path":path,"camera":camera,"curve":curve}),
+        json!({"path":path,"camera":camera,"curve":curve,"warnings":unseen.as_slice()}),
     ))
 }
 
@@ -427,11 +433,12 @@ pub const EXPORT_PREVIEW: OpSpec = op(
     "export_preview",
     "Compare native, mapped materials and a reloaded export in the target rest pose, left to right. \
      Returns (PNG, report) with the manifest, material changes, import losses and pixel differences. \
-     The source sets the camera.",
+     [yaw, pitch] frames the source.",
     &[
         CHARACTER,
         param("profile", "vrm1, gltf or a VRM profile file, as for export").of(Ty::Str),
-        RECIPE,
+        CAMERA,
+        crate::spec::RECIPE,
         SIZE,
         BACKEND,
         MAPPING.optional().keyword(),
@@ -448,6 +455,7 @@ pub const EXPORT_PREVIEW: OpSpec = op(
 pub fn export_preview(
     tree: &PartTree,
     profile: &str,
+    view: &View,
     recipe: Recipe,
     mut request: Overrides,
     meta: Option<&str>,
@@ -460,11 +468,11 @@ pub fn export_preview(
         target: preview,
     } = crate::export::distribution(tree, profile, mapping.as_deref(), meta)?;
     let (back, import) = kata_lib::gltf::read(&bytes, None)?;
-    let native = crate::render_recipe(&posed, recipe.clone(), &request, None)?;
+    let native = render(&posed, view, recipe.clone(), &request, None)?;
     let program = if profile == kata_export::CORE { "pbr" } else { "mtoon" };
     request.shading = Some(crate::ShadingChoice::Named(program.into()));
-    let mapped = render_through(&preview, recipe.clone(), &request, None, Some(&native.camera))?;
-    let readback = render_through(&back, recipe, &request, None, Some(&native.camera))?;
+    let mapped = render(&preview, &native.camera.into(), recipe.clone(), &request, None)?;
+    let readback = render(&back, &native.camera.into(), recipe, &request, None)?;
     let tiles = [&native, &mapped, &readback].map(|image| Tile::new(image.size, &image.color));
     let changed = |a: &crate::Render, b: &crate::Render| a.color.iter().zip(&b.color).filter(|(x, y)| x != y).count();
     let materials = |a, b| {
@@ -474,8 +482,10 @@ pub fn export_preview(
         }
         diff
     };
+    let named = [("native", &native), ("mapped", &mapped), ("readback", &readback)];
     let report = json!({
         "profile":profile,"program":program,"camera":native.camera,"manifest":manifest,
+        "warnings":crate::review::unseen(named.map(|(name, image)| (name.to_owned(), image))),
         "import_losses":import.losses,"import_defaults":import.defaults,
         "materials":{"native_to_preview":materials(&posed,&preview),"preview_to_readback":materials(&preview,&back)},
         "coverage":native.coverage,
@@ -492,9 +502,12 @@ pub const SHADING_SHEET: OpSpec = op(
     &[
         CHARACTER,
         param("reference", "character setting each camera").of(CHARACTER_TY),
-        param("views", "views as for render, one per row")
-            .of(Ty::List(&VIEW_TY))
-            .unit("degrees"),
+        param(
+            "views",
+            "cameras as for render, one per row; [yaw, pitch] frames the reference",
+        )
+        .of(Ty::List(&CAMERA_TY))
+        .unit("degrees"),
         param(
             "variants",
             "named characters with alternative materials, geometry, poses or expressions",
@@ -502,6 +515,7 @@ pub const SHADING_SHEET: OpSpec = op(
         .of(Ty::Map(&CHARACTER_TY))
         .optional()
         .keyword(),
+        crate::spec::RECIPE,
         SIZE,
         BACKEND,
         MAPPING.optional().keyword(),
@@ -521,7 +535,8 @@ pub const SHADING_SHEET: OpSpec = op(
 pub fn shading_sheet(
     tree: &PartTree,
     reference: &PartTree,
-    views: &[Value],
+    views: &[View],
+    recipe: &Recipe,
     variants: &[(&str, &PartTree)],
     request: &Overrides,
     channel: &str,
@@ -534,10 +549,11 @@ pub fn shading_sheet(
     let mut columns = vec!["reference", "current"];
     columns.extend(variants.iter().map(|(name, _)| *name));
     columns.push("difference");
-    for view in views {
-        let recipe = crate::recipe_arg(view)?;
-        let draw = |character, camera| {
-            let image = render_through(character, recipe.clone(), request, None, camera)?;
+    let mut warnings = Vec::new();
+    for (row, view) in views.iter().enumerate() {
+        let mut draw = |name: &str, character, view: &View| {
+            let image = render(character, view, recipe.clone(), request, None)?;
+            warnings.extend(crate::review::unseen([(format!("view {row}, {name}"), &image)]));
             let pixels = if channel == "present" {
                 image.present().into_owned()
             } else {
@@ -545,9 +561,10 @@ pub fn shading_sheet(
             };
             Ok::<_, Error>((image.camera, Tile::new(image.size, &pixels)))
         };
-        let (camera, base) = draw(reference, None)?;
+        let (camera, base) = draw("reference", reference, view)?;
         cameras.push(camera);
-        let (_, current) = draw(tree, Some(&camera))?;
+        let camera = View::Camera(camera);
+        let (_, current) = draw("current", tree, &camera)?;
         let mut difference = base.clone();
         for (dst, pixel) in difference.image.pixels_mut().zip(current.image.pixels()) {
             for i in 0..3 {
@@ -555,14 +572,14 @@ pub fn shading_sheet(
             }
         }
         tiles.extend([base, current]);
-        for (_, variant) in variants {
-            tiles.push(draw(variant, Some(&camera))?.1);
+        for (name, variant) in variants {
+            tiles.push(draw(name, variant, &camera)?.1);
         }
         tiles.push(difference);
     }
     Ok((
         kata_view::sheet(&tiles, columns.len(), 0)?,
-        json!({"columns":columns,"cameras":cameras,"channel":channel}),
+        json!({"columns":columns,"cameras":cameras,"channel":channel,"warnings":warnings}),
     ))
 }
 
@@ -602,12 +619,12 @@ fn run_outline_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 }
 
 fn run_light_sweep(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let recipe = crate::args::recipe(args, "recipe")?;
     let request = crate::args::overrides(args)?;
     light_sweep(
         args.character("character")?,
         args.str("path")?,
-        &recipe,
+        &crate::args::view(args, "camera")?.unwrap_or_default(),
+        &crate::args::recipe(args)?,
         request,
         args.json_opt("settings")?,
     )
@@ -615,13 +632,13 @@ fn run_light_sweep(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 }
 
 fn run_export_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let recipe = crate::args::recipe(args, "recipe")?;
     let request = crate::args::overrides(args)?;
     let meta = args.text_opt("meta")?;
     export_preview(
         args.character("character")?,
         args.str("profile")?,
-        recipe,
+        &crate::args::view(args, "camera")?.unwrap_or_default(),
+        crate::args::recipe(args)?,
         request,
         meta.as_deref(),
     )
@@ -629,7 +646,7 @@ fn run_export_preview(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 }
 
 fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let recipes: Vec<Value> = args.json("views")?;
+    let views = crate::args::views(args, "views")?.unwrap_or_default();
     let request = crate::args::overrides(args)?;
     let mut rows = match args.get("variants") {
         crate::Arg::Map(entries) => entries
@@ -645,7 +662,8 @@ fn run_shading_sheet(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     shading_sheet(
         args.character("character")?,
         args.character("reference")?,
-        &recipes,
+        &views,
+        &crate::args::recipe(args)?,
         &rows,
         &request,
         args.str_opt("channel")?.unwrap_or("color"),

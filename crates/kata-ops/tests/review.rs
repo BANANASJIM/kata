@@ -1,16 +1,10 @@
 use kata_model::{Mesh, PartTree};
+use kata_ops::View;
 use kata_ops::review::{Request, depth, metrics, overlay, relief, review};
 use serde_json::{Value, json};
 
 const GRID: u16 = 60;
 const HALF: f32 = 0.02;
-
-fn view() -> Value {
-    json!({
-        "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-        "near": 0.01, "target": "whole", "margin": 0.05
-    })
-}
 
 /// A 40 mm square of face with a 3 mm bump, pushed toward the camera by `push` metres in a 6 mm bump at the centre.
 fn face(push: f32) -> Mesh {
@@ -58,7 +52,7 @@ fn head(push: f32, lift: Option<f32>) -> PartTree {
     tree
 }
 
-fn request<'a>(reference: &'a PartTree, views: &'a [Value]) -> Request<'a> {
+fn request<'a>(reference: &'a PartTree, views: &'a [View]) -> Request<'a> {
     Request {
         reference: Some(reference),
         views: Some(views),
@@ -73,7 +67,7 @@ fn metric<'a>(data: &'a Value, feature: &str) -> &'a Value {
 
 #[test]
 fn a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() {
-    let views = [view()];
+    let views = [View::default()];
     let reference = head(0.0, Some(0.0));
     let fit = head(0.0001, Some(0.0001));
     let data = metrics(&fit, &request(&reference, &views)).expect("metrics");
@@ -98,7 +92,7 @@ fn a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() {
 
 #[test]
 fn identical_characters_differ_by_nothing_and_a_missing_reference_feature_is_unknown() {
-    let views = [view()];
+    let views = [View::default()];
     let same = head(0.0, Some(0.0));
     let data = metrics(&same, &request(&same, &views)).expect("metrics");
     let face = metric(&data, "face");
@@ -115,7 +109,7 @@ fn identical_characters_differ_by_nothing_and_a_missing_reference_feature_is_unk
 
 #[test]
 fn the_images_use_the_fixed_scale_and_the_default_review_is_one_sheet_with_data() {
-    let views = [view()];
+    let views = [View::default()];
     let reference = head(0.0, Some(0.0));
     let fit = head(0.0005, Some(0.0));
     let png = |bytes: &[u8]| image::load_from_memory(bytes).expect("png").to_rgba8();

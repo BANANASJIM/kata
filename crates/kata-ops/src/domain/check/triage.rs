@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use kata_check::{Finding, rank};
 use kata_model::{OpSpec, PartTree, Ty};
 
-use crate::spec::{CHARACTER, op, param};
-use crate::{CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, bundled, recipe, render_recipe, thresholds};
+use crate::spec::{CAMERA_TY, CHARACTER, op, param};
+use crate::{CheckReport, DEFAULT_POSES, Error, Overrides, PoseSet, Recipe, View, bundled, render, thresholds};
 
 use super::{Show, check, shorten};
 
@@ -38,9 +38,10 @@ pub const TRIAGE: OpSpec = op(
             .keyword(),
         param(
             "views",
-            "bundled recipe names to render; None is the bundled triage views (default_thresholds)",
+            "cameras as for render; None is the bundled triage sides (default_thresholds)",
         )
-        .of(Ty::List(&Ty::Str))
+        .of(Ty::List(&CAMERA_TY))
+        .unit("degrees")
         .optional()
         .keyword(),
         param("top", "issues to list, all for 0; None is the bundled number")
@@ -67,7 +68,7 @@ pub const TRIAGE: OpSpec = op(
 pub struct Request<'a> {
     pub poses: Option<&'a PoseSet>,
     pub mapping: Option<&'a kata_model::Mapping>,
-    pub views: Option<&'a [String]>,
+    pub views: Option<&'a [View]>,
     pub top: Option<usize>,
     pub backend: Option<kata_view::Backend>,
 }
@@ -95,12 +96,8 @@ pub fn triage(tree: &PartTree, report: &CheckReport, request: &Request) -> Resul
     let defaults: PoseSet = bundled("bundled poses", DEFAULT_POSES)?;
     let set = request.poses.unwrap_or(&defaults);
     let mapping = request.mapping.unwrap_or(&tree.mapping);
-    let recipes = request
-        .views
-        .unwrap_or(&bundle.views)
-        .iter()
-        .map(|name| recipe(name))
-        .collect::<Result<Vec<_>, _>>()?;
+    let sides: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
+    let views = request.views.unwrap_or(&sides);
     let overrides = Overrides {
         backend: request.backend,
         mapping: Some(mapping.clone()),
@@ -129,8 +126,8 @@ pub fn triage(tree: &PartTree, report: &CheckReport, request: &Request) -> Resul
         for at in faces.values_mut() {
             at.dedup();
         }
-        for recipe in &recipes {
-            let render = render_recipe(tree, recipe.clone(), &overrides, Some(spec))?;
+        for view in views {
+            let render = render(tree, view, Recipe::default(), &overrides, Some(spec))?;
             let mut counts = vec![0; issues.len()];
             for &[part, face] in &render.id {
                 let Ok(part) = usize::try_from(part) else { continue };

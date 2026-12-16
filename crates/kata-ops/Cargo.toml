@@ -26,7 +26,6 @@ kata-connections.workspace = true
 kata-view.workspace = true
 kata-rig.workspace = true
 bytemuck.workspace = true
-rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true

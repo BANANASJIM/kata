@@ -1,5 +1,6 @@
 mod encode;
 mod head;
+use head::Head;
 pub use head::Orbit;
 mod sequence;
 
@@ -7,19 +8,17 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::path::Path;
 
-use glam::{Quat, Vec3};
 use kata_model::{Mapping, PartTree};
-use kata_view::{Adapter, Canvas, Channel, Overlay, Target};
+use kata_view::{Adapter, Camera, Canvas, Channel, Overlay};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use sequence::Sequence;
 
-use crate::{Backend, Error, Overrides, Recipe, recipe, render_recipe};
+use crate::core::view::{MARGIN, points};
+use crate::{Backend, Error, Overrides, Recipe, Subject, View, render};
 use encode::{Build, Encoder, Settings};
 use sequence::{Bundled, Frame, PoseDefaults, Resolved, SweepDefaults, Turntable};
-
-const PROBE: [u32; 2] = [2, 2];
 
 pub const VIDEO: &str = include_str!("../../../../../../assets/video.json");
 
@@ -28,7 +27,8 @@ pub const VIDEO: &str = include_str!("../../../../../../assets/video.json");
 struct Defaults {
     fps: u32,
     size: [u32; 2],
-    recipe: String,
+    direction: [f64; 2],
+    head: Head,
     label: bool,
     hold: f32,
     turntable: Turntable,
@@ -46,12 +46,14 @@ pub(super) fn palette() -> Result<Vec<[u8; 3]>, Error> {
 pub struct Cell<'a> {
     pub label: String,
     pub tree: &'a PartTree,
+    pub camera: Option<View>,
     pub recipe: Option<Recipe>,
 }
 
 #[derive(Default)]
 pub struct Options {
-    pub recipe: Option<Recipe>,
+    pub camera: Option<View>,
+    pub recipe: Recipe,
     pub fps: Option<u32>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<Backend>,
@@ -67,6 +69,7 @@ pub struct Placement {
     pub label: String,
     pub row: usize,
     pub column: usize,
+    pub camera: Camera,
     pub recipe: Recipe,
 }
 
@@ -110,20 +113,16 @@ fn pick<T: Debug>(given: Option<T>, bundled: T, name: &str, defaults: &mut Vec<S
     })
 }
 
-fn frame_recipe(base: &Recipe, frame: &Frame) -> Recipe {
-    let mut recipe = base.clone();
-    recipe.direction = frame.direction.unwrap_or(recipe.direction);
-    recipe.up = frame.up.unwrap_or(recipe.up);
-    let turn = Quat::from_rotation_y(frame.angle.to_radians());
-    recipe.direction = (turn * Vec3::from(recipe.direction)).to_array();
-    recipe.up = (turn * Vec3::from(recipe.up)).to_array();
-    // Tight orthographic framing otherwise puts the near plane inside the hair.
-    if frame.padding > 0.
-        && let Target::Point { ref mut at, radius } = recipe.target
-    {
-        *at = (Vec3::from(*at) + frame.padding * radius * Vec3::from(recipe.direction)).to_array();
+/// The camera of one frame: its own, or a cell's turned as the frame asks.
+fn frame_camera(base: &Camera, frame: &Frame, subject: &Subject, size: [u32; 2]) -> Result<Camera, Error> {
+    if let Some(view) = &frame.camera {
+        return view.round(subject, size);
     }
-    recipe
+    let mut turn = serde_json::json!({"direction": frame.side});
+    if frame.angle != 0. {
+        turn["orbit"] = serde_json::json!([frame.angle, 0.]);
+    }
+    Ok(base.about(subject.center()).replace(&turn)?)
 }
 
 struct Plan {
@@ -132,7 +131,7 @@ struct Plan {
     canvas_size: [u32; 2],
     columns: usize,
     rows: usize,
-    recipes: Vec<Recipe>,
+    views: Vec<View>,
     label: bool,
     channel: Channel,
     png: bool,
@@ -154,26 +153,11 @@ fn plan(
     let cell_size = pick(options.size, bundled.size, "size per cell", defaults);
     require(cell_size.iter().all(|&side| side > 0), "size must be positive")?;
     let head = matches!(sequence, Sequence::Head(_));
-    let base = if let Some(recipe) = options.recipe.clone() {
-        recipe
-    } else if head {
-        defaults.push("recipe: front (head orbit)".into());
-        recipe("front")?
-    } else {
-        defaults.push(format!("recipe: {:?} (bundled)", bundled.recipe));
-        recipe(&bundled.recipe)?
-    };
-    let mut recipes: Vec<Recipe> = cells
-        .iter()
-        .map(|cell| cell.recipe.clone().unwrap_or_else(|| base.clone()))
-        .collect();
-    require(
-        recipes.iter().all(|recipe| !recipe.isolate),
-        "isolate frames a part per frame and cannot hold the camera still; use a recipe without isolate",
-    )?;
-    if let Sequence::Head(orbit) = sequence {
-        orbit.register(cells, &mut recipes)?;
-    }
+    let base = options.camera.unwrap_or_else(|| {
+        defaults.push(format!("camera: {:?} (bundled)", bundled.direction));
+        View::side(bundled.direction)
+    });
+    let views = cells.iter().map(|cell| cell.camera.unwrap_or(base)).collect();
     let mut resolved = sequence.resolve(
         &Bundled {
             hold: bundled.hold,
@@ -184,17 +168,6 @@ fn plan(
         },
         defaults,
     )?;
-    for frame in &resolved.frames {
-        for recipe in &recipes {
-            require(
-                frame_recipe(recipe, frame).axes().is_ok(),
-                &format!(
-                    "frame {} ({}) has a direction and up that are zero or parallel; change up, like [0, 1, 0]",
-                    frame.index, frame.label
-                ),
-            )?;
-        }
-    }
     let png = out
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("png"));
@@ -236,7 +209,7 @@ fn plan(
         canvas_size,
         columns,
         rows,
-        recipes,
+        views,
         label: pick(options.label, bundled.label, "label", defaults),
         channel: channel.parse()?,
         png,
@@ -254,76 +227,50 @@ fn overrides(options: &Options, size: [u32; 2]) -> Overrides {
     }
 }
 
-fn clear_band(recipe: &mut Recipe, band: usize, side: u32) -> Result<(), Error> {
+/// The room that keeps label bands clear of what a side frames.
+fn margin(plan: &Plan, overlay: &Overlay) -> Result<f64, Error> {
+    if !plan.label {
+        return Ok(MARGIN);
+    }
     #[allow(clippy::cast_precision_loss)]
-    let fraction = 2.0 * band as f32 / side as f32;
+    let fraction = 2.0 * overlay.band() as f64 / f64::from(plan.cell_size[1]);
     require(
         fraction < 1.0,
         "the cell is too small for its label bands; give a larger size or label=false",
     )?;
-    recipe.margin = recipe.margin.max(1.0 / (1.0 - fraction) - 1.0);
-    Ok(())
+    Ok(MARGIN.max(1.0 / (1.0 - fraction) - 1.0))
 }
 
-fn union(bounds: Option<[[f32; 3]; 2]>, probed: [[f32; 3]; 2]) -> [[f32; 3]; 2] {
-    kata_model::bounds(bounds.into_iter().flatten().chain(probed))
-}
-
-fn fixed_framing(
-    cells: &[Cell],
-    plan: &Plan,
-    options: &Options,
-    overlay: &Overlay,
-) -> Result<(Vec<Recipe>, [f32; 3]), Error> {
-    let frames = &plan.resolved.frames;
-    let mut recipes = plan.recipes.clone();
-    if plan.label {
-        for recipe in &mut recipes {
-            clear_band(recipe, overlay.band(), plan.cell_size[1])?;
-        }
-    }
+/// What `[yaw, pitch]` frames: every pose of every cell at once, so nothing moves but the character and all cells
+/// share one scale. A head orbit frames each cell's own head. A camera without a point to turn about turns about this.
+fn subjects(cells: &[Cell], plan: &Plan, options: &Options, head: &Head) -> Result<Vec<Subject>, Error> {
     if plan.head {
-        // Independent metric targets. A union across characters would reintroduce stature differences.
-        let probe = render_recipe(cells[0].tree, recipes[0].clone(), &overrides(options, PROBE), None)?;
-        return Ok((recipes, probe.options.shading.background));
+        let subject = |(cell, view): (&Cell, &View)| match view {
+            View::Camera(camera) if camera.turns_about().is_some() => {
+                Subject::whole(points(&kata_kernel::evaluate(cell.tree), |_| true))
+            }
+            _ => head.subject(cell),
+        };
+        return cells.iter().zip(&plan.views).map(subject).collect();
     }
-    let leader: Vec<usize> = (0..recipes.len())
-        .map(|index| {
-            (0..index)
-                .find(|&earlier| recipes[earlier] == recipes[index])
-                .unwrap_or(index)
-        })
-        .collect();
-    let mut bounds: Vec<Option<[[f32; 3]; 2]>> = vec![None; cells.len()];
-    let mut background = [0.0; 3];
-    for (index, frame) in frames.iter().enumerate() {
-        if index > 0 && frame.pose == frames[index - 1].pose {
+    let mut all = Vec::new();
+    let mut last = None;
+    for frame in &plan.resolved.frames {
+        if last == Some(&frame.pose) {
             continue;
         }
-        for (at, cell) in cells.iter().enumerate() {
-            let probed = render_recipe(
-                cell.tree,
-                recipes[at].clone(),
-                &overrides(options, PROBE),
-                frame.pose.as_ref(),
-            )?;
-            background = probed.options.shading.background;
-            bounds[leader[at]] = Some(union(bounds[leader[at]], probed.bounds));
+        last = Some(&frame.pose);
+        for cell in cells {
+            let pose = frame.pose.as_ref();
+            let posed = pose
+                .map(|pose| crate::pose(cell.tree, pose, options.mapping.as_ref()))
+                .transpose()?;
+            let positions = kata_kernel::evaluate(posed.as_ref().unwrap_or(cell.tree));
+            all.extend(points(&positions, |_| true));
         }
     }
-    for (at, recipe) in recipes.iter_mut().enumerate() {
-        let [min, max] = bounds[leader[at]].expect("a plan has frames and cells");
-        recipe.target = if plan.resolved.orbits {
-            let (low, high) = (Vec3::from(min), Vec3::from(max));
-            Target::Point {
-                at: ((low + high) * 0.5).to_array(),
-                radius: (high - low).length() * 0.5,
-            }
-        } else {
-            Target::Bounds { min, max }
-        };
-    }
-    Ok((recipes, background))
+    let subject = Subject::whole(all)?;
+    Ok(vec![subject; cells.len()])
 }
 
 struct Drawn {
@@ -336,7 +283,8 @@ fn draw(
     cells: &[Cell],
     plan: &mut Plan,
     options: &Options,
-    (recipes, background): &(Vec<Recipe>, [f32; 3]),
+    cameras: &[Camera],
+    subjects: &[Subject],
     bundled: &Defaults,
     out: &Path,
 ) -> Result<Drawn, Error> {
@@ -348,6 +296,7 @@ fn draw(
     let cell = plan.cell_size.map(|side| side as usize);
     let overlay = &bundled.overlay;
     let frames = &mut plan.resolved.frames;
+    let background = crate::render::options()?.shading.background;
     let total = frames.len();
     let whole = [0, 0, plan.canvas_size[0] as usize, plan.canvas_size[1] as usize];
     let mut adapter = None;
@@ -355,11 +304,13 @@ fn draw(
     let mut last = None;
     for (index, frame) in frames.iter_mut().enumerate() {
         let mut visible = Vec::new();
-        let mut canvas = Canvas::new(plan.canvas_size, *background);
+        let mut canvas = Canvas::new(plan.canvas_size, background);
         for (position, member) in cells.iter().enumerate() {
-            let render = render_recipe(
+            let camera = frame_camera(&cameras[position], frame, &subjects[position], plan.cell_size)?;
+            let render = render(
                 member.tree,
-                frame_recipe(&recipes[position], frame),
+                &camera.into(),
+                member.recipe.clone().unwrap_or_else(|| options.recipe.clone()),
                 &overrides(options, plan.cell_size),
                 frame.pose.as_ref(),
             )?;
@@ -422,8 +373,20 @@ pub fn render_video(cells: &[Cell], sequence: &Sequence, options: &Options, out:
     let bundled: Defaults = crate::bundled("bundled video", VIDEO)?;
     let mut defaults = Vec::new();
     let mut plan = plan(cells, sequence, options, &bundled, out, &mut defaults)?;
-    let framing = fixed_framing(cells, &plan, options, &bundled.overlay)?;
-    let drawn = draw(cells, &mut plan, options, &framing, &bundled, out)?;
+    let subjects = subjects(cells, &plan, options, &bundled.head)?;
+    let margin = margin(&plan, &bundled.overlay)?;
+    let aspect = f64::from(plan.cell_size[0]) / f64::from(plan.cell_size[1]);
+    let place = |(view, subject): (&View, &Subject)| match *view {
+        View::Camera(camera) => Ok(camera),
+        View::Side(side) => subject.frame(side, None, margin, aspect),
+    };
+    let cameras = plan
+        .views
+        .iter()
+        .zip(&subjects)
+        .map(place)
+        .collect::<Result<Vec<_>, _>>()?;
+    let drawn = draw(cells, &mut plan, options, &cameras, &subjects, &bundled, out)?;
     let count: usize = plan.resolved.frames.iter().map(|frame| frame.hold as usize).sum();
     Ok(Summary {
         out: out.display().to_string(),
@@ -440,14 +403,15 @@ pub fn render_video(cells: &[Cell], sequence: &Sequence, options: &Options, out:
         sequence: plan.resolved.sequence,
         cells: cells
             .iter()
-            .zip(framing.0)
+            .zip(cameras)
             .enumerate()
-            .map(|(index, (cell, recipe))| Placement {
+            .map(|(index, (cell, camera))| Placement {
                 index,
                 label: cell.label.clone(),
                 row: index / plan.columns,
                 column: index % plan.columns,
-                recipe,
+                camera,
+                recipe: cell.recipe.clone().unwrap_or_else(|| options.recipe.clone()),
             })
             .collect(),
         frames: plan.resolved.frames,

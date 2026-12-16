@@ -296,7 +296,7 @@ def test_cli_reads_and_draws_like_python(tmp_path: Path, cli_json: Callable[...,
         "face.glb",
         "overlay.png",
         "--report=report.json",
-        '--views=["front"]',
+        "--views=[[0, 0]]",
         "--size=[64,64]",
     )
     assert drawn["unknown"] == []
@@ -568,8 +568,8 @@ def test_rest_geometry_and_overlay_ignore_joint_pose() -> None:
     posed = kata.pose(character, {"name": "nod", "bones": {"head": {"axis": [1, 0, 0], "degrees": 20}}})
     report = kata.anatomy(character)
     assert report == kata.anatomy(posed)
-    original, _ = kata.anatomy_overlay(character, report, views=["front"], size=(64, 64))
-    png, receipt = kata.anatomy_overlay(posed, report, views=["front"], size=(64, 64))
+    original, _ = kata.anatomy_overlay(character, report, views=[[0, 0]], size=(64, 64))
+    png, receipt = kata.anatomy_overlay(posed, report, views=[[0, 0]], size=(64, 64))
     assert png == original
     assert "cheek45.L" not in receipt["curves"]
 
@@ -608,7 +608,7 @@ def test_overlay_includes_the_closing_segment() -> None:
     report["landmarks"] = {}
 
     def render() -> bytes:
-        return kata.anatomy_overlay(character, report, views=["front"], size=(96, 96))[0]
+        return kata.anatomy_overlay(character, report, views=[[0, 0]], size=(96, 96))[0]
 
     closed = render()
     curve["closed"] = False

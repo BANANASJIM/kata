@@ -201,8 +201,8 @@ impl<'a> Inspector<'a> {
             "landmarks":nearby(mesh,bind),"deform":controls});
         let source = self.frame.sources.get(path);
         let grab = self.delta.filter(|_| source.is_none()).and_then(|[dx, dy]| {
-            let scale = image.camera.pixel(depth);
-            let shift = (Vec3::from(image.camera.right) * dx - Vec3::from(image.camera.up) * dy) * scale;
+            let at = |pixel| image.camera.unproject(image.size, pixel, f64::from(depth));
+            let shift = (at([dx, dy].map(f64::from)) - at([0.; 2])).as_vec3();
             let skin = weights
                 .into_iter()
                 .zip(anchor.barycentric)

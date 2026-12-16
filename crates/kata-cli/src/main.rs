@@ -166,7 +166,16 @@ const VERBS: &[Verb] = &[
         words: "face sheet",
         ops: &["face_sheet", "load"],
         positional: &["file", "png"],
-        flags: &["edits", "rows", "views", "size", "backend", "rig", "control_set"],
+        flags: &[
+            "edits",
+            "rows",
+            "views",
+            "recipe",
+            "size",
+            "backend",
+            "rig",
+            "control_set",
+        ],
     },
     Verb {
         words: "face compare",
@@ -174,7 +183,8 @@ const VERBS: &[Verb] = &[
         positional: &["file"],
         flags: &[
             "reference",
-            "view",
+            "camera",
+            "recipe",
             "expression",
             "image",
             "png",
@@ -268,31 +278,40 @@ const VERBS: &[Verb] = &[
         words: "hair review",
         ops: &["hair_review", "load"],
         positional: &["file", "png"],
-        flags: &["path", "reference", "views", "mode", "size", "backend", "features"],
+        flags: &[
+            "path",
+            "reference",
+            "views",
+            "recipe",
+            "mode",
+            "size",
+            "backend",
+            "features",
+        ],
     },
     Verb {
         words: "review depth",
         ops: &["review_depth", "load"],
         positional: &["file", "reference", "png"],
-        flags: &["view", "size", "backend", "layers", "scale"],
+        flags: &["camera", "recipe", "size", "backend", "layers", "scale"],
     },
     Verb {
         words: "review overlay",
         ops: &["review_overlay", "load"],
         positional: &["file", "reference", "png"],
-        flags: &["view", "size", "backend", "layers", "features"],
+        flags: &["camera", "recipe", "size", "backend", "layers", "features"],
     },
     Verb {
         words: "review metrics",
         ops: &["review_metrics", "load"],
         positional: &["file", "reference"],
-        flags: &["views", "size", "backend", "layers", "features", "scale"],
+        flags: &["views", "recipe", "size", "backend", "layers", "features", "scale"],
     },
     Verb {
         words: "review relief",
         ops: &["review_relief", "load"],
         positional: &["file", "png"],
-        flags: &["view", "size", "backend", "hide"],
+        flags: &["camera", "size", "backend", "hide"],
     },
     Verb {
         words: "review exposure",
@@ -331,6 +350,7 @@ const VERBS: &[Verb] = &[
             "rows",
             "reference",
             "views",
+            "recipe",
             "size",
             "backend",
             "layers",
@@ -344,13 +364,13 @@ const VERBS: &[Verb] = &[
         words: "review turnaround",
         ops: &["review_turnaround", "load"],
         positional: &["file", "turnaround", "png"],
-        flags: &["views", "backend", "top", "background", "part_map", "part"],
+        flags: &["views", "cameras", "backend", "top", "background", "part_map", "part"],
     },
     Verb {
         words: "anatomy overlay",
         ops: &["anatomy_overlay", "load"],
         positional: &["file", "png"],
-        flags: &["report", "views", "size", "backend", "standard"],
+        flags: &["report", "views", "recipe", "size", "backend", "standard"],
     },
     Verb {
         words: "parts list",
@@ -476,23 +496,6 @@ const VERBS: &[Verb] = &[
         flags: &["poses", "mapping", "views", "top", "backend", "format"],
     },
     Verb {
-        words: "check sweep",
-        ops: &["pose_sweep", "load"],
-        positional: &["file", "png"],
-        flags: &[
-            "states", "views", "at", "radius", "expect", "intended", "parts", "touch", "top", "size", "backend",
-            "mapping",
-        ],
-    },
-    Verb {
-        words: "check spot",
-        ops: &["pose_sweep_at", "load"],
-        positional: &["file"],
-        flags: &[
-            "states", "view", "rect", "at", "radius", "layers", "top", "size", "backend", "mapping",
-        ],
-    },
-    Verb {
         words: "check conform",
         ops: &["conform", "load"],
         positional: &["file"],
@@ -523,12 +526,34 @@ const VERBS: &[Verb] = &[
         flags: &["path", "anchor", "level"],
     },
     Verb {
+        words: "view camera",
+        ops: &["camera"],
+        positional: &[],
+        flags: &kata_ops::CAMERA_FIELDS,
+    },
+    Verb {
+        words: "view frame",
+        ops: &["frame", "load"],
+        positional: &["file"],
+        flags: &[
+            "direction",
+            "part",
+            "bone",
+            "at",
+            "radius",
+            "fov",
+            "margin",
+            "aspect",
+            "mapping",
+        ],
+    },
+    Verb {
         words: "view render",
         ops: &["render", "pick", "explain", "preview", "load"],
         positional: &["file", "png"],
         flags: &[
-            "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting", "shading", "pixels", "rect", "behind", "mask", "delta", "sample", "compare",
+            "camera", "recipe", "pose", "size", "backend", "mapping", "channel", "lighting", "shading", "pixels",
+            "rect", "behind", "mask", "delta", "sample", "compare",
         ],
     },
     Verb {
@@ -554,7 +579,7 @@ const VERBS: &[Verb] = &[
         ops: &["review_head", "load"],
         positional: &["file", "mp4"],
         flags: &[
-            "orbit", "variants", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
+            "orbit", "variants", "camera", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
         ],
     },
     Verb {
@@ -562,12 +587,13 @@ const VERBS: &[Verb] = &[
         ops: &["render_video", "load"],
         positional: &["file", "mp4"],
         flags: &[
-            "sequence", "variants", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
+            "sequence", "variants", "camera", "recipe", "fps", "size", "backend", "mapping", "channel", "label",
+            "columns",
         ],
     },
     Verb {
-        words: "view recipes",
-        ops: &["default_recipes"],
+        words: "view recipe",
+        ops: &["default_recipe"],
         positional: &[],
         flags: &[],
     },
@@ -594,11 +620,11 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ("mp4", "MP4 file to write, or a .png for a one-frame sequence"),
     (
         "variants",
-        "more characters as cells of the grid after FILE: a JSON list of {label, file, recipe (optional)}, inline or a file",
+        "more characters as cells of the grid after FILE: a JSON list of {label, file, camera (optional), recipe (optional)}, inline or a file",
     ),
     (
         "channel",
-        "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across camera.near to camera.far in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
+        "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across the two meters of depth in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
     ),
     ("out", "GLB file to write"),
     (
@@ -660,9 +686,7 @@ fn main() -> ExitCode {
         Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
-        Err(Failure::Ops(error @ (Error::Render(_) | Error::Stopped))) => {
-            fail(1, error.problem().code, error.to_string())
-        }
+        Err(Failure::Ops(error @ Error::Render(_))) => fail(1, "render", error.to_string()),
     }
 }
 
@@ -786,7 +810,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "model verify" => return verify(&load(positional[0])?, &load(positional[1])?, &flags, format),
         "model diff" => json!(kata_ops::diff(&load(positional[0])?, &load(positional[1])?)),
         "model pose" | "model bake-rest" => pose(verb.words, &load(positional[0])?, positional[1], &flags)?,
-        "view recipes" => kata_ops::bundled("bundled recipes", kata_ops::RECIPES)?,
+        "view recipe" => kata_ops::render_defaults()?,
         "view shading" => domain::shading::default_shading()?,
         "view shading-check" => json!(domain::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(load(positional[0])?, positional[1], &flags, load)?,
@@ -810,7 +834,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
-        "hair review" | "view address" | "check sweep" | "check spot" => review::run(verb, &positional, &flags, &load)?,
+        "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
         name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
@@ -1106,12 +1130,10 @@ fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         )?));
     }
     let report = needed(flags, "report", words)?;
-    let views: Option<Vec<Value>> = json_flag(flags, "views")?;
-    let views = views
-        .map(|views| views.iter().map(kata_ops::recipe_arg).collect::<Result<Vec<_>, _>>())
-        .transpose()?;
+    let views = views_flag(flags)?;
     let request = domain::anatomy::Overlay {
         views: views.as_deref(),
+        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
         size: json_flag(flags, "size")?,
         backend: named(flags, "backend")?,
     };
@@ -1124,13 +1146,6 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
     let rig = json_flag(flags, "rig")?;
     let size = json_flag(flags, "size")?;
     let backend = named(flags, "backend")?;
-    let recipe = |text: &str| {
-        if inline(text) {
-            kata_ops::from_json("--view", text)
-        } else {
-            kata_ops::recipe(text)
-        }
-    };
     match words {
         "face measure" => Ok(domain::face::measure(
             tree,
@@ -1138,21 +1153,14 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
             rig,
         )?),
         "face sheet" => {
-            let views: Option<Vec<Value>> = json_flag(flags, "views")?;
-            let views = views
-                .map(|views| {
-                    views
-                        .iter()
-                        .map(|view| view.as_str().map_or_else(|| recipe(&view.to_string()), recipe))
-                        .collect::<Result<Vec<_>, _>>()
-                })
-                .transpose()?;
+            let views = views_flag(flags)?;
             let edits: Vec<BTreeMap<String, f64>> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
             let request = domain::face::Sheet {
                 edits: &edits,
                 set: json_flag(flags, "control_set")?,
                 rows: json_flag(flags, "rows")?,
                 views: views.as_deref(),
+                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
                 size,
                 backend,
             };
@@ -1173,7 +1181,8 @@ fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, Str
                 .transpose()?;
             let request = domain::face::Comparison {
                 reference: &reference,
-                view: flags.get("view").map(|view| recipe(view)).transpose()?,
+                camera: camera_flag(flags)?,
+                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
                 expression: flags.get("expression").map(String::as_str),
                 image: image.as_deref(),
                 size,
@@ -1310,27 +1319,19 @@ fn view(
     load: impl FnOnce(&str) -> Result<PartTree, Failure>,
 ) -> Result<Value, Failure> {
     let overrides = kata_ops::Overrides {
-        isolate: json_flag(flags, "isolate")?,
         size: json_flag(flags, "size")?,
-        crop: json_flag(flags, "crop")?,
         backend: named(flags, "backend")?,
         mapping: json_flag(flags, "mapping")?,
         lighting: name_or_json(flags, "lighting")?,
         shading: shading_flag(flags)?,
         ..Default::default()
     };
-    let recipe = recipe_flag(flags)?
-        .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
-    let recipe = kata_ops::framed(
-        &recipe,
-        flags.get("part").map(String::as_str),
-        json_flag(flags, "at")?,
-        json_flag(flags, "radius")?,
-    )?;
+    let view = camera_flag(flags)?.unwrap_or_default();
+    let recipe = json_flag(flags, "recipe")?.unwrap_or_default();
     let pose = json_flag(flags, "pose")?;
     let frame = kata_ops::Frame {
         sources: BTreeMap::new(),
-        render: kata_ops::render_recipe(&tree, recipe, &overrides, pose.as_ref())?,
+        render: kata_ops::render(&tree, &view, recipe, &overrides, pose.as_ref())?,
         tree,
         overrides,
         pose,
@@ -1402,7 +1403,9 @@ struct Variant {
     label: String,
     file: String,
     #[serde(default)]
-    recipe: Option<Value>,
+    camera: Option<Value>,
+    #[serde(default)]
+    recipe: Option<kata_ops::Recipe>,
 }
 
 fn video(
@@ -1420,22 +1423,26 @@ fn video(
     let stem = Path::new(positional[0])
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let trees = std::iter::once((stem, positional[0], None))
-        .chain(
-            variants
-                .iter()
-                .map(|variant| (variant.label.clone(), variant.file.as_str(), variant.recipe.as_ref())),
-        )
-        .map(|(label, file, recipe)| {
-            let recipe = recipe.map(kata_ops::recipe_arg).transpose()?;
-            Ok((label, load(file)?, recipe))
+    let trees = std::iter::once((stem, positional[0], None, None))
+        .chain(variants.iter().map(|one| {
+            (
+                one.label.clone(),
+                one.file.as_str(),
+                one.camera.as_ref(),
+                one.recipe.clone(),
+            )
+        }))
+        .map(|(label, file, camera, recipe)| {
+            let camera = camera.map(kata_ops::View::read).transpose()?;
+            Ok((label, load(file)?, camera, recipe))
         })
         .collect::<Result<Vec<_>, Failure>>()?;
     let cells: Vec<_> = trees
         .iter()
-        .map(|(label, tree, recipe)| domain::view::video::Cell {
+        .map(|(label, tree, camera, recipe)| domain::view::video::Cell {
             label: label.clone(),
             tree,
+            camera: *camera,
             recipe: recipe.clone(),
         })
         .collect();
@@ -1446,7 +1453,8 @@ fn video(
             .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?
     };
     let options = domain::view::video::Options {
-        recipe: recipe_flag(flags)?.as_ref().map(kata_ops::recipe_arg).transpose()?,
+        camera: camera_flag(flags)?,
+        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
         fps: json_flag(flags, "fps")?,
         size: json_flag(flags, "size")?,
         backend: named(flags, "backend")?,
@@ -1511,7 +1519,7 @@ fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format
     let (poses, mapping, views) = (
         json_flag(flags, "poses")?,
         json_flag(flags, "mapping")?,
-        json_flag::<Vec<String>>(flags, "views")?,
+        views_flag(flags)?,
     );
     let request = domain::check::triage::Request {
         poses: poses.as_ref(),
@@ -1585,15 +1593,15 @@ fn edit_skeleton(
     }
 }
 
-fn recipe_flag(flags: &BTreeMap<&str, String>) -> Result<Option<Value>, Failure> {
-    let Some(text) = flags.get("recipe") else {
-        return Ok(None);
-    };
-    if inline(text) || Path::new(text).is_file() {
-        json_flag(flags, "recipe")
-    } else {
-        Ok(Some(json!(text)))
-    }
+fn camera_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::View>, Failure> {
+    let given: Option<Value> = json_flag(flags, "camera")?;
+    Ok(given.as_ref().map(kata_ops::View::read).transpose()?)
+}
+
+fn views_flag(flags: &BTreeMap<&str, String>) -> Result<Option<Vec<kata_ops::View>>, Failure> {
+    let given: Option<Vec<Value>> = json_flag(flags, "views")?;
+    let views = given.map(|views| views.iter().map(kata_ops::View::read).collect::<Result<_, _>>());
+    Ok(views.transpose()?)
 }
 
 /// A built-in program by name, or a manifest file whose source sits beside it.

@@ -7,7 +7,7 @@ use super::View;
 use crate::bind::{base_factor, ramp};
 use crate::draw;
 use crate::light::LIGHTS;
-use crate::recipe::{Lens, Options};
+use crate::recipe::Options;
 use crate::scene::matches_name;
 
 const FACE_SKIN: [&str; 2] = ["head.face", "head.scalp"];
@@ -46,36 +46,40 @@ pub(super) struct KataHost {
     up: [f32; 4],
     viewport: [f32; 4],
     crown: [f32; 4],
+    planes: [[f32; 4]; 2],
 }
 
 impl KataHost {
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
     pub(super) fn new(view: &View, crown: [f32; 4], matrix: Mat4) -> Self {
-        let View { camera, lit, head, .. } = *view;
+        let View {
+            camera,
+            lit,
+            head,
+            size,
+            ..
+        } = *view;
+        let [right, up, forward] = camera.basis().map(|axis| axis.to_array());
         let light = |slot| lit.lights.get(slot);
         let (rim, power) = lit.rim.map_or(([0.0; 3], 1.0), |rim| {
             (rim.color.map(|channel| channel * rim.intensity), rim.power)
         });
         Self {
             view_proj: matrix.to_cols_array_2d(),
-            eye: xyz(camera.eye, 0.0),
-            forward: xyz(camera.forward, 0.0),
+            eye: xyz(camera.eye().as_vec3().to_array(), 0.0),
+            forward: xyz(forward, 0.0),
             lights: std::array::from_fn(|slot| light(slot).map_or([0.0; 4], |l| xyz(l.direction, l.intensity))),
             colors: std::array::from_fn(|slot| light(slot).map_or([0.0; 4], |l| xyz(l.color, 0.0))),
             ambient: xyz(lit.ambient.color.map(|channel| channel * lit.ambient.intensity), 0.0),
             rim: xyz(rim, power),
             head: head.map(|axis| xyz(axis, 0.0)),
-            params: [
-                lit.lights.len() as f32,
-                flag(matches!(camera.lens, Lens::Perspective { .. })),
-                camera.near,
-                camera.far,
-            ],
+            params: [lit.lights.len() as f32, flag(camera.is_perspective()), 0.0, 0.0],
             clock: [lit.time, lit.seed as f32, lit.cool, flag(view.msaa)],
-            right: xyz(camera.right, camera.pixel(1.)),
-            up: xyz(camera.up, 0.0),
-            viewport: [camera.frame[0], camera.frame[1], camera.window[0], camera.window[1]].map(|x| x as f32),
+            right: xyz(right, camera.pixel(size, 1.) as f32),
+            up: xyz(up, 0.0),
+            viewport: [size[0] as f32, size[1] as f32, 0.0, 0.0],
             crown,
+            planes: camera.planes().map(|plane| plane.to_array()),
         }
     }
 }

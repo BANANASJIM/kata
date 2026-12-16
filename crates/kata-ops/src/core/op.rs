@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use kata_model::{Diff, Mesh, OpSpec, PartTree, Report, Skeleton};
 use kata_view::Render;
@@ -7,21 +6,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::{Edit, Error, Receipt, from_json};
-
-static STOP: OnceLock<fn() -> bool> = OnceLock::new();
-
-/// How a long op learns that its caller wants it to stop; a front end sets this once.
-pub fn stop_when(asked: fn() -> bool) {
-    STOP.get_or_init(|| asked);
-}
-
-/// Called between the steps of a long op.
-pub fn proceed() -> Result<(), Error> {
-    if STOP.get().is_some_and(|asked| asked()) {
-        return Err(Error::Stopped);
-    }
-    Ok(())
-}
 
 /// A named group of ops that share a subject.
 pub struct Domain {
@@ -115,6 +99,7 @@ pub enum Arg<'a> {
     File(PathBuf),
     Bytes(Vec<u8>),
     F32(Array<f32>),
+    F64(Array<f64>),
     U32(Array<u32>),
     U16(Array<u16>),
     Bools(Array<bool>),
@@ -126,6 +111,7 @@ pub enum Arg<'a> {
     Render(&'a Render),
     /// A render with its immutable inputs, for queries and replay.
     Frame(&'a Frame),
+    Camera(&'a kata_view::Camera),
 }
 
 fn nested<T: Serialize>(values: &[T], shape: &[usize]) -> String {
@@ -150,6 +136,7 @@ impl Arg<'_> {
             Self::Float(value) => serde_json::Value::from(*value).to_string(),
             Self::Str(text) => serde_json::Value::from(text.as_str()).to_string(),
             Self::F32(array) => nested(&array.values, &array.shape),
+            Self::F64(array) => nested(&array.values, &array.shape),
             Self::U32(array) => nested(&array.values, &array.shape),
             Self::U16(array) => nested(&array.values, &array.shape),
             Self::Bools(array) => nested(&array.values, &array.shape),
@@ -164,7 +151,8 @@ impl Arg<'_> {
                     .collect::<Option<Vec<_>>>()?;
                 format!("{{{}}}", entries.join(","))
             }
-            Self::Frame(frame) => serde_json::to_string(&frame.render.recipe).expect("a recipe serializes"),
+            Self::Frame(frame) => serde_json::to_string(&frame.render.camera).expect("a camera serializes"),
+            Self::Camera(camera) => serde_json::to_string(camera).expect("a camera serializes"),
             Self::File(_)
             | Self::Bytes(_)
             | Self::Character(_)
@@ -214,6 +202,18 @@ impl<'a> Args<'a> {
             Arg::Character(tree) => Ok(Some(tree)),
             Arg::None => Ok(None),
             _ => Err(Self::mismatch(name, "a character")),
+        }
+    }
+
+    /// One character or a list of them.
+    pub fn characters(&self, name: &str) -> Result<Vec<&'a PartTree>, Error> {
+        let one = |arg: &Arg<'a>| match arg {
+            Arg::Character(tree) => Ok(*tree),
+            _ => Err(Self::mismatch(name, "a character or a list of them")),
+        };
+        match self.get(name) {
+            Arg::List(items) => items.iter().map(one).collect(),
+            arg => Ok(vec![one(arg)?]),
         }
     }
 
@@ -343,6 +343,7 @@ pub enum Out {
     List(Vec<Self>),
     Map(Vec<(String, Self)>),
     Render(Box<Frame>),
+    Camera(Box<kata_view::Camera>),
     Character(Box<PartTree>),
     Part(Box<Mesh>),
     Report(Report),

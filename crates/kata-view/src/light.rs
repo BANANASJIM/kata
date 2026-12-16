@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use serde::Serialize;
 
-use crate::Error;
-use crate::recipe::{Aim, Camera, Frame, Glow, Lighting, LightingChoice, Options, Recipe, Rim};
+use crate::recipe::{Aim, Frame, Glow, Lighting, LightingChoice, Options, Recipe, Rim};
+use crate::{Camera, Error};
 
 /// World axes (right, up, forward) of a frame.
 pub type Basis = [[f32; 3]; 3];
@@ -70,7 +70,6 @@ pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Cam
             max: LIGHTS,
         });
     }
-    let back = camera.forward.map(|value| -value);
     let lights = lighting
         .lights
         .iter()
@@ -83,7 +82,7 @@ pub fn resolve(recipe: &Recipe, options: &Options, frames: &Frames, camera: &Cam
             let (frame, [right, up, forward]) = fallback
                 .iter()
                 .find_map(|frame| Some((*frame, *frames.get(frame)?)))
-                .unwrap_or((Frame::Camera, [camera.right, camera.up, back]));
+                .unwrap_or_else(|| (Frame::Camera, facing(camera)));
             let [x, y, z] = match light.direction {
                 Aim::Vector(vector) => vector,
                 Aim::Angles { yaw, pitch } => {
@@ -124,5 +123,11 @@ pub fn head(frames: &Frames, camera: &Camera) -> Basis {
     [Frame::Head, Frame::Body]
         .iter()
         .find_map(|frame| frames.get(frame).copied())
-        .unwrap_or_else(|| [camera.right, camera.up, camera.forward.map(|value| -value)])
+        .unwrap_or_else(|| facing(camera))
+}
+
+/// The camera's axes as a frame whose forward points at the viewer.
+fn facing(camera: &Camera) -> Basis {
+    let [right, up, forward] = camera.basis();
+    [right, up, -forward].map(|axis| axis.to_array())
 }

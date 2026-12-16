@@ -30,5 +30,5 @@
   "occlusion": 0.001,
   "framing": ["eye.L", "eye.R", "mouth", "brow.L", "brow.R"],
   "markers": {"render": [0, 170, 60, 255], "reference": [220, 40, 40, 255], "size": 3},
-  "sheet": {"rows": ["neutral", "eye.half", "eye.blink", "mouth.aa"], "views": ["front", "three_quarter"], "size": [320, 320]}
+  "sheet": {"rows": ["neutral", "eye.half", "eye.blink", "mouth.aa"], "views": [[0, 0], [30, 10]], "size": [320, 320]}
 }

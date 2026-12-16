@@ -153,9 +153,9 @@ def test_pictures_are_recorded_however_they_are_returned(root: Path) -> None:
         root,
         """
 head = sample()
-kata.render(head, "front", size=[64, 64])
-kata.review_relief(head, view="front", size=[64, 64])
-kata.review(head, views=["front"], size=[64, 64])
+kata.render(head, [0, 0], size=[64, 64])
+kata.review_relief(head, camera=[0, 0], size=[64, 64])
+kata.review(head, views=[[0, 0]], size=[64, 64])
 """,
     )
     names = {call["op"]: call["call"] for call in of(root, "op.started")}

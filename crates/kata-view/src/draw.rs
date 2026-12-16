@@ -100,9 +100,11 @@ pub fn schedule(scene: &Scene, camera: &Camera, materials: &[Option<&Material>],
     let mut order: Vec<_> = (0..materials.len()).collect();
     let toon = |i: usize| materials[i].and_then(|m| m.toon.as_ref());
     let blended = |i: usize| materials[i].is_some_and(|m| m.alpha_mode == Some(AlphaMode::Blend));
+    let [.., forward] = camera.basis();
+    let eye = camera.eye().as_vec3();
     let depth = |i: usize| {
         let [lo, hi] = kata_model::bounds(scene.shown[i].points.iter().copied());
-        ((Vec3::from(lo) + Vec3::from(hi)) * 0.5 - Vec3::from(camera.eye)).dot(camera.forward.into())
+        ((Vec3::from(lo) + Vec3::from(hi)) * 0.5 - eye).dot(forward)
     };
     order.sort_by_cached_key(|&i| {
         (
@@ -186,7 +188,7 @@ pub fn width(material: Option<&Material>, view: &View) -> [f32; 4] {
     let explicit = f32::from(u8::from(outline.is_some()));
     let recess = serde_json::from_value::<f32>(value(toon, "outline.recess")).unwrap_or_default();
     match unit {
-        OutlineUnit::ScreenRatio => [width * view.camera.frame[1] as f32, 0., explicit, recess],
+        OutlineUnit::ScreenRatio => [width * view.size[1] as f32, 0., explicit, recess],
         OutlineUnit::WorldMm => [0., width / MM_PER_M, explicit, recess],
     }
 }

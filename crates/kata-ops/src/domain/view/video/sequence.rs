@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::pick;
-use crate::Error;
+use crate::{Error, View};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,8 +93,7 @@ pub struct FrameIn {
     pub hold: Option<f32>,
     pub label: Option<String>,
     pub pose: Option<Pose>,
-    pub direction: Option<Vec<f32>>,
-    pub up: Option<[f32; 3]>,
+    pub camera: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -113,20 +112,19 @@ pub struct Frame {
     #[serde(skip)]
     pub pose: Option<Pose>,
     #[serde(skip)]
-    pub angle: f32,
+    pub angle: f64,
+    /// The side to turn the cell's camera to.
     #[serde(skip)]
-    pub padding: f32,
+    pub side: Option<[f64; 2]>,
+    /// Another camera instead of the cell's.
     #[serde(skip)]
-    pub direction: Option<[f32; 3]>,
-    #[serde(skip)]
-    pub up: Option<[f32; 3]>,
+    pub camera: Option<View>,
     pub label: String,
     pub values: Map<String, Value>,
 }
 
 pub struct Resolved {
     pub frames: Vec<Frame>,
-    pub orbits: bool,
     pub sequence: Value,
 }
 
@@ -140,7 +138,7 @@ fn ratio(index: u32, count: u32) -> f32 {
 
 impl Sequence {
     pub fn resolve(&self, bundled: &Bundled, defaults: &mut Vec<String>) -> Result<Resolved, Error> {
-        let (mut frames, orbits, sequence) = match self {
+        let (mut frames, sequence) = match self {
             Self::Head(orbit) => orbit.frames()?,
             Self::Turntable(input) => turntable(input, bundled.turntable, defaults),
             Self::Poses(input) => poses(input, bundled, defaults)?,
@@ -156,7 +154,6 @@ impl Sequence {
                         .map_or_else(|| "still".into(), |pose| pose.name.clone()),
                     ..Frame::default()
                 }],
-                false,
                 json!({"still": {"pose": input.pose}}),
             ),
         };
@@ -171,11 +168,7 @@ impl Sequence {
             frame.index = index;
             index += frame.hold as usize;
         }
-        Ok(Resolved {
-            frames,
-            orbits,
-            sequence,
-        })
+        Ok(Resolved { frames, sequence })
     }
 }
 
@@ -184,7 +177,7 @@ fn held(seconds: f32, fps: u32) -> u32 {
     (seconds * fps as f32).round().max(1.0) as u32
 }
 
-fn turntable(input: &TurntableIn, bundled: &Turntable, defaults: &mut Vec<String>) -> (Vec<Frame>, bool, Value) {
+fn turntable(input: &TurntableIn, bundled: &Turntable, defaults: &mut Vec<String>) -> (Vec<Frame>, Value) {
     let count = pick(input.frames, bundled.frames, "turntable.frames", defaults);
     let degrees = pick(input.degrees, bundled.degrees, "turntable.degrees", defaults);
     let start = pick(input.start, bundled.start, "turntable.start", defaults);
@@ -193,7 +186,7 @@ fn turntable(input: &TurntableIn, bundled: &Turntable, defaults: &mut Vec<String
             let angle = degrees.mul_add(index as f32 / count as f32, start);
             Frame {
                 pose: input.pose.clone(),
-                angle,
+                angle: angle.into(),
                 label: format!("{angle:.0} deg"),
                 values: Map::from_iter([("angle".to_owned(), json!(angle))]),
                 ..Frame::default()
@@ -201,10 +194,10 @@ fn turntable(input: &TurntableIn, bundled: &Turntable, defaults: &mut Vec<String
         })
         .collect();
     let value = json!({"turntable": {"frames": count, "degrees": degrees, "start": start, "pose": input.pose}});
-    (frames, true, value)
+    (frames, value)
 }
 
-fn poses(input: &PosesIn, bundled: &Bundled, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, bool, Value), Error> {
+fn poses(input: &PosesIn, bundled: &Bundled, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, Value), Error> {
     if input.set.schema != POSES_SCHEMA {
         return Err(Error::Input(format!(
             "pose set schema is {}; this Kata reads schema {POSES_SCHEMA}",
@@ -242,14 +235,10 @@ fn poses(input: &PosesIn, bundled: &Bundled, defaults: &mut Vec<String>) -> Resu
         }
     }
     let value = json!({"poses": {"names": keys.iter().map(|pose| &pose.name).collect::<Vec<_>>(), "between": between, "hold": hold}});
-    Ok((frames, false, value))
+    Ok((frames, value))
 }
 
-fn sweep(
-    input: &SweepIn,
-    bundled: &SweepDefaults,
-    defaults: &mut Vec<String>,
-) -> Result<(Vec<Frame>, bool, Value), Error> {
+fn sweep(input: &SweepIn, bundled: &SweepDefaults, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, Value), Error> {
     let (key, name) = match (&input.expression, &input.morph) {
         (Some(name), None) => ("expression", name.clone()),
         (None, Some(morph)) => ("morph", format!("{}:{}", morph.part, morph.morph)),
@@ -278,27 +267,30 @@ fn sweep(
         })
         .collect::<Result<_, Error>>()?;
     let value = json!({"sweep": {key: name, "from": from, "to": to, "frames": count}});
-    Ok((frames, false, value))
+    Ok((frames, value))
 }
 
-fn frames(input: &[FrameIn], hold: f32, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, bool, Value), Error> {
+fn frames(input: &[FrameIn], hold: f32, defaults: &mut Vec<String>) -> Result<(Vec<Frame>, Value), Error> {
     let frames = input
         .iter()
         .enumerate()
         .map(|(index, frame)| {
-            let seen = frame.direction.as_deref().map(crate::core::view::sight).transpose()?;
             Ok(Frame {
                 seconds: Some(pick(frame.hold, hold, &format!("frames[{index}].hold"), defaults)),
                 pose: frame.pose.clone(),
-                direction: seen.map(|(direction, _)| direction),
-                up: frame.up.or_else(|| seen.and_then(|(_, up)| up)),
+                camera: frame
+                    .camera
+                    .as_ref()
+                    .map(View::read)
+                    .transpose()
+                    .map_err(|error| Error::Input(format!("frame {index}: {error}")))?,
                 label: frame.label.clone().unwrap_or_else(|| index.to_string()),
                 values: Map::new(),
                 ..Frame::default()
             })
         })
         .collect::<Result<_, Error>>()?;
-    Ok((frames, false, json!({"frames": input.len()})))
+    Ok((frames, json!({"frames": input.len()})))
 }
 
 fn lerp(from: &Pose, to: &Pose, amount: f32) -> Pose {

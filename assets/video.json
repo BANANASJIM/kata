@@ -1,7 +1,8 @@
 {
   "fps": 24,
   "size": [512, 512],
-  "recipe": "three_quarter",
+  "direction": [30, 10],
+  "head": {"center": [0, 1.45, -0.85], "radius": 2.1},
   "label": true,
   "hold": 1.0,
   "turntable": {"frames": 48, "degrees": 360, "start": 0},

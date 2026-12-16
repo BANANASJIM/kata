@@ -20,6 +20,8 @@ fn kata_extrude(v: KataVertex) -> KataVarying {
         let recessed = kata_host.view_proj * vec4<f32>(p+bias,1.0);
         out.clip.z = recessed.z * out.clip.w / max(1e-6,recessed.w);
     }
+    // The depth range holds the mesh, and an outline may reach out of it.
+    out.clip.z = clamp(out.clip.z, 0.0, out.clip.w * 0.999999);
     out.width = width;
     return out;
 }

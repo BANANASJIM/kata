@@ -39,6 +39,7 @@ fn argument(arg: &Arg<'_>) -> Option<Value> {
         Arg::Json(text) => brief(serde_json::from_str(text).ok()?),
         Arg::File(path) => json!(path.to_string_lossy()),
         Arg::F32(array) => shape("float32", &array.shape),
+        Arg::F64(array) => shape("float64", &array.shape),
         Arg::U32(array) => shape("uint32", &array.shape),
         Arg::U16(array) => shape("uint16", &array.shape),
         Arg::Bools(array) => shape("bool", &array.shape),

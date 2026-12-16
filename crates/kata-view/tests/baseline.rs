@@ -3,12 +3,9 @@
 use std::collections::BTreeMap;
 
 use kata_model::{Material, Mesh, PartTree, SemanticPath};
-use kata_view::{Geometry, Lens, Options, Recipe, Render, render};
+use kata_view::{Camera, Geometry, Options, Recipe, Render, Setup};
 
-const RECIPE: &str = r#"{
-    "direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic",
-    "near": 0.01, "target": "whole", "margin": 0.0
-}"#;
+const RECIPE: &str = r#"{"msaa": false}"#;
 const OPTIONS: &str = r#"{
     "size": [8, 8],
     "shading": {
@@ -51,11 +48,14 @@ fn quad(material: Option<Material>) -> (PartTree, BTreeMap<SemanticPath, Geometr
 
 fn draw(material: Option<Material>, recipe: &str, options: &str) -> Render {
     let (tree, geometry) = quad(material);
-    render(
+    let camera = serde_json::json!({"position": [1, 0.5, 3], "look_at": [1, 0.5, 0], "height": 2});
+    kata_view::render(
         &tree,
         &geometry,
+        &Camera::read(&camera).expect("camera"),
         &serde_json::from_str::<Recipe>(recipe).expect("recipe"),
         &serde_json::from_str::<Options>(options).expect("options"),
+        &Setup::default(),
     )
     .expect("render")
 }
@@ -79,56 +79,14 @@ fn close(actual: [u8; 4], expected: [u8; 4]) {
 }
 
 #[test]
-fn the_orthographic_camera_frames_the_box_and_sits_in_front_of_it() {
-    let camera = draw(None, RECIPE, OPTIONS).camera;
-    assert_eq!(camera.lens, Lens::Orthographic { half_height: 1.0 });
-    assert_eq!(
-        (camera.forward, camera.right, camera.up),
-        ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
-    );
-    let radius = 1.25f32.sqrt();
-    assert!((camera.eye[2] - (radius + 0.01)).abs() < 1e-5, "{:?}", camera.eye);
-    assert!((camera.eye[0] - 1.0).abs() < 1e-6 && (camera.eye[1] - 0.5).abs() < 1e-6);
-    assert!((camera.far - (camera.eye[2] + 0.01)).abs() < 1e-5, "{}", camera.far);
-}
-
-#[test]
-fn the_perspective_camera_backs_off_until_the_box_fits() {
-    let camera = draw(
-        None,
-        &RECIPE.replace(r#""orthographic""#, r#"{"perspective": {"fov": 20}}"#),
-        OPTIONS,
-    )
-    .camera;
-    assert!(
-        matches!(camera.lens, Lens::Perspective { tan_half_fov } if (tan_half_fov - 10f32.to_radians().tan()).abs() < 1e-6)
-    );
-    assert!(
-        (camera.eye[2] - 1.0 / 10f32.to_radians().tan()).abs() < 1e-4,
-        "{:?}",
-        camera.eye
-    );
-}
-
-#[test]
 fn clay_is_the_clay_colour_lit_by_the_lights() {
     close(
-        draw(
-            None,
-            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
-            OPTIONS,
-        )
-        .color[CENTER],
+        draw(None, r#"{"shading": "clay"}"#, OPTIONS).color[CENTER],
         [CLAY, CLAY, CLAY, 255],
     );
     let dim = OPTIONS.replace(r#""intensity": 1.0"#, r#""intensity": 0.2"#);
     close(
-        draw(
-            None,
-            &RECIPE.replace(r#""margin""#, r#""shading": "clay", "margin""#),
-            &dim,
-        )
-        .color[CENTER],
+        draw(None, r#"{"shading": "clay"}"#, &dim).color[CENTER],
         [DIM, DIM, DIM, 255],
     );
 }
@@ -149,16 +107,9 @@ fn a_toon_material_blends_from_its_shade_colour_to_the_base_with_the_light() {
 }
 
 #[test]
-fn ids_and_a_crop_are_pinned() {
+fn ids_are_pinned() {
     let full = draw(None, RECIPE, OPTIONS);
     assert_eq!(full.pixels, [32]);
     assert_eq!(full.id[CENTER], [0, 1]);
     assert_eq!(full.id[0], [-1, -1]);
-    let cropped = draw(
-        None,
-        RECIPE,
-        &OPTIONS.replace(r#""size": [8, 8],"#, r#""size": [8, 8], "crop": [2, 3, 4, 2],"#),
-    );
-    assert_eq!(cropped.size, [4, 2]);
-    assert_eq!(cropped.id[0], full.id[3 * 8 + 2]);
 }

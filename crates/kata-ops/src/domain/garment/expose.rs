@@ -7,14 +7,15 @@
 )]
 use std::collections::BTreeMap;
 
-use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, Ty};
+use glam::Vec3;
+use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, SemanticPath, Ty};
 use kata_view::{Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::review::{BACKEND, SIZE, VIEWS, sized, views};
+use crate::review::{BACKEND, SIZE, VIEWS, sized, unseen};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Pose, bundled, input, render_recipe};
+use crate::{Error, Pose, Recipe, View, bundled, input, render};
 
 pub const EXPOSURE: &str = include_str!("../../../../../assets/exposure.json");
 
@@ -103,7 +104,7 @@ struct Speckle {
 struct Bundle {
     size: [u32; 2],
     shading: String,
-    views: Vec<String>,
+    views: Vec<[f64; 2]>,
     dim: f32,
     expand: usize,
     worst: usize,
@@ -115,7 +116,7 @@ struct Bundle {
 
 #[derive(Default)]
 pub struct Request<'a> {
-    pub views: Option<&'a [Value]>,
+    pub views: Option<&'a [View]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<kata_view::Backend>,
     pub rules: Option<&'a BTreeMap<String, Rule>>,
@@ -156,7 +157,7 @@ impl<'a> Shot<'a> {
         let area = render
             .depth
             .iter()
-            .map(|&depth| (render.camera.pixel(depth) * MM_PER_M).powi(2))
+            .map(|&depth| (render.scale(depth) * MM_PER_M).powi(2))
             .collect();
         Self {
             render,
@@ -173,10 +174,37 @@ impl<'a> Shot<'a> {
         [(pixel % self.width) as f32 + 0.5, (pixel / self.width) as f32 + 0.5]
     }
 
-    fn point(&self, pixel: usize) -> [f32; 3] {
-        self.render
-            .camera
-            .unproject(self.centre(pixel), self.render.depth[pixel])
+    /// Connected groups of marked pixels, largest first.
+    fn groups(&self, marked: &[bool]) -> Vec<Vec<usize>> {
+        let (width, height) = (self.width, marked.len() / self.width);
+        let mut seen = vec![false; marked.len()];
+        let mut groups = Vec::new();
+        for start in (0..marked.len()).filter(|&pixel| marked[pixel]) {
+            if seen[start] {
+                continue;
+            }
+            seen[start] = true;
+            let (mut stack, mut group) = (vec![start], Vec::new());
+            while let Some(at) = stack.pop() {
+                group.push(at);
+                let (x, y) = (at % width, at / width);
+                let around = [
+                    (x > 0).then(|| at - 1),
+                    (x + 1 < width).then(|| at + 1),
+                    (y > 0).then(|| at - width),
+                    (y + 1 < height).then(|| at + width),
+                ];
+                for next in around.into_iter().flatten() {
+                    if marked[next] && !seen[next] {
+                        seen[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            groups.push(group);
+        }
+        groups.sort_by_key(|group| std::cmp::Reverse(group.len()));
+        groups
     }
 
     fn cluster(&self, group: &[usize]) -> Cluster {
@@ -209,7 +237,7 @@ impl<'a> Shot<'a> {
             bbox: [low[0], low[1], high[0], high[1]],
             part: self.render.parts[part as usize].to_string(),
             face,
-            point: self.point(nearest),
+            point: self.render.pixel_point(nearest),
             parts,
         }
     }
@@ -228,21 +256,39 @@ impl<'a> Shot<'a> {
             pixels,
             area_mm2,
             parts,
-            worst: kata_view::patches(
-                &marked.iter().map(|on| on.then_some(())).collect::<Vec<_>>(),
-                self.width,
-            )
-            .iter()
-            .take(worst)
-            .map(|group| self.cluster(group))
-            .collect(),
+            worst: self
+                .groups(marked)
+                .iter()
+                .take(worst)
+                .map(|group| self.cluster(group))
+                .collect(),
         }
     }
 
     /// Whether the visible surface faces away from the viewer there.
-    fn backs(&self, min: f32) -> Vec<bool> {
+    fn backs(
+        &self,
+        tree: &PartTree,
+        posed: &BTreeMap<SemanticPath, kata_model::Column<[f32; 3]>>,
+        min: f32,
+    ) -> Vec<bool> {
+        let camera = &self.render.camera;
         (0..self.render.id.len())
-            .map(|pixel| self.render.away(pixel).is_some_and(|away| away > min))
+            .map(|pixel| {
+                let [part, face] = self.render.id[pixel];
+                let Ok(part) = usize::try_from(part) else {
+                    return false;
+                };
+                let path = &self.render.parts[part];
+                let (Some(mesh), Some(points)) = (tree.parts.get(path), posed.get(path)) else {
+                    return false;
+                };
+                let [a, b, c] = mesh.indices[face.cast_unsigned() as usize].map(|i| Vec3::from(points[i as usize]));
+                let normal = (b - a).cross(c - a).normalize_or_zero();
+                let [_, ray] = camera.ray(self.render.size, self.centre(pixel).map(f64::from));
+                let ray = ray.as_vec3().normalize_or_zero();
+                normal.dot(ray) > min
+            })
             .collect()
     }
 
@@ -356,6 +402,8 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     if rules.is_empty() {
         return Err(input("give at least one exposure rule"));
     }
+    let bundled: Vec<View> = bundle.views.iter().copied().map(View::side).collect();
+    let views = request.views.unwrap_or(&bundled);
     let overrides = sized(request.size, bundle.size, request.backend);
     let rest = [None];
     let poses: Vec<Option<&Pose>> = request
@@ -363,18 +411,22 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .map_or_else(|| rest.to_vec(), |all| all.iter().map(Some).collect());
     let (mut tiles, mut data) = (Vec::new(), Vec::new());
     let mut summary: Seen = BTreeMap::new();
+    let mut warnings = Vec::new();
     for pose in poses {
         let moved = pose.map(|one| crate::pose(tree, one, None)).transpose()?;
         let tree = moved.as_ref().unwrap_or(tree);
-        for (name, mut recipe) in views(request.views, &bundle.views)? {
-            recipe.shading = Some(bundle.shading.clone());
-            recipe
-                .hide
-                .extend(request.hide.iter().flat_map(|hide| hide.iter().cloned()));
-            let label = pose.map_or_else(|| name.clone(), |pose| format!("{name}@{}", pose.name));
-            let render = render_recipe(tree, recipe, &overrides, None)?;
+        let positions = crate::evaluate(tree);
+        for view in views {
+            let recipe = Recipe {
+                shading: Some(bundle.shading.clone()),
+                hide: request.hide.unwrap_or_default().to_vec(),
+                ..Recipe::default()
+            };
+            let render = render(tree, view, recipe, &overrides, None)?;
+            let name = pose.map_or_else(String::new, |pose| format!(", pose {}", pose.name));
+            warnings.extend(unseen([(format!("view {}{name}", data.len() % views.len()), &render)]));
             let shot = Shot::new(&render);
-            let backs = shot.backs(bundle.facing_min);
+            let backs = shot.backs(tree, &positions, bundle.facing_min);
             let mut found = BTreeMap::new();
             let mut marks = Vec::new();
             for (rule_name, rule) in rules {
@@ -399,7 +451,8 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
                 .collect();
             tiles.push(paint(&shot, &bundle, &refs));
             data.push(json!({
-                "view": label,
+                "camera": render.camera,
+                "pose": pose.map(|pose| &pose.name),
                 "rules": found,
                 "speckle": {"pixels": speckle.pixels, "pairs": pairs, "worst": speckle.worst},
             }));
@@ -426,12 +479,12 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         .collect();
     Ok((
         kata_view::sheet(&tiles, columns.max(1), 0)?,
-        json!({"views": data, "faces": summary, "colors": colors}),
+        json!({"views": data, "faces": summary, "colors": colors, "warnings": warnings}),
     ))
 }
 
 pub(super) fn run_review_exposure(args: &crate::Args<'_>) -> Result<crate::Out, crate::Error> {
-    let views: Option<Vec<Value>> = args.json_opt("views")?;
+    let views = crate::args::views(args, "views")?;
     let hide: Option<Vec<String>> = args.json_opt("hide")?;
     let rules = args.json_opt("rules")?;
     let poses: Option<Vec<Pose>> = args.json_opt("poses")?;

@@ -50,7 +50,7 @@ def test_a_retired_step_is_reported_and_the_rest_keeps_working(op: str, tmp_path
     np.testing.assert_array_equal(again.part(SKIN).positions, raised.part(SKIN).positions)
     assert kata.recipe(again, SKIN)["steps"][0]["op"] == f"{op}@1"
 
-    picture = kata.render(again, "front", size=(32, 32))
+    picture = kata.render(again, [0, 0], size=(32, 32))
     assert set(picture.parts) == {SKIN, "mark"}
     assert kata.explain(picture, behind=0)["groups"]
     (tmp_path / "out.glb").write_bytes(kata.export(again, "gltf")[0])

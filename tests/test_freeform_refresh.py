@@ -65,6 +65,9 @@ def test_pending_is_visible_while_inspecting_and_exporting(tmp_path: Path) -> No
         assert PART in result["pending"]
     for messages in (report.warnings, frame.warnings, receipt.warnings):
         assert any("pending" in msg and PART in msg for msg in messages)
+    away = kata.camera(position=[0, 0, 9], look_at=[0, 0, 18])
+    pending, nothing = kata.review(saved, views=[away])[1]["warnings"]
+    assert ("pending" in pending, "shows nothing" in nothing) == (True, True)
     assert kata.recipe(saved)["requests"] == c.receipt["requests"]
     answered = kata.freeform(saved, PART, tile(4))
     assert not kata.recipe(answered).get("pending")

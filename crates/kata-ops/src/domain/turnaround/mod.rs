@@ -20,12 +20,12 @@ use std::path::{Path, PathBuf};
 use glam::Vec3;
 use image::RgbaImage;
 use kata_model::{JSON_TY, OpSpec, Param, PartTree, Ty};
-use kata_view::{Backend, Render, Tile};
+use kata_view::{Backend, Camera, Render, Tile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::spec::{CHARACTER, op, param};
-use crate::{Error, Overrides, bundled, render_recipe};
+use crate::spec::{CAMERA_TY, CHARACTER, op, param};
+use crate::{Error, Overrides, Recipe, View, bundled, render};
 use shape::{Signed, boundary, pieces, quantile, silhouette};
 
 pub const TURNAROUND: &str = include_str!("../../../../../assets/turnaround.json");
@@ -66,6 +66,15 @@ const BACKGROUND: Param = param(
 .keyword()
 .optional();
 
+const CAMERAS: Param = param(
+    "cameras",
+    "{view: camera as for render}, to look at a drawing's side through your own camera instead of the registered one. \
+     Heights and lateral positions still read from the registration",
+)
+.of(Ty::Map(&CAMERA_TY))
+.unit("degrees")
+.keyword()
+.optional();
 const PART_MAP: Param = param(
     "part_map",
     "sheet part name to the glob patterns of the character part paths it covers, like {\"hair\": [\"hair.*\"]}; \
@@ -102,7 +111,9 @@ pub const TURNAROUND_OP: OpSpec = op(
      the IoU, areas, the farthest the character sticks out and falls short in mm with height above the sole and \
      lateral position, and mean colour against the drawing, and across views the parts ranked worst first. Sheet \
      parts map to character parts by glob patterns (part_map). Differences are reported, never refused",
-    &[CHARACTER, SHEET, VIEWS, BACKEND, TOP, BACKGROUND, PART_MAP, PART],
+    &[
+        CHARACTER, SHEET, VIEWS, CAMERAS, BACKEND, TOP, BACKGROUND, PART_MAP, PART,
+    ],
     &[],
 )
 .returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
@@ -118,6 +129,7 @@ pub enum Top {
 pub struct Request<'a> {
     pub turnaround: &'a Path,
     pub views: Option<&'a [String]>,
+    pub cameras: Option<&'a BTreeMap<String, View>>,
     pub backend: Option<Backend>,
     pub top: Option<Top>,
     pub background: Option<u8>,
@@ -130,7 +142,6 @@ pub struct Request<'a> {
 struct Bundle {
     background_min: u8,
     alpha_min: u8,
-    near: f32,
     noise_px: f32,
     interior_px: f32,
     hotspots: Hotspots,
@@ -417,13 +428,7 @@ struct Frame {
     sole_px: f32,
 }
 
-fn recipe(
-    spec: &CameraSpec,
-    bundle: &Bundle,
-    bounds: [Vec3; 2],
-    drawing: &Drawing,
-    frame: &Frame,
-) -> Result<(kata_view::Recipe, f32), Error> {
+fn camera(spec: &CameraSpec, bounds: [Vec3; 2], drawing: &Drawing, frame: &Frame) -> Result<(Camera, f32), Error> {
     let forward = -Vec3::from(spec.direction).normalize_or_zero();
     let right = forward.cross(Vec3::from(spec.up)).normalize_or_zero();
     let up = right.cross(forward);
@@ -461,15 +466,15 @@ fn recipe(
     let centre = right * (along - (axis_px - width * 0.5) * metre)
         + up * (vertical.0 + (frame.sole_px - height * 0.5) * metre)
         + forward * f32::midpoint(depth.0, depth.1);
-    let half = right.abs() * (width * 0.5 * metre)
-        + up.abs() * (height * 0.5 * metre)
-        + forward.abs() * ((bounds[1] - bounds[0]).length() * 0.5 + 0.1);
-    let recipe = crate::recipe_arg(&json!({
-        "direction": spec.direction, "up": spec.up, "projection": "orthographic", "near": bundle.near,
-        "target": {"bounds": {"min": (centre - half).to_array(), "max": (centre + half).to_array()}},
-        "margin": 0.0
-    }))?;
-    Ok((recipe, axis_px))
+    let eye = centre - forward * (bounds[1] - bounds[0]).length();
+    let camera = Camera::looking(
+        eye.as_dvec3(),
+        centre.as_dvec3(),
+        up.as_dvec3(),
+        kata_view::Lens::Height(f64::from(height * metre)),
+        f64::from(width) / f64::from(height),
+    )?;
+    Ok((camera, axis_px))
 }
 
 /// The registered height lines, sorted by row.
@@ -889,8 +894,9 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     };
     let guides = guides(body);
     let (mut tiles, mut views, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+    let mut warnings = Vec::new();
     for drawing in &drawings {
-        let (recipe, axis_px) = recipe(&bundle.cameras[&drawing.name], &bundle, [low, high], drawing, &frame)?;
+        let (registered, axis_px) = camera(&bundle.cameras[&drawing.name], [low, high], drawing, &frame)?;
         let frame = Frame { axis_px, ..frame };
         let context = Context {
             bundle: &bundle,
@@ -906,7 +912,10 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
             backend: request.backend,
             ..Overrides::default()
         };
-        let render = render_recipe(tree, recipe, &overrides, None)?;
+        let given = request.cameras.and_then(|cameras| cameras.get(&drawing.name));
+        let view = given.map_or_else(|| registered.into(), |view| *view);
+        let render = render(tree, &view, Recipe::default(), &overrides, None)?;
+        warnings.extend(crate::review::unseen([(drawing.name.clone(), &render)]));
         let reviewed = review_view(&render, drawing, &context);
         views.push(reviewed.data);
         rows.push(reviewed.rows);
@@ -924,6 +933,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         "views": views,
         "disagreements": disagreements(&drawings, body, sole_px, bundle.agreement_fraction),
         "skipped": skipped,
+        "warnings": warnings,
     });
     if rows.iter().any(|view| !view.is_empty()) {
         let views: Vec<&[parts::Row]> = rows.iter().map(Vec::as_slice).collect();
@@ -938,9 +948,15 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
 fn run_review_turnaround(args: &crate::Args<'_>) -> Result<crate::Out, crate::Error> {
     let views: Option<Vec<String>> = args.json_opt("views")?;
     let part_map = args.json_opt("part_map")?;
+    let cameras: Option<BTreeMap<String, Value>> = args.json_opt("cameras")?;
+    let read = |(name, camera): (String, Value)| Ok((name, View::read(&camera)?));
+    let cameras = cameras
+        .map(|all| all.into_iter().map(read).collect::<Result<_, Error>>())
+        .transpose()?;
     let request = Request {
         turnaround: args.file("turnaround")?,
         views: views.as_deref(),
+        cameras: cameras.as_ref(),
         backend: crate::args::backend(args)?,
         top: args
             .str_opt("top")?
