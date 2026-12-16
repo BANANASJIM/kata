@@ -5,9 +5,9 @@ use kata_kernel::Pose;
 use kata_model::{Column, HAIR_HIGHLIGHT, Mapping, OUTLINE_NORMAL, PartTree, SHADING_NORMAL, SemanticPath};
 use kata_view::{Backend, Recipe, Render};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::{Error, RECIPES, bundled, from_json, parse};
+use crate::core::view;
+use crate::{Error, RECIPES, bundled};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -57,16 +57,6 @@ pub struct Overrides {
 }
 
 impl Overrides {
-    fn target(&self, original: kata_view::Target) -> Result<kata_view::Target, Error> {
-        Ok(match (&self.part, self.at, self.radius) {
-            (Some(_), Some(_), _) => return Err(Error::Input("give part or at, not both".into())),
-            (Some(part), None, _) => kata_view::Target::Part(parse(part)?),
-            (None, Some(at), Some(radius)) => kata_view::Target::Point { at, radius },
-            (None, Some(_), None) => return Err(Error::Input("at needs radius, in meters".into())),
-            (None, None, _) => original,
-        })
-    }
-
     fn selection(&self, tree: &PartTree) -> Option<PartTree> {
         let include = self.include.as_ref()?;
         let mut selected = tree.clone();
@@ -81,38 +71,8 @@ impl Overrides {
 #[serde(deny_unknown_fields)]
 pub struct Bundle {
     pub options: kata_view::Options,
-    pub recipes: BTreeMap<String, kata_view::Recipe>,
-}
-
-pub fn recipe(name: &str) -> Result<Recipe, Error> {
-    let mut bundle: Bundle = bundled("bundled recipes", RECIPES)?;
-    bundle.recipes.remove(name).ok_or_else(|| {
-        let known: Vec<_> = bundle.recipes.keys().map(String::as_str).collect();
-        let message = format!(
-            "no recipe {name}; bundled: {}; or give a recipe value",
-            known.join(", ")
-        );
-        Error::unknown("unknown_name", name, known, message)
-    })
-}
-
-pub fn recipe_value(mut value: serde_json::Value) -> Result<Recipe, Error> {
-    let Some(base) = value.as_object_mut().and_then(|fields| fields.remove("base")) else {
-        return from_json("recipe", &value.to_string());
-    };
-    let name = base
-        .as_str()
-        .ok_or_else(|| Error::Input("a recipe base is the name of a bundled recipe".into()))?;
-    let mut merged = serde_json::to_value(recipe(name)?).expect("a recipe serializes");
-    if let (Some(into), serde_json::Value::Object(fields)) = (merged.as_object_mut(), value) {
-        into.extend(fields);
-    }
-    from_json("recipe", &merged.to_string())
-}
-
-/// A recipe given as the name of a bundled one or as a value (which may name a `base`).
-pub fn recipe_arg(value: &Value) -> Result<Recipe, Error> {
-    value.as_str().map_or_else(|| recipe_value(value.clone()), recipe)
+    pub default: Recipe,
+    pub recipes: BTreeMap<String, Recipe>,
 }
 
 pub fn render_recipe(
@@ -159,7 +119,7 @@ pub fn render_through(
     if recipe.shading.is_none() && program.is_none() {
         defaults.push(format!("shading: {} (bundled)", options.shading.program));
     }
-    recipe.target = overrides.target(recipe.target)?;
+    view::aim(&mut recipe, overrides.part.as_deref(), overrides.at, overrides.radius)?;
     let posed = pose
         .map(|pose| crate::pose(tree, pose, overrides.mapping.as_ref()))
         .transpose()?;

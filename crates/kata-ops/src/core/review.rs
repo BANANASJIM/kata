@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
-use crate::spec::{CHARACTER, op, param};
+use crate::spec::{CHARACTER, VIEW_TY, op, param};
 use crate::{Args, Error, Overrides, bundled, from_name, recipe_arg, render_recipe, render_through};
 
 pub const REVIEW_NAME: &str = "review";
@@ -35,17 +35,19 @@ pub(crate) const REFERENCE: Param = param(
 .of(CHARACTER_TY);
 const VIEW: Param = param(
     "view",
-    "recipe name or value; None is the first bundled review view, head_front. Inline JSON in the CLI",
+    "a view as for render; None is the first bundled review view, head_front. Inline JSON in the CLI",
 )
-.of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+.of(VIEW_TY)
+.unit("degrees")
 .keyword()
 .optional();
 pub(crate) const VIEWS: Param = param(
     "views",
-    "recipe names or values, one row each; None is the bundled review views, head_front and head_yaw_p45/n45. \
+    "views as for render, one row each; None is the bundled review views, head_front and head_yaw_p45/n45. \
      Inline JSON in the CLI",
 )
-.of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
+.of(Ty::List(&VIEW_TY))
+.unit("degrees")
 .keyword()
 .optional();
 pub(crate) const SIZE: Param = param("size", "[width, height] of one view; None is the bundled review size")

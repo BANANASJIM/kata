@@ -31,6 +31,32 @@ kata parts list in.glb --format=tsv | cut -f1
 kata part get out.glb --path=hair.bangs --field=positions --format=csv | head -n 2
 ```
 
+### Looking from anywhere
+
+A view is one camera. Give what matters and the rest takes a default: an orthographic picture of the whole character from the front.
+
+```python
+image = kata.render(ch, [150, -35])  # yaw and pitch in degrees: from behind, below
+point = kata.pick(image, [(512, 300)])["hits"][0]["point"]  # what that pixel shows
+close = kata.render(ch, {"base": image, "at": point, "zoom": 4})
+around = kata.render(ch, {"base": close, "turn": [40, 20]})
+framed = kata.render(ch, [60, 10], part="hair.bangs", isolate=True)
+sheet, report = kata.review(candidate, ch, views=[[0, 90], around])
+kata.render_video(ch, {"turntable": {}}, "around.mp4", recipe=around)
+```
+
+- Yaw 0 faces the character, 90 looks at its left side (+X) and 180 at its back. Pitch 90 looks down from above, -90 up from below.
+- A view is `[yaw, pitch]`, a name, an earlier `Render`, or a value whose fields go over its `base`. The same forms work in every `recipe`, `view` and `views` argument. Plans for `review` and `compare` keep their own `[yaw, pitch]` list.
+- `turn` and `zoom` go on from the base, so repeat them to keep turning or closing in. `zoom` enlarges the same picture. `radius` in meters frames a sphere around `at`, and `at` alone keeps the scale. Other fields replace the base's.
+- A render passes on its camera, lighting and shading by name. Give `size`, `crop`, `pose` and a custom program again. A part or whole target is framed anew in each view. To hold the exact camera over an edit, use `kata.preview`.
+- The names are plain values in `kata.default_recipes()["recipes"]`. Read one, change it and pass it back. `["default"]` there fills in what a value without `base` leaves out.
+- An orthographic close-up from a name, like `"front"` with `at` and `radius`, starts drawing at the framed sphere and cuts open what stands in front of it. Angles and values without `base` draw it whole. Set `near` to cut on purpose, or `"clear": True` over a name to avoid it.
+
+```sh
+kata view render in.glb view.png --recipe='[150,-35]'  # the JSON printed has the recipe to use as base
+kata view render in.glb close.png --recipe='{"base":"closeup","turn":[40,20],"zoom":2}'
+```
+
 ### Reading an edit and trying it on
 
 Every `Edit` has the same receipt keys in Python and CLI JSON. Keep the original character until you decide whether to adopt the candidate.
@@ -641,7 +667,7 @@ last.save("last.glb")
 - Each edit applies `set` then `delta`. An inclusive `range` selects rail controls, defaulting to all except the root. Use `[0, 0]` for roots. Width is the full span, depth the midpoint Z. Freeze protects a lock during subsequent `relayout` proposals on existing IDs. Direct edits still apply. Unchanged locks reuse their sampled positions and UVs. Face indices, smooth normals and shading directions are assembled across the part. Replacing just `joints` and/or `weights` on a live layout records `skin_override`. Subsequent `hair_edit` calls preserve the custom skin on the same sampling grid. Changing row counts or adding or removing inner walls restores the layout binding and records a loss in the receipt. Keep the editable value before baking, replacing geometry or applying other generators.
 - To hold the sampled points of a lock, call `kata.revise(ch, path, "hair_layout#0", freeze={"region": lock_id})`. Both walls and the tip stay fixed across direct edits, revisions and native saves. Inspect `replay.notes[step].frozen.seam_m` for a gap at a shared fork. Release the lock with `freeze=False` before changing its sampling.
 - U crosses the sheet. V follows arc length along the central ridge. Set `bulge` as a fraction of width and optionally give `ridge` as a list of extra XYZ offsets in meters, one per control. In `mode="flow"`, cyan arrows show UV flow (`_HAIR_FLOW`). Gold ticks show the bind-space tangent (`_HAIR_HIGHLIGHT`) across the flow, rotated toward the tip by `tilt` degrees.
-- Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"base": "front", "target": {"point": {"at": [0, 0, 0.09], "radius": 0.06}}}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
+- Review frames the current part and puts the optional reference first, with overlays on the current row. Pass `views=[{"at": [0, 0, 0.09], "radius": 0.06}]` for a close-up. Add `features={"eyes": ["eye.*.iris"]}` to compare visible pixels. With a reference, `report["views"][0]["overlap"]["eyes"]` gives the visible pixel count for each current lock over the reference eyes. Zero counts are omitted. Use a hairless copy to diagnose occlusion or another design to spot differences. Inspect `report["views"]` for totals and `report["colors"]` in ID mode for the swatches. See `kata.spec("hair_edit")` or `kata hair edit --help` for the contract.
 
 ### Sew pieces, then check the pose
 

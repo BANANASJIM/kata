@@ -15,7 +15,7 @@ use kata_model::{
 use kata_view::{ABI, ABI_SOURCE, Aim, LIGHTS, LightingChoice, Program, Recipe, Tile, threshold};
 use serde_json::{Map, Value, json};
 
-use crate::spec::{CHARACTER, MAPPING, PATH, op, param};
+use crate::spec::{CHARACTER, MAPPING, PATH, VIEW_TY, op, param};
 use crate::{
     Edit, Error, Overrides, RECIPES, Receipt, bundled, input, part, render_through, with_image, with_material,
     with_part,
@@ -108,8 +108,9 @@ pub fn load_file(manifest: &Path) -> Result<Program, Error> {
 }
 
 const SWEEP: &str = include_str!("../../../../../assets/shading/sweep.json");
-const RECIPE: Param =
-    param("recipe", "fixed camera recipe name or value, as for render").of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]));
+const RECIPE: Param = param("recipe", "a view as for render, held fixed")
+    .of(VIEW_TY)
+    .unit("degrees");
 const SIZE: Param = param("size", "tile width and height in pixels")
     .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
     .unit("px")
@@ -491,8 +492,9 @@ pub const SHADING_SHEET: OpSpec = op(
     &[
         CHARACTER,
         param("reference", "character setting each camera").of(CHARACTER_TY),
-        param("views", "recipe names or values, one per row")
-            .of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))),
+        param("views", "views as for render, one per row")
+            .of(Ty::List(&VIEW_TY))
+            .unit("degrees"),
         param(
             "variants",
             "named characters with alternative materials, geometry, poses or expressions",

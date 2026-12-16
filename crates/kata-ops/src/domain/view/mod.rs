@@ -7,7 +7,7 @@ pub mod video;
 use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
 
 use crate::Error;
-use crate::spec::{CHARACTER, MAPPING, op, param};
+use crate::spec::{CHARACTER, MAPPING, VIEW_TY, op, param};
 
 const VIDEO_CHARACTER: Param = CHARACTER
     .with_help(
@@ -21,10 +21,11 @@ const VIDEO_CHARACTER: Param = CHARACTER
         Ty::List(&Ty::Union(&[
             CHARACTER_TY,
             Ty::Tuple(&[Ty::Str, CHARACTER_TY]),
-            Ty::Tuple(&[Ty::Str, CHARACTER_TY, Ty::Union(&[Ty::Str, Ty::Object("Recipe")])]),
+            Ty::Tuple(&[Ty::Str, CHARACTER_TY, VIEW_TY]),
             Ty::Object("Cell"),
         ])),
-    ]));
+    ]))
+    .unit("degrees in a recipe's angles");
 const VIDEO_FPS: Param = param("fps", "frames per second; None keeps the bundled one")
     .of(Ty::Int)
     .unit("frames per second")
@@ -79,8 +80,12 @@ pub const RENDER: OpSpec = op(
         CHARACTER,
         param(
             "recipe",
-            "a name from default_recipes, or a recipe value {direction: camera position seen from the target, \
-             up, projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
+            "the view: [yaw, pitch] in degrees, where [0, 0] is the front, yaw turns toward +X and pitch rises; a name \
+             from default_recipes; a render, to look again as it did; or a recipe value, any of these fields \
+             over base. base: the view to start from, any of these forms, default_recipes()[\"default\"] when left \
+             out. direction: toward the camera, [yaw, pitch] or [x, y, z]. turn: [yaw, pitch] added to base. zoom: \
+             a factor that enlarges the picture about its centre, over base's. part, at, radius: as the arguments. \
+             The rest replace base's: {up, projection: orthographic | {perspective: {fov}}, near: meters, target: whole | {part: PATH} | \
              {point: {at, radius}} | {bounds: {min, max}} | {bone: NAME} | {bone_sphere: NAME, a sphere round \
              the bone, so every angle has the same magnification}, margin, isolate, shading: the name of a built-in \
              program as for the shading argument, hide: [PATH or glob like hair.* to leave out, with everything \
@@ -89,26 +94,27 @@ pub const RENDER: OpSpec = op(
              widths, msaa: true for four colour samples and filtered steps (on in closeup and gameplay), \
              shadows: {resolution: texels per side, default 2048, set 0 to disable, fringe_follow: blend from head \
              forward toward key, default 0.38}, present: {exposure in stops, tint: RGB multipliers, bloom: {threshold in linear RGB, \
-             sigma in px, strength, redistribute: subtract the spread energy from the source, strength 0..1}}}, or {base: NAME, ...fields to change}; geometry \
-             nearer than near is clipped; a bone resolves through mapping or as a joint name to the bounds of \
+             sigma in px, strength, redistribute: subtract the spread energy from the source, strength 0..1}}, clear: \
+             back an orthographic camera off so it cuts nothing in front open, as the default does and the \
+             bundled names do not}; geometry nearer than near is clipped, and giving near turns clear off; a bone resolves through mapping or as a joint name to the bounds of \
              the vertices mainly skinned to that joint; closeup and gameplay are the reference cameras for \
              judging a character, lit by the character lighting",
         )
-        .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")])),
+        .of(VIEW_TY).unit("degrees"),
         param("pose", "a pose to apply first, as for pose")
             .of(Ty::Object("Pose"))
             .optional()
             .keyword(),
         param(
             "part",
-            "frame this part path and everything under it; replaces the recipe's target",
+            "frame this part path and everything under it; replaces the view's target",
         )
         .of(Ty::Str)
         .optional()
         .keyword(),
         param(
             "at",
-            "[x, y, z] to frame, like a check finding's at; needs radius; replaces the recipe's target",
+            "[x, y, z] to look at, like a check finding's at; without radius the view keeps its scale",
         )
         .of(Ty::Tuple(&[Ty::Float, Ty::Float, Ty::Float]))
         .unit("m")
@@ -116,7 +122,7 @@ pub const RENDER: OpSpec = op(
         .keyword(),
         param(
             "radius",
-            "meters around at that stay in frame; a finding's size is a good start",
+            "meters that stay in frame around at, or around the point the view already looks at",
         )
         .of(Ty::Float)
         .unit("m")
@@ -196,7 +202,11 @@ pub const RENDER: OpSpec = op(
     "bundled_data",
     "render",
 ])
-.examples(&["png = kata.render(character, \"front\", channels=[\"color\"]).png(\"color\")"]);
+.examples(&[
+    "png = kata.render(character, \"front\", channels=[\"color\"]).png(\"color\")",
+    "image = kata.render(character, [30, -20], at=[0, 1.4, 0.1], radius=0.1)\ncloser = kata.render(character, \
+     {\"base\": image, \"turn\": [15, 0], \"zoom\": 2})",
+]);
 
 pub const REVIEW_HEAD: OpSpec = op(
     "review_head",
@@ -220,7 +230,8 @@ pub const REVIEW_HEAD: OpSpec = op(
             "recipe",
             "front by default. A target.point sets a fixed world-space sphere and bypasses anatomy",
         )
-        .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+        .of(VIEW_TY)
+        .unit("degrees")
         .optional()
         .keyword(),
         VIDEO_FPS,
@@ -255,7 +266,7 @@ pub const RENDER_VIDEO: OpSpec = op(
              +Y, positive counter-clockwise seen from above); {poses: {set: POSE SET, between, hold}} (each \
              pose, held hold seconds, with between interpolated frames toward the next, each turn along its \
              shortest arc, so 350 to 10 degrees is 20 degrees); {sweep: {expression: NAME | morph: {part, \
-             morph}, from, to, frames}} (weights from to, ends included); {frames: [{label, pose, direction, up, \
+             morph}, from, to, frames}} (weights from to, ends included); {frames: [{label, pose, direction: [x, y, z] | [yaw, pitch], up, \
              hold}]} (hold in seconds, default bundled, so a sampler at 1 frame a second sees every one); \
              {still: {pose, hold}}; absent fields take the bundled values, which the summary lists; a JSON file \
              in the CLI",
@@ -266,7 +277,7 @@ pub const RENDER_VIDEO: OpSpec = op(
             "recipe",
             "as for render; its target is replaced by one fixed over the sequence; None is the bundled one",
         )
-        .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+        .of(VIEW_TY).unit("degrees")
         .optional()
         .keyword(),
         VIDEO_FPS,
@@ -294,7 +305,8 @@ pub const DEFAULT_VIDEO: OpSpec = op(
 
 pub const DEFAULT_RECIPES: OpSpec = op(
     "default_recipes",
-    "The bundled camera recipes and render options (size, backend, shading, lighting, frames) that render uses",
+    "What render uses: the bundled camera recipes as plain values to read, change and pass back, the default view that \
+     fills in fields left out, and the render options (size, backend, shading, lighting, frames)",
     &[],
     &[],
 )

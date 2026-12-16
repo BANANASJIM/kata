@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use self::available::{available, has_iris};
 use crate::reshape::{ControlSet, Request, SET_PARAM, deform};
-use crate::spec::{CHARACTER, param};
+use crate::spec::{CHARACTER, VIEW_TY, param};
 use crate::{Error, OpSpec, Overrides, Param, input, render_recipe};
 
 mod available;
@@ -37,10 +37,11 @@ const EXPRESSIONS: Param = param(
 .optional();
 const VIEWS: Param = param(
     "views",
-    "recipe names or values; every view frames the rig's framing features of the unedited, neutral character, so all \
+    "views as for render; every view frames the rig's framing features of the unedited, neutral character, so all \
      cells share one camera; inline JSON in the CLI, like '[\"front\"]'; None is the rig's sheet views",
 )
-.of(Ty::List(&Ty::Union(&[Ty::Str, Ty::Object("Recipe")])))
+.of(Ty::List(&VIEW_TY))
+.unit("degrees")
 .optional();
 const SIZE: Param = param(
     "size",
@@ -134,9 +135,10 @@ pub const COMPARE: OpSpec = crate::spec::op(
         .unit("px"),
         param(
             "view",
-            "a recipe name or value (inline JSON in the CLI); None is the rig's first sheet view",
+            "a view as for render (inline JSON in the CLI); None is the rig's first sheet view",
         )
-        .of(Ty::Union(&[Ty::Str, Ty::Object("Recipe")]))
+        .of(VIEW_TY)
+        .unit("degrees")
         .optional()
         .keyword(),
         param(
@@ -229,7 +231,7 @@ fn framed(tree: &PartTree, rig: &Rig, mut recipe: Recipe) -> Result<Recipe, Erro
         .collect::<Result<Vec<_>, _>>()?
         .concat();
     let [min, max] = kata_model::bounds(points.iter().map(Vec3::to_array));
-    recipe.target = Target::Bounds { min, max };
+    recipe.frame(Target::Bounds { min, max });
     Ok(recipe)
 }
 

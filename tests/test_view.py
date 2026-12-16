@@ -1,6 +1,7 @@
+import json
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,10 @@ CHANNELS = {
 }
 
 
-def draw(character: kata.Character, recipe: str | Mapping[str, Any], **kwargs: Any) -> kata.Render:  # noqa: ANN401
+type View = str | Sequence[float] | kata.Render | Mapping[str, Any]
+
+
+def draw(character: kata.Character, recipe: View, **kwargs: Any) -> kata.Render:  # noqa: ANN401
     return kata.render(character, recipe, **({"size": (64, 64)} | kwargs))
 
 
@@ -119,11 +123,11 @@ def test_bad_inputs_say_what_to_do(sample_glb: Path) -> None:
             "front",
             part="cape",
         )
-    with pytest.raises(ValueError, match="at needs radius"):
+    with pytest.raises(ValueError, match="radius needs at"):
         draw(
             character,
             "front",
-            at=(0, 0, 0),
+            radius=0.1,
         )
     with pytest.raises(ValueError, match="no recipe nope; bundled: back, closeup, detail"):
         draw(
@@ -277,3 +281,139 @@ def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: 
     assert "highlight" not in marked.summary["recipe"]
     with pytest.raises(ValueError, match="colour"):
         draw(character, {"base": "front", "highlight": [{**findings[0], "kind": "gap"}]})
+
+
+def ids(render: kata.Render) -> bytes:
+    return bytes(render.channels["id"].tobytes())
+
+
+def boxes(**centers: tuple[float, float, float]) -> kata.Character:
+    corners = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], np.float32)
+    quads = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
+    faces = np.array([[q[0], q[i], q[i + 1]] for q in quads for i in (1, 2)], np.uint32)
+    character = kata.Character()
+    for name, center in centers.items():
+        character = character.with_part(name, kata.Part(corners * 0.1 + np.array(center, np.float32), faces))
+    return character
+
+
+@pytest.mark.parametrize(("angles", "name"), [([0, 0], "front"), ([90, 0], "left"), ([180, 0], "back")])
+def test_angles_are_a_view_anywhere_a_named_one_is(sample_glb: Path, angles: list[float], name: str) -> None:
+    character, _ = kata.load(sample_glb)
+    assert ids(draw(character, angles)) == ids(draw(character, name))
+    assert ids(draw(character, {"direction": angles})) == ids(draw(character, name))
+
+
+def test_left_out_fields_take_the_readable_default(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    default = kata.default_recipes()["default"]
+    below = draw(character, {"direction": [0.3, -1, 0.5]}).summary["recipe"]
+    assert {key: below[key] for key in default if key != "direction"} == {
+        key: value for key, value in default.items() if key != "direction"
+    } | {"near": pytest.approx(default["near"]), "margin": pytest.approx(default["margin"])}
+    for pole in ([0, 1, 0], [0, -1, 0]):
+        straight = draw(character, {"direction": pole})
+        assert ids(straight) == ids(draw(character, [0, 90 * pole[1]]))
+
+
+def test_a_render_is_a_view_to_look_on_from(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    first = draw(character, [20, -15], part="hair.tail")
+    assert ids(draw(character, first)) == ids(first)
+    assert ids(draw(character, first.summary["recipe"])) == ids(first)
+    turned = draw(character, {"base": first, "turn": [25, 40]})
+    assert ids(turned) == ids(draw(character, [45, 25], part="hair.tail"))
+    back = draw(character, {"base": turned, "direction": [20, -15]})
+    assert ids(back) == ids(first)
+
+
+@pytest.mark.parametrize("name", ["front", "three_quarter"])
+def test_zoom_enlarges_the_middle_of_the_same_picture_and_compounds(sample_glb: Path, name: str) -> None:
+    character, _ = kata.load(sample_glb)
+    middle = draw(character, name, size=(256, 256), crop=(96, 96, 64, 64))
+    close = draw(character, {"base": name, "zoom": 4})
+    np.testing.assert_array_equal(close.channels["id"], middle.channels["id"])
+    again = draw(character, {"base": draw(character, {"base": name, "zoom": 2}), "zoom": 2})
+    assert ids(again) == ids(close)
+
+
+def test_looking_at_a_point_centres_it_and_keeps_the_scale_until_a_radius_sets_it(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    whole = draw(character, [30, 10])
+    point = whole.summary["camera"]["eye"]
+    target = kata.evaluate(character)["hair.tail"].mean(axis=0).tolist()
+    moved = draw(character, {"base": whole, "at": target})
+    assert moved.summary["camera"]["lens"] == whole.summary["camera"]["lens"]
+    assert moved.summary["camera"]["eye"] != point
+    assert moved.project([target])[0][:2] == pytest.approx([32, 32], abs=1e-3)
+    near = draw(character, {"base": moved, "radius": 0.05})
+    assert near.project([target])[0][:2] == pytest.approx([32, 32], abs=1e-3)
+    assert ids(near) == ids(draw(character, [30, 10], at=target, radius=0.05))
+    assert near.summary["recipe"]["target"]["point"]["radius"] == pytest.approx(0.05)
+
+
+def test_what_stands_in_front_is_drawn_whole_unless_the_view_places_a_near_plane() -> None:
+    character = boxes(seen=(0, 0, 0), before=(0, 0, 1))
+    around = {"at": (0, 0, 0), "radius": 0.15}
+    for angles, shown in ([0, 0], "before"), ([180, 0], "seen"):
+        image = draw(character, angles, **around)
+        assert {p["path"] for p in image.summary["parts"] if p["pixels"]} == {shown}
+        assert np.nanmin(image.channels["depth"]) >= image.summary["camera"]["near"]
+    cut = draw(character, "front", **around)
+    assert {p["path"] for p in cut.summary["parts"] if p["pixels"]} == {"seen"}
+    saved = {**kata.default_recipes()["recipes"]["front"], "target": {"point": around}}
+    assert ids(draw(character, saved)) == ids(cut)
+    edited = boxes(seen=(0, 0, 0), before=(0, 0, 1.05))
+    after, _ = kata.preview(draw(character, [0, 0], **around), edited)
+    assert {p["path"] for p in after.summary["parts"] if p["pixels"]} == {"before"}
+
+
+def test_one_error_lists_every_wrong_field_and_a_call_that_works(sample_glb: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    with pytest.raises(kata.KataError) as raised:
+        draw(character, {"yaw": 30, "margin": "wide", "direction": [0, 120], "up": [0, 1], "zoom": -1, "radius": 1})
+    message = str(raised.value)
+    for part in (
+        "yaw",
+        "margin: invalid type",
+        "[yaw, pitch] in degrees",
+        "up: invalid length",
+        "zoom",
+        "radius needs",
+    ):
+        assert part in message
+    call = raised.value.suggestion
+    assert call
+    assert call in message
+    assert eval(call, {"kata": kata, "character": character})  # noqa: S307
+
+
+def test_reviews_and_videos_take_the_same_views(sample_glb: Path, tmp_path: Path) -> None:
+    character, _ = kata.load(sample_glb)
+    seen = draw(character, [30, -20], part="hair.tail")
+    png, data = kata.review(
+        character, character, views=[[30, -20], seen, {"base": seen, "turn": [9, 0]}], size=(48, 48)
+    )
+    assert png.startswith(PNG_MAGIC)
+    assert len(data["views"]) == 3
+    for view in ([30, -20], seen):
+        assert kata.review_depth(character, character, view=view, size=(48, 48))[0].startswith(PNG_MAGIC)
+    aimed = tmp_path / "aimed.png"
+    frames = {"frames": [{"direction": [30, -20]}]}
+    turned = tmp_path / "turned.png"
+    kata.render_video(character, {"still": {}}, turned, size=(48, 48), recipe=seen, label=False)
+    kata.render_video(character, frames, aimed, size=(48, 48), recipe={"base": seen, "turn": [70, 0]}, label=False)
+    assert aimed.read_bytes() == turned.read_bytes()
+
+
+def test_the_cli_takes_angles_and_goes_on_from_a_printed_view(
+    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
+) -> None:
+    out, size = tmp_path / "view.png", "--size=[32,32]"
+    first = cli_json("view", "render", sample_glb, out, "--recipe=[30,-20]", size)
+    view = json.dumps({"base": first["recipe"], "turn": [10, 5], "zoom": 2})
+    second = cli_json("view", "render", sample_glb, out, f"--recipe={view}", size)
+    assert second["recipe"]["zoom"] == 2
+    assert second["recipe"]["direction"] == pytest.approx(
+        cli_json("view", "render", sample_glb, out, "--recipe=[40,-15]", size)["recipe"]["direction"]
+    )

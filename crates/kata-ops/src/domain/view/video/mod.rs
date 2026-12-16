@@ -1,7 +1,6 @@
 mod encode;
 mod head;
 pub use head::Orbit;
-pub(super) use head::axes;
 mod sequence;
 
 use std::collections::BTreeSet;
@@ -127,13 +126,6 @@ fn frame_recipe(base: &Recipe, frame: &Frame) -> Recipe {
     recipe
 }
 
-fn aims(recipe: &Recipe) -> bool {
-    Vec3::from(recipe.direction)
-        .try_normalize()
-        .and_then(|forward| forward.cross(Vec3::from(recipe.up)).try_normalize())
-        .is_some()
-}
-
 struct Plan {
     fps: u32,
     cell_size: [u32; 2],
@@ -195,7 +187,7 @@ fn plan(
     for frame in &resolved.frames {
         for recipe in &recipes {
             require(
-                aims(&frame_recipe(recipe, frame)),
+                frame_recipe(recipe, frame).axes().is_ok(),
                 &format!(
                     "frame {} ({}) has a direction and up that are zero or parallel; change up, like [0, 1, 0]",
                     frame.index, frame.label

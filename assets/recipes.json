@@ -41,6 +41,7 @@
       "legend": {"scale": 2, "margin": 6, "padding": 2, "color": [20, 20, 20], "backdrop": [245, 245, 245]}
     }
   },
+  "default": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": "orthographic", "near": 0.01, "target": "whole", "margin": 0.05, "clear": true},
   "recipes": {
     "closeup": {"direction": [0, 0, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 30}}, "near": 0.01, "target": {"bone_sphere": "head"}, "margin": 0.1, "lighting": "character", "msaa": true, "outline": {"unit": "screen_ratio", "scale": 1}},
     "gameplay": {"direction": [0.4, 0.35, 1], "up": [0, 1, 0], "projection": {"perspective": {"fov": 45}}, "near": 0.01, "target": "whole", "margin": 2, "lighting": "character", "msaa": true, "outline": {"unit": "screen_ratio", "scale": 1}},
