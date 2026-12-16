@@ -1515,10 +1515,7 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
 fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     kata_ops::stop_when(|| Python::attach(|py| py.check_signals().is_err()));
-    let flush = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| {
-        kata_ops::board::flush();
-        kata_record::flush();
-    })?;
+    let flush = pyo3::types::PyCFunction::new_closure(py, None, None, |_, _| kata_record::flush())?;
     py.import("atexit")?.call_method1("register", (flush,))?;
     module.add_class::<Character>()?;
     module.add_class::<Part>()?;

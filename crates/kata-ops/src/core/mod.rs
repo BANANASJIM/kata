@@ -1,7 +1,6 @@
 pub mod annotate;
 pub mod args;
 pub mod assets;
-pub mod board;
 pub mod character;
 pub mod connections;
 pub mod contact;
@@ -50,7 +49,6 @@ pub const CORE: Domain = Domain {
         Op::new(verify::VERIFY, verify::run_verify),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
-        Op::new(board::SNAPSHOT, board::run_snapshot),
         Op::contract(note::NOTE),
         Op::contract(PARTS),
         Op::contract(PART),

@@ -161,7 +161,6 @@ __all__ = [
     "skin_fit",
     "skin_paint",
     "skin_report",
-    "snapshot",
     "soft_select",
     "sources",
     "spec",
@@ -504,7 +503,6 @@ def verify(
     detail: bool = False,
 ) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
-def snapshot(character: Character, model: str | None = None, *, keep: bool = False) -> None: ...
 def note(
     text: str,
     *,

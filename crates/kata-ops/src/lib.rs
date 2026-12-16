@@ -28,7 +28,7 @@ pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::verify::{Expect, ProblemCount, Surprise, Verdict, verify};
 pub use crate::core::view::{framed, recipe, recipe_arg};
 use crate::core::{assets, export, geometry, receipt, render, spec, validate};
-pub use crate::core::{board, measure, ranges, recipe, reshape, review};
+pub use crate::core::{measure, ranges, recipe, reshape, review};
 pub use crate::domain::DOMAINS;
 pub use kata_model::standard::STANDARD;
 
