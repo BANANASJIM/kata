@@ -57,6 +57,32 @@ kata view render in.glb view.png --recipe='[150,-35]'  # the JSON printed has th
 kata view render in.glb close.png --recipe='{"base":"closeup","turn":[40,20],"zoom":2}'
 ```
 
+### Checking every combination of states
+
+Holes and poke-through often show only between the poses you looked at. Name the states and the views, and `pose_sweep` draws and measures every combination.
+
+```python
+bends = [{"name": f"bend {d}", "bones": {"forearm.L": {"axis": [0, 1, 0], "degrees": d}}} for d in (0, 45, 90)]
+weights = [{"name": f"puff {w}", "morphs": [{"part": "sleeve", "morph": "puff", "weight": w}]} for w in (0, 0.5, 1)]
+png, report = kata.pose_sweep(
+    ch,
+    [bends, weights],
+    views=["front", [45, 0], [135, 20]],
+    expect=[{"part": "arm.L", "show": "covered"}, {"part": "badge", "show": "seen", "when": ["bend 0"]}],
+    intended=[{"parts": ["sleeve", "cuff"]}],
+)
+worst = report["exposed"][0]["worst"]  # state, view, pixel, point and the layers there
+kata.pose_sweep_at(
+    ch, [bends, weights], report["views"][worst["view"]], [*worst["pixel"], 1, 1]
+)  # the same spot in every state
+```
+
+- The report lists `hole`, `exposed`, `hidden`, `inside` and `pierce`, worst first, one item per finding over all states and views. Tiles in the picture follow the same order. It states facts. Which overlaps and gaps are wrong is yours to judge.
+- Any background with surface all around it is a `hole`, also the space between an arm and the body. `ends` tells them apart: near 1 surfaces stop at the gap, near 0 they curve away beside it.
+- Pass an item's `mark` in `intended` to leave out that finding, or `{"parts": [...]}` for a pair of parts, optionally with `kind`. `allowed_contacts` stored on the character silences `pierce` as in `check`.
+- `from` is `texture` where the base texture's alpha opens the view, and `geometry` otherwise. Shading never enters, so a wrong colour with nothing reported is in the texture or shader. Every face counts as drawn from both sides. `double_sided` on an `inside` item says whether the material asks for that.
+- Views are sampled at pixel centres. Repeat with `at` and `radius` around a suspicious place, and with states closer together, to find thinner gaps. `pierce` does not depend on the views.
+
 ### Reading an edit and trying it on
 
 Every `Edit` has the same receipt keys in Python and CLI JSON. Keep the original character until you decide whether to adopt the candidate.
