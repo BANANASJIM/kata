@@ -7,7 +7,7 @@ use kata_model::{PartTree, interpolated_percentile};
 use serde_json::{Value, json};
 
 fn geometry(tree: &PartTree) -> String {
-    kata_check::fingerprint(tree.parts.iter().flat_map(|(path, mesh)| {
+    crate::core::diff::digest(tree.parts.iter().flat_map(|(path, mesh)| {
         [
             path.as_str().as_bytes(),
             bytemuck::cast_slice(&mesh.positions),

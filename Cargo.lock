@@ -734,19 +734,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kata-check"
-version = "0.1.0"
-dependencies = [
- "kata-kernel",
- "kata-lib",
- "kata-model",
- "rayon",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
 name = "kata-cli"
 version = "0.1.0"
 dependencies = [
@@ -888,7 +875,6 @@ dependencies = [
  "image",
  "kata-anatomy",
  "kata-annotate",
- "kata-check",
  "kata-conform",
  "kata-connections",
  "kata-export",

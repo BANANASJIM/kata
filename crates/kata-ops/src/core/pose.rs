@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use kata_kernel::Pose;
-use kata_model::{Column, EDIT_TY, Footprint, Mapping, OpSpec, POINTS_TY, Param, PartTree, SemanticPath, Ty};
+use kata_model::{Column, EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param, PartTree, SemanticPath, Ty};
+use serde::{Deserialize, Serialize};
 
 use crate::spec::{CHARACTER, MAPPING, op, param};
 use crate::{Args, Edit, Error, OWN_MAPPING, Out, Receipt, input};
@@ -15,6 +16,30 @@ const POSE: Param = param(
      frame and carried by the turns of ancestor joints",
 )
 .of(Ty::Object("Pose"));
+
+/// The pose set layout this Kata reads.
+pub const POSES_SCHEMA: u32 = 2;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PoseSet {
+    #[serde(default = "poses_schema")]
+    pub schema: u32,
+    pub poses: Vec<Pose>,
+}
+
+const fn poses_schema() -> u32 {
+    POSES_SCHEMA
+}
+
+pub const DEFAULT_POSES: OpSpec = op(
+    "default_poses",
+    "The bundled pose set {schema, poses: [POSE as in pose]}; it names Kata standard joints and expressions",
+    &[],
+    &[],
+)
+.returns(JSON_TY)
+.errors(&["bundled_data"]);
 
 pub const POSE_OP: OpSpec = op(
     "pose",

@@ -102,7 +102,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
     ],
     side_effects: &[
         "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",
-        "backtracks the edit if a sampled fold is found. Use check for intersections",
+        "backtracks the edit if a sampled fold is found. Surfaces that cross are not looked for",
     ],
 })
 .returns(EDIT_TY)

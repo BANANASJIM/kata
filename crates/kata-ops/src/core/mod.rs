@@ -32,7 +32,7 @@ use character::{
     WITH_PART, WITH_RELATIONS, WITH_SKELETON, WITHOUT_IMAGE, WITHOUT_MATERIAL, WITHOUT_PART,
 };
 use op::{Domain, Op, Out};
-use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
+use pose::{BAKE_REST_POSE, DEFAULT_POSES, EVALUATE, POSE_OP, WORLD_MATRICES};
 
 pub const CORE: Domain = Domain {
     name: "core",
@@ -69,6 +69,7 @@ pub const CORE: Domain = Domain {
         Op::contract(WITHOUT_IMAGE),
         Op::new(export::EXPORT, export::run_export),
         Op::contract(WITH_RELATIONS),
+        Op::new(DEFAULT_POSES, |_| Ok(Out::Json(crate::DEFAULT_POSES.to_owned()))),
         Op::new(POSE_OP, pose::run_pose),
         Op::new(BAKE_REST_POSE, pose::run_bake_rest_pose),
         Op::new(EVALUATE, pose::run_evaluate),

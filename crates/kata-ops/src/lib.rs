@@ -5,7 +5,7 @@ pub use crate::core::annotate::annotate;
 use crate::core::args;
 pub use crate::core::args::{from_json, from_name, typed};
 pub(crate) use crate::core::assets::thresholds;
-pub use crate::core::assets::{DEFAULT_POSES, RECIPE, THRESHOLDS, bundled};
+pub use crate::core::assets::{DEFAULT_POSES, RECIPE, bundled};
 pub use crate::core::character::{
     glb, load, load_with, part, part_path, parts, save, sources, with_image, with_mapping, with_material, with_part,
     with_relations, with_skeleton, without_image, without_material, without_part,
@@ -17,7 +17,7 @@ pub use crate::core::error::{ERRORS, Error, Problem, input};
 pub use crate::core::export::export_receipt;
 pub use crate::core::geometry::{closest_points, project_points, strip};
 pub use crate::core::op::{Arg, Args, Array, Domain, Frame, Op, Out};
-pub use crate::core::pose::{bake_rest_pose, bake_rest_pose_edit, evaluate, pose, pose_edit, world_matrices};
+pub use crate::core::pose::{PoseSet, bake_rest_pose, bake_rest_pose_edit, evaluate, pose, pose_edit, world_matrices};
 pub(crate) use crate::core::pose::{expression_pose, posed};
 pub use crate::core::receipt::{Edit, Mode, OWN_MAPPING, Receipt};
 pub use crate::core::recipe::{generation_receipt, invalidate, mark_edited};
@@ -25,15 +25,14 @@ pub use crate::core::render::{Overrides, defaults as render_defaults, render};
 pub use crate::core::resources::{INDEX_ENV, resources};
 pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::view::{Subject, View};
-use crate::core::{assets, export, geometry, receipt, render, spec, validate};
 pub use crate::core::{board, measure, ranges, recipe, reshape, review};
+use crate::core::{export, geometry, receipt, render, spec, validate};
 pub use crate::domain::DOMAINS;
 pub use kata_model::standard::STANDARD;
 
 use kata_model::{OpSpec, Param, PartTree};
 
 pub use kata_annotate::Annotation;
-pub use kata_check::{Finding as CheckFinding, Issue as CheckIssue, PoseSet, Report as CheckReport};
 pub use kata_conform::{Item as ConformItem, Report as ConformReport};
 pub use kata_kernel::Pose;
 pub use kata_kernel::resample::Welded;

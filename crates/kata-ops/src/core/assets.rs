@@ -5,16 +5,13 @@ use crate::Error;
 
 pub const DEFAULT_POSES: &str = include_str!("../../../../assets/poses.json");
 pub const RECIPE: &str = include_str!("../../../../assets/recipe.json");
-pub const THRESHOLDS: &str = include_str!("../../../../assets/check.json");
+const THRESHOLDS: &str = include_str!("../../../../assets/intersection.json");
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thresholds {
+    /// Crossings no deeper than this, in meters, touch: posed surfaces that meet are off by their rounding.
     pub touch: f32,
-    pub self_contact: Vec<String>,
-    pub rank: Vec<kata_check::Measure>,
-    pub top: usize,
-    pub views: Vec<[f64; 2]>,
 }
 
 pub fn thresholds() -> Result<Thresholds, Error> {

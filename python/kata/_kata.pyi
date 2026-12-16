@@ -42,7 +42,6 @@ __all__ = [
     "boundary_loops",
     "cage_topology",
     "camera",
-    "check",
     "chest_mount",
     "chest_profile",
     "clearance",
@@ -59,7 +58,6 @@ __all__ = [
     "default_recipe",
     "default_shading",
     "default_standard",
-    "default_thresholds",
     "default_video",
     "deform",
     "deform_controls",
@@ -203,7 +201,6 @@ __all__ = [
     "tissue_mesh",
     "tissue_solve",
     "transfer_weights",
-    "triage",
     "vertex_normals",
     "weld",
     "world_matrices",
@@ -569,6 +566,7 @@ def part_path(name: str) -> str: ...
 def export(
     character: Character, profile: str, mapping: Mapping[str, Any] | None = None, meta: Mapping[str, Any] | None = None
 ) -> tuple[bytes, Receipt]: ...
+def default_poses() -> dict[str, Any]: ...
 def pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def bake_rest_pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def evaluate(character: Character) -> dict[str, NDArray[np.float32]]: ...
@@ -653,31 +651,8 @@ def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> E
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
-def triage(
-    character: Character,
-    report: Mapping[str, Any],
-    *,
-    poses: Mapping[str, Any] | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    top: int | None = None,
-    backend: str | None = None,
-) -> dict[str, Any]: ...
 def conform(character: Character, profile: str, *, mapping: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def default_standard() -> dict[str, Any]: ...
-def check(
-    character: Character,
-    poses: Mapping[str, Any] | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    relations: Mapping[str, Any] | None = None,
-    touch: float | None = None,
-    baseline: Character | Mapping[str, Any] | None = None,
-    *,
-    top: int | None = None,
-    detail: bool = False,
-) -> dict[str, Any]: ...
-def default_thresholds() -> dict[str, Any]: ...
-def default_poses() -> dict[str, Any]: ...
 def chest_mount(
     character: Character,
     path: str,

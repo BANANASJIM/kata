@@ -4,6 +4,7 @@ import struct
 import subprocess
 from base64 import b64decode
 from collections.abc import Sequence
+from itertools import combinations_with_replacement
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,6 @@ import kata
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 VRM_FILES = sorted(Path(os.environ["KATA_LOCAL_VRM_DIR"]).glob("*.vrm")) if "KATA_LOCAL_VRM_DIR" in os.environ else []
-POSES = {
-    "schema": 2,
-    "poses": [{"name": "rest"}, {"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}}],
-}
 
 
 def data(name: str) -> Any:  # noqa: ANN401
@@ -28,6 +25,73 @@ def gltf_json(file: Path) -> dict[str, Any]:
     (length,) = struct.unpack_from("<I", raw, 12)
     root: dict[str, Any] = json.loads(raw[20 : 20 + length])
     return root
+
+
+REST: dict[str, Any] = {"name": "rest"}
+
+
+def resolved(character: kata.Character, mapping: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The bundled poses whose joints and expressions this character has."""
+    known = mapping or character.mapping
+    return [
+        pose
+        for pose in kata.default_poses()["poses"]
+        if pose.get("bones", {}).keys() <= known.get("bones", {}).keys()
+        and pose.get("expressions", {}).keys() <= known.get("expressions", {}).keys()
+    ]
+
+
+def meetings(
+    character: kata.Character,
+    poses: Sequence[dict[str, Any]] = (REST,),
+    mapping: dict[str, Any] | None = None,
+) -> dict[tuple[str, str, str], dict[str, np.ndarray]]:
+    """intersecting_faces of every two parts and within each part where any meet, by pose and the two paths."""
+    faces = {path: part.indices for path in character.parts() if len((part := character.part(path)).indices)}
+    found = {}
+    for pose in poses:
+        points = kata.evaluate(kata.pose(character, pose, mapping))
+        box = {path: (points[path].min(0), points[path].max(0)) for path in faces}
+        for a, b in combinations_with_replacement(faces, 2):
+            if (box[a][0] > box[b][1]).any() or (box[b][0] > box[a][1]).any():
+                continue
+            other = () if a == b else (points[b], faces[b])
+            hits = kata.intersecting_faces(points[a], faces[a], *other)
+            if any(map(len, hits.values())):
+                found[pose["name"], a, b] = hits
+    return found
+
+
+def crossings(
+    character: kata.Character,
+    poses: Sequence[dict[str, Any]] = (REST,),
+    mapping: dict[str, Any] | None = None,
+) -> dict[tuple[str, str, str], np.ndarray]:
+    """The face pairs of `meetings` that cross."""
+    found = meetings(character, poses, mapping)
+    return {at: hits["crossing"] for at, hits in found.items() if len(hits["crossing"])}
+
+
+def drifts(
+    character: kata.Character, poses: Sequence[dict[str, Any]], mapping: dict[str, Any] | None = None
+) -> dict[tuple[str, str, str], float]:
+    """How far, in meters, rigid attachments leave their joint where that exceeds their tolerance."""
+    assert character.skeleton is not None
+    names = character.skeleton.names
+    found = {}
+    for pose in poses:
+        shape: dict[str, Any] = {key: pose[key] for key in ("name", "expressions", "morphs") if key in pose}
+        before, after = (kata.pose(character, p, mapping) for p in (shape, pose))
+        was, now = kata.evaluate(before), kata.evaluate(after)
+        carry = kata.world_matrices(after) @ np.linalg.inv(kata.world_matrices(before).astype(np.float64))
+        for rigid in character.relations.get("rigid_attachments", []):
+            path, part = rigid["part"], character.part(rigid["part"])
+            rows = np.unique(part.indices[part.regions[rigid["region"]]]) if rigid.get("region") else slice(None)
+            turn = carry[names.index(rigid["joint"])]
+            off = np.linalg.norm(now[path][rows] - was[path][rows] @ turn[:3, :3].T - turn[:3, 3], axis=1).max()
+            if off > rigid["tolerance"]:
+                found[pose["name"], path, rigid["joint"]] = float(off)
+    return found
 
 
 def unchanged(diff: kata.Diff) -> bool:

@@ -61,7 +61,7 @@ def test_pending_is_visible_while_inspecting_and_exporting(tmp_path: Path) -> No
     data, receipt = kata.export(saved, "gltf")
     assert png
     assert data
-    for result in [kata.recipe(saved), kata.check(saved), kata.conform(saved, "female"), frame.summary, comparison]:
+    for result in [kata.recipe(saved), kata.conform(saved, "female"), frame.summary, comparison]:
         assert PART in result["pending"]
     for messages in (report.warnings, frame.warnings, receipt.warnings):
         assert any("pending" in msg and PART in msg for msg in messages)

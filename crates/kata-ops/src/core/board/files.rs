@@ -49,7 +49,7 @@ fn update(session: &Path, entry: &Value, model: &Path) -> io::Result<()> {
 }
 
 pub(super) fn publish(dir: &Path, event: &str, keep: bool, now: f64, bytes: &[u8]) -> io::Result<()> {
-    let hash = kata_check::fingerprint([bytes]);
+    let hash = crate::core::diff::digest([bytes]);
     fs::create_dir_all(dir)?;
     let dir = dir.canonicalize()?;
     let session = dir.parent().and_then(Path::parent).expect("session/revisions/model");

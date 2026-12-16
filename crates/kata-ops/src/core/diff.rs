@@ -8,11 +8,22 @@ use serde_json::Value;
 use crate::spec::{op, param};
 use crate::{Args, Error, Out};
 
-/// A fingerprint of every field of the character, as check reports name it.
+/// FNV-1a over the bytes of every chunk, as 16 hex digits.
+pub fn digest<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> String {
+    let hash = chunks
+        .into_iter()
+        .flatten()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
+/// A fingerprint of every field of the character.
 #[must_use]
 pub fn fingerprint(tree: &PartTree) -> String {
     let fields = fields(tree);
-    kata_check::fingerprint(
+    digest(
         fields
             .iter()
             .flat_map(|(key, value)| [key.as_bytes(), &[0], value.as_ref(), &[0]]),

@@ -505,27 +505,6 @@ const VERBS: &[Verb] = &[
         flags: &["skeleton", "joints", "format"],
     },
     Verb {
-        words: "check run",
-        ops: &["check", "load"],
-        positional: &["file"],
-        flags: &[
-            "poses",
-            "mapping",
-            "relations",
-            "touch",
-            "baseline",
-            "top",
-            "detail",
-            "format",
-        ],
-    },
-    Verb {
-        words: "check triage",
-        ops: &["triage", "load"],
-        positional: &["file", "report"],
-        flags: &["poses", "mapping", "views", "top", "backend", "format"],
-    },
-    Verb {
         words: "check conform",
         ops: &["conform", "load"],
         positional: &["file"],
@@ -540,12 +519,6 @@ const VERBS: &[Verb] = &[
     Verb {
         words: "check poses",
         ops: &["default_poses"],
-        positional: &[],
-        flags: &[],
-    },
-    Verb {
-        words: "check thresholds",
-        ops: &["default_thresholds"],
         positional: &[],
         flags: &[],
     },
@@ -663,7 +636,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
     (
         "format",
-        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check run: its findings; check conform: its items)",
+        "json (default) | jsonl | csv | tsv; the last three print a list one record per line (check conform: its items)",
     ),
 ];
 
@@ -672,13 +645,11 @@ const STDIO: &str = "-";
 const EXIT_CODES: &str = "Exit codes:
   0  success
   1  a file could not be read or written, is not valid glTF, rendering failed (no usable Vulkan adapter, or PNG encoding), or a bundled asset failed to parse (a bug in kata)
-  2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command
-  3  check run found problems: with --baseline, some count rose against it; without, intersection or detached findings; the report is on stdout";
+  2  usage: unknown verb or flag, bad path, no such part or field, or a mapping the target format cannot take; fix the command";
 
 enum Failure {
     Usage(String),
     Ops(Error),
-    Found(String),
 }
 
 impl From<Error> for Failure {
@@ -689,10 +660,6 @@ impl From<Error> for Failure {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let print = |output: String, code| match std::io::stdout().lock().write_all(output.as_bytes()) {
-        Ok(()) => ExitCode::from(code),
-        Err(_) => ExitCode::from(1),
-    };
     let fail = |code, reason: &str, message: String| {
         eprintln!("{}", json!({"code": reason, "message": message}));
         ExitCode::from(code)
@@ -707,8 +674,10 @@ fn main() -> ExitCode {
     let result = run(&args);
     kata_ops::board::flush();
     match result {
-        Ok(output) => print(output, 0),
-        Err(Failure::Found(output)) => print(output, 3),
+        Ok(output) => match std::io::stdout().lock().write_all(output.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        },
         Err(Failure::Usage(message)) => fail(2, "usage", message),
         Err(Failure::Ops(error @ (Error::Input(_) | Error::Problem(_)))) => structured(2, "usage", &error),
         Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
@@ -846,8 +815,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
         }
-        "check run" => return check(&load(positional[0])?, &flags, format, &load),
-        "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
         "check layers" => domain::param::layer_check(
             &load(positional[0])?,
@@ -856,7 +823,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
         ),
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
-        "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
         "face rig" => kata_ops::bundled("bundled face rig", kata_ops::measure::RIG)?,
         "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
             param(verb.words, &positional, &flags, &load)?
@@ -1536,87 +1502,6 @@ fn video(
         &options,
         Path::new(positional[1])
     )?))
-}
-
-fn check(
-    tree: &PartTree,
-    flags: &BTreeMap<&str, String>,
-    format: &str,
-    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<String, Failure> {
-    let given = flags.get("baseline").map(String::as_str);
-    let (earlier, earlier_report) = if given.is_some_and(|text| {
-        inline(text)
-            || Path::new(text)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-    }) {
-        (None, json_flag(flags, "baseline")?)
-    } else {
-        (given.map(load).transpose()?, None)
-    };
-    let baseline = earlier
-        .as_ref()
-        .map(domain::check::Baseline::Character)
-        .or_else(|| earlier_report.as_ref().map(domain::check::Baseline::Report));
-    let report = domain::check::check(
-        tree,
-        json_flag(flags, "poses")?.as_ref(),
-        json_flag(flags, "mapping")?.as_ref(),
-        json_flag(flags, "relations")?.as_ref(),
-        json_flag(flags, "touch")?,
-        baseline,
-        domain::check::Show {
-            top: json_flag(flags, "top")?,
-            detail: json_flag(flags, "detail")?.unwrap_or_default(),
-        },
-    )?;
-    reported(&report, format)
-}
-
-fn triaged(tree: &PartTree, report: &str, flags: &BTreeMap<&str, String>, format: &str) -> Result<String, Failure> {
-    let report = std::fs::read_to_string(report).map_err(|source| Error::Io {
-        file: report.to_owned(),
-        source,
-    })?;
-    let (poses, mapping, views) = (
-        json_flag(flags, "poses")?,
-        json_flag(flags, "mapping")?,
-        views_flag(flags)?,
-    );
-    let request = domain::check::triage::Request {
-        poses: poses.as_ref(),
-        mapping: mapping.as_ref(),
-        views: views.as_deref(),
-        top: json_flag(flags, "top")?,
-        backend: named(flags, "backend")?,
-    };
-    reported(
-        &domain::check::triage::triage(tree, &kata_ops::from_json("report", &report)?, &request)?,
-        format,
-    )
-}
-
-fn reported(report: &kata_ops::CheckReport, format: &str) -> Result<String, Failure> {
-    let data = match format {
-        "json" => records(report),
-        _ if report.findings.is_empty() => {
-            records(&report.issues.iter().map(kata_ops::CheckIssue::row).collect::<Vec<_>>())
-        }
-        _ => records(
-            &report
-                .findings
-                .iter()
-                .map(kata_ops::CheckFinding::row)
-                .collect::<Vec<_>>(),
-        ),
-    };
-    let output = render(&data, format)?;
-    let worse = report
-        .delta
-        .as_ref()
-        .map_or(report.problems > 0, |delta| delta.increased > 0);
-    if worse { Err(Failure::Found(output)) } else { Ok(output) }
 }
 
 fn edit_skeleton(
