@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use kata_model::{Diff, Mesh, OpSpec, PartTree, Report, Skeleton};
 use kata_view::Render;
@@ -7,21 +6,6 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::{Edit, Error, Receipt, from_json};
-
-static STOP: OnceLock<fn() -> bool> = OnceLock::new();
-
-/// How a long op learns that its caller wants it to stop; a front end sets this once.
-pub fn stop_when(asked: fn() -> bool) {
-    STOP.get_or_init(|| asked);
-}
-
-/// Called between the steps of a long op.
-pub fn proceed() -> Result<(), Error> {
-    if STOP.get().is_some_and(|asked| asked()) {
-        return Err(Error::Stopped);
-    }
-    Ok(())
-}
 
 /// A named group of ops that share a subject.
 pub struct Domain {

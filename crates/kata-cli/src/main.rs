@@ -512,23 +512,6 @@ const VERBS: &[Verb] = &[
         flags: &["poses", "mapping", "views", "top", "backend", "format"],
     },
     Verb {
-        words: "check sweep",
-        ops: &["pose_sweep", "load"],
-        positional: &["file", "png"],
-        flags: &[
-            "states", "views", "at", "radius", "expect", "intended", "parts", "touch", "top", "size", "backend",
-            "mapping",
-        ],
-    },
-    Verb {
-        words: "check spot",
-        ops: &["pose_sweep_at", "load"],
-        positional: &["file"],
-        flags: &[
-            "states", "view", "rect", "at", "radius", "layers", "top", "size", "backend", "mapping",
-        ],
-    },
-    Verb {
         words: "check conform",
         ops: &["conform", "load"],
         positional: &["file"],
@@ -697,9 +680,7 @@ fn main() -> ExitCode {
         Err(Failure::Ops(error @ Error::Bundled(_))) => structured(1, "bundled", &error),
         Err(Failure::Ops(error @ Error::Gltf(_))) => fail(1, "gltf", error.to_string()),
         Err(Failure::Ops(error @ Error::Io { .. })) => fail(1, "io", error.to_string()),
-        Err(Failure::Ops(error @ (Error::Render(_) | Error::Stopped))) => {
-            fail(1, error.problem().code, error.to_string())
-        }
+        Err(Failure::Ops(error @ Error::Render(_))) => fail(1, "render", error.to_string()),
     }
 }
 
@@ -855,7 +836,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
-        "hair review" | "view address" | "check sweep" | "check spot" => review::run(verb, &positional, &flags, &load)?,
+        "hair review" | "view address" => review::run(verb, &positional, &flags, &load)?,
         name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
