@@ -559,6 +559,47 @@ pixi run python -m examples.sheets prepare fitted.glb design.json out/sheet
 pixi run python -m examples.sheets audit out/sheet
 ```
 
+## Build and refresh a part from your own code
+
+Pass any bind-space `Part` to `freeform`, including hand-picked triangles, attributes and skin weights.
+Use `sheets` when your algorithm produces grids. Here a change of sampling runs through the same recipe as a change to a part the algorithm reads.
+
+```python
+import numpy as np
+import kata
+
+
+def band(character, n, width):
+    center = character.part("head.face").positions.mean(axis=0)
+    a, y = np.meshgrid(np.arange(n) * 2 * np.pi / n, [width, 0])
+    rim = np.stack([np.sin(a), 0 * y, np.cos(a)], -1)
+    rest = center + 0.1 * rim + y[..., None] * [0, 1, 0]
+    return kata.sheets({"band": {"rows": rest, "closed": True, "states": {"expand": rest + 0.01 * rim}}})
+
+
+rig = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
+base = kata.head_surface(rig, "head.face")
+source = {"name": "band", "reads": ["head.face"], "params": {"n": 24, "width": 0.02}}
+path = "accessory.head"
+made = kata.freeform(base, path, band(base, **source["params"]), source=source, joint="head")
+print(made.receipt["charts"])
+patch = {"params": {"n": 48}}
+plan = kata.revise(made, path, "freeform#0", patch, dry_run=True)
+print(plan.receipt["requests"])
+candidate = kata.revise(made, path, "freeform#0", patch)
+builders = {"band": band}
+for job in candidate.receipt["requests"]:
+    sample = builders[job["name"]](candidate, **job["params"])
+    candidate = kata.freeform(candidate, job["path"], sample)
+    print(candidate.receipt["orphans"], candidate.receipt["warnings"])
+sheet, report = kata.review(candidate, made, views=[[0, 0], [45, 0], [90, 0]])
+```
+
+- `source` is optional. The name selects code in your script. A native save stores the inputs, latest sample and later steps. It never loads code. `revise` on an input, or a fresh `freeform` submission on its path, lists affected builders in dependency order. Process the original request list once, reading from the latest candidate. A request keeps the old sample until answered. Even an exact dry run can only measure that sample. Inspect `pending` in `kata.recipe(candidate, path)["steps"][0]` after reopening. Revise the step again to request its inputs. Low-level `with_part` records edits. Revise the edited step to replay its readers.
+- Return the fresh output before local edits. Reusing the path replays those edits. Passing the already edited mesh would apply them twice. Keep the previous character for undo. To change algorithms or dependencies, supply a new source. To update a single surface without a named algorithm, call `freeform` again.
+- `sheets` connects adjacent rows and columns, with down cross across facing out. UVs default to column and row fractions. A closed ring takes one extra UV per row at its seam. States are absolute positions in meters with matching shape. See `kata.spec("sheets")` for mirroring and winding. Grids keep named face regions and stable IDs at shared sample fractions. For arbitrary topology provide your own stable point and face IDs. Without them row order defines identity. Check the receipt for orphans when samples disappear.
+- Use part paths, joint names and expression names from `kata.default_standard()`. A standard joint created by `append_chains` gets a mapping if missing. A rigid `joint` is reused on refresh unless you supply weights. Each morph binds to the like-named expression. Edit compounds with `with_mapping`. Assign a material on the Part and use `with_image` and `with_material` for textures and material data. Choose shading separately when rendering.
+
 ## Hair sheets and garment panels
 
 The example uses a character with a joint named `head` and a skinned part named `body`. Each call returns a new character. Rerun from the input character when revising a chain, since joint names must be unique.

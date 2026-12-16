@@ -54,9 +54,10 @@ fn frame(normal: DVec3, toward: DVec3) -> Frame {
 
 /// Orient the area-weighted normal by material direction on a chart, otherwise by the lowest-ID neighbor.
 fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error> {
-    let chart = steps
-        .iter()
-        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE));
+    let chart = steps.iter().any(|s| {
+        matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE)
+            || (s.op == super::FREEFORM && s.stash["charts"].is_object())
+    });
     let keys = mesh.point_keys();
     let mut normals: HashMap<u64, DVec3> = HashMap::new();
     let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();

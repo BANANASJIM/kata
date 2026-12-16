@@ -27,6 +27,8 @@ pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const GARMENT_DRAPE: &str = "garment_drape";
 pub const HAIR_LAYOUT: &str = "hair_layout";
+pub const SHEETS: &str = "sheets";
+pub const FREEFORM: &str = "freeform";
 pub const AGENT: &str = "agent";
 
 /// Steps the recipe itself records.

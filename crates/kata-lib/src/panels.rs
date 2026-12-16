@@ -209,16 +209,8 @@ impl Panel {
             (None, Some(b)) => b.rows(surface.ok_or("a band needs a body")?, self.columns.unwrap_or(2))?,
             _ => return Err("give either rows or a band".into()),
         };
-        if rows.len() < 2 {
-            return Err("give at least two rows".into());
-        }
-        let start = strip.positions.len();
-        let last = u16::try_from(rows.len() - 1).map_err(|_| "too many rows")?;
-        for (i, row) in (0..=last).zip(&rows) {
-            strip
-                .row(row, f32::from(i) / f32::from(last), i == 0)
-                .map_err(|e| format!("row {i}: {e}"))?;
-        }
+        let chart = append_rows(strip, &rows)?;
+        let start = chart.start;
         let n = strip.positions.len() - start;
         if self.uvs.as_ref().is_some_and(|v| v.len() != n) || self.normals.as_ref().is_some_and(|v| v.len() != n) {
             return Err(format!("give {n} UVs or normals in row order"));
@@ -226,12 +218,26 @@ impl Panel {
         if let Some(uvs) = &self.uvs {
             strip.uvs[start..].copy_from_slice(uvs);
         }
-        Ok(Chart {
-            start,
-            rows: rows.len(),
-            columns: rows[0].len(),
-        })
+        Ok(chart)
     }
+}
+
+pub fn append_rows(strip: &mut Strip, rows: &[Vec<Point>]) -> Result<Chart, String> {
+    if rows.len() < 2 {
+        return Err("give at least two rows".into());
+    }
+    let start = strip.positions.len();
+    let last = u16::try_from(rows.len() - 1).map_err(|_| "too many rows")?;
+    for (i, row) in (0..=last).zip(rows) {
+        strip
+            .row(row, f32::from(i) / f32::from(last), i == 0)
+            .map_err(|e| format!("row {i}: {e}"))?;
+    }
+    Ok(Chart {
+        start,
+        rows: rows.len(),
+        columns: rows[0].len(),
+    })
 }
 
 /// Collapsing a row to a point leaves UV copies with no incident face.

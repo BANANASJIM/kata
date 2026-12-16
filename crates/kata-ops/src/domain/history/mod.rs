@@ -1,4 +1,5 @@
 //! Reading a part's recipe, and revising, freezing and replaying its steps.
+mod freeform;
 mod impact;
 
 use kata_model::{EDIT_TY, Freeze, JSON_TY, Mesh, OpSpec, PartTree, Step, Ty};
@@ -15,7 +16,7 @@ pub const RECIPE: OpSpec = op(
     "recipe",
     "The steps that made the character's parts. With path, {steps, read_by}: one row per step of that part (step \
      name, op@version, its full parameters, the other parts it reads, freeze, kept, replayable, blocked with recovery instructions when unavailable and a \
-     summary of the arrays it keeps, like an edit layer's points) and the parts whose steps read it. Without path, \
+     summary of the arrays it keeps, like an edit layer's points, and pending for freeform samples) and the parts whose steps read it. Without path, \
      {parts: each part's steps in brief, reads: [reader, read] pairs}. revise changes a step and replays what follows",
     &[CHARACTER, PATH.optional()],
     &[],
@@ -36,7 +37,7 @@ pub const REVISE: OpSpec = op(
      inherit bilinear displacements on that wall. Isolated edits stay on their exact points. Check impact.invalidated for predicted orphans. Local fields \
      replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
      paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \
-     under masked. Dry runs return the original character. receipt['next'] lists positional inputs (original or candidate) and keyword args to inspect, continue or review. Only exact dry runs measure what \
+     under masked. For caller-built parts, the requests list gives required freeform samples in dependency order. Dry runs return the original character. receipt['next'] lists positional inputs (original or candidate) and keyword args to inspect, continue or review. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",
     &[
         CHARACTER,
@@ -87,6 +88,9 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
         .enumerate()
         .map(|(index, step)| {
             let mut row = replay::lineage(mesh, index);
+            if step.op == freeform::SPEC.name {
+                row["pending"] = json!(step.stash["pending"] == true);
+            }
             row["params"] = step.params.clone();
             row["stash"] = summary(step);
             row
@@ -256,6 +260,10 @@ fn run_revise(args: &Args<'_>) -> Result<Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "history",
     summary: "the recorded steps of each part: inspect, revise, freeze and replay",
-    replays: &[],
-    ops: &[crate::Op::new(RECIPE, run_recipe), crate::Op::new(REVISE, run_revise)],
+    replays: &[freeform::REPLAY],
+    ops: &[
+        crate::Op::new(freeform::SPEC, freeform::run),
+        crate::Op::new(RECIPE, run_recipe),
+        crate::Op::new(REVISE, run_revise),
+    ],
 };

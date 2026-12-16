@@ -221,6 +221,8 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
+    pub requests: Vec<Value>,
+    #[serde(skip)]
     pub constraints: BTreeMap<String, Value>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
@@ -237,6 +239,7 @@ pub struct Replayed {
 
 impl Replayed {
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
+        receipt.extras.insert("requests".into(), json!(self.requests));
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
         receipt.scope.kept.clone_from(&self.kept);
         receipt.scope.masked.clone_from(&self.masked);
@@ -482,10 +485,16 @@ fn run(mut tree: PartTree, path: &SemanticPath, steps: &[Arc<Step>], report: &mu
                 if let Some(params) = ran.params {
                     step.params = params;
                 }
+                if let Some(request) = ran.notes.get("request") {
+                    step.stash["pending"] = json!(true);
+                    report.requests.push(request.clone());
+                    report.kept.push(name.clone());
+                } else {
+                    report.rebuilt.push(name.clone());
+                }
                 if !ran.notes.is_null() {
                     report.notes.insert(name.clone(), ran.notes);
                 }
-                report.rebuilt.push(name.clone());
                 let mut mesh = ran.mesh;
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
@@ -724,7 +733,7 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
         ));
     }
     if let Some(freeze) = freeze {
-        if freeze.is_off() && available(&step).is_some() {
+        if freeze.is_off() && available(&step).is_some() && step.op != super::FREEFORM {
             step.output = None;
         }
         if step.op == super::GARMENT_DRAPE

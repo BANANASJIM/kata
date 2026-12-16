@@ -13,6 +13,7 @@ use crate::{Edit, Error, Receipt, input, parse, part, typed};
 
 #[derive(Default, Serialize)]
 struct Impact {
+    requests: Vec<Value>,
     would_rebuild: Vec<String>,
     kept: Vec<String>,
     masked: BTreeMap<String, Vec<String>>,
@@ -203,6 +204,7 @@ impl Impact {
                 grid = Grid::default();
                 continue;
             }
+            self.requests.extend(super::freeform::request(path, step));
             for read in replay::reads(step) {
                 if !tree.parts.contains_key(&read) {
                     self.conflicts.push(format!("{key}: missing input {read}"));
@@ -358,6 +360,7 @@ pub(super) fn preview(
     .with("stride", stride)
     .with("freeze", &proposed.freeze)
     .with("reads", json!({"before":replay::reads(old),"after":reads}))
+    .with("requests", &impact.requests)
     .with("impact", &impact)
     .with("evaluation", if stride.is_some() { "coarse_patches" } else { "plan" })
     .with("constraints", Value::Null)

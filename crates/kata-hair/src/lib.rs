@@ -196,7 +196,7 @@ fn bind<'a>(
         );
     }
     let mut drivers = BTreeMap::new();
-    for ((name, chain), ids) in chains.iter().zip(append_chains(skeleton, head, &layout)?) {
+    for ((name, chain), ids) in chains.iter().zip(append_chains(skeleton, Some(head), &layout)?) {
         for guide in &chain.guides {
             if !curves.contains_key(guide) {
                 return Err(format!("chain {name}: no guide {guide}"));

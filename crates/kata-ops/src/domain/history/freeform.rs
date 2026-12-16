@@ -1,0 +1,230 @@
+//! The caller owns the algorithm. A recipe stores its inputs and the last sample, before any local edits.
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, SemanticPath, Step, Ty};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::recipe::replay::{self, Ran, Replay, Replayed};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, typed};
+
+pub const SPEC: OpSpec = op(
+    crate::recipe::FREEFORM,
+    "Install a caller-built Part or refresh the same generator, replaying subsequent steps and dependents. \
+     Each expression drives the morph of its name. Supply fresh samples before local edits. Inspect requests \
+     in the receipt in order and return each result with freeform on the latest candidate. No code is stored or run.",
+    &[
+        CHARACTER, PATH,
+        param("part","Bind mesh, including any UVs, material, weights and morphs. Only charts from sheets carry over from its recipe. \
+        Give stable point and face IDs when resampling, or use sheets.").of(Ty::Value("Part")),
+        param("source","{name: your algorithm key, reads: [other part paths], params: JSON object}. \
+        Omit to reuse the recorded source, or for a standalone part. revise the freeform step to change these inputs. \
+        Until you return new samples, the old geometry remains and recipe reports pending.").of(Ty::Object("Source")).keyword().optional(),
+        param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it or supply a weighted Part instead.").of(Ty::Str).keyword().optional(),
+    ],
+    &["<path>/*","mapping/expressions","<parts reading path>/*"],
+).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
+.examples(&["made = kata.freeform(character, 'accessory.head', part, joint='head', source={'name':'band','reads':['head.face'],'params':{'width':0.02}})"]);
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    name: Option<String>,
+    #[serde(default)]
+    reads: Vec<SemanticPath>,
+    #[serde(default)]
+    params: Map<String, Value>,
+    joint: Option<String>,
+}
+
+impl Source {
+    fn check(&self, tree: &PartTree, path: &SemanticPath) -> Result<(), Error> {
+        if self.name.as_ref().is_some_and(|s| s.trim().is_empty())
+            || (self.name.is_none() && (!self.reads.is_empty() || !self.params.is_empty()))
+        {
+            return Err(input(
+                "give source.name to identify the algorithm for these reads and params",
+            ));
+        }
+        for read in &self.reads {
+            if read == path {
+                return Err(input(format!(
+                    "{path}: dependency cycle, a generator cannot read itself"
+                )));
+            }
+            part(tree, read.as_str())?;
+        }
+        Ok(())
+    }
+
+    fn bind(&self, tree: &PartTree, mesh: &mut Mesh) -> Result<(), Error> {
+        if let Some(joint) = &self.joint {
+            let name = tree.mapping.bones.get(joint).unwrap_or(joint);
+            let index = tree.skeleton.as_ref().and_then(|s| s.index(name)).ok_or_else(|| {
+                input(format!(
+                    "no joint {joint}, use a name in character.skeleton.names or mapping.bones"
+                ))
+            })?;
+            let id = u16::try_from(index).map_err(input)?;
+            mesh.joints = Some(vec![[id, 0, 0, 0]; mesh.positions.len()].into());
+            mesh.weights = Some(vec![[1., 0., 0., 0.]; mesh.positions.len()].into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
+    let p = &step.params;
+    (step.op == SPEC.name && p["name"].is_string()).then(|| {
+        json!({
+            "path":path,"name":p["name"],"reads":p["reads"],"params":p["params"]
+        })
+    })
+}
+
+fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let source: Source = typed("source", &step.params)?;
+    source.check(tree, path)?;
+    let mut mesh = step
+        .output
+        .as_deref()
+        .ok_or_else(|| input(format!("{path}: missing freeform sample")))?
+        .clone();
+    source.bind(tree, &mut mesh)?;
+    let mut ran = Ran::from(mesh);
+    if let Some(job) = request(path, step) {
+        ran.notes =
+            json!({"request":job,"blocked":"waiting for the caller's sample. Return the new Part with freeform"});
+    }
+    Ok(ran)
+}
+
+pub const REPLAY: Replay = Replay::new(SPEC.name, replay_sample)
+    .start()
+    .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default());
+
+fn expressions(tree: &mut PartTree, path: &SemanticPath) {
+    let morphs = &tree.parts[path].morphs;
+    let expressions = &mut tree.mapping.expressions;
+    expressions.retain(|_, binds| {
+        let empty = binds.is_empty();
+        binds.retain(|b| b.part != *path || morphs.iter().any(|(name, _)| name == &b.morph));
+        empty || !binds.is_empty()
+    });
+    for (name, _) in morphs {
+        let binds = expressions.entry(name.clone()).or_default();
+        if !binds.iter().any(|b| b.part == *path && b.morph == *name) {
+            binds.push(MorphBind {
+                part: path.clone(),
+                morph: name.clone(),
+                weight: 1.0,
+            });
+        }
+    }
+}
+
+fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
+    for (name, field) in mesh.fields() {
+        let values = match field {
+            Field::Points(p) => p.as_flattened(),
+            Field::Uvs(uv) => uv.as_flattened(),
+            Field::Weights(w) => &w.values[..],
+            Field::Attribute(a) => a.as_floats().unwrap_or_default(),
+            _ => continue,
+        };
+        if let Some(i) = values.iter().position(|x| !x.is_finite()) {
+            return Err(input(format!(
+                "{path}.{name}: give finite values, scalar {i} is {}",
+                values[i]
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn run(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let path = parse(args.str("path")?)?;
+    let prior = tree.parts.get(&path);
+    let previous = prior.and_then(|m| m.recipe.first()).filter(|s| s.op == SPEC.name);
+    if prior.is_some() && previous.is_none() {
+        return Err(input(format!(
+            "{path} already has a different source. Use a new path or remove the part first"
+        )));
+    }
+    if previous.is_some_and(|s| !s.freeze.is_off()) {
+        return Err(input(format!(
+            "{path}: unfreeze the generator with revise(..., freeze=False) before replacing its sample"
+        )));
+    }
+    let mut source: Source = args
+        .json_opt("source")?
+        .or_else(|| previous.map(|s| s.params.clone()))
+        .as_ref()
+        .map(|v| typed("source", v))
+        .transpose()?
+        .unwrap_or_default();
+    source.check(tree, &path)?;
+    let sample = args.part("part")?;
+    check_sample(&path, sample)?;
+    let mut mesh = sample.bare();
+    let joint = args.str_opt("joint")?;
+    if mesh.weights.is_some() && joint.is_some() {
+        return Err(input("give weights on the Part or a rigid joint, not both"));
+    }
+    if mesh.weights.is_some() {
+        source.joint = None;
+    } else {
+        source.joint = joint
+            .map(str::to_owned)
+            .or(source.joint)
+            .or_else(|| previous.and_then(|s| s.params["joint"].as_str()).map(str::to_owned));
+    }
+    source.bind(tree, &mut mesh)?;
+    if let Some(old) = prior {
+        mesh.material = mesh.material.or_else(|| old.material.clone());
+        mesh.layer = mesh.layer.or(old.layer);
+    }
+    let mut step = Step::new(SPEC.name, json!(source));
+    if let Some(info) = sample.params(crate::recipe::SHEETS) {
+        step.stash = info.clone();
+    }
+    step.output = Some(Arc::new(mesh.bare()));
+    let mut report = Replayed::default();
+    report.rebuilt.push(format!("{path}:{}", step.name(0)));
+    mesh.recipe.push(Arc::new(step));
+    let mut value = insert_part(tree.clone(), path.clone(), mesh)?;
+    if let Some(old) = prior {
+        value = replay::extend(value, &path, &old.recipe[1..], &mut report)?;
+    }
+    expressions(&mut value, &path);
+    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    report.annotate(&mut receipt);
+    if let Some(charts) = sample.params(crate::recipe::SHEETS) {
+        receipt = receipt.with("charts", &charts["charts"]);
+    }
+    let made = &value.parts[&path];
+    if made.weights.is_none() && tree.skeleton.is_some() {
+        receipt.warnings.push(format!(
+            "{path} follows no joint. Give joint or supply weights on the Part"
+        ));
+    }
+    if let Some(weights) = &made.weights
+        && let Some(i) = weights
+            .iter()
+            .position(|row| row.iter().any(|&w| w < 0.) || (row.iter().sum::<f32>() - 1.).abs() > f32::EPSILON)
+    {
+        receipt.warnings.push(format!(
+            "{path} vertex {i}: weights should be nonnegative and sum to one"
+        ));
+    }
+    if made.uvs.is_none() {
+        receipt
+            .warnings
+            .push(format!("{path} has no UVs. Supply uvs for texture mapping"));
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
+}
