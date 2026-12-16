@@ -184,42 +184,6 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
-        words: "check layers",
-        ops: &["layer_check", "load"],
-        positional: &["file"],
-        flags: &["layers", "poses"],
-    },
-    Verb {
-        words: "param spec",
-        ops: &["param_spec", "load"],
-        positional: &["template"],
-        flags: &["character"],
-    },
-    Verb {
-        words: "param generate",
-        ops: &["param_generate", "save"],
-        positional: &["template", "out"],
-        flags: &["params", "detail", "poses"],
-    },
-    Verb {
-        words: "param fit",
-        ops: &["param_fit", "load", "save"],
-        positional: &["template", "file", "out"],
-        flags: &["detail", "poses"],
-    },
-    Verb {
-        words: "param tune",
-        ops: &["param_tune", "load", "save"],
-        positional: &["template", "file", "out"],
-        flags: &["params", "delta", "poses"],
-    },
-    Verb {
-        words: "param check",
-        ops: &["param_check", "load"],
-        positional: &["template", "file"],
-        flags: &["poses"],
-    },
-    Verb {
         words: "sculpt select",
         ops: &["soft_select", "load"],
         positional: &["file"],
@@ -835,18 +799,10 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "check run" => return check(&load(positional[0])?, &flags, format, &load),
         "check triage" => return triaged(&load(positional[0])?, positional[1], &flags, format),
         "check conform" => return conform(&load(positional[0])?, &flags, format),
-        "check layers" => domain::param::layer_check(
-            &load(positional[0])?,
-            &needed(&flags, "layers", verb.words)?,
-            &json_flag::<Vec<_>>(&flags, "poses")?.unwrap_or_default(),
-        ),
         "check standard" => kata_ops::bundled("bundled standard", kata_ops::STANDARD)?,
         "check poses" => kata_ops::bundled("default poses", kata_ops::DEFAULT_POSES)?,
         "check thresholds" => kata_ops::bundled("default thresholds", kata_ops::THRESHOLDS)?,
         "face rig" => kata_ops::bundled("bundled face rig", kata_ops::measure::RIG)?,
-        "param spec" | "param check" | "param fit" | "param generate" | "param tune" => {
-            param(verb.words, &positional, &flags, &load)?
-        }
         "deform controls" => kata_ops::bundled("bundled control set", kata_ops::reshape::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface attach" | "surface follow" | "surface clearance" => {
@@ -1137,52 +1093,6 @@ fn verify(old: &PartTree, new: &PartTree, flags: &BTreeMap<&str, String>, format
     } else {
         Err(Failure::Unmet(output))
     }
-}
-
-fn param(
-    verb: &str,
-    positional: &[&str],
-    flags: &BTreeMap<&str, String>,
-    load: &impl Fn(&str) -> Result<PartTree, Failure>,
-) -> Result<Value, Failure> {
-    let template = Path::new(positional[0]);
-    let poses: Vec<_> = json_flag(flags, "poses")?.unwrap_or_default();
-    Ok(match verb {
-        "param spec" => domain::param::spec(
-            template,
-            flags.get("character").map(|file| load(file)).transpose()?.as_ref(),
-        )?,
-        "param check" => domain::param::check(&load(positional[1])?, template, &poses)?,
-        "param generate" => written(
-            positional[1],
-            &domain::param::generate(
-                template,
-                &json_flag(flags, "params")?.unwrap_or_default(),
-                json_flag(flags, "detail")?.unwrap_or(true),
-                &poses,
-            )?,
-        )?,
-        "param fit" => written(
-            positional[2],
-            &domain::param::fit(
-                &load(positional[1])?,
-                template,
-                json_flag(flags, "detail")?.unwrap_or(true),
-                &poses,
-            )?,
-        )?,
-        "param tune" => written(
-            positional[2],
-            &domain::param::tune(
-                &load(positional[1])?,
-                template,
-                &json_flag(flags, "params")?.unwrap_or_default(),
-                &json_flag(flags, "delta")?.unwrap_or_default(),
-                &poses,
-            )?,
-        )?,
-        _ => unreachable!("param verb"),
-    })
 }
 
 fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

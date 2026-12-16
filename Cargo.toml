@@ -14,7 +14,6 @@ categories = ["graphics", "game-development"]
 [workspace.dependencies]
 half = "2.7.1"
 kata-model = { path = "crates/kata-model" }
-kata-param = { path = "crates/kata-param" }
 kata-lib = { path = "crates/kata-lib" }
 kata-export = { path = "crates/kata-export" }
 kata-ops = { path = "crates/kata-ops" }

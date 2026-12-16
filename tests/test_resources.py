@@ -11,9 +11,9 @@ INDEX = {
     "resources": [
         {
             "name": "toy-head",
-            "kind": "param_template",
+            "kind": "base",
             "path": "head.glb",
-            "description": "a synthetic head template",
+            "description": "a synthetic head",
             "provenance": "synthetic",
         },
         {"name": "toy-lib", "kind": "component_library", "path": "lib/missing"},
@@ -31,18 +31,18 @@ def index(tmp_path: Path) -> Path:
 
 def test_resources_lists_by_kind_with_absolute_paths(index: Path) -> None:
     everything = kata.resources(index=index)
-    assert everything["kinds"] == ["component_library", "param_template"]
+    assert everything["kinds"] == ["base", "component_library"]
     head, library = everything["resources"]
     assert head == {
         "name": "toy-head",
-        "kind": "param_template",
+        "kind": "base",
         "path": str(index.parent / "head.glb"),
-        "description": "a synthetic head template",
+        "description": "a synthetic head",
         "provenance": "synthetic",
         "exists": True,
     }
     assert (library["exists"], library["description"]) == (False, "")
-    assert [r["name"] for r in kata.resources("param_template", index=index)["resources"]] == ["toy-head"]
+    assert [r["name"] for r in kata.resources("base", index=index)["resources"]] == ["toy-head"]
 
 
 def test_resources_reads_the_environment_index(index: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -56,7 +56,7 @@ def test_resources_reads_the_environment_index(index: Path, monkeypatch: pytest.
 
 def test_resources_names_the_kinds_on_a_typo(index: Path) -> None:
     with pytest.raises(kata.KataError) as error:
-        kata.resources("param_templat", index=index)
+        kata.resources("bas", index=index)
     assert error.value.code == "unknown_name"
 
 

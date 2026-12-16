@@ -6,9 +6,8 @@ import pytest
 
 import kata
 from tests.helpers import BONES, META, humanoid
-from tests.synthetic import face
+from tests.synthetic import face, triangle
 from tests.test_face import BASES
-from tests.test_param import template
 
 DRIVER = "head.face"
 INK = "eye.L.ink"
@@ -52,15 +51,14 @@ def test_liner_compiles_skin_morphs_and_responses_then_rebinds_after_shape_edits
             np.testing.assert_allclose(delta, [0, 0.0015, 0.0003], atol=2e-7)
 
 
-def test_surface_binding_survives_param_tune_and_detects_cycles(tmp_path: Path) -> None:
-    file = template(tmp_path, "head")
-    ch = kata.param_generate(file).value
-    ch = ch.with_part("glint", ch.part("eye.iris"))
+def test_surface_binding_follows_the_driver_and_detects_cycles() -> None:
+    glint = kata.Part([[0.1, 0.1, 0.1], [0.4, 0.1, 0.1], [0.1, 0.4, 0.1]], [[0, 1, 2]])
+    ch = triangle(DRIVER).with_part("glint", glint)
     bound = kata.layer_bind(ch, "glint", {"driver": DRIVER})
     source = bound.part("glint").recipe
     assert source is not None
     assert len(source["params"]["layer"]["anchors"]) == 3
-    edit = kata.param_tune(bound, file, {"depth": 0.01})
+    edit = kata.deform(bound, displacements={DRIVER: [[0, 0, 0.01]] * 3})
     np.testing.assert_allclose(edit.part("glint").positions, ch.part("glint").positions + np.array([0, 0, 0.01]))
     with pytest.raises(kata.KataError, match="cycle"):
         kata.layer_bind(bound, DRIVER, {"driver": "glint"})
@@ -106,15 +104,15 @@ def test_projected_closure_mix_and_layer_follow_after_deform_and_save(tmp_path: 
         assert report["moved_m"]["soft"][DRIVER] == pytest.approx(report["moved_m"]["seal"][DRIVER] / 2, abs=2e-7)
 
 
-def test_expression_constraints_survive_param_history_and_report_bad_samples(tmp_path: Path) -> None:
-    file = template(tmp_path, "head")
-    ch = kata.param_generate(file)
+def test_expression_constraints_survive_reshaping_and_report_bad_samples() -> None:
+    ch = triangle(DRIVER)
     controls = {"turn": {"curves": {"a": {"toward": "b", "amount": 1.2}}}, "still": {}}
     bound = kata.expression_bind(ch, DRIVER, {"iterations": 0, "controls": controls})
     bound = kata.expression_bind(bound, DRIVER, {"iterations": 0, "controls": {"nod": {"offsets": [[0, 0, 1]] * 3}}})
-    tuned = kata.param_tune(bound, file, {"width": 1})
-    report = kata.expression_check(tuned, {"bad": {"nonexistent": 1}})
-    assert report["moved_m"]["turn"][DRIVER] == pytest.approx(1.2 * tuned.part(DRIVER).positions[1, 0])
+    wider = kata.deform(bound, displacements={DRIVER: np.array([[0, 0, 0], [0.75, 0, 0], [0, 0, 0]])})
+    assert wider.part(DRIVER).positions[1, 0] == 1.75
+    report = kata.expression_check(wider, {"bad": {"nonexistent": 1}})
+    assert report["moved_m"]["turn"][DRIVER] == pytest.approx(1.2 * wider.part(DRIVER).positions[1, 0])
     assert report["reversed"]["turn"][DRIVER] == [[0, 1]]
     assert "still" in report["stationary"]
     assert "bad" in report["missing"]

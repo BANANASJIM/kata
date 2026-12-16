@@ -14,7 +14,6 @@ LAYERS = {
     "kata-garment": 3,
     "kata-face": 3,
     "kata-anatomy": 3,
-    "kata-param": 3,
     "kata-check": 3,
     "kata-conform": 3,
     "kata-export": 3,

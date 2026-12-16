@@ -98,7 +98,6 @@ __all__ = [
     "head_surface_spec",
     "intersecting_faces",
     "layer_bind",
-    "layer_check",
     "light_sweep",
     "limit_weights",
     "load",
@@ -110,11 +109,6 @@ __all__ = [
     "note",
     "outline_normals",
     "pack_weights",
-    "param_check",
-    "param_fit",
-    "param_generate",
-    "param_spec",
-    "param_tune",
     "part_path",
     "patch_replace",
     "pick",
@@ -824,35 +818,6 @@ def intersecting_faces(
     *,
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
-def param_spec(template: str | PathLike[str], character: Character | None = None) -> dict[str, Any]: ...
-def param_generate(
-    template: str | PathLike[str],
-    params: Mapping[str, float] | None = None,
-    *,
-    detail: bool = True,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_fit(
-    character: Character,
-    template: str | PathLike[str],
-    *,
-    detail: bool = True,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_tune(
-    character: Character,
-    template: str | PathLike[str],
-    params: Mapping[str, float] | None = None,
-    *,
-    delta: Mapping[str, float] | None = None,
-    poses: Sequence[Mapping[str, Any]] | None = None,
-) -> Edit: ...
-def param_check(
-    character: Character, template: str | PathLike[str], *, poses: Sequence[Mapping[str, Any]] | None = None
-) -> dict[str, Any]: ...
-def layer_check(
-    character: Character, layers: Mapping[str, str], *, poses: Sequence[Mapping[str, Any]] | None = None
-) -> dict[str, Any]: ...
 def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
 def append_chains(
     character: Character, parent: str | None, chains: Sequence[Sequence[tuple[str, ArrayLike]]]

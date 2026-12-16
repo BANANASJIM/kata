@@ -6,9 +6,8 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import face
+from tests.synthetic import face, triangle
 from tests.test_binding import CURVE, DRIVER, INK, liner
-from tests.test_param import template
 from tests.test_review import OPTIONS, head
 
 SKIN = "body.skin"
@@ -118,30 +117,19 @@ def test_mirrored_geodesic_hit_stays_on_the_surface_over_a_nearer_hidden_vertex(
     assert not w[6:].any()
 
 
-def test_fit_uses_the_underlying_shape_and_keeps_an_independent_layer(tmp_path: Path) -> None:
-    file = template(tmp_path)
-    ch = kata.param_generate(file)
-    lifted = kata.sculpt(ch, SKIN, "lift", LIFT, {})
-    fitted = kata.param_fit(lifted, file, detail=False)
-    clean = kata.param_fit(ch, file, detail=False)
-    assert kata.param_spec(file, fitted)["params"] == kata.param_spec(file, clean)["params"]
-    same(kata.sculpt(fitted, SKIN, "lift", remove=True), clean)
-
-
-def test_overlapping_layers_survive_tune_deform_and_native_roundtrip(tmp_path: Path) -> None:
-    file = template(tmp_path)
-    ch = kata.param_generate(file)
+def test_overlapping_layers_survive_deforms_and_native_roundtrip(tmp_path: Path) -> None:
+    ch = triangle(SKIN)
     selection = {"at": {"landmark": [SKIN, "b"]}, "extent": 0.2}
     raised = kata.sculpt(ch, SKIN, "up", LIFT, selection, scale=0.5)
     stacked = kata.sculpt(raised, SKIN, "out", {"grab": [0.04, 0, 0]}, {})
     field = {"terms": [{"at": {"point": [0, 0, 0]}, "extent": 2, "falloff": [0.5, 1], "scale": [0, 0, 0.2]}]}
 
     def reshape(c: kata.Character) -> kata.Character:
-        tuned = kata.param_tune(c, file, {"width": 0.75})
-        preview = kata.deform_displace(tuned, tuned.part(SKIN).positions, field, path=SKIN)
-        reshaped = kata.deform(tuned, field)
+        wider = kata.deform(c, displacements={SKIN: np.array([[0, 0, 0], [0.5, 0, 0], [0, 0, 0]])})
+        preview = kata.deform_displace(wider, wider.part(SKIN).positions, field, path=SKIN)
+        reshaped = kata.deform(wider, field)
         np.testing.assert_array_equal(preview, reshaped.part(SKIN).positions)
-        return kata.param_tune(reshaped, file, delta={"depth": 0.25})
+        return kata.deform(reshaped, displacements={SKIN: [[0, 0, 0.25]] * 3}).value
 
     clean, composed = reshape(ch), reshape(stacked)
     saved = tmp_path / "editable.glb"
@@ -149,7 +137,6 @@ def test_overlapping_layers_survive_tune_deform_and_native_roundtrip(tmp_path: P
     loaded = kata.load(saved)[0]
     same(loaded, composed)
     assert [layer["name"] for layer in kata.sculpt_layers(loaded, SKIN)] == ["up", "out"]
-    assert kata.param_spec(file, loaded)["params"] == {"width": 0.75, "depth": 0.25}
     muted = kata.sculpt(loaded, SKIN, "up", enabled=False)
     np.testing.assert_allclose(
         loaded.part(SKIN).positions - muted.part(SKIN).positions, np.array([[0, 0, 0], [0, 0, 0.0625], [0, 0, 0]])

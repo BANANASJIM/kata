@@ -1,6 +1,6 @@
 # Feature recipes
 
-[ink.json](ink.json) is a synthetic example with two lid strips, a brow expression, rest shape edits and two painted parts. Run this from the repo root with the project Python. Swap in an annotated character or a compatible `param_generate` result to work on another face.
+[ink.json](ink.json) is a synthetic example with two lid strips, a brow expression, rest shape edits and two painted parts. Run this from the repo root with the project Python. Swap in an annotated character to work on another face.
 
 ```python
 import json
@@ -48,4 +48,4 @@ All sections are optional. To compare variants change one number, run the full r
 
 ### Readback
 
-`receipt.measures` pairs old and new measurements. `receipt["steps"]` carries the individual edit reports including the solver residual in meters and the applied deformation factor. Pass a `range_guide` profile as `guide=` for preferred intervals on the final geometry. `outside` is advisory. Mesh measurements cannot describe painted edges. Check the rendered face at rest, turned and blinking. Use `face_measure`, `layer_check` and `expression_check` for closure, intersections and motion.
+`receipt.measures` pairs old and new measurements. `receipt["steps"]` carries the individual edit reports including the solver residual in meters and the applied deformation factor. Pass a `range_guide` profile as `guide=` for preferred intervals on the final geometry. `outside` is advisory. Mesh measurements cannot describe painted edges. Check the rendered face at rest, turned and blinking. Use `face_measure`, `intersecting_faces` on posed parts and `expression_check` for closure, intersections and motion.

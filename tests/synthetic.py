@@ -70,6 +70,17 @@ def depth(x: np.ndarray) -> np.ndarray:
     return 0.06 - 0.06 * t * t * (3 - 2 * t)
 
 
+def triangle(path: str) -> kata.Character:
+    """One triangle with marks and a morph, small enough to check edits by hand."""
+    part = kata.Part(
+        np.array([[0, 0, 0], [1, 0, 0], [0, 1.125, 0]]),
+        [[0, 1, 2]],
+        landmarks={"a": (0, (1, 0, 0)), "b": (0, (0, 1, 0)), "c": (0, (0, 0, 1))},
+        morphs={"blink": kata.Morph([[0, -0.01, 0]] * 3)},
+    )
+    return kata.Character().with_part(path, part)
+
+
 def grid_faces(rows: int, columns: int) -> np.ndarray:
     corners = [r * columns + c for r in range(rows - 1) for c in range(columns - 1)]
     return np.array([tri for a in corners for tri in ([a, a + 1, a + columns + 1], [a, a + columns + 1, a + columns])])

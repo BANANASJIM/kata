@@ -328,9 +328,6 @@ pub(super) fn describe(
                 let anchors = mesh.indices[anchor.face as usize].map(|v| &layer["anchors"][v as usize]);
                 out["driver"] = json!({"path":layer["driver"],"seam":layer["seam"],"anchors":anchors});
             }
-            "param_generate" | "param_fit" | "param_tune" => {
-                handles = json!({"template":params["template"],"params":params["params"]});
-            }
             "sculpt" => out["layers"] = json!(array(&params["layers"]).iter().map(|l| &l["name"]).collect::<Vec<_>>()),
             _ => {}
         }
