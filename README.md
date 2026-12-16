@@ -1131,7 +1131,7 @@ print(kata.expression_check(edited)["reversed"].get("shut"))
 - `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. Material, texture, shading and lighting are independent. Keep driver topology stable.
 - `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
-- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Param and deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
+- Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
 - Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Use `review_overlay` for silhouettes and `review_depth` for signed depth.
 
 ### Preferred measurement ranges
@@ -1325,12 +1325,38 @@ print(receipt["folds"], receipt["joint_skin_mismatch"])
 
 ### Attached garments and hair
 
-The field carries included parts. To have a part follow the body instead, bind it once with `kata.layer_bind(base, "legging.L", {"driver": "body.skin", "keep_skin": True})` and edit the body alone. Binding replaces the part's earlier steps, so revise the garment first. `kata.clearance` uses the winding of an open region to choose the outward direction. Transfer skin weights after refitting and compare `kata.check(refit, baseline=original)` (the earlier character is a valid baseline; no `top=0` needed).
+The field carries included parts. To have a part follow the body instead, bind it once with `kata.layer_bind(base, "legging.L", {"driver": "body.skin", "keep_skin": True})` and edit the body alone. Binding replaces the part's earlier steps and its own morphs, so revise the garment first. `kata.clearance` uses the winding of an open region to choose the outward direction. It ends the binding, so bind again before the next body edit. Transfer skin weights after refitting and compare `kata.check(refit, baseline=original)` (the earlier character is a valid baseline; no `top=0` needed).
 
 ```sh
 # field.json contains {"parts":["body.skin"]}. controls.json contains {"knee_height":-0.02}.
 kata layer bind base.glb - --path=legging.L --layer='{"driver":"body.skin","keep_skin":true}' |
   kata deform run - lowered.glb --field=field.json --controls=controls.json
+```
+
+A bound part keeps its offsets in model space. They do not turn with the surface, so a part that stands off a surface that turns far comes too close on one side and too far out on the other. Carry the offsets in each face's own frame instead. This keeps the part's morphs too.
+
+```python
+import numpy as np
+
+part = base.part("legging.L")
+at = kata.closest_points(base, "body.skin", part.positions)
+
+
+def frame(surface):
+    corners = surface.positions[surface.indices[at["face"]]]
+    edge = corners[:, 1] - corners[:, 0]
+    edge /= np.linalg.norm(edge, axis=1, keepdims=True)
+    normal = np.cross(edge, corners[:, 2] - corners[:, 0])
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True)
+    foot = np.einsum("nk,nkd->nd", at["barycentric"], corners)
+    return foot, np.stack([edge, np.cross(normal, edge), normal], axis=1)
+
+
+foot, axes = frame(base.part("body.skin"))
+local = np.einsum("nkd,nd->nk", axes, part.positions - foot)
+foot, axes = frame(lowered.part("body.skin"))
+placed = foot + np.einsum("nk,nkd->nd", local, axes)
+refit = lowered.with_part("legging.L", lowered.part("legging.L").replace(positions=placed))
 ```
 
 The [local VRoid gate](tests/data/deform-gate.json) reports increases between skin primitives of the same mesh above 75° knee flexion. Other pairs involving a moved part, including touches, must stay within `before + max(8, 0.10 * before)` per pose and kind. Intersection and touch counts are pairs of triangles. The absolute allowance covers a small patch at low counts, while the relative allowance scales with existing overlap.

@@ -36,7 +36,7 @@ pub const LAYERS: OpSpec = op(
 pub const SCULPT: OpSpec = op(
     crate::recipe::SCULPT,
     "Add or revise one named detail layer. Freeze its selection at material vertices. Replay brushes in order \
-     after param and deform changes, then carry morphs by surface and refresh expressions and bound layers. \
+     after deform changes, then carry morphs by surface and refresh expressions and bound layers. \
      See sculpt_layers for names and soft_select for a preview. Reports moved, bound, measures, folds and unclosed",
     &[
         CHARACTER, PATH,

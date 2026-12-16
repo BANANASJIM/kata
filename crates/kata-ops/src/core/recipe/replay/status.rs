@@ -42,7 +42,8 @@ pub fn reason(step: &Step) -> String {
     let next = if step.op == AGENT || crate::lookup(&step.op).is_ok() {
         "Rebuild the part from the original inputs and reapply this step."
     } else {
-        "Kata has no function of that name. The saved shape stays and takes further edits."
+        "Kata has no function of that name. Edits on top of the saved shape work. To reshape a surface this part \
+         follows, deform both together or bind this part to it with layer_bind first."
     };
     format!("{} is {}. {next}", step.op, retention(step))
 }
