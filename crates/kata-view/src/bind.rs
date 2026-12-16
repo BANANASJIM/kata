@@ -48,8 +48,13 @@ pub struct Defaulted {
 
 /// The base colour factor a part is drawn with.
 pub fn base_factor(material: Option<&Material>, fallback: [f32; 3]) -> [f32; 4] {
-    material
-        .and_then(|material| material.pbr_metallic_roughness.as_ref()?.base_color_factor)
+    // A base texture already supplies colour. Only uncoloured geometry takes the preview swatch.
+    let pbr = material.and_then(|m| m.pbr_metallic_roughness.as_ref());
+    pbr.and_then(|p| p.base_color_factor)
+        .or_else(|| {
+            pbr?.base_color_texture.as_ref()?;
+            registry().core.pbr_metallic_roughness.as_ref()?.base_color_factor
+        })
         .unwrap_or([fallback[0], fallback[1], fallback[2], 1.0])
 }
 

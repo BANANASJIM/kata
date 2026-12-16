@@ -208,3 +208,29 @@ def test_the_cli_checks_a_program_and_renders_with_it(
     assert summary["program"]["name"] == "studio.rim"
     clay = cli_json("view", "render", sample_glb, out, "--shading=clay", "--size=[16,16]")
     assert clay["program"]["name"] == "clay"
+
+
+def test_flat_render_preserves_a_gltf_texture_without_a_base_factor(tmp_path: Path) -> None:
+    (tmp_path / "red.png").write_bytes(png([[(255, 0, 0, 255)]]))
+    file = tmp_path / "paint.gltf"
+    data = {
+        "asset": {"version": "2.0"},
+        "images": [{"uri": "red.png"}],
+        "textures": [{"source": 0}],
+        "materials": [{"name": "paint", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+    }
+    file.write_text(json.dumps(data))
+    quad = QUAD.replace(material="paint", uvs=[[0, 0], [1, 0], [0, 1], [1, 1]])
+    character = kata.load(file)[0].with_part("face", quad)
+    copy = tmp_path / "copy.glb"
+    character.save(copy)
+
+    def red(model: kata.Character) -> float:
+        frame = kata.render(model, [0, 0], size=[32, 32], shading="flat", channels=["linear"])
+        return float(frame.linear[16, 16, 0])
+
+    assert red(character) == 1
+    assert red(kata.load(copy)[0]) == 1
+    pbr = character.materials["paint"]["pbrMetallicRoughness"]
+    pbr["baseColorFactor"] = [0.25, 1, 1, 1]
+    assert red(character.with_material("paint", {"pbrMetallicRoughness": pbr})) == 0.25
