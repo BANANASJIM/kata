@@ -155,7 +155,15 @@ pub(super) struct Motion {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Recess {
+    pub upper: Vec<f64>,
+    pub lower: Vec<f64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Contour {
+    pub recess: Option<Recess>,
     pub upper: Vec<[f64; 2]>,
     pub lower: Vec<[f64; 2]>,
 }

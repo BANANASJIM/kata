@@ -113,10 +113,20 @@ impl Eye<'_> {
                 .map(|(i, &[x, y])| (i.to_string(), DVec3::new(x, y, 0.))));
             let path = curve.path().map_err(input)?;
             let table = path.arc(Settings::default().feature_m / self.o.width).map_err(input)?;
+            let inner = points[0].z - d.socket_depth;
+            let depth = contour.recess.as_ref().map(|r| if upper { &r.upper } else { &r.lower });
             for (p, &s) in points.iter_mut().zip(&t) {
-                let q = path.point(table.parameter(s * table.length()).map_err(input)?);
+                // The front arc owns correspondence. Changing depth must not slide a control in XY.
+                let u = table.parameter(s * table.length()).map_err(input)?;
+                let q = path.point(u);
                 p.x = q.x;
                 p.y = q.y;
+                if let Some(z) = depth {
+                    p.z = inner - path.row(u).iter().map(|&(i, weight)| z[i] * weight).sum::<f64>();
+                }
+            }
+            if depth.is_some() {
+                return Ok(points);
             }
         }
         // Fit a common globe to both corners. A tilted socket must not tip

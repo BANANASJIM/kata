@@ -5,7 +5,7 @@ use kata_model::{JSON_TY, OpSpec, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::data::{Contour, Glint, data};
+use super::data::{Contour, Glint, Recess, data};
 use super::opening::{MIN_CHAIN, SIDES};
 use crate::spec::{op, param};
 use crate::{Args, Error, Out, input};
@@ -39,7 +39,8 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
             "profile",
             "Side view signed pixel recesses, positive backward. Give socket_px with width_px (one frontal \
              opening width at profile scale), corner_px (outer relative to inner) with spacing_px (frontal \
-             opening center separation at profile scale), or both pairs.",
+             opening center separation at profile scale), or both pairs. Instead of corner_px, rim_px \
+             gives upper and lower lists of profile X (nose left), one per front point, with width_px.",
         )
         .of(Ty::Object("EyeProfile"))
         .unit("px")
@@ -72,6 +73,17 @@ impl Contour {
         }
         if a[0] != b[0] || a.last() != b.last() || a[0][0] >= a[a.len() - 1][0] {
             return Err(input("give both lids the same corners, inner to outer"));
+        }
+        if let Some(r) = &self.recess {
+            if r.upper.len() != a.len()
+                || r.lower.len() != b.len()
+                || !r.upper.iter().chain(&r.lower).all(|x| x.is_finite())
+            {
+                return Err(input("give one finite profile coordinate per front point on each lid"));
+            }
+            if r.upper[0] != 0. || r.lower[0] != 0. || r.upper.last() != r.lower.last() {
+                return Err(input("lid recesses must start at zero and agree at the outer corner"));
+            }
         }
         let integral = |lid: &[[f64; 2]]| {
             lid.windows(2)
@@ -142,12 +154,29 @@ struct Profile {
     corner: Option<f64>,
     #[serde(rename = "spacing_px")]
     spacing: Option<f64>,
+    rim_px: Option<Recess>,
 }
 
 impl Profile {
-    fn apply(&self, patch: &mut Value) -> Result<(), Error> {
-        if self.socket.is_none() && self.corner.is_none() {
-            return Err(input("give socket_px or corner_px for a profile"));
+    fn apply(self, patch: &mut Value) -> Result<(), Error> {
+        if let Some(mut rim) = self.rim_px {
+            if self.corner.is_some() || self.spacing.is_some() {
+                return Err(input("rim_px replaces the corner_px and spacing_px pair"));
+            }
+            let width = self
+                .width
+                .filter(|w| *w > 0. && w.is_finite())
+                .ok_or_else(|| input("rim_px needs positive width_px calibration"))?;
+            let origin = *rim.upper.first().ok_or_else(|| input("rim_px needs both lid traces"))?;
+            for x in rim.upper.iter_mut().chain(&mut rim.lower) {
+                *x = (*x - origin) / width;
+            }
+            patch["contour"]["recess"] = json!(rim);
+            if self.socket.is_none() {
+                return Ok(());
+            }
+        } else if self.socket.is_none() && self.corner.is_none() {
+            return Err(input("give socket_px, corner_px or rim_px for a profile"));
         }
         for (name, depth, scale) in [
             ("socket_depth", self.socket, self.width),
@@ -170,6 +199,7 @@ fn chord(points: &[[f64; 2]]) -> Result<Vec<f64>, Error> {
 
 pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let mut contour = Contour {
+        recess: None,
         upper: args.json("upper")?,
         lower: args.json("lower")?,
     };
