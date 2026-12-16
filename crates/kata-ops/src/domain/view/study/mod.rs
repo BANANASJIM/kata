@@ -17,7 +17,7 @@ const PLAN: Param = param(
     "plan",
     "Shared orthographic review. Pass {} to start or reuse the returned plan unchanged. \
      views: [[yaw,pitch],...] in degrees, 'sphere' or {steps,pitches} as in review_head. \
-     at [x,y,z], radius and padding_m in registered meters default to framing the selected reference. \
+     at [x,y,z] and radius in registered meters default to framing the selected reference. \
      Views draw whatever any input has in front, but the frame fits the reference. warnings says when another input \
      reaches outside it. Use framing='union' to frame all inputs. Reuse the resolved plan for a fixed camera. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \

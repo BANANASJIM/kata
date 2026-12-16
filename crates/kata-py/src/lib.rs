@@ -931,9 +931,12 @@ impl From<kata_model::Diff> for Diff {
     }
 }
 
-/// What JSON carries for a value it has no type for: a render's view, or an array's rows.
+/// What JSON carries for a value it has no type for: a camera, a render's view, or an array's rows.
 #[pyfunction]
 fn plain<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if let Ok(camera) = value.cast::<Camera>() {
+        return to_python(value.py(), &camera.get().inner);
+    }
     value.cast::<Render>().map_or_else(
         |_| value.call_method0("tolist"),
         |render| to_python(value.py(), &json!({"base": render.get().frame.render.recipe})),
@@ -981,6 +984,112 @@ fn owned<'py, T: Element + Copy>(py: Python<'py>, flat: &[T], shape: &[usize]) -
 }
 
 #[pyclass(frozen, module = "kata")]
+struct Camera {
+    inner: kata_ops::Camera,
+    #[pyo3(get)]
+    position: [f64; 3],
+    #[pyo3(get)]
+    look_at: Option<[f64; 3]>,
+    #[pyo3(get)]
+    direction: [f64; 2],
+    #[pyo3(get)]
+    up: [f64; 3],
+    #[pyo3(get)]
+    fov: Option<f64>,
+    #[pyo3(get)]
+    height: Option<f64>,
+    #[pyo3(get)]
+    offset: [f64; 2],
+    #[pyo3(get)]
+    near: Option<f64>,
+    #[pyo3(get)]
+    far: Option<f64>,
+    #[pyo3(get)]
+    near_plane: [f64; 4],
+    #[pyo3(get)]
+    aspect: f64,
+    #[pyo3(get)]
+    notes: Vec<String>,
+}
+
+impl From<kata_ops::Camera> for Camera {
+    fn from(camera: kata_ops::Camera) -> Self {
+        let values = camera.values();
+        let derived = values.derived;
+        Self {
+            inner: camera,
+            position: derived.position,
+            look_at: values.look_at,
+            direction: derived.direction,
+            up: derived.up,
+            fov: derived.fov,
+            height: derived.height,
+            offset: derived.offset,
+            near: derived.near,
+            far: derived.far,
+            near_plane: derived.near_plane,
+            aspect: values.aspect,
+            notes: derived.notes,
+        }
+    }
+}
+
+#[pymethods]
+impl Camera {
+    #[getter]
+    fn view<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        owned(py, self.inner.values().view.as_flattened(), &[4, 4])
+    }
+
+    #[getter]
+    fn projection<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        owned(py, self.inner.values().projection.as_flattened(), &[4, 4])
+    }
+
+    #[getter]
+    fn matrix<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        owned(py, &self.inner.matrix().transpose().to_cols_array(), &[4, 4])
+    }
+
+    #[pyo3(signature = (**fields))]
+    fn replace(&self, fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let fields = fields.map_or_else(|| Ok(json!({})), |fields| from_python(fields, "camera"))?;
+        let changed = self.inner.replace(&fields).map_err(|cause| error(cause.into()))?;
+        Ok(changed.into())
+    }
+
+    /// What the camera is, as JSON values to keep, change and pass wherever a camera goes.
+    fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let fields = to_python(py, &self.inner)?;
+        fields.del_item("derived")?;
+        Ok(fields)
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+
+    fn __repr__(&self) -> String {
+        let [x, y, z] = self.position;
+        let [yaw, pitch] = self.direction;
+        let lens = match (self.fov, self.height) {
+            (Some(fov), _) => format!("fov={fov:.4}"),
+            (_, Some(height)) => format!("height={height:.4}"),
+            _ => "projection=...".to_owned(),
+        };
+        let notes = if self.notes.is_empty() {
+            String::new()
+        } else {
+            format!(", notes={:?}", self.notes)
+        };
+        format!(
+            "Camera(position=[{x:.4}, {y:.4}, {z:.4}], direction=[{yaw:.2}, {pitch:.2}], {lens}, aspect={:.4}{notes})",
+            self.aspect
+        )
+    }
+}
+
+#[pyclass(frozen, module = "kata")]
 struct Render {
     frame: kata_ops::Frame,
     #[pyo3(get)]
@@ -997,6 +1106,12 @@ impl Render {
     #[getter]
     const fn size(&self) -> [u32; 2] {
         self.frame.render.size
+    }
+
+    /// The exact camera of this picture.
+    #[getter]
+    fn camera(&self) -> Camera {
+        self.frame.render.camera.into()
     }
 
     #[getter]
@@ -1022,37 +1137,57 @@ impl Render {
             .map_err(|e| error(e.into()))?;
         Ok(PyBytes::new(py, &bytes))
     }
+
+    #[pyo3(signature = (file, channel="color"))]
+    fn save(&self, py: Python<'_>, file: PathBuf, channel: &str) -> PyResult<()> {
+        if !file
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+        {
+            return Err(error(Error::Input(format!(
+                "{}: a picture is saved as .png",
+                file.display()
+            ))));
+        }
+        let channel = channel.parse::<kata_ops::Channel>().map_err(|e| error(e.into()))?;
+        py.detach(move || {
+            let png = self.frame.render.png(channel)?;
+            std::fs::write(&file, png).map_err(|source| Error::Io {
+                file: file.display().to_string(),
+                source,
+            })
+        })
+        .map_err(error)
+    }
 }
 
 #[pyfunction]
-#[pyo3(signature = (character, recipe, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, crop=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
+#[pyo3(signature = (character, recipe=None, *, pose=None, part=None, at=None, radius=None, isolate=None, size=None, backend=None, mapping=None, channels=None, lighting=None, shading=None))]
 #[allow(clippy::too_many_arguments)]
 fn render(
     py: Python<'_>,
     character: &Character,
-    recipe: &Bound<'_, PyAny>,
+    recipe: Option<&Bound<'_, PyAny>>,
     pose: Option<&Bound<'_, PyAny>>,
     part: Option<&str>,
     at: Option<[f32; 3]>,
     radius: Option<f32>,
     isolate: Option<bool>,
     size: Option<[u32; 2]>,
-    crop: Option<[u32; 4]>,
     backend: Option<&str>,
     mapping: Option<&Bound<'_, PyAny>>,
     channels: Option<Vec<String>>,
     lighting: Option<&Bound<'_, PyAny>>,
     shading: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Render> {
-    let name = recipe.extract::<String>().ok();
-    let view = from_python(recipe, "recipe")?;
+    let name = recipe.and_then(|recipe| recipe.extract::<String>().ok());
+    let view = recipe.map_or_else(|| Ok(json!([0, 0])), |recipe| from_python(recipe, "recipe"))?;
     let recipe = kata_ops::framed(&view, part, at, radius).map_err(error)?;
     let pose: Option<kata_ops::Pose> = from_python_opt(pose, "pose")?;
-    let args = json!({"recipe": name, "part": part, "at": at, "radius": radius, "size": size, "crop": crop});
+    let args = json!({"recipe": name, "part": part, "at": at, "radius": radius, "size": size});
     let overrides = kata_ops::Overrides {
         isolate,
         size,
-        crop,
         backend: backend_value(backend)?,
         mapping: from_python_opt(mapping, "mapping")?,
         lighting: from_python_opt(lighting, "lighting")?,
@@ -1098,6 +1233,7 @@ fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
             kata_ops::Channel::Color => owned(py, inner.color.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Linear => owned(py, inner.linear.as_flattened(), &[height, width, 4])?,
             kata_ops::Channel::Depth => owned(py, &inner.depth, &[height, width])?,
+            kata_ops::Channel::Position => owned(py, inner.position().as_flattened(), &[height, width, 3])?,
             kata_ops::Channel::Normal => owned(py, inner.normal.as_flattened(), &[height, width, 3])?,
             kata_ops::Channel::Id => owned(py, inner.id.as_flattened(), &[height, width, 2])?,
         };
@@ -1313,6 +1449,7 @@ fn fits(ty: &Ty, value: &Bound<'_, PyAny>) -> bool {
         Ty::Value("Part") => value.is_instance_of::<Part>(),
         Ty::Value("Skeleton") => value.is_instance_of::<Skeleton>(),
         Ty::Value("Render") => value.is_instance_of::<Render>(),
+        Ty::Value("Camera") => value.is_instance_of::<Camera>(),
         Ty::Str | Ty::Choice(_) => value.is_instance_of::<PyString>(),
         Ty::File => {
             value.is_instance_of::<PyString>()
@@ -1334,11 +1471,11 @@ fn fits(ty: &Ty, value: &Bound<'_, PyAny>) -> bool {
     }
 }
 
-/// The item type of a map whose values JSON cannot carry: value classes, or arrays kept as arrays.
-fn native_map(ty: &Ty) -> Option<&'static Ty> {
+/// The item type of a map or list whose values JSON cannot carry: value classes, or arrays kept as arrays.
+fn native_items(ty: &Ty) -> Option<&'static Ty> {
     match ty {
-        Ty::Map(item @ (Ty::Value(_) | Ty::Array(..))) => Some(item),
-        Ty::Union(options) => options.iter().find_map(native_map),
+        Ty::Map(item @ (Ty::Value(_) | Ty::Array(..))) | Ty::List(item @ Ty::Value(_)) => Some(item),
+        Ty::Union(options) => options.iter().find_map(native_items),
         _ => None,
     }
 }
@@ -1357,6 +1494,10 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
             shape,
         }),
         "float32" => Arg::F32(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
+        "float64" => Arg::F64(Array {
             values: array(&given, name, dtype, tail)?,
             shape,
         }),
@@ -1404,6 +1545,10 @@ fn argument<'a>(name: &str, ty: &Ty, value: &'a Bound<'_, PyAny>) -> PyResult<ka
             .cast::<Render>()
             .map(|render| Arg::Frame(&render.get().frame))
             .map_err(PyErr::from),
+        Ty::Value("Camera") => value
+            .cast::<Camera>()
+            .map(|camera| Arg::Camera(&camera.get().inner))
+            .map_err(PyErr::from),
         Ty::Str | Ty::Choice(_) => value.extract().map(Arg::Str),
         Ty::Bool => value.extract().map(Arg::Bool),
         Ty::Int => value.extract().map(Arg::Int),
@@ -1443,6 +1588,7 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
             dict.into_any()
         }
         Out::Render(frame) => Bound::new(py, render_value(py, *frame)?)?.into_any(),
+        Out::Camera(camera) => Bound::new(py, Camera::from(*camera))?.into_any(),
         Out::Character(tree) => Bound::new(py, Character(*tree))?.into_any(),
         Out::Part(mesh) => Bound::new(py, Part(*mesh))?.into_any(),
         Out::Report(report) => Bound::new(
@@ -1475,21 +1621,26 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
         .collect::<PyResult<Vec<_>>>()?;
     let held = values
         .iter()
-        .map(|(param, value)| match (native_map(&param.ty), value) {
+        .map(|(param, value)| match (native_items(&param.ty), value) {
             (Some(_), Some(value)) if value.is_instance_of::<PyDict>() => entries(value),
+            (Some(_), Some(value)) if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() => {
+                let items = value.try_iter()?.enumerate();
+                items.map(|(index, item)| Ok((index.to_string(), item?))).collect()
+            }
             _ => Ok(Vec::new()),
         })
         .collect::<PyResult<Vec<_>>>()?;
     let mut converted = kata_ops::Args::default();
     for ((param, value), held) in values.iter().zip(&held) {
-        let arg = match (native_map(&param.ty), value) {
-            (_, None) => kata_ops::Arg::None,
-            (Some(item), Some(value)) if value.is_instance_of::<PyDict>() => kata_ops::Arg::Map(
-                held.iter()
-                    .map(|(key, value)| Ok((key.clone(), argument(&format!("{}[{key}]", param.name), item, value)?)))
-                    .collect::<PyResult<_>>()?,
-            ),
-            (_, Some(value)) => argument(param.name, &param.ty, value)?,
+        let items = held.iter().filter_map(|(key, value)| {
+            let item = native_items(&param.ty)?;
+            Some(argument(&format!("{}[{key}]", param.name), item, value).map(|arg| (key.clone(), arg)))
+        });
+        let arg = match value {
+            None => kata_ops::Arg::None,
+            Some(_) if held.is_empty() => argument(param.name, &param.ty, value.as_ref().expect("given"))?,
+            Some(value) if value.is_instance_of::<PyDict>() => kata_ops::Arg::Map(items.collect::<PyResult<_>>()?),
+            Some(_) => kata_ops::Arg::List(items.map(|item| Ok(item?.1)).collect::<PyResult<_>>()?),
         };
         converted.push(param.name, arg);
     }
@@ -1538,6 +1689,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Render>()?;
+    module.add_class::<Camera>()?;
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(note, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;

@@ -542,12 +542,34 @@ const VERBS: &[Verb] = &[
         flags: &["path", "anchor", "level"],
     },
     Verb {
+        words: "view camera",
+        ops: &["camera"],
+        positional: &[],
+        flags: &kata_ops::CAMERA_FIELDS,
+    },
+    Verb {
+        words: "view frame",
+        ops: &["frame", "load"],
+        positional: &["file"],
+        flags: &[
+            "direction",
+            "part",
+            "bone",
+            "at",
+            "radius",
+            "fov",
+            "margin",
+            "aspect",
+            "mapping",
+        ],
+    },
+    Verb {
         words: "view render",
         ops: &["render", "pick", "explain", "preview", "load"],
         positional: &["file", "png"],
         flags: &[
-            "recipe", "pose", "part", "at", "radius", "isolate", "size", "crop", "backend", "mapping", "channel",
-            "lighting", "shading", "pixels", "rect", "behind", "mask", "delta", "sample", "compare",
+            "recipe", "pose", "part", "at", "radius", "isolate", "size", "backend", "mapping", "channel", "lighting",
+            "shading", "pixels", "rect", "behind", "mask", "delta", "sample", "compare",
         ],
     },
     Verb {
@@ -617,7 +639,7 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     ),
     (
         "channel",
-        "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across camera.near to camera.far in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
+        "color (default) | depth | normal | id; the PNG to write. depth is 16-bit, 0 to 65535 across the two meters of depth in the JSON; id is 16-bit RGBA = part index (65535 outside any part), face low 16 bits, face high 16 bits, alpha 65535 on a hit",
     ),
     ("out", "GLB file to write"),
     (
@@ -836,7 +858,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         }
         "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
-        "hair review" | "view address" => review::run(verb, &positional, &flags, &load)?,
+        "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
         name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
         "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
@@ -1386,15 +1408,13 @@ fn view(
     let overrides = kata_ops::Overrides {
         isolate: json_flag(flags, "isolate")?,
         size: json_flag(flags, "size")?,
-        crop: json_flag(flags, "crop")?,
         backend: named(flags, "backend")?,
         mapping: json_flag(flags, "mapping")?,
         lighting: name_or_json(flags, "lighting")?,
         shading: shading_flag(flags)?,
         ..Default::default()
     };
-    let recipe = recipe_flag(flags)?
-        .ok_or_else(|| Failure::Usage("view render needs --recipe=NAME, FILE or inline JSON".into()))?;
+    let recipe = recipe_flag(flags)?.unwrap_or_else(|| json!([0, 0]));
     let recipe = kata_ops::framed(
         &recipe,
         flags.get("part").map(String::as_str),

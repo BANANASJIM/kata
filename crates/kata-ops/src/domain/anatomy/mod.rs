@@ -68,7 +68,7 @@ pub const EXTRACT: OpSpec = crate::spec::op(
 
 pub const OVERLAY: OpSpec = crate::spec::op(
     "anatomy_overlay",
-    "Draw an anatomy report over renders: one image per view in a row, every view framing the report's points, \
+    "Draw an anatomy report over renders: one image per view in a row, a camera as it is and any other view framing the report's points, \
      curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what was \
      drawn or skipped as unknown",
     &[
@@ -120,16 +120,11 @@ struct Line<'a> {
 }
 
 impl Line<'_> {
-    fn visible(&self, recipe: &Recipe) -> bool {
-        // Support contacts can jump between facets. Only their projection
-        // from the matching orthographic direction is a silhouette.
-        self.silhouette.is_none_or(|direction| {
-            matches!(recipe.projection, kata_view::Projection::Orthographic)
-                && DVec3::from(recipe.direction.map(f64::from))
-                    .normalize()
-                    .dot(direction.into())
-                    > 1.0 - 1e-6
-        })
+    /// Support contacts can jump between facets. Only their projection from the matching orthographic direction, given
+    /// in the report's axes, is a silhouette.
+    fn visible(&self, toward: Option<DVec3>) -> bool {
+        self.silhouette
+            .is_none_or(|direction| toward.is_some_and(|toward| toward.dot(direction.into()) > 1.0 - 1e-6))
     }
 }
 
@@ -203,12 +198,7 @@ pub fn overlay(
     if points.is_empty() {
         return Err(Error::Input("the report has no known landmark or curve to draw".into()));
     }
-    let min = points
-        .iter()
-        .fold([f32::INFINITY; 3], |a, p| [0, 1, 2].map(|i| a[i].min(p[i])));
-    let max = points
-        .iter()
-        .fold([f32::NEG_INFINITY; 3], |a, p| [0, 1, 2].map(|i| a[i].max(p[i])));
+    let [min, max] = kata_model::bounds(points);
     let overrides = Overrides {
         size: Some(request.size.unwrap_or(settings.size)),
         backend: request.backend,
@@ -231,14 +221,21 @@ pub fn overlay(
     for local in views {
         let mut recipe = local.clone();
         let orient = |v: [f32; 3]| single((axes * DVec3::from(v.map(f64::from))).to_array());
-        recipe.direction = orient(local.direction);
-        recipe.up = orient(local.up);
-        recipe.frame(Target::Bounds { min, max });
+        let toward = if let Some(camera) = &recipe.camera {
+            let [.., forward] = camera.axes();
+            (!camera.is_perspective()).then(|| axes.transpose() * -forward)
+        } else {
+            recipe.direction = orient(local.direction);
+            recipe.up = orient(local.up);
+            recipe.frame(Target::Bounds { min, max });
+            matches!(recipe.projection, kata_view::Projection::Orthographic)
+                .then(|| DVec3::from(local.direction.map(f64::from)).normalize())
+        };
         let render = render_recipe(&rest, recipe.clone(), &overrides, None)?;
         let mut tile = Tile::new(render.size, &render.color);
         tile.lines = curves
             .iter()
-            .filter(|line| line.visible(local))
+            .filter(|line| line.visible(toward))
             .map(|line| {
                 drawn.insert(line.name);
                 (

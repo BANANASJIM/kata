@@ -42,4 +42,4 @@ pub use kata_kernel::weights::{INFLUENCES, Skin, Weights};
 pub use kata_lib::import::{MMD_UNIT_METERS, Options as ImportOptions};
 pub use kata_lib::intersect::Hits;
 pub use kata_rig::Moves;
-pub use kata_view::{Backend, Channel, Program, Recipe, Render, ShadingChoice};
+pub use kata_view::{Backend, CAMERA_FIELDS, Camera, Channel, Program, Recipe, Render, ShadingChoice};

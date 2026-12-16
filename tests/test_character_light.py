@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import window
 from tests.test_hybrid import KEY, PLANE, sample
 from tests.test_shading import png
 
@@ -49,12 +50,12 @@ def test_cutouts_and_crop_are_consistent_and_a_missing_key_casts_nothing() -> No
     c = c.with_image("cutout", tex, "image/png").with_material("cover", mat)
     data = render(c, "debug.cast").channels["linear"]
     assert set(data[48, [43, 53], 0]) == {0, 1}
+    part = window(render(c, "debug.cast"), 36, 36, 24, 24)
     crop = kata.render(
         c,
-        {"base": "front", "shadows": {"resolution": 256}},
-        crop=(36, 36, 24, 24),
+        {"base": "front", "camera": part, "shadows": {"resolution": 256}},
         shading="debug.cast",
-        size=(96, 96),
+        size=(24, 24),
         lighting=SIDE,
     )
     np.testing.assert_allclose(crop.channels["linear"], data[36:60, 36:60], atol=1e-4)

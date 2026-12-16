@@ -5,8 +5,8 @@ use kata_model::{Column, Mesh, OutlineMode, PartTree, SemanticPath, glob};
 
 use crate::bind::{self, Coverage};
 use crate::program::Program;
-use crate::recipe::{Camera, Recipe, Shape, Target};
-use crate::{Error, Geometry};
+use crate::recipe::{Projection, Recipe, Shape, Target};
+use crate::{Camera, Error, Geometry, Lens};
 
 pub struct Scene<'a> {
     pub shown: Vec<Shown<'a>>,
@@ -98,46 +98,34 @@ impl<'a> Scene<'a> {
         Ok(Self { shown, hidden, shape })
     }
 
-    fn depths(&self, camera: &Camera) -> impl Iterator<Item = f32> {
-        let (eye, forward) = (Vec3::from(camera.eye), Vec3::from(camera.forward));
-        self.shown
-            .iter()
-            .flat_map(|part| part.points.iter())
-            .map(move |&point| (Vec3::from(point) - eye).dot(forward))
-    }
-
-    /// How far the nearest drawn point falls short of the recipe's near plane.
-    pub fn shortfall(&self, camera: &Camera, recipe: &Recipe) -> f32 {
-        recipe.near - self.depths(camera).fold(recipe.near, f32::min)
-    }
-
-    pub fn camera(&self, recipe: &Recipe, frame: [u32; 2], window: [u32; 4]) -> Result<Camera, Error> {
-        let mut camera = Camera::fit(recipe, self.shape, frame, window)?;
-        if recipe.clear && camera.orthographic() {
-            let step = self.shortfall(&camera, recipe);
-            camera.eye = (Vec3::from(camera.eye) - Vec3::from(camera.forward) * step).to_array();
-        }
-        Ok(camera)
-    }
-
-    /// Set what `camera` sees from near to far. Another character can set its eye, so a clear near plane may lie behind it.
-    pub fn clip(&self, camera: &mut Camera, recipe: &Recipe) {
-        camera.far = self.depths(camera).fold(recipe.near, f32::max) + recipe.near;
-        let shortfall = self.shortfall(camera, recipe);
-        camera.near = recipe.near;
-        if recipe.clear && camera.orthographic() && shortfall > 0. {
-            camera.near -= shortfall + recipe.near;
-        }
-    }
-
-    fn not_clear(&self, camera: &Camera, recipe: &Recipe) -> Option<String> {
-        let behind = self.shortfall(camera, recipe);
-        (recipe.clear && !camera.orthographic() && behind > 0.).then(|| {
-            format!(
-                "clear: a perspective camera keeps its place, {behind:.3} m behind the front of what is drawn; \
-                 give a larger radius, a smaller fov or an orthographic view"
-            )
-        })
+    /// The camera that frames the recipe's target in a picture of this size. Its place cuts nothing.
+    pub fn camera(&self, recipe: &Recipe, size: [u32; 2]) -> Result<Camera, Error> {
+        let [forward, right, up] = recipe.axes()?;
+        let aspect = f64::from(size[0]) / f64::from(size[1]);
+        let scale = 1. + f64::from(recipe.margin);
+        let (center, radius, [x, y, z]) = match self.shape {
+            Shape::Sphere { center, radius } => (center, radius, [radius, radius, 0.].map(f64::from)),
+            Shape::Box([low, high]) => {
+                let half = (high - low) * 0.5;
+                let extent = |axis: Vec3| f64::from(half.abs().dot(axis.abs()));
+                ((low + high) * 0.5, half.length(), [right, up, forward].map(extent))
+            }
+        };
+        let zoom = f64::from(recipe.zoom);
+        let (lens, distance) = match recipe.projection {
+            Projection::Orthographic => (Lens::Height(2. * y.max(x / aspect) * scale / zoom), 0.),
+            Projection::Perspective { fov } => {
+                let tangent = (f64::from(fov).to_radians() * 0.5).tan();
+                let distance = match self.shape {
+                    Shape::Sphere { .. } => x * scale / tangent.min(tangent * aspect).atan().sin(),
+                    Shape::Box(_) => (y / tangent).max(x / (tangent * aspect)).mul_add(scale, z),
+                };
+                (Lens::Fov(2. * (tangent / zoom).atan().to_degrees()), distance)
+            }
+        };
+        let point = recipe.at.map_or(center, Vec3::from).as_dvec3();
+        let eye = point - forward.as_dvec3() * distance.max(f64::from(radius));
+        Camera::looking(eye, point, up.as_dvec3(), lens, aspect)
     }
 
     /// Per material shown, what `program` leaves unread and the defaults its inputs take.
@@ -152,7 +140,7 @@ impl<'a> Scene<'a> {
             .collect()
     }
 
-    pub fn losses(&self, tree: &PartTree, program: &Program, camera: &Camera, recipe: &Recipe) -> Vec<String> {
+    pub fn losses(&self, tree: &PartTree, program: &Program) -> Vec<String> {
         let materials: BTreeMap<_, _> = self
             .shown
             .iter()
@@ -203,7 +191,6 @@ impl<'a> Scene<'a> {
                 }
             }
         }
-        losses.extend(self.not_clear(camera, recipe));
         losses.into_iter().collect()
     }
 }

@@ -130,7 +130,6 @@ pub struct Request<'a> {
 struct Bundle {
     background_min: u8,
     alpha_min: u8,
-    near: f32,
     noise_px: f32,
     interior_px: f32,
     hotspots: Hotspots,
@@ -419,7 +418,6 @@ struct Frame {
 
 fn recipe(
     spec: &CameraSpec,
-    bundle: &Bundle,
     bounds: [Vec3; 2],
     drawing: &Drawing,
     frame: &Frame,
@@ -461,14 +459,18 @@ fn recipe(
     let centre = right * (along - (axis_px - width * 0.5) * metre)
         + up * (vertical.0 + (frame.sole_px - height * 0.5) * metre)
         + forward * f32::midpoint(depth.0, depth.1);
-    let half = right.abs() * (width * 0.5 * metre)
-        + up.abs() * (height * 0.5 * metre)
-        + forward.abs() * ((bounds[1] - bounds[0]).length() * 0.5 + 0.1);
-    let recipe = crate::recipe_arg(&json!({
-        "direction": spec.direction, "up": spec.up, "projection": "orthographic", "near": bundle.near,
-        "target": {"bounds": {"min": (centre - half).to_array(), "max": (centre + half).to_array()}},
-        "margin": 0.0
-    }))?;
+    let eye = centre - forward * (bounds[1] - bounds[0]).length();
+    let camera = kata_view::Camera::looking(
+        eye.as_dvec3(),
+        centre.as_dvec3(),
+        up.as_dvec3(),
+        kata_view::Lens::Height(f64::from(height * metre)),
+        f64::from(width) / f64::from(height),
+    )?;
+    let recipe = kata_view::Recipe {
+        camera: Some(camera),
+        ..crate::recipe("front")?
+    };
     Ok((recipe, axis_px))
 }
 
@@ -890,7 +892,7 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
     let guides = guides(body);
     let (mut tiles, mut views, mut rows) = (Vec::new(), Vec::new(), Vec::new());
     for drawing in &drawings {
-        let (recipe, axis_px) = recipe(&bundle.cameras[&drawing.name], &bundle, [low, high], drawing, &frame)?;
+        let (recipe, axis_px) = recipe(&bundle.cameras[&drawing.name], [low, high], drawing, &frame)?;
         let frame = Frame { axis_px, ..frame };
         let context = Context {
             bundle: &bundle,

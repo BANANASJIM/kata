@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import window
 
 
 def patch() -> kata.Character:
@@ -20,7 +21,8 @@ def test_pick_uses_the_drawn_triangle_and_window_even_with_only_color(projection
     ch = patch()
     pose = {"name": "slide", "morphs": [{"part": "front", "morph": "slide", "weight": 1}]}
     recipe = {"base": "front", "projection": projection}
-    image = kata.render(ch, recipe, pose=pose, size=(192, 144), crop=(55, 32, 96, 90), channels=["color"])
+    whole = kata.render(ch, recipe, pose=pose, size=(192, 144))
+    image = kata.render(ch, window(whole, 55, 32, 96, 90), pose=pose, size=(96, 90), channels=["color"])
     assert set(image.channels) == {"color"}
     xy = (42, 38)
     picked = kata.pick(image, [xy], rect=(40, 36, 4, 4))

@@ -110,20 +110,33 @@ fn pick<T: Debug>(given: Option<T>, bundled: T, name: &str, defaults: &mut Vec<S
     })
 }
 
-fn frame_recipe(base: &Recipe, frame: &Frame) -> Recipe {
+fn frame_recipe(base: &Recipe, frame: &Frame) -> Result<Recipe, Error> {
     let mut recipe = base.clone();
+    if let Some(camera) = &base.camera {
+        let mut changes = serde_json::json!({"direction": frame.direction, "up": frame.up});
+        if frame.angle != 0. {
+            changes["orbit"] = serde_json::json!([frame.angle, 0.]);
+        }
+        recipe.camera = Some(camera.replace(&changes)?);
+        return Ok(recipe);
+    }
     recipe.direction = frame.direction.unwrap_or(recipe.direction);
     recipe.up = frame.up.unwrap_or(recipe.up);
     let turn = Quat::from_rotation_y(frame.angle.to_radians());
     recipe.direction = (turn * Vec3::from(recipe.direction)).to_array();
     recipe.up = (turn * Vec3::from(recipe.up)).to_array();
-    // Tight orthographic framing otherwise puts the near plane inside the hair.
-    if frame.padding > 0.
-        && let Target::Point { ref mut at, radius } = recipe.target
-    {
-        *at = (Vec3::from(*at) + frame.padding * radius * Vec3::from(recipe.direction)).to_array();
+    Ok(recipe)
+}
+
+/// Let a camera from matrices turn about the middle of its character.
+fn center(cells: &[Cell], recipes: &mut [Recipe]) {
+    for (cell, recipe) in cells.iter().zip(recipes) {
+        if let Some(camera) = &mut recipe.camera {
+            let points = crate::evaluate(cell.tree);
+            let [low, high] = kata_model::bounds(points.values().flat_map(|rows| rows.iter().copied()));
+            *camera = camera.about(((Vec3::from(low) + Vec3::from(high)) * 0.5).as_dvec3());
+        }
     }
-    recipe
 }
 
 struct Plan {
@@ -174,6 +187,7 @@ fn plan(
     if let Sequence::Head(orbit) = sequence {
         orbit.register(cells, &mut recipes)?;
     }
+    center(cells, &mut recipes);
     let mut resolved = sequence.resolve(
         &Bundled {
             hold: bundled.hold,
@@ -187,7 +201,7 @@ fn plan(
     for frame in &resolved.frames {
         for recipe in &recipes {
             require(
-                frame_recipe(recipe, frame).axes().is_ok(),
+                frame_recipe(recipe, frame)?.axes().is_ok(),
                 &format!(
                     "frame {} ({}) has a direction and up that are zero or parallel; change up, like [0, 1, 0]",
                     frame.index, frame.label
@@ -359,7 +373,7 @@ fn draw(
         for (position, member) in cells.iter().enumerate() {
             let render = render_recipe(
                 member.tree,
-                frame_recipe(&recipes[position], frame),
+                frame_recipe(&recipes[position], frame)?,
                 &overrides(options, plan.cell_size),
                 frame.pose.as_ref(),
             )?;

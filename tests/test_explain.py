@@ -8,6 +8,7 @@ import pytest
 import kata
 from kata import eyes
 from tests.conftest import sample
+from tests.helpers import window
 from tests.synthetic import face
 from tests.test_garment import gathered
 from tests.test_hair import pair
@@ -22,14 +23,8 @@ def test_trace_and_preview_reuse_pose_and_window(projection: str | dict[str, Any
     top = ch.part("front")
     ch = ch.with_part("front", top.replace(uvs=np.array([[0, 0], [1, 0], [0.5, 1]]), regions={"a": [0], "b": [0]}))
     pose = {"name": "slide", "morphs": [{"part": "front", "morph": "slide", "weight": 1}]}
-    r = kata.render(
-        ch,
-        {"base": "front", "projection": projection},
-        pose=pose,
-        size=(192, 144),
-        crop=(55, 32, 96, 90),
-        channels=["color"],
-    )
+    whole = kata.render(ch, {"base": "front", "projection": projection}, pose=pose, size=(192, 144))
+    r = kata.render(ch, window(whole, 55, 32, 96, 90), pose=pose, size=(96, 90), channels=["color"])
     xy = (42, 38)
     q = kata.explain(r, [xy, xy], rect=(40, 36, 4, 4), delta=(6, -3))
     assert q["pixels"] == 16
@@ -61,7 +56,7 @@ def test_trace_and_preview_reuse_pose_and_window(projection: str | dict[str, Any
     after, report = kata.preview(r, moved, rect=(40, 36, 4, 4))
     assert report["outside"]["color_changed"] > 0
     assert report["inside"]["pixels"] == 16
-    assert after.summary["camera"]["eye"] == r.summary["camera"]["eye"]
+    assert after.camera == r.camera
     new = kata.pose(moved, pose).part("front")
     p = np.array(hit["anchor"]["barycentric"]) @ new.positions
     np.testing.assert_allclose(after.project([p])[0, :2], np.add(xy, [6.5, -2.5]), atol=0.002)

@@ -1,9 +1,10 @@
 //! Resolve visible pixels on the triangles actually drawn, including posed and cropped views.
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use kata_model::{Anchor, Column, SemanticPath};
+use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::Render;
+use crate::{Camera, Render};
 
 #[derive(Clone, Debug)]
 pub struct Surface {
@@ -12,6 +13,50 @@ pub struct Surface {
     point_ids: Column<u64>,
     face_ids: Column<u64>,
     triangle_polygons: Option<Column<u32>>,
+}
+
+impl Surface {
+    /// Where a ray meets a triangle that covers its pixel, as weights of the corners and a point. The rasterizer rounds
+    /// edges to a fraction of a pixel, so a ray just outside meets the nearest edge.
+    fn meet(&self, face: u32, start: DVec3, ray: DVec3) -> Option<([f64; 3], DVec3)> {
+        let [a, b, c] = self.indices[face as usize].map(|v| Vec3::from(self.points[v as usize]).as_dvec3());
+        let axis = ray * (b - a).cross(c - a).dot(ray).signum();
+        let sample = start + ray * ((a - start).dot(ray) / ray.length_squared());
+        let weights = [(b, c), (c, a), (a, b)].map(|(u, v)| (u - sample).cross(v - sample).dot(axis).max(0.));
+        let sum = weights.iter().sum::<f64>();
+        (sum > 0. && sum.is_finite()).then(|| {
+            let weights = weights.map(|weight| weight / sum);
+            (weights, a * weights[0] + b * weights[1] + c * weights[2])
+        })
+    }
+}
+
+/// The depth of every pixel where its own ray meets the triangle it shows, in metres along the forward axis. This
+/// holds on any adapter, while what a GPU interpolates is off by its rounding of edges.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn depths(camera: &Camera, size: [u32; 2], surfaces: &[Surface], id: &[[i32; 2]]) -> Vec<f32> {
+    let eye = camera.eye();
+    let [.., forward] = camera.axes();
+    id.par_iter()
+        .enumerate()
+        .map(|(index, &[part, face])| {
+            if part < 0 {
+                return f32::INFINITY;
+            }
+            let surface = &surfaces[part as usize];
+            let [start, ray] = camera.ray(size, centre(at(size, index)));
+            let point = surface.meet(face.cast_unsigned(), start, ray).map_or_else(
+                || Vec3::from(surface.points[surface.indices[face as usize][0] as usize]).as_dvec3(),
+                |(_, point)| point,
+            );
+            (point - eye).dot(forward) as f32
+        })
+        .collect()
+}
+
+#[allow(clippy::cast_possible_truncation)]
+const fn at([width, _]: [u32; 2], index: usize) -> [u32; 2] {
+    [(index % width as usize) as u32, (index / width as usize) as u32]
 }
 
 pub fn surfaces(scene: &crate::Scene) -> Vec<Surface> {
@@ -72,22 +117,20 @@ impl Render {
     }
 
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
     pub const fn pixel(&self, index: usize) -> [u32; 2] {
-        let width = self.size[0] as usize;
-        [(index % width) as u32, (index / width) as u32]
+        at(self.size, index)
     }
 
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn pixel_point(&self, index: usize) -> [f32; 3] {
         self.camera
-            .unproject(self.pixel(index).map(|v| v as f32 + 0.5), self.depth[index])
+            .unproject(self.size, centre(self.pixel(index)), f64::from(self.depth[index]))
+            .as_vec3()
+            .to_array()
     }
 
     /// Local window coordinates. The point and normal are posed, the anchor also works at rest.
     #[must_use]
-    #[allow(clippy::cast_precision_loss)]
     pub fn surface_hit(&self, pixel: [u32; 2]) -> Option<SurfaceHit<'_>> {
         let [column, row] = pixel;
         if column >= self.size[0] || row >= self.size[1] {
@@ -97,34 +140,19 @@ impl Render {
         let [part, face] = self.id[index];
         let part = usize::try_from(part).ok()?;
         let face = u32::try_from(face).ok()?;
-        let surface = &self.surfaces[part];
-        let corners = surface.indices[face as usize];
-        let [a, b, c] = corners.map(|v| Vec3::from(surface.points[v as usize]).as_dvec3());
-        let point = self.pixel_point(index);
-        let sample = Vec3::from(point).as_dvec3();
-        // Project along the camera ray onto the exact triangle, removing depth quantization.
-        let ray = match self.camera.lens {
-            crate::Lens::Perspective { .. } => sample - Vec3::from(self.camera.eye).as_dvec3(),
-            crate::Lens::Orthographic { .. } => Vec3::from(self.camera.forward).as_dvec3(),
-        };
-        let axis = ray * (b - a).cross(c - a).dot(ray).signum();
-        // Edge coverage is quantized by the rasterizer. Keep the anchor inside its ID triangle.
-        let weights = [(b, c), (c, a), (a, b)].map(|(u, v)| (u - sample).cross(v - sample).dot(axis).max(0.));
-        let sum = weights.iter().sum::<f64>();
-        if sum <= 0. || !sum.is_finite() {
-            return None;
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let barycentric = weights.map(|w| (w / sum) as f32);
+        let [start, ray] = self.camera.ray(self.size, centre(pixel));
+        let (barycentric, point) = self.surfaces[part].meet(face, start, ray)?;
         let (_, face_id, point_ids) = self.element_ids(part, face)?;
         Some(SurfaceHit {
             path: &self.parts[part],
-            anchor: Anchor { face, barycentric },
+            anchor: Anchor {
+                face,
+                #[allow(clippy::cast_possible_truncation)]
+                barycentric: barycentric.map(|weight| weight as f32),
+            },
             face_id,
             point_ids,
-            point: ((a * weights[0] + b * weights[1] + c * weights[2]) / sum)
-                .as_vec3()
-                .to_array(),
+            point: point.as_vec3().to_array(),
             normal: self.normal[index],
         })
     }
@@ -144,14 +172,18 @@ const TILE: usize = 16;
 // Merge shared-edge hits on a single surface within one micrometre.
 const SAME: f32 = 1e-6;
 
+fn centre(pixel: [u32; 2]) -> [f64; 2] {
+    pixel.map(|side| f64::from(side) + 0.5)
+}
+
 struct Ray {
-    origin: glam::DVec3,
-    direction: glam::DVec3,
+    origin: DVec3,
+    direction: DVec3,
 }
 
 impl Ray {
     #[allow(clippy::cast_possible_truncation, clippy::many_single_char_names)]
-    fn intersect(&self, surface: &Surface, part: usize, face: u32, camera: &crate::Camera) -> Option<Crossing> {
+    fn intersect(&self, surface: &Surface, part: usize, face: u32) -> Option<Crossing> {
         let [a, b, c] = surface.indices[face as usize].map(|v| Vec3::from(surface.points[v as usize]).as_dvec3());
         let (ab, ac) = (b - a, c - a);
         let p = self.direction.cross(ac);
@@ -166,16 +198,16 @@ impl Ray {
         if !(0.0..=1.0).contains(&u) || v < 0.0 || u + v > 1.0 {
             return None;
         }
-        let point = self.origin + self.direction * (ac.dot(q) / det);
-        let depth = (point - Vec3::from(camera.eye).as_dvec3()).dot(Vec3::from(camera.forward).as_dvec3()) as f32;
-        (camera.near..=camera.far).contains(&depth).then_some(Crossing {
+        // The direction is one metre along the depth axis.
+        let depth = ac.dot(q) / det;
+        Some(Crossing {
             part,
             anchor: Anchor {
                 face,
                 barycentric: [1.0 - u - v, u, v].map(|w| w as f32),
             },
-            point: point.as_vec3().to_array(),
-            depth,
+            point: (self.origin + self.direction * depth).as_vec3().to_array(),
+            depth: depth as f32,
             front: det > 0.,
         })
     }
@@ -200,16 +232,20 @@ impl Render {
                     tiles[tile(i)] = Some(Vec::new());
                 }
             }
+            let perspective = self.camera.is_perspective();
             for (part, surface) in self.surfaces.iter().enumerate() {
-                let projected = self.camera.project(&surface.points);
+                let projected = self.project(&surface.points);
                 for (face, triangle) in surface.indices.iter().enumerate() {
                     let corners = triangle.map(|v| projected[v as usize]);
-                    if corners.iter().all(|p| p[2] < self.camera.near) {
+                    if perspective && corners.iter().all(|p| p[2] <= 0.) {
                         continue;
                     }
                     let span = |axis: usize, size: usize| {
                         // A perspective triangle crossing the eye plane has an unbounded projection.
-                        if corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
+                        if corners
+                            .iter()
+                            .any(|p| (perspective && p[2] <= 0.) || !p[axis].is_finite())
+                        {
                             return 0..size.div_ceil(TILE);
                         }
                         let low = corners.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
@@ -228,8 +264,6 @@ impl Render {
                 }
             }
         }
-        let eye = Vec3::from(self.camera.eye).as_dvec3();
-        let forward = Vec3::from(self.camera.forward).as_dvec3();
         let mut found = Vec::new();
         for &i in offsets {
             let Some(&[part, face]) = self.id.get(i) else { continue };
@@ -237,22 +271,12 @@ impl Render {
                 visit(i, &[]);
                 continue;
             }
-            let center = [(i % width) as f32 + 0.5, (i / width) as f32 + 0.5];
-            let sample = Vec3::from(self.camera.unproject(center, 1.)).as_dvec3();
-            let ray = match self.camera.lens {
-                crate::Lens::Perspective { .. } => Ray {
-                    origin: eye,
-                    direction: sample - eye,
-                },
-                crate::Lens::Orthographic { .. } => Ray {
-                    origin: sample,
-                    direction: forward,
-                },
-            };
+            let [origin, direction] = self.camera.ray(self.size, centre(self.pixel(i)));
+            let ray = Ray { origin, direction };
             found.clear();
             for &(p, f) in tiles[tile(i)].as_deref().unwrap_or_default() {
                 if (p, f) != (part as usize, face as u32)
-                    && let Some(hit) = ray.intersect(&self.surfaces[p], p, f, &self.camera)
+                    && let Some(hit) = ray.intersect(&self.surfaces[p], p, f)
                     && hit.depth > self.depth[i] + SAME
                 {
                     found.push(hit);

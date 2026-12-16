@@ -18,7 +18,6 @@ pub struct Orbit {
     pub views: Option<Vec<[f32; 2]>>,
     pub center: [f32; 3],
     pub radius: f32,
-    pub padding: f32,
 }
 
 impl Default for Orbit {
@@ -29,7 +28,6 @@ impl Default for Orbit {
             views: None,
             center: [0., 1.45, -0.85],
             radius: 2.1,
-            padding: 0.,
         }
     }
 }
@@ -40,21 +38,16 @@ impl Orbit {
             self.radius.is_finite() && self.radius > 0. && Vec3::from(self.center).is_finite(),
             "give a finite head center and positive finite radius",
         )?;
-        require(
-            self.padding.is_finite() && self.padding >= 0.,
-            "give nonnegative finite head padding",
-        )?;
         let frames = self
             .angles()?
             .into_iter()
             .map(|[yaw, pitch]| {
                 let seconds = (self.views.is_none() && pitch.abs() >= 90.).then_some(0.5);
-                let (direction, up) = axes(yaw, pitch);
+                let [direction, up] = axes(yaw, pitch);
                 Frame {
                     direction: Some(direction),
                     up: Some(up),
                     seconds,
-                    padding: self.padding,
                     label: format!("Y{yaw:.1} P{pitch:.1}"),
                     values: serde_json::Map::from_iter([
                         ("yaw".into(), json!(yaw)),
@@ -103,11 +96,11 @@ impl Orbit {
     pub(super) fn register(&self, cells: &[Cell], recipes: &mut [Recipe]) -> Result<(), Error> {
         let standard = anatomy_standard(None)?;
         for (cell, recipe) in cells.iter().zip(recipes) {
-            require(
-                self.padding == 0. || recipe.projection == kata_view::Projection::Orthographic,
-                "head padding needs an orthographic recipe",
-            )?;
-            if let Target::Point { at, radius } = recipe.target {
+            if recipe.camera.is_some_and(|camera| camera.turns_about().is_some()) {
+                continue;
+            }
+            if let (None, Target::Point { at, radius }) = (&recipe.camera, &recipe.target) {
+                let (at, radius) = (*at, *radius);
                 require(
                     Vec3::from(at).is_finite() && radius.is_finite() && radius > 0.,
                     "give a finite target.point.at and positive radius",
@@ -117,11 +110,15 @@ impl Orbit {
             let report = extract(cell.tree, "head", None, &kata_anatomy::Hints::default(), &standard);
             let Some(scale) = report.as_ref().ok().and_then(|r| r.scale.known()) else {
                 return Err(Error::Input(format!(
-                    "cannot register head for {}: check anatomy on head.face or give a recipe with target.point (at and radius)",
+                    "cannot register head for {}: check anatomy on head.face, or give a recipe with target.point (at and radius) or a camera with look_at",
                     cell.label
                 )));
             };
             let at = Vec3::from(scale.origin.map(|x| x as f32)) + Vec3::from(self.center) * scale.e as f32;
+            if let Some(camera) = &mut recipe.camera {
+                *camera = camera.about(at.as_dvec3());
+                continue;
+            }
             recipe.frame(Target::Point {
                 at: at.to_array(),
                 radius: self.radius * scale.e as f32,

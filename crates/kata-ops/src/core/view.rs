@@ -1,6 +1,6 @@
-//! Reading a view: a name, angles, or any camera fields over another view.
-use glam::{Quat, Vec3};
-use kata_view::{Projection, Recipe, Target};
+//! Reading a view: a camera, a name, angles, or any framing fields over another view.
+use glam::Quat;
+use kata_view::{Camera, Projection, Recipe, Target};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
@@ -26,33 +26,14 @@ pub fn recipe(name: &str) -> Result<Recipe, Error> {
 
 /// The direction toward the camera and its up, for yaw from +Z toward +X and pitch above the horizon.
 #[must_use]
-pub fn axes(yaw: f32, pitch: f32) -> ([f32; 3], [f32; 3]) {
-    // Rotate up as well, including at the poles.
-    let rotation = Quat::from_rotation_y(yaw.to_radians()) * Quat::from_rotation_x(-pitch.to_radians());
-    ((rotation * Vec3::Z).to_array(), (rotation * Vec3::Y).to_array())
+pub fn axes(yaw: f32, pitch: f32) -> [[f32; 3]; 2] {
+    kata_view::side([yaw, pitch].map(f64::from)).map(|axis| axis.as_vec3().to_array())
 }
 
-/// A direction toward the camera as [x, y, z], or as [yaw, pitch] in degrees, which also gives up.
-pub fn sight(direction: &[f32]) -> Result<([f32; 3], Option<[f32; 3]>), Error> {
-    match *direction {
-        [yaw, pitch] if (-90.0..=90.0).contains(&pitch) => {
-            let (direction, up) = axes(yaw, pitch);
-            Ok((direction, Some(up)))
-        }
-        [x, y, z] => Ok(([x, y, z], None)),
-        _ => Err(Error::Input(
-            "direction: give [yaw, pitch] in degrees with pitch from -90 to 90, or [x, y, z] toward the camera".into(),
-        )),
-    }
-}
-
-/// The up that keeps +Y upright, or that of the pole when looking straight down or up.
-fn upright([x, y, z]: [f32; 3]) -> [f32; 3] {
-    if x == 0. && z == 0. {
-        axes(0., y.signum() * 90.).1
-    } else {
-        [0., 1., 0.]
-    }
+/// A direction toward the camera as [x, y, z], or as [yaw, pitch] in degrees, and its up.
+pub fn sight(direction: &[f32]) -> Result<[[f32; 3]; 2], Error> {
+    let given: Vec<f64> = direction.iter().copied().map(f64::from).collect();
+    Ok(kata_view::aim(&given)?.map(|axis| axis.as_vec3().to_array()))
 }
 
 /// Frame a part or a point over what the view framed. A point without a radius keeps the scale.
@@ -157,6 +138,14 @@ pub fn framed(given: &Value, part: Option<&str>, at: Option<[f32; 3]>, radius: O
 fn read(given: &Value, default: Recipe, problems: &mut Problems) -> Recipe {
     let mut fields = match given {
         Value::String(name) => return problems.keep(recipe(name)).unwrap_or(default),
+        Value::Object(fields)
+            if ["view", "matrix", "position"]
+                .iter()
+                .any(|key| fields.contains_key(*key)) =>
+        {
+            let camera = problems.keep(Camera::read(given).map_err(Error::from));
+            return Recipe { camera, ..default };
+        }
         Value::Object(fields) => fields.clone(),
         angles => Map::from_iter([("direction".to_owned(), angles.clone())]),
     };
@@ -164,8 +153,27 @@ fn read(given: &Value, default: Recipe, problems: &mut Problems) -> Recipe {
         Some(base) => read(&base, default, problems),
         None => default,
     };
-    // A near plane placed by hand asks for its cut.
-    view.clear &= !fields.contains_key("near");
+    let framing = [
+        "direction",
+        "up",
+        "turn",
+        "zoom",
+        "part",
+        "at",
+        "radius",
+        "projection",
+        "target",
+    ];
+    if view.camera.is_some()
+        && let Some(field) = framing.into_iter().find(|field| fields.contains_key(*field))
+    {
+        let message = format!(
+            "{field} frames a target, and base is an exact camera; change it with base.camera.replace(...), or \
+             leave base out to frame anew"
+        );
+        problems.0.push(Error::Input(message));
+        return view;
+    }
     let direction: Option<Vec<f32>> = problems.take(&mut fields, "direction");
     let turn: Option<[f32; 2]> = problems.take(&mut fields, "turn");
     let zoom: Option<f32> = problems.take(&mut fields, "zoom");
@@ -173,9 +181,9 @@ fn read(given: &Value, default: Recipe, problems: &mut Problems) -> Recipe {
     let at: Option<[f32; 3]> = problems.take(&mut fields, "at");
     let radius: Option<f32> = problems.take(&mut fields, "radius");
 
-    if let Some((direction, up)) = direction.and_then(|direction| problems.keep(sight(&direction))) {
+    if let Some([direction, up]) = direction.and_then(|direction| problems.keep(sight(&direction))) {
         view.direction = direction;
-        view.up = up.unwrap_or_else(|| upright(direction));
+        view.up = up;
     }
     if let Some(projection) = fields.remove("projection") {
         match typed("projection", &projection) {
@@ -205,7 +213,6 @@ fn read(given: &Value, default: Recipe, problems: &mut Problems) -> Recipe {
     problems.keep(view.axes().map_err(Error::from));
     problems.require(zoom > 0., "zoom: give a factor above 0");
     problems.require(view.margin > -1., "margin: give a fraction above -1");
-    problems.require(view.near >= 0., "near: give meters from the camera, not below 0");
     if let Target::Point { radius, .. } = view.target {
         problems.require(radius > 0., "radius: give meters above 0");
     }

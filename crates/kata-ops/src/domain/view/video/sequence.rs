@@ -115,8 +115,6 @@ pub struct Frame {
     #[serde(skip)]
     pub angle: f32,
     #[serde(skip)]
-    pub padding: f32,
-    #[serde(skip)]
     pub direction: Option<[f32; 3]>,
     #[serde(skip)]
     pub up: Option<[f32; 3]>,
@@ -290,8 +288,8 @@ fn frames(input: &[FrameIn], hold: f32, defaults: &mut Vec<String>) -> Result<(V
             Ok(Frame {
                 seconds: Some(pick(frame.hold, hold, &format!("frames[{index}].hold"), defaults)),
                 pose: frame.pose.clone(),
-                direction: seen.map(|(direction, _)| direction),
-                up: frame.up.or_else(|| seen.and_then(|(_, up)| up)),
+                direction: seen.map(|[direction, _]| direction),
+                up: frame.up.or_else(|| seen.map(|[_, up]| up)),
                 label: frame.label.clone().unwrap_or_else(|| index.to_string()),
                 values: Map::new(),
                 ..Frame::default()

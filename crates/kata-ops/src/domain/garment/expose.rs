@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_model::{JSON_TY, MM_PER_M, OpSpec, PartTree, SemanticPath, Ty};
-use kata_view::{Lens, Render, Tile};
+use kata_view::{Render, Tile};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -157,7 +157,7 @@ impl<'a> Shot<'a> {
         let area = render
             .depth
             .iter()
-            .map(|&depth| (render.camera.pixel(depth) * MM_PER_M).powi(2))
+            .map(|&depth| (render.scale(depth) * MM_PER_M).powi(2))
             .collect();
         Self {
             render,
@@ -172,12 +172,6 @@ impl<'a> Shot<'a> {
 
     fn centre(&self, pixel: usize) -> [f32; 2] {
         [(pixel % self.width) as f32 + 0.5, (pixel / self.width) as f32 + 0.5]
-    }
-
-    fn point(&self, pixel: usize) -> [f32; 3] {
-        self.render
-            .camera
-            .unproject(self.centre(pixel), self.render.depth[pixel])
     }
 
     /// Connected groups of marked pixels, largest first.
@@ -243,7 +237,7 @@ impl<'a> Shot<'a> {
             bbox: [low[0], low[1], high[0], high[1]],
             part: self.render.parts[part as usize].to_string(),
             face,
-            point: self.point(nearest),
+            point: self.render.pixel_point(nearest),
             parts,
         }
     }
@@ -291,12 +285,8 @@ impl<'a> Shot<'a> {
                 };
                 let [a, b, c] = mesh.indices[face.cast_unsigned() as usize].map(|i| Vec3::from(points[i as usize]));
                 let normal = (b - a).cross(c - a).normalize_or_zero();
-                let ray = match camera.lens {
-                    Lens::Orthographic { .. } => Vec3::from(camera.forward),
-                    Lens::Perspective { .. } => {
-                        (Vec3::from(self.point(pixel)) - Vec3::from(camera.eye)).normalize_or_zero()
-                    }
-                };
+                let [_, ray] = camera.ray(self.render.size, self.centre(pixel).map(f64::from));
+                let ray = ray.as_vec3().normalize_or_zero();
                 normal.dot(ray) > min
             })
             .collect()

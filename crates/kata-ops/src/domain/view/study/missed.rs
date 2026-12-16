@@ -1,32 +1,31 @@
 //! What a plan's views leave out although they show the whole reference.
-use glam::Vec3;
 use kata_model::{MM_PER_M, PartTree};
 
 use super::plan::{Plan, Role};
 use crate::Error;
 
 /// How far selected points reach past the edge of a view, in meters, negative when all are inside.
-fn past(points: &[Vec3], plan: &Plan, view: usize) -> Result<f32, Error> {
+fn past(points: &[[f32; 3]], plan: &Plan, view: usize) -> Result<f32, Error> {
     let camera = plan.camera(view)?;
     #[allow(clippy::cast_precision_loss)]
-    let half = plan.size.map(|side| side as f32 * 0.5 * camera.pixel(0.));
-    let [eye, right, up] = [camera.eye, camera.right, camera.up].map(Vec3::from);
-    Ok(points
-        .iter()
-        .map(|&point| {
-            let offset = point - eye;
-            (offset.dot(right).abs() - half[0]).max(offset.dot(up).abs() - half[1])
-        })
-        .fold(f32::NEG_INFINITY, f32::max))
+    let half = plan.size.map(|side| side as f32 * 0.5);
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = camera.pixel(plan.size, 0.) as f32;
+    let out = |at: f32, half: f32| (at - half).abs() - half;
+    let reach = camera
+        .project(plan.size, points)
+        .into_iter()
+        .map(|[x, y, _]| out(x, half[0]).max(out(y, half[1])));
+    Ok(reach.fold(f32::NEG_INFINITY, f32::max) * scale)
 }
 
 pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<String>, Error> {
-    let clouds: Vec<(Role, Vec<Vec3>)> = inputs
+    let clouds: Vec<(Role, Vec<[f32; 3]>)> = inputs
         .iter()
         .map(|(role, tree)| {
             let positions = plan.registration[role].positions(tree);
             let selected = positions.iter().filter(|(path, _)| plan.includes(path));
-            let points = selected.flat_map(|(_, rows)| rows.iter().copied().map(Vec3::from));
+            let points = selected.flat_map(|(_, rows)| rows.iter().copied());
             (*role, points.collect())
         })
         .collect();
@@ -51,7 +50,7 @@ pub(super) fn warnings(plan: &Plan, inputs: &[(Role, PartTree)]) -> Result<Vec<S
             let (view, reach) = worst?;
             Some(format!(
                 "{} reaches up to {:.1} mm outside the frame, most in view {view}; pixels there are not compared. \
-                 Frame every input with framing='union' and no at, radius or padding_m",
+                 Frame every input with framing='union' and no at or radius",
                 role.name(),
                 reach * MM_PER_M,
             ))
