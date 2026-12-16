@@ -236,7 +236,7 @@ impl Render {
                 }
                 let span = |axis: usize, size: usize| {
                     // A perspective triangle crossing the eye plane has an unbounded projection.
-                    if corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
+                    if !self.camera.orthographic() && corners.iter().any(|p| p[2] <= 0. || !p[axis].is_finite()) {
                         return 0..size.div_ceil(TILE);
                     }
                     let low = corners.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);

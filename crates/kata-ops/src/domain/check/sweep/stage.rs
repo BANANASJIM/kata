@@ -137,6 +137,8 @@ impl<'a> Stage<'a> {
             recipe.shading = Some(self.bundle.shading.clone());
             recipe.outline = None;
             recipe.shadows.resolution = 0;
+            // A cut would open what is closed.
+            recipe.clear = true;
             if let Some((at, radius)) = self.region {
                 recipe.frame(Target::Point {
                     at: at.to_array(),
@@ -155,17 +157,12 @@ impl<'a> Stage<'a> {
             size: Some([1, 1]),
             ..self.overrides.clone()
         };
-        let mut all = Vec::new();
         for state in 0..self.count() {
             let posed = self.posed(state)?;
             for (_, recipe, corners) in &mut targets {
                 corners.extend(render_recipe(&posed.tree, recipe.clone(), &probe, None)?.bounds);
             }
-            all.extend(kata_model::bounds(
-                posed.positions.iter().flat_map(|rows| rows.iter().copied()),
-            ));
         }
-        let [low, high] = kata_model::bounds(all).map(Vec3::from);
         let size = self.overrides.size.expect("a sweep has a size");
         recipes
             .into_iter()
@@ -182,13 +179,7 @@ impl<'a> Stage<'a> {
                     Target::Bounds { min, max } => Shape::Box([min.into(), max.into()]),
                     _ => unreachable!("every other target was fitted"),
                 };
-                let mut camera = Camera::fit(&recipe, shape, size, [0, 0, size[0], size[1]])?;
-                // A close target must not cut open what stands in front of it.
-                let nearest = |axis: usize| {
-                    let sides = [low[axis], high[axis]].map(|side| (side - camera.eye[axis]) * camera.forward[axis]);
-                    sides[0].min(sides[1])
-                };
-                camera.back_off((0..3).map(nearest).sum());
+                let camera = Camera::fit(&recipe, shape, size, [0, 0, size[0], size[1]])?;
                 Ok(View { name, recipe, camera })
             })
             .collect()
