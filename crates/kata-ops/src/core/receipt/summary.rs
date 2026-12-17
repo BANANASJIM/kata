@@ -42,13 +42,6 @@ impl Receipt {
             }
             let _ = write!(out, "{} -> {} {}", brief(&row.requested), brief(&row.actual), row.unit);
         }
-        if let Some((first, _)) = self.scope.blocked.first_key_value() {
-            let count = self.scope.blocked.len();
-            let _ = write!(
-                out,
-                "\n  blocked steps: {count} (first: {first}). See scope.blocked for reasons."
-            );
-        }
         if let Some(next) = self.next["op"].as_str() {
             let inputs = self.next["inputs"].as_array().expect("call inputs");
             let roles = inputs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
