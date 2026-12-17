@@ -1,3 +1,5 @@
+import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -249,3 +251,17 @@ def test_swap_requires_verified_correspondence_and_replays_a_local_edit() -> Non
         kata.freeform(local, "end", plate(), replace=True, mapping=ids[::-1])
     swap = kata.freeform(local, "end", plate(0.02, 0.005), replace=True, mapping=ids)
     np.testing.assert_allclose(swap.part("end").positions, candidate(local.value, "end", 0.02), atol=1e-7)
+
+
+def test_cli_exact_preview_keeps_output_untouched(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+    c = assembly()
+    c.save(tmp_path / "source.glb")
+    output = tmp_path / "untouched.glb"
+    output.write_bytes(b"keep")
+    motion = field(["base", "end"], move=[0.01, 0, 0])
+    preview = cli_json(
+        "deform", "run", "source.glb", output.name, "--dry_run=exact", "--field=" + json.dumps(motion), cwd=tmp_path
+    )
+    assert preview["mode"] == "exact"
+    assert preview["selection"]["direct"] == ["base", "end"]
+    assert output.read_bytes() == b"keep"

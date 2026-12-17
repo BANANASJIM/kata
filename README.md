@@ -265,6 +265,8 @@ smaller = kata.revise(large, group["driver"], group["step"],
                       {"field": {"terms": [dict(term, scale=[0.1, 0.1, 0.1])]}})
 ```
 
+On the CLI, use `kata deform run in.glb out.glb --field=field.json --dry_run=exact` for the receipt alone. The output path stays untouched.
+
 The shared step stores one field. Revision preserves later steps and edits on individual members. Keep the original selection when revising. New parts do not inherit old scales. Use `field.fixed` for temporary pins, and pause an attachment to stop following across steps. For an oblique stretch, give `frame={"axes": [x, y, z]}` with a right-handed orthonormal basis and set `scale=[0.2, 0, 0]`. A field scale is a fractional change. A proportion control uses a multiplier.
 
 - Change layout membership with `kata.body_proportion(ch, driver, new_layout, regroup=True)`. Keep the driver and supply the full layout. New members enter in rest coordinates. Omitted controls retain their values. A departing member keeps its placement as a local edit. A new independent chain can instead attach with `edit_connection` at its current gap.

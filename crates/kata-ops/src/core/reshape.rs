@@ -122,6 +122,19 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     apply(tree, &base, request, set, Some((&stacks, replayed)))
 }
 
+pub fn deform_with_preview(tree: &PartTree, request: &Request, set: &ControlSet, dry: Value) -> Result<Edit, Error> {
+    let preview = crate::core::connections::preview(&dry)?;
+    let mut edit = deform(tree, request, set)?;
+    if preview {
+        edit.value = tree.clone();
+        edit.receipt.mode = crate::Mode::Exact;
+        edit.receipt.preview = Value::Null;
+        edit.receipt.next = edit.receipt.repeat.clone();
+        edit.receipt.repeat["args"]["dry_run"] = dry;
+    }
+    Ok(edit)
+}
+
 fn apply(
     tree: &PartTree,
     base: &PartTree,

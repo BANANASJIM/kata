@@ -4,7 +4,9 @@ use kata_model::{EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param,
 
 use crate::Error;
 use crate::reshape::record;
-use crate::reshape::{ControlSet, Displacements, FieldSpec, Request, SET, SET_PARAM, control_set, deform, displace};
+use crate::reshape::{
+    ControlSet, Displacements, FieldSpec, Request, SET, SET_PARAM, control_set, deform_with_preview, displace,
+};
 use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
 const FIELD: Param = param(
@@ -203,15 +205,7 @@ fn run_deform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         ..shared.request()
     };
     let tree = args.character("character")?;
-    let mut edit = deform(tree, &request, &shared.set)?;
-    let dry = args.json("dry_run")?;
-    if crate::core::connections::preview(&dry)? {
-        edit.value = tree.clone();
-        edit.receipt.mode = crate::Mode::Exact;
-        edit.receipt.preview = serde_json::Value::Null;
-        edit.receipt.next = edit.receipt.repeat.clone();
-        edit.receipt.repeat["args"]["dry_run"] = dry;
-    }
+    let edit = deform_with_preview(tree, &request, &shared.set, args.json("dry_run")?)?;
     Ok(crate::Out::edit(edit))
 }
 
