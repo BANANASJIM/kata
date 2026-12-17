@@ -64,7 +64,7 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
         face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
         face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
     }
-    binding::face(tree, path, &data);
+    binding::face(tree, path, &data, d.lid_poses.is_some());
     Ok(None)
 }
 
@@ -92,7 +92,7 @@ pub(super) fn install(
     if let Some((i, step)) = mesh.recipe.iter().enumerate().find(|(_, step)| step.op == RIG.name) {
         if let Some(patch) = design {
             let mut changes = json!({"design":patch});
-            if patch.get("anatomy").is_none() && Data::recorded(patch) {
+            if Data::recorded(patch) {
                 changes["design"] = json!(data.resolve(Some(patch))?);
             }
             let (work, changes, _) = replay::revise(tree, face, &step.name(i), &changes, None)?;

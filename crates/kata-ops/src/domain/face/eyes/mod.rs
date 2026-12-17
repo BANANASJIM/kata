@@ -10,6 +10,7 @@
 mod assemble;
 mod ball;
 mod binding;
+mod brow;
 mod data;
 mod fit;
 mod frame;
@@ -55,7 +56,9 @@ const DESIGN: kata_model::Param = param(
     Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
     blink_corners gives full closure shifts [inner, outer] along Y. blink_arc and lower_blink_arc \
-    give upper and lower mid-blink shifts along Y. \
+    give upper and lower mid-blink shifts along Y. lid_poses shapes wide, squint, angry and sad \
+    [upper, lower, upper tilt] and smile and wink lifts in fractions of the local lid gap. \
+    brow sets height, width, thickness, arch and tilt in opening widths. \
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
     Optional anatomy fits a convex white under the lids. lid_radius sets curvature, lid_pitch (degrees) \
@@ -75,7 +78,7 @@ pub(super) const SPEC: OpSpec = op(
     "eye_layers",
     "Install eye_rig and generate paired layers from the face openings. Iris, pupil, cornea and highlights \
      follow the eye joints. With anatomy the white stays with the head. Lashes sweep with the lids. \
-     Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
+     Layers use <prefix>.<layer> with a region eye.<side>.<layer> per eye (default brows use brow with brow.L/R), UVs, skin \
      and the face's morphs carried over, and the material eyes.<layer>. The openings come from the \
      face's eye.<side>.inner and outer corner landmarks on its open boundary. The step reads the face, so \
      revising the head rebuilds the layers and keeps hand edits",
@@ -92,12 +95,12 @@ pub(super) const SPEC: OpSpec = op(
         DESIGN,
         param(
             "groups",
-            "optics (iris, pupil, cornea, highlight), socket (sclera, lid, lid_shadow) and ink (lashes, line) to \
+            "optics (iris, pupil, cornea, highlight), socket (sclera, lid, lid_shadow) ink (lashes, line) and brows to \
              generate. None rebuilds all groups and updates the shared rig. With an existing rig, a group \
              override is local to its layers. Use eye_rig for shared changes. Existing parts of a chosen group \
              the design no longer makes are removed",
         )
-        .of(Ty::List(&Ty::Choice(&["optics", "socket", "ink"])))
+        .of(Ty::List(&Ty::Choice(&["optics", "socket", "ink", "brows"])))
         .optional()
         .keyword(),
         param(
@@ -111,6 +114,7 @@ pub(super) const SPEC: OpSpec = op(
     &[
         "<face>/*",
         "<prefix>.<layer>/*",
+        "brow/*",
         "materials/*",
         "skeleton/*",
         "mapping/*",
@@ -137,6 +141,15 @@ struct Request {
 }
 
 impl Request {
+    fn layer_path(&self, data: &Data, role: &str) -> Result<SemanticPath, Error> {
+        let prefix = self.prefix.as_deref().unwrap_or(&data.prefix);
+        if role == "brow" && prefix == data.prefix {
+            parse(role)
+        } else {
+            parse(&format!("{prefix}.{role}"))
+        }
+    }
+
     fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
             path: None,
@@ -159,20 +172,27 @@ fn joint(tree: &PartTree, name: &str) -> Result<u16, Error> {
         .ok_or_else(|| input(format!("expected a mapped {name} joint")))
 }
 
-fn selected<'a>(data: &'a Data, request: &Request) -> Result<(BTreeSet<String>, BTreeSet<&'a str>), Error> {
-    let groups: BTreeSet<String> = request
+fn selected<'a>(
+    tree: &PartTree,
+    data: &'a Data,
+    request: &Request,
+) -> Result<(BTreeSet<String>, BTreeSet<&'a str>), Error> {
+    let mut groups: BTreeSet<String> = request
         .groups
         .clone()
         .unwrap_or_else(|| data.groups.keys().cloned().collect())
         .into_iter()
         .collect();
     if groups.is_empty() {
-        return Err(input("choose eye groups from optics, socket, ink"));
+        return Err(input("choose eye groups from optics, socket, ink, brows"));
     }
     if let Some(unknown) = groups.iter().find(|g| !data.groups.contains_key(*g)) {
         return Err(input(format!(
-            "unknown eye group {unknown}; groups: optics, socket, ink"
+            "unknown eye group {unknown}; groups: optics, socket, ink, brows"
         )));
+    }
+    if request.groups.is_none() && brow::authored(tree, &request.layer_path(data, "brow")?) {
+        groups.remove("brows");
     }
     let roles: BTreeSet<&str> = groups
         .iter()
@@ -214,9 +234,11 @@ impl FitReport {
     }
 
     fn iris(&mut self, eye: &frame::Eye<'_>) {
-        if let Some(gap) = eye.support.iris_gap(eye.d)
-            && gap < 0.
-        {
+        let [samples, rings] = eye.t.disk.iris;
+        let Some((gap, rim)) = eye.support.iris_gap(eye.d, samples) else {
+            return;
+        };
+        if gap < 0. {
             let side = eye.o.side;
             let mm = -gap * eye.o.width * f64::from(kata_model::MM_PER_M);
             self.readings.check(
@@ -229,6 +251,25 @@ impl FitReport {
             let distance = clearance_mm(mm);
             self.warnings.push(format!(
                 "eye.{side} iris centre is {distance} mm behind the white. The pupil may be hidden. Reduce iris_recess or concavity, or increase sclera_depth."
+            ));
+        } else if rim < 0. {
+            let mm = -rim * eye.o.width * f64::from(kata_model::MM_PER_M);
+            self.warnings.push(format!(
+                "eye.{} iris edge reaches {} mm behind the white. Check iris_slope, iris_side_wrap and sclera_depth.",
+                eye.o.side,
+                clearance_mm(mm)
+            ));
+        }
+        if eye
+            .d
+            .anatomy
+            .as_ref()
+            .and_then(|a| a.iris_side_wrap)
+            .is_some_and(|widths| widths.iter().any(|&w| w > 0. && w * rings as f64 <= 1.))
+        {
+            self.warnings.push(format!(
+                "eye.{} iris_side_wrap bends a single ring. Widen the band to soften the fold.",
+                eye.o.side
             ));
         }
     }
@@ -285,10 +326,10 @@ impl FitReport {
 fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed, FitReport), Error> {
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
-    let (groups, roles) = selected(data, request)?;
+    let (groups, roles) = selected(tree, data, request)?;
     let mut work = tree.clone();
     for role in &roles {
-        let path = parse(&format!("{prefix}.{role}"))?;
+        let path = request.layer_path(data, role)?;
         work.parts.remove(&path);
         binding::clear(&mut work, &path);
     }
@@ -305,7 +346,10 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
     let shared = data.resolve(Some(rig))?;
-    let (design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
+    let (mut design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
+    if groups.contains("brows") && request.groups.is_some() && design.brow.is_none() {
+        design.brow = data.start(None)?.brow;
+    }
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
     let frames: Vec<_> = openings
@@ -328,31 +372,10 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     });
     let mut made = Vec::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
-        let moving = frames[0].moving(role);
-        let eyes = frames
-            .iter()
-            .zip(&built)
-            .map(|(eye, layers)| {
-                let side = eye.o.side;
-                let name = if moving {
-                    format!("{}{side}", data.joints.moving)
-                } else {
-                    data.joints.fixed.clone()
-                };
-                Ok(assemble::Layer {
-                    eye,
-                    joint: joint(tree, &name)?,
-                    patches: &layers[at].1,
-                })
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
         let name = format!("eyes.{role}");
-        let mut mesh = assemble::part(face, role, moving, &eyes, &name)?;
-        let path: SemanticPath = parse(&format!("{prefix}.{role}"))?;
+        let mut mesh = assemble::build(tree, face, &frames, &built, at, &name)?;
+        let path = request.layer_path(data, role)?;
         let mut params = resolved.clone();
-        if moving {
-            motion::optics(&mut mesh, role, &frames, joint(tree, &data.joints.fixed)?);
-        }
         params["design"] = overrides.clone();
         params["path"] = json!(path);
         params["fixed_white"] = json!(shared.anatomy.is_some());
@@ -383,19 +406,34 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
 
 fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {
     if resolved["contour"]["recess"].is_object() {
-        for field in [
+        let fields = [
             "corner_recess",
             "lid_overhang",
             "anatomy.corner_forward",
             "anatomy.lid_pitch",
-        ] {
-            let value = |d: &Value| field.split('.').fold(d, |v, key| &v[key]).is_number();
-            if value(given) || (given["contour"].get("recess").is_some() && value(resolved)) {
-                receipt
-                    .warnings
-                    .push(format!("{field} has no effect with a traced depth profile"));
-            }
+        ];
+        let defaults = json!(data.start(None).expect("starting eye"));
+        let full = Data::recorded(given);
+        let ignored: Vec<_> = fields
+            .into_iter()
+            .filter(|field| {
+                let pointer = format!("/{}", field.replace('.', "/"));
+                given
+                    .pointer(&pointer)
+                    .is_some_and(|value| value.is_number() && (!full || defaults.pointer(&pointer) != Some(value)))
+            })
+            .collect();
+        if !ignored.is_empty() {
+            receipt
+                .warnings
+                .push(format!("The traced depth profile overrides {}", ignored.join(", ")));
         }
+        receipt.extras.insert("traced_depth_overrides".into(), json!(fields));
+    }
+    if given.get("anatomy").is_none() && Data::recorded(given) {
+        receipt
+            .warnings
+            .push("This earlier complete design uses a moving white. Supply anatomy to fit a fixed white.".into());
     }
     if resolved["anatomy"].is_object() {
         for key in ["ball_depth", "ball_flatten", "iris_wrap", "sclera_bulge", "toe_out"] {
@@ -410,7 +448,10 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let request = Request::read(args)?;
     let data = data()?;
-    let (edited, info, report, fit) = generate(tree, &request, &data)?;
+    let (mut edited, info, report, fit) = generate(tree, &request, &data)?;
+    // A face edited outside its recipe may have acquired new lid targets.
+    let driver = parse(request.face.as_deref().unwrap_or(&data.face))?;
+    crate::recipe::layer::refresh_from(&mut edited, &driver)?;
     let given = json!({"design": request.design.as_ref().unwrap_or(&Value::Null)});
     let mut receipt = Receipt::new(SPEC.name, tree, &edited)
         .with("parts", &info["parts"])
@@ -436,7 +477,11 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     let group = data
         .groups
         .iter()
-        .find(|(_, roles)| roles.iter().any(|role| path.as_str().ends_with(&format!(".{role}"))))
+        .find(|(_, roles)| {
+            roles
+                .iter()
+                .any(|role| path.as_str().rsplit('.').next() == Some(role.as_str()))
+        })
         .ok_or_else(|| input(format!("unknown eye layer {path}")))?
         .0;
     request.groups = Some(vec![group.clone()]);

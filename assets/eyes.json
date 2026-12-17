@@ -4,7 +4,8 @@
   "groups": {
     "optics": ["iris", "pupil", "highlight", "cornea"],
     "socket": ["sclera", "lid", "lid_shadow"],
-    "ink": ["lashes", "line"]
+    "ink": ["lashes", "line"],
+    "brows": ["brow"]
   },
   "moving": ["iris", "pupil", "highlight", "sclera", "cornea"],
   "joints": {"fixed": "head", "moving": "eye."},
@@ -70,6 +71,15 @@
     "blink_arc": 0.035,
     "lower_blink_arc": -0.01,
     "blink_corners": [-0.024, -0.046],
+    "brow": {"height": 0.53, "width": 1.08, "thickness": 0.066, "arch": 0.086, "tilt": 0.046},
+    "lid_poses": {
+      "wide": [0.16, -0.08, 0.0],
+      "squint": [-0.18, 0.30, 0.0],
+      "angry": [-0.21, 0.06, 0.52],
+      "sad": [-0.13, 0.08, -0.41],
+      "smile": 0.4,
+      "wink": 0.34
+    },
     "lid_follow": {"upper": 0.48, "lower": 0.48},
     "anatomy": {"lid_radius": 1.0, "lid_pitch": 6.0, "iris_flatten": 1.0, "iris_side_wrap": [0.0, 0.55], "corner_forward": 0.05, "lid_flare": 2.0, "iris_slope": [0.0, 0.0]},
     "sclera_depth": 0.091,
@@ -127,7 +137,17 @@
   },
   "drape": 0.008,
   "ink_shade": [0.94, 0.89, 0.92],
+  "brows": {
+    "samples": 41, "clearance": 0.027, "taper": [0.45, 0.94],
+    "poses": {
+      "brow.up": [0.135, 0.085, 0.01],
+      "brow.down": [-0.125, -0.085, 0.0],
+      "brow.angry": [-0.19, 0.038, -0.061],
+      "brow.sad": [0.14, -0.112, -0.057]
+    }
+  },
   "materials": {
+    "brow": {"layer": "lashes", "color": [0.115, 0.046, 0.076, 1.0]},
     "cornea": {"layer": "highlight", "color": [0.55, 0.67, 0.97, 0.045], "blend": true},
     "iris": {"layer": "iris", "color": [0.03, 0.04, 0.12, 1.0]},
     "pupil": {"layer": "lashes", "color": [0.012, 0.009, 0.036, 1.0]},

@@ -223,10 +223,18 @@ impl Support {
         setback
     }
 
-    pub fn iris_gap(&self, d: &Design) -> Option<f64> {
+    pub fn iris_gap(&self, d: &Design, samples: usize) -> Option<(f64, f64)> {
         let Shape::Cap(cap) = self.shape else { return None };
         let z = self.surface(DVec2::ZERO).z - d.iris_recess - d.concavity;
-        Some(z - cap.front(self.at, d.sclera_depth))
+        let axes = DVec2::new(d.iris_width, d.iris_height) / 2.;
+        let rim = disk_points(samples, 1)
+            .skip(1)
+            .map(|p| {
+                let edge = self.artwork(p, axes, d);
+                edge.z - cap.front(edge.truncate(), d.sclera_depth)
+            })
+            .fold(f64::INFINITY, f64::min);
+        Some((z - cap.front(self.at, d.sclera_depth), rim))
     }
 
     // Keep a lip's depth of skin over the white beyond the opening, both

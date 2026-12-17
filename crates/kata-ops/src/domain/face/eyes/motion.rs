@@ -94,6 +94,23 @@ impl Eye<'_> {
                 };
                 add("eye.blink", close - p);
                 add(&format!("eye.blink.{}", self.o.side), close - p);
+                if let Some(poses) = &self.d.lid_poses {
+                    let gap = top.y - bottom.y;
+                    for (name, [high, low, tilt]) in [
+                        ("eye.wide", poses.wide),
+                        ("eye.squint", poses.squint),
+                        ("eye.angry", poses.angry),
+                        ("eye.sad", poses.sad),
+                    ] {
+                        let fraction = if upper { high + tilt * (2. * t - 1.) } else { low };
+                        add(name, self.support.lift(p, fraction * gap));
+                    }
+                    // Both margins must travel to the very same raised seam.
+                    let smile = close - p + self.support.lift(close, poses.smile * gap * taper);
+                    let wink = close - p + self.support.lift(close, poses.wink * gap * height);
+                    add(&format!("eye.smile.{}", self.o.side), smile);
+                    add(&format!("eye.wink.{}", self.o.side), wink);
+                }
                 let arc = if upper {
                     self.d.blink_arc
                 } else {

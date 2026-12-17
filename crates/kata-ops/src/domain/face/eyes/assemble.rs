@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use glam::{DQuat, DVec3};
 use kata_kernel::weights::normalized;
-use kata_model::{Anchor, Column, Mesh, Morph};
+use kata_model::{Anchor, Column, Mesh, Morph, PartTree};
 
 use super::frame::Eye;
 use super::patch::{Follow, Patch};
@@ -132,14 +132,14 @@ impl Eye<'_> {
     }
 }
 
-pub(super) struct Layer<'a> {
+struct Layer<'a> {
     pub eye: &'a Eye<'a>,
     pub joint: u16,
     pub patches: &'a [Patch],
 }
 
 /// One layer's part: each eye's patches in turn, with the eye's region and joint, following the face.
-pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], material: &str) -> Result<Mesh, Error> {
+fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], material: &str) -> Result<Mesh, Error> {
     let count = |n: usize| u32::try_from(n).map_err(|_| input("a layer has more than 2^32 points"));
     let vertices: usize = eyes.iter().flat_map(|layer| layer.patches).map(|p| p.xyz.len()).sum();
     let mut rows = Rows {
@@ -178,7 +178,12 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             }
         }
         let region: Column<u32> = (first..count(indices.len())?).collect();
-        regions.insert(format!("eye.{side}.{role}"), region);
+        let key = if role == "brow" {
+            format!("brow.{side}")
+        } else {
+            format!("eye.{side}.{role}")
+        };
+        regions.insert(key, region);
     }
     let morphs = rows
         .offsets
@@ -208,4 +213,42 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
         material: Some(material.to_owned()),
         ..Mesh::default()
     })
+}
+
+pub(super) fn build(
+    tree: &PartTree,
+    face: &Mesh,
+    frames: &[Eye<'_>],
+    built: &[Vec<(String, Vec<Patch>)>],
+    at: usize,
+    material: &str,
+) -> Result<Mesh, Error> {
+    let role = built[0][at].0.as_str();
+    let moving = frames[0].moving(role);
+    let joints = &frames[0].t.joints;
+    let head = super::joint(tree, &joints.fixed)?;
+    let eyes = frames
+        .iter()
+        .zip(built)
+        .map(|(eye, layers)| {
+            let joint = if moving {
+                super::joint(tree, &format!("{}{}", joints.moving, eye.o.side))?
+            } else {
+                head
+            };
+            Ok(Layer {
+                eye,
+                joint,
+                patches: &layers[at].1,
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+    let mut mesh = part(face, role, moving, &eyes, material)?;
+    if moving {
+        super::motion::optics(&mut mesh, role, frames, head);
+    }
+    if role == "brow" {
+        super::brow::poses(&mut mesh, frames);
+    }
+    Ok(mesh)
 }
