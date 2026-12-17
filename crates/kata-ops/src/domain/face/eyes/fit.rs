@@ -206,7 +206,7 @@ pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let frame = Frame::fit(&mut contour)?;
     let t = json!({"upper": chord(&contour.upper)?, "lower": chord(&contour.lower)?});
     let data = data()?;
-    let prior = data.resolve(args.json_opt::<Value>("prior")?.as_ref())?;
+    let prior = data.start(args.json_opt::<Value>("prior")?.as_ref())?;
     let mut patch = json!({"contour": contour});
     if let Some(profile) = args.json_opt::<Profile>("profile")? {
         profile.apply(&mut patch)?;

@@ -50,16 +50,19 @@ const FACE: kata_model::Param = param("face", "The head face part. None uses the
     .keyword();
 const DESIGN: kata_model::Param = param(
     "design",
-    "Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
+    "New eyes inherit the example geometry. Use anatomy: null for the moving white. \
+    Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
     blink_corners gives full closure shifts [inner, outer] along Y. blink_arc and lower_blink_arc \
     give upper and lower mid-blink shifts along Y. \
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
-    Optional anatomy sets lid_radius, iris_slope [dz/out, dz/up] and pivot [out, up, forward] about the \
-    opening center on the fitted rim plane. With anatomy the white and optics sit on nested front \
-    patches, sclera_depth and iris_depth are radial setbacks, iris_slope adds tilt and pivot defaults \
-    to the center of curvature. anatomy.corner_forward advances both corners on untraced lids.",
+    Optional anatomy fits a convex white under the lids. lid_radius sets curvature, lid_pitch (degrees) \
+    turns the support about the corners. corner_forward advances untraced corners. lid_flare tucks the \
+    inner wall under each lid up to the edge of the white. sclera_depth and iris_depth are radial \
+    setbacks before shaping the optics. iris_flatten blends from the curved patch (0) to its tangent \
+    plane (1) before iris_recess and concavity. iris_slope adds tilt [dz/out, dz/up]. pivot [out, up, \
+    forward] about the opening center on the fitted rim plane defaults to the center of curvature.",
 )
 .of(Ty::Object("EyeDesign"))
 .defaults(design_defaults)
@@ -116,7 +119,7 @@ pub(super) const SPEC: OpSpec = op(
 .examples(&["edit = kata.eye_layers(character, groups=['optics'], design={'iris_width': 0.6})"]);
 
 fn design_defaults() -> Value {
-    data().expect("bundled eyes").design
+    json!(data().expect("bundled eyes").start(None).expect("starting eye"))
 }
 
 #[derive(Default, Deserialize)]
@@ -152,7 +155,13 @@ fn joint(tree: &PartTree, name: &str) -> Result<u16, Error> {
         .ok_or_else(|| input(format!("expected a mapped {name} joint")))
 }
 
-fn material(tree: &PartTree, data: &Data, role: &str, source: Option<&String>, reveal: f64) -> Result<Material, Error> {
+fn material(
+    tree: &PartTree,
+    data: &Data,
+    role: &str,
+    source: Option<&String>,
+    design: &data::Design,
+) -> Result<Material, Error> {
     let spec = &data.materials[role];
     let mut material = match source {
         Some(name) => tree.materials.get(name).cloned().ok_or_else(|| {
@@ -162,7 +171,11 @@ fn material(tree: &PartTree, data: &Data, role: &str, source: Option<&String>, r
         })?,
         None => Material {
             pbr_metallic_roughness: Some(Pbr {
-                base_color_factor: Some(spec.color),
+                base_color_factor: Some(if role == "lid" && design.anatomy.is_some() {
+                    data.materials["sclera"].color
+                } else {
+                    spec.color
+                }),
                 ..Pbr::default()
             }),
             ..Material::default()
@@ -179,7 +192,7 @@ fn material(tree: &PartTree, data: &Data, role: &str, source: Option<&String>, r
         ..ChannelValue::default()
     };
     toon.channels.insert("eye.layer".into(), channel(json!(spec.layer)));
-    let reveal = if role == "lashes" { reveal } else { 0. };
+    let reveal = if role == "lashes" { design.lash_reveal } else { 0. };
     toon.channels
         .insert("eye.see_through_hair".into(), channel(json!(reveal)));
     Ok(material)
@@ -218,14 +231,23 @@ struct FitReport {
     warnings: Vec<String>,
 }
 
+fn clearance_mm(mm: f64) -> String {
+    if mm < 0.001 {
+        "less than 0.001".to_owned()
+    } else {
+        format!("{mm:.3}")
+    }
+}
+
 impl FitReport {
     fn setback(&mut self, eye: &frame::Eye<'_>) {
         let side = eye.o.side;
         let mm = eye.clearance.setback * eye.o.width * f64::from(kata_model::MM_PER_M);
         if mm > 0. {
             self.readings.effect(&format!("eye.{side} skin setback"), 0, mm, "mm");
+            let distance = clearance_mm(mm);
             self.warnings.push(format!(
-                "eye.{side} white and optics moved back {mm:.3} mm for skin clearance. Check the depth in profile."
+                "eye.{side} white and optics moved back {distance} mm for skin clearance. Check the depth in profile."
             ));
         }
     }
@@ -241,8 +263,9 @@ impl FitReport {
                 mm,
                 "mm",
             );
+            let distance = clearance_mm(mm);
             self.warnings.push(format!(
-                "eye.{side} local white lacks {mm:.3} mm of skin clearance. Set sclera_depth, sclera_flare or lid_depth with eye_rig to refit the support."
+                "eye.{side} local white lacks {distance} mm of skin clearance. Set sclera_depth, sclera_flare or lid_depth with eye_rig to refit the support."
             ));
         }
     }
@@ -335,7 +358,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         work = with_material(
             &work,
             &name,
-            material(tree, data, role, request.materials.get(role), design.lash_reveal)?,
+            material(tree, data, role, request.materials.get(role), &design)?,
         )?;
         work = insert_part(work, path.clone(), mesh)?;
         binding::layer(&mut work, &path, &parse(face_path)?, data);

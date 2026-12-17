@@ -10,7 +10,7 @@ FOLLOWERS = ("lid", "lid_shadow", "lashes", "line")
 
 
 def test_optics_and_lids_share_bindings_with_their_drivers() -> None:
-    built = kata.eye_layers(face(), design={"lower_wing": 0.03})
+    built = kata.eye_layers(face(), design={"anatomy": None, "lower_wing": 0.03})
     for role in (*OPTICS, *FOLLOWERS):
         layer = built.part(f"eye.{role}")
         assert layer.uvs is not None
@@ -41,7 +41,7 @@ def test_both_irises_share_one_front_image() -> None:
 
 
 def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
-    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE))
+    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design={"anatomy": None})
     sclera = built.part("eye.sclera")
     assert sclera.joints is not None
     assert sclera.weights is not None
@@ -64,10 +64,16 @@ def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
 
 def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    built = kata.eye_layers(head)
+    built = kata.eye_layers(head, design={"anatomy": None})
     assert kata.face_measure(built)["unclosed"] == []
     assert kata.face_measure(built)["eyes"]["L"]["sclera_band_down"] == 0
-    design = {"socket_depth": 0.03, "ball_depth": 0.43, "lid_follow": {"upper": 0.0}, "iris_width": 0.55}
+    design = {
+        "anatomy": None,
+        "socket_depth": 0.03,
+        "ball_depth": 0.43,
+        "lid_follow": {"upper": 0.0},
+        "iris_width": 0.55,
+    }
     revised = kata.revise(built, FACE, "eye_rig#1", {"design": design})
     fresh = kata.eye_layers(head, design=design)
     assert revised.receipt["orphans"] == 0
@@ -176,4 +182,4 @@ def test_invalid_optical_frame_names_the_dimension() -> None:
         ("lid_follow", {"lower": -1.0}),
     ]:
         with pytest.raises(ValueError, match=name):
-            kata.eye_rig(head, design={name: invalid})
+            kata.eye_rig(head, design={"anatomy": None, name: invalid})

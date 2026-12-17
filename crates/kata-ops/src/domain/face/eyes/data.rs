@@ -179,6 +179,10 @@ pub(super) struct Follow {
 #[serde(deny_unknown_fields)]
 pub(super) struct Anatomy {
     pub lid_radius: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lid_pitch: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iris_flatten: Option<f64>,
     pub iris_slope: [f64; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_forward: Option<f64>,
@@ -240,7 +244,33 @@ impl Design {
 }
 
 impl Data {
-    /// The bundled design with the given fields replaced, checked for finite values and positive sizes.
+    /// Only new eyes inherit the example. Stored rigs already own their shape,
+    /// including older designs where a missing anatomy means a moving white.
+    pub fn start(&self, given: Option<&Value>) -> Result<Design, Error> {
+        if let Some(patch) = given {
+            let complete = self
+                .design
+                .as_object()
+                .expect("dimensions")
+                .keys()
+                .all(|key| patch.get(key).is_some());
+            if complete || patch.get("anatomy").is_some_and(Value::is_null) {
+                return self.resolve(given);
+            }
+        }
+        let mut style: Value = bundled("starting eye", include_str!("../../../../../../examples/eyes.json"))?;
+        let shape = &mut style["design"];
+        // The example paints these details. Unpainted eyes keep the separate layers.
+        for key in ["glints", "lid_shadow"] {
+            shape[key] = self.design[key].clone();
+        }
+        if let Some(patch) = given {
+            crate::recipe::replay::merge(shape, patch);
+        }
+        self.resolve(Some(shape))
+    }
+
+    /// Resolve recorded dimensions without adding new shape controls.
     pub fn resolve(&self, given: Option<&Value>) -> Result<Design, Error> {
         let mut merged = self.design.clone();
         match given {
@@ -255,6 +285,12 @@ impl Data {
         if let Some(a) = &design.anatomy {
             if a.lid_radius <= 0. {
                 return Err(input("anatomy.lid_radius must be positive"));
+            }
+            if a.lid_pitch.is_some_and(|p| p.abs() >= 90.) {
+                return Err(input("anatomy.lid_pitch must be between -90 and 90 degrees"));
+            }
+            if a.iris_flatten.is_some_and(|k| !(0. ..=1.).contains(&k)) {
+                return Err(input("anatomy.iris_flatten must be in [0, 1]"));
             }
             if design.lid_flare() < 0. {
                 return Err(input("anatomy.lid_flare must be nonnegative"));

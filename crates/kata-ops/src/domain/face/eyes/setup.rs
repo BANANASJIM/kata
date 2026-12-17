@@ -87,7 +87,7 @@ pub(super) fn install(
     let key = parse(face)?;
     let mut work = tree.clone();
     edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
-    let step = Step::new(RIG.name, json!({"design":data.resolve(design)?}));
+    let step = Step::new(RIG.name, json!({"design":data.start(design)?}));
     let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
     Ok((work, report))
 }
