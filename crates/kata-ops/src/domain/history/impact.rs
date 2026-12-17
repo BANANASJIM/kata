@@ -202,12 +202,6 @@ impl Impact {
                 continue;
             }
             let key = format!("{path}:{}", step.name(index));
-            if index == start
-                && let Some(why) = replay::missing_input(mesh, index)
-            {
-                self.block(&key, why.into());
-                continue;
-            }
             if !self.runs(&key, step, begin) {
                 grid = Grid::default();
                 continue;

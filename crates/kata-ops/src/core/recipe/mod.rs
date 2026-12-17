@@ -21,8 +21,6 @@ use crate::receipt::Receipt;
 use crate::{Error, insert_part, part};
 
 /// The ops whose steps other ops read back and replay.
-pub const BODY: &str = "body";
-pub const BODY_SURFACE: &str = "body_surface";
 pub const DEFORM: &str = "deform";
 pub const SCULPT: &str = "sculpt";
 pub const LAYER_BIND: &str = "layer_bind";

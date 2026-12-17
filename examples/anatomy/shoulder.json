@@ -12,7 +12,6 @@
   },
   "skin_path": "body.skin",
   "torso_cut": 7,
-  "elbow_cut": 9,
   "solid_sides": 8,
   "solids_mm": {
     "rib_wall": [
