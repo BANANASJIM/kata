@@ -96,6 +96,9 @@ fn rows(mesh: &Mesh) -> Vec<Value> {
                     row["params_unverified"] = json!(true);
                 }
             }
+            if let Some(turns) = step.stash["solution"].get("turns") {
+                row["turns"] = turns.clone();
+            }
             row["params"] = step.params.clone();
             row["stash"] = summary(step);
             row

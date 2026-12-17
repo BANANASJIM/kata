@@ -89,6 +89,7 @@ pub fn change(
     {
         return replay::timeline::revise(&work, driver, i, root, start, report);
     }
+    super::frames::revise(&mut work, original, &root)?;
     let mut steps = tree.parts[driver].recipe[i..].to_vec();
     steps[0] = Arc::new(root);
     replay::replay(&work, driver, i, &steps, report)

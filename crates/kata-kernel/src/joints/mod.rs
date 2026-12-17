@@ -1,7 +1,10 @@
 //! Bind-space motion for articulated objects. Keep the affine map intact through
 //! the tree: a rotated child under a nonuniform scale can have shear.
+mod rotation;
 mod target;
-use glam::{DAffine3, DMat3, DQuat, DVec3, EulerRot};
+use glam::{DAffine3, DMat3, DQuat, DVec3};
+use rotation::Rotation;
+pub use rotation::Turn;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use target::Target;
@@ -10,20 +13,25 @@ pub type Joints = BTreeMap<String, Joint>;
 pub type Transforms = BTreeMap<String, Transform>;
 type Triplet = [f64; 3];
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Joint {
-    pivot: Triplet,
-    parent: Option<String>,
-    x: Option<Triplet>,
-    y: Option<Triplet>,
-    inherit_scale: Option<bool>,
-    follow: Option<Follow>,
+    pub pivot: Triplet,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<Triplet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<Triplet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherit_scale: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow: Option<Follow>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Follow {
+pub struct Follow {
     source: String,
     weight: f64,
 }
@@ -42,15 +50,8 @@ pub struct Transform {
     shift: Triplet,
     local: bool,
     rotation: Option<Rotation>,
+    near: Option<Turn>,
     scale: Option<Scale>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, untagged)]
-enum Rotation {
-    Euler(Triplet),
-    Quat([f64; 4]),
-    Turn { axis: Triplet, degrees: f64 },
 }
 
 fn unit(v: DVec3) -> Result<DVec3, String> {
@@ -64,21 +65,17 @@ fn basis(x: DVec3, y: DVec3) -> Result<DQuat, String> {
     Ok(DQuat::from_mat3(&DMat3::from_cols(y.cross(z), y, z)).normalize())
 }
 
-impl Rotation {
-    fn quat(&self) -> Result<DQuat, String> {
-        Ok(match *self {
-            Self::Euler([x, y, z]) => {
-                DQuat::from_euler(EulerRot::XYZEx, x.to_radians(), y.to_radians(), z.to_radians())
-            }
-            Self::Quat(q) => {
-                let q = DQuat::from_array(q).normalize();
-                if !q.is_normalized() {
-                    return Err("give a nonzero XYZW quaternion".into());
-                }
-                q
-            }
-            Self::Turn { axis, degrees } => DQuat::from_axis_angle(unit(axis.into())?, degrees.to_radians()),
-        })
+impl Joint {
+    pub fn axes(&self) -> Result<DQuat, String> {
+        basis(
+            self.x.map_or(DVec3::X, DVec3::from),
+            self.y.map_or(DVec3::Y, DVec3::from),
+        )
+    }
+
+    pub fn rotate(&mut self, rotation: DQuat) {
+        self.x = Some((rotation * self.x.map_or(DVec3::X, DVec3::from)).to_array());
+        self.y = Some((rotation * self.y.map_or(DVec3::Y, DVec3::from)).to_array());
     }
 }
 
@@ -86,11 +83,12 @@ impl Rotation {
 struct Delta {
     shift: DVec3,
     turn: DQuat,
+    arc: Turn,
     scale: DVec3,
 }
 
 impl Transform {
-    fn delta(&self, frame: DQuat) -> Result<Delta, String> {
+    fn delta(&self, frame: DQuat, prior: Option<Turn>) -> Result<(Delta, Option<Turn>), String> {
         let space = if self.local { frame } else { DQuat::IDENTITY };
         let scale = match self.scale {
             Some(Scale::Uniform(k)) => DVec3::splat(k),
@@ -98,11 +96,22 @@ impl Transform {
             None => DVec3::ONE,
         };
         let turn = self.rotation.as_ref().map_or(Ok(DQuat::IDENTITY), Rotation::quat)?;
-        Ok(Delta {
-            shift: space * DVec3::from(self.shift),
-            turn: (space * turn * space.inverse()).normalize(),
-            scale,
-        })
+        let turn = (space * turn * space.inverse()).normalize();
+        let hint = match (&self.rotation, self.near) {
+            (_, Some(t)) => Some(t.in_frame(DQuat::IDENTITY)?),
+            (Some(Rotation::Turn(t)), None) => Some(t.in_frame(space)?),
+            _ => prior,
+        };
+        let arc = Turn::resolve(turn, self.rotation.as_ref().and(hint));
+        Ok((
+            Delta {
+                shift: space * DVec3::from(self.shift),
+                turn,
+                arc,
+                scale,
+            },
+            hint,
+        ))
     }
 }
 
@@ -147,16 +156,18 @@ struct Rig<'a> {
     order: Vec<&'a str>,
     frames: BTreeMap<&'a str, DQuat>,
     controls: BTreeMap<&'a str, Delta>,
+    hints: BTreeMap<&'a str, Turn>,
     states: BTreeMap<&'a str, State>,
 }
 
 impl<'a> Rig<'a> {
-    fn new(joints: &'a Joints, transforms: &Transforms) -> Result<Self, String> {
+    fn new(joints: &'a Joints, transforms: &Transforms, prior: &Turns) -> Result<Self, String> {
         let mut rig = Self {
             joints,
             order: vec![],
             frames: BTreeMap::new(),
             controls: BTreeMap::new(),
+            hints: BTreeMap::new(),
             states: BTreeMap::new(),
         };
         for name in transforms.keys() {
@@ -171,20 +182,21 @@ impl<'a> Rig<'a> {
                     return Err(format!("{name}: unknown joint {key}"));
                 }
             }
-            let x = j.x.map_or(DVec3::X, DVec3::from);
-            let y = j.y.map_or(DVec3::Y, DVec3::from);
-            let frame = basis(x, y).map_err(|e| format!("{name}: {e}"))?;
+            let frame = j.axes().map_err(|e| format!("{name}: {e}"))?;
             rig.frames.insert(name, frame);
             if j.follow.is_some() && transforms.contains_key(name) {
                 return Err(format!(
                     "{name}: edit the source or remove follow before transforming this joint"
                 ));
             }
-            let delta = transforms
+            let (delta, hint) = transforms
                 .get(name)
                 .unwrap_or(&identity)
-                .delta(frame)
+                .delta(frame, prior.get(name).copied())
                 .map_err(|e| format!("{name}: {e}"))?;
+            if let Some(t) = hint {
+                rig.hints.insert(name, t);
+            }
             rig.controls.insert(name, delta);
         }
         let mut pending: std::collections::BTreeSet<_> = joints.keys().map(String::as_str).collect();
@@ -213,6 +225,12 @@ impl<'a> Rig<'a> {
         Ok(rig)
     }
 
+    fn set_turn(&mut self, name: &str, turn: DQuat) {
+        let d = self.controls.get_mut(name).expect("known joint");
+        d.turn = turn.normalize();
+        d.arc = Turn::resolve(d.turn, self.hints.get(name).copied());
+    }
+
     fn update(&mut self) -> Result<(), String> {
         for &name in &self.order {
             let joint = &self.joints[name];
@@ -220,14 +238,18 @@ impl<'a> Rig<'a> {
                 .parent
                 .as_ref()
                 .map_or_else(State::default, |p| self.states[p.as_str()]);
-            let delta = joint.follow.as_ref().map_or(self.controls[name], |f| {
+            let delta = if let Some(f) = &joint.follow {
                 let source = self.states[f.source.as_str()].delta.expect("resolved source");
+                let arc = source.arc.fraction(f.weight);
                 Delta {
                     shift: source.shift * f.weight,
-                    turn: DQuat::IDENTITY.slerp(source.turn, f.weight).normalize(),
+                    turn: arc.quat()?,
+                    arc,
                     scale: DVec3::ONE.lerp(source.scale, f.weight),
                 }
-            });
+            } else {
+                self.controls[name]
+            };
             let state = parent
                 .place(joint, self.frames[name], delta)
                 .map_err(|e| format!("{name}: {e}"))?;
@@ -243,15 +265,19 @@ impl<'a> Rig<'a> {
     }
 }
 
+pub type Turns = BTreeMap<String, Turn>;
+
 #[derive(Serialize)]
 pub struct Solution {
+    pub turns: Turns,
+    pub rotations: BTreeMap<String, [f64; 4]>,
     pub positions_m: BTreeMap<String, Triplet>,
     pub matrices: BTreeMap<String, [[f32; 4]; 4]>,
     pub errors_m: BTreeMap<String, f64>,
 }
 
-pub fn solve(joints: &Joints, transforms: &Transforms, targets: &[Target]) -> Result<Solution, String> {
-    let mut rig = Rig::new(joints, transforms)?;
+pub fn solve(joints: &Joints, transforms: &Transforms, targets: &[Target], prior: &Turns) -> Result<Solution, String> {
+    let mut rig = Rig::new(joints, transforms, prior)?;
     let mut errors = BTreeMap::new();
     for target in targets {
         if errors.insert(target.end.clone(), 0.).is_some() {
@@ -273,6 +299,19 @@ pub fn solve(joints: &Joints, transforms: &Transforms, targets: &[Target]) -> Re
         matrices.insert((*name).to_owned(), crate::rows(m));
     }
     Ok(Solution {
+        turns: rig
+            .states
+            .iter()
+            .filter_map(|(&name, state)| {
+                let arc = state.delta?.arc;
+                (arc.degrees != 0.).then(|| (name.to_owned(), arc))
+            })
+            .collect(),
+        rotations: rig
+            .states
+            .iter()
+            .map(|(&name, state)| (name.to_owned(), state.rotation.to_array()))
+            .collect(),
         positions_m: positions,
         matrices,
         errors_m: errors,

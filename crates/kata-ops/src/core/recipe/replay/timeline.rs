@@ -1,6 +1,6 @@
 //! Order direct writes across parts. All selections at one time read the same
 //! input. Other parts follow that change once before the next edit begins.
-use super::{Replayed, extend, members, ordered, rebuild, rewind, supports};
+use super::{Replayed, articulation, extend, members, ordered, rebuild, rewind, supports};
 use crate::{Error, recipe::edit::Release, typed};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use std::{
@@ -170,12 +170,25 @@ impl Stages {
             if let Some(from) = from {
                 base = rebuild(&base, &path, from, &mesh.recipe[from..cut], report)?;
             } else if cut < mesh.recipe.len() {
-                let prior = rewind(&base, &path, cut, report)?;
+                let mut prior = rewind(&base, &path, cut, report)?;
+                super::retain_skin(mesh, &mut prior);
                 base.parts.insert(path.clone(), prior);
             } else {
                 continue;
             }
             changed.insert(path);
+        }
+        if let Some(root) = stages
+            .0
+            .values_mut()
+            .flat_map(|parts| parts.values_mut())
+            .flatten()
+            .find(|s| s.op == crate::recipe::JOINT_POSE && s.reads.is_empty())
+        {
+            articulation::rig::restore(&mut base, root)?;
+            if root.stash.get("source").is_none() {
+                articulation::capture(&base, Arc::make_mut(root))?;
+            }
         }
         Ok((base, stages))
     }
@@ -185,6 +198,12 @@ impl Stages {
         for (_, mut parts) in self.0 {
             let before = tree.clone();
             for (path, steps) in &mut parts {
+                if let Some(root) = steps
+                    .first_mut()
+                    .filter(|s| s.op == crate::recipe::JOINT_POSE && s.reads.is_empty())
+                {
+                    articulation::capture(&tree, Arc::make_mut(root))?;
+                }
                 if let Some(s) = steps
                     .first_mut()
                     .filter(|s| s.op == crate::recipe::DEFORM && !s.params["field"].is_null())
@@ -212,6 +231,13 @@ impl Stages {
                     }
                     tree = extend(tree, path, &steps[..1], report)?;
                 }
+            }
+            for root in parts
+                .values()
+                .map(|steps| &steps[0])
+                .filter(|s| s.op == crate::recipe::JOINT_POSE && s.reads.is_empty())
+            {
+                articulation::rig::advance(&mut tree, root)?;
             }
             // with_part edits a local layer. At a cut these layers already
             // include each reader's own difference from the surviving graph.
@@ -252,7 +278,11 @@ pub fn revise(
 ) -> Result<PartTree, Error> {
     let mut original = tree.clone();
     original.parts.get_mut(path).expect("selected").recipe[index] = Arc::new(next);
-    let (base, stages) = Stages::take(&original, start)?;
+    let (mut base, stages) = Stages::take(&original, start)?;
+    let prior = &tree.parts[path].recipe[index];
+    if members::is_layout(prior) && prior.reads.is_empty() {
+        articulation::layout::revise(&mut base, prior, &original.parts[path].recipe[index])?;
+    }
     stages.replay(base, report)
 }
 

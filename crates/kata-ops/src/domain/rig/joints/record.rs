@@ -1,6 +1,6 @@
 use crate::recipe::{
     JOINT_POSE, expression, layer,
-    replay::{self, Ran, Replay, Replayed, timeline},
+    replay::{self, Ran, Replay, Replayed, articulation, timeline},
 };
 use crate::{Error, input, part, typed};
 use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
@@ -49,7 +49,7 @@ fn revised(prior: &Step, next: &mut Step, _: Option<&Freeze>) -> Result<(), Erro
             "keep the same set of direct parts when reassigning joints, or start another pose",
         ));
     }
-    next.stash["solution"] = super::solve(&next.params)?;
+
     Ok(())
 }
 
@@ -60,7 +60,7 @@ fn matrix(solution: &Value, name: &str) -> Result<glam::Mat4, Error> {
     Ok(kata_kernel::matrix(&typed("joint matrix", raw)?))
 }
 
-fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, solution: &Value) -> Result<Mesh, Error> {
+fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, stash: &Value) -> Result<Mesh, Error> {
     let Some(sk) = &tree.skeleton else {
         return Err(input(format!("skin on {path} needs a skeleton")));
     };
@@ -73,7 +73,10 @@ fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, solution: &Value)
     let palette = sk
         .names
         .iter()
-        .map(|name| matrix(solution, name))
+        .map(|name| match stash["palette"].get(name) {
+            Some(v) => Ok(kata_kernel::matrix(&typed("skin motion", v)?)),
+            None => matrix(&stash["solution"], name),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if joints
         .values
@@ -108,7 +111,7 @@ fn apply(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, owner: &Step) -> Res
     let mut moved = if let Some((name, _)) = name {
         kata_kernel::affine_mesh(mesh, matrix(solution, name)?)
     } else {
-        weighted(tree, path, mesh, solution)?
+        weighted(tree, path, mesh, &owner.stash)?
     };
     expression::refresh_mesh(&mut moved)?;
     Ok(moved)
@@ -149,7 +152,9 @@ pub(super) fn install(tree: &PartTree, params: Value) -> Result<(PartTree, Repla
     let at = timeline::next(tree);
     let mut value = tree.clone();
     let mut root = Step::new(JOINT_POSE, params);
-    root.stash = json!({"members":paths,"solution":super::solve(&root.params)?});
+    root.stash = json!({"members":paths});
+    articulation::capture(tree, &mut root)?;
+    articulation::rig::advance(&mut value, &root)?;
     for path in &paths {
         let before = &tree.parts[path];
         let mut mesh = apply(tree, path, before, &root)?;

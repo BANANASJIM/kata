@@ -90,21 +90,21 @@ impl Rig<'_> {
         let pole = perpendicular(aim, inv * (DVec3::from(target.pole) - origin));
         let side = if let Some(normal) = target.normal {
             unit(axis.cross(self.controls[root].turn * DVec3::from(normal)))?
-        } else if axis.cross(second).length_squared() > f64::EPSILON * second.length_squared() {
-            perpendicular(axis, -second)
         } else {
+            // Swing the pole back to the upper link without adding axial twist.
+            // A small rest kink in the opposite direction must not flip the limb.
             DQuat::from_rotation_arc(aim, axis) * pole
         };
         let link = bend(first, side, middle, (middle * second).length(), goal.length());
         let direction = (first + link).try_normalize().unwrap_or(axis);
         let turn = basis(pole.cross(aim), aim)? * basis(side.cross(axis), direction)?.inverse();
         let flex = DQuat::from_rotation_arc(from, unit(middle * link)?);
-        self.controls.get_mut(root).expect("parent").turn = (turn * self.controls[root].turn).normalize();
-        self.controls.get_mut(mid).expect("middle").turn = (flex * self.controls[mid].turn).normalize();
+        self.set_turn(root, turn * self.controls[root].turn);
+        self.set_turn(mid, flex * self.controls[mid].turn);
         self.update()?;
         if let Some(orient) = &target.orient {
             let parent = self.joints[end].parent.as_deref().expect("descendant");
-            self.controls.get_mut(end).expect("end").turn = self.states[parent].rotation.inverse() * orient.quat()?;
+            self.set_turn(end, self.states[parent].rotation.inverse() * orient.quat()?);
             self.update()?;
         }
         Ok(())

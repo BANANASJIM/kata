@@ -1,4 +1,5 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
+pub(crate) mod articulation;
 mod generator;
 pub(crate) mod members;
 pub(crate) mod shared;
@@ -424,11 +425,11 @@ impl Replayed {
                 receipt
                     .readings
                     .include(key, serde_json::from_value(rows.clone()).expect("step readings"));
-                if let Some(warnings) = notes["warnings"].as_array() {
-                    receipt
-                        .warnings
-                        .extend(warnings.iter().filter_map(Value::as_str).map(|w| format!("{key}: {w}")));
-                }
+            }
+            if let Some(warnings) = notes["warnings"].as_array() {
+                receipt
+                    .warnings
+                    .extend(warnings.iter().filter_map(Value::as_str).map(|w| format!("{key}: {w}")));
             }
             if let Some(frozen) = notes.get("frozen") {
                 let mut rows = crate::receipt::Readings::default();
@@ -718,6 +719,19 @@ pub fn extend(
     run(tree, path, steps, report, &context)
 }
 
+// A native file can carry skin added outside the recipe. Keep it across
+// both a rebuild and a timeline cut, but never over an explicit field edit.
+fn retain_skin(prior: &Mesh, mesh: &mut Mesh) -> bool {
+    if mesh.joints.is_none() && prior.joints.is_some() && !prior.recipe.iter().any(|s| s.stash.get("skin").is_some()) {
+        if mesh.indices != prior.indices || mesh.point_keys() != prior.point_keys() {
+            return false;
+        }
+        mesh.joints.clone_from(&prior.joints);
+        mesh.weights.clone_from(&prior.weights);
+    }
+    true
+}
+
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
 pub(crate) fn rebuild(
@@ -759,6 +773,14 @@ pub(crate) fn rebuild(
         if !changed("layer") {
             mesh.layer = prior.layer;
         }
+    }
+    if !retain_skin(prior, mesh) {
+        report
+            .notes
+            .entry(label(path, &context, index))
+            .or_insert_with(|| json!({}))["warnings"] = json!([format!(
+            "{path} lost its skin because sampling changed. Supply weights for the new points."
+        )]);
     }
     mesh.smooth_grazing = prior.smooth_grazing;
     Ok(work)
@@ -899,6 +921,13 @@ fn revise_steps(
         && !passes(&work.parts[&key].recipe[index])
     {
         update(&mut work, &key, prior, changes, &mut report);
+    }
+    if let Some(group) = &group
+        && work.skeleton.is_some()
+    {
+        let from = articulation::layout::settings(prior)?.solve()?.joints;
+        let to = crate::typed("layout positions", &group.notes["joints_m"])?;
+        articulation::layout::carry(&mut work, &from, &to, prior);
     }
     let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))

@@ -42,9 +42,9 @@ pub const DEFAULT_POSES: OpSpec = op(
 
 pub const POSE_OP: OpSpec = op(
     "pose",
-    "Return a new character with joints turned and morphs applied to positions",
+    "Turn the live skeleton and apply morphs to positions. Use joint_pose for editable body transforms and connections.",
     &[CHARACTER, POSE, MAPPING.optional()],
-    &["skeleton/rotations", "<part>/positions", "<part>/normals"],
+    &["skeleton/rotations", "skeleton/bind_reference", "<part>/positions", "<part>/normals"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"])

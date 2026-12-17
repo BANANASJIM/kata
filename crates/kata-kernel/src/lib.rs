@@ -284,6 +284,11 @@ fn turned(skeleton: &Skeleton, turns: &BTreeMap<String, Turn>) -> Skeleton {
         })
         .collect();
     Skeleton {
+        bind_reference: if turns.is_empty() {
+            skeleton.bind_reference.clone()
+        } else {
+            None
+        },
         rotations,
         ..skeleton.clone()
     }
