@@ -64,7 +64,15 @@ pub(super) fn resolve(data: &Data, rig: &Design, given: Option<&Value>) -> Resul
     let mut diff = json!(design);
     diff.as_object_mut().expect("design").retain(|k, v| *v != base[k]);
     if let Some(a) = diff.get_mut("anatomy").and_then(Value::as_object_mut) {
-        for k in ["lid_radius", "corner_forward", "lid_flare", "pivot"] {
+        for k in [
+            "lid_radius",
+            "lid_pitch",
+            "iris_flatten",
+            "iris_side_wrap",
+            "corner_forward",
+            "lid_flare",
+            "pivot",
+        ] {
             if a.get(k) != base["anatomy"].get(k) {
                 return Err(shared(k));
             }

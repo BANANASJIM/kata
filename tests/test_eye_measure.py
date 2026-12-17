@@ -51,7 +51,7 @@ def test_read_imported_iris_without_center_marks_and_measure_upper_cover() -> No
 
 def test_generated_eyes_measure_projected_apertures_and_actual_edited_geometry() -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    design = {"corner_recess": 0.11, "ball_depth": 0.49}
+    design = {"anatomy": None, "corner_recess": 0.11, "ball_depth": 0.49}
     built = kata.eye_layers(head, design=design)
     report = kata.face_measure(built)
     spans = {}

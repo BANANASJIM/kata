@@ -123,10 +123,13 @@ def blink(rows: list[Style], degrees: float, side: str) -> Style:
 
 def draw_ink(head: kata.Character, style: Style) -> kata.Character:
     for slot, stroke in style["strokes"].items():
+        channels = {"eye.layer": {"value": "lashes"}}
+        if "ink_shade" in style:
+            channels["shade"] = {"baseTint": style["ink_shade"]}
         ink = {
             "doubleSided": True,
             "pbrMetallicRoughness": {"baseColorFactor": stroke["tint"], "metallicFactor": 0},
-            "toon": {"class": "eye", "channels": {"eye.layer": {"value": "lashes"}}},
+            "toon": {"class": "eye", "channels": channels},
         }
         head = head.with_material(slot, ink)
         for side, sign in (("L", 1), ("R", -1)):

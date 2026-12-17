@@ -1,12 +1,12 @@
 {
   "design": {
-    "iris_width": 0.63,
-    "iris_height": 0.674,
+    "iris_width": 0.60,
+    "iris_height": 0.625,
     "iris_out": -0.05,
-    "iris_up": 0.094,
+    "iris_up": 0.072,
     "socket_depth": 0.085,
-    "iris_depth": 0.023,
-    "iris_recess": 0.001,
+    "iris_depth": 0.071,
+    "iris_recess": 0.016,
     "pupil_width": 0.14,
     "pupil_height": 0.205,
     "blink_arc": 0.035,
@@ -14,8 +14,8 @@
     "blink_corners": [-0.024, -0.046],
     "lid_follow": {"upper": 0.48, "lower": 0.48},
     "glints": [],
-    "anatomy": {"lid_radius": 0.86, "corner_forward": 0.05, "lid_flare": 2.0, "iris_slope": [0.0, 0.0]},
-    "sclera_depth": 0.032,
+    "anatomy": {"lid_radius": 1.0, "lid_pitch": 6.0, "iris_flatten": 1.0, "iris_side_wrap": [0.0, 0.55], "corner_forward": 0.05, "lid_flare": 2.0, "iris_slope": [0.0, 0.0]},
+    "sclera_depth": 0.091,
     "contour": {
       "upper": [
         [-0.5, -0.035714], [-0.492404, -0.02], [-0.469846, 0.019], [-0.433013, 0.069], [-0.383022, 0.128],
@@ -32,9 +32,9 @@
     },
     "lid_inset": 0.011,
     "lid_depth": 0.012,
-    "concavity": 0.001,
+    "concavity": 0.0,
     "lid_overhang": 0.0,
-    "sclera_flare": 1.1,
+    "sclera_flare": 1.035,
     "lid_shadow": 0.0
   },
   "skin": [1.0, 0.745404, 0.665387, 1.0],
@@ -62,6 +62,7 @@
   },
   "blink_degrees": 24,
   "blink_strokes": ["lashes", "trim"],
+  "ink_shade": [0.94, 0.89, 0.92],
   "strokes": {
     "lashes": {
       "curve": "upper",

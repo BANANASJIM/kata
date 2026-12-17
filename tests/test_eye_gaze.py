@@ -12,7 +12,7 @@ def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only:
         base = base.with_skeleton(skeleton({"skull": (None, [0.0, 1.35, -0.02])})).with_mapping(
             {"bones": {"head": "skull"}}
         )
-    built = kata.eye_layers(base, design={"toe_out": 7.0})
+    built = kata.eye_layers(base, design={"anatomy": None, "toe_out": 7.0})
     rig = built.skeleton
     assert rig is not None
     assert rig.names == ["skull" if head_only else "head", "eye.L", "eye.R"]
@@ -49,7 +49,7 @@ def test_mapped_eye_pivots_preserve_skin_and_child_frames_under_a_turned_head() 
     rotations[0] = [0.0, np.sin(0.1), 0.0, np.cos(0.1)]
     source = base.with_skeleton(rig.replace(rotations=rotations))
     before = kata.world_matrices(source)
-    built = kata.eye_layers(source, design={"toe_out": 4.5})
+    built = kata.eye_layers(source, design={"anatomy": None, "toe_out": 4.5})
     after = kata.world_matrices(built)
     assert built.skeleton is not None
     assert built.skeleton.names == rig.names
@@ -100,14 +100,14 @@ def test_nonuniform_parent_scale_cannot_silently_shear_the_rest_skin() -> None:
     scales = rig.scales.copy()
     scales[0] = [2.0, 1.0, 0.5]
     with pytest.raises(ValueError, match="shear"):
-        kata.eye_layers(base.with_skeleton(rig.replace(scales=scales)), design={"toe_out": 7.0})
+        kata.eye_layers(base.with_skeleton(rig.replace(scales=scales)), design={"anatomy": None, "toe_out": 7.0})
 
 
 @pytest.mark.parametrize("yaw", [-15.0, 15.0])
 def test_flatten_changes_iris_tilt_without_moving_the_gaze_pole(yaw: float) -> None:
     head = kata.head_surface(kata.Character(), "head.face")
     flat = 0.7
-    built = kata.eye_layers(head, design={"ball_flatten": flat})
+    built = kata.eye_layers(head, design={"anatomy": None, "ball_flatten": flat})
     spherical = kata.revise(built, "head.face", "eye_rig#1", {"design": {"ball_flatten": 1.0}})
     for model, ratio in ((built, flat), (spherical, 1.0)):
         gaze = kata.eye_gaze(model, yaw=yaw)
@@ -124,7 +124,7 @@ def test_flatten_changes_iris_tilt_without_moving_the_gaze_pole(yaw: float) -> N
 
 
 def test_target_uses_each_eyes_own_azimuth() -> None:
-    built = kata.eye_layers(face(), design={"toe_out": 5.0})
+    built = kata.eye_layers(face(), design={"anatomy": None, "toe_out": 5.0})
     rest = kata.world_matrices(built)[1:3]
     target = rest[:, :3, 3].mean(axis=0) + np.array([0.01, 0.0, 0.25])
     gaze = kata.eye_gaze(built, target=target.tolist())

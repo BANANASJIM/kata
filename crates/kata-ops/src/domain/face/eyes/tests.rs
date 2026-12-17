@@ -109,6 +109,14 @@ fn head() -> PartTree {
     }
 }
 
+fn moving_white() -> PartTree {
+    let request = Request {
+        design: Some(json!({"anatomy":null})),
+        ..Request::default()
+    };
+    generate(&head(), &request, &data().expect("design")).expect("layers").0
+}
+
 fn made() -> PartTree {
     generate(&head(), &Request::default(), &data().expect("design"))
         .expect("layers")
@@ -162,7 +170,7 @@ fn a_mirrored_head_gets_mirrored_sockets_and_ink() {
 
 #[test]
 fn optics_turn_with_the_eyes_and_the_rest_follows_the_face() {
-    let tree = made();
+    let tree = moving_white();
     let joints = |role: &str| mesh(&tree, role).joints.as_ref().expect("skin")[0][0];
     assert_eq!((joints("iris"), joints("sclera"), joints("lashes")), (1, 1, 0));
     let iris = mesh(&tree, "iris");
@@ -315,7 +323,7 @@ fn upper_lashes_roll_with_the_lid_without_losing_thickness() {
 fn the_raised_liner_reaches_back_to_the_skin() {
     let tree = made();
     let data = super::data::data().expect("eyes");
-    let d = data.resolve(None).expect("default design");
+    let d = data.start(None).expect("default design");
     let lashes = mesh(&tree, "lashes");
     let columns = data.ribbon.samples;
     let rows = data.ribbon.rows.len();
@@ -330,7 +338,7 @@ fn the_raised_liner_reaches_back_to_the_skin() {
 
 #[test]
 fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
-    let tree = made();
+    let tree = moving_white();
     let mut white = mesh(&tree, "sclera").clone();
     let mut moved = white.positions.to_vec();
     moved[3][1] += 0.002;
@@ -349,6 +357,7 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":{"lid_radius":1.2,"iris_slope":[0,0]}})),
         &data().expect("design"),
+        false,
     )
     .expect("switch");
     assert_eq!(report.orphans(), 1);
@@ -357,6 +366,7 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":null})),
         &data().expect("design"),
+        false,
     )
     .expect("switch back");
     assert_eq!(report.orphans(), 0);

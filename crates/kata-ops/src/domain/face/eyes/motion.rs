@@ -184,6 +184,7 @@ pub(super) fn fit(
         let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
+        report.iris(&eye);
         for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
             let mut delta = vec![DVec3::ZERO; rest.len()];
             for &(v, angle) in &angles {
@@ -206,7 +207,7 @@ pub(super) fn yaw_controls(side: &str) -> [String; 2] {
 }
 
 fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
-    // Concentric artwork clears the white by rotation alone.
+    // Artwork over a fixed white turns rigidly about the eye joint.
     let Some(flatten) = eye.support.flatten() else { return };
     let n = mesh.positions.len();
     let range = side * n / 2..(side + 1) * n / 2;

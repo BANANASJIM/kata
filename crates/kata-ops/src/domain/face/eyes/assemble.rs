@@ -77,22 +77,49 @@ impl Face<'_> {
 }
 
 impl Eye<'_> {
-    fn wall_motion(&self, name: &str, xyz: &[DVec3], delta: &mut [[f32; 3]]) {
+    fn wall_motion(&self, xyz: &[DVec3], delta: &mut [[f32; 3]]) {
         let n = xyz.len() / 3;
         let inset = 1. - self.d.lid_inset as f32;
         for [x, y, _] in &mut delta[n..] {
             *x *= inset;
             *y *= inset;
         }
-        if self.d.lid_flare() > 0. && (name == "eye.blink" || name.strip_prefix("eye.blink.") == Some(self.o.side)) {
-            // At closure both returns must meet along their full depth.
-            // The corner still carries the unflared extrusion.
-            let straight = xyz[2 * n] - xyz[n];
-            for i in 2 * n..xyz.len() {
-                let fold = straight - (xyz[i] - xyz[i - n]);
-                delta[i][1] += fold.y as f32;
-                delta[i][2] += fold.z as f32;
+        if self.d.lid_flare() == 0. {
+            return;
+        }
+        // Measure closure per station from the rim motion, including custom
+        // expressions. The lower chain runs in reverse and can have a different
+        // number of samples. The two corners already have straight returns.
+        let outer = self.o.upper.len() - 1;
+        let straight = xyz[2 * n] - xyz[n];
+        let (rim, back) = delta.split_at_mut(2 * n);
+        let movement = |i: usize| DVec3::from(rim[i].map(f64::from));
+        for (i, row) in back.iter_mut().enumerate() {
+            if i == 0 || i == outer {
+                continue;
             }
+            let opposite = if i < outer {
+                n as f64 - i as f64 * (n - outer) as f64 / outer as f64
+            } else {
+                (n - i) as f64 * outer as f64 / (n - outer) as f64
+            };
+            let (a, b, t) = (
+                opposite.floor() as usize,
+                opposite.ceil() as usize % n,
+                opposite.fract(),
+            );
+            let gap = xyz[i] - xyz[a].lerp(xyz[b], t);
+            let change = movement(a).lerp(movement(b), t) - movement(i);
+            let closed = (change.dot(gap) / gap.length_squared().max(f64::EPSILON)).clamp(0., 1.);
+            let base = xyz[2 * n + i];
+            let unflared = xyz[n + i] + straight;
+            // Keep the original tuck in depth until the gap closes. Pitch and
+            // lower-lid lift can contribute to the same pose additively.
+            let mut target = unflared + DVec3::from(row.map(f64::from));
+            target.z += (base.z - unflared.z) * (1. - closed);
+            let flare = (base.y - unflared.y) * (1. - closed) / self.scale.y;
+            let tucked = self.tuck((target - self.center) / self.scale, flare);
+            *row = (self.center + self.scale * tucked - base).as_vec3().to_array();
         }
     }
 
@@ -145,8 +172,8 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
             source.follow(patch, start, &mut rows, lash);
             if role == "lid" && !eye.support.moving_white() {
-                for (&m, delta) in &mut rows.offsets {
-                    eye.wall_motion(&face.morphs[m].0, &patch.xyz, &mut delta[start..positions.len()]);
+                for delta in rows.offsets.values_mut() {
+                    eye.wall_motion(&patch.xyz, &mut delta[start..positions.len()]);
                 }
             }
         }
