@@ -210,3 +210,23 @@ def test_closed_containment_and_reach() -> None:
     assert near["excluded"] == 4
     assert near["worst"] is None
     assert back["below"] == 0
+
+
+def test_resampling_a_panel_cannot_move_a_hand_edit_onto_another_panel(tmp_path: Path) -> None:
+    vest = kata.surface_panels(sample(), "vest", joined())
+    part = vest.part("vest")
+    points = part.positions.copy()
+    points[9, 2] += 0.002
+    file = tmp_path / "vest.glb"
+    vest.with_part("vest", part.replace(positions=points)).save(file)
+    hand, _ = kata.load(file)
+    change = {"pattern": {"panels": {"a": {"columns": 4}}}}
+    step = "surface_panels#0"
+    dense = kata.revise(hand, "vest", step, change)
+    assert dense.receipt["orphans"] == 1
+    plain = kata.revise(vest, "vest", step, change)
+    np.testing.assert_array_equal(dense.part("vest").positions, plain.part("vest").positions)
+    dense.save(file)
+    restored = kata.revise(kata.load(file)[0], "vest", step, {"pattern": {"panels": {"a": {"columns": 2}}}})
+    assert restored.receipt["orphans"] == 0
+    np.testing.assert_array_equal(restored.part("vest").positions, points)
