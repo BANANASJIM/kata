@@ -146,6 +146,8 @@ pub(super) fn stamp(
         mesh.recipe.clone_from(&before.recipe);
         edit::checkpoint(&mut mesh.recipe, before);
         if let Some(scope) = scope {
+            // Install all retained outputs before any follower can read them.
+            step.order = Some(order);
             step.stash["blocked"] = json!(scope);
             step.output = Some(Arc::new(mesh.bare()));
             blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
