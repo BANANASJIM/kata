@@ -1,4 +1,5 @@
 //! Files of one session.
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::iter;
@@ -6,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Deserialize;
+use serde_json::Value;
 use tempfile::NamedTempFile;
 
 use crate::shot::Shot;
@@ -68,26 +70,26 @@ pub fn picture(session: &Path, png: &[u8]) -> io::Result<Option<String>> {
     image(session, png, "png").map(Some)
 }
 
-/// The fields Kata reads back from an event. A line of another shape is skipped.
+/// The fields Kata reads back from an event, of whatever shape, so an odd one hides nothing but itself.
 #[derive(Deserialize)]
 pub struct Event {
-    #[serde(rename = "type")]
-    pub kind: String,
+    #[serde(rename = "type", default)]
+    pub kind: Value,
     #[serde(default)]
-    pub time: u64,
+    pub time: Value,
     pub data: Data,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Data {
-    pub call: Option<u64>,
-    pub op: Option<String>,
-    pub model: Option<String>,
-    pub images: Vec<String>,
-    pub output: Option<String>,
-    pub unseen: bool,
-    pub dry: bool,
+    pub call: Value,
+    pub op: Value,
+    pub model: Value,
+    pub images: Value,
+    pub output: Value,
+    pub unseen: Value,
+    pub dry: Value,
 }
 
 /// Every whole event of one writer, read a line at a time since a record can be larger than memory.
@@ -105,6 +107,36 @@ pub fn events(writer: &Path) -> impl Iterator<Item = Event> + use<> {
                 return Some(event);
             }
         }
+    })
+}
+
+/// What came of a call, ranked by whether it made something rather than loaded it, then by time. Without a version the
+/// model went unseen.
+pub type Made = ((bool, u64), Option<String>);
+
+/// The newest of these is the model on screen. A trial never takes the screen, and a loaded file only until something is
+/// made.
+pub fn newer(newest: &mut Option<Made>, made: Made) {
+    if newest.as_ref().is_none_or(|(best, _)| made.0 >= *best) {
+        *newest = Some(made);
+    }
+}
+
+/// What came of a writer's event, given the calls it has loaded a file with so far.
+pub fn made(event: &Event, loads: &mut HashSet<u64>) -> Option<Made> {
+    let data = &event.data;
+    let call = data.call.as_u64();
+    if event.kind == "op.started" && data.op == "load" {
+        loads.extend(call);
+    }
+    let version = data.output.as_str();
+    let shown = data.dry != true && (version.is_some() || data.unseen == true);
+    shown.then(|| {
+        let loaded = call.is_some_and(|call| loads.contains(&call));
+        (
+            (!loaded, event.time.as_u64().unwrap_or(0)),
+            version.map(ToOwned::to_owned),
+        )
     })
 }
 

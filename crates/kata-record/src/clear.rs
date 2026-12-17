@@ -7,8 +7,9 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
+use serde_json::Value;
 
-use crate::store::{events, inside};
+use crate::store::{events, inside, made, newer};
 
 const CAP: u64 = 10 << 30;
 /// Clearing goes this far below the cap, or leaves this much to write when it cannot, so it is seldom due.
@@ -25,12 +26,22 @@ pub fn spend(root: &Path, bytes: u64) -> io::Result<bool> {
         .create(true)
         .truncate(false)
         .open(root.join("budget"))?;
-    file.lock()?;
+    // What goes uncounted while another process holds the lock is found when all is measured again.
+    if file.try_lock().is_err() {
+        return Ok(false);
+    }
+    let left = count(&mut file, bytes);
+    file.unlock()?;
+    Ok(left? == 0)
+}
+
+// Closing a file does not unlock it while a process forked meanwhile has it open. Locks are released by hand.
+fn count(file: &mut File, bytes: u64) -> io::Result<u64> {
     let mut text = String::new();
     file.read_to_string(&mut text)?;
-    let left = text.trim().parse::<u64>().unwrap_or(0).saturating_sub(bytes);
-    budget(&mut file, left)?;
-    Ok(left == 0)
+    let left = text.trim().parse::<u64>().unwrap_or(0).min(CAP).saturating_sub(bytes);
+    budget(file, left)?;
+    Ok(left)
 }
 
 fn budget(file: &mut File, left: u64) -> io::Result<()> {
@@ -57,9 +68,11 @@ pub fn begin(root: &Path) -> io::Result<()> {
         let file = File::options().write(true).open(root.join("budget"));
         let _ = file.and_then(|mut file| {
             file.lock()?;
-            budget(&mut file, left)
+            let written = budget(&mut file, left);
+            file.unlock()?;
+            written
         });
-        drop(lock);
+        let _ = lock.unlock();
     })?;
     Ok(())
 }
@@ -90,17 +103,21 @@ fn clear(root: &Path, cap: u64, slack: u64) -> io::Result<u64> {
     Ok(held)
 }
 
-/// What a timeline needs: the versions and images of notes, saved versions, and each writer's last result.
+/// What a timeline needs: the versions and images of notes, saved versions, and the newest model each writer showed,
+/// which a later note can still name.
 fn kept(session: &Path) -> HashSet<String> {
     let mut kept = HashSet::new();
     for writer in inside(&session.join("events")) {
-        let mut last = None;
+        let (mut newest, mut loads) = (None, HashSet::new());
         for event in events(&writer) {
-            kept.extend(event.data.model);
-            kept.extend(event.data.images);
-            last = event.data.output.or(last);
+            let images = event.data.images.as_array().into_iter().flatten();
+            let names = images.chain([&event.data.model]).filter_map(Value::as_str);
+            kept.extend(names.map(ToOwned::to_owned));
+            if let Some(made @ (_, Some(_))) = made(&event, &mut loads) {
+                newer(&mut newest, made);
+            }
         }
-        kept.extend(last);
+        kept.extend(newest.and_then(|(_, version)| version));
     }
     kept
 }
@@ -261,7 +278,7 @@ mod tests {
     fn clearing_keeps_what_notes_and_last_results_show() {
         let root = tempfile::tempdir().expect("a directory");
         let session = root.path().join("s");
-        let shots = [shot(0.1), shot(0.2), shot(0.3)];
+        let shots = [0.1, 0.2, 0.3, 0.4, 0.5].map(shot);
         for shot in &shots {
             model(&session, shot).expect("written");
         }
@@ -271,15 +288,18 @@ mod tests {
             json!({"type": "note", "time": 1, "data": {"text": "first", "model": shots[0].version}}),
             json!({"type": "op.ended", "time": 2, "data": {"call": 0, "output": shots[1].version}}),
             json!({"type": "op.ended", "time": 3, "data": {"call": 1, "output": shots[2].version}}),
+            json!({"type": "op.started", "time": 4, "data": {"call": 2, "op": "load"}}),
+            json!({"type": "op.ended", "time": 5, "data": {"call": 2, "output": shots[3].version}}),
+            json!({"type": "op.ended", "time": "odd", "data": {"call": [], "model": shots[4].version, "images": 7}}),
         ];
         let text = lines.map(|line| format!("{line}\n")).concat() + "{\"type\": \"no";
         let writer = session.join("events/w.jsonl");
         fs::write(&writer, text).expect("written");
-        assert_eq!(events(&writer).count(), 3);
+        assert_eq!(events(&writer).count(), 6);
         clear(root.path(), 0, 0).expect("cleared");
         let left = shots.each_ref().map(|shot| manifest(&session, &shot.version).exists());
-        assert_eq!(left, [true, false, true]);
-        assert_eq!(data(&session), 3);
+        assert_eq!(left, [true, false, true, false, true]);
+        assert_eq!(data(&session), 4);
     }
 
     #[test]
@@ -313,12 +333,24 @@ mod tests {
         other.lock().expect("locked");
         begin(root).expect("left to the other");
         assert!(spend(root, 1).expect("counted"));
-        drop(other);
+        other.unlock().expect("unlocked");
         begin(root).expect("begun");
         File::open(root.join("clearing"))
             .and_then(|file| file.lock())
             .expect("done");
         assert!(!spend(root, CAP - 1).expect("counted"));
         assert!(spend(root, 1).expect("counted"));
+    }
+
+    #[test]
+    fn the_budget_is_never_waited_for_nor_larger_than_the_cap() {
+        let root = tempfile::tempdir().expect("a directory");
+        let root = root.path();
+        fs::write(root.join("budget"), u64::MAX.to_string()).expect("written");
+        let other = File::open(root.join("budget")).expect("there");
+        other.lock().expect("locked");
+        assert!(!spend(root, CAP).expect("skipped"));
+        other.unlock().expect("unlocked");
+        assert!(spend(root, CAP).expect("counted"));
     }
 }

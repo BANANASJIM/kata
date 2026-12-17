@@ -11,16 +11,13 @@ use serde_json::{Value, json};
 use crate::place::Place;
 use crate::queue::{Message, Queue};
 use crate::shot::{self, Shot};
+use crate::store::{Made, newer};
 use crate::{Note, Outcome, clear, hash, store, tidy};
 
 /// Recent characters whose version is known, so an op's input costs nothing to name.
 const KNOWN: usize = 3;
 /// A file's time may lag behind the events in it by this many milliseconds.
 const LAG: u64 = 1000;
-
-/// What came of a call, ranked by whether it made something rather than loaded it, then by time. Without a version the
-/// model went unseen.
-type Made = ((bool, u64), Option<String>);
 
 struct Worker {
     place: Place,
@@ -29,13 +26,6 @@ struct Worker {
     newest: Option<Made>,
     known: VecDeque<(PartTree, String)>,
     warned: bool,
-}
-
-/// The newer of two results.
-fn newer(newest: &mut Option<Made>, made: Made) {
-    if newest.as_ref().is_none_or(|(best, _)| made.0 >= *best) {
-        *newest = Some(made);
-    }
 }
 
 impl Worker {
@@ -150,8 +140,7 @@ impl Worker {
         self.event("op.ended", time, &data);
     }
 
-    /// The model on screen when the note was written, from any process of the session. A trial never takes the screen,
-    /// and a loaded file only until something is made.
+    /// The model on screen when the note was written, from any process of the session.
     fn latest(&self) -> Option<String> {
         let others = store::inside(&self.place.session.join("events")).filter(|path| *path != self.writer);
         let mut others: Vec<_> = others
@@ -167,12 +156,8 @@ impl Worker {
                 break;
             }
             let mut loads = HashSet::new();
-            for store::Event { kind, time, data } in store::events(&writer) {
-                if kind == "op.started" && data.op.is_some_and(|op| op == "load") {
-                    loads.insert(data.call);
-                } else if !data.dry && (data.unseen || data.output.is_some()) {
-                    newer(&mut newest, ((!loads.contains(&data.call), time), data.output));
-                }
+            for made in store::events(&writer).filter_map(|event| store::made(&event, &mut loads)) {
+                newer(&mut newest, made);
             }
         }
         newest?.1
