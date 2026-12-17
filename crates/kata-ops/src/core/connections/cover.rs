@@ -1,5 +1,9 @@
 //! Project cover captures into the same support and point selections as other links.
-use super::COVER;
+use super::{
+    COVER,
+    frozen::Holds,
+    trace::{Sites, Trace},
+};
 use crate::{
     Error, input,
     recipe::{
@@ -14,16 +18,35 @@ use std::{
     sync::Arc,
 };
 
-fn sites(step: &Step) -> impl Iterator<Item = (&str, u64)> {
+fn sites(step: &Step) -> impl Iterator<Item = (&str, u64, &Value)> {
     step.stash["sites"].as_array().into_iter().flatten().filter_map(|s| {
         let i = usize::try_from(s["support"].as_u64()?).ok()?;
-        Some((step.stash["supports"][i].as_str()?, s["point_id"].as_u64()?))
+        Some((step.stash["supports"][i].as_str()?, s["point_id"].as_u64()?, s))
     })
 }
 
-pub fn list(path: &SemanticPath, mesh: &Mesh, key: &SemanticPath, details: bool, rows: &mut Vec<Value>) {
+pub fn paused_counts(step: &Step) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    if let Some(held) = step.stash["held"].as_object() {
+        for (name, _, _) in sites(step) {
+            if held.contains_key(name) {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+    }
+    counts
+}
+
+pub(super) fn list(
+    trace: &Trace<'_>,
+    path: &SemanticPath,
+    key: &SemanticPath,
+    selected: Option<&BTreeSet<u64>>,
+) -> Result<Vec<Value>, Error> {
+    let mesh = trace.mesh;
+    let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate().filter(|(_, s)| s.op == COVER) {
-        let mut groups: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+        let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
         for name in step.stash["supports"]
             .as_array()
             .into_iter()
@@ -37,18 +60,57 @@ pub fn list(path: &SemanticPath, mesh: &Mesh, key: &SemanticPath, details: bool,
         if groups.is_empty() {
             continue;
         }
-        for (name, id) in sites(step) {
-            if let Some(ids) = groups.get_mut(name) {
-                ids.push(id);
+        for (name, id, site) in sites(step) {
+            if let Some(group) = groups.get_mut(name)
+                && selected.is_none_or(|ids| ids.contains(&id))
+            {
+                group.push(site);
             }
         }
-        for (name, ids) in groups {
-            let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":ids.len(),"paused":step.stash["held"].get(name).is_some()});
-            if details {
-                row["point_ids"] = json!(ids);
+        let flags = trace.details.then(|| Flags::new(mesh, step)).transpose()?;
+        let holds = Holds::new(mesh, index)?;
+        for (name, group) in groups {
+            if group.is_empty() && selected.is_some() {
+                continue;
             }
+            let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
+            let ids = || group.iter().filter_map(|s| s["point_id"].as_u64());
+            holds.describe(&mut row, ids(), trace.details);
+            if let Some(flags) = &flags {
+                row["fixed"] = ids().filter(|id| flags.fixed.contains(id)).map(Value::from).collect();
+                row["suppressed"] = ids()
+                    .filter(|id| flags.suppressed.contains(id))
+                    .map(Value::from)
+                    .collect();
+            }
+            trace.describe(&mut row, Sites::Cover(&group))?;
             rows.push(row);
         }
+    }
+    Ok(rows)
+}
+
+struct Flags {
+    fixed: BTreeSet<u64>,
+    suppressed: BTreeSet<u64>,
+}
+
+impl Flags {
+    fn new(mesh: &Mesh, step: &Step) -> Result<Self, Error> {
+        let fixed = step.params["settings"]
+            .get("fixed")
+            .map(|v| crate::typed("fixed", v))
+            .transpose()?
+            .unwrap_or_default();
+        let suppressed = if let Some((_, link, adapter)) = super::binding(mesh)
+            && !replay::passes(step)
+            && !replay::passes(link)
+        {
+            (adapter.load)(&link.stash).map_err(input)?.active_ids()
+        } else {
+            BTreeSet::new()
+        };
+        Ok(Self { fixed, suppressed })
     }
 }
 
@@ -65,7 +127,7 @@ pub fn hold(
     let after = replay::rewind(tree, path, index + 1, &mut report)?;
     let rows = rows_by_id(&before);
     let mut offsets = BTreeMap::new();
-    for (_, id) in sites(step).filter(|(name, _)| *name == removed.as_str()) {
+    for (_, id, _) in sites(step).filter(|(name, ..)| *name == removed.as_str()) {
         if let Some(&row) = rows.get(&id).and_then(|v| v.first()) {
             offsets.insert(
                 id,
@@ -78,7 +140,7 @@ pub fn hold(
 }
 
 pub fn ids(step: &Step) -> BTreeSet<u64> {
-    sites(step).map(|(_, id)| id).collect()
+    sites(step).map(|(_, id, _)| id).collect()
 }
 
 #[derive(serde::Deserialize)]
@@ -102,8 +164,8 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
         .as_array()
         .and_then(|a| a.iter().position(|v| v == cover.as_str()))
         .ok_or_else(|| input(format!("unknown cover support {cover}")))?;
-    let mut before = Vec::new();
-    list(path, &tree.parts[path], path, false, &mut before);
+    let summary = |state| list(&Trace::new(state, path, false), path, path, None);
+    let before = summary(tree)?;
     match (paused, support) {
         (Some(true), None) => {
             if s.stash["held"].get(&cover).is_none() {
@@ -131,8 +193,7 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
     }
     let mut report = Replayed::default();
     let value = replay::replay(tree, path, index, &steps, &mut report)?;
-    let mut after = Vec::new();
-    list(path, &value.parts[path], path, false, &mut after);
+    let after = summary(&value)?;
     let mut receipt = crate::Receipt::new(super::EDIT.name, tree, &value)
         .with("was", before)
         .with("now", after);

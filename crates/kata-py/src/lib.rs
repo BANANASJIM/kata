@@ -720,12 +720,15 @@ impl Character {
         .map_err(error)
     }
 
-    fn without_part(&self, path: &str) -> PyResult<Self> {
-        record::made_by("without_part", &self.0, json!({"path": path}), Some(path), || {
+    fn without_part(&self, py: Python<'_>, path: &str) -> PyResult<Self> {
+        let made = record::made_by("without_part", &self.0, json!({"path": path}), Some(path), || {
             kata_ops::without_part(&self.0, path)
         })
-        .map(Self)
-        .map_err(error)
+        .map_err(error)?;
+        for note in kata_ops::removal_warnings(&self.0, &made, path) {
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &CString::new(note)?, 1)?;
+        }
+        Ok(Self(made))
     }
 
     #[pyo3(signature = (skeleton, parts=None))]

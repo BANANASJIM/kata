@@ -100,10 +100,7 @@ impl Sample {
     }
 
     pub(crate) fn position(&self, support: &Mesh, keys: &[u64]) -> Result<[[f32; 3]; 3], String> {
-        if corners(support, keys, self.anchor)? != self.keys {
-            return Err(format!("attachment face {} changed topology", self.anchor.face));
-        }
-        surface::frame(support, self.anchor)?;
+        crate::pin::captured_frame(support, keys, self.anchor, self.keys)?;
         Ok(triangle(support, self.anchor))
     }
 

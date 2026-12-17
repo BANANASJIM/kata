@@ -103,18 +103,7 @@ pub fn run_link(
     let mut covered = solve(sr)(tree, path, surface)?;
     let adapter = lr.connections.ok_or_else(|| input("expected one explicit binding"))?;
     let saved = (adapter.load)(&link.stash).map_err(input)?;
-    let explicit: BTreeSet<_> = saved
-        .list(true)
-        .iter()
-        .filter(|r| r["paused"] == false)
-        .flat_map(|r| {
-            r["point_ids"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(serde_json::Value::as_u64)
-        })
-        .collect();
+    let explicit = saved.active_ids();
     let sites = cover::ids(surface);
     let remaining: BTreeSet<_> = sites.difference(&explicit).copied().collect();
     let keys = mesh.point_keys();

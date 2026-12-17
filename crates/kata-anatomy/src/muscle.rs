@@ -3,15 +3,17 @@ mod attachment;
 pub mod connections;
 pub mod follow;
 mod profile;
+mod sections;
 use crate::structure::{spread, volume};
 pub use attachment::Binding;
 use attachment::Motion;
-use glam::{DMat3, DVec3, Vec3};
+use glam::{DMat3, DVec2, DVec3, Vec3};
 use kata_connections::{Contour, Field, Placement, components};
 use kata_kernel::field::{displace_mesh, geodesic};
 use kata_lib::mesh::position_remap;
 use kata_model::Mesh;
 pub use profile::Profile;
+use sections::Sections;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,6 +37,8 @@ pub struct Shape {
     depth_scale: f64,
     #[serde(default)]
     guide_m: [f64; 3],
+    #[serde(default)]
+    sections: Sections,
 }
 
 // Intrinsic distances keep the profile locked at both broad attachments, including on a bent muscle.
@@ -103,7 +107,7 @@ struct Taper {
 impl Shape {
     #[must_use]
     pub fn defaults() -> Value {
-        json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default()})
+        json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default(),"sections":Sections::default()})
     }
 
     pub fn edit(
@@ -122,6 +126,7 @@ impl Shape {
     fn taper(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<Taper, String> {
         let width = self.width_scale;
         let depth = self.depth_scale;
+        self.sections.check()?;
         check_rest(mesh, width, depth)?;
         let twins = position_remap(&mesh.positions);
         let rows = |region: &Region| {
@@ -159,7 +164,9 @@ impl Shape {
                 let edit = DVec3::from(self.guide_m)
                     + across * (width - 1.) * across.dot(radial)
                     + normal * (depth - 1.) * normal.dot(radial);
-                bell(t) * edit
+                let section = DVec2::new(across.dot(radial), normal.dot(radial))
+                    * DVec2::ONE.lerp(DVec2::new(width, depth), bell(t));
+                bell(t) * edit + self.sections.shift(t, [across, normal], section)
             })
             .collect();
         Ok(Taper {
@@ -254,11 +261,14 @@ impl Shape {
         } else {
             None
         };
-        let notes = json!({
+        let mut notes = json!({
             "origin":end(&self.origin,&a), "insertion":end(&self.insertion,&b),
             "width_scale":self.width_scale,"depth_scale":self.depth_scale,"guide_m":self.guide_m,
             "width_axis":across.to_array(), "depth_axis":normal.to_array(),
             "volume_ratio":volume_ratio,"peak_move_m":shifts.iter().map(|d|d.length()).fold(0_f32,f32::max)});
+        if !self.sections.is_empty() {
+            notes["sections"] = json!(self.sections);
+        }
         Ok((out, notes))
     }
 }
