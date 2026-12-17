@@ -363,6 +363,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     };
     let dimensions = request.design.as_ref().filter(|_| !local);
     let (rigged, mut report) = setup::install(&work, face_path, dimensions, data, fixed)?;
+    let original = tree;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
@@ -420,7 +421,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         }
         work = insert_part(work, path.clone(), mesh)?;
         if role == "brow" && !existing_brow {
-            binding::brows(&mut work, &path, data, &mut report, &face_key);
+            binding::brows(&mut work, &path, data, &mut report, (original, &face_key));
         }
         binding::layer(&mut work, &path, &face_key);
         made.push(path);

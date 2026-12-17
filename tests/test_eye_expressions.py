@@ -343,3 +343,41 @@ def test_brows_added_last_complete_only_standard_mixes() -> None:
     assert not any(b["morph"].startswith("brow.") for b in edited.mapping["expressions"]["happy"])
     assert edited.mapping["expressions"]["sad"] == []
     assert any("happy" in w for w in edited.receipt["warnings"])
+
+
+@pytest.mark.parametrize("after_eyes", [False, True])
+def test_a_mouth_motion_on_the_face_leaves_room_for_eyes_and_brows(*, after_eyes: bool) -> None:
+    head = kata.head_surface(kata.Character(), FACE).value
+    if after_eyes:
+        head = kata.eye_layers(head, groups=["socket", "optics", "ink"]).value
+    face = head.part(FACE)
+    name = "mouth.open_smile"
+    mouth = {"part": FACE, "morph": name, "weight": 0.75}
+    head = head.with_part(FACE, face.replace(morphs={**face.morphs, name: kata.Morph(np.zeros_like(face.positions))}))
+    mapping = head.mapping
+    entries = mapping.setdefault("expressions", {})
+    entries[name] = [mouth]
+    entries.setdefault("happy", []).append(mouth)
+    result = kata.eye_layers(head.with_mapping(mapping), groups=["brows"] if after_eyes else None)
+    happy = result.mapping["expressions"]["happy"]
+    assert happy.count(mouth) == 1
+    assert {b["morph"] for b in happy if b["part"] == FACE} == {name, "eye.smile.L", "eye.smile.R"}
+    assert any(b["morph"].startswith("brow.") for b in happy)
+    assert not any("happy" in w for w in result.receipt.warnings)
+
+
+@pytest.mark.parametrize(("key", "mix"), [("eye.smile", "happy"), ("eye.half", "relaxed")])
+def test_a_new_mix_using_an_authored_control_still_gets_brows(key: str, mix: str) -> None:
+    head = kata.head_surface(kata.Character(), FACE).value
+    face = head.part(FACE)
+    head = head.with_part(
+        FACE, face.replace(morphs={**face.morphs, "custom": kata.Morph(np.zeros_like(face.positions))})
+    )
+    mapping = head.mapping
+    custom = {"part": FACE, "morph": "custom", "weight": 0.75}
+    mapping.setdefault("expressions", {})[key] = [custom]
+    result = kata.eye_layers(head.with_mapping(mapping))
+    binds = result.mapping["expressions"][mix]
+    assert custom in binds
+    assert any(b["morph"].startswith("brow.") for b in binds)
+    assert not any(mix in w for w in result.receipt.warnings)
