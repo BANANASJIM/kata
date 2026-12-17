@@ -4,7 +4,7 @@ use super::data::{Data, Design};
 use super::math::lstsq;
 use super::opening::Opening;
 use super::patch::{Follow, Patch, strip};
-use super::support::Support;
+use super::support::{Clearance, Support};
 
 /// One eye in an outward, up, forward frame, in opening widths about the opening's box center.
 pub(super) struct Eye<'a> {
@@ -17,6 +17,7 @@ pub(super) struct Eye<'a> {
     skin: Vec<[DVec3; 3]>,
     pub slope: DVec2,
     pub support: Support,
+    pub clearance: Clearance,
 }
 
 pub(super) fn surface_plane(rim: &[DVec3]) -> (f64, DVec2) {
@@ -46,6 +47,7 @@ impl<'a> Eye<'a> {
         let (offset, slope) = surface_plane(&local_rim);
         let mut support = Support::fit(&local_rim, o, d, offset, slope);
         let mut skin = Vec::new();
+        let mut clearance = Clearance::default();
         if let Some((mesh, rig)) = face {
             let local: Vec<bool> = xyz.iter().map(|p| p.abs().max_element() < 1.).collect();
             let triangles = mesh.indices.iter().filter(|tri| tri.iter().any(|&v| local[v as usize]));
@@ -61,7 +63,7 @@ impl<'a> Eye<'a> {
                         })
                     })
                     .collect();
-                support.cover(t, rig, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
+                clearance = support.cover(t, rig, d, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
             }
         }
         Self {
@@ -74,6 +76,7 @@ impl<'a> Eye<'a> {
             skin,
             slope,
             support,
+            clearance,
         }
     }
 

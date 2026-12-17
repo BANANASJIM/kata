@@ -127,7 +127,7 @@ pub(super) fn fit(
     d: &Design,
     data: &Data,
     drivers: &BTreeMap<String, String>,
-) -> Result<(), Error> {
+) -> Result<super::FitReport, Error> {
     let rest: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let mut positions = rest.clone();
     let mut fields = Vec::new();
@@ -179,9 +179,11 @@ pub(super) fn fit(
     // computing lid follow, which also depends on the final pivot depth.
     let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
     install(mesh, blink, delta);
+    let mut report = super::FitReport::default();
     for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
         let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
         eye.support.check(&eye.rim(), d)?;
+        report.setback(&eye);
         for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
             let mut delta = vec![DVec3::ZERO; rest.len()];
             for &(v, angle) in &angles {
@@ -196,7 +198,7 @@ pub(super) fn fit(
     for (name, delta) in morphs {
         install(mesh, name, delta);
     }
-    Ok(())
+    Ok(report)
 }
 
 pub(super) fn yaw_controls(side: &str) -> [String; 2] {

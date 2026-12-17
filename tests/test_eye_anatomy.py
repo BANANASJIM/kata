@@ -323,3 +323,48 @@ def test_rig_changes_on_a_single_layer_name_the_shared_op() -> None:
             kata.eye_layers(base, groups=["socket"], design=change)
         with pytest.raises(ValueError, match="eye_rig"):
             kata.revise(base, "eye.lid", "eye_layers#0", {"design": change})
+
+
+def test_skin_setback_reports_the_extra_shift_per_eye_on_build_and_replay() -> None:
+    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    head = kata.head_surface(kata.Character(), FACE)
+    plain = kata.eye_layers(head, groups=["socket", "optics"], design=design)
+    assert not plain.receipt["warnings"]
+    flat = kata.eye_layers(head, groups=["socket", "optics"], design={**design, "corner_recess": 0})
+    rig = kata.eye_rig(plain, design={"corner_recess": 0})
+    wider = kata.revise(rig, FACE, "head_surface#0", {"design": {"controls": {"eye.width": 44}}})
+    for model in (flat, rig, wider):
+        # A deeper white clears the same skin without changing the rim or the iris design.
+        clear = kata.eye_rig(model, design={"sclera_depth": 0.25})
+        assert not clear.receipt["warnings"]
+        np.testing.assert_array_equal(clear.part(FACE).positions, model.part(FACE).positions)
+        delta = (clear.part("eye.iris").positions - model.part("eye.iris").positions).reshape(2, -1, 3)
+        warnings = [w for w in model.receipt["warnings"] if "skin clearance" in w]
+        assert len(warnings) == 2
+        for side, movement in zip("LR", delta, strict=True):
+            name = f"eye.{side} skin setback"
+            [effect] = [row for row in model.receipt["effects"] if row["name"] == name]
+            assert effect["unit"] == "mm"
+            mm = effect["actual"]
+            assert mm > 0
+            np.testing.assert_allclose(movement[:, 2] * 1000, mm, atol=1e-4)
+            assert any(f"eye.{side}" in w and f"{mm:.3f} mm" in w for w in warnings)
+
+
+def test_local_white_reports_missing_clearance_without_moving_the_shared_eye() -> None:
+    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    head = kata.head_surface(kata.Character(), FACE)
+    base = kata.eye_layers(head, groups=["socket", "optics"], design=design)
+    shallow = {"sclera_depth": 0.0}
+    shared = kata.eye_rig(base, design=shallow)
+    local = kata.eye_layers(base, groups=["socket"], design=shallow)
+    revised = kata.revise(base, "eye.sclera", "eye_layers#0", {"design": shallow})
+    for model in (local, revised):
+        np.testing.assert_array_equal(model.part("eye.iris").positions, base.part("eye.iris").positions)
+        assert any("eye_rig" in w for w in model.receipt["warnings"])
+        for side in "LR":
+            name = f"eye.{side} skin clearance shortfall"
+            [check] = [row for row in model.receipt["checks"] if row["name"] == name]
+            [effect] = [row for row in shared.receipt["effects"] if row["name"] == f"eye.{side} skin setback"]
+            assert check["status"] == "fail"
+            assert check["actual"] == pytest.approx(effect["actual"], abs=1e-4)

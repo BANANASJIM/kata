@@ -36,8 +36,9 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut mesh = tree.parts[path].clone();
     let openings = opening::openings(&mesh)?;
     let drivers = rim::drivers(&mesh, &openings)?;
-    motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
-    let notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
+    let report = motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
+    let mut notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
+    report.annotate(&mut notes);
     Ok(Ran {
         mesh,
         notes,

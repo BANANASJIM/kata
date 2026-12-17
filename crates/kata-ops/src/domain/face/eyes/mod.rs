@@ -122,6 +122,7 @@ fn design_defaults() -> Value {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Request {
+    path: Option<String>,
     prefix: Option<String>,
     face: Option<String>,
     design: Option<Value>,
@@ -132,6 +133,7 @@ struct Request {
 impl Request {
     fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
+            path: None,
             prefix: args.str_opt("prefix")?.map(str::to_owned),
             face: args.str_opt("face")?.map(str::to_owned),
             design: args.json_opt("design")?,
@@ -210,7 +212,50 @@ fn selected<'a>(data: &'a Data, request: &Request) -> Result<(BTreeSet<String>, 
     Ok((groups, roles))
 }
 
-fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed), Error> {
+#[derive(Debug, Default)]
+struct FitReport {
+    readings: crate::receipt::Readings,
+    warnings: Vec<String>,
+}
+
+impl FitReport {
+    fn setback(&mut self, eye: &frame::Eye<'_>) {
+        let side = eye.o.side;
+        let mm = eye.clearance.setback * eye.o.width * f64::from(kata_model::MM_PER_M);
+        if mm > 0. {
+            self.readings.effect(&format!("eye.{side} skin setback"), 0, mm, "mm");
+            self.warnings.push(format!(
+                "eye.{side} white and optics moved back {mm:.3} mm for skin clearance. Check the depth in profile."
+            ));
+        }
+    }
+
+    fn socket(&mut self, eye: &frame::Eye<'_>) {
+        let side = eye.o.side;
+        let mm = eye.clearance.shortfall * eye.o.width * f64::from(kata_model::MM_PER_M);
+        if mm > 0. {
+            self.readings.check(
+                &format!("eye.{side} skin clearance shortfall"),
+                crate::receipt::Status::Fail,
+                0,
+                mm,
+                "mm",
+            );
+            self.warnings.push(format!(
+                "eye.{side} local white lacks {mm:.3} mm of skin clearance. Set sclera_depth, sclera_flare or lid_depth with eye_rig to refit the support."
+            ));
+        }
+    }
+
+    fn annotate(self, notes: &mut Value) {
+        if !self.readings.is_empty() {
+            notes["readings"] = json!(self.readings);
+            notes["warnings"] = json!(self.warnings);
+        }
+    }
+}
+
+fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed, FitReport), Error> {
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
     let (groups, roles) = selected(data, request)?;
@@ -234,8 +279,16 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         .iter()
         .map(|o| frame::Eye::new(&positions, Some((face, &shared)), o, &design, data))
         .collect();
+    let mut fit = FitReport::default();
     for eye in &frames {
         eye.support.check(&eye.rim(), &design)?;
+        // Replay reports the shared fit once on the rig, not once per layer.
+        if request.path.is_none() && report.rebuilt.is_empty() {
+            fit.setback(eye);
+        }
+        if roles.contains("sclera") && request.path.as_ref().is_none_or(|path| path.ends_with(".sclera")) {
+            fit.socket(eye);
+        }
     }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
@@ -292,6 +345,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         work,
         json!({"resolved": resolved, "parts": made,"curves":rim::describe(face,&openings),"bound_rims":rim::drivers(face,&openings)?}),
         report,
+        fit,
     ))
 }
 
@@ -317,7 +371,7 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let request = Request::read(args)?;
     let data = data()?;
-    let (edited, info, report) = generate(tree, &request, &data)?;
+    let (edited, info, report, fit) = generate(tree, &request, &data)?;
     let given = json!({"design": request.design.as_ref().unwrap_or(&Value::Null)});
     let mut receipt = Receipt::new(SPEC.name, tree, &edited)
         .with("parts", &info["parts"])
@@ -325,6 +379,9 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
         .with("curves", &info["curves"])
         .with("bound_rims", &info["bound_rims"]);
     report.annotate(&mut receipt);
+    receipt.readings.effects.extend(fit.readings.effects);
+    receipt.readings.checks.extend(fit.readings.checks);
+    receipt.warnings.extend(fit.warnings);
     warn_unused(&data, &mut receipt, &given["design"], &info["resolved"]["design"]);
     flatten(
         "design",
@@ -350,13 +407,15 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
     {
         local::replay(patch, &rig["design"]);
     }
-    let (edited, _, _) = generate(tree, &request, &data)?;
+    let (edited, _, _, fit) = generate(tree, &request, &data)?;
     let mesh: Mesh = edited
         .parts
         .get(path)
         .cloned()
         .ok_or_else(|| input(format!("{} made no part {path}", SPEC.name)))?;
-    Ok(Ran::from(mesh))
+    let mut ran = Ran::from(mesh);
+    fit.annotate(&mut ran.notes);
+    Ok(ran)
 }
 
 fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {

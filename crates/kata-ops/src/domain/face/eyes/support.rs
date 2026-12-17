@@ -71,6 +71,12 @@ enum Shape {
     Globe { radius: f64, flatten: f64 },
 }
 
+#[derive(Default)]
+pub(super) struct Clearance {
+    pub setback: f64,
+    pub shortfall: f64,
+}
+
 pub(super) struct Support {
     shape: Shape,
     pub pivot: DVec3,
@@ -122,24 +128,37 @@ impl Support {
 
     // Keep a lip's depth of skin over the white beyond the opening, both
     // open and shut. Translate the nested surfaces together, preserving radii.
-    pub fn cover(&mut self, t: &Data, d: &Design, skin: impl Fn(DVec2) -> [f64; 2]) {
-        let Shape::Cap(cap) = &mut self.shape else { return };
-        let axes = white_axes(t, d);
-        let shift = disk_points(t.disk.iris[0], t.socket.rows)
-            .map(|p| {
-                let xy = p * axes;
-                let z = cap.front(xy, d.sclera_depth) + d.lid_depth;
-                skin(xy)
-                    .into_iter()
-                    .filter(|s| s.is_finite())
-                    .map(|s| z - s)
-                    .fold(0., f64::max)
-            })
-            .fold(0., f64::max);
-        cap.center.z -= shift;
-        if d.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
-            self.pivot.z -= shift;
+    pub fn cover(&mut self, t: &Data, rig: &Design, local: &Design, skin: impl Fn(DVec2) -> [f64; 2]) -> Clearance {
+        let Shape::Cap(cap) = &mut self.shape else {
+            return Clearance::default();
+        };
+        let required = |d: &Design| {
+            let axes = white_axes(t, d);
+            disk_points(t.disk.iris[0], t.socket.rows)
+                .map(|p| {
+                    let xy = p * axes;
+                    let z = cap.front(xy, d.sclera_depth) + d.lid_depth;
+                    skin(xy)
+                        .into_iter()
+                        .filter(|s| s.is_finite())
+                        .map(|s| z - s)
+                        .fold(0., f64::max)
+                })
+                .fold(0., f64::max)
+        };
+        let setback = required(rig);
+        // A socket override cannot move the other groups or their pivot.
+        let profile = |d: &Design| (d.sclera_flare, d.sclera_depth, d.lid_depth);
+        let shortfall = if profile(local) == profile(rig) {
+            0.
+        } else {
+            (required(local) - setback).max(0.)
+        };
+        cap.center.z -= setback;
+        if rig.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
+            self.pivot.z -= setback;
         }
+        Clearance { setback, shortfall }
     }
 
     pub fn check(&self, rim: &[DVec3], d: &Design) -> Result<(), Error> {

@@ -200,7 +200,7 @@ fn groups_rewrite_only_their_layers_and_drop_what_the_design_no_longer_makes() {
         design: Some(json!({"glints": [], "iris_width": 0.5})),
         ..Request::default()
     };
-    let (next, _, _) = generate(&tree, &request, &data().expect("design")).expect("optics");
+    let (next, _, _, _) = generate(&tree, &request, &data().expect("design")).expect("optics");
     assert!(!next.parts.contains_key(&path("eye.highlight")));
     assert_eq!(mesh(&next, "sclera"), mesh(&tree, "sclera"));
     assert_ne!(mesh(&next, "iris").positions, mesh(&tree, "iris").positions);
