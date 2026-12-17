@@ -99,6 +99,18 @@ def test_structural_errors_say_what_is_valid(
         call(character)
 
 
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_vertex_names_the_coordinate(value: float) -> None:
+    positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+    part = kata.Part(positions, [[0, 1, 2]])
+    bad = part.positions.copy()
+    bad[1, 2] = value
+    with pytest.raises(ValueError, match=r"positions\[1\]\[2\].*finite"):
+        part.replace(positions=bad)
+    with pytest.raises(ValueError, match=r"morphs.bend.positions\[1\]\[2\].*finite"):
+        kata.Part(positions, part.indices, morphs={"bend": kata.Morph(bad)})
+
+
 def test_cli_refuses_two_stdins_and_formatted_pipes(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     def run(*args: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run([binary, *args], input=b"", capture_output=True, check=False, cwd=tmp_path)  # noqa: S603
