@@ -141,7 +141,23 @@ pub fn run_cover(args: &Args<'_>) -> Result<Out, Error> {
     }
     let raw: Value = args.json("settings")?;
     let settings: Settings = typed("settings", &raw)?;
-    let binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
+    let mut binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
+    let index = crate::core::connections::origin(&mesh.recipe, mesh.recipe.len());
+    if index < mesh.recipe.len() {
+        use crate::recipe::replay::{Replayed, rewind};
+        let mut report = Replayed::default();
+        let start = rewind(tree, &key, index, &mut report)?;
+        let placed = rewind(tree, &key, index + 1, &mut report)?;
+        binding.origin = Some(
+            start
+                .point_keys()
+                .iter()
+                .zip(start.positions.iter().zip(placed.positions.iter()))
+                .filter(|(_, (a, b))| glam::Vec3::from(**a) != glam::Vec3::from(**b))
+                .map(|(&id, (&a, &b))| (id, (glam::Vec3::from(b) - glam::Vec3::from(a)).to_array()))
+                .collect(),
+        );
+    }
     let mut step = Step::new(SPEC.name, json!({"settings":raw}));
     step.stash = json!(binding);
     crate::recipe::append_reported(tree, &key, SPEC.name, step, "cover")

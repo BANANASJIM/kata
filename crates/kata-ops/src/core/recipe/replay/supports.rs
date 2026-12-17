@@ -6,7 +6,7 @@ use kata_model::{PartTree, SemanticPath, Step};
 use std::collections::BTreeSet;
 
 pub(super) fn inputs(step: &Step) -> Vec<SemanticPath> {
-    if step.stash.get("transform").is_some() {
+    if super::timeline::order(step).is_some() {
         Vec::new()
     } else {
         reads(step)
@@ -17,6 +17,21 @@ pub fn schedule(
     tree: &PartTree,
     changed: BTreeSet<SemanticPath>,
     members: Option<&Members>,
+) -> Result<Vec<(SemanticPath, usize)>, Error> {
+    plan(tree, changed, members, |_| true)
+}
+
+/// Layout members read the driver's parameters. Moving its geometry
+/// does not change those parameters.
+pub(super) fn motion(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Result<Vec<(SemanticPath, usize)>, Error> {
+    plan(tree, changed, None, |s| !super::members::is_layout(s))
+}
+
+fn plan(
+    tree: &PartTree,
+    changed: BTreeSet<SemanticPath>,
+    members: Option<&Members>,
+    include: impl Fn(&Step) -> bool,
 ) -> Result<Vec<(SemanticPath, usize)>, Error> {
     let scoped = members.map(|group| (group, changed.clone()));
     let affected = |path: &SemanticPath, step: &Step, read: &SemanticPath| {
@@ -30,9 +45,10 @@ pub fn schedule(
     };
     let first = |tree: &PartTree, path: &SemanticPath, changed: &BTreeSet<SemanticPath>| {
         tree.parts[path].recipe.iter().position(|step| {
-            inputs(step)
-                .iter()
-                .any(|read| changed.contains(read) && affected(path, step, read))
+            include(step)
+                && inputs(step)
+                    .iter()
+                    .any(|read| changed.contains(read) && affected(path, step, read))
         })
     };
     let mut reached = changed.clone();

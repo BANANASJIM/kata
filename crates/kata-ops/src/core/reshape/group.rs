@@ -52,10 +52,6 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
     if paths.len() < 2 || paths.iter().any(|p| layer::active(&tree.parts[p]).is_some()) {
         return Ok(false);
     }
-    let mut refs = Vec::new();
-    for t in &field.terms {
-        t.collect_parts(&mut refs);
-    }
     let order = replay::ordered(tree, tree.parts.keys().cloned().collect())?;
     let driver = order.iter().find(|p| paths.contains(*p)).expect("nonempty selection");
     let group = replay::timeline::next(tree);
@@ -67,13 +63,11 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
         if path == driver {
             step.params = record::params(request, set, None);
             step.stash["members"] = json!(paths);
-            step.stash["local"] = json!(refs.contains(path));
             replay::timeline::resolve(tree, &mut step)?;
         } else {
             step.reads.push(driver.clone());
         }
         step.stash["transform"] = json!(group);
-        step.stash["order"] = json!(group);
         step.stash["part"] = json!(path);
         step.before = Some(Arc::new(before.bare()));
         mesh.recipe.clone_from(&before.recipe);
@@ -167,11 +161,5 @@ pub fn revised(prior: &Step, next: &mut Step, freeze: Option<&kata_model::Freeze
     if field.fixed.iter().any(|p| !members.contains(p)) {
         return Err(input("fixed must name members of this step"));
     }
-    let mut refs = Vec::new();
-    for term in &field.terms {
-        term.collect_parts(&mut refs);
-    }
-    let owner: SemanticPath = crate::typed("driver", &prior.stash["part"])?;
-    next.stash["local"] = json!(refs.contains(&owner));
     Ok(())
 }

@@ -354,6 +354,7 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
         mark_edited(&mut mesh);
     } else if let Some(old) = tree.parts.get(&path) {
         invalidate(old, &mut mesh);
+        crate::recipe::replay::timeline::hand(tree, old, &mut mesh);
     }
     let changed = tree.parts.get(&path) != Some(&mesh);
     let mut result = tree.clone();

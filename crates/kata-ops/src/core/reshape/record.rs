@@ -127,7 +127,7 @@ pub(super) fn stamp(
     edited: &mut PartTree,
     request: &Request,
     set: &ControlSet,
-) -> BTreeMap<String, String> {
+) -> Result<BTreeMap<String, String>, Error> {
     let paths = affected(tree, edited);
     let scope = coupled(tree, edited, &paths, request);
     let mut blocked = BTreeMap::new();
@@ -150,25 +150,27 @@ pub(super) fn stamp(
             blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
         } else {
             step.stash = json!({"topology": fields::topology(before), "part": path});
-            if request
-                .field
-                .is_some_and(|field| field.joints.as_ref().is_some_and(Vec::is_empty))
-                || request.displacements.is_some()
-            {
+            if request.field.is_some() || request.displacements.is_some() {
                 step.stash["order"] = json!(crate::recipe::replay::timeline::next(tree));
+                if request.field.is_some() {
+                    crate::recipe::replay::timeline::resolve(tree, &mut step)?;
+                }
             }
             step.before = Some(Arc::new(before.bare()));
         }
         mesh.recipe.push(Arc::new(step));
     }
-    blocked
+    Ok(blocked)
 }
 
 fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     if step.stash.get("transform").is_some() {
         return super::group::run(tree, path, step);
     }
-    let args: Inputs = typed("deform", &step.params)?;
+    let mut args: Inputs = typed("deform", &step.params)?;
+    if let Some(raw) = step.stash.get("resolved") {
+        args.field = Some(typed("field", raw)?);
+    }
     let request = Request {
         field: args.field.as_ref(),
         controls: args.controls.as_ref(),

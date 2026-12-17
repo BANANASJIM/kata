@@ -285,7 +285,12 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         step.stash["params_unverified"] = json!(true);
     }
     let mut report = Replayed::default();
-    let mut work = tree.clone();
+    // A mapped sample replaces the input at the start of the recipe.
+    let (mut work, stages) = if let Some(start) = replay::timeline::first(tree).filter(|_| ids.is_some()) {
+        replay::timeline::Stages::take(tree, start)?
+    } else {
+        (tree.clone(), replay::timeline::Stages::default())
+    };
     let unmapped = replace && ids.is_none();
     let (tail, refreshed, replaced_placement) = if replace {
         let steps = replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?;
@@ -302,6 +307,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     value = replay::extend(value, &path, &tail, &mut report)?;
     expressions(&mut value, &path, prior);
     let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     if refreshed {
