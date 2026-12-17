@@ -261,8 +261,7 @@ trial = kata.deform(ch, field, dry_run="exact")
 print(trial.receipt["selection"])
 large = kata.deform(ch, field)
 group = large.receipt["selection"]
-smaller = kata.revise(large, group["driver"], group["step"],
-                      {"field": {"terms": [dict(term, scale=[0.1, 0.1, 0.1])]}})
+smaller = kata.revise(large, group["driver"], group["step"], {"field": {"terms": [dict(term, scale=[0.1, 0.1, 0.1])]}})
 ```
 
 On the CLI, use `kata deform run in.glb out.glb --field=field.json --dry_run=exact` for the receipt alone. The output path stays untouched.
