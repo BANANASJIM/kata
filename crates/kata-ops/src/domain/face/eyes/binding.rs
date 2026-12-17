@@ -27,18 +27,14 @@ fn eye(path: &SemanticPath, key: &str, weight: f32, data: &Data) -> Vec<MorphBin
     }
 }
 
-fn mouth_component(tree: &PartTree, key: &str, bind: &MorphBind) -> bool {
-    let Some(recipe) = standard().expressions.compounds.get(key) else {
-        return false;
-    };
-    recipe.keys().filter(|k| k.starts_with("mouth.")).any(|k| {
-        bind.morph == *k
-            || tree
-                .mapping
-                .expressions
-                .get(k)
-                .is_some_and(|targets| targets.iter().any(|b| b.part == bind.part && b.morph == bind.morph))
-    })
+fn mouth_component(key: &str, bind: &MorphBind) -> bool {
+    // A custom morph shared with a mouth control can already move the entire face.
+    bind.morph.starts_with("mouth.")
+        && standard()
+            .expressions
+            .compounds
+            .get(key)
+            .is_some_and(|recipe| recipe.contains_key(&bind.morph))
 }
 
 // Other parts can already answer the name, especially after replacing a head.
@@ -49,7 +45,7 @@ fn accepts(tree: &PartTree, path: &SemanticPath, key: &str, mix: &[MorphBind], r
     };
     let local: Vec<_> = binds
         .iter()
-        .filter(|b| b.part == *path && !mouth_component(tree, key, b))
+        .filter(|b| b.part == *path && !mouth_component(key, b))
         .collect();
     let same = local.len() == mix.len() && mix.iter().all(|b| local.contains(&b));
     if !binds.is_empty() && (local.is_empty() || same) {

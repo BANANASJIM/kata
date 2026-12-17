@@ -381,3 +381,15 @@ def test_a_new_mix_using_an_authored_control_still_gets_brows(key: str, mix: str
     assert custom in binds
     assert any(b["morph"].startswith("brow.") for b in binds)
     assert not any(mix in w for w in result.receipt.warnings)
+
+
+def test_shared_smile_target_is_not_assumed_to_move_only_the_mouth() -> None:
+    head = kata.head_surface(kata.Character(), FACE).value
+    face = head.part(FACE)
+    head = head.with_part(FACE, face.replace(morphs={**face.morphs, "joy": kata.Morph(np.zeros_like(face.positions))}))
+    joy = {"part": FACE, "morph": "joy", "weight": 0.75}
+    mapping = head.mapping
+    mapping.setdefault("expressions", {}).update({"happy": [joy], "mouth.open_smile": [joy]})
+    result = kata.eye_layers(head.with_mapping(mapping))
+    assert result.mapping["expressions"]["happy"] == [joy]
+    assert any("Kept existing happy" in w for w in result.receipt.warnings)
