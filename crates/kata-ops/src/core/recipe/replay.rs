@@ -707,6 +707,7 @@ fn run(
             report.constraints.insert(label(path, &mesh.recipe, i), check);
         }
     }
+    masked(mesh, path, report);
     // A frozen fit masks the attachment of an earlier generator as well as its geometry.
     let attachment = steps
         .iter()
@@ -774,7 +775,6 @@ pub(crate) fn rebuild(
         }
     }
     mesh.smooth_grazing = prior.smooth_grazing;
-    masked(mesh, path, report);
     Ok(work)
 }
 
