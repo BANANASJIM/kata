@@ -7,20 +7,33 @@ use crate::{
         replay::{self, Replayed},
     },
 };
+use kata_anatomy::cover::Site;
+use kata_kernel::surface;
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
-fn sites(step: &Step) -> impl Iterator<Item = (&str, u64)> {
+fn sites(step: &Step) -> impl Iterator<Item = (&str, u64, &Value)> {
     step.stash["sites"].as_array().into_iter().flatten().filter_map(|s| {
         let i = usize::try_from(s["support"].as_u64()?).ok()?;
-        Some((step.stash["supports"][i].as_str()?, s["point_id"].as_u64()?))
+        Some((step.stash["supports"][i].as_str()?, s["point_id"].as_u64()?, s))
     })
 }
 
-pub fn list(path: &SemanticPath, mesh: &Mesh, key: &SemanticPath, details: bool, rows: &mut Vec<Value>) {
+pub fn list(
+    tree: &PartTree,
+    path: &SemanticPath,
+    key: &SemanticPath,
+    details: bool,
+    selected: Option<&BTreeSet<u64>>,
+) -> Result<Vec<Value>, Error> {
+    let mesh = &tree.parts[path];
+    let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate().filter(|(_, s)| s.op == COVER) {
-        let mut groups: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
+        let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
         for name in step.stash["supports"]
             .as_array()
             .into_iter()
@@ -34,18 +47,88 @@ pub fn list(path: &SemanticPath, mesh: &Mesh, key: &SemanticPath, details: bool,
         if groups.is_empty() {
             continue;
         }
-        for (name, id) in sites(step) {
-            if let Some(ids) = groups.get_mut(name) {
-                ids.push(id);
+        for (name, id, site) in sites(step) {
+            if let Some(group) = groups.get_mut(name)
+                && selected.is_none_or(|ids| ids.contains(&id))
+            {
+                group.push(site);
             }
         }
-        for (name, ids) in groups {
-            let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":ids.len(),"paused":step.stash["held"].get(name).is_some()});
-            if details {
-                row["point_ids"] = json!(ids);
+        let trace = details.then(|| Trace::new(mesh, step)).transpose()?;
+        for (name, group) in groups {
+            if group.is_empty() && selected.is_some() {
+                continue;
+            }
+            let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
+            if let Some(trace) = &trace {
+                trace.describe(&mut row, &group, crate::part(tree, name).ok())?;
             }
             rows.push(row);
         }
+    }
+    Ok(rows)
+}
+
+struct Trace<'a> {
+    mesh: &'a Mesh,
+    lookup: kata_connections::Rows,
+    fixed: BTreeSet<u64>,
+    suppressed: BTreeSet<u64>,
+}
+
+impl<'a> Trace<'a> {
+    fn new(mesh: &'a Mesh, step: &Step) -> Result<Self, Error> {
+        let fixed = step.params["settings"]
+            .get("fixed")
+            .map(|v| crate::typed("fixed", v))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            mesh,
+            lookup: rows_by_id(mesh),
+            fixed,
+            suppressed: overlap(mesh, &[], step)?.into_iter().collect(),
+        })
+    }
+
+    fn describe(&self, row: &mut Value, sites: &[&Value], support: Option<&Mesh>) -> Result<(), Error> {
+        let keys = support.map(Mesh::point_keys);
+        let mut ids = Vec::new();
+        let mut positions = Vec::new();
+        let mut faces = Vec::new();
+        let mut bary = Vec::new();
+        let mut corners = Vec::new();
+        let mut targets = Vec::new();
+        let mut lost = Vec::new();
+        for value in sites {
+            let site: Site = crate::typed("cover site", value)?;
+            let id = site.point_id;
+            let point = self.lookup.get(&id).map(|r| self.mesh.positions[r[0]]);
+            let triangle = support.zip(keys.as_deref()).and_then(|(m, k)| site.corners(m, k));
+            let target = support
+                .zip(triangle)
+                .and_then(|(m, _)| surface::frame(m, site.anchor).ok())
+                .map(|(p, _)| p.to_array());
+            if point.is_none() || target.is_none() {
+                lost.push(id);
+            }
+            ids.push(id);
+            positions.push(point);
+            faces.push(site.anchor.face);
+            bary.push(site.anchor.barycentric);
+            corners.push(triangle);
+            targets.push(target);
+        }
+        row["fixed"] = json!(ids.iter().filter(|id| self.fixed.contains(id)).collect::<Vec<_>>());
+        row["suppressed"] = json!(ids.iter().filter(|id| self.suppressed.contains(id)).collect::<Vec<_>>());
+        row["lost"] = json!(lost);
+        row["point_ids"] = json!(ids);
+        row["positions_m"] = json!(positions);
+        row["faces"] = json!(faces);
+        row["bary"] = json!(bary);
+        row["support_ids"] = json!(corners);
+        row["targets_m"] = json!(targets);
+        Ok(())
     }
 }
 
@@ -61,7 +144,7 @@ pub fn hold(
     let after = replay::rewind(tree, path, index + 1, &mut report)?;
     let rows = rows_by_id(&before);
     let mut offsets = BTreeMap::new();
-    for (_, id) in sites(step).filter(|(name, _)| *name == removed.as_str()) {
+    for (_, id, _) in sites(step).filter(|(name, ..)| *name == removed.as_str()) {
         if let Some(&row) = rows.get(&id).and_then(|v| v.first()) {
             offsets.insert(
                 id,
@@ -96,7 +179,7 @@ pub fn overlap(state: &Mesh, later: &[Arc<Step>], step: &Step) -> Result<Vec<u64
         }
     }
     Ok(sites(step)
-        .filter_map(|(name, id)| owners.get(&id).is_some_and(|s| *s == name).then_some(id))
+        .filter_map(|(name, id, _)| owners.get(&id).is_some_and(|s| *s == name).then_some(id))
         .collect())
 }
 
@@ -121,8 +204,7 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
         .as_array()
         .and_then(|a| a.iter().position(|v| v == cover.as_str()))
         .ok_or_else(|| input(format!("unknown cover support {cover}")))?;
-    let mut before = Vec::new();
-    list(path, &tree.parts[path], path, false, &mut before);
+    let before = list(tree, path, path, false, None)?;
     match (paused, support) {
         (Some(true), None) => {
             if s.stash["held"].get(&cover).is_none() {
@@ -150,8 +232,7 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
     }
     let mut report = Replayed::default();
     let value = replay::replay(tree, path, index, &steps, &mut report)?;
-    let mut after = Vec::new();
-    list(path, &value.parts[path], path, false, &mut after);
+    let after = list(&value, path, path, false, None)?;
     let mut receipt = crate::Receipt::new(super::EDIT.name, tree, &value)
         .with("was", before)
         .with("now", after);

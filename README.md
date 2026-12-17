@@ -250,6 +250,34 @@ A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to 
 
 `kata.connections(ch, path, details=True)` looks both ways. Inspect `connections` for surface patches, `coverage` for cover sites by support, and `groups` for participating layout or transform steps. The latter two keys appear when relevant. Part names carry no behavior.
 
+To trace a dent, pass stable point IDs from the driven surface, for example the corners returned by a pick.
+This restricts the query to those sites and includes details. Without a selection, use `details=True` to look
+both ways. Each entry in `coverage` or `connections` pairs final `positions_m` with the captured triangle
+(`faces`, oriented `support_ids`, `bary`) and its current surface point (`targets_m`). This surface point excludes
+the attachment offset. Check `paused`, `problem` for explicit connections and `lost`, `fixed`, `suppressed`
+for cover sites before interpreting motion. Suppression means an explicit connection takes precedence.
+An uncaptured point can still move through smoothing or other edits.
+
+```python
+from examples.supports import motion
+
+trace = kata.connections(candidate, path, point_ids=picked_ids)
+print(trace["uncaptured"])
+for site in trace.get("coverage", []):
+    print(site["point_ids"], site["support"], site["faces"], site["lost"])
+    if not site["lost"]:
+        print(motion(original, candidate, site["support"]))
+```
+
+Compare the input with a candidate edit, keeping the input to undo. [The example](examples/supports.py)
+groups motion by connected shell and patch, including stationary ends. Compare actual nearest distances
+with replay errors separately. For a replacement, try `freeform(..., replace=True, mapping=ids)` on the
+original and inspect the new connections, replay and orphans. Without a verified mapping inspect
+`receipt["suspended"]` and paused readers. For changed topology, `correspondence(original, path, sample, old_to_new)`
+checks a proposed subset of driven attachment IDs for missing points, competing claims and movement in metres.
+Keep the original for recovering hand edits. Inspect the proposals before using the returned support triangles
+and barycentric weights with `edit_connection` on an unchanged support.
+
 Use `kata.set_follow(ch, paths, "rigid")` to carry each selected part by translation and rotation when a support changes. Use `"translate"` for translation alone or `"soft"` for the binding's deformation. An unmarked part uses its existing binding. Directly selecting a rigid object for a scale still changes its shape. For incompatible targets each patch has equal weight. Inspect `receipt["replay"]["notes"][key]["miss_m"]` for peak errors by patch. Use `edit_connection` with `{"id": name, "split": other, "point_ids": subset}` to separate two ends, then pass `primary=other` to `set_follow` to fit that end alone. An explicit attachment takes precedence over a cover site for the same point and support.
 
 For a static field, pass `joints=[]`, list the parts to edit (omit for all), and optionally supply `fixed` paths for this step alone. Use a literal point for a world pivot, or the center of a support plus an offset in metres for a pivot that travels with it. A center averages the referenced vertices. Place a moving anchor outside the selection or on its first support. Choose an extent that puts every selected point inside the full reach for a whole-object transform.

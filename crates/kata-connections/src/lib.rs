@@ -218,10 +218,15 @@ impl Connections {
 
     #[must_use]
     pub fn list(&self, details: bool) -> Vec<Value> {
+        self.selected(details, None)
+    }
+
+    #[must_use]
+    pub fn selected(&self, details: bool, selection: Option<&std::collections::BTreeSet<u64>>) -> Vec<Value> {
         self.groups
             .iter()
             .filter(|g| g.state != State::Detached)
-            .map(|g| {
+            .filter_map(|g| {
                 let mut item = json!({
                     "id": g.id, "support": g.support, "count": g.point_ids.len(),
                     "source": g.source, "paused": g.state == State::Paused
@@ -230,18 +235,24 @@ impl Connections {
                     let mut faces = Vec::new();
                     let mut corners = Vec::new();
                     let mut bary = Vec::new();
-                    for id in &g.point_ids {
+                    let mut ids = Vec::new();
+                    for id in g.point_ids.iter().filter(|id| selection.is_none_or(|s| s.contains(id))) {
+                        ids.push(*id);
                         let (anchor, keys) = self.sites[id].capture.location();
                         faces.push(anchor.face);
                         corners.push(keys);
                         bary.push(anchor.barycentric);
                     }
-                    item["point_ids"] = json!(g.point_ids);
+                    if ids.is_empty() {
+                        return None;
+                    }
+                    item["count"] = json!(ids.len());
+                    item["point_ids"] = json!(ids);
                     item["faces"] = json!(faces);
                     item["support_ids"] = json!(corners);
                     item["bary"] = json!(bary);
                 }
-                item
+                Some(item)
             })
             .collect()
     }

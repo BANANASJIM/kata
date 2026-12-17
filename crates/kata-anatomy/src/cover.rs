@@ -3,7 +3,8 @@ mod bind;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use bind::{Site, Surface};
+pub use bind::Site;
+use bind::Surface;
 use glam::Vec3;
 use kata_kernel::field::geodesic;
 use kata_model::{Mesh, element_id};
