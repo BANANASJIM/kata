@@ -1,12 +1,14 @@
 mod cover;
 mod muscle;
 mod proportion;
+mod soft;
 mod structure;
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
     summary: "Skeleton and muscle alignment, and proportion, muscle and cover edits",
     replays: &[
+        crate::recipe::replay::Replay::new(soft::MATERIAL.name, crate::recipe::replay::call),
         proportion::REPLAY,
         muscle::REPLAY.geometry_reads(),
         muscle::PROFILE_REPLAY,
@@ -14,6 +16,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         cover::REPLAY.geometry_reads(),
     ],
     ops: &[
+        crate::Op::new(soft::MATERIAL, soft::run_material),
+        crate::Op::new(soft::SOLVE, soft::run_solve),
         crate::Op::new(structure::ALIGN, structure::run_align),
         crate::Op::new(proportion::SPEC, proportion::run),
         crate::Op::new(muscle::SPEC, muscle::run_muscle),

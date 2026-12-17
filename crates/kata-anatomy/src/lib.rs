@@ -1,6 +1,7 @@
 pub mod cover;
 mod frame;
 pub mod muscle;
+pub mod objects;
 mod openings;
 pub mod proportion;
 pub mod structure;

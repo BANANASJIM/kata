@@ -466,6 +466,30 @@ To restore an original part, keep `saved = ch.part(path)` before removal and use
 
 [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
+### Independent soft parts
+
+Use `soft_body` on a part before posing it. A solid stores its two elastic moduli in pascals. A membrane stores its edge tension and area modulus in N/m. Both store unloaded positions in metres. The following example uses the [two-part test fixture](tests/test_soft_objects.py).
+
+```python
+from tests.test_soft_objects import specimen, solve_settings
+
+body = kata.soft_body(specimen(), "pad", {"kind": "solid", "mu_pa": 800, "kappa_pa": 2400})
+body = kata.soft_body(body, "film", {"kind": "membrane", "tension_n_m": 2, "area_n_m": 5})
+request = solve_settings()
+request["bodies"]["film"]["guide_n_m"] = 30
+result = kata.soft_solve(body, request)
+print(result["progress"], result["geometry"])
+points = result["bodies"]["film"]["positions_m"]
+```
+
+Read `part.attributes["soft_rest_m"]` separately from `part.positions`. The per-part column is `soft_moduli_pa` (mu, kappa) or `soft_moduli_n_m` (tension, area). Change stiffness by calling the edit again, or revise its recipe. Set `reset=True` to accept the current positions as a new rest shape. Setting `kind="rigid"` clears the elastic columns. A part without them stays fixed.
+
+`soft_solve` is a CPU equilibrium query. Pass the current surfaces as a starting pose. Give each solid positive tetrahedral cells whose outer faces match its triangles. Indices address the part rows followed by optional interior nodes, each a pair of rest and posed XYZ coordinates. Use welded simulation surfaces. A fiber direction in rest space and a positive `stretch` change the natural length while preserving reference volume. A ratio below one contracts. Use `fixed` point IDs to hold attachments at the posed locations, `loads_n` for point forces and `guide_n_m` for springs to the pose. Supply constraints to remove unwanted rigid motion.
+
+A contact samples one part's vertices against another's current triangles. The normal force acts on both. The nearest location can slide. For thin features, add the reverse sample direction where appropriate. Check orientation, especially for an open surface where `inside=True` means the back of its nearest face. Contact stiffness is per sampled point. The elastic solver checks positive volumes along steps. It does not provide continuous collision detection. Inspect the final residual, minimum gaps, shortfalls, volume ratios and triangle crossing pairs independently. Audits cover each selected surface and the declared pairs. A surface wholly inside another can violate the requested side without a crossing.
+
+Keep the request with the returned positions for each pose. Use the positions as baking targets or a starting state for the next equilibrium. See the tests for shared pressure, tangential sliding, activation and residual contact.
+
 ## A head from sections
 
 Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Ear patches are optional. Eyeballs, brows and a rig are separate work.

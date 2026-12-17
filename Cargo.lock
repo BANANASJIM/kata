@@ -716,6 +716,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
+ "lbfgs",
  "serde",
  "serde_json",
  "thiserror",
@@ -948,6 +949,15 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lbfgs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fc0f9b082f5ec7327d5092d6617680d0edc657fc7630ec69de3798b7a23b96b"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "libc"
