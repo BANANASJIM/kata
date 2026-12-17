@@ -21,6 +21,7 @@ use crate::receipt::Receipt;
 use crate::{Error, insert_part, part};
 
 /// The ops whose steps other ops read back and replay.
+pub const JOINT_POSE: &str = "joint_pose";
 pub const DEFORM: &str = "deform";
 pub const SCULPT: &str = "sculpt";
 pub const LAYER_BIND: &str = "layer_bind";

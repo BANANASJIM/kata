@@ -94,7 +94,7 @@ fn project(
         if common(path, step) {
             continue;
         }
-        if (step.op == crate::recipe::DEFORM && super::timeline::order(step).is_some())
+        if (super::timeline::is_transform(step) && super::timeline::order(step).is_some())
             || super::members::is_layout(step)
         {
             continue;

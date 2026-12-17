@@ -1,9 +1,9 @@
 mod regroup;
 use std::collections::{BTreeMap, BTreeSet};
 
-use kata_anatomy::proportion::{Controls, Layout, Solution, solve};
+use crate::recipe::replay::articulation::layout as frames;
+use kata_anatomy::proportion::{Controls, Layout, Solution};
 use kata_model::{EDIT_TY, PartTree, SemanticPath, Step, Ty};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::core::connections;
@@ -18,7 +18,7 @@ pub const SPEC: kata_model::OpSpec = op(
      controls. All other members read its body_proportion step. Revise controls there to rebuild the \
      bones, attached muscles and cover. Each child inherits its parent's displacement in world space. \
      Layout controls take precedence over conflicting surface targets inside the group. Check receipt.warnings. \
-     receipt.proportion gives joints_m and lengths_m. Does not pose a rig or solve contacts.",
+     receipt.proportion gives joints_m and lengths_m. A weighted layout carries rig centres and replays later poses.",
     &[
         CHARACTER,
         PATH,
@@ -49,7 +49,7 @@ pub const SPEC: kata_model::OpSpec = op(
         param("regroup","Replace the existing layout on its driver. Supply new members in rest coordinates. Departing members keep their current placement as a local edit. Omit controls to retain them.").of(Ty::Bool).keyword().or("False"),
         connections::PREVIEW,
     ],
-    &["<parts>/positions", "<parts>/normals", "<parts>/recipe", "<dependent layers>/*"],
+    &["<parts>/positions", "<parts>/normals", "<parts>/recipe", "<dependent layers>/*","skeleton/translations","skeleton/inverse_binds","skeleton/bind_reference"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -63,14 +63,6 @@ pub const REPLAY: Replay = Replay {
     ..Replay::new(SPEC.name, rebuild)
 };
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    layout: Layout,
-    #[serde(default)]
-    controls: Controls,
-}
-
 fn members(layout: &Layout) -> Result<BTreeSet<SemanticPath>, Error> {
     layout
         .segments
@@ -81,13 +73,13 @@ fn members(layout: &Layout) -> Result<BTreeSet<SemanticPath>, Error> {
 }
 
 fn solution(step: &Step) -> Result<Solution, Error> {
-    let Settings { layout, controls } = typed("body_proportion", &step.params)?;
-    if json!(members(&layout)?) != step.stash {
+    let settings = frames::settings(step)?;
+    if json!(members(&settings.layout)?) != step.stash {
         return Err(input(
             "keep the original bone paths in revise or use body_proportion(..., regroup=True) on the existing driver",
         ));
     }
-    solve(&layout, &controls).map_err(input)
+    settings.solve()
 }
 
 fn notes(tree: &PartTree, paths: &BTreeSet<SemanticPath>, solved: &Solution) -> Result<Value, Error> {
@@ -221,6 +213,32 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
+fn rest(
+    tree: &PartTree,
+    paths: &BTreeSet<SemanticPath>,
+    regroup: bool,
+    report: &mut Replayed,
+) -> Result<(PartTree, replay::timeline::Stages, u64), Error> {
+    // Layout coordinates describe rest. Install the first layout below
+    // existing poses just as a revision of that layout would run.
+    let posed = !regroup
+        && paths.iter().any(|p| {
+            tree.parts
+                .get(p)
+                .is_some_and(|m| m.step(crate::recipe::JOINT_POSE).is_some())
+        });
+    Ok(if let Some(start) = replay::timeline::first(tree).filter(|_| posed) {
+        let (base, stages) = replay::timeline::Stages::before_edit(tree, start, report)?;
+        (base, stages, start.saturating_sub(1))
+    } else {
+        (
+            tree.clone(),
+            replay::timeline::Stages::default(),
+            replay::timeline::next(tree),
+        )
+    })
+}
+
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let driver = parse(args.str("path")?)?;
@@ -241,7 +259,10 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     };
     let mut root = Step::new(SPEC.name, json!({"layout":raw,"controls":controls}));
     root.stash = json!(paths);
-    let at = replay::timeline::next(tree);
+    let original = tree;
+    let mut report = Replayed::default();
+    let (base, stages, at) = rest(tree, &paths, regroup, &mut report)?;
+    let tree = &base;
     let mut child = Step::new(SPEC.name, json!({}));
     child.reads.push(driver.clone());
 
@@ -251,11 +272,14 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         unchanged: BTreeSet::new(),
         notes: notes(tree, &paths, &solved)?,
     };
-    let mut report = Replayed::default();
     let value = if regroup {
         regroup::change(tree, &driver, &paths, root, &child, &mut report)?
     } else {
         let mut work = tree.clone();
+        if tree.skeleton.is_some() {
+            let from = typed("landmarks", &root.params["layout"]["landmarks"])?;
+            frames::carry(&mut work, &from, &solved.joints, &root);
+        }
         for path in &paths {
             let mesh = part(tree, path.as_str())?;
             if mesh.step(SPEC.name).is_some() {
@@ -279,6 +303,8 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         }
         replay::timeline::Placements::default().advance_group(tree, work, paths.clone(), &mut report, Some(&group))?
     };
+    let value = stages.replay(value, &mut report)?;
+    let tree = original;
     let mut receipt = Receipt::new(SPEC.name, tree, &value).with("proportion", &group.notes);
     let index = regroup::index(&value, &driver)?;
     let owner = &value.parts[&driver].recipe[index];

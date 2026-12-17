@@ -40,6 +40,15 @@ pub(super) fn remember(root: &mut Step, path: &SemanticPath, mesh: &Mesh) {
         {
             remember(format!("/layout/segments/{i}/parts"));
         }
+    } else if root.op == crate::recipe::JOINT_POSE {
+        remember("/skin".into());
+        for key in root.params["objects"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::keys)
+        {
+            remember(format!("/objects/{}", super::super::escape(key)));
+        }
     } else {
         remember("/field/parts".into());
         remember("/field/fixed".into());
@@ -72,6 +81,18 @@ pub fn rejoin(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<Optio
         .iter()
         .filter(|s| is_layout(s) || s.stash.get("transform").is_some())
     {
+        // A single direct part already carries its complete pose and has
+        // no surviving peer on which to store a departure slot.
+        if member.op == crate::recipe::JOINT_POSE
+            && member.stash["members"] == json!([path])
+            && member.reads.is_empty()
+            && !tree
+                .parts
+                .values()
+                .any(|m| m.recipe.iter().any(|s| super::same_group(member, s)))
+        {
+            continue;
+        }
         let Some((owner, step)) = tree.parts.iter().find_map(|(p, m)| {
             let s = m
                 .recipe

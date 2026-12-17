@@ -6,7 +6,7 @@ use kata_model::{PartTree, SemanticPath, Step};
 use std::collections::BTreeSet;
 
 pub(super) fn inputs(step: &Step) -> Vec<SemanticPath> {
-    if step.op == crate::recipe::DEFORM && super::timeline::order(step).is_some() {
+    if super::timeline::is_transform(step) && super::timeline::order(step).is_some() {
         Vec::new()
     } else {
         reads(step)

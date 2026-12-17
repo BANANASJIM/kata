@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::recipe::replay::articulation::motion;
 use kata_kernel::Pose;
 use kata_model::{Column, EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param, PartTree, SemanticPath, Ty};
 use serde::{Deserialize, Serialize};
@@ -42,9 +43,9 @@ pub const DEFAULT_POSES: OpSpec = op(
 
 pub const POSE_OP: OpSpec = op(
     "pose",
-    "Return a new character with joints turned and morphs applied to positions",
+    "Turn the live skeleton and apply morphs to positions. Use joint_pose for editable body transforms and connections.",
     &[CHARACTER, POSE, MAPPING.optional()],
-    &["skeleton/rotations", "<part>/positions", "<part>/normals"],
+    &["skeleton/rotations", "skeleton/bind_reference", "<part>/positions", "<part>/normals", "<part>/recipe"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"])
@@ -68,6 +69,7 @@ pub const BAKE_REST_POSE: OpSpec = op(
         "<part>/positions",
         "<part>/normals",
         "<part>/morphs.*",
+        "<part>/recipe",
     ],
     knock_on: &[
         "the baked character at rest looks as the posed one did; skinning is identity there",
@@ -134,16 +136,27 @@ fn mapped(op: &'static str, before: &PartTree, after: PartTree, mapping: Option<
 }
 
 pub fn pose_edit(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<Edit, Error> {
-    Ok(mapped("pose", tree, self::pose(tree, pose, mapping)?, mapping))
+    recorded(tree, pose, mapping, motion::LIVE)
 }
 
 pub fn bake_rest_pose_edit(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<Edit, Error> {
-    Ok(mapped(
-        "bake_rest_pose",
-        tree,
-        bake_rest_pose(tree, pose, mapping)?,
-        mapping,
-    ))
+    recorded(tree, pose, mapping, motion::BAKE)
+}
+
+fn recorded(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>, op: &'static str) -> Result<Edit, Error> {
+    let resolved = kata_kernel::resolve(pose, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)?;
+    let turned = kata_kernel::pose(tree, &resolved, None).map_err(input)?;
+    let params = serde_json::json!({"pose":resolved});
+    let after = if op == motion::BAKE {
+        let mut baked = kata_kernel::bake(&turned);
+        motion::install(tree, &mut baked, op, params, Some(&turned))?;
+        baked
+    } else {
+        let mut live = turned;
+        motion::install(tree, &mut live, op, params, None)?;
+        live
+    };
+    Ok(mapped(op, tree, after, mapping))
 }
 
 pub(super) fn run_pose(args: &Args<'_>) -> Result<Out, Error> {

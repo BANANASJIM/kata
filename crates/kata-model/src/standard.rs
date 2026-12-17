@@ -33,6 +33,8 @@ pub struct Standard {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Skeleton {
+    /// Within this angle of straight, the frame can disambiguate a hinge's bend direction.
+    pub straight_tolerance_deg: f64,
     pub joints: Vec<Joint>,
     pub clavicle_pivot: ClaviclePivot,
     pub deform: Vec<String>,

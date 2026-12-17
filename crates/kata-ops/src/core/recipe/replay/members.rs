@@ -12,6 +12,26 @@ pub fn grouped(s: &Step) -> bool {
     is_layout(s) || s.stash.get("transform").is_some()
 }
 
+pub fn owner<'a>(tree: &'a PartTree, step: &'a Step) -> Result<&'a Step, Error> {
+    let Some(driver) = step.reads.first() else {
+        return Ok(step);
+    };
+    if step.params != json!({}) {
+        return Err(input(format!("revise the shared {} on {driver}", step.op)));
+    }
+    crate::part(tree, driver.as_str())?
+        .recipe
+        .iter()
+        .find(|s| same_group(s, step) && s.reads.is_empty())
+        .map(AsRef::as_ref)
+        .ok_or_else(|| {
+            input(format!(
+                "missing shared {} on {driver}. Restore the original part or use freeform(..., replace=True) on the original character.",
+                step.op
+            ))
+        })
+}
+
 fn same_group(a: &Step, b: &Step) -> bool {
     a.op == b.op && a.stash["transform"] == b.stash["transform"]
 }
@@ -73,6 +93,20 @@ fn shrink(root: &mut Step, removed: &SemanticPath) -> Result<BTreeSet<SemanticPa
         typed("members", &root.stash)
     } else {
         discard(&mut root.stash["members"], removed);
+        if super::articulation::motion::is_motion(root) {
+            return typed("members", &root.stash["members"]);
+        }
+        if root.op == crate::recipe::JOINT_POSE {
+            discard(&mut root.params["skin"], removed);
+            for parts in root.params["objects"]
+                .as_object_mut()
+                .into_iter()
+                .flat_map(serde_json::Map::values_mut)
+            {
+                discard(parts, removed);
+            }
+            return typed("members", &root.stash["members"]);
+        }
         let field = &mut root.params["field"];
         discard(&mut field["parts"], removed);
         if let Some(fixed) = field.get_mut("fixed") {
