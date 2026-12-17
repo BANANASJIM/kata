@@ -253,6 +253,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             .reads(fit::reads),
         replay::Replay::new(DRAPE.name, boundary::replay)
             .start()
+            .takes(&["pattern"])
             .attaches("/pattern/body")
             .reads(|step| {
                 step.params["pattern"]["contacts"]
@@ -264,6 +265,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             }),
         replay::Replay::new(shell::GARMENT.name, replay::call)
             .start()
+            .takes(&["shell"])
             .attaches("/shell/body"),
     ],
     ops: &[

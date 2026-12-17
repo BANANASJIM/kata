@@ -178,6 +178,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "named detail layers over soft selections",
     replays: &[
         crate::recipe::replay::Replay::new(crate::recipe::SCULPT, crate::recipe::sculpt::run)
+            .takes(&["layers"])
             .undo(crate::recipe::sculpt::undo),
     ],
     ops: &[

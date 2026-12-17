@@ -225,9 +225,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "hair",
     summary: "editable hair sheets and hair cards",
     replays: &[
-        crate::recipe::replay::Replay::new(crate::recipe::HAIR_LAYOUT, crate::recipe::replay::call).start(),
+        crate::recipe::replay::Replay::new(crate::recipe::HAIR_LAYOUT, crate::recipe::replay::call)
+            .start()
+            .takes(&["style"]),
         crate::recipe::replay::Replay::new(cards::HAIR.name, crate::recipe::replay::call)
             .start()
+            .takes(&["group"])
             .reads(|step| crate::recipe::replay::named(step, "/group/surface/part")),
     ],
     ops: &[
