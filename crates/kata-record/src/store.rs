@@ -1,20 +1,19 @@
-//! Files of one session, and the cap on what all sessions keep.
-use std::collections::{BTreeMap, BTreeSet};
+//! Files of one session.
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::iter;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
+use serde::Deserialize;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
 use crate::shot::Shot;
 
-const CAP: u64 = 10 << 30;
 /// Below this much free disk, models are skipped and only events are kept.
 const ROOM: u64 = 5 << 30;
-/// A file younger than this may belong to a manifest or an event another process is about to write.
-const FRESH: Duration = Duration::from_secs(30);
 
 /// Marks a file as used again, if it is still there.
 pub fn touched(path: &Path) -> bool {
@@ -71,173 +70,90 @@ pub fn picture(session: &Path, png: &[u8]) -> io::Result<Option<String>> {
     image(session, png, "png").map(Some)
 }
 
-/// Every whole event of a session as (writer file, event).
-pub fn events(session: &Path) -> Vec<(PathBuf, Value)> {
-    let mut found = Vec::new();
-    for path in inside(&session.join("events")) {
-        let Ok(text) = fs::read(&path) else { continue };
-        let whole = text.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
-        found.extend(
-            text[..whole]
-                .split(|byte| *byte == b'\n')
-                .filter_map(|line| Some((path.clone(), serde_json::from_slice(line).ok()?))),
-        );
-    }
-    found
+/// The fields Kata reads back from an event, of whatever shape, so an odd one hides nothing but itself.
+#[derive(Deserialize)]
+pub struct Event {
+    #[serde(rename = "type", default)]
+    pub kind: Value,
+    #[serde(default)]
+    pub time: Value,
+    pub data: Data,
 }
 
-/// What a timeline needs: the versions and images of notes, saved versions, and each writer's last result.
-fn kept(session: &Path) -> BTreeSet<String> {
-    let mut kept = BTreeSet::new();
-    let mut last = BTreeMap::new();
-    for (writer, event) in events(session) {
-        let data = &event["data"];
-        if let Some(version) = data["model"].as_str() {
-            kept.insert(version.to_owned());
-        }
-        let images = data["images"].as_array().into_iter().flatten();
-        kept.extend(images.filter_map(|name| Some(name.as_str()?.to_owned())));
-        if let Some(version) = data["output"].as_str() {
-            last.insert(writer, version.to_owned());
-        }
-    }
-    kept.extend(last.into_values());
-    kept
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct Data {
+    pub call: Value,
+    pub op: Value,
+    pub model: Value,
+    pub images: Value,
+    pub output: Value,
+    pub unseen: Value,
+    pub dry: Value,
 }
 
-struct Held {
-    path: PathBuf,
-    modified: SystemTime,
-    size: u64,
+/// Every whole event of one writer, read a line at a time since a record can be larger than memory.
+pub fn events(writer: &Path) -> impl Iterator<Item = Event> + use<> {
+    let mut file = File::open(writer).ok().map(BufReader::new);
+    let mut line = Vec::new();
+    iter::from_fn(move || {
+        loop {
+            line.clear();
+            file.as_mut()?.read_until(b'\n', &mut line).ok()?;
+            if line.pop()? != b'\n' {
+                return None;
+            }
+            if let Ok(event) = serde_json::from_slice(&line) {
+                return Some(event);
+            }
+        }
+    })
+}
+
+/// What came of a call, ranked by whether it made something rather than loaded it, then by time. Without a version the
+/// model went unseen.
+pub type Made = ((bool, u64), Option<String>);
+
+/// The newest of these is the model on screen. A trial never takes the screen, and a loaded file only until something is
+/// made.
+pub fn newer(newest: &mut Option<Made>, made: Made) {
+    if newest.as_ref().is_none_or(|(best, _)| made.0 >= *best) {
+        *newest = Some(made);
+    }
+}
+
+/// What came of a writer's event, given the calls it has loaded a file with so far.
+pub fn made(event: &Event, loads: &mut HashSet<u64>) -> Option<Made> {
+    let data = &event.data;
+    let call = data.call.as_u64();
+    if event.kind == "op.started" && data.op == "load" {
+        loads.extend(call);
+    }
+    let version = data.output.as_str();
+    let shown = data.dry != true && (version.is_some() || data.unseen == true);
+    shown.then(|| {
+        let loaded = call.is_some_and(|call| loads.contains(&call));
+        (
+            (!loaded, event.time.as_u64().unwrap_or(0)),
+            version.map(ToOwned::to_owned),
+        )
+    })
 }
 
 /// What a directory holds, which is nothing once another process has removed it.
-fn inside(directory: &Path) -> Vec<PathBuf> {
+pub fn inside(directory: &Path) -> impl Iterator<Item = PathBuf> + use<> {
     let entries = fs::read_dir(directory).into_iter().flatten();
-    entries.filter_map(|entry| Some(entry.ok()?.path())).collect()
-}
-
-fn held(directory: &Path) -> Vec<Held> {
-    let files = inside(directory).into_iter().filter_map(|path| {
-        let found = fs::metadata(&path).ok()?;
-        Some(Held {
-            modified: found.modified().ok()?,
-            size: found.len(),
-            path,
-        })
-    });
-    files.collect()
-}
-
-impl Held {
-    fn is(&self, extension: &str) -> bool {
-        self.path.extension().is_some_and(|found| found == extension)
-    }
-
-    fn old(&self) -> bool {
-        self.modified.elapsed().is_ok_and(|age| age > FRESH)
-    }
-
-    /// Removes the file, or finds that another process has. Returns the bytes freed.
-    fn drop(&self) -> io::Result<u64> {
-        match fs::remove_file(&self.path) {
-            Ok(()) => Ok(self.size),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(self.size),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-fn named(manifest: &Path) -> io::Result<Vec<String>> {
-    let text = match fs::read(manifest) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        text => text?,
-    };
-    let root: Value = serde_json::from_slice(&text)?;
-    let buffers = root["buffers"].as_array().into_iter().flatten();
-    Ok(buffers
-        .filter_map(|buffer| Some(buffer["uri"].as_str()?.rsplit('/').next()?.to_owned()))
-        .collect())
-}
-
-/// Drops data no manifest names any more. Returns the bytes freed.
-fn sweep(session: &Path) -> io::Result<u64> {
-    let mut used = BTreeSet::new();
-    let mut spare = Vec::new();
-    for file in held(&session.join("models")) {
-        if file.is("gltf") {
-            // What an unreadable manifest needs is unknown, so its session keeps everything.
-            let Ok(names) = named(&file.path) else { return Ok(0) };
-            used.extend(names);
-        } else {
-            spare.push(file);
-        }
-    }
-    spare.extend(held(&session.join("data")));
-    let mut freed = 0;
-    for file in spare {
-        let name = file.path.file_name().unwrap_or_default().to_string_lossy();
-        if !used.contains(name.as_ref()) && file.old() {
-            freed += file.drop()?;
-        }
-    }
-    Ok(freed)
-}
-
-/// While all sessions hold more than the cap, drops the oldest models and pictures nobody pointed at.
-pub fn prune(root: &Path) -> io::Result<()> {
-    prune_to(root, CAP)
-}
-
-fn prune_to(root: &Path, cap: u64) -> io::Result<()> {
-    let mut total = 0;
-    let mut spare = Vec::new();
-    for session in inside(root) {
-        let data = held(&session.join("data"));
-        let mut files = held(&session.join("models"));
-        files.extend(held(&session.join("images")));
-        total += data.iter().chain(&files).map(|file| file.size).sum::<u64>();
-        spare.extend(files.into_iter().filter(Held::old).map(|file| (session.clone(), file)));
-    }
-    if total <= cap {
-        return Ok(());
-    }
-    let mut known = BTreeMap::new();
-    spare.retain(|(session, file)| {
-        let kept = known.entry(session.clone()).or_insert_with(|| kept(session));
-        let name = if file.is("gltf") {
-            file.path.file_stem()
-        } else {
-            file.path.file_name()
-        };
-        name.is_some_and(|name| !kept.contains(name.to_string_lossy().as_ref()))
-    });
-    spare.sort_by_key(|(_, file)| file.modified);
-    // Versions share data, so what a batch frees is known only after its sweep.
-    for batch in spare.chunks(16) {
-        if total <= cap {
-            break;
-        }
-        for (_, file) in batch {
-            total = total.saturating_sub(file.drop()?);
-        }
-        let sessions: BTreeSet<&PathBuf> = batch.iter().map(|(session, _)| session).collect();
-        for session in sessions {
-            total = total.saturating_sub(sweep(session)?);
-        }
-    }
-    Ok(())
+    entries.filter_map(|entry| Some(entry.ok()?.path()))
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs::{self, File};
+pub mod tests {
+    use std::fs;
     use std::path::Path;
-    use std::time::{Duration, SystemTime};
 
     use serde_json::{Value, json};
 
-    use super::{events, inside, manifest, model, prune_to};
+    use super::{manifest, model};
     use crate::shot::{Shot, alike, take};
     use kata_model::{Mesh, PartTree};
 
@@ -258,52 +174,12 @@ mod tests {
         tree
     }
 
-    fn shot(lift: f32) -> Shot {
+    pub fn shot(lift: f32) -> Shot {
         take(&tree(lift)).expect("a drawable model")
     }
 
-    fn data(session: &Path) -> usize {
+    pub fn data(session: &Path) -> usize {
         fs::read_dir(session.join("data")).map_or(0, Iterator::count)
-    }
-
-    fn age(session: &Path) {
-        let old = SystemTime::now() - Duration::from_hours(1);
-        for directory in ["data", "models"] {
-            for file in fs::read_dir(session.join(directory)).expect("there") {
-                let file = File::options().append(true).open(file.expect("a file").path());
-                file.and_then(|file| file.set_modified(old)).expect("aged");
-            }
-        }
-    }
-
-    #[test]
-    fn a_model_its_writer_has_yet_to_name_survives() {
-        let root = tempfile::tempdir().expect("a directory");
-        let session = root.path().join("s");
-        let shot = shot(0.1);
-        model(&session, &shot).expect("written");
-        prune_to(root.path(), 0).expect("pruned");
-        assert!(manifest(&session, &shot.version).exists());
-    }
-
-    #[test]
-    fn several_processes_prune_around_what_others_left() {
-        let root = tempfile::tempdir().expect("a directory");
-        fs::write(root.path().join("stray"), "").expect("written");
-        fs::create_dir(root.path().join("empty")).expect("made");
-        let session = root.path().join("s");
-        for lift in 0..40u8 {
-            model(&session, &shot(f32::from(lift))).expect("written");
-        }
-        fs::write(session.join("models/.tmpcut"), "{").expect("written");
-        age(&session);
-        std::thread::scope(|scope| {
-            let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| prune_to(root.path(), 0))).collect();
-            for run in runs {
-                run.join().expect("no panic").expect("pruned");
-            }
-        });
-        assert_eq!((inside(&session.join("models")).len(), data(&session)), (0, 0));
     }
 
     #[test]
@@ -332,29 +208,5 @@ mod tests {
         let first = tree(0.5);
         assert!(alike(&first, &first.clone()));
         assert!(!alike(&first, &tree(0.5)));
-    }
-
-    #[test]
-    fn pruning_keeps_what_notes_and_last_results_show() {
-        let root = tempfile::tempdir().expect("a directory");
-        let session = root.path().join("s");
-        let shots = [shot(0.1), shot(0.2), shot(0.3)];
-        for shot in &shots {
-            model(&session, shot).expect("written");
-        }
-        age(&session);
-        fs::create_dir(session.join("events")).expect("made");
-        let lines = [
-            json!({"type": "note", "time": 1, "data": {"text": "first", "model": shots[0].version}}),
-            json!({"type": "op.ended", "time": 2, "data": {"call": 0, "output": shots[1].version}}),
-            json!({"type": "op.ended", "time": 3, "data": {"call": 1, "output": shots[2].version}}),
-        ];
-        let text = lines.map(|line| format!("{line}\n")).concat() + "{\"type\": \"no";
-        fs::write(session.join("events/w.jsonl"), text).expect("written");
-        assert_eq!(events(&session).len(), 3);
-        prune_to(root.path(), 0).expect("pruned");
-        let left = shots.each_ref().map(|shot| manifest(&session, &shot.version).exists());
-        assert_eq!(left, [true, false, true]);
-        assert_eq!(data(&session), 3);
     }
 }

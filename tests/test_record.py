@@ -188,6 +188,14 @@ kata.note("to this")
     assert end == outputs[-2] != start
 
 
+def test_a_note_shows_the_newest_work_of_any_process(root: Path) -> None:
+    run(root, "lift(sample(), 'body', 0.1)")
+    run(root, "lift(sample(), 'body', 0.2)")
+    run(root, "kata.note('seen from outside')")
+    (note,) = of(root, "note")
+    assert note["model"] == of(root, "op.ended")[-1]["output"]
+
+
 def test_threads_record_every_call(root: Path) -> None:
     run(
         root,
