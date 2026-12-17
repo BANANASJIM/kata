@@ -131,7 +131,10 @@ impl Settings {
 
     pub fn bind(&self, mesh: &Mesh, parts: &[&Mesh]) -> Result<Binding, String> {
         let skin = Skin::new(mesh)?;
-        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        let surfaces: Vec<_> = parts.iter().map(|m| Surface::new(m)).collect();
+        for surface in &surfaces {
+            surface.project()?;
+        }
         if self.supports.is_empty()
             || self.supports.len() != surfaces.len()
             || self.supports.iter().collect::<BTreeSet<_>>().len() != surfaces.len()
@@ -165,7 +168,12 @@ impl Settings {
     }
 
     pub fn solve(&self, mesh: &Mesh, parts: &[&Mesh], binding: &Binding) -> Result<(Vec<[f32; 3]>, Value), String> {
-        self.solve_active(mesh, &parts.iter().copied().map(Some).collect::<Vec<_>>(), binding)
+        self.solve_active(
+            mesh,
+            &parts.iter().copied().map(Some).collect::<Vec<_>>(),
+            binding,
+            true,
+        )
     }
 
     fn validate_binding(&self, binding: &Binding) -> Result<(), String> {
@@ -186,13 +194,11 @@ impl Settings {
         mesh: &Mesh,
         parts: &[Option<&Mesh>],
         binding: &Binding,
+        measure: bool,
     ) -> Result<(Vec<[f32; 3]>, Value), String> {
         self.validate_binding(binding)?;
         let skin = Skin::new(mesh)?;
-        let surfaces = parts
-            .iter()
-            .map(|m| m.map(Surface::new).transpose())
-            .collect::<Result<Vec<_>, _>>()?;
+        let surfaces = parts.iter().map(|m| m.map(Surface::new)).collect::<Vec<_>>();
         let mut fat = vec![self.fat_m; mesh.positions.len()];
         for patch in self.patches.values() {
             skin.patch(patch, &mut fat)?;
@@ -257,11 +263,14 @@ impl Settings {
         let moved = delta.iter().filter(|&&d| d != Vec3::ZERO).count();
         let mut min_gap: Option<f32> = None;
         let bound = tracked.len();
+        if !measure {
+            return Ok((positions, json!({"moved":moved})));
+        }
         for (site, i, motion) in tracked {
             let gap = surfaces[site.support]
                 .as_ref()
                 .expect("active site")
-                .gap(positions[i].into());
+                .gap(positions[i].into())?;
             let fixed = !free[i];
             let missed = (motion - delta[i]).length();
             if fat[i] < 0. || gap < fat[i] || (fixed && missed > 0.) {

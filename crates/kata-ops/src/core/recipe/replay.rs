@@ -9,6 +9,7 @@ pub(crate) mod timeline;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
 pub(crate) use status::{available, reason, retention};
+pub use timeline::append_step;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -99,6 +100,8 @@ pub struct Replay {
     pub op: &'static str,
     pub version: u32,
     pub run: Run,
+    /// Compute geometry while postponing expensive measurements.
+    pub(crate) unmeasured: Option<Run>,
     pub apply: Option<Apply>,
     pub validate_patch: Option<ValidatePatch>,
     pub row_ids: RowIds,
@@ -139,6 +142,7 @@ impl Replay {
             op,
             version: 1,
             run,
+            unmeasured: None,
             apply: None,
             validate_patch: None,
             row_ids: RowIds::Part,
@@ -185,6 +189,14 @@ impl Replay {
     pub const fn parameters(self, parameters: Parameters) -> Self {
         Self {
             parameters: Some(parameters),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn unmeasured(self, run: Run) -> Self {
+        Self {
+            unmeasured: Some(run),
             ..self
         }
     }
@@ -307,6 +319,8 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
+    pub(crate) measurements: crate::core::connections::Measurements,
+    #[serde(skip)]
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub losses: Vec<String>,
@@ -326,6 +340,13 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    pub(crate) fn scratch() -> Self {
+        Self {
+            measurements: crate::core::connections::Measurements::Skip,
+            ..Self::default()
+        }
+    }
+
     fn record(&mut self, name: &str, step: &mut Step, ran: Ran) -> Mesh {
         if let Some(params) = ran.params {
             step.params = params;
@@ -699,22 +720,6 @@ fn run(
     Ok(tree)
 }
 
-/// Record and apply a new edit with the same downstream replay as a revision.
-pub fn append_step(tree: &PartTree, path: &SemanticPath, step: Step) -> Result<(PartTree, Replayed), Error> {
-    let mesh = &tree.parts[path];
-    let mut work = tree.clone();
-    edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
-    let mut report = Replayed::default();
-    let value = replay(
-        &work,
-        path,
-        work.parts[path].recipe.len(),
-        &[Arc::new(step)],
-        &mut report,
-    )?;
-    Ok((value, report))
-}
-
 /// Runs these steps over the part as the tree holds it, appending each, without replaying readers.
 pub fn extend(
     tree: PartTree,
@@ -781,6 +786,21 @@ pub fn replay(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
+    if timeline::first(tree).is_some() && crate::core::connections::is_link(&steps[0]) {
+        let mut work = tree.clone();
+        let recipe = &mut work.parts.get_mut(path).expect("part").recipe;
+        let previous = reads(&recipe[index]);
+        let restored: Vec<_> = reads(&steps[0]).into_iter().filter(|p| !previous.contains(p)).collect();
+        recipe.truncate(index);
+        // An offset captured at removal expires with that missing support.
+        recipe.extend(
+            steps
+                .iter()
+                .filter(|s| s.op != edit::EDIT || !restored.iter().any(|p| s.stash["released"] == p.as_str()))
+                .cloned(),
+        );
+        return timeline::bindings(&work, &BTreeSet::from([path.clone()]), report);
+    }
     let work = rebuild(tree, path, index, steps, report)?;
     downstream(work, BTreeSet::from([path.clone()]), report)
 }
@@ -843,6 +863,18 @@ pub fn revise(
     changes: &Value,
     freeze: Option<Freeze>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
+    let (value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
+    crate::core::connections::measure(&mut report)?;
+    Ok((value, report, prior))
+}
+
+fn revise_steps(
+    tree: &PartTree,
+    path: &str,
+    name: &str,
+    changes: &Value,
+    freeze: Option<Freeze>,
+) -> Result<(PartTree, Replayed, Value), Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let index = find(mesh, path, name)?;
@@ -851,7 +883,10 @@ pub fn revise(
     if available(prior).is_none() && (step.params != prior.params || (step.output.is_none() && step.freeze.is_off())) {
         return Err(input(format!("{path}:{name} cannot run again. {}", reason(prior))));
     }
-    let mut report = Replayed::default();
+    let mut report = Replayed {
+        measurements: crate::core::connections::Measurements::Later(BTreeMap::new()),
+        ..Replayed::default()
+    };
     if !step.freeze.is_off() && step.output.is_none() {
         step.output = Some(Arc::new(rewind(tree, &key, index + 1, &mut report)?.bare()));
     }
@@ -863,11 +898,16 @@ pub fn revise(
             .iter()
             .any(|s| timeline::order(s).is_some_and(|i| i >= start))
         {
+            membership(tree, &key, prior, &step)?;
             let value = timeline::revise(tree, &key, index, step, start, &mut report)?;
             return Ok((value, report, prior.params.clone()));
         }
-        let (base, stages) = timeline::Stages::take(tree, start)?;
-        let (value, mut earlier, was) = revise(&base, path, name, changes, freeze)?;
+        let (mut base, stages) = timeline::Stages::take(tree, start)?;
+        // A freeze holds the visible output at the time of the request.
+        if !step.freeze.is_off() && prior.output.is_none() {
+            Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;
+        }
+        let (value, mut earlier, was) = revise_steps(&base, path, name, changes, freeze)?;
         let value = stages.replay(value, &mut earlier)?;
         return Ok((value, earlier, was));
     }

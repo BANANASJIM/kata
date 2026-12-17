@@ -67,6 +67,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         part(tree, path.as_str())?;
     }
     let mut work = tree.clone();
+    let at = replay::timeline::next(tree);
     let mut report = Replayed::default();
     for path in replay::ordered(tree, paths.clone())? {
         let mesh = part(&work, path.as_str())?;
@@ -79,8 +80,12 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
                 return Err(input(format!("no active connection {id} on {path}")));
             }
         }
-        let step = Arc::new(Step::new(SPEC.name, json!(policy)));
+        let mut step = Step::new(SPEC.name, json!(policy));
+
         if let Some(index) = mesh.recipe.iter().position(|s| s.op == SPEC.name || is_link(s)) {
+            step.order = mesh.recipe[index].order;
+            step.before.clone_from(&mesh.recipe[index].before);
+            let step = Arc::new(step);
             let mut steps = mesh.recipe[index..].to_vec();
             if steps[0].op == SPEC.name {
                 steps[0] = step;
@@ -91,15 +96,15 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
                 }
                 steps.insert(0, step);
             }
-            work = replay::rebuild(&work, &path, index, &steps, &mut report)?;
+            let recipe = &mut work.parts.get_mut(&path).expect("part").recipe;
+            recipe.truncate(index);
+            recipe.extend(steps);
         } else {
             let item = work.parts.get_mut(&path).expect("selected");
-            let before = item.clone();
-            edit::checkpoint(&mut item.recipe, &before);
-            item.recipe.push(step);
+            replay::timeline::stamp(&tree.parts[&path], item, step, at);
         }
     }
-    let value = replay::downstream(work, paths, &mut report)?;
+    let value = replay::timeline::bindings(&work, &paths, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     let dry: Value = args.json("dry_run")?;

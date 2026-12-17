@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 pub mod cover;
 mod placement;
-pub use placement::{origin, run_link};
+pub use placement::{Measurements, measure, origin, run_link};
 pub mod follow;
 mod query;
 pub use query::{QUERY, run_query};
@@ -160,7 +160,7 @@ pub fn after_removal(old: &PartTree, removed: &SemanticPath, result: &mut PartTr
         })
         .map(|(p, _)| p.clone())
         .collect();
-    replay::timeline::release(result, &affected)
+    replay::timeline::release(result, &affected, Some(removed))
 }
 
 /// Check the proposed recipe in either construction order. Pausing or
@@ -309,7 +309,7 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         let updated = value.parts[path].recipe.clone();
         value = tree.clone();
         value.parts.get_mut(path).expect("part").recipe = updated;
-        replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]))?;
+        replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]), None)?;
     }
     let step = &value.parts[path].recipe[index];
     let mut receipt = Receipt::new(EDIT.name, tree, &value)

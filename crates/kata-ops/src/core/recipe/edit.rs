@@ -26,6 +26,8 @@ struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    released: Option<SemanticPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<Identity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     constraints: Option<kata_lib::subd::Constraints>,
@@ -331,9 +333,9 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let points = changed.iter().all(|name| matches!(*name, "positions" | "normals"))
         && (!recompute || mesh.normals == Some(vertex_normals(&mesh.positions, &mesh.indices)));
     let before = if points
-        && let Some(top) = old
-            .top()
-            .filter(|step| step.op == EDIT && step.freeze.is_off() && step.stash.get("order").is_none())
+        && let Some(top) = old.top().filter(|step| {
+            step.op == EDIT && step.freeze.is_off() && step.order.is_none() && step.stash.get("order").is_none()
+        })
         && let Some(under) = &top.before
         && top.stash.get("identity").map_or_else(
             || top.stash.get("transfer").is_none(),

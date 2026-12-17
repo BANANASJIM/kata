@@ -10,7 +10,7 @@ pub(super) struct Surface<'a> {
     ids: Cow<'a, [u64]>,
     low: Vec3,
     high: Vec3,
-    projector: Projector,
+    projector: std::cell::OnceCell<Projector>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -25,15 +25,15 @@ pub(super) struct Site {
 }
 
 impl<'a> Surface<'a> {
-    pub fn new(mesh: &'a Mesh) -> Result<Self, String> {
+    pub fn new(mesh: &'a Mesh) -> Self {
         let [low, high] = bounds(mesh.positions.iter().copied()).map(Vec3::from);
-        Ok(Self {
+        Self {
             mesh,
             ids: mesh.point_keys(),
             low,
             high,
-            projector: Projector::new(mesh, None)?,
-        })
+            projector: std::cell::OnceCell::new(),
+        }
     }
 
     fn key(&self, face: u32) -> Option<u64> {
@@ -41,10 +41,19 @@ impl<'a> Surface<'a> {
         Some(element_id(&rows.map(|i| self.ids[i as usize])))
     }
 
-    pub fn gap(&self, position: Vec3) -> f32 {
-        let hit = self.projector.closest(position.to_array());
-        hit.signed_distance
-            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance })
+    pub fn project(&self) -> Result<&Projector, String> {
+        if let Some(projector) = self.projector.get() {
+            return Ok(projector);
+        }
+        let built = Projector::new(self.mesh, None)?;
+        Ok(self.projector.get_or_init(|| built))
+    }
+
+    pub fn gap(&self, position: Vec3) -> Result<f32, String> {
+        let hit = self.project()?.closest(position.to_array());
+        Ok(hit
+            .signed_distance
+            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance }))
     }
 }
 
@@ -54,7 +63,11 @@ pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Ve
         if p.distance_squared(p.clamp(surface.low, surface.high)) > limit * limit {
             continue;
         }
-        let hit = surface.projector.closest(p.to_array());
+        let hit = surface
+            .projector
+            .get()
+            .expect("binding projector")
+            .closest(p.to_array());
         if hit.distance > limit || hit.signed_distance.is_some_and(|d| d < 0.) || hit.behind {
             continue;
         }

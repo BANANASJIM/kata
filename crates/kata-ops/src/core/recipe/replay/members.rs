@@ -1,10 +1,20 @@
 //! Move ownership without moving geometry or changing the order of later edits.
+mod returning;
 use super::{available, ordered};
+pub use returning::rejoin;
+
 use crate::{Error, input, typed};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 
+pub fn grouped(s: &Step) -> bool {
+    is_layout(s) || s.stash.get("transform").is_some()
+}
+
+fn same_group(a: &Step, b: &Step) -> bool {
+    a.op == b.op && a.stash["transform"] == b.stash["transform"]
+}
 /// Group numbers are local to one character. Never import a foreign
 /// membership just because its number happens to be in use here.
 pub fn same_fields(old: Option<&Mesh>, new: &Mesh) -> bool {
@@ -117,17 +127,23 @@ pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> 
             }
         }
     }
-    leave(tree, removed, |_| true)
+    change(tree, removed, |_| true, true)
 }
 
 pub fn leave(tree: &mut PartTree, removed: &SemanticPath, include: impl Fn(&Step) -> bool) -> Result<(), Error> {
+    change(tree, removed, include, false)
+}
+
+fn change(
+    tree: &mut PartTree,
+    removed: &SemanticPath,
+    include: impl Fn(&Step) -> bool,
+    remember: bool,
+) -> Result<(), Error> {
     let groups = tree.parts[removed].recipe.clone();
-    for member in groups
-        .iter()
-        .filter(|s| (is_layout(s) || s.stash.get("transform").is_some()) && include(s))
-    {
+    for member in groups.iter().filter(|s| grouped(s) && include(s)) {
         let driver = member.reads.first().unwrap_or(removed);
-        let same = |s: &Step| s.op == member.op && s.stash["transform"] == member.stash["transform"];
+        let same = |s: &Step| same_group(member, s);
         let Some(owner) = tree
             .parts
             .get(driver)
@@ -137,6 +153,9 @@ pub fn leave(tree: &mut PartTree, removed: &SemanticPath, include: impl Fn(&Step
             continue;
         };
         let mut root = owner.as_ref().clone();
+        if remember {
+            returning::remember(&mut root, removed, &tree.parts[removed]);
+        }
         let mut remaining = shrink(&mut root, removed)?;
         for p in remaining.clone() {
             if !tree.parts.get(&p).is_some_and(|m| {
@@ -159,27 +178,47 @@ pub fn leave(tree: &mut PartTree, removed: &SemanticPath, include: impl Fn(&Step
         } else {
             driver.clone()
         };
-        for path in remaining {
-            let mesh = tree
-                .parts
-                .get_mut(&path)
-                .ok_or_else(|| input(format!("missing member {path}")))?;
-            let target = mesh
-                .recipe
-                .iter_mut()
-                .find(|s| same(s))
-                .ok_or_else(|| input(format!("missing binding on {path}")))?;
-            let s = Arc::make_mut(target);
-            if path == new {
-                s.params.clone_from(&root.params);
-                s.stash.clone_from(&root.stash);
-                if s.stash.get("transform").is_some() {
-                    s.stash["part"] = json!(path);
-                }
-                s.reads.clear();
-            } else {
-                s.reads = vec![new.clone()];
+        write_group(tree, remaining, &root, &new)?;
+    }
+    Ok(())
+}
+
+fn write_group(
+    tree: &mut PartTree,
+    remaining: BTreeSet<SemanticPath>,
+    root: &Step,
+    new: &SemanticPath,
+) -> Result<(), Error> {
+    for path in remaining {
+        let mesh = tree
+            .parts
+            .get_mut(&path)
+            .ok_or_else(|| input(format!("missing member {path}")))?;
+        let target = mesh
+            .recipe
+            .iter_mut()
+            .find(|s| same_group(root, s))
+            .ok_or_else(|| input(format!("missing binding on {path}")))?;
+        let s = Arc::make_mut(target);
+        if &path == new {
+            s.departed.clone_from(&root.departed);
+            s.params.clone_from(&root.params);
+            s.stash.clone_from(&root.stash);
+            if s.stash.get("transform").is_some() {
+                s.stash["part"] = json!(path);
             }
+            s.reads.clear();
+        } else {
+            if s.reads.is_empty() {
+                s.departed.clear();
+                s.params = json!({});
+                s.stash = if is_layout(s) {
+                    Value::Null
+                } else {
+                    json!({"transform":root.stash["transform"],"part":path})
+                };
+            }
+            s.reads = vec![new.clone()];
         }
     }
     Ok(())

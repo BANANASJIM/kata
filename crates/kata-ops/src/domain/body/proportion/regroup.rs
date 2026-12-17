@@ -76,10 +76,12 @@ pub fn change(
         let item = work.parts.get_mut(path).expect("new member");
         edit::checkpoint(&mut item.recipe, mesh);
         let mut step = child.clone();
+        step.order = original.order;
         step.before = Some(Arc::new(mesh.bare()));
         item.recipe.push(Arc::new(step));
     }
     root.id.clone_from(&original.id);
+    root.order = original.order;
     let mut steps = tree.parts[driver].recipe[i..].to_vec();
     steps[0] = Arc::new(root);
     replay::replay(&work, driver, i, &steps, report)
