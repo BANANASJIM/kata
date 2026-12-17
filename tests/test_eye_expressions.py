@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -152,6 +153,15 @@ def test_rebuilds_respect_changed_empty_and_deleted_expressions(*, painted: bool
             assert {FACE, "eye.lid"} <= {b["part"] for b in binds}
 
 
+def tall_design(head: kata.Character, scale: float) -> dict[str, Any]:
+    design: dict[str, Any] = kata.eye_rig(head).receipt["design"]
+    for arc in ("upper", "lower"):
+        for point in design["contour"][arc]:
+            point[1] *= scale
+    design["iris_height"] *= max(1.0, 0.8 * scale)
+    return design
+
+
 @pytest.mark.parametrize("scale", [1.0, 1.5, 1.7, None])
 def test_raised_closures_clear_the_iris_during_the_sweep(scale: float | None) -> None:
     head = kata.head_surface(kata.Character(), FACE)
@@ -163,11 +173,7 @@ def test_raised_closures_clear_the_iris_during_the_sweep(scale: float | None) ->
             profile={"width_px": 100, "rim_px": {"upper": [0, -3, 0, 9, 20], "lower": [0, -1, 3, 13, 20]}},
         )["design"]
     else:
-        design = kata.eye_rig(head).receipt["design"]
-        for arc in ("upper", "lower"):
-            for point in design["contour"][arc]:
-                point[1] *= scale
-        design["iris_height"] *= max(1.0, 0.8 * scale)
+        design = tall_design(head.value, scale)
     model = kata.eye_layers(head, groups=["socket", "optics"], design=design).value
     for key in ("eye.smile", "eye.wink.L"):
         for yaw, pitch in ((0, 0), (15, 0), (15, -15), (-15, 12)):
@@ -198,6 +204,7 @@ def test_preset_switch_prunes_only_removed_targets_and_explicit_brows_survive() 
     del design["lid_poses"], design["brow"]
     legacy = kata.eye_rig(c, design=design)
     assert any("lid_poses" in w for w in legacy.receipt["warnings"])
+    assert "brow" in legacy.parts()
 
 
 def test_iris_warnings_without_measurements_reach_the_receipt() -> None:
@@ -218,3 +225,93 @@ def test_white_stays_covered_where_lid_motion_fades_into_the_temple() -> None:
             points[FACE], model.part(FACE).indices, points["eye.sclera"], model.part("eye.sclera").indices, touch=0
         )
         assert not len(hits["crossing"])
+
+
+@pytest.mark.parametrize("radius", [2, 2.2, 3])
+def test_open_eye_crossings_do_not_launch_the_lids(radius: float) -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    result = kata.eye_layers(head, design={"anatomy": {"lid_radius": radius}})
+    width = np.ptp(rows(posed(result.value))[0, 0, :, 0])
+    for key in ("eye.smile.L", "eye.wink.R", "happy"):
+        travel = posed(result.value, **{key: 1})[FACE] - result.part(FACE).positions
+        assert np.max(np.abs(travel[:, 2])) < width / 4
+    for side in "LR":
+        assert any(f"eye.{side}" in w and "open" in w and "mm" in w for w in result.receipt["warnings"])
+
+
+def test_brows_clear_the_smiling_face_even_when_lowered() -> None:
+    c = starting()
+    for key in ("eye.smile", "eye.wink.L", "eye.wink.R"):
+        for brow, weight in (("down", 0), ("down", 0.5), ("down", 1), ("angry", 1)):
+            points = posed(c, **{key: 1, f"brow.{brow}": weight})
+            hits = kata.intersecting_faces(
+                points[FACE], c.part(FACE).indices, points["brow"], c.part("brow").indices, touch=0
+            )
+            assert not len(hits["crossing"]), (key, brow, weight)
+
+
+def test_writing_back_a_complete_design_preserves_a_later_brow() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    off = kata.eye_layers(head, design={"brow": None})
+    model = kata.eye_layers(off, groups=["brows"]).value
+    brow = model.part("brow")
+    points = brow.positions.copy()
+    points[3, 1] += 0.002
+    edited = model.with_part("brow", brow.replace(positions=points))
+    design = kata.eye_rig(edited).receipt["design"]
+    for build in (kata.eye_rig, kata.eye_layers):
+        result = build(edited, design=design)
+        np.testing.assert_array_equal(result.part("brow").positions, points)
+    removed = kata.eye_rig(edited, design={"brow": None})
+    assert "brow" not in removed.parts()
+    assert any("brow" in loss for loss in removed.receipt["losses"])
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_enabling_poses_respects_existing_expression_names(*, fresh: bool) -> None:
+    head = kata.head_surface(kata.Character(), FACE).value
+    if not fresh:
+        head = kata.eye_layers(head, design={"lid_poses": None, "brow": None}).value
+    face = head.part(FACE)
+    motion = np.zeros_like(face.positions)
+    motion[:10, 1] = 0.002
+    morphs = {**face.morphs, "grin": kata.Morph(motion), "eye.wink.L": kata.Morph(motion)}
+    head = head.with_part(FACE, face.replace(morphs=morphs))
+    mapping = head.mapping
+    custom = [{"part": FACE, "morph": "grin", "weight": 0.75}]
+    mapping.setdefault("expressions", {}).update({"eye.smile": custom, "happy": custom, "eye.wide": []})
+    mapping["expressions"]["eye.wink.L"] = [{"part": FACE, "morph": "eye.wink.L", "weight": 1.0}]
+    head = head.with_mapping(mapping)
+    poses = kata.eye_rig(kata.head_surface(kata.Character(), FACE)).receipt["design"]["lid_poses"]
+    result = kata.eye_layers(head) if fresh else kata.eye_rig(head, design={"lid_poses": poses})
+    for name in ("eye.smile", "happy"):
+        assert result.mapping["expressions"][name] == custom
+        assert any(name in w for w in result.receipt["warnings"])
+    assert result.mapping["expressions"]["eye.wide"] == []
+    assert result.mapping["expressions"]["eye.wink.R"]
+    np.testing.assert_array_equal(result.part(FACE).morphs["eye.wink.L"].positions, motion)
+
+
+def test_a_tall_opening_reserves_room_for_the_iris_only_with_poses() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    design = tall_design(head.value, 1.7)
+    poses = design.pop("lid_poses")
+    old = kata.eye_layers(head, design=design)
+    updated = kata.eye_rig(old, design={"lid_poses": poses})
+    assert any("flattened iris" in w and "mm" in w for w in updated.receipt["warnings"])
+    assert updated.part("eye.iris").positions[0, 2] < old.part("eye.iris").positions[0, 2]
+    off = kata.eye_rig(updated, design={"lid_poses": None})
+    np.testing.assert_array_equal(off.part("eye.iris").positions, old.part("eye.iris").positions)
+
+
+def test_brow_edges_stay_together_over_a_tall_half_smile() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    design = tall_design(head.value, 1.9)
+    model = kata.eye_layers(head, design=design).value
+    points = posed(model, **{"eye.smile": 0.5, "brow.angry": 1})
+    hits = kata.intersecting_faces(
+        points[FACE], model.part(FACE).indices, points["brow"], model.part("brow").indices, touch=0
+    )
+    assert not len(hits["crossing"])
+    depth = model.part("brow").morphs["eye.smile.L"].positions[:, 2].reshape(2, 2, -1)
+    np.testing.assert_allclose(depth[:, 0], depth[:, 1], atol=1e-7)

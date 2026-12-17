@@ -228,8 +228,13 @@ impl FitReport {
         if mm > 0. {
             self.readings.effect(&format!("eye.{side} skin setback"), 0, mm, "mm");
             let distance = clearance_mm(mm);
+            let reason = if eye.clearance.for_iris {
+                "flattened iris clearance"
+            } else {
+                "skin clearance"
+            };
             self.warnings.push(format!(
-                "eye.{side} white and optics moved back {distance} mm for skin clearance. Check the depth in profile."
+                "eye.{side} white and optics moved back {distance} mm for {reason}. Check the depth in profile."
             ));
         }
     }
@@ -327,9 +332,15 @@ impl FitReport {
 fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed, FitReport), Error> {
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
-    let (groups, roles) = selected(tree, data, request)?;
+    let (mut groups, mut roles) = selected(tree, data, request)?;
     let brow = request.layer_path(data, "brow")?;
     let existing_brow = tree.parts.get(&brow).and_then(|mesh| mesh.params(SPEC.name)).is_some();
+    let prior = crate::part(tree, face_path)?.params(RIG.name);
+    // The rig replays an existing brow with its local design and edit layers.
+    if existing_brow && prior.is_some() && request.groups.is_none() && !request.materials.contains_key("brow") {
+        groups.remove("brows");
+        roles.remove("brow");
+    }
     let mut work = tree.clone();
     for role in &roles {
         let path = request.layer_path(data, role)?;
@@ -338,7 +349,6 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
             binding::clear(&mut work, &path);
         }
     }
-    let prior = crate::part(tree, face_path)?.params(RIG.name);
     let local = prior.is_some() && request.groups.is_some();
     let fixed = if request.path.is_some() {
         request.fixed_white
@@ -346,7 +356,8 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         setup::starts_fixed(tree, face_path)
     };
     let dimensions = request.design.as_ref().filter(|_| !local);
-    let (rigged, report) = setup::install(&work, face_path, dimensions, data, fixed)?;
+    let (rigged, mut report) = setup::install(&work, face_path, dimensions, data, fixed)?;
+    let original = tree;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
@@ -402,9 +413,10 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
             work = with_material(&work, &name, mat)?;
         }
         work = insert_part(work, path.clone(), mesh)?;
-        if role != "brow" || !existing_brow {
-            binding::layer(&mut work, &path, &parse(face_path)?, data);
+        if role == "brow" && !existing_brow {
+            binding::brows(&mut work, &path, data, &mut report, original, face_path);
         }
+        binding::layer(&mut work, &path, &parse(face_path)?);
         made.push(path);
     }
     Ok((
@@ -530,12 +542,7 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
 fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
     let data = data()?;
     let face = parse(step.params["face"].as_str().unwrap_or(&data.face))?;
-    // Brow targets are independent controls. Only followers need new driver weights.
-    if tree.parts[path].regions.contains_key("brow.L") {
-        return Ok(None);
-    }
-    binding::clear(tree, path);
-    binding::layer(tree, path, &face, &data);
+    binding::layer(tree, path, &face);
     Ok(None)
 }
 

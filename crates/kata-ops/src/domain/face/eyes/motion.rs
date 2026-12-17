@@ -18,6 +18,11 @@ struct Influence {
     weight: f64,
 }
 
+pub(super) fn falloff(distance: f64) -> f64 {
+    let s = (1. - distance).max(0.);
+    s * s * (3. - 2. * s)
+}
+
 impl Eye<'_> {
     fn field(&self) -> Vec<Influence> {
         let ring = self.o.ring();
@@ -37,14 +42,13 @@ impl Eye<'_> {
                     let t = ((p - self.xyz[a]).dot(edge) / edge.length_squared()).clamp(0., 1.);
                     let d = p.distance_squared(self.xyz[a] + t * edge);
                     if d < best {
-                        let s = 1. - d.sqrt() / radius;
                         best = d;
                         nearest = Some(Influence {
                             vertex,
                             a,
                             b,
                             t,
-                            weight: s * s * (3. - 2. * s),
+                            weight: falloff(d.sqrt() / radius),
                         });
                     }
                 }
@@ -215,6 +219,13 @@ pub(super) fn fit(
         }
         frames.push(eye);
     }
+    // A pre-rig target with the same name belongs to the author, including
+    // its depth trajectory. The clearance pass only fits new presets.
+    let authored: Vec<_> = super::binding::POSES
+        .into_iter()
+        .filter(|key| mesh.morphs.iter().any(|(name, _)| name == key))
+        .collect();
+    morphs.retain(|name, _| !authored.contains(&name.as_str()));
     for (name, delta) in morphs {
         install(mesh, name, delta);
     }
@@ -224,7 +235,7 @@ pub(super) fn fit(
             for row in field {
                 influence[row.vertex] = row.weight;
             }
-            eye.clear_raised_lids(mesh, &influence);
+            eye.clear_raised_lids(mesh, &influence, &authored, &mut report);
         }
     }
     Ok(report)

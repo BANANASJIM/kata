@@ -69,18 +69,23 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
 
 // Rig replay runs before later hand-authored targets are restored. The mapping
 // belongs to the finished face. Change defaults only on an explicit preset switch.
-fn after_revision(tree: &mut PartTree, path: &SemanticPath, prior: &Step, changes: &Value) {
+fn after_revision(tree: &mut PartTree, path: &SemanticPath, prior: &Step, changes: &Value, report: &mut Replayed) {
     let current = &tree.parts[path].params(RIG.name).expect("installed")["design"];
     let enabled = current["lid_poses"].is_object();
     if enabled != prior.params["design"]["lid_poses"].is_object() {
-        binding::poses(tree, path, enabled);
+        binding::poses(tree, path, enabled, report);
     }
-    if changes["design"].get("brow").is_some_and(Value::is_null) {
-        super::brow::remove(tree, path.as_str());
+    let design = &changes["design"];
+    // An unchanged null in a saved rig says nothing about a later, local brow.
+    if design.get("brow").is_some_and(Value::is_null)
+        && (prior.params["design"]["brow"].is_object() || !Data::recorded(design))
+    {
+        super::brow::remove(tree, path.as_str(), report);
     }
 }
 
 pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay {
+    version: 2,
     after_revision: Some(after_revision),
     ..Replay::new(RIG.name, rebuild).apply(sync)
 };
@@ -109,6 +114,9 @@ pub(super) fn install(
             let mut changes = json!({"design":patch});
             if Data::recorded(patch) {
                 changes["design"] = json!(data.resolve(Some(patch))?);
+                if patch.get("brow").is_none() {
+                    changes["design"]["brow"] = step.params["design"]["brow"].clone();
+                }
             }
             let (work, changes, _) = replay::revise(tree, face, &step.name(i), &changes, None)?;
             return Ok((work, changes));
@@ -123,11 +131,12 @@ pub(super) fn install(
     } else {
         data.resolve(design)?
     };
-    binding::face(&mut work, &key, data);
+    binding::face(&mut work, &key, data, &mut report);
     if initial.lid_poses.is_some() {
-        binding::poses(&mut work, &key, true);
+        binding::poses(&mut work, &key, true, &mut report);
     }
-    let step = Step::new(RIG.name, json!({"design":initial}));
+    let mut step = Step::new(RIG.name, json!({"design":initial}));
+    step.version = RIG_REPLAY.version;
     let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
     Ok((work, report))
 }

@@ -248,7 +248,7 @@ pub(super) fn build(
         super::motion::optics(&mut mesh, role, frames, head);
     }
     if role == "brow" {
-        super::brow::poses(&mut mesh, frames);
+        super::brow::poses(&mut mesh, face, frames);
     }
     Ok(mesh)
 }

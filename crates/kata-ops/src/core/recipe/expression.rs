@@ -116,6 +116,7 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         }
     }
     let mut pending = profile.mixes;
+    let mixes: Vec<_> = pending.keys().cloned().collect();
     while !pending.is_empty() {
         let name = pending
             .iter()
@@ -128,12 +129,17 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         value.mapping.expressions.insert(name, resolved.morphs);
     }
     super::layer::refresh(&mut value)?;
+    for name in mixes {
+        if let Some(old) = tree.mapping.expressions.get(&name) {
+            let current = &value.mapping.expressions[&name];
+            replaced.extend(old.iter().filter(|b| !current.contains(b)).cloned());
+        }
+    }
     let mut receipt = Receipt::new(super::EXPRESSION_BIND, tree, &value).with("residual_m", residual);
     if !replaced.is_empty() {
-        receipt.losses.push(format!(
-            "replaced {} binds on {path}, original morphs retained",
-            replaced.len()
-        ));
+        receipt
+            .losses
+            .push(format!("replaced {} binds, original morphs retained", replaced.len()));
         receipt = receipt.with("replaced", replaced);
     }
     Ok(receipt.into_edit(value))
