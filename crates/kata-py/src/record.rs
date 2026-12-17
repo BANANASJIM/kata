@@ -40,6 +40,7 @@ fn argument(arg: &Arg<'_>) -> Option<Value> {
         Arg::F64(array) => shape("float64", &array.shape),
         Arg::U32(array) => shape("uint32", &array.shape),
         Arg::U16(array) => shape("uint16", &array.shape),
+        Arg::U8(array) => shape("uint8", &array.shape),
         Arg::Bools(array) => shape("bool", &array.shape),
         Arg::Map(entries) => Value::Object(
             entries

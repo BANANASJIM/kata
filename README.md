@@ -50,7 +50,8 @@ point = kata.pick(image, [(512, 300)])["hits"][0]["point"]  # what that pixel sh
 around = kata.render(ch, image.camera.replace(orbit=[40, 20]))
 close = kata.render(ch, image.camera.replace(crop=[0.25, 0.25, 0.5, 0.5]))
 sheet, report = kata.review(candidate, ch, views=[[0, 90], cam, around])
-kata.render_video(ch, {"turntable": {}}, "around.mp4", camera=cam)
+image, layout = kata.sheet([image, around, close], labels=["shifted", "around", "close"], out="three.png")
+kata.video([kata.render(ch, cam.replace(orbit=[yaw, 0])) for yaw in range(0, 360, 15)], "around.mp4")
 ```
 
 - Yaw 0 faces the character, 90 looks at its left side (+X) and 180 at its back. Pitch 90 looks down from above, -90 up from below.
@@ -62,7 +63,8 @@ kata.render_video(ch, {"turntable": {}}, "around.mp4", camera=cam)
 - `summary["losses"]` says when a perspective camera has part of the model behind it, or when a picture shows nothing. Reviews and comparisons list the same under `warnings`.
 - `image.color`, `image.depth`, `image.position`, `image.normal`, `image.id`, `image.linear` and `image.present` are its pixels as arrays.
 - A picture of another shape than the camera's `aspect` shows more on two sides. `image.camera` is the exact camera of the picture, so `crop` fractions and `image.project` refer to its pixels.
-- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the head in `review_head`, the named hair in `hair_review`, the selected parts of the reference in a review plan.
+- A `camera` argument takes a camera, a render, to look through its camera, or `[yaw, pitch]`. That frames what the function is about: the whole character in `render`, the named hair in `hair_review`, the selected parts of the reference in a review plan.
+- `kata.sheet` lays pictures side by side and `kata.video` writes them as frames of an MP4. Both take renders, drawn by `channel`, and image arrays: uint8 like `image.color` or linear floats like `image.linear`. A sheet is an array again, so it can be a frame. `layout["cells"]` gives each picture's `rect` in the sheet and its camera: subtract the corner from a sheet pixel to `pick` it in that render. Several states, sides or characters are a loop of renders; give a picture several times to hold it in a video.
 - `recipe` says how to draw, whatever the camera: `hide` or `only` some parts, `lighting`, `shading`, `outline`, `msaa`, `shadows`, `highlight` and `present`. Reviews of depth, features, faces, hair and anatomy take it too, like `recipe={"hide": ["hair.*"]}`. `kata.default_recipe()` lists what applies unless told.
 
 ```sh
@@ -1140,7 +1142,7 @@ print(fit_report["goals"], fit_report["after"], kata.face_measure(edited)["unclo
 replay = kata.deform(base, controls=fit_report["controls"], control_set=controls(base))
 ```
 
-Lengths are percentages of D, the lateral distance between eye opening bounding-box centers. Section numbers are percentages of chin-to-eye height E. Widths use the surface within 0.75 D behind the nose. Depths are relative to the front edge at eye level. Far/near ratios project both openings at the named yaw in degrees without occlusion. Check actual visibility with `review_head`.
+Lengths are percentages of D, the lateral distance between eye opening bounding-box centers. Section numbers are percentages of chin-to-eye height E. Widths use the surface within 0.75 D behind the nose. Depths are relative to the front edge at eye level. Far/near ratios project both openings at the named yaw in degrees without occlusion. Check actual visibility in renders from those yaws.
 
 The fit uses bounded steps from neutral. `protect` adds soft targets for unchanged sections of the base. Explicit goals take priority. Inspect achieved values even when the solver returns successfully. Override a control's range with `limits` in its native units. The head-scaled fields include `chin_width`, `chin_depth`, `nose_depth`, `lip_depth`, `eye_wrap` and `eye_open`.
 
@@ -1232,36 +1234,36 @@ On an imported rig, check the eye joints' local axes in `kata.world_matrices(hea
 
 For a registered profile with the nose pointing left, pair each front lid point with the X pixel of the **same point** in profile. Use the front opening width at the profile's scale. The two traces share their corners. For example, with three upper points and four lower points use `profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}}`. Inspect `fit["design"]["contour"]["recess"]` for signed depths in opening widths, positive backward from the inner corner. This profile replaces the default globe fit, including `corner_recess` and `lid_overhang`. The optional `socket_px` still shifts the entire opening. Adjusting recess leaves the front trace fixed. When hair hides the correspondences, omit the trace or label your inferred depths. For just the corner offset use `corner_px` with `spacing_px` instead.
 
-### Head turntable
+### Heads side by side
 
-`kata.review_head` registers each upright +Z head separately on the eye-to-chin height E from `kata.anatomy`. The default camera makes five complete yaw rings at 0°, ±30° and ±60°, plus a half-second hold at each pole. Yaw turns from +Z toward +X. Positive pitch looks down. Use the same options as `render_video` for labels, channels, recipes and hardware selection. Give `camera` to turn another camera about its `look_at`.
+Frame each head on its own and give every camera the same direction, so several characters turn together. Positive pitch looks down.
 
 ```python
 cells = [("base", base), ("fit", edited)]
-review = kata.review_head(cells, "orbit.mp4", orbit={"steps": 96}, size=(640, 640))
-print(review["adapter"])
+cameras = [kata.frame(c, part="head.face") for _, c in cells]  # or bone="head"; at= with one radius gives one scale
+sides = [[yaw, pitch] for pitch in (0, 30, -30) for yaw in range(0, 360, 10)]
+frames = []
+for side in sides:
+    shots = [kata.render(c, cam.replace(direction=side), size=(320, 320)) for (_, c), cam in zip(cells, cameras)]
+    frames.append(kata.sheet(shots, labels=[f"{name} {side}" for name, _ in cells])[0])
+kata.video(frames, "orbit.mp4", fps=12)
 
-# Scrub angles and compare pixel counts offline. The videos stay beside or below the HTML.
-from pathlib import Path
-from examples.head_review import write_player
 
-write_player(Path("review.html"), {"Comparison": review})
-# Find and replay the most exposed scalp. Compare the identical view at higher resolution.
-worst = max(review["frames"], key=lambda f: f["values"]["visible_pixels"][1].get("head.scalp", 0))
-print(worst["index"] / review["fps"], worst["label"])
-v = worst["values"]
-kata.review_head(cells, "angle.png", orbit={"views": [[v["yaw"], v["pitch"]]]}, size=(1024, 1024))
+# How much of the scalp each angle shows, then that angle again at full size.
+def shown(render, part):
+    return int((render.id[..., 0] == render.parts.index(part)).sum()) if part in render.parts else 0
+
+
+worst = max(sides, key=lambda side: shown(kata.render(edited, cameras[1].replace(direction=side)), "head.scalp"))
+kata.sheet(
+    [kata.render(c, cam.replace(direction=worst), size=(1024, 1024)) for (_, c), cam in zip(cells, cameras)],
+    out="angle.png",
+)
 ```
 
-- In the player, switch between reviews to keep the nearest angle. Use the arrow buttons to step between camera samples, including held poles. Pick a cell and a part, then jump to the minimum or maximum visible area at the current pitch.
-- A part missing from a cell's visible pixel counts has zero pixels in the ID pass. Counts include any visible neck or ear on the scalp mesh. Check the frame before treating exposure as a defect.
-- For close-ups give `camera=kata.frame(character, part="head.face")` with `orbit={"pitches": [0, 20, -25]}`. For unobstructed views from below, supply a second cell with the torso and clothes in its recipe's `hide` list. The original cell shows the assembly.
-- For unannotated references, posed heads or exact before/after comparison, give each cell the same `camera`. It turns about its `look_at`. A single view supports PNG. The summary lists each cell's camera and each frame's direction and up.
-
-```sh
-kata review head base.glb orbit.mp4 --variants='[{"file":"fit.glb","label":"fit"}]' --orbit='{"steps":96}'
-kata review head fit.glb chin.png --orbit='{"views":[[35,-35]]}'
-```
+- Give every cell the same camera instead for unannotated references, posed heads or an exact before/after comparison.
+- For unobstructed views from below, add a cell drawn with the torso and clothes in its recipe's `hide` list.
+- A part's pixel count includes any visible neck or ear on the scalp mesh. Look at the frame before treating exposure as a defect.
 
 ### Expressions and bound layers
 
@@ -1336,7 +1338,7 @@ if "hair_edit" in hit:
     print(hit["hair_response"], changes["inside"])
 ```
 
-- `views` takes cameras, `[yaw, pitch]` pairs in degrees, `{"steps": 24, "pitches": [0, 30, -30, 90, -90]}` or the `review_head` sphere with both poles. `compare` visits every view. Sheets render only the requested zero-based `rows`, initially the first. Read `columns` for each panel and role. Clay, color, normal, ids, zebra and curvature show each input. Curvature visualizes screen-space normal divergence. Overlay, signed depth and nearest reference surface error show each comparison. `scale_mm` sets the depth and error color range.
+- `views` takes cameras, `[yaw, pitch]` pairs in degrees, `{"steps": 24, "pitches": [0, 30, -30, 90, -90]}` or `"sphere"` for yaw rings and both poles. `compare` visits every view. Sheets render only the requested zero-based `rows`, initially the first. Read `columns` for each panel and role. Clay, color, normal, ids, zebra and curvature show each input. Curvature visualizes screen-space normal divergence. Overlay, signed depth and nearest reference surface error show each comparison. `scale_mm` sets the depth and error color range.
 - `registration` defaults to identity. Use `"head"` for upright heads facing +Z with a measurable anatomy scale, or give each role a uniform scale and translation, e.g. `{"candidate": {"scale": 1.1, "offset": [0, 0.03, 0]}}`. The transform applies to evaluated positions in meters. For a close-up give cameras from `kata.frame`. `[yaw, pitch]` frames the selected reference, and `warnings` in the report says when another input reaches outside a view. Use `"framing": "union"` to frame them all. Freeze by saving the resolved plan as JSON.
 - `parts` isolates a union of part patterns across roles. A region's `select` matches parts or mesh regions. Optional `bounds: [min, max]` in registered meters limits pixels and source samples. The nearest point can lie outside the box on the selected destination surface. `samples` sets the area sampling budget per region and side, including hidden surfaces. Use `{"view": 0}` to sample the visible pixels of one view instead. Read counts and both directions separately. The reported tolerance comes from the subdivision fitter's feature classification of the region name or an explicit `tolerance_mm`.
 - Each view reports silhouette IoU, missing and extra pixels, absolute depth differences on all overlapping pixels and signed differences on matched layers. Positive signed depth puts the fit closer. `layers` maps a name to the part paths whose pixels pair with each other. Facing and jump limits appear in `pairing`. Missing observations are unknown. Deltas subtract the baseline. Worst views rank each metric separately. For depth the pixel marks the largest absolute error in that view. A missing pixel belongs to the reference. Use its character and `role="reference"` in `review_frame`.

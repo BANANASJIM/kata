@@ -1,5 +1,6 @@
 mod metrics;
 mod missed;
+mod orbit;
 mod panels;
 mod plan;
 mod surface;
@@ -16,7 +17,8 @@ use plan::{Plan, Role};
 const PLAN: Param = param(
     "plan",
     "Shared cameras for every input. Pass {} to start or reuse the returned plan unchanged. \
-     views: a list of cameras as for render, 'sphere' or {steps, pitches} as in review_head. [yaw, pitch] frames the \
+     views: a list of cameras as for render, 'sphere' (yaw rings at several pitches and both \
+     poles), {steps, pitches} for other rings, or {views: [[yaw, pitch], ...]}. [yaw, pitch] frames the \
      selected reference, or every input with framing='union'. The returned plan holds exact cameras. \
      warnings says when another input reaches outside a view that shows all of the reference. \
      registration: 'head' aligns upright heads by anatomy E and origin, or {reference, baseline, candidate}, \

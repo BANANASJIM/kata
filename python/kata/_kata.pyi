@@ -43,7 +43,6 @@ __all__ = [
     "default_recipe",
     "default_shading",
     "default_standard",
-    "default_video",
     "deform",
     "deform_controls",
     "deform_displace",
@@ -98,14 +97,12 @@ __all__ = [
     "recipe",
     "rename_joints",
     "render",
-    "render_video",
     "reroute",
     "resample",
     "resources",
     "retarget",
     "review",
     "review_frame",
-    "review_head",
     "revise",
     "rig_pose",
     "rig_refit",
@@ -116,6 +113,7 @@ __all__ = [
     "sculpt",
     "sculpt_layers",
     "set_follow",
+    "sheet",
     "sheets",
     "skin_compress",
     "skin_correctives",
@@ -146,6 +144,7 @@ __all__ = [
     "surface_sweep",
     "transfer_weights",
     "vertex_normals",
+    "video",
     "weld",
     "world_matrices",
 ]
@@ -879,47 +878,19 @@ def render(
     lighting: str | Mapping[str, Any] | None = None,
     shading: str | Mapping[str, Any] | None = None,
 ) -> Render: ...
-def review_head(
-    character: Character
-    | Sequence[
-        Character
-        | tuple[str, Character]
-        | tuple[str, Character, Camera | Render | Sequence[float] | Mapping[str, Any]]
-        | Mapping[str, Any]
-    ],
+def sheet(
+    pictures: Sequence[Render | ArrayLike],
+    *,
+    columns: int | None = None,
+    labels: Sequence[str] | None = None,
+    channel: str | None = None,
+    out: str | PathLike[str] | None = None,
+) -> tuple[NDArray[np.uint8], dict[str, Any]]: ...
+def video(
+    frames: Sequence[Render | ArrayLike],
     out: str | PathLike[str],
     *,
-    orbit: Mapping[str, Any] | None = None,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
     fps: int | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
     channel: str | None = None,
-    label: bool | None = None,
-    columns: int | None = None,
 ) -> dict[str, Any]: ...
-def render_video(
-    character: Character
-    | Sequence[
-        Character
-        | tuple[str, Character]
-        | tuple[str, Character, Camera | Render | Sequence[float] | Mapping[str, Any]]
-        | Mapping[str, Any]
-    ],
-    sequence: Mapping[str, Any],
-    out: str | PathLike[str],
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    fps: int | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    channel: str | None = None,
-    label: bool | None = None,
-    columns: int | None = None,
-) -> dict[str, Any]: ...
-def default_video() -> dict[str, Any]: ...
 def default_recipe() -> dict[str, Any]: ...

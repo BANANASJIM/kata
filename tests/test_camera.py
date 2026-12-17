@@ -10,7 +10,6 @@ import pytest
 from numpy.typing import NDArray
 
 import kata
-from tests.test_video import pixels
 
 type Floats = NDArray[np.float64]
 
@@ -429,7 +428,7 @@ def test_what_lies_behind_a_perspective_camera_is_said(stack: kata.Character) ->
     assert said(near.replace(height=1)) == []
 
 
-def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Character, tmp_path: Path) -> None:
+def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Character) -> None:
     camera = kata.camera(view=VIEW, projection=edited(LENS, (0, 2, 0.4)), look_at=None)
     drawn = kata.render(stack, camera, size=SIZE)
     same = json.loads(json.dumps(drawn.summary["camera"]))
@@ -443,21 +442,9 @@ def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Charact
     worst = compared["views"][0]["features"]["all"]["worst"]
     row, column = worst["pixel"][::-1]
     np.testing.assert_allclose(worst["point"], kata.pick(drawn, [(column, row)])["hits"][0]["point"], atol=1e-5)
-    still = tmp_path / "still.png"
-    kata.render_video(stack, {"still": {}}, still, size=SIZE, camera=camera, label=False)
-    turning = camera.replace(look_at=camera.position + np.array(POINT) - EYE)
-    turned = tmp_path / "turned.png"
-    table = {"turntable": {"frames": 1, "start": 70}}
-    kata.render_video(stack, table, turned, size=SIZE, camera=turning, label=False)
-    loose = tmp_path / "loose.png"
-    kata.render_video(stack, table, loose, size=SIZE, camera=camera, label=False)
-    ends = np.concatenate([stack.part(path).positions for path in stack.parts()])
-    middle = kata.camera(view=VIEW, projection=camera.projection, look_at=(ends.min(0) + ends.max(0)) / 2)
-    for file, seen in (
-        (still, camera), (turned, turning.replace(orbit=[70, 0])), (loose, middle.replace(orbit=[70, 0])),
-    ):  # fmt: skip
-        tile = kata.render(stack, seen, size=SIZE).channels["color"][..., :3]
-        np.testing.assert_array_equal(pixels(file, SIZE), tile)
+    image, layout = kata.sheet([drawn])
+    np.testing.assert_array_equal(image, drawn.color[..., :3])
+    assert layout["cells"][0]["camera"] == same
 
 
 def test_a_bone_is_framed_by_the_vertices_that_follow_it(sample_glb: Path) -> None:

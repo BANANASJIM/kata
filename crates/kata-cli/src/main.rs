@@ -415,29 +415,6 @@ const VERBS: &[Verb] = &[
         flags: &[],
     },
     Verb {
-        words: "view video-defaults",
-        ops: &["default_video"],
-        positional: &[],
-        flags: &[],
-    },
-    Verb {
-        words: "review head",
-        ops: &["review_head", "load"],
-        positional: &["file", "mp4"],
-        flags: &[
-            "orbit", "variants", "camera", "recipe", "fps", "size", "backend", "mapping", "channel", "label", "columns",
-        ],
-    },
-    Verb {
-        words: "view video",
-        ops: &["render_video", "load"],
-        positional: &["file", "mp4"],
-        flags: &[
-            "sequence", "variants", "camera", "recipe", "fps", "size", "backend", "mapping", "channel", "label",
-            "columns",
-        ],
-    },
-    Verb {
         words: "view recipe",
         ops: &["default_recipe"],
         positional: &[],
@@ -462,11 +439,6 @@ const CLI_PARAMS: &[(&str, &str)] = &[
     (
         "compare",
         "candidate character file for preview. Write the candidate PNG in the first character's camera and include change counts",
-    ),
-    ("mp4", "MP4 file to write, or a .png for a one-frame sequence"),
-    (
-        "variants",
-        "more characters as cells of the grid after FILE: a JSON list of {label, file, camera (optional), recipe (optional)}, inline or a file",
     ),
     (
         "channel",
@@ -647,8 +619,6 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "view shading" => domain::shading::default_shading()?,
         "view shading-check" => json!(domain::shading::load_file(Path::new(positional[0]))?),
         "view render" => view(load(positional[0])?, positional[1], &flags, load)?,
-        "view video" | "review head" => video(&load, &positional, &flags, verb.words == "review head")?,
-        "view video-defaults" => kata_ops::bundled("bundled video", domain::view::video::VIDEO)?,
         "skeleton get" => skeleton(&load(positional[0])?),
         "skeleton refit" | "skeleton append" | "skeleton prune" | "skeleton rename" | "skeleton retarget" => {
             edit_skeleton(verb.words, &load(positional[0])?, positional[1], &flags, &load)?
@@ -1087,84 +1057,6 @@ fn inspect(
     Ok(summary)
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Variant {
-    label: String,
-    file: String,
-    #[serde(default)]
-    camera: Option<Value>,
-    #[serde(default)]
-    recipe: Option<kata_ops::Recipe>,
-}
-
-fn video(
-    load: &dyn Fn(&str) -> Result<PartTree, Failure>,
-    positional: &[&str],
-    flags: &BTreeMap<&str, String>,
-    head: bool,
-) -> Result<Value, Failure> {
-    if positional[1] == STDIO {
-        return Err(Failure::Usage(
-            "video output writes a file; give a path for MP4, not -".into(),
-        ));
-    }
-    let variants: Vec<Variant> = json_flag(flags, "variants")?.unwrap_or_default();
-    let stem = Path::new(positional[0])
-        .file_stem()
-        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    let trees = std::iter::once((stem, positional[0], None, None))
-        .chain(variants.iter().map(|one| {
-            (
-                one.label.clone(),
-                one.file.as_str(),
-                one.camera.as_ref(),
-                one.recipe.clone(),
-            )
-        }))
-        .map(|(label, file, camera, recipe)| {
-            let camera = camera.map(kata_ops::View::read).transpose()?;
-            Ok((label, load(file)?, camera, recipe))
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let cells: Vec<_> = trees
-        .iter()
-        .map(|(label, tree, camera, recipe)| domain::view::video::Cell {
-            label: label.clone(),
-            tree,
-            camera: *camera,
-            recipe: recipe.clone(),
-        })
-        .collect();
-    let sequence = if head {
-        domain::view::video::Sequence::Head(json_flag(flags, "orbit")?.unwrap_or_default())
-    } else {
-        json_flag(flags, "sequence")?
-            .ok_or_else(|| Failure::Usage("view video needs --sequence=FILE or inline JSON".into()))?
-    };
-    let options = domain::view::video::Options {
-        camera: camera_flag(flags)?,
-        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
-        fps: json_flag(flags, "fps")?,
-        size: json_flag(flags, "size")?,
-        backend: named(flags, "backend")?,
-        mapping: json_flag(flags, "mapping")?,
-        channel: flags
-            .get("channel")
-            .map(|name| name.parse::<kata_ops::Channel>())
-            .transpose()
-            .map_err(|error| Failure::Usage(error.to_string()))?,
-        label: json_flag(flags, "label")?,
-        columns: json_flag(flags, "columns")?,
-    };
-    Ok(json!(domain::view::video::render_video(
-        &cells,
-        &sequence,
-        &options,
-        Path::new(positional[1])
-    )?))
-}
-
 fn edit_skeleton(
     words: &str,
     tree: &PartTree,
@@ -1456,7 +1348,6 @@ mod tests {
                     || verb.positional.contains(&param.name)
                     || (param.name == "character" && reads)
                     || (param.name == "channels" && flags.contains(&"channel"))
-                    || (param.name == "out" && verb.positional.contains(&"mp4"))
                     || (param.name == "source" && verb.positional.contains(&"manifest"));
                 if !reached {
                     gaps.push(format!("{}.{} has no flag in kata {}", op.name, param.name, verb.words));

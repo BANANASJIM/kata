@@ -1309,190 +1309,6 @@ fn render_value(py: Python<'_>, frame: kata_ops::Frame) -> PyResult<Render> {
     })
 }
 
-type VideoCell = (String, Py<Character>, Option<kata_ops::View>, Option<kata_ops::Recipe>);
-
-fn video_cell(index: usize, item: &Bound<'_, PyAny>) -> PyResult<VideoCell> {
-    let bad = || {
-        PyTypeError::new_err(
-            "a cell is a Character, (label, Character[, camera]) or {label, character, camera, recipe}",
-        )
-    };
-    let named = |label: Option<Bound<'_, PyAny>>,
-                 character: Option<Bound<'_, PyAny>>,
-                 camera: Option<Bound<'_, PyAny>>,
-                 recipe: Option<Bound<'_, PyAny>>| {
-        let label = label.map_or_else(|| Ok(index.to_string()), |label| label.extract())?;
-        let character = character.ok_or_else(bad)?.extract().map_err(|_| bad())?;
-        let recipe = from_python_opt(recipe.filter(|value| !value.is_none()).as_ref(), "recipe")?;
-        Ok((
-            label,
-            character,
-            camera_value(camera.filter(|value| !value.is_none()).as_ref())?,
-            recipe,
-        ))
-    };
-    if let Ok(character) = item.extract::<Py<Character>>() {
-        return Ok((index.to_string(), character, None, None));
-    }
-    if let Ok(cell) = item.cast::<PyDict>() {
-        return named(
-            cell.get_item("label")?,
-            cell.get_item("character")?,
-            cell.get_item("camera")?,
-            cell.get_item("recipe")?,
-        );
-    }
-    let parts: Vec<Bound<'_, PyAny>> = item.try_iter().map_err(|_| bad())?.collect::<PyResult<_>>()?;
-    match parts.as_slice() {
-        [label, character] => named(Some(label.clone()), Some(character.clone()), None, None),
-        [label, character, camera] => named(Some(label.clone()), Some(character.clone()), Some(camera.clone()), None),
-        _ => Err(bad()),
-    }
-}
-
-fn video_cells(value: &Bound<'_, PyAny>) -> PyResult<Vec<VideoCell>> {
-    if let Ok(character) = value.extract::<Py<Character>>() {
-        return Ok(vec![("0".to_owned(), character, None, None)]);
-    }
-    value
-        .try_iter()?
-        .enumerate()
-        .map(|(index, item)| video_cell(index, &item?))
-        .collect()
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, sequence, out, *, camera=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
-#[allow(clippy::too_many_arguments)]
-fn render_video<'py>(
-    py: Python<'py>,
-    character: &Bound<'py, PyAny>,
-    sequence: &Bound<'py, PyAny>,
-    out: PathBuf,
-    camera: Option<&Bound<'py, PyAny>>,
-    recipe: Option<&Bound<'py, PyAny>>,
-    fps: Option<u32>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    channel: Option<&str>,
-    label: Option<bool>,
-    columns: Option<u32>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let sequence = from_python(sequence, "sequence")?;
-    write_video(
-        "render_video",
-        py,
-        character,
-        sequence,
-        out,
-        camera,
-        recipe,
-        fps,
-        size,
-        backend,
-        mapping,
-        channel,
-        label,
-        columns,
-    )
-}
-
-#[pyfunction]
-#[pyo3(signature = (character, out, *, orbit=None, camera=None, recipe=None, fps=None, size=None, backend=None, mapping=None, channel=None, label=None, columns=None))]
-#[allow(clippy::too_many_arguments)]
-fn review_head<'py>(
-    py: Python<'py>,
-    character: &Bound<'py, PyAny>,
-    out: PathBuf,
-    orbit: Option<&Bound<'py, PyAny>>,
-    camera: Option<&Bound<'py, PyAny>>,
-    recipe: Option<&Bound<'py, PyAny>>,
-    fps: Option<u32>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    channel: Option<&str>,
-    label: Option<bool>,
-    columns: Option<u32>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let sequence = kata_ops::domain::view::video::Sequence::Head(from_python_opt(orbit, "orbit")?.unwrap_or_default());
-    write_video(
-        "review_head",
-        py,
-        character,
-        sequence,
-        out,
-        camera,
-        recipe,
-        fps,
-        size,
-        backend,
-        mapping,
-        channel,
-        label,
-        columns,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_video<'py>(
-    op: &str,
-    py: Python<'py>,
-    character: &Bound<'py, PyAny>,
-    sequence: kata_ops::domain::view::video::Sequence,
-    out: PathBuf,
-    camera: Option<&Bound<'py, PyAny>>,
-    recipe: Option<&Bound<'py, PyAny>>,
-    fps: Option<u32>,
-    size: Option<[u32; 2]>,
-    backend: Option<&str>,
-    mapping: Option<&Bound<'py, PyAny>>,
-    channel: Option<&str>,
-    label: Option<bool>,
-    columns: Option<u32>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let held = video_cells(character)?;
-    let cells: Vec<_> = held
-        .iter()
-        .map(
-            |(label, character, camera, recipe)| kata_ops::domain::view::video::Cell {
-                label: label.clone(),
-                tree: &character.get().0,
-                camera: *camera,
-                recipe: recipe.clone(),
-            },
-        )
-        .collect();
-    let options = kata_ops::domain::view::video::Options {
-        camera: camera_value(camera)?,
-        recipe: from_python_opt(recipe, "recipe")?.unwrap_or_default(),
-        fps,
-        size,
-        backend: backend_value(backend)?,
-        mapping: from_python_opt(mapping, "mapping")?,
-        channel: channel
-            .map(|name| name.parse::<kata_ops::Channel>().map_err(|e| error(e.into())))
-            .transpose()?,
-        label,
-        columns,
-    };
-    let summary = py
-        .detach(move || {
-            let trees: Vec<_> = cells.iter().map(|cell| cell.tree).collect();
-            let args = json!({"file": out.to_string_lossy()});
-            record::recorded(
-                op,
-                &trees,
-                args,
-                |_| kata_record::Outcome::default(),
-                || kata_ops::domain::view::video::render_video(&cells, &sequence, &options, &out),
-            )
-        })
-        .map_err(error)?;
-    to_python(py, &summary)
-}
-
 fn camera_value(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<kata_ops::View>> {
     let Some(value) = value else { return Ok(None) };
     let given = from_python(value, "camera")?;
@@ -1558,6 +1374,9 @@ fn fits(ty: &Ty, value: &Bound<'_, PyAny>) -> bool {
 fn native_items(ty: &Ty) -> Option<&'static Ty> {
     match ty {
         Ty::Map(item @ (Ty::Value(_) | Ty::Array(..))) | Ty::List(item @ Ty::Value(_)) => Some(item),
+        Ty::List(item @ Ty::Union(options)) if options.iter().any(|option| matches!(option, Ty::Array(..))) => {
+            Some(item)
+        }
         Ty::Union(options) => options.iter().find_map(native_items),
         _ => None,
     }
@@ -1571,6 +1390,11 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
     };
     let shape: Vec<usize> = given.getattr("shape")?.extract()?;
     let tail = shape.get(1..).unwrap_or_default();
+    let dtype = match dtype {
+        "any" if given.getattr("dtype")?.str()?.to_str()? == "uint8" => "uint8",
+        "any" => "float32",
+        dtype => dtype,
+    };
     Ok(match dtype {
         "bool" => Arg::Bools(Array {
             values: array(&given, name, dtype, tail)?,
@@ -1589,6 +1413,10 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
             shape,
         }),
         "uint16" => Arg::U16(Array {
+            values: array(&given, name, dtype, tail)?,
+            shape,
+        }),
+        "uint8" => Arg::U8(Array {
             values: array(&given, name, dtype, tail)?,
             shape,
         }),
@@ -1661,6 +1489,7 @@ fn present(py: Python<'_>, out: kata_ops::Out) -> PyResult<Bound<'_, PyAny>> {
         Out::F32(array) => owned(py, &array.values, &array.shape)?,
         Out::U32(array) => owned(py, &array.values, &array.shape)?,
         Out::U16(array) => owned(py, &array.values, &array.shape)?,
+        Out::U8(array) => owned(py, &array.values, &array.shape)?,
         Out::Tuple(outs) => PyTuple::new(py, all(outs)?)?.into_any(),
         Out::List(outs) => PyList::new(py, all(outs)?)?.into_any(),
         Out::Map(entries) => {
@@ -1702,23 +1531,26 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
     let held = values
         .iter()
         .map(|(param, value)| match (native_items(&param.ty), value) {
-            (Some(_), Some(value)) if value.is_instance_of::<PyDict>() => entries(value),
+            (Some(_), Some(value)) if value.is_instance_of::<PyDict>() => entries(value).map(Some),
             (Some(_), Some(value)) if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() => {
                 let items = value.try_iter()?.enumerate();
-                items.map(|(index, item)| Ok((index.to_string(), item?))).collect()
+                items
+                    .map(|(index, item)| Ok((index.to_string(), item?)))
+                    .collect::<PyResult<_>>()
+                    .map(Some)
             }
-            _ => Ok(Vec::new()),
+            _ => Ok(None),
         })
         .collect::<PyResult<Vec<_>>>()?;
     let mut converted = kata_ops::Args::default();
     for ((param, value), held) in values.iter().zip(&held) {
-        let items = held.iter().filter_map(|(key, value)| {
+        let items = held.iter().flatten().filter_map(|(key, value)| {
             let item = native_items(&param.ty)?;
             Some(argument(&format!("{}[{key}]", param.name), item, value).map(|arg| (key.clone(), arg)))
         });
         let arg = match value {
             None => kata_ops::Arg::None,
-            Some(_) if held.is_empty() => argument(param.name, &param.ty, value.as_ref().expect("given"))?,
+            Some(_) if held.is_none() => argument(param.name, &param.ty, value.as_ref().expect("given"))?,
             Some(value) if value.is_instance_of::<PyDict>() => kata_ops::Arg::Map(items.collect::<PyResult<_>>()?),
             Some(_) => kata_ops::Arg::List(items.map(|item| Ok(item?.1)).collect::<PyResult<_>>()?),
         };
@@ -1770,7 +1602,5 @@ fn functions(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(spec, module)?)?;
     module.add_function(wrap_pyfunction!(note, module)?)?;
     module.add_function(wrap_pyfunction!(render, module)?)?;
-    module.add_function(wrap_pyfunction!(render_video, module)?)?;
-    module.add_function(wrap_pyfunction!(review_head, module)?)?;
     Ok(())
 }
