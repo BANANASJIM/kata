@@ -42,7 +42,13 @@ pub(super) fn material(
         ..ChannelValue::default()
     };
     toon.channels.insert("eye.layer".into(), channel(json!(spec.layer)));
-    if source.is_none() && matches!(role, "lashes" | "line") {
+    // Rebuilding older unshaded ink should keep its original light response.
+    let unshaded = tree
+        .materials
+        .get(&format!("eyes.{role}"))
+        .and_then(|m| m.toon.as_ref())
+        .is_some_and(|t| !t.channels.contains_key("shade"));
+    if source.is_none() && !unshaded && matches!(role, "lashes" | "line" | "brow") {
         toon.channels.insert(
             "shade".into(),
             ChannelValue {

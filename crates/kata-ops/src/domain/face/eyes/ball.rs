@@ -28,7 +28,7 @@ impl Eye<'_> {
         point
     }
 
-    fn cornea(&self, p: DVec2) -> DVec3 {
+    pub(super) fn cornea(&self, p: DVec2) -> DVec3 {
         self.support
             .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d)
             + DVec3::Z * self.t.disk.lift["cornea"] * (1. - p.length_squared())

@@ -116,6 +116,11 @@ def blink(rows: list[Style], degrees: float, side: str) -> Style:
     return {
         "eye.blink": full.tolist(),
         f"eye.blink.{side}": full.tolist(),
+        f"eye.wink.{side}": full.tolist(),
+        f"eye.smile.{side}": full.tolist(),
+        "eye.smile": full.tolist(),
+        "happy": full.tolist(),
+        "relaxed": half.tolist(),
         "eye.blink_arc": (half - full / 2).tolist(),
         "eye.half": half.tolist(),
     }
@@ -143,7 +148,10 @@ def draw_ink(head: kata.Character, style: Style) -> kata.Character:
                 rows.append({"curve": curve, "offsets": offsets.tolist(), "v": v})
             layer: Style = {"driver": "head.face", "rows": rows[::sign]}
             if slot in style["blink_strokes"]:
-                layer["responses"] = blink(layer["rows"], style["blink_degrees"], side)
+                targets = blink(layer["rows"], style["blink_degrees"], side)
+                layer["responses"] = {
+                    name: offsets for name, offsets in targets.items() if name in head.mapping["expressions"]
+                }
             path = f"eye.{side}.{slot}"
             head = kata.layer_bind(head, path, layer)
             head = head.with_part(path, head.part(path).replace(material=slot))
@@ -152,7 +160,7 @@ def draw_ink(head: kata.Character, style: Style) -> kata.Character:
 
 def build(style: Style) -> kata.Character:
     base = kata.head_surface(kata.Character(), "head.face")
-    head: kata.Character = kata.eye_layers(base, groups=["socket", "optics"], design=style["design"])
+    head: kata.Character = kata.eye_layers(base, groups=["socket", "optics", "brows"], design=style["design"])
     head = head.with_material("skin", {"pbrMetallicRoughness": {"baseColorFactor": style["skin"], "metallicFactor": 0}})
     head = head.with_part("head.face", head.part("head.face").replace(material="skin"))
     for name, tint in style["tints"].items():

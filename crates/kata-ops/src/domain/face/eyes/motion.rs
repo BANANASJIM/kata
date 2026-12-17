@@ -18,6 +18,11 @@ struct Influence {
     weight: f64,
 }
 
+pub(super) fn falloff(distance: f64) -> f64 {
+    let s = (1. - distance).max(0.);
+    s * s * (3. - 2. * s)
+}
+
 impl Eye<'_> {
     fn field(&self) -> Vec<Influence> {
         let ring = self.o.ring();
@@ -37,14 +42,13 @@ impl Eye<'_> {
                     let t = ((p - self.xyz[a]).dot(edge) / edge.length_squared()).clamp(0., 1.);
                     let d = p.distance_squared(self.xyz[a] + t * edge);
                     if d < best {
-                        let s = 1. - d.sqrt() / radius;
                         best = d;
                         nearest = Some(Influence {
                             vertex,
                             a,
                             b,
                             t,
-                            weight: s * s * (3. - 2. * s),
+                            weight: falloff(d.sqrt() / radius),
                         });
                     }
                 }
@@ -94,6 +98,23 @@ impl Eye<'_> {
                 };
                 add("eye.blink", close - p);
                 add(&format!("eye.blink.{}", self.o.side), close - p);
+                if let Some(poses) = &self.d.lid_poses {
+                    let gap = top.y - bottom.y;
+                    for (name, [high, low, tilt]) in [
+                        ("eye.wide", poses.wide),
+                        ("eye.squint", poses.squint),
+                        ("eye.angry", poses.angry),
+                        ("eye.sad", poses.sad),
+                    ] {
+                        let fraction = if upper { high + tilt * (2. * t - 1.) } else { low };
+                        add(name, self.support.lift(p, fraction * gap));
+                    }
+                    // Both margins must travel to the very same raised seam.
+                    let smile = self.support.raised(bottom, close, poses.smile * gap * taper) - p;
+                    let wink = self.support.raised(bottom, close, poses.wink * gap * height) - p;
+                    add(&format!("eye.smile.{}", self.o.side), smile);
+                    add(&format!("eye.wink.{}", self.o.side), wink);
+                }
                 let arc = if upper {
                     self.d.blink_arc
                 } else {
@@ -180,6 +201,7 @@ pub(super) fn fit(
     let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
     install(mesh, blink, delta);
     let mut report = super::FitReport::default();
+    let mut frames = Vec::new();
     for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
         let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
         eye.support.check(&eye.rim(), d)?;
@@ -195,9 +217,26 @@ pub(super) fn fit(
                 .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
             eye.spread(field, &delta, out);
         }
+        frames.push(eye);
     }
+    // A pre-rig target with the same name belongs to the author, including
+    // its depth trajectory. The clearance pass only fits new presets.
+    let authored: Vec<_> = super::binding::POSES
+        .into_iter()
+        .filter(|key| mesh.morphs.iter().any(|(name, _)| name == key))
+        .collect();
+    morphs.retain(|name, _| !authored.contains(&name.as_str()));
     for (name, delta) in morphs {
         install(mesh, name, delta);
+    }
+    if d.lid_poses.is_some() && d.anatomy.is_some() {
+        for (eye, field) in frames.iter().zip(&fields) {
+            let mut influence = vec![0.; positions.len()];
+            for row in field {
+                influence[row.vertex] = row.weight;
+            }
+            eye.clear_raised_lids(mesh, &influence, &authored, &mut report);
+        }
     }
     Ok(report)
 }
