@@ -92,7 +92,7 @@ impl<'a> Eye<'a> {
         let rim = self.rim();
         let n = rim.len();
         let margin: Vec<_> = rim.iter().map(|&p| self.margin(p)).collect();
-        let back = self.support.back(&rim, &margin, self.d);
+        let back = self.back(&rim, &margin);
         let xyz = [rim, margin, back].concat();
         let ring = self.o.ring();
         let follow = ring.iter().cycle().take(xyz.len()).map(|&v| Some(v)).collect();

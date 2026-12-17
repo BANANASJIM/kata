@@ -14,7 +14,7 @@
     "blink_corners": [-0.024, -0.046],
     "lid_follow": {"upper": 0.48, "lower": 0.48},
     "glints": [],
-    "anatomy": {"lid_radius": 0.86, "corner_forward": 0.05, "iris_slope": [0.0, 0.0]},
+    "anatomy": {"lid_radius": 0.86, "corner_forward": 0.05, "lid_flare": 2.0, "iris_slope": [0.0, 0.0]},
     "sclera_depth": 0.032,
     "contour": {
       "upper": [

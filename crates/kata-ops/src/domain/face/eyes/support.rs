@@ -43,6 +43,45 @@ fn white_axes(t: &Data, d: &Design) -> DVec2 {
 }
 
 impl Eye<'_> {
+    pub fn back(&self, rim: &[DVec3], margin: &[DVec3]) -> Vec<DVec3> {
+        let d = self.d;
+        match self.support.shape {
+            Shape::Cap(cap) => {
+                let depth = rim
+                    .iter()
+                    .zip(margin)
+                    .map(|(p, q)| p.z - cap.front(q.truncate(), d.sclera_depth))
+                    .fold(0., f64::max);
+                let mut back: Vec<_> = margin.iter().map(|p| *p - DVec3::Z * depth).collect();
+                let slope = d.lid_flare();
+                if slope > 0. {
+                    let axes = white_axes(self.t, d);
+                    let outer = self.o.upper.len() - 1;
+                    let n = back.len();
+                    // Tuck the return under each lid. Taper to a common straight
+                    // extrusion at the corners and stop inside the white's footprint.
+                    for (i, p) in back.iter_mut().enumerate() {
+                        let (sign, t) = if i <= outer {
+                            (1., i as f64 / outer as f64)
+                        } else {
+                            (-1., (n - i) as f64 / (n - outer) as f64)
+                        };
+                        let span = axes.y * (1. - (p.x / axes.x).powi(2)).max(0.).sqrt();
+                        let room = (span - d.lid_depth - sign * p.y).max(0.);
+                        let flare = slope * depth * (4. * t * (1. - t)).sqrt();
+                        p.y += sign * flare.min(room);
+                        p.z = p.z.min(cap.front(p.truncate(), d.sclera_depth) - d.lid_depth);
+                    }
+                }
+                back
+            }
+            Shape::Globe { .. } => margin
+                .iter()
+                .map(|p| (p.truncate() * d.sclera_flare).extend(p.z - d.sclera_depth))
+                .collect(),
+        }
+    }
+
     pub fn sclera(&self) -> Patch {
         let Shape::Cap(cap) = self.support.shape else {
             return self.moving_white();
@@ -221,24 +260,6 @@ impl Support {
             }
         }
         Ok(())
-    }
-
-    pub fn back(&self, rim: &[DVec3], margin: &[DVec3], d: &Design) -> Vec<DVec3> {
-        match self.shape {
-            Shape::Cap(cap) => {
-                // One extrusion reaches under the white and meets at closure.
-                let depth = rim
-                    .iter()
-                    .zip(margin)
-                    .map(|(p, q)| p.z - cap.front(q.truncate(), d.sclera_depth))
-                    .fold(0., f64::max);
-                margin.iter().map(|p| *p - DVec3::Z * depth).collect()
-            }
-            Shape::Globe { .. } => margin
-                .iter()
-                .map(|p| (p.truncate() * d.sclera_flare).extend(p.z - d.sclera_depth))
-                .collect(),
-        }
     }
 
     pub const fn moving_white(&self) -> bool {

@@ -85,6 +85,30 @@ def test_example_replays_with_paint_meeting_corners_and_a_turning_lash(tmp_path:
         np.testing.assert_allclose(np.linalg.norm(tip - base, axis=1), np.linalg.norm(edge - root, axis=1), atol=1e-7)
 
 
+def test_lid_flare_opens_an_oblique_sightline_and_folds_on_each_blink() -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    head = eyes.build(style)
+    straight = kata.eye_rig(head, design={"anatomy": {"lid_flare": 0}})
+    for part in (FACE, "eye.sclera", "eye.iris"):
+        np.testing.assert_array_equal(head.part(part).positions, straight.part(part).positions)
+    opened, baseline = [c.part("eye.lid").positions.reshape(2, 3, -1, 3) for c in (head, straight)]
+    corner = opened.shape[2] // 2
+    np.testing.assert_array_equal(opened[:, :2], baseline[:, :2])
+    np.testing.assert_array_equal(opened[:, 2, [0, corner]], baseline[:, 2, [0, corner]])
+    # Near the nose the return used to project across the iris in profile.
+    # The back now rises away from the opening faster than it recedes.
+    offset = opened[:, 2] - opened[:, 1]
+    inner = slice(corner // 4, corner // 2)
+    assert np.all(offset[:, inner, 1] > -offset[:, inner, 2])
+    assert np.all(offset[:, corner + 1 :, 1] < 0)
+    closed = kata.evaluate(kata.pose(straight, kata.eye_gaze(straight, blink=1)))["eye.lid"].reshape(opened.shape)
+    for i, side in enumerate("LR"):
+        wink = kata.evaluate(kata.pose(head, {"name": "wink", "expressions": {f"eye.blink.{side}": 1}}))
+        rows = wink["eye.lid"].reshape(opened.shape)
+        np.testing.assert_allclose(rows[i], closed[i], atol=1e-7)
+        np.testing.assert_allclose(rows[1 - i], opened[1 - i], atol=1e-7)
+
+
 def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze() -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     head = eyes.build(style)
@@ -145,7 +169,7 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radi
             assert np.all(np.linalg.norm(points - pivots[:, None], axis=2).max(axis=1) < nearest)
 
 
-@pytest.mark.parametrize(("name", "value"), [("lid_radius", 0), ("pivot", [0, 0, 1])])
+@pytest.mark.parametrize(("name", "value"), [("lid_radius", 0), ("lid_flare", -1), ("pivot", [0, 0, 1])])
 def test_invalid_support_names_the_field(name: str, value: object) -> None:
     with pytest.raises(ValueError, match=name):
         kata.eye_rig(face(), design={"anatomy": {**ANATOMY, name: value}})

@@ -77,6 +77,25 @@ impl Face<'_> {
 }
 
 impl Eye<'_> {
+    fn wall_motion(&self, name: &str, xyz: &[DVec3], delta: &mut [[f32; 3]]) {
+        let n = xyz.len() / 3;
+        let inset = 1. - self.d.lid_inset as f32;
+        for [x, y, _] in &mut delta[n..] {
+            *x *= inset;
+            *y *= inset;
+        }
+        if self.d.lid_flare() > 0. && (name == "eye.blink" || name.strip_prefix("eye.blink.") == Some(self.o.side)) {
+            // At closure both returns must meet along their full depth.
+            // The corner still carries the unflared extrusion.
+            let straight = xyz[2 * n] - xyz[n];
+            for i in 2 * n..xyz.len() {
+                let fold = straight - (xyz[i] - xyz[i - n]);
+                delta[i][1] += fold.y as f32;
+                delta[i][2] += fold.z as f32;
+            }
+        }
+    }
+
     fn pitch(&self, p: DVec3) -> f64 {
         self.support.pitch((p - self.center) / self.scale)
     }
@@ -126,12 +145,8 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
             source.follow(patch, start, &mut rows, lash);
             if role == "lid" && !eye.support.moving_white() {
-                let inset = 1. - eye.d.lid_inset as f32;
-                for delta in rows.offsets.values_mut() {
-                    for [x, y, _] in &mut delta[start + patch.xyz.len() / 3..positions.len()] {
-                        *x *= inset;
-                        *y *= inset;
-                    }
+                for (&m, delta) in &mut rows.offsets {
+                    eye.wall_motion(&face.morphs[m].0, &patch.xyz, &mut delta[start..positions.len()]);
                 }
             }
         }

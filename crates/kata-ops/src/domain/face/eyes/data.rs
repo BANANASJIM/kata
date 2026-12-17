@@ -183,6 +183,8 @@ pub(super) struct Anatomy {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_forward: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub lid_flare: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pivot: Option<[f64; 3]>,
 }
 
@@ -231,6 +233,12 @@ pub(super) struct Design {
     pub lash_reveal: f64,
 }
 
+impl Design {
+    pub fn lid_flare(&self) -> f64 {
+        self.anatomy.as_ref().and_then(|a| a.lid_flare).unwrap_or_default()
+    }
+}
+
 impl Data {
     /// The bundled design with the given fields replaced, checked for finite values and positive sizes.
     pub fn resolve(&self, given: Option<&Value>) -> Result<Design, Error> {
@@ -247,6 +255,9 @@ impl Data {
         if let Some(a) = &design.anatomy {
             if a.lid_radius <= 0. {
                 return Err(input("anatomy.lid_radius must be positive"));
+            }
+            if design.lid_flare() < 0. {
+                return Err(input("anatomy.lid_flare must be nonnegative"));
             }
             if design.sclera_depth.max(design.iris_depth) >= a.lid_radius {
                 return Err(input("sclera_depth and iris_depth must fit within anatomy.lid_radius"));
