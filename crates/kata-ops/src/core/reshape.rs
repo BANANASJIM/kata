@@ -126,13 +126,16 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     {
         return apply(tree, tree, request, set, Some((&BTreeMap::new(), replayed)));
     }
-    // A displacement list reshapes only the named parts. Peeling detail
-    // elsewhere would also rewind any motion received after that sculpt.
+    // A single replayable write can reshape the input of a current detail
+    // stack. A retained write must capture all its visible outputs together.
+    // Reapplying a sculpt afterwards would move its followers twice.
     let targets = request
         .displacements
         .filter(|_| request.field.is_none() && request.controls.is_none());
     let (base, stacks) = sculpt::peel(tree, &mut replayed, |p| {
-        targets.is_none_or(|rows| rows.contains_key(p.as_str()))
+        targets.is_none_or(|rows| {
+            rows.len() == 1 && rows.contains_key(p.as_str()) && sculpt::current_details(tree, &tree.parts[p])
+        })
     })?;
     apply(tree, &base, request, set, Some((&stacks, replayed)))
 }

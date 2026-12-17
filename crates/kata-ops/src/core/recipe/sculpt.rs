@@ -101,6 +101,20 @@ fn details(mesh: &Mesh) -> usize {
         .map_or(steps.len(), |first| top + first)
 }
 
+/// A sculpt and its local edits can move together only while they are
+/// consecutive at the end of the timeline. A gap can be a support motion
+/// received without any new step in the follower's recipe.
+pub(crate) fn current_details(tree: &PartTree, mesh: &Mesh) -> bool {
+    let mut next = timeline::next(tree);
+    for n in mesh.recipe[details(mesh)..].iter().rev().filter_map(|s| s.order) {
+        if n + 1 != next {
+            return false;
+        }
+        next = n;
+    }
+    true
+}
+
 /// A layer remains bound under its own details.
 pub(crate) fn bound(mesh: &Mesh) -> bool {
     super::layer::active_before(mesh, details(mesh)).is_some()
