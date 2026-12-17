@@ -206,6 +206,30 @@ then rotates width toward depth, and adds an XYZ offset in metres. Missing scale
 controls zero. Values ease smoothly between sections. Fixed points and the fade around them still
 apply. A peak in the control need not be the widest point on an irregular mesh.
 
+**Locate a profile section.** In the repository, start with the neutral profile mesh. For a
+model-space Y cut, inspect every intersected shell separately. An oblique cut can span several
+fractions. The example returns the midpoint as a starting value and the full range in `span`.
+For a picked skin point, follow its saved triangle to a particular spot on the muscle.
+
+```python
+from examples.sections import profile_at
+
+for hit in profile_at(body, path, height_m=0.260):
+    print(hit["shell"], hit["at"], hit["span"])
+trace = kata.connections(body, "skin", point_ids=[picked_id])
+for row in trace.get("coverage", []):
+    if row["support"] == path and not (row["paused"] or row["lost"] or row["suppressed"]):
+        [hit] = profile_at(body, path, pick=(row["faces"][0], row["bary"][0]))
+        patch = {"profile": {"sections": [{"at": hit["at"], "width_scale": 0.95}]}}
+        if 0 < hit["at"] < 1:
+            candidate = kata.revise(body, path, hit["step"], patch)
+```
+
+The example projects along each part's own `long_axis`. Use the profile input for the fractions.
+After a later deformation, transfer a pick back to that input using the same oriented triangle and
+weights. A projected height on the final mesh can be misleading. This example applies only to
+`muscle_profile`. The two-ended `muscle_shape` uses surface distances.
+
 To carry a bend with a support, select a small band of stable point IDs on the strip and add a
 separate patch with `muscle_attach` after profiling, or use `edit_connection` on a bound part.
 Include the band in the profile's `fixed` IDs. Move the support and inspect both ends as well as
