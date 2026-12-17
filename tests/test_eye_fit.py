@@ -122,3 +122,16 @@ def test_profile_requires_a_calibrated_pair_and_shared_corners() -> None:
     for lower in ([2, 5, 6], [2, 3, 4, 7], [0, 3, 4, 6]):
         with pytest.raises(ValueError, match=r"per front point|corner"):
             kata.eye_fit(UPPER, LOWER, profile={"rim_px": {**rim, "lower": lower}, "width_px": 100})
+
+
+def test_fit_names_the_mismatched_corner_in_input_pixels() -> None:
+    upper = [(0, 0), (500, -250), (1000, -21.999999999999996)]
+    lower = [(0, 0), (500, 120), (1000, -22.000000000000007)]
+    with pytest.raises(ValueError, match="outer corner") as error:
+        kata.eye_fit(upper, lower)
+    assert "-21.999999999999996" in str(error.value)
+    assert "-22.000000000000007" in str(error.value)
+    lower[-1] = upper[-1]
+    kata.eye_fit(upper, lower)
+    with pytest.raises(ValueError, match="inner corner"):
+        kata.eye_fit(upper, [(1, 0), *lower[1:]])

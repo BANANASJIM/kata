@@ -288,15 +288,19 @@ fn a_hand_edit_survives_a_revised_head() {
     let mut moved = edited.positions.to_vec();
     moved[3][1] += 0.002;
     edited.positions = moved.into();
-    let tree = with_part(&tree, "eye.lashes", edited).expect("an edit layer");
-    assert_eq!(mesh(&tree, "lashes").recipe.len(), 2);
-    let after = replayed(raised(&tree, 0.01));
+    let hand = with_part(&tree, "eye.lashes", edited).expect("an edit layer");
+    assert_eq!(mesh(&hand, "lashes").recipe.len(), 2);
+    let after = replayed(raised(&hand, 0.01));
+    let direct = generate(&raised(&hand, 0.01), &Request::default(), &data().expect("design"))
+        .expect("rebuild")
+        .0;
     let plain = generate(&raised(&tree, 0.01), &Request::default(), &data().expect("design"))
         .expect("layers")
         .0;
     let (now, base) = (mesh(&after, "lashes"), mesh(&plain, "lashes"));
     assert!((now.positions[3][1] - base.positions[3][1] - 0.002).abs() < 1e-6);
     assert_eq!(now.positions[4], base.positions[4]);
+    assert_eq!(mesh(&direct, "lashes").positions, now.positions);
 }
 
 #[test]

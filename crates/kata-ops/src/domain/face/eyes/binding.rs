@@ -27,13 +27,26 @@ fn eye(path: &SemanticPath, key: &str, weight: f32, data: &Data) -> Vec<MorphBin
     }
 }
 
+fn mouth_component(key: &str, bind: &MorphBind) -> bool {
+    // A custom morph shared with a mouth control can already move the entire face.
+    bind.morph.starts_with("mouth.")
+        && standard()
+            .expressions
+            .compounds
+            .get(key)
+            .is_some_and(|recipe| recipe.contains_key(&bind.morph))
+}
+
 // Other parts can already answer the name, especially after replacing a head.
 // An empty expression or a different mix on this part belongs to the author.
 fn accepts(tree: &PartTree, path: &SemanticPath, key: &str, mix: &[MorphBind], report: &mut Replayed) -> bool {
     let Some(binds) = tree.mapping.expressions.get(key) else {
         return true;
     };
-    let local: Vec<_> = binds.iter().filter(|b| b.part == *path).collect();
+    let local: Vec<_> = binds
+        .iter()
+        .filter(|b| b.part == *path && !mouth_component(key, b))
+        .collect();
     let same = local.len() == mix.len() && mix.iter().all(|b| local.contains(&b));
     if !binds.is_empty() && (local.is_empty() || same) {
         return true;
@@ -48,7 +61,7 @@ fn accepts(tree: &PartTree, path: &SemanticPath, key: &str, mix: &[MorphBind], r
 fn preset(tree: &mut PartTree, path: &SemanticPath, key: &str, mix: Vec<MorphBind>, report: &mut Replayed) {
     if accepts(tree, path, key, &mix, report) {
         let binds = tree.mapping.expressions.entry(key.to_owned()).or_default();
-        if !binds.iter().any(|b| b.part == *path) {
+        if !mix.iter().all(|b| binds.contains(b)) {
             binds.extend(mix);
         }
     }
@@ -56,9 +69,17 @@ fn preset(tree: &mut PartTree, path: &SemanticPath, key: &str, mix: Vec<MorphBin
 
 // Compare with the standard eye controls even when the current smile and
 // happy both point to the same authored morph.
-fn compounds(tree: &mut PartTree, face: &SemanticPath, path: &SemanticPath, data: &Data, report: &mut Replayed) {
-    let prefix = if path == face { "eye." } else { "brow." };
+fn compounds(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    data: &Data,
+    report: &mut Replayed,
+    prior_face: Option<(&PartTree, &SemanticPath)>,
+) {
+    let prefix = if prior_face.is_some() { "brow." } else { "eye." };
     for (name, recipe) in &standard().expressions.compounds {
+        // A mix just assembled from a custom eye control is not an authored mix.
+        let (original, face) = prior_face.unwrap_or((&*tree, path));
         let expressions = &tree.mapping.expressions;
         let mut mix = Vec::new();
         let mut eyes = Vec::new();
@@ -77,7 +98,7 @@ fn compounds(tree: &mut PartTree, face: &SemanticPath, path: &SemanticPath, data
                 eyes.extend(eye(face, key, weight, data));
             }
         }
-        if !mix.is_empty() && accepts(tree, face, name, &eyes, report) {
+        if !mix.is_empty() && accepts(original, face, name, &eyes, report) {
             preset(tree, path, name, mix, report);
         }
     }
@@ -127,7 +148,7 @@ pub(super) fn poses(tree: &mut PartTree, path: &SemanticPath, enabled: bool, dat
         for key in POSES.into_iter().chain(["eye.smile"]) {
             preset(tree, path, key, eye(path, key, 1., data), report);
         }
-        compounds(tree, path, path, data, report);
+        compounds(tree, path, data, report, None);
     } else {
         let dropped = POSES
             .into_iter()
@@ -150,7 +171,13 @@ pub(super) fn clear(tree: &mut PartTree, path: &SemanticPath) {
     remove(tree, |b| b.part == *path);
 }
 
-pub(super) fn brows(tree: &mut PartTree, path: &SemanticPath, data: &Data, report: &mut Replayed, face: &SemanticPath) {
+pub(super) fn brows(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    data: &Data,
+    report: &mut Replayed,
+    prior_face: (&PartTree, &SemanticPath),
+) {
     for key in data.brows.poses.keys() {
         let sides = paired(path, key, 1.);
         for b in &sides {
@@ -158,7 +185,7 @@ pub(super) fn brows(tree: &mut PartTree, path: &SemanticPath, data: &Data, repor
         }
         preset(tree, path, key, sides, report);
     }
-    compounds(tree, face, path, data, report);
+    compounds(tree, path, data, report, Some(prior_face));
 }
 
 pub(super) fn layer(tree: &mut PartTree, path: &SemanticPath, face: &SemanticPath) {

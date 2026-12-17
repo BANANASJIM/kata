@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use kata_model::Diff;
+use kata_model::{Diff, SHOWN};
 use serde_json::Value;
 
-use super::{DIGITS, Mode, Receipt, SHOWN};
+use super::{DIGITS, Mode, Receipt};
 
 impl Receipt {
     /// A few lines an agent can read at a glance; the receipt's fields hold the rest.

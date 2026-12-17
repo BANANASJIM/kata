@@ -84,11 +84,12 @@ impl Identity {
     }
 }
 
+fn topology_scoped(step: &Step) -> bool {
+    replay::available(step).is_some_and(|op| op.row_ids == replay::RowIds::Topology)
+}
+
 fn topology_source(steps: &[Arc<Step>]) -> Option<&Step> {
-    steps
-        .first()
-        .map(Arc::as_ref)
-        .filter(|step| replay::available(step).is_some_and(|op| op.row_ids == replay::RowIds::Topology))
+    steps.first().map(Arc::as_ref).filter(|step| topology_scoped(step))
 }
 
 // In memory the edit keeps its input. After loading an older file, rewind
@@ -284,17 +285,7 @@ fn fresh_id(steps: &[Arc<Step>], op: &str) -> String {
 
 /// Keeps the part as `before` at the top of its steps when nothing below could make it again.
 pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
-    let rewinds = steps.iter().rev().find_map(|step| {
-        let replay = replay::available(step);
-        if step.output.is_some() || replay.is_some_and(|r| r.start) {
-            Some(true)
-        } else if replay.is_none() {
-            Some(false)
-        } else {
-            None
-        }
-    });
-    if rewinds == Some(true) {
+    if replay::restart(steps, false).is_ok() {
         return;
     }
     if let Some(top) = steps.last_mut() {
@@ -524,7 +515,13 @@ pub fn selection(output: &Mesh, step: &Step) -> Result<BTreeSet<u64>, Error> {
 }
 
 /// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.
-pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>) -> Result<Value, Error> {
+pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>, step: &Step) -> Result<Value, Error> {
+    if !frozen.is_empty() && topology_scoped(step) && !Identity::of(output).matching(mesh).0 {
+        return Err(input(
+            "cannot match frozen points across a topology change without stable point IDs. \
+             Keep the original sampling or revise with freeze=False and select the points again",
+        ));
+    }
     let kept = rows_by_id(output);
     let rows = rows_by_id(mesh);
     let mut positions = mesh.positions.to_vec();

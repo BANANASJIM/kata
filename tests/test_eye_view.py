@@ -46,13 +46,22 @@ def test_face_measure_reads_iris_travel_from_the_posed_landmarks(*, moving: bool
             np.testing.assert_allclose(travel, delta / report[side]["width_m"], atol=1e-6)
 
 
-def test_clear_iris_can_enter_the_white_when_the_pivot_moves_forward() -> None:
+@pytest.mark.parametrize(
+    "patch",
+    [
+        pytest.param({"anatomy": {"pivot": [0.0, 0.0, -0.45]}}, id="rim"),
+        pytest.param(
+            {"anatomy": {"pivot": [-0.03, 0.05, -0.59]}, "iris_depth": 0.08, "sclera_depth": 0.125},
+            id="interior",
+        ),
+    ],
+)
+def test_clear_iris_can_enter_the_white_when_the_pivot_moves_forward(patch: dict[str, object]) -> None:
     head = kata.head_surface(kata.Character(), "head.face")
     base = kata.eye_layers(head)
-    patch = {"anatomy": {"pivot": [0.0, 0.0, -0.45]}}
     short = kata.eye_rig(base, design=patch)
     for model in (short, kata.eye_layers(head, design=patch)):
-        warnings = [w for w in model.receipt["warnings"] if "iris rim" in w and "anatomy.pivot" in w]
+        warnings = [w for w in model.receipt["warnings"] if "iris" in w and "anatomy.pivot" in w]
         assert len(warnings) == 2
     assert not any("anatomy.pivot" in w for w in base.receipt["warnings"])
     iris, white = "eye.iris", "eye.sclera"

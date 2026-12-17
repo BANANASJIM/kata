@@ -242,10 +242,9 @@ pub fn mark_points(mesh: &Mesh, positions: &[[f32; 3]], name: &str) -> Result<Ve
 }
 
 fn part<'a>(tree: &'a PartTree, path: &SemanticPath) -> Result<&'a Mesh, FieldError> {
-    tree.parts.get(path).ok_or_else(|| {
-        let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
-        FieldError(format!("no part {path}; parts: {}", known.join(", ")))
-    })
+    tree.parts
+        .get(path)
+        .ok_or_else(|| FieldError(tree.missing_part(path.as_str())))
 }
 
 pub(crate) fn region(tree: &PartTree, path: &SemanticPath, name: Option<&str>) -> Result<Vec<Vec3>, FieldError> {

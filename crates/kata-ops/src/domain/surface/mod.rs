@@ -291,6 +291,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         patch::generator(patch::BLEND.name),
         crate::recipe::replay::Replay {
             describe: Some(panels::describe),
+            row_ids: crate::recipe::replay::RowIds::Topology,
             lined: Some("/pattern/panels"),
             ..crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
                 .start()

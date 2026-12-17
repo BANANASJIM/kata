@@ -9,11 +9,10 @@ use crate::{Args, Edit, Error, OWN_MAPPING, Out, Receipt, input};
 
 const POSE: Param = param(
     "pose",
-    "{name, bones: {Kata joint: TURN}, joints: {joint: TURN}, expressions: {name: weight}, morphs: [{part, morph, \
-     weight}]}, a JSON file in the CLI; the same shape as one pose of a pose set, so bundled poses work as they are; \
-     bones (Kata standard joints) and expressions (Kata expressions) resolve through mapping; TURN is {axis: [x, y, \
-     z], degrees}, about a model axis through the joint on top of the rest pose, the axis in the rest-pose model \
-     frame and carried by the turns of ancestor joints",
+    "Only name is required (a string). {name, bones: {Kata joint: TURN}, joints: {joint: TURN}, \
+     expressions: {name: weight}, morphs: [{part, morph, weight}]}. Use a JSON file in the CLI. Bundled poses work \
+     as they are. Standard bones and expressions resolve through mapping. TURN is {axis: [x, y, z], degrees} \
+     about a model axis through the joint on top of the rest pose. Ancestor turns carry the axis from its rest frame",
 )
 .of(Ty::Object("Pose"));
 
@@ -49,7 +48,10 @@ pub const POSE_OP: OpSpec = op(
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"])
-.examples(&["raised = kata.pose(character, kata.default_poses()[\"poses\"][2]).value"]);
+.examples(&[
+    "nod = kata.pose(character, {'name': 'nod', 'joints': {'spine': {'axis': [1, 0, 0], 'degrees': 30}}})",
+    "raised = kata.pose(character, kata.default_poses()[\"poses\"][2]).value",
+]);
 
 pub const BAKE_REST_POSE: OpSpec = op(
     "bake_rest_pose",

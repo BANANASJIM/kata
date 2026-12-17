@@ -40,6 +40,13 @@ def scene(route: str) -> kata.Character:
     return child.value if reads else link(child, CHILD, OTHER).value
 
 
+def test_pending_sample_does_not_prevent_revising_the_deform() -> None:
+    edit = kata.deform(scene("generator"), displacements={BASE: [[0, 0, 0.002]] * 6})
+    summary = edit.receipt.summary()
+    assert "pending freeform sample" in summary
+    assert "cannot be revised later" not in summary
+
+
 class History:
     def __init__(self, initial: kata.Character, route: str, seed: int, file: Path) -> None:
         self.rng = np.random.default_rng(seed)

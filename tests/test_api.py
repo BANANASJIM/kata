@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import subprocess
 from collections.abc import Callable
@@ -97,6 +99,27 @@ def test_structural_errors_say_what_is_valid(
         call(character)
 
 
+def test_nonfinite_normals_do_not_prevent_editing_other_fields() -> None:
+    normals = np.full((3, 3), np.nan, dtype=np.float32)
+    part = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], normals=normals)
+    updated = part.replace(uvs=[[0, 0], [1, 0], [0, 1]])
+    kept = kata.Character().with_part("sheet", updated).part("sheet")
+    np.testing.assert_array_equal(kept.normals, normals)
+    np.testing.assert_array_equal(kept.uvs, [[0, 0], [1, 0], [0, 1]])
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_vertex_names_the_coordinate(value: float) -> None:
+    positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
+    part = kata.Part(positions, [[0, 1, 2]])
+    bad = part.positions.copy()
+    bad[1, 2] = value
+    with pytest.raises(ValueError, match=r"positions\[1\]\[2\].*finite"):
+        part.replace(positions=bad)
+    with pytest.raises(ValueError, match=r"morphs.bend.positions\[1\]\[2\].*finite"):
+        kata.Part(positions, part.indices, morphs={"bend": kata.Morph(bad)})
+
+
 def test_cli_refuses_two_stdins_and_formatted_pipes(sample_glb: Path, tmp_path: Path, binary: Path) -> None:
     def run(*args: str) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run([binary, *args], input=b"", capture_output=True, check=False, cwd=tmp_path)  # noqa: S603
@@ -119,3 +142,22 @@ def test_cli_prints_a_list_as_a_table(
     assert header == ["path", "vertices", "faces", "skinned", "morphs"] == list(records[0])
     assert rows[0] == ["body", "4", "2", "true", "1"]
     assert [row[0] for row in rows] == [record["path"] for record in records]
+
+
+@pytest.mark.parametrize(("name", "separator"), [("csv", ","), ("tsv", "\t")])
+def test_cli_table_keeps_joint_names_and_arrays_in_one_field(
+    sample_glb: Path, cli: Callable[..., subprocess.CompletedProcess[str]], name: str, separator: str
+) -> None:
+    character, _ = kata.load(sample_glb)
+    skeleton = character.skeleton
+    assert skeleton is not None
+    joint = 'spine, "upper"\tleft\nend'
+    character.with_skeleton(skeleton.replace(names=["hips", joint, "head"])).save(sample_glb)
+    records = json.loads(cli("skeleton", "get", sample_glb).stdout)
+    table = cli("skeleton", "get", sample_glb, f"--format={name}")
+    rows = list(csv.DictReader(io.StringIO(table.stdout), delimiter=separator))
+    assert rows[1]["name"] == rows[2]["parent"] == joint
+    for row, record in zip(rows, records, strict=True):
+        assert row.keys() == record.keys()
+        for key in ("translation", "rotation", "scale", "inverse_bind"):
+            assert json.loads(row[key]) == record[key]

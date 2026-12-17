@@ -453,7 +453,7 @@ pub fn parts(
     let spec = self::target(standard, target)?;
     if let Some(parts) = parts {
         if let Some(path) = parts.iter().find(|path| !tree.parts.contains_key(*path)) {
-            return Err(Error(format!("no part {path}; parts: {}", list(tree.parts.keys()))));
+            return Err(Error(tree.missing_part(path.as_str())));
         }
         return Ok(parts.to_vec());
     }

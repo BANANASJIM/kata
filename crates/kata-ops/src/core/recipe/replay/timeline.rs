@@ -77,6 +77,25 @@ pub fn resolve(tree: &PartTree, step: &mut Step) -> Result<(), Error> {
     Ok(())
 }
 
+// A retired operation can leave a later step with a saved output but
+// no way to recover its input. Only writes above that checkpoint can run.
+fn history_start(mesh: &Mesh) -> usize {
+    mesh.recipe
+        .iter()
+        .enumerate()
+        .rfind(|(i, s)| s.output.is_some() && order(s).is_some() && super::origin(mesh, *i).is_err())
+        .map_or(0, |(i, _)| i + 1)
+}
+
+pub(super) fn cut(mesh: &Mesh, start: u64) -> usize {
+    mesh.recipe
+        .iter()
+        .enumerate()
+        .skip(history_start(mesh))
+        .find(|(_, s)| order(s).is_some_and(|i| i >= start))
+        .map_or(mesh.recipe.len(), |(i, _)| i)
+}
+
 /// Until the first local field the initial dependency graph is enough.
 /// Later writes, including new readers, must run in installation order.
 pub fn first(tree: &PartTree) -> Option<u64> {
@@ -84,7 +103,7 @@ pub fn first(tree: &PartTree) -> Option<u64> {
         .values()
         .flat_map(|m| {
             let mut attached = false;
-            m.recipe.iter().filter(move |s| {
+            m.recipe[history_start(m)..].iter().filter(move |s| {
                 let after_link = attached;
                 attached |= crate::core::connections::is_link(s);
                 local(s) || (after_link && !crate::core::connections::is_link(s) && !members::is_layout(s))
@@ -127,11 +146,7 @@ impl Stages {
 
         for path in ordered(tree, tree.parts.keys().cloned().collect())? {
             let mesh = &tree.parts[&path];
-            let cut = mesh
-                .recipe
-                .iter()
-                .position(|s| order(s).is_some_and(|i| i >= start))
-                .unwrap_or(mesh.recipe.len());
+            let cut = cut(mesh, start);
             let mut key = start;
             for (index, s) in mesh.recipe.iter().enumerate().skip(cut) {
                 if let Some(id) = order(s) {
@@ -168,12 +183,13 @@ impl Stages {
         let mut placements = Placements::default();
         for (_, mut parts) in self.0 {
             let before = tree.clone();
-            for steps in parts.values_mut() {
+            for (path, steps) in &mut parts {
                 if let Some(s) = steps
                     .first_mut()
                     .filter(|s| s.op == crate::recipe::DEFORM && !s.params["field"].is_null())
                 {
-                    resolve(&tree, Arc::make_mut(s))?;
+                    resolve(&tree, Arc::make_mut(s))
+                        .map_err(|error| super::at_step(&super::label(path, steps, 0), error))?;
                 }
             }
             // A former member keeps just its difference from its supports.

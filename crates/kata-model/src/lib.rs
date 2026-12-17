@@ -29,7 +29,7 @@ pub use material::{
     AlphaMode, IMAGE_MIME_TYPES, Image, MagFilter, Material, MinFilter, Pbr, Sampler, TextureRef, Wrap, compact,
 };
 pub use normals::{area_normals, area_sums, area_sums_f64};
-pub use path::{PathError, SemanticPath, glob, within};
+pub use path::{PathError, SHOWN, SemanticPath, glob, within};
 pub use recipe::{Freeze, Recipe, Source, Step, StepFile};
 pub use registry::{ChannelDef, ChannelType, ColorSpace, Encoding, Origin, Registry, Resolved, Sampling, registry};
 pub use stats::{interpolated_percentile, nearest_rank_quantile};

@@ -48,7 +48,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
      field, rigid groups move by one fitted similarity, joints move with nearby skin and inverse binds follow. \
      Returns the character and a receipt: diff, hints, defaults, moved vertices per part, bound (largest move), \
      joints (world moves), joint_skin_mismatch (distance in meters above tolerance), unreachable (fraction of \
-     referenced rows per geodesic term), folds (inverted and collapsed triangle counts, and faces: their indices per \
+     referenced rows per geodesic term), folds (inverted and collapsed counts, faces and matching kinds per \
      part, then rest or morph target), measures (before, after) of the control set, unmeasured (declared changes it \
      could not measure), undeclared_measures (measures that moved though no change names them or a prefix of them, \
      like eye.L for eye.L.width), unclosed (points that met a surface within gap in a morph target and moved more \

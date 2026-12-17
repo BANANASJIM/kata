@@ -557,8 +557,16 @@ def test_array_fold_is_applied_and_named() -> None:
     original = kata.Character().with_part("skin", skin)
     shift = [[0, 0, 0], [-2, 0, 0], [0, 0, 0], [0, 0, 0]]
     edited, receipt = kata.deform(original, displacements={"skin": shift})
-    assert receipt["folds"] == {"inverted": 1, "collapsed": 0, "triangles": 2, "faces": {"skin": {"rest": [0]}}}
+    common = {"triangles": 2, "faces": {"skin": {"rest": [0]}}}
+    assert receipt["folds"] == common | {"inverted": 1, "collapsed": 0, "kinds": {"skin": {"rest": ["inverted"]}}}
+    assert any("90 degrees" in warning for warning in receipt.warnings)
     assert edited.part("skin").positions[1, 0] == -1
     flat, receipt = kata.deform(original, displacements={"skin": [[0, 0, 0], [-1, 0, 0], [0, 0, 0], [0, 0, 0]]})
-    assert receipt["folds"] == {"inverted": 0, "collapsed": 1, "triangles": 2, "faces": {"skin": {"rest": [0]}}}
+    assert receipt["folds"] == common | {"inverted": 0, "collapsed": 1, "kinds": {"skin": {"rest": ["collapsed"]}}}
     assert flat.part("skin").positions[1, 0] == 0
+
+    for first, second in [(-1, -2), (-2, -1)]:
+        shift = [[0, 0, 0], [first, 0, 0], [0, 0, 0], [0, 0, second]]
+        folds = kata.deform(original, displacements={"skin": shift}).receipt["folds"]
+        assert folds["faces"]["skin"]["rest"] == [0, 1]
+        assert folds["kinds"]["skin"]["rest"] == ["collapsed" if d == -1 else "inverted" for d in (first, second)]

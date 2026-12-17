@@ -172,7 +172,6 @@ fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
 fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     for (name, field) in mesh.fields() {
         let values = match field {
-            Field::Points(p) => p.as_flattened(),
             Field::Uvs(uv) => uv.as_flattened(),
             Field::Weights(w) => &w.values[..],
             Field::Attribute(a) => a.as_floats().unwrap_or_default(),
