@@ -42,17 +42,22 @@ pub(super) fn material(
         ..ChannelValue::default()
     };
     toon.channels.insert("eye.layer".into(), channel(json!(spec.layer)));
-    // Rebuilding older unshaded ink should keep its original light response.
+    // Preserve older unshaded layers. New optics need a neutral shade so
+    // fallback lighting cannot wash out the iris at high elevations.
     let unshaded = tree
         .materials
         .get(&format!("eyes.{role}"))
         .and_then(|m| m.toon.as_ref())
         .is_some_and(|t| !t.channels.contains_key("shade"));
-    if source.is_none() && !unshaded && matches!(role, "lashes" | "line" | "brow") {
+    if source.is_none() && !unshaded {
+        let tint = match role {
+            "lashes" | "line" | "brow" => data.ink_shade,
+            _ => data.optic_shade,
+        };
         toon.channels.insert(
             "shade".into(),
             ChannelValue {
-                base_tint: Some(data.ink_shade),
+                base_tint: Some(tint),
                 ..ChannelValue::default()
             },
         );
