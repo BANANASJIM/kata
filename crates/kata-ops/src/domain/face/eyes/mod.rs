@@ -265,10 +265,10 @@ impl FitReport {
                 eye.o.side,
                 clearance_mm(mm)
             ));
-        } else if let Some(overlap) = eye.support.turn_gap(eye.d, eye.t) {
+        } else if let Some(overlap) = eye.turn_gap() {
             let mm = overlap * eye.o.width * f64::from(kata_model::MM_PER_M);
             self.warnings.push(format!(
-                "eye.{} iris rim reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
+                "eye.{} iris reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
                 eye.o.side, clearance_mm(mm), eye.t.motion.pitch
             ));
         }

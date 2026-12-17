@@ -53,7 +53,7 @@ pub const MEASURE: OpSpec = crate::spec::op(
      For annotated eye boundaries, eyes \
      reports rest geometry per side in horizontal opening widths, except *_m (meters), corner_recess and \
      ball_depth (fractions of horizontal eye center spacing). sclera_band_down estimates the gap above the iris \
-     in opening widths at the configured downward pitch. For rigged eyes, iris_travel gives [x, y, z] \
+     in opening widths at the configured downward pitch. Measure iris_travel on a rigged eye at rest. It gives world-space [x, y, z] \
      center displacement in opening widths for left (+X), right, up and down at the reported degrees. \
      upper_cover estimates the fraction of iris height \
      above the upper rim at the iris center. far_near_45 is the projected R/L aperture width ratio \

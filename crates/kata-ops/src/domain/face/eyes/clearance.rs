@@ -1,5 +1,5 @@
 //! Fit raised closures to the turning artwork without moving the resting support.
-use glam::{DQuat, DVec3};
+use glam::DVec3;
 use kata_model::{Mesh, Morph};
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ impl Eye<'_> {
                 .map(|&p| (self.center + self.scale * p, 0.))
                 .collect();
             for yaw in angles {
-                let turn = DQuat::from_rotation_arc(forward, gaze::direction(forward, yaw, pitch));
+                let turn = gaze::turn(forward, yaw, pitch);
                 points.extend(disk.iter().map(|&v| (pivot + turn * v, yaw)));
             }
             (pitch, points)
