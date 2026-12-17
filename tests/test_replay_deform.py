@@ -88,6 +88,9 @@ def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -
     moved = kata.deform(both, lift(0.001) | {"parts": None})
     assert "multiple parts" in moved.receipt["blocked"][KEY]
     assert moved.receipt["scope"]["blocked"] == moved.receipt["blocked"]
+    assert "blocked steps: 2" in moved.receipt.summary()
+    assert "lining:deform#1" in moved.receipt.summary()
+    assert "scope.blocked" in moved.receipt.summary()
     assert not moved.receipt["scope"]["parts"]["sheet"]["step"]["replayable"]
     assert moved.receipt["next"]["inputs"] == ["original"]
     assert moved.receipt["next"] == moved.receipt.to_dict()["next"]
