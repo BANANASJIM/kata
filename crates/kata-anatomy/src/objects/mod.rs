@@ -31,7 +31,9 @@ pub struct Settings {
 #[serde(deny_unknown_fields)]
 pub struct Body {
     #[serde(default)]
-    fixed: Vec<u64>,
+    pub fixed: Vec<u64>,
+    #[serde(default)]
+    pub attachments: bool,
     #[serde(default)]
     guide_n_m: f64,
     #[serde(default)]

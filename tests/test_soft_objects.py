@@ -116,3 +116,60 @@ def test_bad_inputs_and_unresolved_contact() -> None:
     request["bodies"]["pad"]["volume"]["cells"] = [[1, 0, 2, 3]]
     with pytest.raises(kata.KataError, match="positive reference"):
         kata.soft_solve(body, request)
+
+
+def supported() -> kata.Character:
+    c = specimen().with_skeleton(
+        kata.Skeleton(
+            names=["base", "carriage"],
+            parents=[-1, 0],
+            translations=[[0, 0, 0]] * 2,
+            rotations=[[0, 0, 0, 1]] * 2,
+            scales=[[1, 1, 1]] * 2,
+            inverse_binds=np.tile(np.eye(4), (2, 1, 1)),
+        )
+    )
+    bottom = kata.Part(CORNERS[:3], [[0, 1, 2]])
+    film = c.part("film").replace(joints=[[0, 1, 0, 0]] * 3, weights=[[1.0, 0, 0, 0]] * 3)
+    c = c.with_part("support", bottom).with_part("film", film)
+    c = kata.soft_body(c, "pad", BULK).value
+    c = kata.soft_body(c, "film", SHEET).value
+    link = {"id": "mount", "support": "support", "point_ids": [21, 22, 23]}
+    return kata.edit_connection(c, "pad", link).value
+
+
+def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> None:
+    c = supported()
+    settings = solve_settings()
+    settings["bodies"]["film"] = {"guide_n_m": 30}
+    volume = settings["bodies"]["pad"]
+    del volume["fixed"]
+    volume["attachments"] = True
+    before = kata.soft_solve(c, settings)
+    moved = kata.joint_pose(c, transforms={"carriage": {"move": [0, 0, 0.01]}}, objects={"carriage": ["support"]})
+    np.testing.assert_allclose(moved.part("pad").attributes["soft_rest_m"], CORNERS)
+    np.testing.assert_array_equal(moved.part("film").positions, c.part("film").positions)
+    path = tmp_path / "moved.kata"
+    moved.save(path)
+    solved = kata.soft_solve(kata.load(path)[0], settings)
+    assert solved["geometry"]["crossing_free"]
+    pad = np.array(solved["bodies"]["pad"]["positions_m"])
+    np.testing.assert_allclose(pad[:3, 2], 0.01, atol=1e-6)
+    assert pad[3, 2] > before["bodies"]["pad"]["positions_m"][3][2]
+    target = np.array(solved["bodies"]["film"]["positions_m"])
+    assert np.min(target[:, 2]) > min(v[2] for v in before["bodies"]["film"]["positions_m"])
+    matrices = moved.receipt["solution"]["matrices"]
+    sample = {"pose": {"name": "lift"}, "positions": target.tolist(), "matrices": matrices}
+    fit = kata.skin_fit(c, "film", [sample], ["base", "carriage"], 0)
+    baked = kata.skin_correctives(fit, "film", [sample])
+    p = baked.part("film")
+    assert p.joints is not None
+    assert p.weights is not None
+    drive = np.sum(p.weights * (p.joints == 1), axis=1)
+    replay = p.positions + p.morphs["lift"].positions + drive[:, None] * np.array([0, 0, 0.01])
+    np.testing.assert_allclose(replay, target, atol=1e-6)
+    with pytest.raises(kata.KataError, match="missing matrix"):
+        kata.skin_correctives(c, "film", [sample | {"matrices": {}}])
+    paused = kata.edit_connection(c, "pad", {"id": "mount", "paused": True})
+    with pytest.raises(kata.KataError, match="no active"):
+        kata.soft_solve(paused, settings)

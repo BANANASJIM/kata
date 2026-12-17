@@ -490,6 +490,35 @@ A contact samples one part's vertices against another's current triangles. The n
 
 Keep the request with the returned positions for each pose. Use the positions as baking targets or a starting state for the next equilibrium. See the tests for shared pressure, tangential sliding, activation and residual contact.
 
+### From a moving support to a baked surface
+
+Start from a neutral character. Capture material with `soft_body`, then use `edit_connection` or `muscle_shape` for the points held by each support. Use `joint_pose` to move the rigid parts. Leave attached parts out of the direct selection so their active connections can follow. Use `attachments=True` in a solve body to hold those points at their new positions during equilibrium. A sliding contact belongs in `contacts`. The following [small fixture](tests/test_soft_objects.py) has a rigid support, a solid pad and a weighted membrane.
+
+```python
+from tests.test_soft_objects import supported, solve_settings
+
+bind = supported()
+motion = {"carriage": {"move": [0, 0, 0.01]}}
+posed = kata.joint_pose(bind, transforms=motion, objects={"carriage": ["support"]})
+settings = solve_settings()
+settings["bodies"]["pad"].pop("fixed")
+settings["bodies"]["pad"]["attachments"] = True
+settings["bodies"]["film"]["guide_n_m"] = 30
+answer = kata.soft_solve(posed, settings)
+print(answer["progress"], answer["geometry"])
+sample = {
+    "pose": {"name": "lift"},
+    "matrices": posed.receipt["solution"]["matrices"],
+    "positions": answer["bodies"]["film"]["positions_m"],
+}
+fit = kata.skin_fit(bind, "film", [sample], ["base", "carriage"], 0)
+baked = kata.skin_correctives(fit, "film", [sample])
+```
+
+Inspect the solve before using a sample. Check the actual posed attachment coordinates and connection status. Keep the undeformed volume mesh, interior positions and settings with the part and pose that produced them. Large changes can require smaller steps or a better initial volume. A solve can cover just a subset of parts. Keep point order when copying the output or applying separate edits to the target.
+
+With `matrices`, supply only a pose name. Use the actual row-major transform from bind to this pose for every skeleton joint, including helpers and translation in metres. For successive relative edits, compose their transforms first. Recompute targets from changed inputs before refitting. The recipe retains supplied targets as explicit data. Driver interpolation and export remain separate choices.
+
 ## A head from sections
 
 Start from an empty character. The bundled skull prior, profile and eye and lip curves define a symmetric, neutral skin. It faces +Z, with +X on the character's left. The neck, eyes and mouth are open. Ear patches are optional. Eyeballs, brows and a rig are separate work.

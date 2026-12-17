@@ -1,3 +1,4 @@
+use crate::core::connections;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{
     Args, Error, Out, Receipt, input, parse, part,
@@ -61,7 +62,7 @@ pub const SOLVE: OpSpec = op(
         CHARACTER,
         param(
             "settings",
-            "{bodies: {path: {optional fixed: point IDs, guide_n_m: spring to posed points, loads_n: \
+            "{bodies: {path: {optional attachments: true pins active attachment points at their posed coordinates, fixed: extra point IDs, guide_n_m: spring to posed points, loads_n: \
              point ID to force XYZ, volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
              stretch: active length ratio, optional interior: [[rest XYZ,current XYZ],...] after surface rows}}}, \
              contacts: [{points, surface: selected paths, inside: bool, gap_m, stiffness_n_m}], iterations, \
@@ -78,7 +79,21 @@ pub const SOLVE: OpSpec = op(
 
 pub fn run_solve(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
-    let settings: Settings = args.json("settings")?;
+    let mut settings: Settings = args.json("settings")?;
+    for (name, body) in &mut settings.bodies {
+        if !body.attachments {
+            continue;
+        }
+        let mesh = part(tree, name)?;
+        let (_, step, adapter) = connections::binding(mesh)
+            .filter(|(_, step, _)| !crate::recipe::replay::passes(step))
+            .ok_or_else(|| input(format!("{name}: supply a live attachment or use fixed point IDs")))?;
+        let ids = (adapter.load)(&step.stash).map_err(input)?.active_ids();
+        if ids.is_empty() {
+            return Err(input(format!("{name}: no active attachment points")));
+        }
+        body.fixed.extend(ids);
+    }
     let meshes = settings
         .bodies
         .keys()
