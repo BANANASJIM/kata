@@ -13,7 +13,8 @@ pub const QUERY: OpSpec = op(
     "connections",
     "Find surface connections from either the driven part or its support. Each row in connections \
      gives the driven path, step, stable id on that path, support, source, paused and point count. \
-     Pass path and id to edit_connection. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
+     For a paused cover check missing_support, restore the original part if needed and pass the row's path and resume to edit_connection. \
+     Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
     &[
         CHARACTER,
         PATH,

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 pub mod cover;
 pub mod follow;
+pub mod paused;
 mod query;
 pub use query::{QUERY, run_query};
 

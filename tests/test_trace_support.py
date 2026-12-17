@@ -51,7 +51,8 @@ def test_trace_follows_captured_triangle_even_when_another_surface_is_nearer(tmp
     missing = current.without_part("base")
     [held] = kata.connections(missing, "end", point_ids=[b])["coverage"]
     assert held["paused"]
-    assert held["lost"] == [b]
+    assert held["missing_support"]
+    assert held["lost"] == []
     assert held["support_ids"] == held["targets_m"] == [None]
     assert held["positions_m"] == cover["positions_m"][1:]
 

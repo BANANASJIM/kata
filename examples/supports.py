@@ -57,6 +57,10 @@ def _attachment(c: kata.Character, link: Report, ids: list[int], distances: dict
     for key in ("lost", "suppressed", "fixed"):
         if key in link:
             result[key] = sorted(use.intersection(link[key]))
+    if link.get("missing_support"):
+        result["missing_support"] = True
+        result["resume"] = link["resume"]
+        return result
     if result.get("lost"):
         return result
     selection = [i for i, key in enumerate(link["point_ids"]) if key in use]

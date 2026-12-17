@@ -23,6 +23,18 @@ fn sites(step: &Step) -> impl Iterator<Item = (&str, u64, &Value)> {
     })
 }
 
+pub fn paused_counts(step: &Step) -> BTreeMap<&str, usize> {
+    let mut counts = BTreeMap::new();
+    if let Some(held) = step.stash["held"].as_object() {
+        for (name, _, _) in sites(step) {
+            if held.contains_key(name) {
+                *counts.entry(name).or_default() += 1;
+            }
+        }
+    }
+    counts
+}
+
 pub fn list(
     tree: &PartTree,
     path: &SemanticPath,
@@ -60,6 +72,10 @@ pub fn list(
                 continue;
             }
             let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
+            if row["paused"] == true {
+                row["missing_support"] = json!(!tree.parts.contains_key(&crate::parse(name)?));
+                row["resume"] = json!({"cover": name, "paused": false});
+            }
             if let Some(trace) = &trace {
                 trace.describe(&mut row, &group, crate::part(tree, name).ok())?;
             }
@@ -109,7 +125,7 @@ impl<'a> Trace<'a> {
                 .zip(triangle)
                 .and_then(|(m, _)| surface::frame(m, site.anchor).ok())
                 .map(|(p, _)| p.to_array());
-            if point.is_none() || target.is_none() {
+            if point.is_none() || (target.is_none() && row["missing_support"] != true) {
                 lost.push(id);
             }
             ids.push(id);

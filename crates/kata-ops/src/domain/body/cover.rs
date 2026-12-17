@@ -1,3 +1,4 @@
+use crate::core::connections::{cover, paused};
 use crate::receipt::{Readings, Status};
 use crate::recipe::replay::{Ran, Replay};
 use crate::spec::{CHARACTER, PATH, op, param};
@@ -12,7 +13,8 @@ pub const SPEC: OpSpec = op(
         "Bind a rest skin to outward-facing bone or muscle surfaces. Each point follows its original triangle on replay. ",
         "Inspect cover.bound, moved, peak_m and min_gap_m. Set details: true for per-point cover.samples with point_id, support, gap_m (nearest distance to that support, signed by winding on open surfaces), ",
         "fat_m (assigned coverage), fixed and miss_m (unrealized motion). Inspect conflicts and lost point IDs. ",
-        "Check crossings and other supports separately.",
+        "On replay paused lists held supports and paused_counts gives the number of captured points on each. ",
+        "A held point on a missing support is paused, not a lost triangle. Check crossings and other supports separately.",
     ),
     &[
         CHARACTER,
@@ -110,9 +112,14 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         ));
     }
     if !binding.held.is_empty() {
-        warnings.push(format!("Held cover sites on absent supports {}", notes["paused"]));
+        let counts = cover::paused_counts(step);
+        for (&name, &count) in &counts {
+            let missing = !tree.parts.contains_key(&parse(name)?);
+            warnings.push(paused::notice(path, name, count as u64, None, missing));
+        }
+        notes["paused_counts"] = json!(counts);
     }
-    if notes["bound"] == 0 {
+    if notes["bound"] == 0 && binding.held.is_empty() {
         warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
     }
     if conflicts > 0 {

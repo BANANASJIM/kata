@@ -329,6 +329,24 @@ checks a proposed subset of driven attachment IDs for missing points, competing 
 Keep the original for recovering hand edits. Inspect the proposals before using the returned support triangles
 and barycentric weights with `edit_connection` on an unchanged support.
 
+**Remove a support.** `ch.without_part(path)` returns a character and issues a Python warning
+for each affected cover or attachment patch with its point count, support and recovery call.
+On the surviving part, even the short `connections` query gives the cover's `count` and `paused`
+state. A paused row has `missing_support` and a `resume` edit. Restoring the part alone keeps
+the pause. A replay lists held support names under `paused` and their site counts under
+`paused_counts`. A held site on a missing support is separate from a broken capture in `lost`.
+Counts refer to saved sites, including fixed or overridden points. Selecting points restricts the
+reported count. Resuming applies to the whole support.
+
+```python
+cut = original.without_part(path)
+rows = kata.connections(cut, "skin").get("coverage", [])
+restored = cut.with_part(path, original.part(path))
+for row in rows:
+    if row["support"] == path and row["paused"]:
+        restored = kata.edit_connection(restored, row["path"], row["resume"]).value
+```
+
 For an optional local comparison, [examples/contacts.py](examples/contacts.py) selects neighbors whose
 bounds overlap the chosen part before or after the edit. It also checks the part against itself.
 Use matching triangle rows and point IDs. Pass `neighbors=[other]` to limit the other parts checked.
