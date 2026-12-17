@@ -443,10 +443,21 @@ pub fn with_skeleton(
     if let Some(skeleton) = &skeleton {
         skeleton.validate().map_err(input)?;
     }
+    let original = tree;
     let mut tree = PartTree {
         skeleton,
         ..tree.clone()
     };
+    let mut parts = parts.into_iter().peekable();
+    if parts.peek().is_none()
+        && let (Some(a), Some(b)) = (&original.skeleton, &tree.skeleton)
+        && a != b
+        && a.names == b.names
+        && a.parents == b.parents
+    {
+        use crate::recipe::replay::articulation::motion;
+        motion::install(original, &mut tree, motion::REPLACE, json!({}), None)?;
+    }
     for (path, mesh) in parts {
         let path = parse(&path)?;
         mesh.validate().map_err(input)?;

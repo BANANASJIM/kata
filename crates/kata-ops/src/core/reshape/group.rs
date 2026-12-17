@@ -84,17 +84,7 @@ pub fn stamp(
 }
 
 pub(crate) fn resolve(tree: &PartTree, step: &Step) -> Result<(FieldSpec, kata_kernel::field::Field), Error> {
-    let owner = if let Some(driver) = step.reads.first() {
-        if step.params != json!({}) {
-            return Err(input(format!("revise the shared deform on {driver}")));
-        }
-        let mesh = part(tree, driver.as_str())?;
-        let source = mesh.recipe.iter().find(|s| s.op == DEFORM && s.stash["transform"] == step.stash["transform"])
-            .ok_or_else(|| input(format!("missing shared deform on {driver}. Restore the original part or use freeform(..., replace=True) on the original character.")))?;
-        source.as_ref()
-    } else {
-        step
-    };
+    let owner = replay::members::owner(tree, step)?;
     let raw = owner.stash.get("resolved").unwrap_or_else(|| &owner.params["field"]);
     let field: FieldSpec = crate::typed("field", raw)?;
     if !field.joints.as_ref().is_some_and(Vec::is_empty)

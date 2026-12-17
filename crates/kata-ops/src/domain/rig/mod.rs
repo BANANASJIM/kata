@@ -1,3 +1,5 @@
+mod joints;
+use crate::recipe::replay::articulation::motion;
 mod pose;
 use std::collections::BTreeMap;
 
@@ -16,7 +18,7 @@ pub const RIG_REFIT: OpSpec = op(
             "anchors",
             "bone or joint to Point, with mapping taking precedence. Use {landmark: [part, name]}, \
             {region: [part, name]}, {joint: name}, {point: [x, y, z]} or {mix: [[Point, weight], ...]} summing to 1. \
-            JSON file in the CLI",
+            JSON file in the CLI. On replay, literal points follow the input joint frame",
         )
         .of(Ty::Map(&Ty::Object("Point")))
         .unit("m"),
@@ -28,6 +30,7 @@ pub const RIG_REFIT: OpSpec = op(
         "skeleton/translations",
         "skeleton/inverse_binds",
         "skeleton/bind_reference",
+        "<part>/recipe",
     ],
     knock_on: &["inverse binds compensate for pivot shifts so the input skin stays put"],
     side_effects: &["subsequent poses rotate around the new pivots with the existing weights"],
@@ -166,7 +169,7 @@ pub const APPEND: OpSpec = op(
         param("parent", "joint name, or None for new roots").of(Ty::Union(&[Ty::Str, Ty::Nothing])),
         param(
             "chains",
-            "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI",
+            "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI. On replay, points follow the parent bind frame",
         )
         .of(Ty::List(&Ty::List(&Ty::Tuple(&[
             Ty::Str,
@@ -174,7 +177,7 @@ pub const APPEND: OpSpec = op(
         ]))))
         .unit("m"),
     ],
-    &["skeleton/*", "mapping/bones"],
+    &["skeleton/*", "mapping/bones", "<part>/recipe"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input"]);
@@ -186,16 +189,7 @@ pub fn append_chains(
 ) -> Result<PartTree, Error> {
     let mut tree = tree.clone();
     let rig = tree.skeleton.get_or_insert_default();
-    let id = parent
-        .map(|parent| {
-            rig.index(parent)
-                .ok_or_else(|| Error::Input(format!("no parent joint {parent}")))
-        })
-        .transpose()?
-        .map(u16::try_from)
-        .transpose()
-        .map_err(input)?;
-    kata_kernel::skeleton::append_chains(rig, id, chains).map_err(Error::Input)?;
+    motion::append(rig, parent, chains)?;
     for (name, _) in chains
         .iter()
         .flatten()
@@ -265,6 +259,13 @@ fn moved(op: &'static str, tree: &PartTree, (edited, moves): (PartTree, Moves), 
 pub fn rig_refit(tree: &PartTree, anchors: &BTreeMap<String, kata_kernel::spec::Point>) -> Result<Edit, Error> {
     let mut value = tree.clone();
     kata_rig::refit(&mut value, anchors).map_err(crate::input)?;
+    motion::install(
+        tree,
+        &mut value,
+        motion::REFIT,
+        serde_json::json!({"anchors":anchors}),
+        None,
+    )?;
     Ok(Receipt::new("rig_refit", tree, &value)
         .with("joints", crate::reshape::joints(tree, &value, 0.0))
         .into_edit(value))
@@ -306,14 +307,29 @@ pub fn append_chains_edit(
     parent: Option<&str>,
     chains: &[Vec<(String, [f32; 3])>],
 ) -> Result<Edit, Error> {
-    let appended = append_chains(tree, parent, chains)?;
+    let mut appended = append_chains(tree, parent, chains)?;
+    if tree.skeleton.is_some() {
+        motion::install(
+            tree,
+            &mut appended,
+            motion::APPEND,
+            serde_json::json!({"parent":parent,"chains":chains}),
+            None,
+        )?;
+    }
     Ok(Receipt::new("append_chains", tree, &appended).into_edit(appended))
 }
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
-    summary: "skeleton edits: append, refit, prune, rename and retarget",
-    replays: &[],
+    summary: "pose connected objects and edit skeletons",
+    replays: &[
+        joints::REPLAY,
+        motion::replay(motion::REFIT),
+        motion::replay(motion::APPEND),
+    ],
     ops: &[
+        crate::Op::new(joints::FRAMES, joints::frames),
+        crate::Op::new(joints::POSE, joints::pose),
         crate::Op::new(pose::SPEC, pose::run_pose),
         crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),

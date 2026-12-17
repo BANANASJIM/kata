@@ -106,7 +106,7 @@ impl Anchor {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skeleton {
     pub names: Column<String>,
     pub parents: Column<i32>,

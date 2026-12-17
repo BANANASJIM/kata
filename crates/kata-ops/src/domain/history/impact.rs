@@ -238,7 +238,9 @@ impl Impact {
                         }
                     }
                     edit::EDIT | subdivision::ADAPT | subdivision::FAIR => {}
-                    fields::FIELDS | crate::recipe::DEFORM => self.recheck.push(key.clone()),
+                    fields::FIELDS | crate::recipe::DEFORM | crate::recipe::JOINT_POSE => {
+                        self.recheck.push(key.clone());
+                    }
                     structure::BIND => {
                         self.binding(&key, step, &mut grid);
                         grid = Grid::default();

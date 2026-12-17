@@ -142,11 +142,14 @@ pub(super) fn stamp(
             "No mesh step can replay a skeleton-only change. Run kata.deform again on the pre-deform character.".into(),
         );
     }
-    for path in paths {
+    for (index, path) in paths.into_iter().enumerate() {
         let before = &tree.parts[&path];
-        let mesh = edited.parts.get_mut(&path).expect("affected mesh");
         let mut step = Step::new(DEFORM, params(request, set, scope.map(|_| &path)));
         step.version = REPLAY.version;
+        if index == 0 && scope.is_some() && tree.skeleton != edited.skeleton {
+            crate::recipe::replay::articulation::motion::remember(&mut step, tree, edited);
+        }
+        let mesh = edited.parts.get_mut(&path).expect("affected mesh");
         mesh.recipe.clone_from(&before.recipe);
         edit::checkpoint(&mut mesh.recipe, before);
         if let Some(scope) = scope {

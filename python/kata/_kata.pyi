@@ -87,6 +87,8 @@ __all__ = [
     "head_surface",
     "head_surface_spec",
     "intersecting_faces",
+    "joint_frames",
+    "joint_pose",
     "layer_bind",
     "load",
     "load_shading",
@@ -722,6 +724,23 @@ def intersecting_faces(
     *,
     touch: float | None = None,
 ) -> dict[str, NDArray[np.uint32]]: ...
+def joint_frames(
+    character: Character,
+    joints: Mapping[str, Mapping[str, Any]] | None = None,
+    transforms: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    targets: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]: ...
+def joint_pose(
+    character: Character,
+    joints: Mapping[str, Mapping[str, Any]] | None = None,
+    transforms: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    targets: Sequence[Mapping[str, Any]] | None = None,
+    objects: Mapping[str, Sequence[str]] | None = None,
+    skin: Sequence[str] | None = None,
+    dry_run: bool | str = False,
+) -> Edit: ...
 def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
 def append_chains(
     character: Character, parent: str | None, chains: Sequence[Sequence[tuple[str, ArrayLike]]]

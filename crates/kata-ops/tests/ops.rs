@@ -83,3 +83,35 @@ fn structural_errors_say_what_is_valid() {
     let error = without_part(&tree, "body").expect_err("missing").to_string();
     assert!(error.starts_with("no part body"), "{error}");
 }
+
+#[test]
+fn a_binding_added_after_the_mesh_recipe_survives_replay() {
+    use kata_ops::recipe::{edit, replay};
+    use std::sync::Arc;
+    let skin = triangle();
+    let rest = Mesh {
+        joints: None,
+        weights: None,
+        ..skin.clone()
+    };
+    let mut moved = rest.clone();
+    Arc::make_mut(&mut moved.positions)[0][2] = 0.1;
+    edit::record(&rest, &mut moved, &["positions"]);
+    moved.joints = skin.joints;
+    moved.weights = skin.weights;
+    let path = "panel".parse::<kata_model::SemanticPath>().expect("path");
+    for order in [None, Some(1)] {
+        let step = Arc::make_mut(moved.recipe.last_mut().expect("edit"));
+        step.before = None;
+        step.order = order;
+        let name = step.name(1);
+        let mut tree = PartTree {
+            skeleton: Some(root()),
+            ..PartTree::default()
+        };
+        tree.parts.insert(path.clone(), moved.clone());
+        let (result, _, _) = replay::revise(&tree, "panel", &name, &serde_json::json!({}), None).expect("refill");
+        assert_eq!(result.parts[&path].weights, moved.weights);
+        assert_eq!(result.parts[&path].joints, moved.joints);
+    }
+}

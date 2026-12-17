@@ -298,6 +298,55 @@ restored = kata.sculpt(pulled, "upper", "pull", remove=True)
 
 A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to validate the controls and evaluate the geometry. Check warnings and replay notes before applying the change.
 
+### Posing connected objects
+
+Use `joint_frames` to inspect the current joint frames or try a pose without moving any mesh. Use `joint_pose` to move the bind geometry and matching rig joints together in an editable step. For example, take a character with parts named `bar` and `tip`. A strap attached to both by [surface connections](#editing-connected-objects-at-rest) will follow them. No skin or skeleton is required.
+
+```python
+joints = {
+    "base": {"pivot": [0, 0, 0]},
+    "hinge": {"parent": "base", "pivot": [0, 0.25, 0], "inherit_scale": False},
+    "end": {"parent": "hinge", "pivot": [0, 0.5, 0]},
+}
+turns = {
+    "base": {"move": [0.02, 0, 0], "scale": [1, 1.15, 1]},
+    "hinge": {"rotation": [0, 0, 70], "local": True},
+}
+print(kata.joint_frames(ch, joints, turns)["solution"]["positions_m"]["end"])
+posed = kata.joint_pose(ch, joints, turns, objects={"base": ["bar"], "hinge": ["tip"]})
+print(posed.receipt["selection"], posed.receipt["replay"])
+continued = kata.joint_pose(posed, transforms={"hinge": {"rotation": [0, 0, 5], "local": True}})
+print(kata.joint_frames(continued)["joints"]["end"]["pivot"])
+posed.save("bent.kata")
+
+opened, _ = kata.load("bent.kata")
+group = next(g for g in kata.connections(opened, "bar")["groups"] if g["step"].startswith("joint_pose#"))
+owner, step = group["driver"], group["step"]
+patch = {
+    "joints": {"hinge": {"pivot": [0, 0.24, 0], "x": [1, 0, 0.2]}},
+    "targets": [{"middle": "hinge", "end": "end", "at": [0.2, 0.35, 0], "pole": [-1, 0, 0]}],
+}
+reached = kata.revise(opened, owner, step, patch)
+print(reached.receipt["replay"]["notes"][f"{owner}:{step}"]["solution"]["errors_m"])
+```
+
+- Supply joint pivots in metres and axis directions in the input model frame. Local Y follows `y`. Local X follows the component of `x` perpendicular to Y. Z completes the right-handed frame. Changing only the pivots, axes or parents leaves an untransformed body in place.
+- `scale` is a positive multiplier or three multipliers in joint axes. Then `rotation` takes extrinsic XYZ degrees, a quaternion in XYZW order, or `{"axis": [0, 0, 1], "degrees": 35}`. Finally `move` adds a displacement in metres. Rotation and displacement use the model axes by default, or the joint axes with `local=True`. Parents carry the result, including shear. At a child with `inherit_scale=False`, the pivot travels with its parent and the axes inherit only rotation. This lets a longer bar carry an unchanged tip.
+- For a helper joint, add `"follow": {"source": "hinge", "weight": 0.5}` to its frame. It takes half the source's turn, displacement and change of scale about its own pivot. To turn around the same centre, give both the same parent and pivot. Each has its own axes for scaling.
+- Each target turns `middle` and its parent to reach `at` with a descendant's centre. The point `pole` aims the middle joint around the line of reach. The input bend sets both the hinge plane and the direction of folding, even for a slight bend or a large upper-link twist. For collinear links the pole sets the plane. Give `normal` in the input frame to choose the axis and sign explicitly. Its positive direction corresponds to the pole direction crossed with the reach direction. Without `normal`, Kata reports collinear links and bends within `skeleton.straight_tolerance_deg` in `solution.warnings` and the edit receipt. Check the input joint centres if a small offset points the bend the wrong way. Optional `orient` sets the end's overall turn from the input, excluding stretch. Targets run in order. Check final distances in `errors_m` for competing targets, unreachable positions and uneven stretch. A miss leaves a candidate to inspect. This solve has no contact or balance constraints.
+- Omit `joints` to continue from the carried centres and axes. On a fresh rig they come from the skeleton. Edit the full map from `kata.joint_frames(ch)["joints"]` to replace them. Pivots are absolute points in the current input. On replay, an edited pivot retains its offset in the preceding joint frame.
+- Pass `skin` for linear blending by joint name and existing weights. With neither `objects` nor `skin`, all weighted parts are direct. Without weights, this reuses the last rigid assignment. Each direct part moves once. Other parts follow live connections. Inspect `selection.followed` and any cover conflicts. Separate blends on a softly weighted surface can differ from a single combined blend.
+- Use `pose` for a live skeleton turn, including its rig drivers. `joint_pose` uses explicit `follow` assignments for helpers. A prior live turn remains active in `evaluate`. Check rig placement with `world_matrices`.
+- After a `joint_pose` or layout, a refill replays live turns, rest bakes, refits, appended chains and same-hierarchy skeleton edits in order. Saved live turns and bakes use resolved joint names and morphs. Attached chains keep their offsets in the parent's bind frame, including after a change of length. A direct skeleton edit carries its local changes across earlier revisions. A coupled `deform` keeps its mesh outputs and joint changes together. To change that field, run it again on its input. Revise before renaming or pruning joints. An older file can retain the final rig but cannot recover a bake if it never recorded the mesh operation.
+- `body_proportion` edits the rest layout and replays later poses, even when installing the layout on posed members. A matching landmark carries a joint centre by the change in its position. For different names on a weighted layout or rigid assembly, Kata uses the closest landmark and preserves the offset. Check this association on crowded joints. A static `deform` with `joints=[]` leaves the rig fixed. For simple ambient fields a later pose can carry the centres of rigid parts assigned to one joint.
+- `solution.matrices` maps each joint name to its row-major transform from input to posed model coordinates. Use `dry_run="exact"` for a receipt with the input unchanged. Revise to change the same step, including assignments within its selection. Remove one turn with `{"transforms": {"hinge": None}}` or clear all targets with `{"targets": []}`.
+
+**Full turns and helpers.** For a specific path, supply `rotation={"axis": [0, 1, 0], "degrees": 450}`. A half-weight follower turns 225°. Read nonzero turns in `solution.turns` or the driver's `turns` row in `kata.recipe(opened, owner)["steps"]`. These are model-axis turns before parent motion. `solution.rotations` gives the resulting XYZW quaternions including parents.
+
+Euler, quaternion and reach results start on the shortest arc. On revision, Kata chooses the equivalent rotation vector closest to the saved turn, so a target moving past 180° can go from 179° to 181°. To select a different path, set `transforms["hinge"]["near"] = {"axis": [0, 1, 0], "degrees": -179}`. The hint uses model axes even for a local rotation. An explicit XYZ rotation of `[0, 0, 0]` clears the turn and its revolutions unless you supply `near`. A new pose starts a new turn. Pass the previous solution's turn as `near` to compare independent trials on the same input.
+
+On the CLI use `kata joint frames in.glb --joints=joints.json --transforms=turns.json` or `kata joint pose in.glb out.glb --joints=joints.json --objects=objects.json --targets=targets.json`.
+
 ### Editing connected objects at rest
 
 `kata.connections(ch, path, details=True)` looks both ways. Inspect `connections` for surface patches, `coverage` for cover sites by support, and `groups` for participating layout or transform steps. The latter two keys appear when relevant. Part names carry no behavior.
@@ -579,7 +628,7 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 
 To change a head by parameters, use [`head_surface`](#a-head-from-sections). For a body, [edit its layers](#editing-a-neutral-body-in-layers). Use [`deform`](#deform) for local shape.
 
-**Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
+**Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. When an earlier pose or layout changes, a saved literal point travels in the input frame of the joint being refitted. Surface and joint references resolve again on the changed input. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
 
 ```python
 front = {"landmark": ["body.skin", "upper_arm.front.L"]}
@@ -998,7 +1047,7 @@ Each `amount` takes a number, a flat list of values in row order (omit duplicate
 - `kata.closest_points(ch, "body", points)` and `kata.closest_points(positions, faces, points)` return NumPy columns keyed by `face`, `barycentric`, `point`, `distance` and `signed_distance`. A closed outward-wound surface gives negative distances inside, including across duplicated seam vertices. Unknown signs use NaN in Python and null in JSON.
 - `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garment shells and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
 - `kata.pack_weights` takes dense weights, one column per joint.
-- `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs.
+- `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs. On replay the points follow their parent's bind frame. A chain without a parent stays in model space.
 
 The CLI reads arrays and objects from JSON files. Generation writes a GLB and prints the diff with defaults used and any skin losses.
 

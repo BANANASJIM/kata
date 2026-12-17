@@ -32,11 +32,18 @@ use character::{
 };
 use op::{Domain, Op, Out};
 use pose::{BAKE_REST_POSE, DEFAULT_POSES, EVALUATE, POSE_OP, WORLD_MATRICES};
+use recipe::replay::articulation::motion;
 
 pub const CORE: Domain = Domain {
     name: "core",
     summary: "characters and their parts, files, discovery, poses, diffs and review",
-    replays: &[connections::REPLAY, connections::follow::REPLAY],
+    replays: &[
+        connections::REPLAY,
+        connections::follow::REPLAY,
+        motion::replay(motion::LIVE),
+        motion::replay(motion::REPLACE),
+        motion::replay(motion::BAKE),
+    ],
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
