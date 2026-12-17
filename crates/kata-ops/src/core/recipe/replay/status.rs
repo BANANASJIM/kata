@@ -39,7 +39,9 @@ pub fn reason(step: &Step) -> String {
     } else if step.output.is_some() {
         "Kata has no function of that name. Later edits can use the saved output."
     } else {
-        "Kata has no function of that name and the file lacks this step's output. Freeze it in a version that can run it, or add new edits to the current shape."
+        "Kata has no function of that name and the file lacks this step's output. \
+         To reshape a surface this part follows, deform both together. To revise later steps, freeze this step \
+         in a version that can run it and save again."
     };
     format!("{} is {}. {next}", step.op, retention(step))
 }

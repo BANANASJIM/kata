@@ -46,6 +46,20 @@ def test_replay_thickness_then_support_in_both_directions(tmp_path: Path) -> Non
     np.testing.assert_array_equal(reset.part("skin").positions, edited.part("skin").positions)
 
 
+def test_retired_step_under_a_cover_explains_how_to_move_both_parts(tmp_path: Path) -> None:
+    file = tmp_path / "covered.glb"
+    base = kata.deform(sample(), displacements={"skin": np.full_like(XY, 0.0001)})
+    kata.body_cover(base, "skin", CONFIG).save(file)
+    file.write_bytes(file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1))
+    old, _ = kata.load(file)
+    offset = np.full_like(XY, 0.004)
+    with pytest.raises(kata.KataError, match=r"skin:former#1.*deform both together"):
+        kata.deform(old, displacements={"muscle": offset})
+    moved = kata.deform(old, displacements={"skin": offset, "muscle": offset})
+    for path in ("skin", "muscle"):
+        np.testing.assert_allclose(moved.part(path).positions, old.part(path).positions + offset, atol=1e-8)
+
+
 def test_pinned_conflict_and_softening_leave_fat_and_muscle_alone() -> None:
     ch = sample()
     config = {**CONFIG, "fixed": [11], "patches": {"pad": PATCH}}
