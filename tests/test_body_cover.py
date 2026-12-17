@@ -140,11 +140,15 @@ def test_binding_twice_is_rejected_even_with_frozen_step_and_hand_edit() -> None
 
 def test_missing_support_pauses_cover_and_keeps_skin_in_place() -> None:
     covered = kata.body_cover(sample(), "skin", CONFIG)
-    ch = covered.value.without_part("muscle")
+    notice = "skin cover on muscle is paused for 5 points"
+    with pytest.warns(UserWarning, match=notice):
+        ch = covered.value.without_part("muscle")
     step = kata.recipe(ch, "skin")["steps"][-1]["step"]
     revised = kata.revise(ch, "skin", step, {})
     np.testing.assert_array_equal(revised.part("skin").positions, covered.part("skin").positions)
     (sites,) = kata.connections(revised, "skin")["coverage"]
     assert sites["support"] == "muscle"
     assert sites["paused"]
-    assert any("Held cover sites" in w and "muscle" in w for w in revised.receipt.warnings)
+    assert sites["missing_support"]
+    assert sites["count"] == 5
+    assert any(notice in w for w in revised.receipt.warnings)
