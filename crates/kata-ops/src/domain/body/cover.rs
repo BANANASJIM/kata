@@ -103,12 +103,6 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         "points",
     );
     readings.effect("minimum support gap", Value::Null, &notes["min_gap_m"], "m");
-    if notes["suppressed"] != 0 {
-        warnings.push(format!(
-            "{} cover points also attached to the same support. Using the explicit connection once.",
-            notes["suppressed"]
-        ));
-    }
     if !binding.held.is_empty() {
         warnings.push(format!("Held cover sites on absent supports {}", notes["paused"]));
     }

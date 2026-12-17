@@ -1,9 +1,21 @@
 //! Move ownership without moving geometry or changing the order of later edits.
 use super::{available, ordered};
-use crate::{Error, input, part, typed};
-use kata_model::{PartTree, SemanticPath, Step};
+use crate::{Error, input, typed};
+use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
+
+/// Group numbers are local to one character. Never import a foreign
+/// membership just because its number happens to be in use here.
+pub fn same_fields(old: Option<&Mesh>, new: &Mesh) -> bool {
+    fn fields(mesh: &Mesh) -> impl Iterator<Item = (&Value, &Value, &[SemanticPath])> {
+        mesh.recipe
+            .iter()
+            .filter(|s| s.stash.get("transform").is_some())
+            .map(|s| (&s.stash, &s.params, s.reads.as_slice()))
+    }
+    old.into_iter().flat_map(fields).eq(fields(new))
+}
 
 pub fn is_layout(step: &Step) -> bool {
     available(step).is_some_and(|r| r.membership.is_some())
@@ -15,7 +27,7 @@ fn discard(list: &mut Value, removed: &SemanticPath) {
     }
 }
 
-fn pin(value: &mut Value, removed: &SemanticPath, tree: &PartTree) -> Result<(), Error> {
+pub(super) fn pin(value: &mut Value, removed: &SemanticPath, tree: &PartTree) -> Result<(), Error> {
     match value {
         Value::Array(items) => {
             for item in items {
@@ -63,43 +75,81 @@ fn shrink(root: &mut Step, removed: &SemanticPath) -> Result<BTreeSet<SemanticPa
     }
 }
 
+// Copy a removed anchor from the step's resolved input, even if its part
+// has moved again since that field was applied.
+fn retain_anchor(raw: &mut Value, resolved: &Value, path: &SemanticPath) {
+    match raw {
+        Value::Array(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                retain_anchor(item, &resolved[i], path);
+            }
+        }
+        Value::Object(map)
+            if resolved.get("point").is_some()
+                && (map.get("center").is_some_and(|v| v == path.as_str())
+                    || ["landmark", "region"]
+                        .iter()
+                        .any(|k| map.get(*k).is_some_and(|v| v[0] == path.as_str()))) =>
+        {
+            raw.clone_from(resolved);
+        }
+        Value::Object(map) => {
+            for (key, child) in map {
+                retain_anchor(child, &resolved[key], path);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> {
     let original = tree.clone();
     for (path, mesh) in &mut tree.parts {
-        for (i, step) in mesh.recipe.iter_mut().enumerate() {
-            if step.op != crate::recipe::DEFORM
-                || step.params["field"].is_null()
-                || !(super::reads(step).contains(removed) || path == removed && step.stash["local"] == true)
-            {
+        for step in &mut mesh.recipe {
+            if step.op != crate::recipe::DEFORM || step.params["field"].is_null() {
                 continue;
             }
-            let mut view = original.clone();
-            if path == removed {
-                let before = super::rewind(&original, removed, i, &mut super::Replayed::default())?;
-                view.parts.insert(removed.clone(), before);
+            if step.stash.get("resolved").is_some() {
+                let step = Arc::make_mut(step);
+                retain_anchor(&mut step.params["field"], &step.stash["resolved"], removed);
+            } else if super::reads(step).contains(removed) {
+                pin(&mut Arc::make_mut(step).params["field"], removed, &original)?;
             }
-            let step = Arc::make_mut(step);
-            pin(&mut step.params["field"], removed, &view)?;
-            if path == removed {
-                step.stash["local"] = json!(false);
+            if path == removed && step.stash.get("transform").is_some() {
+                Arc::make_mut(step).stash["local"] = json!(false);
             }
         }
     }
+    leave(tree, removed, |_| true)
+}
+
+pub fn leave(tree: &mut PartTree, removed: &SemanticPath, include: impl Fn(&Step) -> bool) -> Result<(), Error> {
     let groups = tree.parts[removed].recipe.clone();
     for member in groups
         .iter()
-        .filter(|s| is_layout(s) || s.stash.get("transform").is_some())
+        .filter(|s| (is_layout(s) || s.stash.get("transform").is_some()) && include(s))
     {
         let driver = member.reads.first().unwrap_or(removed);
         let same = |s: &Step| s.op == member.op && s.stash["transform"] == member.stash["transform"];
-        let mut root = part(tree, driver.as_str())?
-            .recipe
-            .iter()
-            .find(|s| same(s))
-            .ok_or_else(|| input(format!("missing group on {driver}")))?
-            .as_ref()
-            .clone();
-        let remaining = shrink(&mut root, removed)?;
+        let Some(owner) = tree
+            .parts
+            .get(driver)
+            .and_then(|m| m.recipe.iter().find(|s| same(s) && s.reads.is_empty()))
+        else {
+            // A copied member may have no owner in this character.
+            continue;
+        };
+        let mut root = owner.as_ref().clone();
+        let mut remaining = shrink(&mut root, removed)?;
+        for p in remaining.clone() {
+            if !tree.parts.get(&p).is_some_and(|m| {
+                m.recipe
+                    .iter()
+                    .any(|s| same(s) && s.reads.first().unwrap_or(&p) == driver)
+            }) {
+                remaining = shrink(&mut root, &p)?;
+            }
+        }
         if remaining.is_empty() {
             continue;
         }
@@ -138,15 +188,54 @@ pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> 
     Ok(())
 }
 
+/// Report only known barriers. A live connection can legitimately leave
+/// a part still (for example, at the center of a rotation).
+fn inactive(tree: &PartTree, mesh: &Mesh) -> Vec<Value> {
+    let mut reasons = Vec::new();
+    for (i, step) in mesh.recipe.iter().enumerate() {
+        if !crate::core::connections::is_link(step) {
+            continue;
+        }
+        let name = step.name(i);
+        if !step.freeze.is_off() {
+            reasons.push(json!({"step":name, "state":"frozen"}));
+        }
+        let paused = step.params["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["paused"] == true)
+            .filter_map(|row| row["support"].as_str());
+        let held = step.stash["held"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys().map(String::as_str));
+        for support in paused.chain(held) {
+            let present = crate::parse(support).is_ok_and(|p| tree.parts.contains_key(&p));
+            let state = if present { "paused" } else { "missing" };
+            reasons.push(json!({"step":name,"support":support,"state":state}));
+        }
+    }
+    reasons
+}
+
 /// Classify direct inputs separately from the parts changed by replay.
 pub fn selection(tree: &PartTree, changed: &PartTree, paths: &BTreeSet<SemanticPath>, fixed: &[SemanticPath]) -> Value {
-    let mut result = json!({"direct":[],"fixed":[],"followed":[],"unchanged":[]});
+    let mut result = json!({"direct":[],"fixed":[],"followed":[],"unchanged":[],"moved":[]});
     for (path, mesh) in &changed.parts {
+        let moved = tree.parts[path].positions != mesh.positions;
+        if moved {
+            result["moved"].as_array_mut().expect("selection").push(json!(path));
+        }
         let key = if fixed.contains(path) {
             "fixed"
         } else if paths.contains(path) {
             "direct"
-        } else if tree.parts[path].positions == mesh.positions {
+        } else if !moved {
+            let reasons = inactive(changed, mesh);
+            if !reasons.is_empty() {
+                result["inactive"][path.as_str()] = json!(reasons);
+            }
             "unchanged"
         } else {
             "followed"

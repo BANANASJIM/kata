@@ -22,20 +22,17 @@ fn release(tree: &PartTree, path: &SemanticPath, report: &mut Replayed) -> Resul
     let prior = &tree.parts[path];
     // Once the member leaves, its links will see the full support motion.
     // Only the difference from that placement belongs in the local edit.
-    let rest = if let Some(start) = prior.recipe[..i]
-        .iter()
-        .position(|s| crate::core::connections::is_link(s))
-    {
-        let ungrouped = replay::rebuild(tree, path, start, &prior.recipe[start..i], report)?;
-        ungrouped.parts[path].clone()
-    } else {
-        replay::rewind(tree, path, i, report)?
-    };
-    let mut current = replay::rewind(tree, path, i + 1, report)?;
+    let is_link = |s: &Arc<Step>| crate::core::connections::is_link(s);
+    let end = prior.recipe.iter().rposition(is_link).unwrap_or(i).max(i) + 1;
+    let start = prior.recipe.iter().position(is_link).unwrap_or(i).min(i);
+    let mut steps = prior.recipe[start..end].to_vec();
+    steps.remove(i - start);
+    let rest = replay::rebuild(tree, path, start, &steps, report)?.parts[path].clone();
+    let mut current = replay::rewind(tree, path, end, report)?;
     edit::record(&rest, &mut current, &["positions"]);
     let mut mesh = prior.clone();
     mesh.recipe = current.recipe;
-    for (idx, s) in prior.recipe.iter().enumerate().skip(i + 1) {
+    for (idx, s) in prior.recipe.iter().enumerate().skip(end) {
         let mut kept = s.as_ref().clone();
         kept.id = Some(s.name(idx));
         mesh.recipe.push(Arc::new(kept));
@@ -57,6 +54,16 @@ pub fn change(
         return Err(input(format!("regroup on {owner}")));
     }
     let prior = validate_links(tree, driver, original)?;
+    // Measure the departing member in the layout's own frame.
+    if let Some(start) = prior
+        .iter()
+        .filter_map(|p| replay::timeline::after_layout(tree, p, index(tree, p).ok()?))
+        .min()
+    {
+        let (base, stages) = replay::timeline::Stages::take(tree, start)?;
+        let value = change(&base, driver, paths, root, child, report)?;
+        return stages.replay(value, report);
+    }
     let mut work = tree.clone();
     for path in prior.difference(paths) {
         work.parts.insert(path.clone(), release(tree, path, report)?);

@@ -241,6 +241,32 @@ impl Local<'_> {
 }
 
 impl Field {
+    /// Express a support in the input frame of a common affine field.
+    /// A shift made after a scale or turn belongs to the later frame too.
+    /// Outside the full-weight region the field need not be invertible.
+    #[must_use]
+    pub fn in_input_frame(&self, path: &SemanticPath, mesh: &Mesh) -> Option<Mesh> {
+        let [term] = self.terms.as_slice() else { return None };
+        if !self.covers(term, path) || !term.geodesic.is_empty() || term.scale.abs().min_element() < 1e-6 {
+            return None;
+        }
+        let inverse = |p| {
+            let local = term.space.local(p - term.pivot);
+            term.pivot
+                + term
+                    .space
+                    .world((term.turn.transpose() * (local - term.shift)) / term.scale)
+        };
+        if !mesh
+            .positions
+            .iter()
+            .all(|&p| term.radius(inverse(p.into())) <= term.falloff[0])
+        {
+            return None;
+        }
+        Some(displace_mesh(mesh, &|_, p| inverse(p) - p).unwrap_or_else(|| mesh.clone()))
+    }
+
     /// The world field on free points, without per-part masks or geodesics.
     pub fn ambient(&self) -> impl Fn(Vec3) -> Vec3 + '_ {
         let local = Local {

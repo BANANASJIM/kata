@@ -1,5 +1,5 @@
 //! Project cover captures into the same support and point selections as other links.
-use super::{COVER, binding};
+use super::COVER;
 use crate::{
     Error, input,
     recipe::{
@@ -9,7 +9,10 @@ use crate::{
 };
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 fn sites(step: &Step) -> impl Iterator<Item = (&str, u64)> {
     step.stash["sites"].as_array().into_iter().flatten().filter_map(|s| {
@@ -73,31 +76,8 @@ pub fn hold(
     Ok(())
 }
 
-// An explicit attachment wins over an automatic cover site on the same support.
-// The suppression is derived on each run so pause, detach and reconnect stay reversible.
-pub fn overlap(state: &Mesh, later: &[Arc<Step>], step: &Step) -> Result<Vec<u64>, Error> {
-    let future = later
-        .iter()
-        .find_map(|s| Some((s.as_ref(), replay::available(s)?.connections?)));
-    let Some((link, adapter)) = future.or_else(|| binding(state).map(|(_, s, a)| (s, a))) else {
-        return Ok(Vec::new());
-    };
-    let saved = (adapter.load)(&link.stash).map_err(input)?;
-    let groups = saved.list(true);
-    let mut owners = BTreeMap::new();
-    for group in groups.iter().filter(|g| g["paused"] == false) {
-        for id in group["point_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-        {
-            owners.insert(id, &group["support"]);
-        }
-    }
-    Ok(sites(step)
-        .filter_map(|(name, id)| owners.get(&id).is_some_and(|s| *s == name).then_some(id))
-        .collect())
+pub fn ids(step: &Step) -> BTreeSet<u64> {
+    sites(step).map(|(_, id)| id).collect()
 }
 
 #[derive(serde::Deserialize)]

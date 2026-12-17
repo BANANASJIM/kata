@@ -11,6 +11,8 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+mod placement;
+pub use placement::run_link;
 pub mod follow;
 mod query;
 pub use query::{QUERY, run_query};
@@ -18,30 +20,6 @@ pub use query::{QUERY, run_query};
 pub const COVER: &str = "body_cover";
 pub fn is_link(step: &Step) -> bool {
     step.op == COVER || replay::available(step).is_some_and(|r| r.connections.is_some())
-}
-
-pub fn run_link(
-    tree: &PartTree,
-    path: &SemanticPath,
-    step: &Step,
-    rule: &Replay,
-    context: &[Arc<Step>],
-    report: &mut Replayed,
-) -> Result<Ran, Error> {
-    let state = &tree.parts[path];
-    let index = state.recipe.len();
-    let view = shared::inputs(tree, path, context, index, replay::reads(step), report)?;
-    let mut effective = std::borrow::Cow::Borrowed(step);
-    if step.op == COVER {
-        let later = context.get(index + 1..).unwrap_or_default();
-        let skip = cover::overlap(state, later, step)?;
-        if !skip.is_empty() {
-            effective.to_mut().stash["suppressed"] = json!(skip);
-        }
-    }
-    let mut ran = (rule.run)(&view, path, &effective)?;
-    follow::constrain(&view, path, step, rule, &mut ran)?;
-    Ok(ran)
 }
 
 pub const PREVIEW: crate::Param = param(
@@ -136,7 +114,18 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
             .filter(|(_, s)| s.op == COVER && replay::reads(s).contains(removed))
         {
             let steps = &mut result.parts.get_mut(path).expect("reader").recipe;
-            cover::hold(tree, path, i, Arc::make_mut(&mut steps[i]), removed)?;
+            let step = Arc::make_mut(&mut steps[i]);
+            if step.before.is_none()
+                && mesh.recipe[..i]
+                    .iter()
+                    .any(|s| replay::available(s).is_none() && !replay::passes(s))
+            {
+                // An obsolete generator can leave only its final mesh. Keep it
+                // intact and break the stale read even without a rest surface.
+                step.stash["held"][removed.as_str()] = json!({});
+            } else {
+                cover::hold(tree, path, i, step, removed)?;
+            }
         }
         if let Some((index, step, adapter)) = binding(mesh)
             && replay::reads(step).contains(removed)
@@ -155,6 +144,39 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
                 .map_err(input)?;
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
             store(Arc::make_mut(&mut steps[index]), &saved);
+        }
+    }
+    Ok(())
+}
+
+/// A held intermediate support keeps its whole motion. A descendant
+/// sharing a group with the deleted part may already own some of that
+/// motion. Keep only the difference as a local edit at the cut.
+pub fn after_removal(old: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
+    let groups: std::collections::BTreeSet<_> = old.parts[removed]
+        .recipe
+        .iter()
+        .filter_map(|s| s.stash["transform"].as_u64())
+        .collect();
+    if groups.is_empty() {
+        return Ok(());
+    }
+    for (path, _) in replay::schedule(old, std::collections::BTreeSet::from([removed.clone()]), None)? {
+        let mesh = &result.parts[&path];
+        let Some(index) = mesh.recipe.iter().position(|s| is_link(s)) else {
+            continue;
+        };
+        if !mesh
+            .recipe
+            .iter()
+            .any(|s| s.stash["transform"].as_u64().is_some_and(|i| groups.contains(&i)))
+        {
+            continue;
+        }
+        let replayed = replay::rebuild(result, &path, index, &mesh.recipe[index..], &mut Replayed::default())?;
+        let rest = &replayed.parts[&path];
+        if rest.positions != mesh.positions && rest.positions.len() == mesh.positions.len() {
+            crate::recipe::edit::record(rest, result.parts.get_mut(&path).expect("member"), &["positions"]);
         }
     }
     Ok(())
