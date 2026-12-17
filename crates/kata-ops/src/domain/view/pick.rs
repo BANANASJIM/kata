@@ -6,13 +6,15 @@ pub use explain::{EXPLAIN, Query, explain};
 pub use preview::{PREVIEW, preview};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use kata_lib::panels::exterior;
-use kata_model::{Mesh, OpSpec, Param, PartTree, SemanticPath, Ty};
+use kata_model::{Mesh, OpSpec, Param, PartTree, SemanticPath, Step, Ty};
 use kata_view::Render;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::recipe::replay;
 use crate::spec::{op, param};
 use crate::{Error, Frame, input};
 
@@ -189,28 +191,24 @@ fn name_shell_faces<'a>(mesh: &'a Mesh, names: &mut [Vec<&'a str>]) {
     let (Some(lining), Some(rim)) = (mesh.regions.get("lining"), mesh.regions.get("rim")) else {
         return;
     };
-    for pattern in mesh.recipe.iter().rev().map(|step| &step.params["pattern"]) {
-        if pattern["panels"].is_object() && pattern["thickness"].as_f64().is_some_and(|d| d > 0.) {
-            let mut panel = vec![None; mesh.positions.len() / 2];
-            for (id, faces) in &mesh.regions {
-                if pattern["panels"].get(id).is_none() {
-                    continue;
-                }
-                for &f in faces.iter() {
-                    for v in mesh.indices[f as usize] {
-                        if let Some(owner) = panel.get_mut(v as usize) {
-                            *owner = Some(id.as_str());
-                        }
-                    }
-                }
+    let panels = |step: &'a Arc<Step>| step.params.pointer(replay::of(&step.op)?.lined?);
+    let Some(panels) = mesh.recipe.iter().rev().find_map(panels) else {
+        return;
+    };
+    let mut owners = vec![None; mesh.positions.len() / 2];
+    for (id, faces) in mesh.regions.iter().filter(|(id, _)| panels.get(id).is_some()) {
+        for v in faces.iter().flat_map(|&f| mesh.indices[f as usize]) {
+            if let Some(owner) = owners.get_mut(v as usize) {
+                *owner = Some(id.as_str());
             }
-            for &f in lining.iter().chain(rim.iter()) {
-                let i = f as usize;
-                if let Some(id) = panel[exterior(mesh, mesh.indices[i][0])] {
-                    names[i].insert(0, id);
-                }
-            }
-            return;
+        }
+    }
+    for &f in lining.iter().chain(rim.iter()) {
+        let i = f as usize;
+        if let Some(id) = owners[exterior(mesh, mesh.indices[i][0])]
+            && !names[i].contains(&id)
+        {
+            names[i].insert(0, id);
         }
     }
 }

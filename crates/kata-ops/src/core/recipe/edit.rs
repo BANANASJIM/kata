@@ -59,8 +59,11 @@ impl Identity {
             faces: mesh.face_ids.is_some(),
         }
     }
+    fn same(&self, mesh: &Mesh) -> bool {
+        self.topology == super::fields::topology(mesh)
+    }
     fn matching(&self, mesh: &Mesh) -> (bool, bool) {
-        let same = self.topology == super::fields::topology(mesh);
+        let same = self.same(mesh);
         (
             same || (self.points && mesh.point_ids.is_some()),
             same || (self.faces && mesh.face_ids.is_some()),
@@ -85,6 +88,21 @@ pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
     {
         step.stash["identity"] = json!(Identity::of(before));
     }
+}
+
+/// Layers saved before their generator recorded stations learn them from the sample they were made on.
+pub fn learn_stations(step: &mut Step, source: &Step) -> Result<(), Error> {
+    let Some(sample) = source.output.as_deref().filter(|_| step.op == EDIT) else {
+        return Ok(());
+    };
+    let layer = Layer::deserialize(&step.stash).map_err(input)?;
+    if layer.transfer.is_null() && layer.identity.is_some_and(|identity| identity.same(sample)) {
+        let transfer = super::stations::basis(source, &layer.ids);
+        if !transfer.is_null() {
+            step.stash["transfer"] = transfer;
+        }
+    }
+    Ok(())
 }
 
 type Frame = [DVec3; 3];
@@ -391,21 +409,33 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         }
         transported.push(json!({"id": id, "to": to}));
     }
+    let sampled = super::stations::source(&mesh.recipe).is_some();
     let mut notes = json!({"applied": applied.len(), "transported": transported, "orphans": orphans});
     if let Some(resolution) = layer.transfer.get("panel_resolution") {
-        let inferred = panel::interpolate(&mesh, resolution, &applied)?;
+        let (inferred, missed) = panel::interpolate(&mesh, resolution, &applied, &rows)?;
         let direct = applied.len();
         for (id, offset) in inferred.into_iter().filter(|(id, _)| rows.contains_key(id)) {
             applied.entry(id).or_insert(offset);
         }
         notes["interpolation"] = json!({"method":"bilinear", "count":applied.len() - direct});
+        if missed {
+            notes["unfilled"] = json!(
+                "Some points between edited ones stayed in place. The part no longer has the sheet samples around them. Repeat the stroke at this density, or keep the point IDs and separate borders that sheets gives"
+            );
+        }
+    } else if sampled
+        && let Some(identity) = &layer.identity
+        && !identity.same(&mesh)
+    {
+        notes["unfilled"] = json!(
+            "Points added between edited ones stayed in place. This stroke was saved without the density of its sheet. Repeat it at this density"
+        );
     }
     for (id, offset) in applied.into_iter().chain(moved) {
         for &row in &rows[&id] {
             positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
         }
     }
-    let sampled = super::stations::source(&mesh.recipe).is_some();
     if let Some(transfer) = super::stations::transfer(step, sampled) {
         notes["transfer"] = transfer;
     }

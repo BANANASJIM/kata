@@ -99,6 +99,8 @@ pub struct Replay {
     pub parameters: Option<Parameters>,
     pub charts: Option<stations::Charts>,
     pub describe: Option<Describe>,
+    /// JSON pointer to the panels, by name, that a lining repeats.
+    pub lined: Option<&'static str>,
     pub freezes: Option<Freezes>,
     pub seams: Option<Seams>,
     pub revised: Option<Revised>,
@@ -136,6 +138,7 @@ impl Replay {
             parameters: None,
             charts: None,
             describe: None,
+            lined: None,
             freezes: None,
             seams: None,
             revised: None,
@@ -411,6 +414,9 @@ impl Replayed {
             if let Some(how) = notes["transfer"]["recovery"].as_str() {
                 let count = notes["orphans"].as_array().map_or(0, Vec::len);
                 receipt.warnings.push(format!("{key}: {count} orphaned offsets. {how}"));
+            }
+            if let Some(reason) = notes["unfilled"].as_str() {
+                receipt.warnings.push(format!("{key}: {reason}"));
             }
             if let Some(reason) = notes["blocked"].as_str() {
                 receipt.scope.blocked.insert(key.clone(), reason.into());

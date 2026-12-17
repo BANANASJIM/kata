@@ -1,5 +1,7 @@
 """Regressions at the boundary between external samples and the rest of a recipe."""
 
+import json
+import struct
 from collections.abc import Callable
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.helpers import gltf_json
 
 BASE = "head.face"
 PART = "accessory.head"
@@ -244,10 +247,65 @@ def test_a_stroke_stays_smooth_on_a_denser_sheet(tmp_path: Path, sample: Callabl
         np.testing.assert_allclose(np.linalg.norm(offsets, axis=1), 0.005, rtol=0.1)
 
 
-def test_a_pick_names_the_sheet_row_and_column() -> None:
-    base = kata.freeform(kata.Character(), PART, tile(4))
+def reverse(part: kata.Part) -> kata.Part:
+    assert part.normals is not None
+    assert part.uvs is not None
+    return part.replace(
+        positions=part.positions[::-1],
+        normals=part.normals[::-1],
+        uvs=part.uvs[::-1],
+        point_ids=part.point_ids[::-1],
+        morphs={},
+        indices=len(part.positions) - 1 - part.indices,
+    )
+
+
+def without_first_row(part: kata.Part) -> kata.Part:
+    assert part.uvs is not None
+    n = len(part.positions) // 3
+    kept = part.indices[(part.indices >= n).all(axis=1)] - n
+    return kata.Part(part.positions[n:], kept, uvs=part.uvs[n:], point_ids=part.point_ids[n:], recipe=part.recipe)
+
+
+@pytest.mark.parametrize("change", [lambda part: part, reverse, without_first_row])
+def test_a_pick_names_the_sheet_row_and_column(change: Callable[[kata.Part], kata.Part]) -> None:
+    x, y = np.meshgrid(np.linspace(0, 0.1, 5), np.linspace(0.1, 0, 3))
+    part = change(kata.sheets({"a": {"rows": np.stack([x, y, x * 0], axis=-1)}}))
+    base = kata.freeform(kata.Character(), PART, part)
     frame = kata.render(base, kata.frame(base), size=(64, 64))
-    hit = kata.explain(frame, [(32, 32)], behind=0)["hits"][0]["visible"]
-    assert hit["handles"]["sheet"] == "a"
-    u, v = hit["uv"]
-    np.testing.assert_allclose(hit["handles"]["grid_rc"], [v, u * 4], atol=1e-5)
+    hits = kata.explain(frame, [(20, 32), (40, 30)], behind=0)["hits"]
+    for hit in (found["visible"] for found in hits):
+        u, v = hit["uv"]
+        assert hit["handles"]["sheet"] == "a"
+        np.testing.assert_allclose(hit["handles"]["grid_rc"], [v * 2, u * 4], atol=1e-5)
+
+
+def stroke(sample: kata.Part) -> kata.Character:
+    base = kata.freeform(kata.Character(), PART, sample)
+    part = base.part(PART)
+    return base.with_part(PART, part.replace(positions=part.positions + np.array([0, 0.005, 0])))
+
+
+def test_a_stroke_saved_without_stations_learns_them(tmp_path: Path) -> None:
+    file = tmp_path / "old.glb"
+    stroke(tile(4)).save(file)
+    document, raw = gltf_json(file), file.read_bytes()
+    rest = raw[20 + struct.unpack_from("<I", raw, 12)[0] :]
+    (node,) = (node for node in document["nodes"] if "recipe" in node.get("extras", {}).get("kata", {}))
+    del node["extras"]["kata"]["recipe"][1]["stash"]["transfer"]
+    text = json.dumps(document).encode()
+    text += b" " * (-len(text) % 4)
+    file.write_bytes(struct.pack("<4s4I", b"glTF", 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A) + text + rest)
+    old, _ = kata.load(file)
+    refined = kata.freeform(old, PART, tile(8))
+    np.testing.assert_allclose(refined.part(PART).positions, stroke(tile(8)).part(PART).positions, atol=1e-6)
+
+
+def test_a_stroke_that_cannot_be_filled_says_so() -> None:
+    def own(n: int) -> kata.Part:
+        part = tile(n)
+        return part.replace(point_ids=np.arange(1, len(part.positions) + 1, dtype=np.uint64))
+
+    moved = stroke(own(4))
+    assert not any("stayed in place" in text for text in kata.freeform(moved, PART, own(4)).receipt.warnings)
+    assert any("stayed in place" in text for text in kata.freeform(moved, PART, own(8)).receipt.warnings)

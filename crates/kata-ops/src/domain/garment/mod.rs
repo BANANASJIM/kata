@@ -255,6 +255,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         replay::Replay {
             charts: Some(saved::CHARTS),
             describe: Some(saved::describe),
+            lined: Some("/pattern/panels"),
             seams: Some(saved::anchors),
             // A local solve fixes everything outside its selection.
             freezes: Some(|step, frozen| {

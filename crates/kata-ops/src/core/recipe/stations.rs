@@ -1,9 +1,9 @@
 //! Named sample grids carry hand edits, freezes and picks to another density of the same generator.
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use kata_lib::panels::station::{Grid, Station, locate};
-use kata_model::Step;
+use kata_model::{Mesh, Step};
 use serde_json::{Value, json};
 
 use super::replay;
@@ -39,39 +39,76 @@ pub fn grids(step: &Step) -> Result<Option<Vec<Grid>>, Error> {
     }
 }
 
-/// Point IDs in grid order. A generator may merge coincident samples, such as a ring's seam.
-pub fn ids(step: &Step, grids: &[Grid]) -> Vec<u64> {
-    let ids: Vec<_> = grids.iter().flat_map(Grid::samples).map(|s| s.id()).collect();
-    step.output
-        .as_ref()
-        .and_then(|output| output.point_ids.as_ref())
-        .filter(|made| made.len() == ids.len())
-        .map_or(ids, |made| made.to_vec())
+fn stations(grids: &[Grid]) -> Vec<u64> {
+    grids.iter().flat_map(Grid::samples).map(|s| s.id()).collect()
 }
 
-/// The grid all three corners of a picked triangle lie in, with the fractional row and column of the point on it.
+/// Whether a part lists its samples in grid order. A generator may merge coincident ones, such as a ring's seam, which
+/// then share the first one's ID. A caller may have reordered, welded or cut the part since.
+fn ordered(made: &[u64], stations: &[u64]) -> bool {
+    let mut seen = HashSet::new();
+    made.len() == stations.len()
+        && made.iter().zip(stations).all(|(id, station)| {
+            seen.insert(station);
+            id == station || seen.contains(id)
+        })
+}
+
+fn made(step: &Step) -> Option<&[u64]> {
+    step.output.as_ref()?.point_ids.as_deref()
+}
+
+/// Point IDs in grid order.
+#[must_use]
+pub fn ids(step: &Step, grids: &[Grid]) -> Vec<u64> {
+    let stations = stations(grids);
+    match made(step) {
+        Some(made) if ordered(made, &stations) => made.to_vec(),
+        _ => stations,
+    }
+}
+
+/// The samples a triangle's corners are, in grid order, for a part nothing but hand edits followed.
+#[must_use]
+pub fn corners(step: &Step, grids: &[Grid], mesh: &Mesh, face: u32) -> Option<[usize; 3]> {
+    let vertices = mesh.indices[face as usize].map(|v| v as usize);
+    let stations = stations(grids);
+    if made(step).is_some_and(|made| ordered(made, &stations)) {
+        return Some(vertices);
+    }
+    let keys = mesh.point_keys();
+    let [a, b, c] = vertices.map(|v| stations.iter().position(|id| *id == keys[v]));
+    Some([a?, b?, c?])
+}
+
+/// The grid a triangle of one of its cells lies in, with the fractional row and column of a point on it.
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn place(grids: &[Grid], corners: [usize; 3], weights: [f32; 3]) -> Option<(&Grid, [f32; 2])> {
-    let mut found: Option<&Grid> = None;
-    let mut rc = [0., 0.];
-    for (vertex, weight) in corners.into_iter().zip(weights) {
-        let (grid, at) = locate(grids, vertex)?;
-        if found.replace(grid).is_some_and(|other| !std::ptr::eq(other, grid)) {
-            return None;
-        }
-        for (sum, i) in rc.iter_mut().zip(at) {
-            *sum = (i as f32).mul_add(weight, *sum);
-        }
+    let [a, b, c] = corners.map(|corner| locate(grids, corner));
+    let found = [a?, b?, c?];
+    let grid = found[0].0;
+    let one = |k: usize| {
+        let at = found.map(|(_, at)| at[k]);
+        at.iter()
+            .max()
+            .zip(at.iter().min())
+            .is_some_and(|(high, low)| high - low <= 1)
+    };
+    if !found.iter().all(|(other, _)| std::ptr::eq(*other, grid)) || !one(0) || !one(1) {
+        return None;
     }
-    Some((found?, rc))
+    let mean = |k: usize| {
+        let pairs = found.iter().zip(weights);
+        pairs.fold(0., |sum, ((_, at), weight)| (at[k] as f32).mul_add(weight, sum))
+    };
+    Some((grid, [mean(0), mean(1)]))
 }
 
 pub fn survivors(grids: &[Grid], step: &Step) -> Result<Option<BTreeSet<u64>>, Error> {
     let Some(points) = step.stash["transfer"]["points"].as_array() else {
         // Match by ID alone. Older layouts used row IDs, which no named sample has.
-        return Ok((step.op == super::edit::EDIT)
-            .then(|| grids.iter().flat_map(Grid::samples).map(|sample| sample.id()).collect()));
+        return Ok((step.op == super::edit::EDIT).then(|| stations(grids).into_iter().collect()));
     };
     if points.len() != step.stash["ids"].as_array().map_or(0, Vec::len) {
         return Ok(None);
