@@ -138,3 +138,6 @@ def test_missing_input_names_the_reader_and_keeps_all_choices_as_data() -> None:
     assert "no part muscle" in str(error)
     assert "character.parts()" in str(error)
     assert "sample_39" not in str(error)
+
+    with pytest.raises(kata.KataError, match="muscle"):
+        ch.with_part("muscle", covered.part("muscle")).part("zuscle")

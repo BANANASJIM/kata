@@ -623,11 +623,12 @@ fn run(
                     (replay.run)(&tree, path, &step)
                 }
                 .map_err(|mut error| {
-                    if let Error::Problem(problem) = &mut error
-                        && problem.code == "unknown_part"
-                    {
-                        problem.message = format!("{name}: {}", problem.message);
-                    }
+                    let message = match &mut error {
+                        Error::Problem(problem) => &mut problem.message,
+                        Error::Input(message) => message,
+                        _ => return error,
+                    };
+                    *message = format!("{name}: {message}");
                     error
                 })?;
                 let mut mesh = report.record(&name, &mut step, ran);

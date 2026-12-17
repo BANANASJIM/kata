@@ -4,6 +4,25 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+/// Number of items shown before summarizing the rest in messages and receipts.
+pub const SHOWN: usize = 6;
+
+impl crate::PartTree {
+    #[must_use]
+    pub fn missing_part(&self, path: &str) -> String {
+        let mut names: Vec<_> = self.parts.keys().map(SemanticPath::as_str).collect();
+        if names.len() <= SHOWN {
+            return format!("no part {path}; parts: {}", names.join(", "));
+        }
+        names.sort_by_cached_key(|name| (!name.contains(path), strsim::levenshtein(path, name)));
+        format!(
+            "no part {path}. Nearby names: {}. Call character.parts() for all {} parts",
+            names[..SHOWN].join(", "),
+            names.len()
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct SemanticPath(Arc<str>);

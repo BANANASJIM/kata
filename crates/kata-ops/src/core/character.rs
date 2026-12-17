@@ -10,7 +10,6 @@ use kata_model::{
 };
 use serde_json::{Value, json};
 
-use super::receipt::SHOWN;
 use crate::recipe::{invalidate, mark_edited};
 use crate::spec::{PATH, mapping_shape, op, param};
 use crate::validate::{check_material, check_skin};
@@ -334,21 +333,12 @@ pub fn parts<'a>(tree: &'a PartTree, prefix: Option<&str>) -> Result<Vec<&'a Sem
 }
 
 pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
-    tree.parts.get(&parse(path)?).ok_or_else(|| {
-        let known: Vec<_> = tree.parts.keys().map(SemanticPath::as_str).collect();
-        let message = if known.len() > SHOWN {
-            let at = known.partition_point(|&name| name < path);
-            let start = at.saturating_sub(SHOWN / 2).min(known.len() - SHOWN);
-            let nearby = known[start..start + SHOWN].join(", ");
-            format!(
-                "no part {path}. Nearby names: {nearby}. Call character.parts() for all {} parts",
-                known.len()
-            )
-        } else {
-            format!("no part {path}; parts: {}", known.join(", "))
-        };
-        Error::unknown("unknown_part", path, known, message).suggest("character.parts()")
-    })
+    tree.parts.get(&parse(path)?).ok_or_else(|| missing_part(tree, path))
+}
+
+pub(super) fn missing_part(tree: &PartTree, path: &str) -> Error {
+    let known = tree.parts.keys().map(SemanticPath::as_str);
+    Error::unknown("unknown_part", path, known, tree.missing_part(path)).suggest("character.parts()")
 }
 
 pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
