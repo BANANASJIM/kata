@@ -1335,19 +1335,18 @@ The [local VRoid gate](tests/data/deform-gate.json) reports increases between sk
 
 ## Anatomy
 
-`kata.anatomy(character)` measures the unskinned `head.face` surface after annotation. If that exact part is absent, it reads its descendants. Use `parts=[...]` to select specific surfaces. Use it to check an import and review the overlay before keeping the surface anchors. E is the vertical distance in the head frame from the chin bottom to the line through both eye openings. The report gives the world origin and left, up and forward axes, plus each anchor's part, triangle, barycentric coordinates, world position and coordinates in E.
+`kata.anatomy(character)` measures the unskinned `head.face` surface after annotation. If that exact part is absent, it reads its descendants. Use `parts=[...]` to select specific surfaces. Use it to check an import and look at the points on the model before keeping the surface anchors. E is the vertical distance in the head frame from the chin bottom to the line through both eye openings. The report gives the world origin and left, up and forward axes, plus each anchor's part, triangle, barycentric coordinates, world position and coordinates in E.
 
 - Start with an upright head facing +Z. For a head facing −Z use `hints={"turn": True}`. Supply a known pitch about +X in degrees with `hints={"pitch": 10}`. The eye line sets the lateral axis. Eye corners, chin and nose check the orientation. These checks cannot distinguish every small tilt from differences in face shape.
 - The character’s mapping supplies weighted morphs for each part. Eye checks use `eye.blink` and the per-eye blink and wink controls. Mouth checks use `mouth.aa`, `mouth.oh` and `mouth.open`. On imports without expression bindings, the extractor can check raw morphs.
 - Detection uses closed rims mirrored about the selected surface centre. The largest pair with independent closing evidence wins. Separate winks work. `scale.eye_confidence` describes the pair, while `scale.confidence` also accounts for the chin. A geometric chin limits confidence in E.
 - To annotate a closed face, use `hints={"eyes": {"L": "eye.L", "R": "eye.R"}, "mouth": "mouth", "chin": "chin.bottom"}`. Each outline can be a list of landmark names in traversal order or a prefix for sorted, zero-padded names. For separate `.upper.*` and `.lower.*` rows, start both at the same corner. The optional `blink` and `open` hints select a Kata expression or a source morph.
 - Missing evidence gives `{"unknown": reason}`. Horizontal widths need depth cuts on both sides. The rules, windows and pooled bands from 57 characters are in `kata.default_standard()["anatomy"]`, also available as `kata.anatomy_standard()`. The bands describe the sample. They do not determine confidence.
-- `kata.anatomy_overlay(character, report)` draws closed openings and the midline profile. Inspect the front contours from the front and each cheek silhouette from its matching 45° view. The default sheet includes both angles.
+- To see the points on the model, render it in its rest pose and draw over the picture. `kata.render(character, camera).project(points)` turns the `position` of landmarks and curve points into pixels and depth. Join the last point of a curve to the first where it is `closed`. Check front contours from the front and each cheek line from its matching 45° view.
 
 ```sh
 kata anatomy extract head.glb --parts='["head.face"]' > report.json
 jq '.metrics["head.cheek_bow"]' report.json
-kata anatomy overlay head.glb overlay.png --report=report.json
 ```
 
 License: GPL-3.0-or-later.

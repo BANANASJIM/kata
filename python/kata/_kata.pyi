@@ -25,7 +25,6 @@ __all__ = [
     "anatomy_estimate",
     "anatomy_follow",
     "anatomy_jacobian",
-    "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
     "anatomy_trace",
@@ -511,16 +510,6 @@ def anatomy(
     hints: Mapping[str, Any] | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def anatomy_overlay(
-    character: Character,
-    report: Mapping[str, Any],
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    standard: Mapping[str, Any] | None = None,
-    *,
-    recipe: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
 def anatomy_chain(

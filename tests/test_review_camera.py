@@ -22,9 +22,6 @@ REVIEWS: dict[str, Review] = {
     "face compare": lambda ch, _, cam, **how: kata.face_compare(
         ch, {name: [at, 0] for at, name in enumerate(LANDMARKS)}, camera=cam, size=SIZE, **how
     ),
-    "anatomy": lambda ch, _, cam, **how: kata.anatomy_overlay(
-        ch, kata.anatomy(ch, "head"), views=[cam], size=SIZE, **how
-    ),
     "light": lambda ch, _, cam, **how: kata.light_sweep(ch, "veil", cam, size=SIZE, **how),
     "shading": lambda ch, ref, cam, **how: kata.shading_sheet(ch, ref, [cam], size=SIZE, **how),
     "export": lambda ch, _, cam, **how: kata.export_preview(ch, "gltf", cam, size=SIZE, **how),
@@ -51,7 +48,7 @@ def test_a_review_whose_camera_sees_nothing_says_so(head: kata.Character, name: 
     assert "shows nothing" in report["warnings"][0]
 
 
-@pytest.mark.parametrize("name", ["review", "relief", "face sheet", "anatomy", "hair"])
+@pytest.mark.parametrize("name", ["review", "relief", "face sheet", "hair"])
 def test_a_review_hides_parts(head: kata.Character, name: str) -> None:
     hidden = "head.face" if name == "hair" else "veil"
     veil = head.part("veil")
@@ -66,7 +63,7 @@ def test_a_review_hides_parts(head: kata.Character, name: str) -> None:
     assert left != shown
 
 
-@pytest.mark.parametrize("name", ["face sheet", "anatomy", "hair"])
+@pytest.mark.parametrize("name", ["face sheet", "hair"])
 def test_a_review_takes_a_light(head: kata.Character, name: str) -> None:
     light = {"frame": "camera", "direction": [1, 0, 0], "color": [1, 0, 0], "intensity": 1}
     lit = {"lighting": {"lights": [light], "ambient": {"color": [0, 0, 0], "intensity": 0}, "time": 0, "seed": 0}}

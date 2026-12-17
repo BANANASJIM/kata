@@ -301,12 +301,6 @@ const VERBS: &[Verb] = &[
         flags: &["views", "cameras", "backend", "top", "background", "part_map", "part"],
     },
     Verb {
-        words: "anatomy overlay",
-        ops: &["anatomy_overlay", "load"],
-        positional: &["file", "png"],
-        flags: &["report", "views", "recipe", "size", "backend", "standard"],
-    },
-    Verb {
         words: "parts list",
         ops: &["parts", "load"],
         positional: &["file"],
@@ -706,7 +700,7 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
         "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
         name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
-        "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "anatomy extract" => anatomy(&load(positional[0])?, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
         other => return Err(Failure::Usage(format!("{other} has no handler; this is a bug in kata"))),
@@ -935,27 +929,14 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
     }
 }
 
-fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+fn anatomy(tree: &PartTree, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let standard = kata_ops::measure::anatomy_standard(json_flag(flags, "standard")?)?;
-    if words == "anatomy extract" {
-        let parts: Option<Vec<String>> = json_flag(flags, "parts")?;
-        let target = flags.get("target").map_or("head", String::as_str);
-        let hints = json_flag(flags, "hints")?.unwrap_or_default();
-        return Ok(json!(kata_ops::measure::extract(
-            tree, target, parts, &hints, &standard
-        )?));
-    }
-    let report = needed(flags, "report", words)?;
-    let views = views_flag(flags)?;
-    let request = domain::anatomy::Overlay {
-        views: views.as_deref(),
-        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
-        size: json_flag(flags, "size")?,
-        backend: named(flags, "backend")?,
-    };
-    let (png, data) = domain::anatomy::overlay(tree, &report, &request, &standard)?;
-    write(files[1], &png)?;
-    Ok(data)
+    let target = flags.get("target").map_or("head", String::as_str);
+    let hints = json_flag(flags, "hints")?.unwrap_or_default();
+    let parts = json_flag(flags, "parts")?;
+    Ok(json!(kata_ops::measure::extract(
+        tree, target, parts, &hints, &standard
+    )?))
 }
 
 fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {

@@ -1,16 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use kata_anatomy::Hints;
+use kata_model::{JSON_TY, Ty};
 
-use glam::{DMat3, DVec3};
-
-use kata_anatomy::{Found, Report};
-use kata_model::{JSON_TY, PartTree, Ty};
-use kata_view::Tile;
-use serde_json::{Value, json};
-
-use crate::spec::{CAMERA_TY, CHARACTER, RECIPE, param};
-use crate::{Error, OpSpec, Overrides, Param, Recipe, Subject, View, render};
-
-pub use kata_anatomy::{Hints, Standard};
+use crate::spec::{CHARACTER, param};
+use crate::{Error, OpSpec, Param};
 
 const STANDARD_PARAM: Param = param(
     "standard",
@@ -66,211 +58,6 @@ pub const EXTRACT: OpSpec = crate::spec::op(
 .returns(Ty::Object("AnatomyReport"))
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
 
-pub const OVERLAY: OpSpec = crate::spec::op(
-    "anatomy_overlay",
-    "Draw an anatomy report over renders: one image per view in a row, [yaw, pitch] framing the report's points, \
-     curves as lines and landmarks as crosses in the standard's overlay colors. Also returns the views and what was \
-     drawn or skipped as unknown",
-    &[
-        CHARACTER,
-        param("report", "what anatomy returned; a JSON file in the CLI").of(Ty::Object("AnatomyReport")),
-        param(
-            "views",
-            "cameras as for render, where [yaw, pitch] turns from the anatomy's own front; inline JSON in the CLI; None is the standard's overlay views",
-        )
-        .of(Ty::List(&CAMERA_TY))
-        .unit("degrees")
-        .optional(),
-        param(
-            "size",
-            "[width, height] of one view, inline JSON in the CLI; None is the standard's overlay size",
-        )
-        .of(Ty::Tuple(&[Ty::Int, Ty::Int]))
-        .unit("px")
-        .optional(),
-        param("backend", "auto or cpu, as for render; None keeps the bundled one")
-            .of(Ty::Choice(&["auto", "cpu"]))
-            .optional(),
-        STANDARD_PARAM,
-        RECIPE,
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
-
-#[allow(clippy::cast_possible_truncation)]
-fn single(p: [f64; 3]) -> [f32; 3] {
-    p.map(|c| c as f32)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    views: Vec<[f64; 2]>,
-    size: [u32; 2],
-    marker: u32,
-    colors: BTreeMap<String, [u8; 4]>,
-}
-
-struct Line<'a> {
-    name: &'a str,
-    points: Vec<[f32; 3]>,
-    color: [u8; 4],
-    silhouette: Option<[f64; 3]>,
-}
-
-impl Line<'_> {
-    /// Support contacts can jump between facets. Only their projection from the matching orthographic direction, given
-    /// in the report's axes, is a silhouette.
-    fn visible(&self, toward: Option<DVec3>) -> bool {
-        self.silhouette
-            .is_none_or(|direction| toward.is_some_and(|toward| toward.dot(direction.into()) > 1.0 - 1e-6))
-    }
-}
-
-fn lines<'a>(report: &'a Report, settings: &Settings) -> Result<Vec<Line<'a>>, Error> {
-    report
-        .curves
-        .iter()
-        .filter_map(|(name, curve)| curve.known().map(|c| (name, c)))
-        .map(|(name, curve)| {
-            let mut points: Vec<_> = curve.points.iter().map(|p| single(p.position)).collect();
-            if curve.closed
-                && let Some(&start) = points.first()
-            {
-                points.push(start);
-            }
-            Ok(Line {
-                name,
-                points,
-                color: color(settings, name.split('.').next().unwrap_or(name))?,
-                silhouette: curve.silhouette_view,
-            })
-        })
-        .collect()
-}
-
-pub struct Overlay<'a> {
-    pub views: Option<&'a [View]>,
-    pub recipe: Recipe,
-    pub size: Option<[u32; 2]>,
-    pub backend: Option<kata_view::Backend>,
-}
-
-fn color(settings: &Settings, key: &str) -> Result<[u8; 4], Error> {
-    settings.colors.get(key).copied().ok_or_else(|| {
-        let known: Vec<_> = settings.colors.keys().map(String::as_str).collect();
-        Error::Input(format!(
-            "the overlay colors have no {key}; colors: {}",
-            known.join(", ")
-        ))
-    })
-}
-
-pub fn overlay(
-    tree: &PartTree,
-    report: &Report,
-    request: &Overlay,
-    standard: &Standard,
-) -> Result<(Vec<u8>, Value), Error> {
-    let settings: Settings = serde_json::from_value(standard.overlay.clone())
-        .map_err(|error| Error::Input(format!("the standard's overlay: {error}")))?;
-    let bundled: Vec<View> = settings.views.iter().copied().map(View::side).collect();
-    let views = request.views.unwrap_or(&bundled);
-    if views.is_empty() {
-        return Err(Error::Input("give at least one overlay view".into()));
-    }
-    let curves = lines(report, &settings)?;
-    let marks: Vec<[f32; 3]> = report
-        .landmarks
-        .values()
-        .filter_map(Found::known)
-        .map(|landmark| single(landmark.point.position))
-        .collect();
-    let points: Vec<[f32; 3]> = curves
-        .iter()
-        .flat_map(|line| line.points.iter().copied())
-        .chain(marks.iter().copied())
-        .collect();
-    if points.is_empty() {
-        return Err(Error::Input("the report has no known landmark or curve to draw".into()));
-    }
-    let wide = points.iter().map(|point| DVec3::from(point.map(f64::from)));
-    let subject = Subject::part(
-        &wide.collect::<Vec<_>>(),
-        crate::core::view::points(&kata_kernel::evaluate(tree), |_| true),
-    )?;
-    let overrides = Overrides {
-        size: Some(request.size.unwrap_or(settings.size)),
-        backend: request.backend,
-        ..Overrides::default()
-    };
-    let landmark = color(&settings, "landmark")?;
-    let mut tiles = Vec::new();
-    let mut used = Vec::new();
-    let mut warnings = Vec::new();
-    let mut drawn = BTreeSet::new();
-    let mut rest = tree.clone();
-    rest.skeleton = None;
-    for mesh in rest.parts.values_mut() {
-        mesh.joints = None;
-        mesh.weights = None;
-    }
-    let axes = report
-        .scale
-        .known()
-        .map_or(DMat3::IDENTITY, |scale| DMat3::from_cols_array_2d(&scale.axes));
-    for view in views {
-        let view = match *view {
-            View::Side(side) => View::Side(side.map(|axis| axes * axis)),
-            View::Camera(camera) => camera.into(),
-        };
-        let camera = view.round(&subject, request.size.unwrap_or(settings.size))?;
-        let [.., forward] = camera.axes();
-        let toward = (!camera.is_perspective()).then(|| axes.transpose() * -forward);
-        let render = render(&rest, &camera.into(), request.recipe.clone(), &overrides, None)?;
-        warnings.extend(crate::review::unseen([(format!("view {}", used.len()), &render)]));
-        let mut tile = Tile::new(render.size, &render.color);
-        tile.lines = curves
-            .iter()
-            .filter(|line| line.visible(toward))
-            .map(|line| {
-                drawn.insert(line.name);
-                (
-                    render.project(&line.points).iter().map(|p| [p[0], p[1]]).collect(),
-                    line.color,
-                )
-            })
-            .collect();
-        tile.marks = render
-            .project(&marks)
-            .iter()
-            .map(|p| ([p[0], p[1]], landmark))
-            .collect();
-        tiles.push(tile);
-        used.push(render.camera);
-    }
-    let png = kata_view::sheet(&tiles, tiles.len(), settings.marker)?;
-    let unknown: Vec<&String> = report
-        .curves
-        .iter()
-        .filter(|(_, curve)| curve.known().is_none())
-        .map(|(name, _)| name)
-        .chain(
-            report
-                .landmarks
-                .iter()
-                .filter(|(_, l)| l.known().is_none())
-                .map(|(name, _)| name),
-        )
-        .collect();
-    Ok((
-        png,
-        json!({"views": used, "curves": drawn, "landmarks": marks.len(), "unknown": unknown, "warnings": warnings}),
-    ))
-}
-
 fn run_standard(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
     Ok(crate::Out::json(&crate::measure::bundled_anatomy()?))
 }
@@ -289,26 +76,12 @@ fn run_extract(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     .map(|report| crate::Out::json(&report))
 }
 
-fn run_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let report = args.json("report")?;
-    let views = crate::args::views(args, "views")?;
-    let request = Overlay {
-        views: views.as_deref(),
-        recipe: crate::args::recipe(args)?,
-        size: args.json_opt("size")?,
-        backend: crate::args::backend(args)?,
-    };
-    let standard = crate::measure::anatomy_standard(args.json_opt("standard")?)?;
-    overlay(args.character("character")?, &report, &request, &standard).map(crate::Out::picture)
-}
-
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "anatomy",
-    summary: "read a character's anatomy and draw it over renders",
+    summary: "read a character's anatomy",
     replays: &[],
     ops: &[
         crate::Op::new(DEFINITIONS, run_standard),
         crate::Op::new(EXTRACT, run_extract),
-        crate::Op::new(OVERLAY, run_overlay),
     ],
 };
