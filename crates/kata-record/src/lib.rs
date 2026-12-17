@@ -2,6 +2,7 @@
 //!
 //! Nothing is written until a viewer has created the record directory, nothing here waits for a viewer,
 //! and Kata never reads a character back from a record.
+mod clear;
 mod place;
 mod queue;
 mod shot;

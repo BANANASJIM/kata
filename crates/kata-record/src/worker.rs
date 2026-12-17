@@ -1,7 +1,9 @@
 //! One background thread per process turns what front ends report into files.
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::time::UNIX_EPOCH;
 
 use kata_model::PartTree;
 use serde_json::{Value, json};
@@ -9,19 +11,31 @@ use serde_json::{Value, json};
 use crate::place::Place;
 use crate::queue::{Message, Queue};
 use crate::shot::{self, Shot};
-use crate::{Note, Outcome, hash, store, tidy};
+use crate::{Note, Outcome, clear, hash, store, tidy};
 
 /// Recent characters whose version is known, so an op's input costs nothing to name.
 const KNOWN: usize = 3;
-/// How much a process writes between checks of the cap.
-const PRUNE_EVERY: u64 = 512 << 20;
+/// A file's time may lag behind the events in it by this many milliseconds.
+const LAG: u64 = 1000;
+
+/// What came of a call, ranked by whether it made something rather than loaded it, then by time. Without a version the
+/// model went unseen.
+type Made = ((bool, u64), Option<String>);
 
 struct Worker {
     place: Place,
     log: Option<File>,
+    writer: PathBuf,
+    newest: Option<Made>,
     known: VecDeque<(PartTree, String)>,
-    written: u64,
     warned: bool,
+}
+
+/// The newer of two results.
+fn newer(newest: &mut Option<Made>, made: Made) {
+    if newest.as_ref().is_none_or(|(best, _)| made.0 >= *best) {
+        *newest = Some(made);
+    }
 }
 
 impl Worker {
@@ -39,12 +53,12 @@ impl Worker {
         }
     }
 
-    fn open(&self, time: u64) -> io::Result<File> {
+    fn open(&mut self, time: u64) -> io::Result<File> {
         let directory = self.place.session.join("events");
         fs::create_dir_all(&directory)?;
         let writer = hash(format!("{}:{time}:{:p}", std::process::id(), &raw const *self).as_bytes());
-        let path = directory.join(format!("{}.jsonl", &writer[..16]));
-        let mut log = File::options().append(true).create_new(true).open(path)?;
+        self.writer = directory.join(format!("{}.jsonl", &writer[..16]));
+        let mut log = File::options().append(true).create_new(true).open(&self.writer)?;
         let started = json!({
             "producer": concat!("kata/", env!("CARGO_PKG_VERSION")),
             "agent": self.place.agent,
@@ -80,14 +94,15 @@ impl Worker {
             return Ok(version);
         }
         let shot = shot.map_or_else(|| shot::take(tree).map_err(io::Error::other), Ok)?;
-        let before = self.written / PRUNE_EVERY;
-        let first = self.written == 0;
-        self.written += store::model(&self.place.session, &shot)?.max(1);
-        if first || self.written / PRUNE_EVERY > before {
-            let pruned = store::prune(&self.place.root);
-            self.ok(pruned);
-        }
+        let written = store::model(&self.place.session, &shot)?;
+        self.spend(written);
         Ok(version)
+    }
+
+    fn spend(&mut self, bytes: u64) {
+        let root = &self.place.root;
+        let due = clear::spend(root, bytes).and_then(|due| if due { clear::begin(root) } else { Ok(()) });
+        self.ok(due);
     }
 
     fn model(&mut self, tree: &PartTree) -> Option<String> {
@@ -95,7 +110,7 @@ impl Worker {
         self.ok(kept)
     }
 
-    fn ended(&mut self, call: u64, time: u64, unseen: bool, outcome: Outcome) {
+    fn ended(&mut self, call: u64, time: u64, leads: bool, unseen: bool, outcome: Outcome) {
         let mut data = json!({"call": call});
         if let Some(tree) = &outcome.output {
             match self.model(tree) {
@@ -114,6 +129,7 @@ impl Worker {
         if let Some(png) = outcome.image.and_then(|picture| picture.0()) {
             let kept = store::picture(&self.place.session, &png);
             if let Some(name) = self.ok(kept).flatten() {
+                self.spend(png.len() as u64);
                 data["image"] = json!(name);
             }
         }
@@ -124,6 +140,9 @@ impl Worker {
         }
         if outcome.dry {
             data["dry"] = json!(true);
+        } else if data["unseen"] == true || data["output"].is_string() {
+            let version = data["output"].as_str().map(ToOwned::to_owned);
+            newer(&mut self.newest, ((leads, time), version));
         }
         if let Some(error) = outcome.error {
             data["error"] = json!(tidy::text(&error));
@@ -134,17 +153,25 @@ impl Worker {
     /// The model on screen when the note was written, from any process of the session. A trial never takes the screen,
     /// and a loaded file only until something is made.
     fn latest(&self) -> Option<String> {
-        let mut loads = BTreeSet::new();
-        let mut newest = None;
-        for (writer, event) in store::events(&self.place.session) {
-            let data = &event["data"];
-            let call = (writer, data["call"].as_u64());
-            if event["type"] == "op.started" && data["op"] == "load" {
-                loads.insert(call);
-            } else if data["dry"] != true && (data["unseen"] == true || data["output"].is_string()) {
-                let rank = (!loads.contains(&call), event["time"].as_u64());
-                if newest.as_ref().is_none_or(|(best, _)| rank >= *best) {
-                    newest = Some((rank, data["output"].as_str().map(ToOwned::to_owned)));
+        let others = store::inside(&self.place.session.join("events")).filter(|path| *path != self.writer);
+        let mut others: Vec<_> = others
+            .filter_map(|path| {
+                let changed = fs::metadata(&path).ok()?.modified().ok()?;
+                Some((changed.duration_since(UNIX_EPOCH).ok()?.as_millis(), path))
+            })
+            .collect();
+        others.sort_unstable();
+        let mut newest = self.newest.clone();
+        for (changed, writer) in others.into_iter().rev() {
+            if matches!(newest, Some(((true, time), _)) if changed + u128::from(LAG) < u128::from(time)) {
+                break;
+            }
+            let mut loads = HashSet::new();
+            for store::Event { kind, time, data } in store::events(&writer) {
+                if kind == "op.started" && data.op.is_some_and(|op| op == "load") {
+                    loads.insert(data.call);
+                } else if !data.dry && (data.unseen || data.output.is_some()) {
+                    newer(&mut newest, ((!loads.contains(&data.call), time), data.output));
                 }
             }
         }
@@ -195,10 +222,10 @@ impl Worker {
             Message::Ended {
                 call,
                 time,
+                leads,
                 unseen,
                 outcome,
-                ..
-            } => self.ended(call, time, unseen, *outcome),
+            } => self.ended(call, time, leads, unseen, *outcome),
             Message::Note(time, note) => self.note(time, note),
             Message::Flush(done) => {
                 let _ = done.send(());
@@ -217,8 +244,9 @@ pub fn run(place: Place, inbox: &Queue) {
     let mut worker = Worker {
         place,
         log: None,
+        writer: PathBuf::new(),
+        newest: None,
         known: VecDeque::new(),
-        written: 0,
         warned: false,
     };
     loop {
