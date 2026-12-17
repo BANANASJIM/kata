@@ -97,7 +97,7 @@ if r["mode"] == "candidate" and r["preview"] is not None:
 - `preview` is a starting review plan framing the union of the selected inputs, or null for no visual comparison. Override views, parts or subdivision before review. Use the returned plan for fixed cameras, including `review_frame` and pixel-level `preview`. An addition with no reference can show extra pixels while distance stays unknown.
 - `repeat` is a JSON call on the same original input, including dry-run mode. When present, use `getattr(kata, call["op"])(before, **call["args"])` with `call = r["repeat"]`. This is separate from the part's saved recipe and may include large input arrays. `next` suggests a follow-up. Both calls list positional roles in `inputs` and keyword arguments in `args`. Review takes the candidate and original, and dry-run continuations take the original. Inspect the suggestion before calling it.
 
-The first domains to supply explicit readings and repeat calls are deformation, body surfaces, hair layout and editing, garment drapes, edits and shells, tissue solves, surface offsets and shells, and recipe revision. Other edits share the envelope and can leave readings empty and `repeat` null.
+The first domains to supply explicit readings and repeat calls are deformation, hair layout and editing, garment drapes, edits and shells, tissue solves, surface offsets and shells, and recipe revision. Other edits share the envelope and can leave readings empty and `repeat` null.
 
 For a frozen hair lock or local garment solve, read the frozen point count under `checks` and the boundary jump in mm under `effects`. The garment's selected sample count refers to the pattern, while the frozen point count includes both walls. For a coupled deformation, `scope.blocked` explains why individual steps cannot replay. Follow `next` on the original character to rerun the full edit.
 
@@ -268,53 +268,11 @@ Each weight multiplies one displacement field. The fields add and omitted weight
 
 Each side scales the combined offsets to target the input skin's signed volume times `volume_scale` (default 1, zero returns to the wall). Volume measures the space swept by outward-facing triangles from the recovered wall. The solver follows the increasing branch up to the first maximum. If the sweep starts inward or stays flat, it leaves the blend unscaled for inspection. Compare `base_ml`, `target_ml`, `actual_ml` and `met` in `receipt["chest"]` or replay notes. Measurements include frozen neighbors. Inspect `conflicts` for point IDs blocked by a partial freeze or on triangles turning through 90 degrees. Check self-intersections, clearance and the shape in several views separately.
 
-## Building a body from sections
+## Anatomy registration and soft tissue
 
-`kata.body` generates a symmetric, skinned `body.skin` from anatomical sections, with an open neck for the head. It works without an asset directory. The form defines the joint spans, volumes and static muscle relief. A second layer edits the construction cage in local millimetres. Later layers replace only the named values. The skin stores the resolved recipe, including defaults.
+Register an atlas with `kata.anatomy_register` and set up [CUDA equilibrium](examples/anatomy/static/README.md). Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them. The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries.
 
-```python
-import kata
-from kata import body
-
-base = body.generate()
-shape = {"form": {"trunk": 412, "waist_width": 156, "clavicle": 5}}
-detail = {"handles": {"arm.4.2": [0, 1.5, 0]}}
-variant = body.generate(body.recipe(base), shape, detail)
-variant.save("body.glb")
-saved = body.recipe(kata.load("body.glb")[0])
-longer = body.generate(saved, {"form": {"upper_arm": 255}})
-rim, neck_to_world = body.neck(longer)
-```
-
-- `body.Form()` lists the parameters. Lengths, full widths, radii and relief use mm. Finger and thumb spread and curl use degrees. `body.compose(*layers)` resolves a JSON recipe. Read a local preset with `json.loads(Path(entry["path"]).read_text())` from `kata.resources("body_preset")["resources"]`.
-- `body.build(body.Form(**saved["form"]))` exposes construction rows, joint origins and skin weights. Its `names` address the left half and shared midline before mirroring. `body.frame(name)` gives the three local axes. The version fixes the row layout. `level=0` gives quads, each additional level applies a uniform cubic subdivision step to positions and weights. Native mesh positions and the ordered neck rim use metres.
-- `body.field(longer, "biceps", delta=2)` measures the change on the evaluated skin in metres. The field follows the joint span. It measures a static edit. Motion uses initial linear skinning weights and still needs pose validation. Expression controls belong to the attached head.
-- Keep local edits in `handles` to replay them after a form change. Rebuild before external edits or assembly. `generate` creates a new body and does not carry attachments, downstream sculpt layers or a face. Inspect extreme combinations with `kata.intersecting_faces` and render several views.
-- [Offline fitting](examples/fit_body.py) uses SciPy in a separate authoring environment. Run `kata.annotate` on the input, select skin only, ground the feet and center the hip midpoint on the Y axis. Supply the joint lengths and a starting form to `fit(skin, form, partial=True)` for incomplete observations. The solver fits mirrored construction handles against triangles, smooths across neighboring rows and reports local collision backoff. Save its first return value as a local JSON preset. Replay uses Kata and NumPy alone.
-- The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries. Register an atlas with `kata.anatomy_register` and set up [CUDA equilibrium](examples/anatomy/static/README.md). Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them.
-- [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
-
-### Shaping the anatomical surface
-
-Use `kata.body_surface` on a fresh subdivided body. Level 2 resolves the small folds. Inspect the defaults and units with `kata.body_surface_spec()["controls"]`. A layer overrides only the controls it names. The receipt lists the zero-based writers of each overlapping control.
-
-```python
-import kata
-from kata import body
-
-base = body.generate({"form": {"waist_width": 161}}, level=2)
-chest = {"breast.volume": 1.1, "breast.yaw": 12, "breast.upper_slope": 1.04}
-flank = {"rib.angle": 19, "waist.span": 1.12, "back.scapula": 5}
-result = kata.body_surface(base, layers=[chest, flank])
-left_right = result.receipt["seams"]["arm.hand"]
-rim, neck_to_world = body.neck(result)
-surface = kata.recipe(result, "body.skin")["steps"][-1]
-variant = kata.revise(result, "body.skin", surface["step"], {"controls": {"hip.crest": 3}})
-```
-
-- The form sets the rib dimensions, breast root, spacing, height, projection and pelvic proportions. The surface fits a new envelope over those sections. Within that envelope use the surface controls for the costal margin, fold, scapulae, spine groove and lumbar relief. Cage handle displacements survive the replacement. `breast.spacing` adds to the full separation along the rib arc. `breast.height` shifts the base. `breast.volume` scales projection and relief at fixed footprint, with zero leaving the chest wall. It has no calibration in millilitres.
-- The skin stays welded. `kata.default_standard()["body_surface"]` names the modules and their interfaces. `body.module` assigns each quad. Each seam contains one or two ordered loops of point IDs following its first module's winding. Use `body.neck` for the head attachment order. `body.chart` carries signed lateral and anterior coordinates, trunk height and support. `body.digit` carries side, dorsal, length fraction and digit code. `body.rest` stores the procedural reference in metres before handle edits. These fields stay on the rest mesh for future pose corrections.
-- The navel inset adds topology. Its footprint follows the local quad spacing. Compare variations at the same subdivision level. Native saves keep the input skin and ordered layers. Revise the surface step with `layers` to replace the stack or `controls` to append an override. Read resolved values in the initial receipt or the step's replay notes. To change the base form, call `body.generate` again with the base parameters, then reapply the layers. Local `body_surface_preset` resources store `surface` (version), `base` and `layers`. Check the version against `body_surface_spec()["version"]` before replaying them.
+[Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
 ## A head from sections
 
@@ -458,7 +416,7 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 
 ## Placing joints
 
-To change a head or body by parameters, use [`head_surface`](#a-head-from-sections) and [`kata.body`](#building-a-body-from-sections), and [`deform`](#deform) for local shape.
+To change a head by parameters, use [`head_surface`](#a-head-from-sections). For a body, [edit its layers](#editing-a-neutral-body-in-layers). Use [`deform`](#deform) for local shape.
 
 **Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
 
