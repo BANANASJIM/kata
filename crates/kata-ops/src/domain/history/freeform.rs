@@ -31,7 +31,7 @@ pub const SPEC: OpSpec = op(
         To drive this part with edit_connection, supply a sample independent of its support and leave reads empty. \
         To drive it through reads, detach its surface connections first. The new sample replaces the detached placement.").of(Ty::Object("Source")).keyword().optional(),
         param("replace","Replace an existing source with a new rest sample. Supply mapping to retain connections and hand edits. Without it, pause downstream supports and list suspended local steps. Keep the original character to recover.").of(Ty::Bool).keyword().or("False"),
-        param("mapping","One old point ID per new vertex. Requires the same oriented triangles in face order. Explicit correspondence, even when IDs are implicit.").of(Ty::List(&Ty::Int)).keyword().optional(),
+        param("mapping","One old point ID per new vertex. Requires the same oriented triangles in face order. Explicit correspondence, even when IDs are implicit.").of(Ty::List(&Ty::Int)).unit("point ID").keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
