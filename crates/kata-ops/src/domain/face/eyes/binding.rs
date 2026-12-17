@@ -35,7 +35,7 @@ fn compounds(tree: &mut PartTree, path: &SemanticPath, prefix: &str) {
     }
 }
 
-pub(super) fn face(tree: &mut PartTree, path: &SemanticPath, data: &Data, expressive: bool) {
+pub(super) fn face(tree: &mut PartTree, path: &SemanticPath, data: &Data) {
     for key in [
         "eye.blink",
         "eye.blink.L",
@@ -53,38 +53,46 @@ pub(super) fn face(tree: &mut PartTree, path: &SemanticPath, data: &Data, expres
         "eye.half",
         &[("eye.blink", data.motion.half), ("eye.blink_arc", 1.)],
     );
-    if expressive {
-        for key in [
-            "eye.wide",
-            "eye.squint",
-            "eye.angry",
-            "eye.sad",
-            "eye.wink.L",
-            "eye.wink.R",
-            "eye.smile.L",
-            "eye.smile.R",
-        ] {
+}
+
+const POSES: [&str; 8] = [
+    "eye.wide",
+    "eye.squint",
+    "eye.angry",
+    "eye.sad",
+    "eye.wink.L",
+    "eye.wink.R",
+    "eye.smile.L",
+    "eye.smile.R",
+];
+
+pub(super) fn poses(tree: &mut PartTree, path: &SemanticPath, enabled: bool) {
+    if enabled {
+        for key in POSES {
             bind(tree, path, key, &[(key, 1.)]);
         }
         bind(tree, path, "eye.smile", &[("eye.smile.L", 1.), ("eye.smile.R", 1.)]);
         compounds(tree, path, "eye.");
     } else {
-        // Dropping the preset removes only bindings to targets that disappeared.
-        let mesh = &tree.parts[path];
-        tree.mapping.expressions.retain(|_, binds| {
-            binds.retain(|b| {
-                b.part != *path || !b.morph.starts_with("eye.") || mesh.morphs.iter().any(|(name, _)| *name == b.morph)
-            });
-            !binds.is_empty()
-        });
+        let dropped = POSES
+            .into_iter()
+            .filter(|key| !tree.parts[path].morphs.iter().any(|(k, _)| k == key))
+            .collect::<Vec<_>>();
+        remove(tree, |b| b.part == *path && dropped.contains(&b.morph.as_str()));
     }
 }
 
-pub(super) fn clear(tree: &mut PartTree, path: &SemanticPath) {
+fn remove(tree: &mut PartTree, matches: impl Fn(&MorphBind) -> bool) {
     tree.mapping.expressions.retain(|_, binds| {
-        binds.retain(|b| b.part != *path);
-        !binds.is_empty()
+        // An explicitly empty expression is part of the author's mapping.
+        let empty = binds.is_empty();
+        binds.retain(|b| !matches(b));
+        empty || !binds.is_empty()
     });
+}
+
+pub(super) fn clear(tree: &mut PartTree, path: &SemanticPath) {
+    remove(tree, |b| b.part == *path);
 }
 
 pub(super) fn layer(tree: &mut PartTree, path: &SemanticPath, face: &SemanticPath, data: &Data) {
@@ -118,10 +126,9 @@ pub(super) fn layer(tree: &mut PartTree, path: &SemanticPath, face: &SemanticPat
                     .iter()
                     .filter(|b| {
                         b.part == *face
-                            && (b.morph == "eye.blink"
-                                || ["eye.blink", "eye.smile", "eye.wink"]
-                                    .iter()
-                                    .any(|k| b.morph == format!("{k}.{side}")))
+                            && ["eye.blink", "eye.smile", "eye.wink"]
+                                .iter()
+                                .any(|k| b.morph == *k || b.morph == format!("{k}.{side}"))
                     })
                     .map(|b| b.weight)
                     .sum();

@@ -11,6 +11,7 @@
   "joints": {"fixed": "head", "moving": "eye."},
   "motion": {
     "pitch": 15,
+    "clearance_steps": 4,
     "relax": {"smooth": 8, "min_area_ratio": 0.08, "iterations": 64},
     "spread": 0.57,
     "closure": 0.675,

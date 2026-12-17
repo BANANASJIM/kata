@@ -106,8 +106,8 @@ impl Eye<'_> {
                         add(name, self.support.lift(p, fraction * gap));
                     }
                     // Both margins must travel to the very same raised seam.
-                    let smile = close - p + self.support.lift(close, poses.smile * gap * taper);
-                    let wink = close - p + self.support.lift(close, poses.wink * gap * height);
+                    let smile = self.support.raised(bottom, close, poses.smile * gap * taper) - p;
+                    let wink = self.support.raised(bottom, close, poses.wink * gap * height) - p;
                     add(&format!("eye.smile.{}", self.o.side), smile);
                     add(&format!("eye.wink.{}", self.o.side), wink);
                 }
@@ -197,6 +197,7 @@ pub(super) fn fit(
     let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
     install(mesh, blink, delta);
     let mut report = super::FitReport::default();
+    let mut frames = Vec::new();
     for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
         let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
         eye.support.check(&eye.rim(), d)?;
@@ -212,9 +213,19 @@ pub(super) fn fit(
                 .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
             eye.spread(field, &delta, out);
         }
+        frames.push(eye);
     }
     for (name, delta) in morphs {
         install(mesh, name, delta);
+    }
+    if d.lid_poses.is_some() && d.anatomy.is_some() {
+        for (eye, field) in frames.iter().zip(&fields) {
+            let mut influence = vec![0.; positions.len()];
+            for row in field {
+                influence[row.vertex] = row.weight;
+            }
+            eye.clear_raised_lids(mesh, &influence);
+        }
     }
     Ok(report)
 }

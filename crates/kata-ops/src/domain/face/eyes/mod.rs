@@ -11,6 +11,7 @@ mod assemble;
 mod ball;
 mod binding;
 mod brow;
+mod clearance;
 mod data;
 mod fit;
 mod frame;
@@ -316,7 +317,7 @@ impl FitReport {
     }
 
     fn annotate(self, notes: &mut Value) {
-        if !self.readings.is_empty() {
+        if !self.readings.is_empty() || !self.warnings.is_empty() {
             notes["readings"] = json!(self.readings);
             notes["warnings"] = json!(self.warnings);
         }
@@ -327,11 +328,15 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
     let (groups, roles) = selected(tree, data, request)?;
+    let brow = request.layer_path(data, "brow")?;
+    let existing_brow = tree.parts.get(&brow).and_then(|mesh| mesh.params(SPEC.name)).is_some();
     let mut work = tree.clone();
     for role in &roles {
         let path = request.layer_path(data, role)?;
         work.parts.remove(&path);
-        binding::clear(&mut work, &path);
+        if *role != "brow" || !existing_brow {
+            binding::clear(&mut work, &path);
+        }
     }
     let prior = crate::part(tree, face_path)?.params(RIG.name);
     let local = prior.is_some() && request.groups.is_some();
@@ -347,7 +352,8 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let rig = &face.params(RIG.name).expect("installed")["design"];
     let shared = data.resolve(Some(rig))?;
     let (mut design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
-    if groups.contains("brows") && request.groups.is_some() && design.brow.is_none() {
+    let keep_brow = existing_brow && dimensions.is_none_or(|d| d.get("brow").is_none() && !Data::recorded(d));
+    if groups.contains("brows") && design.brow.is_none() && (request.groups.is_some() || keep_brow) {
         design.brow = data.start(None)?.brow;
     }
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
@@ -363,6 +369,9 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
+    if groups.contains("brows") && design.brow.is_none() {
+        binding::clear(&mut work, &brow);
+    }
     let resolved = json!({
         "prefix": prefix,
         "face": face_path,
@@ -393,7 +402,9 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
             work = with_material(&work, &name, mat)?;
         }
         work = insert_part(work, path.clone(), mesh)?;
-        binding::layer(&mut work, &path, &parse(face_path)?, data);
+        if role != "brow" || !existing_brow {
+            binding::layer(&mut work, &path, &parse(face_path)?, data);
+        }
         made.push(path);
     }
     Ok((
@@ -430,6 +441,11 @@ fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Val
         }
         receipt.extras.insert("traced_depth_overrides".into(), json!(fields));
     }
+    if given.get("lid_poses").is_none() && Data::recorded(given) {
+        receipt.warnings.push(
+            "This earlier complete design omits lid_poses. Supply lid_poses to include the extra lid movements.".into(),
+        );
+    }
     if given.get("anatomy").is_none() && Data::recorded(given) {
         receipt
             .warnings
@@ -450,8 +466,14 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
     let data = data()?;
     let (mut edited, info, report, fit) = generate(tree, &request, &data)?;
     // A face edited outside its recipe may have acquired new lid targets.
-    let driver = parse(request.face.as_deref().unwrap_or(&data.face))?;
-    crate::recipe::layer::refresh_from(&mut edited, &driver)?;
+    if request
+        .groups
+        .as_ref()
+        .is_none_or(|groups| groups.iter().any(|g| g == "socket"))
+    {
+        let driver = parse(request.face.as_deref().unwrap_or(&data.face))?;
+        crate::recipe::layer::refresh_from(&mut edited, &driver)?;
+    }
     let given = json!({"design": request.design.as_ref().unwrap_or(&Value::Null)});
     let mut receipt = Receipt::new(SPEC.name, tree, &edited)
         .with("parts", &info["parts"])
@@ -508,6 +530,10 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
 fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<String>, Error> {
     let data = data()?;
     let face = parse(step.params["face"].as_str().unwrap_or(&data.face))?;
+    // Brow targets are independent controls. Only followers need new driver weights.
+    if tree.parts[path].regions.contains_key("brow.L") {
+        return Ok(None);
+    }
     binding::clear(tree, path);
     binding::layer(tree, path, &face, &data);
     Ok(None)

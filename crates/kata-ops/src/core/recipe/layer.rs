@@ -232,13 +232,13 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         .filter(|(_, target)| target.positions.as_flattened().iter().any(|&v| v != 0.))
         .map(|(name, _)| name)
         .collect();
-    for (name, binds) in &mut tree.mapping.expressions {
-        // Keep a mix's direct response targets. Inherited targets are rebuilt from its driver binds.
+    for binds in tree.mapping.expressions.values_mut() {
+        // Direct responses belong to the mapping. Only inherited targets follow the driver.
         binds.retain(|b| {
             b.part != *path
                 || b.morph
                     .strip_prefix("response.")
-                    .is_some_and(|k| k != name && layer.responses.contains_key(k))
+                    .is_some_and(|k| layer.responses.contains_key(k))
         });
         let follows = binds
             .iter()
@@ -258,16 +258,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
             )));
         }
         let offsets = expanded(values, anchors.len())?;
-        mesh.morphs.push((morph.clone(), morph_target(&mesh, offsets)));
-        tree.mapping
-            .expressions
-            .entry(name.clone())
-            .or_default()
-            .push(MorphBind {
-                part: path.clone(),
-                morph,
-                weight: 1.0,
-            });
+        mesh.morphs.push((morph, morph_target(&mesh, offsets)));
     }
     mesh.validate().map_err(input)?;
     stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
@@ -373,6 +364,19 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     }
     stamp_layer(&mut placeholder, tree.parts.get(&key), &key, &layer);
     value.parts.insert(key.clone(), placeholder);
+    // Install direct bindings once. Refreshing the geometry must respect
+    // edited weights, empty mixes and expressions removed by the author.
+    for name in layer.responses.keys() {
+        let binds = value.mapping.expressions.entry(name.clone()).or_default();
+        let morph = format!("response.{name}");
+        if !binds.iter().any(|b| b.part == key && b.morph == morph) {
+            binds.push(MorphBind {
+                part: key.clone(),
+                morph,
+                weight: 1.,
+            });
+        }
+    }
     refresh(&mut value)?;
     let mut receipt = generation_receipt(super::LAYER_BIND, tree, &value, path, "layer", raw)?;
     if let Some(seat) = &layer.seat

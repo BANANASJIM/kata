@@ -64,11 +64,26 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
         face.joints = Some(vec![[head, 0, 0, 0]; face.positions.len()].into());
         face.weights = Some(vec![[1., 0., 0., 0.]; face.positions.len()].into());
     }
-    binding::face(tree, path, &data, d.lid_poses.is_some());
     Ok(None)
 }
 
-pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay::new(RIG.name, rebuild).apply(sync);
+// Rig replay runs before later hand-authored targets are restored. The mapping
+// belongs to the finished face. Change defaults only on an explicit preset switch.
+fn after_revision(tree: &mut PartTree, path: &SemanticPath, prior: &Step, changes: &Value) {
+    let current = &tree.parts[path].params(RIG.name).expect("installed")["design"];
+    let enabled = current["lid_poses"].is_object();
+    if enabled != prior.params["design"]["lid_poses"].is_object() {
+        binding::poses(tree, path, enabled);
+    }
+    if changes["design"].get("brow").is_some_and(Value::is_null) {
+        super::brow::remove(tree, path.as_str());
+    }
+}
+
+pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay {
+    after_revision: Some(after_revision),
+    ..Replay::new(RIG.name, rebuild).apply(sync)
+};
 
 /// Replacing the head can discard the rig while leaving its readers intact.
 /// Layers from before the change of defaults have no construction marker.
@@ -108,6 +123,10 @@ pub(super) fn install(
     } else {
         data.resolve(design)?
     };
+    binding::face(&mut work, &key, data);
+    if initial.lid_poses.is_some() {
+        binding::poses(&mut work, &key, true);
+    }
     let step = Step::new(RIG.name, json!({"design":initial}));
     let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
     Ok((work, report))

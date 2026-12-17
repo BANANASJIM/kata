@@ -14,6 +14,21 @@ pub(super) fn authored(tree: &PartTree, path: &SemanticPath) -> bool {
     })
 }
 
+pub(super) fn remove(tree: &mut PartTree, face: &str) {
+    let paths: Vec<_> = tree
+        .parts
+        .iter()
+        .filter(|(_, m)| {
+            m.regions.contains_key("brow.L") && m.params(super::SPEC.name).is_some_and(|p| p["face"] == face)
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    for path in paths {
+        tree.parts.remove(&path);
+        super::binding::clear(tree, &path);
+    }
+}
+
 impl Eye<'_> {
     fn brow_points(&self, shape: &Brow, [inner, outer, arch]: [f64; 3]) -> Vec<DVec3> {
         let b = &self.t.brows;

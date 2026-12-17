@@ -63,7 +63,8 @@ impl<'a> Eye<'a> {
                         })
                     })
                     .collect();
-                clearance = support.cover(t, rig, d, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
+                let height = (high.y - low.y) / o.width;
+                clearance = support.cover(t, rig, d, height, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
             }
         }
         Self {
@@ -125,9 +126,12 @@ impl<'a> Eye<'a> {
     }
 }
 
-fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
+pub(super) fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
     let mut top = f64::NEG_INFINITY;
     for [a, b, c] in skin {
+        if (p.y < a.y && p.y < b.y && p.y < c.y) || (p.y > a.y && p.y > b.y && p.y > c.y) {
+            continue;
+        }
         let (e, f) = (b - a, c - a);
         let det = e.x * f.y - e.y * f.x;
         let (dx, dy) = (p.x - a.x, p.y - a.y);

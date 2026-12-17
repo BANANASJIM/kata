@@ -148,6 +148,7 @@ pub(super) struct Glint {
 #[derive(Deserialize)]
 pub(super) struct Motion {
     pub pitch: f64,
+    pub clearance_steps: usize,
     pub relax: kata_kernel::curves::Relaxation,
     pub spread: f64,
     pub closure: f64,
