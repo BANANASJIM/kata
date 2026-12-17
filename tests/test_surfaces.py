@@ -230,3 +230,18 @@ def test_resampling_a_panel_cannot_move_a_hand_edit_onto_another_panel(tmp_path:
     restored = kata.revise(kata.load(file)[0], "vest", step, {"pattern": {"panels": {"a": {"columns": 2}}}})
     assert restored.receipt["orphans"] == 0
     np.testing.assert_array_equal(restored.part("vest").positions, points)
+
+
+def test_frozen_panel_rows_cannot_be_reused_after_resampling(tmp_path: Path) -> None:
+    vest = kata.surface_panels(sample(), "vest", joined())
+    step = "surface_panels#0"
+    point = int(vest.part("vest").point_ids[9])
+    file = tmp_path / "frozen.glb"
+    kata.revise(vest, "vest", step, freeze={"ids": [point]}).save(file)
+    frozen, _ = kata.load(file)
+    change = {"pattern": {"panels": {"a": {"columns": 4}}}}
+    with pytest.raises(kata.KataError, match=r"vest:surface_panels#0.*topology.*freeze=False"):
+        kata.revise(frozen, "vest", step, change)
+    thawed = kata.revise(frozen, "vest", step, change, freeze=False)
+    plain = kata.revise(vest, "vest", step, change)
+    np.testing.assert_array_equal(thawed.part("vest").positions, plain.part("vest").positions)
