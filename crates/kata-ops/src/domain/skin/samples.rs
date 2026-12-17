@@ -110,7 +110,7 @@ impl Sample {
                     .get(name)
                     .ok_or_else(|| input(format!("missing matrix for {name}")))?;
                 let m = kata_kernel::matrix(rows);
-                if !m.is_finite() || rows[3] != [0., 0., 0., 1.] {
+                if !m.is_finite() || !m.row(3).abs_diff_eq(glam::Vec4::W, f32::EPSILON) {
                     return Err(input(format!("expected an affine matrix for {name}")));
                 }
                 Ok(m)
