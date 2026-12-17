@@ -14,14 +14,15 @@ pub const QUERY: OpSpec = op(
     "Find surface connections from either the driven part or its support. Each row in connections \
      gives the driven path, step, stable id on that path, support, source, paused and point count. \
      Check missing_support on paused rows. To undo a removal use the character from before removal. \
-     frozen_count counts captured points held by frozen steps, named in frozen_by when present. \
+     frozen_count counts points blocked on this route by a freeze or a kept output when the support moves. \
+     frozen_by names the steps. Another connection can still move the point. \
      Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
     &[
         CHARACTER,
         PATH,
         param("details", "Include point_ids, final positions_m, oriented support_ids, faces (triangle rows), \
             bary and surface targets_m, in matching order. These are triangle locations on the current surface before offsets. \
-            Inspect frozen for held IDs and problem for unresolved links. Coverage includes fixed, suppressed (an explicit link takes precedence) \
+            Inspect frozen for blocked IDs and problem for unresolved links. Coverage includes fixed, suppressed (an explicit link takes precedence) \
             and lost ID lists. Unresolved positions, support IDs or targets are null.")
             .of(Ty::Bool).keyword().or("False"),
         param("point_ids", "Trace only these stable driven IDs on path to their saved supports. Implies details. \

@@ -14,6 +14,52 @@ def cover(c: kata.Character) -> kata.Character:
 
 
 @pytest.mark.parametrize("key", ["coverage", "connections"])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_kept_displacements_match_the_next_support_move(tmp_path: Path, key: str, *, legacy: bool) -> None:
+    c = cover(assembly()) if key == "coverage" else link(assembly(), "end", "base")
+    edit = kata.deform(c, displacements={path: [[0, 0.001, 0]] * 4 for path in ("base", "end")})
+    file = tmp_path / "kept.kata"
+    edit.value.save(file)
+    if legacy:
+        # Older files kept both outputs without recording their shared edit order.
+        order = b'"order":2,'
+        data = file.read_bytes()
+        assert data.count(order) == 2
+        file.write_bytes(data.replace(order, b" " * len(order)))
+    saved = kata.load(file)[0]
+    step = kata.recipe(saved, "end")["steps"][-1]
+    assert step["kept"]
+    assert not step["replayable"]
+    assert not step["freeze"]
+    moved = kata.deform(saved, field(["base"], move=[0, 0.01, 0]))
+    delta = (moved.part("end").positions - saved.part("end").positions)[:, 1]
+    np.testing.assert_allclose(delta, 0 if legacy else 0.01, atol=1e-7)
+    ids = saved.part("end").point_ids.tolist()
+    [short] = kata.connections(saved, "base")[key]
+    assert short["frozen_count"] == (len(ids) if legacy else 0)
+    [picked] = kata.connections(saved, "end", point_ids=ids[1:3])[key]
+    assert not picked["paused"]
+    assert picked["frozen"] == (ids[1:3] if legacy else [])
+    assert picked.get("frozen_by", []) == ([step["step"]] if legacy else [])
+
+
+@pytest.mark.parametrize("step", ["deform#2", "edit_connection#3"])
+def test_placement_includes_a_later_link_across_an_ordered_edit(step: str) -> None:
+    shaped = kata.deform(cover(assembly()), field(["end"], move=[0, 0.001, 0]))
+    ids = shaped.part("end").point_ids.tolist()
+    both = kata.edit_connection(shaped, "end", {"id": "rim", "support": "tip", "point_ids": ids[:2]})
+    frozen = kata.revise(both, "end", step, freeze=True)
+    blocked = step == "edit_connection#3"
+    trace = kata.connections(frozen, "end", point_ids=ids)
+    for key in ("connections", "coverage"):
+        assert trace[key][0].get("frozen_by", []) == ([step] if blocked else [])
+    for support, expected in [("base", [0, 0, 0.01, 0.01]), ("tip", [0.01, 0.01, 0, 0])]:
+        moved = kata.deform(frozen, field([support], move=[0, 0.01, 0]))
+        delta = (moved.part("end").positions - frozen.part("end").positions)[:, 1]
+        np.testing.assert_allclose(delta, 0 if blocked else expected, atol=1e-7)
+
+
+@pytest.mark.parametrize("key", ["coverage", "connections"])
 @pytest.mark.parametrize("whole", [True, False])
 def test_frozen_ids_match_the_stationary_sites_after_reload(tmp_path: Path, key: str, *, whole: bool) -> None:
     c = cover(assembly()) if key == "coverage" else link(assembly(), "end", "base")

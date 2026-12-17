@@ -311,10 +311,15 @@ connections and `lost`, `fixed`, `suppressed` on covers. Suppression means an at
 precedence at this point, even across different supports. An uncaptured point can still move
 through smoothing or other edits.
 
-`frozen_count` counts captured points held by a freeze. When positive, `frozen_by` names the
-steps on the driven part. Detailed rows list the affected IDs under `frozen`. A later frozen
-output can mask an earlier connection. A partial freeze on either step can hold points in
-their combined placement. Inspect the named step before using `revise(..., freeze=False)`.
+`frozen_count` counts points blocked on this connection when its support moves. A later
+connection can still carry the same point. `frozen_by` names the steps on the driven part
+and `frozen` lists the affected IDs in detailed rows. A partial freeze on either step can
+block points in a combined placement.
+
+Check the named step in `kata.recipe`. For a replayable freeze, use `revise(..., freeze=False)`
+to release it. A kept output with `replayable=False` can also block a connection in an older
+file. Follow the step's `blocked` instructions to rebuild from the earlier input. New multi-part
+displacement edits record their order, so a later support move can carry the kept shape.
 
 ```python
 from examples.supports import motion

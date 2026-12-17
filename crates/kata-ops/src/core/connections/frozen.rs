@@ -1,6 +1,9 @@
-//! Identify the captures held at or after their placement in the recipe.
-use crate::{Error, recipe::edit};
-use kata_model::{Freeze, Mesh};
+//! Identify captures masked when a support moves.
+use crate::{
+    Error,
+    recipe::{edit, replay},
+};
+use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -8,19 +11,18 @@ pub(super) struct Holds(Vec<(String, Option<BTreeSet<u64>>)>);
 
 impl Holds {
     pub fn new(mesh: &Mesh, index: usize) -> Result<Self, Error> {
-        // Live links are placed together at the first one. A whole freeze before
-        // a live link starts a new input and cannot mask that later placement.
         let start = super::origin(&mesh.recipe, index);
+        let (head, peers) = replay::timeline::placement(&mesh.recipe[start..]);
         let mut holds = Vec::new();
-        for (i, step) in mesh.recipe.iter().enumerate().skip(start) {
-            if step.freeze.is_off() {
+        for (i, step) in head.iter().enumerate().chain(peers) {
+            let ids = if replay::passes(step) {
+                None
+            } else if step.freeze.is_off() {
                 continue;
-            }
-            let ids = match &step.freeze {
-                Freeze::Whole(_) => None,
-                _ => Some(edit::selection(step.output.as_deref().unwrap_or(mesh), step)?),
+            } else {
+                Some(edit::selection(step.output.as_deref().unwrap_or(mesh), step)?)
             };
-            holds.push((step.name(i), ids));
+            holds.push((step.name(start + i), ids));
         }
         Ok(Self(holds))
     }

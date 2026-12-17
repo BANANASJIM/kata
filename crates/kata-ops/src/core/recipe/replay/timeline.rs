@@ -222,6 +222,27 @@ pub fn revise(
     stages.replay(base, report)
 }
 
+/// Ordered edits carry the change in placement on top of their visible result.
+/// Attachments on either side of such an edit still share one placement.
+pub fn placement(steps: &[Arc<Step>]) -> (&[Arc<Step>], impl Iterator<Item = (usize, &Arc<Step>)>) {
+    use crate::core::connections::is_link;
+    let attachment = is_link(&steps[0]);
+    let end = steps
+        .iter()
+        .enumerate()
+        .position(|(i, s)| {
+            members::is_layout(s)
+                || (order(s).is_some() && (s.op == crate::recipe::DEFORM || (attachment && i > 0 && !is_link(s))))
+        })
+        .unwrap_or(steps.len());
+    let peers = steps
+        .iter()
+        .enumerate()
+        .skip(end)
+        .filter(move |(_, s)| attachment && is_link(s));
+    (&steps[..end], peers)
+}
+
 /// During one replay a placement just computed on the new supports is
 /// the starting placement for the next step. Keep only consecutive
 /// readers of the same recipe prefix. Never persist a second mesh.
@@ -260,14 +281,8 @@ impl Placements {
                 index
             };
             let steps = &mesh.recipe[index..];
-            let attachment = crate::core::connections::is_link(&steps[0]);
-            let cut = steps.iter().enumerate().position(|(i, s)| {
-                members::is_layout(s)
-                    || (order(s).is_some()
-                        && (s.op == crate::recipe::DEFORM
-                            || (attachment && i > 0 && !crate::core::connections::is_link(s))))
-            });
-            if cut.is_none() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s)) {
+            let (head, peers) = placement(steps);
+            if head.len() == steps.len() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s)) {
                 tree = rebuild(&tree, &path, index, steps, report)?;
                 continue;
             }
@@ -275,20 +290,11 @@ impl Placements {
             let mut start = rewind(before, &path, index, &mut scratch)?;
             // Earlier layout parameters are already reflected in both shapes.
             start.recipe.retain(|s| !members::is_layout(s));
-            let end = cut.unwrap_or(steps.len());
-            let mut prefix = steps[..end].to_vec();
-            // Attachments on either side of a local edit share one placement.
-            if attachment {
-                for (i, later) in steps
-                    .iter()
-                    .enumerate()
-                    .skip(end)
-                    .filter(|(_, s)| crate::core::connections::is_link(s))
-                {
-                    let mut peer = later.clone();
-                    Arc::make_mut(&mut peer).id = Some(later.name(index + i));
-                    prefix.push(peer);
-                }
+            let mut prefix = head.to_vec();
+            for (i, later) in peers {
+                let mut peer = later.clone();
+                Arc::make_mut(&mut peer).id = Some(later.name(index + i));
+                prefix.push(peer);
             }
             let placement = |state: &PartTree, notes: &mut Replayed| {
                 let mut work = state.clone();
