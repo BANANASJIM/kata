@@ -106,9 +106,12 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     Ok(ran)
 }
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, replay_sample)
-    .start()
-    .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default());
+pub const REPLAY: Replay = Replay {
+    row_ids: replay::RowIds::Topology,
+    ..Replay::new(SPEC.name, replay_sample)
+        .start()
+        .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default())
+};
 
 fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
     let morphs = &tree.parts[path].morphs;

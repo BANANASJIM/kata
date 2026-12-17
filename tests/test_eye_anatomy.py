@@ -115,7 +115,8 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
             assert np.all(optic.max(axis=1) < distance[:, 0].min(axis=1))
 
 
-def test_measured_lids_constrain_the_whole_support_without_moving_the_trace() -> None:
+@pytest.mark.parametrize("radius", [0.86, 1.2])
+def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radius: float) -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
     design = kata.eye_fit(
         [(20, 50), (75, 25), (120, 45)],
@@ -125,13 +126,19 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace() ->
         prior=style["design"],
     )["design"]
     head = kata.head_surface(kata.Character(), FACE)
+    design["anatomy"]["lid_radius"] = radius
     built = kata.eye_layers(head, design=design)
+    assert any("corner_forward" in warning for warning in built.receipt["warnings"])
     original = kata.eye_layers(head, design={**design, "anatomy": None})
     np.testing.assert_array_equal(built.part(FACE).positions, original.part(FACE).positions)
     pivots = kata.world_matrices(built)[1:, :3, 3]
     for blink in (0, 0.5, 1):
         pose = kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=blink)))
         rim = pose["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
+        crossing = kata.intersecting_faces(
+            pose[FACE], built.part(FACE).indices, pose["eye.sclera"], built.part("eye.sclera").indices, touch=0
+        )
+        assert not len(crossing["crossing"])
         nearest = np.linalg.norm(rim - pivots[:, None], axis=2).min(axis=1)
         for name in ("eye.sclera", "eye.iris", "eye.cornea"):
             points = pose[name].reshape(2, -1, 3)
@@ -163,7 +170,7 @@ def test_lids_share_a_curved_path_to_the_closed_seam() -> None:
 def test_cap_needs_room_for_both_corners_and_layers() -> None:
     for radius in (0.4, 0.1):
         with pytest.raises(ValueError, match="lid_radius"):
-            kata.eye_rig(face(), design={"anatomy": {"cap": True, "lid_radius": radius, "iris_slope": [0, 0]}})
+            kata.eye_rig(face(), design={"anatomy": {"lid_radius": radius, "iris_slope": [0, 0]}})
 
 
 def test_cap_allows_separate_artwork_tilt_and_pivot_overrides() -> None:
@@ -260,3 +267,59 @@ def test_corner_projection_and_each_lid_path_are_independent() -> None:
     arc = (half - (after + closed) * 0.5)[:, :, 1] / width[:, None]
     for i, key in ((mid, "blink_arc"), (-mid, "lower_blink_arc")):
         np.testing.assert_allclose(arc[:, i], style["design"][key], atol=1e-6)
+
+
+@pytest.mark.parametrize("disk", [False, True])
+def test_switching_support_parks_white_edits_until_the_original_mesh_returns(tmp_path: Path, *, disk: bool) -> None:
+    start, other = (ANATOMY, None) if disk else (None, ANATOMY)
+    base = kata.eye_layers(face(), groups=["socket"], design={"anatomy": start})
+    path = "eye.sclera"
+    white = base.part(path)
+    points = white.positions.copy()
+    middle = len(points) // 2
+    points[middle : middle + 20, 2] += 0.001
+    edited = base.with_part(path, white.replace(positions=points))
+    saved = tmp_path / "edited.glb"
+    edited.save(saved)
+    loaded, _ = kata.load(saved)
+    changed = kata.eye_rig(loaded, design={"anatomy": other})
+    clean = kata.eye_rig(base, design={"anatomy": other})
+    np.testing.assert_array_equal(changed.part(path).positions, clean.part(path).positions)
+    assert changed.receipt["orphans"] == 20
+    assert changed.receipt["warnings"]
+    changed.save(saved)
+    reopened, _ = kata.load(saved)
+    restored = kata.eye_rig(reopened, design={"anatomy": start})
+    np.testing.assert_array_equal(restored.part(path).positions, points)
+    assert restored.receipt["orphans"] == 0
+
+
+def test_group_edits_do_not_pin_the_shared_design(tmp_path: Path) -> None:
+    design = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())["design"]
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE), groups=["socket", "optics"], design=design)
+    again = kata.eye_layers(base, groups=["socket", "optics"], design=design)
+    patch = {"anatomy": {"lid_radius": 1.0, "corner_forward": 0.1}, "iris_width": 0.4}
+    changed = kata.eye_rig(again, design=patch)
+    expected = kata.eye_rig(base, design=patch)
+    for path in ("eye.sclera", "eye.iris", "eye.lid"):
+        np.testing.assert_array_equal(changed.part(path).positions, expected.part(path).positions)
+    tilt = {"anatomy": {"iris_slope": [0.02, 0.0]}}
+    local = kata.eye_layers(again, groups=["optics"], design=tilt)
+    assert kata.recipe(local, "eye.iris")["steps"][0]["params"]["design"] == tilt
+    saved = tmp_path / "tilted.glb"
+    local.save(saved)
+    loaded, _ = kata.load(saved)
+    globe = kata.eye_rig(loaded, design={"anatomy": None})
+    plain = kata.eye_rig(base, design={"anatomy": None})
+    np.testing.assert_array_equal(globe.part("eye.iris").positions, plain.part("eye.iris").positions)
+    restored = kata.eye_rig(globe, design={"anatomy": design["anatomy"]})
+    np.testing.assert_array_equal(restored.part("eye.iris").positions, local.part("eye.iris").positions)
+
+
+def test_rig_changes_on_a_single_layer_name_the_shared_op() -> None:
+    base = kata.eye_layers(face(), groups=["socket"], design={"anatomy": ANATOMY})
+    for change in ({"blink_corners": [-0.1, -0.1]}, {"lower_blink_arc": 0.05}, {"anatomy": None}):
+        with pytest.raises(ValueError, match="eye_rig"):
+            kata.eye_layers(base, groups=["socket"], design=change)
+        with pytest.raises(ValueError, match="eye_rig"):
+            kata.revise(base, "eye.lid", "eye_layers#0", {"design": change})

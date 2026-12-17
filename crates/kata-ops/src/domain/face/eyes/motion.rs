@@ -59,7 +59,8 @@ impl Eye<'_> {
         }
     }
 
-    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) {
+    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) -> Vec<(usize, f64)> {
+        let mut pitch = Vec::new();
         let motion = &self.t.motion;
         let mut offsets = BTreeMap::new();
         let count = self.xyz.len();
@@ -102,16 +103,14 @@ impl Eye<'_> {
                 if !upper {
                     add("eye.lower_lift", self.support.lift(p, self.d.lower_lift * height));
                 }
-                for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
-                    let angle = sign * gain * motion.pitch.to_radians() * taper;
-                    add(name, self.support.look(p, angle));
-                }
+                pitch.push((v, gain * motion.pitch.to_radians() * taper));
             }
         }
         for (name, delta) in offsets {
             let out = morphs.entry(name).or_insert_with(|| vec![DVec3::ZERO; count]);
             self.spread(field, &delta, out);
         }
+        pitch
     }
 }
 
@@ -133,7 +132,7 @@ pub(super) fn fit(
     let mut positions = rest.clone();
     let mut fields = Vec::new();
     for o in openings {
-        let eye = Eye::new(&rest, &[], o, d, data);
+        let eye = Eye::new(&rest, None, o, d, data);
         let field = eye.field();
         if !drivers.contains_key(o.side) {
             let mut delta = vec![DVec3::ZERO; rest.len()];
@@ -153,19 +152,21 @@ pub(super) fn fit(
     for row in fields.iter().flatten() {
         pinned[row.vertex] = false;
     }
-    for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
-        let eye = Eye::new(&positions, &[], o, d, data);
+    let openings = super::opening::openings(mesh)?;
+    let mut pitch = Vec::new();
+    for (o, field) in openings.iter().zip(&fields) {
+        let eye = Eye::new(&positions, None, o, d, data);
         eye.support.check(&eye.rim(), d)?;
         for id in o.ring() {
             pinned[id] = true;
         }
-        eye.motions(field, &mut morphs);
+        pitch.push(eye.motions(field, &mut morphs));
     }
-    mesh.morphs.retain(|(name, _)| !morphs.contains_key(name));
     let graph = kata_kernel::curves::Graph::new(mesh);
-    for (name, delta) in morphs {
+    let install = |mesh: &mut Mesh, name: String, delta: Vec<DVec3>| {
         let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
         graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
+        mesh.morphs.retain(|(n, _)| *n != name);
         mesh.morphs.push((
             name,
             Morph {
@@ -173,6 +174,27 @@ pub(super) fn fit(
                 normals: None,
             },
         ));
+    };
+    // Closure depends only on the rim. Fit under the closed skin before
+    // computing lid follow, which also depends on the final pivot depth.
+    let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
+    install(mesh, blink, delta);
+    for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
+        let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
+        eye.support.check(&eye.rim(), d)?;
+        for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
+            let mut delta = vec![DVec3::ZERO; rest.len()];
+            for &(v, angle) in &angles {
+                delta[v] = eye.support.look(eye.xyz[v], sign * angle);
+            }
+            let out = morphs
+                .entry(name.into())
+                .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
+            eye.spread(field, &delta, out);
+        }
+    }
+    for (name, delta) in morphs {
+        install(mesh, name, delta);
     }
     Ok(())
 }

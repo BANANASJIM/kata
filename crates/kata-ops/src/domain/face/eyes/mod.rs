@@ -16,6 +16,7 @@ mod frame;
 mod gaze;
 mod ink;
 mod layers;
+mod local;
 mod math;
 pub(super) mod measure;
 mod motion;
@@ -225,25 +226,13 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
-    let overrides = if local {
-        request.design.clone().unwrap_or_else(|| json!({}))
-    } else {
-        json!({})
-    };
-    let mut shared = rig.clone();
-    replay::merge(&mut shared, &overrides);
-    let design = data.resolve(Some(&shared))?;
-    if overrides.get("anatomy").is_some() {
-        let support = |d: &data::Design| d.anatomy.as_ref().map(|a| (a.lid_radius, a.pivot, a.corner_forward));
-        if support(&data.resolve(Some(rig))?) != support(&design) {
-            return Err(input("the eye support is shared across groups. Change it with eye_rig"));
-        }
-    }
+    let shared = data.resolve(Some(rig))?;
+    let (design, overrides) = local::resolve(data, &shared, request.design.as_ref().filter(|_| local))?;
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
     let frames: Vec<_> = openings
         .iter()
-        .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, data))
+        .map(|o| frame::Eye::new(&positions, Some((face, &shared)), o, &design, data))
         .collect();
     for eye in &frames {
         eye.support.check(&eye.rim(), &design)?;
@@ -308,6 +297,14 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
 
 fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {
     if resolved["anatomy"].is_object() {
+        if resolved["anatomy"]["corner_forward"].is_number()
+            && resolved["contour"]["recess"].is_object()
+            && (given["anatomy"].get("corner_forward").is_some() || given["contour"].get("recess").is_some())
+        {
+            receipt
+                .warnings
+                .push("anatomy.corner_forward has no effect with a traced depth profile".into());
+        }
         for key in ["ball_depth", "ball_flatten", "iris_wrap", "sclera_bulge", "toe_out"] {
             if given.get(key).is_some_and(|v| *v != data.design[key]) {
                 receipt.warnings.push(format!("{key} has no effect with anatomy"));
@@ -348,6 +345,11 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
         .0;
     request.groups = Some(vec![group.clone()]);
     request.materials.retain(|role, _| data.groups[group].contains(role));
+    if let Some(patch) = &mut request.design
+        && let Some(rig) = crate::part(tree, request.face.as_deref().unwrap_or(&data.face))?.params(RIG.name)
+    {
+        local::replay(patch, &rig["design"]);
+    }
     let (edited, _, _) = generate(tree, &request, &data)?;
     let mesh: Mesh = edited
         .parts
@@ -365,7 +367,11 @@ fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<O
     Ok(None)
 }
 
-pub(super) const REPLAY: Replay = Replay::new(SPEC.name, replay_layer)
-    .start()
-    .apply(sync_layer)
-    .reads(|step| replay::named(step, "/face"));
+pub(super) const REPLAY: Replay = Replay {
+    row_ids: replay::RowIds::Topology,
+    validate_patch: Some(|patch| local::validate(&patch["design"])),
+    ..Replay::new(SPEC.name, replay_layer)
+        .start()
+        .apply(sync_layer)
+        .reads(|step| replay::named(step, "/face"))
+};

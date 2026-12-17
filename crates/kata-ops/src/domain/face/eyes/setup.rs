@@ -52,7 +52,7 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
     let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(mesh)?;
     let frames = std::array::from_fn(|i| {
-        let eye = Eye::new(&positions, &[], &openings[i], &d, &data);
+        let eye = Eye::new(&positions, Some((mesh, &d)), &openings[i], &d, &data);
         (eye.world_pivot(), eye.pole())
     });
     gaze::pivots(tree, &data, frames)?;

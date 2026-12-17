@@ -327,3 +327,38 @@ fn the_raised_liner_reaches_back_to_the_skin() {
         - socket.positions[..RING].iter().map(|p| p[0]).fold(f32::MAX, f32::min);
     assert!(f64::from(depth / width) > d.liner * data.ribbon.sweep);
 }
+
+#[test]
+fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
+    let tree = made();
+    let mut white = mesh(&tree, "sclera").clone();
+    let mut moved = white.positions.to_vec();
+    moved[3][1] += 0.002;
+    white.positions = moved.into();
+    let mut saved = with_part(&tree, "eye.sclera", white).expect("an edit layer");
+    let steps = &mut saved.parts.get_mut(&path("eye.sclera")).expect("white").recipe;
+    for step in steps {
+        let step = std::sync::Arc::make_mut(step);
+        step.before = None;
+        if let Some(obj) = step.stash.as_object_mut() {
+            obj.remove("identity");
+        }
+    }
+    let (other, report) = super::setup::install(
+        &saved,
+        "head.face",
+        Some(&json!({"anatomy":{"lid_radius":1.2,"iris_slope":[0,0]}})),
+        &data().expect("design"),
+    )
+    .expect("switch");
+    assert_eq!(report.orphans(), 1);
+    let (back, report) = super::setup::install(
+        &other,
+        "head.face",
+        Some(&json!({"anatomy":null})),
+        &data().expect("design"),
+    )
+    .expect("switch back");
+    assert_eq!(report.orphans(), 0);
+    assert_eq!(mesh(&back, "sclera").positions, mesh(&saved, "sclera").positions);
+}

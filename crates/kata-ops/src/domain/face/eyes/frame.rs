@@ -29,22 +29,41 @@ pub(super) fn surface_plane(rim: &[DVec3]) -> (f64, DVec2) {
 }
 
 impl<'a> Eye<'a> {
-    pub fn new(positions: &[DVec3], triangles: &[[u32; 3]], o: &'a Opening, d: &'a Design, t: &'a Data) -> Self {
+    pub fn new(
+        positions: &[DVec3],
+        face: Option<(&kata_model::Mesh, &Design)>,
+        o: &'a Opening,
+        d: &'a Design,
+        t: &'a Data,
+    ) -> Self {
         let ring: Vec<DVec3> = o.ring().iter().map(|&v| positions[v]).collect();
         let low = ring.iter().fold(DVec3::INFINITY, |a, &p| a.min(p));
         let high = ring.iter().fold(DVec3::NEG_INFINITY, |a, &p| a.max(p));
         let center = (low + high) / 2.;
         let scale = DVec3::new(o.sign, 1., 1.) * o.width;
         let xyz: Vec<DVec3> = positions.iter().map(|&p| (p - center) / scale).collect();
-        let local: Vec<bool> = xyz.iter().map(|p| p.abs().max_element() < 1.).collect();
-        let skin = triangles
-            .iter()
-            .filter(|tri| tri.iter().any(|&v| local[v as usize]))
-            .map(|tri| tri.map(|v| xyz[v as usize]))
-            .collect();
         let local_rim: Vec<_> = ring.iter().map(|&p| (p - center) / scale).collect();
         let (offset, slope) = surface_plane(&local_rim);
-        let support = Support::fit(&local_rim, o, d, offset, slope);
+        let mut support = Support::fit(&local_rim, o, d, offset, slope);
+        let mut skin = Vec::new();
+        if let Some((mesh, rig)) = face {
+            let local: Vec<bool> = xyz.iter().map(|p| p.abs().max_element() < 1.).collect();
+            let triangles = mesh.indices.iter().filter(|tri| tri.iter().any(|&v| local[v as usize]));
+            skin = triangles.clone().map(|tri| tri.map(|v| xyz[v as usize])).collect();
+            if !support.moving_white()
+                && let Some((_, blink)) = mesh.morphs.iter().find(|(name, _)| name == "eye.blink")
+            {
+                let closed: Vec<_> = triangles
+                    .map(|tri| {
+                        tri.map(|v| {
+                            let i = v as usize;
+                            xyz[i] + DVec3::from(blink.positions[i].map(f64::from)) / scale
+                        })
+                    })
+                    .collect();
+                support.cover(t, rig, |p| [skin_front(&skin, p), skin_front(&closed, p)]);
+            }
+        }
         Self {
             o,
             d,
@@ -98,17 +117,21 @@ impl<'a> Eye<'a> {
     /// Lift points out of the skin around the opening so a strip does not sink into a steep brow.
     pub fn drape(&self, points: &mut [DVec3], clearance: f64) {
         for p in points {
-            let mut top = f64::NEG_INFINITY;
-            for [a, b, c] in &self.skin {
-                let (e, f) = (b - a, c - a);
-                let det = e.x * f.y - e.y * f.x;
-                let (dx, dy) = (p.x - a.x, p.y - a.y);
-                let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
-                if u >= 0. && v >= 0. && u + v <= 1. {
-                    top = top.max(a.z + u * e.z + v * f.z);
-                }
-            }
-            p.z = p.z.max(top + clearance);
+            p.z = p.z.max(skin_front(&self.skin, p.truncate()) + clearance);
         }
     }
+}
+
+fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
+    let mut top = f64::NEG_INFINITY;
+    for [a, b, c] in skin {
+        let (e, f) = (b - a, c - a);
+        let det = e.x * f.y - e.y * f.x;
+        let (dx, dy) = (p.x - a.x, p.y - a.y);
+        let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
+        if u >= 0. && v >= 0. && u + v <= 1. {
+            top = top.max(a.z + u * e.z + v * f.z);
+        }
+    }
+    top
 }

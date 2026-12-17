@@ -182,9 +182,6 @@ pub(super) struct Anatomy {
     pub iris_slope: [f64; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_forward: Option<f64>,
-    // Accept the explicit switch in earlier cap recipes.
-    #[serde(default, skip_serializing)]
-    cap: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pivot: Option<[f64; 3]>,
 }
@@ -250,11 +247,6 @@ impl Data {
         if let Some(a) = &design.anatomy {
             if a.lid_radius <= 0. {
                 return Err(input("anatomy.lid_radius must be positive"));
-            }
-            if a.cap == Some(false) {
-                return Err(input(
-                    "anatomy.cap=false is no longer supported. Omit anatomy for a moving white",
-                ));
             }
             if design.sclera_depth.max(design.iris_depth) >= a.lid_radius {
                 return Err(input("sclera_depth and iris_depth must fit within anatomy.lid_radius"));

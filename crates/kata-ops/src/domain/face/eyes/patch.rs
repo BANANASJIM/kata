@@ -60,19 +60,18 @@ pub(super) fn strip(rows: usize, cols: usize, closed: bool) -> Vec<[u32; 3]> {
     first.chain(second).collect()
 }
 
-/// A unit disk: its center, then `rings` rings of `steps` points, with a fan and a ring strip.
-pub(super) fn disk(steps: usize, rings: usize) -> (Vec<DVec2>, Vec<[u32; 3]>) {
-    let rim = |i: usize| DVec2::from_angle(i as f64 * (TAU / steps as f64));
-    let points = std::iter::once(DVec2::ZERO)
-        .chain((1..=rings).flat_map(|k| (0..steps).map(move |i| rim(i) * (k as f64 / rings as f64))))
-        .collect();
-    (points, disk_triangles(steps, rings))
+pub(super) fn disk_points(steps: usize, rings: usize) -> impl Iterator<Item = DVec2> {
+    let rim = move |i: usize| DVec2::from_angle(i as f64 * (TAU / steps as f64));
+    std::iter::once(DVec2::ZERO)
+        .chain((1..=rings).flat_map(move |k| (0..steps).map(move |i| rim(i) * (k as f64 / rings as f64))))
 }
 
-pub(super) fn disk_triangles(steps: usize, rings: usize) -> Vec<[u32; 3]> {
+/// A unit disk: its center, then `rings` rings of `steps` points, with a fan and a ring strip.
+pub(super) fn disk(steps: usize, rings: usize) -> (Vec<DVec2>, Vec<[u32; 3]>) {
+    let points = disk_points(steps, rings).collect();
     let fan = (0..steps).map(|i| [0, index(i + 1), index((i + 1) % steps + 1)]);
     let outer = strip(rings, steps, true)
         .into_iter()
         .map(|[a, b, c]| [c + 1, b + 1, a + 1]);
-    fan.chain(outer).collect()
+    (points, fan.chain(outer).collect())
 }

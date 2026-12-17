@@ -3,10 +3,10 @@ use crate::{Error, input};
 use glam::{DVec2, DVec3};
 
 use super::{
-    data::Design,
+    data::{Data, Design},
     frame::Eye,
     opening::Opening,
-    patch::{Follow, Patch, disk},
+    patch::{Follow, Patch, disk, disk_points},
 };
 
 #[derive(Clone, Copy)]
@@ -38,13 +38,17 @@ impl Cap {
     }
 }
 
+fn white_axes(t: &Data, d: &Design) -> DVec2 {
+    DVec2::from(t.socket.floor) * d.sclera_flare
+}
+
 impl Eye<'_> {
     pub fn sclera(&self) -> Patch {
         let Shape::Cap(cap) = self.support.shape else {
             return self.moving_white();
         };
         let s = &self.t.socket;
-        let axes = DVec2::from(s.floor) * self.d.sclera_flare;
+        let axes = white_axes(self.t, self.d);
         let (points, triangles) = disk(self.t.disk.iris[0], s.rows);
         let xy = points.iter().map(|&p| p * axes);
         let xyz = xy
@@ -89,8 +93,6 @@ impl Support {
         let at = DVec2::new(d.iris_out, d.iris_up);
         if let Some(a) = &d.anatomy {
             let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a.lid_radius);
-            // Keep the measured contour, radius and transverse centre. The tightest
-            // station on either lid sets the forward limit for the entire patch.
             cap.center.z -= rim.iter().map(|p| cap.front(p.truncate(), 0.) - p.z).fold(0., f64::max);
             return Self {
                 shape: Shape::Cap(cap),
@@ -115,6 +117,28 @@ impl Support {
             bowl,
             tilt: slope * d.iris_wrap,
             iris_z: plane - d.iris_depth,
+        }
+    }
+
+    // Keep a lip's depth of skin over the white beyond the opening, both
+    // open and shut. Translate the nested surfaces together, preserving radii.
+    pub fn cover(&mut self, t: &Data, d: &Design, skin: impl Fn(DVec2) -> [f64; 2]) {
+        let Shape::Cap(cap) = &mut self.shape else { return };
+        let axes = white_axes(t, d);
+        let shift = disk_points(t.disk.iris[0], t.socket.rows)
+            .map(|p| {
+                let xy = p * axes;
+                let z = cap.front(xy, d.sclera_depth) + d.lid_depth;
+                skin(xy)
+                    .into_iter()
+                    .filter(|s| s.is_finite())
+                    .map(|s| z - s)
+                    .fold(0., f64::max)
+            })
+            .fold(0., f64::max);
+        cap.center.z -= shift;
+        if d.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
+            self.pivot.z -= shift;
         }
     }
 

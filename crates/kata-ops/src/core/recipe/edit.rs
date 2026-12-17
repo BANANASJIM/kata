@@ -68,12 +68,20 @@ impl Identity {
     }
 }
 
-// Earlier saves only have the previous input. Record its identity before replay replaces it.
+fn topology_source(steps: &[Arc<Step>]) -> Option<&Step> {
+    steps
+        .first()
+        .map(Arc::as_ref)
+        .filter(|step| replay::available(step).is_some_and(|op| op.row_ids == replay::RowIds::Topology))
+}
+
+// In memory the edit keeps its input. After loading an older file, rewind
+// starts the generator on the saved part, whose topology still includes the edit.
 pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
     if step.op == EDIT
         && step.stash.get("identity").is_none()
-        && state.recipe.first().is_some_and(|s| s.op == super::FREEFORM)
-        && let Some(before) = &step.before
+        && let Some(source) = topology_source(&state.recipe)
+        && let Some(before) = step.before.as_ref().or(source.before.as_ref())
     {
         step.stash["identity"] = json!(Identity::of(before));
     }
@@ -199,7 +207,7 @@ pub(crate) fn layer_stash(before: &Mesh, after: &Mesh, steps: &[Arc<Step>]) -> O
     let frames = frames(before, steps).ok()?;
     let anchors = anchors(before);
     let mut layer = Layer::default();
-    if steps.first().is_some_and(|s| s.op == super::FREEFORM) {
+    if topology_source(steps).is_some() {
         layer.identity = Some(Identity::of(before));
     }
     let mut ids = rows_by_id(before).into_iter().collect::<Vec<_>>();
