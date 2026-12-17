@@ -204,3 +204,9 @@ def test_mix_replacing_a_strip_response_reports_the_lost_binding() -> None:
     result = kata.expression_bind(model, DRIVER, profile)
     assert result.receipt["losses"]
     assert any(b["part"] == INK and b["morph"] == "response.spark" for b in result.receipt["replaced"])
+
+    adjusted = kata.expression_bind(result, DRIVER, {"iterations": 1, "mixes": {"spark": {"eye.blink": 0.8}}})
+    assert "mapping/expressions.spark" in adjusted.receipt.diff.changed
+    assert not adjusted.receipt.losses
+    assert not adjusted.receipt.get("replaced")
+    assert all(b["weight"] == pytest.approx(0.8) for b in adjusted.mapping["expressions"]["spark"])
