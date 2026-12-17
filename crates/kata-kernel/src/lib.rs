@@ -7,6 +7,7 @@ pub mod fold;
 pub mod gpu;
 pub mod graph;
 pub mod hinge;
+pub mod joints;
 mod lbs;
 use lbs::skinned;
 pub mod least_squares;
@@ -190,7 +191,8 @@ pub fn evaluate_normals(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 
         .collect()
 }
 
-fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
+#[must_use]
+pub fn normal_matrices(skinning: &[Mat4]) -> Vec<Mat4> {
     skinning
         .iter()
         .map(|matrix| Mat4::from_mat3(Mat3::from_mat4(*matrix).inverse().transpose()))
@@ -399,6 +401,63 @@ pub fn rest_to(tree: &PartTree, targets: &[([usize; 2], [f32; 3])], tolerance: f
     rested
 }
 
+fn transformed(
+    mesh: &Mesh,
+    positions: Column<[f32; 3]>,
+    vector: impl Fn(&[[f32; 3]]) -> Column<[f32; 3]>,
+    normal: impl Fn(&[[f32; 3]]) -> Column<[f32; 3]>,
+) -> Mesh {
+    let unit = |values: &[[f32; 3]]| {
+        normal(values)
+            .iter()
+            .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
+            .collect()
+    };
+    let morphs = mesh
+        .morphs
+        .iter()
+        .map(|(name, morph)| {
+            let morph = Morph {
+                positions: vector(&morph.positions),
+                normals: morph.normals.as_deref().map(&normal),
+            };
+            (name.clone(), morph)
+        })
+        .collect();
+    Mesh {
+        positions,
+        normals: mesh.normals.as_deref().map(unit),
+        morphs,
+        ..mesh.clone()
+    }
+}
+
+#[must_use]
+pub fn affine_mesh(mesh: &Mesh, motion: Mat4) -> Mesh {
+    if motion == Mat4::IDENTITY {
+        return mesh.clone();
+    }
+    let linear = Mat3::from_mat4(motion);
+    let inverse = linear.inverse().transpose();
+    let map = |m: Mat3, values: &[[f32; 3]]| values.iter().map(|&v| (m * Vec3::from(v)).to_array()).collect();
+    let positions = mesh
+        .positions
+        .iter()
+        .map(|&p| motion.transform_point3(p.into()).to_array())
+        .collect();
+    transformed(mesh, positions, |v| map(linear, v), |v| map(inverse, v))
+}
+
+#[must_use]
+pub fn bake_mesh(mesh: &Mesh, skinning: &[Mat4], turning: &[Mat4]) -> Mesh {
+    transformed(
+        mesh,
+        skin_points(mesh, skinning),
+        |values| skinned(mesh, values, skinning, 0.),
+        |values| skinned(mesh, values, turning, 0.),
+    )
+}
+
 #[must_use]
 pub fn bake(tree: &PartTree) -> PartTree {
     let skinning = skinning(tree);
@@ -410,31 +469,7 @@ pub fn bake(tree: &PartTree) -> PartTree {
             if mesh.joints.is_none() || mesh.weights.is_none() {
                 return (path.clone(), mesh.clone());
             }
-            let vector = |values: &[[f32; 3]]| skinned(mesh, values, &skinning, 0.);
-            let normal = |values: &[[f32; 3]]| skinned(mesh, values, &turning, 0.);
-            let unit = |values: &[[f32; 3]]| {
-                normal(values)
-                    .iter()
-                    .map(|&normal| Vec3::from(normal).normalize_or_zero().to_array())
-                    .collect()
-            };
-            let morphs = mesh
-                .morphs
-                .iter()
-                .map(|(name, morph)| {
-                    let morph = Morph {
-                        positions: vector(&morph.positions),
-                        normals: morph.normals.as_deref().map(normal),
-                    };
-                    (name.clone(), morph)
-                })
-                .collect();
-            let baked = Mesh {
-                positions: skin_points(mesh, &skinning),
-                normals: mesh.normals.as_deref().map(unit),
-                morphs,
-                ..mesh.clone()
-            };
+            let baked = bake_mesh(mesh, &skinning, &turning);
             (path.clone(), baked)
         })
         .collect();

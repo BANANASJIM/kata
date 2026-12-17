@@ -1,3 +1,4 @@
+mod joints;
 mod pose;
 use std::collections::BTreeMap;
 
@@ -311,9 +312,11 @@ pub fn append_chains_edit(
 }
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "rig",
-    summary: "skeleton edits: append, refit, prune, rename and retarget",
-    replays: &[],
+    summary: "pose connected objects and edit skeletons",
+    replays: &[joints::REPLAY],
     ops: &[
+        crate::Op::new(joints::FRAMES, joints::frames),
+        crate::Op::new(joints::POSE, joints::pose),
         crate::Op::new(pose::SPEC, pose::run_pose),
         crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),

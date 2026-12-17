@@ -54,10 +54,16 @@ pub fn run(
             write(png(), &bytes)?;
             data
         }
+        Out::Edit(edit) => {
+            if edit.receipt.mode == kata_ops::Mode::Exact {
+                return Ok(json!(edit.receipt));
+            }
+            return super::written(file("out").expect("edit output"), &edit);
+        }
         Out::Json(data) => data,
         Out::Camera(camera) => return Ok(json!(camera)),
         Out::Render(frame) => return inspect(&frame, png(), flags, load),
-        _ => unreachable!("review output"),
+        _ => unreachable!("contract output"),
     };
     Ok(kata_ops::from_json(op.spec.name, &data)?)
 }

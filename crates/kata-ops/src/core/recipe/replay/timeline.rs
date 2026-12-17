@@ -21,11 +21,12 @@ pub(super) fn order(step: &Step) -> Option<u64> {
     })
 }
 
+pub(super) fn is_transform(step: &Step) -> bool {
+    matches!(step.op.as_str(), crate::recipe::DEFORM | crate::recipe::JOINT_POSE)
+}
+
 fn local(step: &Step) -> bool {
-    matches!(
-        step.op.as_str(),
-        crate::recipe::DEFORM | crate::recipe::SCULPT | crate::recipe::edit::EDIT
-    )
+    is_transform(step) || matches!(step.op.as_str(), crate::recipe::SCULPT | crate::recipe::edit::EDIT)
 }
 
 pub fn next(tree: &PartTree) -> u64 {
@@ -264,8 +265,7 @@ pub fn placement(steps: &[Arc<Step>]) -> (&[Arc<Step>], impl Iterator<Item = (us
         .iter()
         .enumerate()
         .position(|(i, s)| {
-            members::is_layout(s)
-                || (order(s).is_some() && (s.op == crate::recipe::DEFORM || (attachment && i > 0 && !is_link(s))))
+            members::is_layout(s) || (order(s).is_some() && (is_transform(s) || (attachment && i > 0 && !is_link(s))))
         })
         .unwrap_or(steps.len());
     let peers = steps

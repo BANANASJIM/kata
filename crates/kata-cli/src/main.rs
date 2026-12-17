@@ -1,4 +1,4 @@
-mod review;
+mod contract;
 
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Write};
@@ -29,6 +29,18 @@ const VERBS: &[Verb] = &[
         ops: &["blend_weights"],
         positional: &[],
         flags: &["joints", "weights", "limit", "format"],
+    },
+    Verb {
+        words: "joint frames",
+        ops: &["joint_frames", "load"],
+        positional: &["file"],
+        flags: &["joints", "transforms", "targets"],
+    },
+    Verb {
+        words: "joint pose",
+        ops: &["joint_pose", "load", "save"],
+        positional: &["file", "out"],
+        flags: &["joints", "transforms", "targets", "objects", "skin", "dry_run"],
     },
     Verb {
         words: "skeleton append",
@@ -672,8 +684,10 @@ fn run(args: &[String]) -> Result<String, Failure> {
             json_flag(&flags, "rig")?,
         )?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
-        "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
-        name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
+        "joint frames" | "joint pose" | "hair review" | "view address" | "view camera" | "view frame" => {
+            contract::run(verb, &positional, &flags, &load)?
+        }
+        name if name.starts_with("review ") => contract::run(verb, &positional, &flags, &load)?,
         "anatomy extract" => anatomy(&load(positional[0])?, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,

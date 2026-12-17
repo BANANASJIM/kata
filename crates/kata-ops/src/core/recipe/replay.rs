@@ -639,7 +639,7 @@ fn run(
                 {
                     step.stash = capture(&tree);
                 }
-                let view = if step.op == crate::recipe::DEFORM || members::is_layout(&step) {
+                let view = if timeline::is_transform(&step) || members::is_layout(&step) {
                     std::borrow::Cow::Borrowed(&tree)
                 } else {
                     let mut supports = reads(&step);
@@ -948,7 +948,10 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
     }
     check_names(prior, changes)?;
     if let Some(freeze) = freeze {
-        if freeze.is_off() && available(&step).is_some() && step.op != super::FREEFORM {
+        if freeze.is_off()
+            && available(&step).is_some()
+            && !matches!(step.op.as_str(), super::FREEFORM | super::JOINT_POSE)
+        {
             step.output = None;
         }
         step.freeze = freeze;

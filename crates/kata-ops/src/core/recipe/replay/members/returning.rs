@@ -40,6 +40,15 @@ pub(super) fn remember(root: &mut Step, path: &SemanticPath, mesh: &Mesh) {
         {
             remember(format!("/layout/segments/{i}/parts"));
         }
+    } else if root.op == crate::recipe::JOINT_POSE {
+        remember("/skin".into());
+        for key in root.params["objects"]
+            .as_object()
+            .into_iter()
+            .flat_map(serde_json::Map::keys)
+        {
+            remember(format!("/objects/{}", super::super::escape(key)));
+        }
     } else {
         remember("/field/parts".into());
         remember("/field/fixed".into());
