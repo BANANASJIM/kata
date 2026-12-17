@@ -439,13 +439,10 @@ def test_every_function_looks_through_the_camera_it_is_given(stack: kata.Charact
     body = stack.part("body")
     moved = stack.with_part("body", body.replace(positions=np.add(body.positions, [0, 0, 1e-3])))
     features = {"all": ["*"]}
-    worst = kata.review_metrics(moved, stack, features=features, **views)["views"][0]["features"]["all"]["worst"]
+    _, compared = kata.review(moved, stack, features=features, **views)
+    worst = compared["views"][0]["features"]["all"]["worst"]
     row, column = worst["pixel"][::-1]
     np.testing.assert_allclose(worst["point"], kata.pick(drawn, [(column, row)])["hits"][0]["point"], atol=1e-5)
-    _, sheet = kata.shading_sheet(stack, stack, [camera], size=SIZE)
-    assert sheet["cameras"] == [same]
-    _, sweep = kata.light_sweep(stack, "body", camera, size=SIZE, settings={"yaw": [0], "pitch": [0]})
-    assert sweep["camera"] == same
     still = tmp_path / "still.png"
     kata.render_video(stack, {"still": {}}, still, size=SIZE, camera=camera, label=False)
     turning = camera.replace(look_at=camera.position + np.array(POINT) - EYE)

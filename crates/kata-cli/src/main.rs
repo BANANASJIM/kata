@@ -139,37 +139,6 @@ const VERBS: &[Verb] = &[
         flags: &["expressions", "rig"],
     },
     Verb {
-        words: "face sheet",
-        ops: &["face_sheet", "load"],
-        positional: &["file", "png"],
-        flags: &[
-            "edits",
-            "rows",
-            "views",
-            "recipe",
-            "size",
-            "backend",
-            "rig",
-            "control_set",
-        ],
-    },
-    Verb {
-        words: "face compare",
-        ops: &["face_compare", "load"],
-        positional: &["file"],
-        flags: &[
-            "reference",
-            "camera",
-            "recipe",
-            "expression",
-            "image",
-            "png",
-            "size",
-            "backend",
-            "rig",
-        ],
-    },
-    Verb {
         words: "sculpt select",
         ops: &["soft_select", "load"],
         positional: &["file"],
@@ -254,30 +223,6 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
-        words: "review depth",
-        ops: &["review_depth", "load"],
-        positional: &["file", "reference", "png"],
-        flags: &["camera", "recipe", "size", "backend", "layers", "scale"],
-    },
-    Verb {
-        words: "review overlay",
-        ops: &["review_overlay", "load"],
-        positional: &["file", "reference", "png"],
-        flags: &["camera", "recipe", "size", "backend", "layers", "features"],
-    },
-    Verb {
-        words: "review metrics",
-        ops: &["review_metrics", "load"],
-        positional: &["file", "reference"],
-        flags: &["views", "recipe", "size", "backend", "layers", "features", "scale"],
-    },
-    Verb {
-        words: "review relief",
-        ops: &["review_relief", "load"],
-        positional: &["file", "png"],
-        flags: &["camera", "size", "backend", "hide"],
-    },
-    Verb {
         words: "review ranges",
         ops: &["range_guide", "load"],
         positional: &["file"],
@@ -323,12 +268,6 @@ const VERBS: &[Verb] = &[
         ops: &["review_turnaround", "load"],
         positional: &["file", "turnaround", "png"],
         flags: &["views", "cameras", "backend", "top", "background", "part_map", "part"],
-    },
-    Verb {
-        words: "anatomy overlay",
-        ops: &["anatomy_overlay", "load"],
-        positional: &["file", "png"],
-        flags: &["report", "views", "recipe", "size", "backend", "standard"],
     },
     Verb {
         words: "parts list",
@@ -726,11 +665,15 @@ fn run(args: &[String]) -> Result<String, Failure> {
         "deform controls" => kata_ops::bundled("bundled control set", kata_ops::reshape::SET)?,
         "deform run" | "deform displace" => deform(verb.words, &load(positional[0])?, &positional, &flags)?,
         "surface clearance" => clearance(&load(positional[0])?, positional[1], &flags)?,
-        "face measure" | "face sheet" | "face compare" => face(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "face measure" => domain::face::measure(
+            &load(positional[0])?,
+            json_flag(&flags, "expressions")?.as_ref(),
+            json_flag(&flags, "rig")?,
+        )?,
         "anatomy standard" => kata_ops::measure::bundled_anatomy()?,
         "hair review" | "view address" | "view camera" | "view frame" => review::run(verb, &positional, &flags, &load)?,
         name if name.starts_with("review ") => review::run(verb, &positional, &flags, &load)?,
-        "anatomy extract" | "anatomy overlay" => anatomy(verb.words, &load(positional[0])?, &positional, &flags)?,
+        "anatomy extract" => anatomy(&load(positional[0])?, &flags)?,
         "resources" => kata_ops::resources(flags.get("kind").map(String::as_str), flags.get("index").map(Path::new))?,
         "spec" => kata_ops::spec(flags.get("name").map(String::as_str))?,
         other => return Err(Failure::Usage(format!("{other} has no handler; this is a bug in kata"))),
@@ -959,88 +902,14 @@ fn emit(out: &str, bytes: &[u8]) -> Result<(), Failure> {
     }
 }
 
-fn anatomy(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
+fn anatomy(tree: &PartTree, flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     let standard = kata_ops::measure::anatomy_standard(json_flag(flags, "standard")?)?;
-    if words == "anatomy extract" {
-        let parts: Option<Vec<String>> = json_flag(flags, "parts")?;
-        let target = flags.get("target").map_or("head", String::as_str);
-        let hints = json_flag(flags, "hints")?.unwrap_or_default();
-        return Ok(json!(kata_ops::measure::extract(
-            tree, target, parts, &hints, &standard
-        )?));
-    }
-    let report = needed(flags, "report", words)?;
-    let views = views_flag(flags)?;
-    let request = domain::anatomy::Overlay {
-        views: views.as_deref(),
-        recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
-        size: json_flag(flags, "size")?,
-        backend: named(flags, "backend")?,
-    };
-    let (png, data) = domain::anatomy::overlay(tree, &report, &request, &standard)?;
-    write(files[1], &png)?;
-    Ok(data)
-}
-
-fn face(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
-    let rig = json_flag(flags, "rig")?;
-    let size = json_flag(flags, "size")?;
-    let backend = named(flags, "backend")?;
-    match words {
-        "face measure" => Ok(domain::face::measure(
-            tree,
-            json_flag(flags, "expressions")?.as_ref(),
-            rig,
-        )?),
-        "face sheet" => {
-            let views = views_flag(flags)?;
-            let edits: Vec<BTreeMap<String, f64>> = json_flag(flags, "edits")?.unwrap_or_else(|| vec![BTreeMap::new()]);
-            let request = domain::face::Sheet {
-                edits: &edits,
-                set: json_flag(flags, "control_set")?,
-                rows: json_flag(flags, "rows")?,
-                views: views.as_deref(),
-                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
-                size,
-                backend,
-            };
-            let (png, cells) = domain::face::sheet(tree, &request, rig)?;
-            write(files[1], &png)?;
-            Ok(cells)
-        }
-        _ => {
-            let reference: BTreeMap<String, [f32; 2]> = needed(flags, "reference", words)?;
-            let image = flags
-                .get("image")
-                .map(|file| {
-                    std::fs::read(file).map_err(|source| Error::Io {
-                        file: file.clone(),
-                        source,
-                    })
-                })
-                .transpose()?;
-            let request = domain::face::Comparison {
-                reference: &reference,
-                camera: camera_flag(flags)?,
-                recipe: json_flag(flags, "recipe")?.unwrap_or_default(),
-                expression: flags.get("expression").map(String::as_str),
-                image: image.as_deref(),
-                size,
-                backend,
-            };
-            let (png, report) = domain::face::compare(tree, &request, rig)?;
-            match (png, flags.get("png")) {
-                (Some(png), Some(file)) => write(file, &png)?,
-                (None, Some(_)) => {
-                    return Err(Failure::Usage(
-                        "--png needs --image, the reference to draw beside".into(),
-                    ));
-                }
-                _ => {}
-            }
-            Ok(report)
-        }
-    }
+    let target = flags.get("target").map_or("head", String::as_str);
+    let hints = json_flag(flags, "hints")?.unwrap_or_default();
+    let parts = json_flag(flags, "parts")?;
+    Ok(json!(kata_ops::measure::extract(
+        tree, target, parts, &hints, &standard
+    )?))
 }
 
 fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
@@ -1336,12 +1205,6 @@ fn edit_skeleton(
 fn camera_flag(flags: &BTreeMap<&str, String>) -> Result<Option<kata_ops::View>, Failure> {
     let given: Option<Value> = json_flag(flags, "camera")?;
     Ok(given.as_ref().map(kata_ops::View::read).transpose()?)
-}
-
-fn views_flag(flags: &BTreeMap<&str, String>) -> Result<Option<Vec<kata_ops::View>>, Failure> {
-    let given: Option<Vec<Value>> = json_flag(flags, "views")?;
-    let views = given.map(|views| views.iter().map(kata_ops::View::read).collect::<Result<_, _>>());
-    Ok(views.transpose()?)
 }
 
 /// A built-in program by name, or a manifest file whose source sits beside it.

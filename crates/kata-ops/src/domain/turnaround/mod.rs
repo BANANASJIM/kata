@@ -99,7 +99,7 @@ pub const TURNAROUND_OP: OpSpec = op(
      pixel size, scaled and placed from the sheet's registration (the character's height between the sole row and \
      the top row; front and back centred on the axis, the side on the ink extent) so one pixel is the same \
      millimetres in every view. Returns one sheet image (per view: the drawing, the character's render, and the \
-     overlay in review_overlay colours, drawing only cyan, character only magenta, both grey, with the largest \
+     overlay in review's feature colours, drawing only cyan, character only magenta, both grey, with the largest \
      differences marked and the registered height lines drawn) and data. The data has, per view, the silhouette \
      IoU, the signed boundary offset in mm (positive is the character sticking out past the drawing, negative \
      falling short) summarised per band between the registered height lines and as the largest hotspots with \

@@ -17,11 +17,6 @@ pub fn backend(args: &Args<'_>) -> Result<Option<Backend>, Error> {
         .transpose()
 }
 
-/// The camera argument of an op, or the default where it is left out.
-pub fn view(args: &Args<'_>, name: &str) -> Result<Option<View>, Error> {
-    args.json_opt::<Value>(name)?.as_ref().map(View::read).transpose()
-}
-
 /// How an op is asked to draw.
 pub fn recipe(args: &Args<'_>) -> Result<Recipe, Error> {
     Ok(args.json_opt("recipe")?.unwrap_or_default())
@@ -74,15 +69,6 @@ pub fn weight_columns(rows: &[crate::Weights]) -> Out {
     ])
 }
 
-/// The size, backend and mapping a shading sheet or sweep renders with.
-pub fn overrides(args: &Args<'_>) -> Result<crate::Overrides, Error> {
-    Ok(crate::Overrides {
-        size: args.json_opt("size")?,
-        backend: backend(args)?,
-        mapping: args.json_opt("mapping")?,
-        ..Default::default()
-    })
-}
 pub fn from_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Error> {
     let mut reader = serde_json::Deserializer::from_str(text);
     let value = serde_path_to_error::deserialize(&mut reader).map_err(|error| field_error(what, &error))?;

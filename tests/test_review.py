@@ -44,7 +44,7 @@ OPTIONS: dict[str, Any] = {"views": [VIEW], "size": (1024, 1024)}
 
 def test_a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() -> None:
     reference, fit = head(0.0, 0.0), head(0.0001, 0.0001)
-    data = kata.review_metrics(fit, reference, **OPTIONS)
+    _, data = kata.review(fit, reference, **OPTIONS)
     features = data["views"][0]["features"]
     assert 0.095 <= features["face"]["worst"]["dz_mm"] <= 0.1005
     assert features["brow.L"]["centroid_shift_mm"][1] == pytest.approx(0.1, abs=0.04)
@@ -52,20 +52,16 @@ def test_a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() -> None:
     assert features["face"]["worst"]["target"]["part"] == "head.face"
 
 
-def test_the_tools_return_images_and_the_default_review_is_a_sheet_with_data() -> None:
+def test_the_default_review_is_a_sheet_with_data() -> None:
     reference, fit = head(0.0, 0.0), head(0.0005, 0.0)
-    depth_png, depth = kata.review_depth(fit, reference, camera=VIEW, size=(256, 256))
-    fine_png, fine = kata.review_depth(fit, reference, camera=VIEW, size=(256, 256), scale=0.2)
-    assert depth_png.startswith(PNG_MAGIC)
-    assert depth_png != fine_png
-    assert (depth["scale_mm"], fine["scale_mm"]) == (1.0, pytest.approx(0.2))
-    assert depth["paired_pixels"] > 0
-    overlay_png, overlay = kata.review_overlay(fit, reference, camera=VIEW, size=(256, 256))
-    assert overlay_png.startswith(PNG_MAGIC)
-    assert overlay["features"]["face"]["status"] == "known"
-    assert kata.review_relief(fit, camera=VIEW, size=(256, 256)).startswith(PNG_MAGIC)
     sheet, data = kata.review(fit, reference, views=[VIEW, VIEW], size=(128, 128))
+    fine, finer = kata.review(fit, reference, views=[VIEW, VIEW], size=(128, 128), scale=0.2)
     assert sheet.startswith(PNG_MAGIC)
+    assert sheet != fine
+    depth = data["views"][0]["depth"]
+    assert (depth["scale_mm"], finer["views"][0]["depth"]["scale_mm"]) == (1.0, pytest.approx(0.2))
+    assert depth["paired_pixels"] > 0
+    assert data["views"][0]["features"]["face"]["status"] == "known"
     assert [view["camera"]["derived"]["direction"] for view in data["views"]] == [VIEW, VIEW]
     alone, only = kata.review(fit, views=[VIEW], size=(128, 128))
     assert alone.startswith(PNG_MAGIC)
@@ -75,27 +71,20 @@ def test_the_tools_return_images_and_the_default_review_is_a_sheet_with_data() -
 def test_two_renders_must_share_a_camera_and_layers_pair_what_belongs_together() -> None:
     reference, fit = head(0.0, 0.0), head(0.0005, 0.0)
     layers = {"skin": ["head.face"]}
-    _, data = kata.review_depth(fit, reference, camera=VIEW, size=(128, 128), layers=layers)
-    assert data["paired_pixels"] > 0
+    _, data = kata.review(fit, reference, views=[VIEW], size=(128, 128), layers=layers)
+    assert data["views"][0]["depth"]["paired_pixels"] > 0
     with pytest.raises(ValueError, match="layers: invalid type"):
-        kata.review_depth(fit, reference, camera=VIEW, size=(64, 64), layers={"skin": "head.face"})
+        kata.review(fit, reference, views=[VIEW], size=(64, 64), layers={"skin": "head.face"})
 
 
-def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any], cli: Callable[..., Any]) -> None:
+def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     reference, fit = tmp_path / "reference.glb", tmp_path / "fit.glb"
     head(0.0, 0.0).save(reference)
     head(0.0005, 0.0).save(fit)
     view = json.dumps(VIEW)
-    common = ["--size=[128,128]"]
-    data = cli_json("review", "metrics", fit, reference, f"--views=[{view}]", *common)
-    assert data["views"][0]["features"]["face"]["status"] == "known"
-    png = tmp_path / "depth.png"
-    done = cli("review", "depth", fit, reference, png, f"--camera={view}", *common)
-    assert done.returncode == 0, done.stderr
-    assert png.read_bytes().startswith(PNG_MAGIC)
     sheet = tmp_path / "sheet.png"
-    done = cli("review", "run", fit, sheet, f"--reference={reference}", f"--views=[{view}]", *common)
-    assert done.returncode == 0, done.stderr
+    data = cli_json("review", "run", fit, sheet, f"--reference={reference}", f"--views=[{view}]", "--size=[128,128]")
+    assert data["views"][0]["features"]["face"]["status"] == "known"
     assert sheet.read_bytes().startswith(PNG_MAGIC)
 
 
@@ -124,12 +113,12 @@ def test_a_real_head_shows_a_tenth_of_a_millimetre_nose_push_and_brow_lift_with_
         kata.frame(reference, at=[*brow.positions[:, :2].mean(0), 0.0], radius=0.025),
     ]
     groups = {"face": ["D.skin_0"], "brow": [name]}
-    data = kata.review_metrics(fit, reference, views=views, features=groups, size=(1536, 1536))
+    _, data = kata.review(fit, reference, views=views, features=groups, size=(1536, 1536))
     face, brow_report = data["views"][0]["features"]["face"], data["views"][1]["features"]["brow"]
     assert 0.09 <= face["worst"]["dz_mm"] <= 0.1005
     assert brow_report["centroid_shift_mm"][1] == pytest.approx(0.1, abs=0.03)
     assert abs(brow_report["centroid_shift_mm"][0]) < 0.03
-    zero = kata.review_metrics(reference, reference, views=views, features=groups, size=(512, 512))
+    _, zero = kata.review(reference, reference, views=views, features=groups, size=(512, 512))
     assert zero["views"][0]["features"]["face"]["dz_abs_p95_mm"] == 0.0
 
 
@@ -139,7 +128,7 @@ def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
     points = np.vstack((left.positions, left.positions + np.array([0.02, 0, 0])))
     both = kata.Part(points, np.vstack((left.indices, left.indices + 4)), regions={"brow.L": [0, 1], "brow.R": [2, 3]})
     combined = head(0, None).with_part("brow", both)
-    data = kata.review_metrics(combined, split, layers={"brows": ["brow"]}, **OPTIONS)
+    _, data = kata.review(combined, split, layers={"brows": ["brow"]}, **OPTIONS)
     features = data["views"][0]["features"]
     assert features["brow.L"]["iou"] == 1
     assert features["brow.L"]["dz_abs_p95_mm"] == 0
@@ -147,9 +136,10 @@ def test_combined_parts_match_side_regions_by_visible_triangle() -> None:
     moved = points.copy()
     moved[:4, 1] += 0.001
     changed = combined.with_part("brow", both.replace(positions=moved))
-    _, overlay = kata.review_overlay(changed, combined, camera=VIEW, size=(256, 256))
-    assert overlay["features"]["brow.R"]["iou"] == 1
-    assert overlay["features"]["brow.L"]["iou"] < 1
+    _, data = kata.review(changed, combined, views=[VIEW], size=(256, 256))
+    features = data["views"][0]["features"]
+    assert features["brow.R"]["iou"] == 1
+    assert features["brow.L"]["iou"] < 1
 
 
 def write_png(path: Path, ink: np.ndarray) -> None:

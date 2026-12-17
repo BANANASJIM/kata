@@ -1,11 +1,12 @@
 pub mod paint;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use glam::{Mat3, Vec3};
 use kata_kernel::field::{Axes, FieldError, mean};
-use kata_kernel::spec::{landmarks, mark_points};
+use kata_kernel::spec::mark_points;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, UP};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 pub type Positions = BTreeMap<SemanticPath, Column<[f32; 3]>>;
@@ -35,21 +36,16 @@ pub struct Rig {
     #[serde(default)]
     pub closures: BTreeMap<String, Vec<String>>,
     pub closure: f32,
-    pub occlusion: f32,
     pub iterations: usize,
-    #[serde(default)]
-    pub framing: Vec<String>,
-    pub markers: Markers,
-    pub sheet: Sheet,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sheet {
-    pub rows: Vec<String>,
-    /// The sides the framed features are seen from, as yaw and pitch.
-    pub views: Vec<[f64; 2]>,
-    pub size: [u32; 2],
+    // Drawing settings no function reads now. Rigs saved with them still load.
+    #[serde(default, skip_serializing, rename = "occlusion")]
+    _occlusion: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "framing")]
+    _framing: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "markers")]
+    _markers: IgnoredAny,
+    #[serde(default, skip_serializing, rename = "sheet")]
+    _sheet: IgnoredAny,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,14 +59,6 @@ pub struct Feature {
     pub frame: Option<String>,
     #[serde(default)]
     pub iris: Option<SemanticPath>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Markers {
-    pub render: [u8; 4],
-    pub reference: [u8; 4],
-    pub size: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,18 +87,6 @@ pub struct Measures {
 }
 
 impl Rig {
-    #[must_use]
-    pub fn marks(&self, mesh: &Mesh) -> Vec<String> {
-        self.features
-            .values()
-            .flat_map(|feature| &feature.marks)
-            .flat_map(|mark| landmarks(mesh, mark))
-            .map(|(name, _)| name.to_owned())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
     pub fn part<'a>(&self, tree: &'a PartTree) -> Result<&'a Mesh, Error> {
         tree.parts.get(&self.part).ok_or_else(|| {
             Error(format!(

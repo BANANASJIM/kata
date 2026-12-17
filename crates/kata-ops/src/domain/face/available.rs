@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::measure::face_rig;
 use crate::{Error, input};
 
-pub(super) fn has_iris(path: &SemanticPath, mesh: &Mesh, iris: &SemanticPath) -> bool {
+fn has_iris(path: &SemanticPath, mesh: &Mesh, iris: &SemanticPath) -> bool {
     path.is_within(iris) || mesh.regions.get(iris.as_str()).is_some_and(|faces| !faces.is_empty())
 }
 
@@ -54,7 +54,6 @@ pub(super) fn available(tree: &PartTree, explicit: Option<Rig>) -> Result<(Rig, 
             "face has none of the bundled rig's marks or regions; give a rig for its landmarks",
         ));
     }
-    rig.framing.retain(|k| rig.features.contains_key(k));
     rig.spans
         .retain(|_, pair| pair.iter().all(|k| rig.features.contains_key(k)));
     for features in rig.closures.values_mut() {

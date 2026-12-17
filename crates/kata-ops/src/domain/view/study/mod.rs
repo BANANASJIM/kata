@@ -24,7 +24,7 @@ const PLAN: Param = param(
      subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
      parts: part patterns to isolate. regions: {name: {select: part or region patterns, optional bounds: [min,max] \
      in registered meters, tolerance_mm}}. samples: area probe count or {view: index} for visible pixels. Also size, backend, lighting, scale_mm, \
-     layers as in review_depth. Read the resolved settings in plan.",
+     layers like the argument. Read the resolved settings in plan.",
 )
 .of(Ty::Object("ReviewPlan"))
 .keyword();
@@ -67,7 +67,12 @@ pub(super) const REVIEW: OpSpec = op(
     review::REVIEW_NAME,
     "With plan, render reference, optional baseline and candidate in fixed cameras. Returns (sheet PNG, {plan, inputs, columns, views}). \
      Reuse plan in compare and review_frame. baseline, panels and rows do the same without one. Without any of these, \
-     show relief, depth and features. warnings says what a camera leaves out.",
+     each view shows relief clay (grazing light and local normal contrast) and, with a reference, its signed depth \
+     difference (red and positive where the character is in front) and the features in the reference only (cyan), the \
+     character only (magenta) and both (grey). The data has each view's paired and clipped pixels and, per feature, \
+     known or unknown, pixels, IoU, centroid shift in the view plane (right, up, mm), median and 95th percentile \
+     depth difference (mm) and the worst pixel with its point, part and face on both sides. warnings says what a \
+     camera leaves out.",
     &[
         CHARACTER, REFERENCE.optional(), VIEWS, RECIPE, SIZE, BACKEND, LAYERS, FEATURES, SCALE, HIDE,
         crate::ranges::GUIDE.keyword(), PLAN.optional(), BASELINE, PANELS, ROWS,

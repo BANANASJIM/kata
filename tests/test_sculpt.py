@@ -86,7 +86,7 @@ def test_smooth_and_flatten_reduce_a_bump_and_leave_distant_vertices_alone() -> 
     for edit in [smooth, flat]:
         assert edit.receipt["folds"]["inverted"] == 0
         np.testing.assert_array_equal(edit.part(DRIVER).positions[weights == 0], part.positions[weights == 0])
-    report = kata.review_metrics(flat, ch, **{**OPTIONS, "size": (128, 128)})
+    _, report = kata.review(flat, ch, **{**OPTIONS, "size": (128, 128)})
     assert report["views"][0]["features"]["face"]["worst"]["dz_mm"] < 0
 
 

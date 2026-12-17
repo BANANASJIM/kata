@@ -10,7 +10,7 @@ The low-level `Character.with_*` and `without_*` methods return a `Character` di
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR plus the `KATA_materials_toon` semantic channels, registered in `kata.default_standard()["materials"]`; a value outside a channel's range is kept and reported, and VRM export writes the nearest value VRM allows and lists it in the manifest) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 Start with [From pixels to edits](#from-pixels-to-edits) to trace a render back to controls and compare a candidate in the same view.
-See [Character shading](examples/shading/README.md) for the default hybrid program, eye layers, light sweeps, display effects and export comparisons.
+See [Character shading](examples/shading/README.md) for the default hybrid program, eye layers, light studies, display effects and export comparisons.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 
@@ -978,7 +978,10 @@ base = kata.annotate(kata.load("avatar.vrm")[0]).value
 edited, receipt = kata.deform(base, controls={"eye_spacing": 0.002, "eye_tilt": 4, "mouth_width": 0.1})
 print(receipt["measures"]["eye_gap"], receipt["undeclared_measures"], receipt["unclosed"])
 print(kata.face_measure(edited)["unclosed"])  # []: blinks still close
-png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=[[0, 0]])
+camera = kata.frame(base, part="head.face")
+larger = kata.deform(base, controls={"eye_size": 0.1}).value
+blink = {"name": "blink", "expressions": {"eye.blink": 1}}
+pictures = [kata.render(c, camera, pose=pose, size=(320, 320)) for pose in (None, blink) for c in (base, larger)]
 ```
 
 [Face fitting](examples/face_fit.py) is an editable recipe for upright annotated heads with open eye and mouth rims and a complete `head.face` shell. Work on the base before dressing it. From the repo root, try
@@ -1001,16 +1004,14 @@ Lengths are percentages of D, the lateral distance between eye opening bounding-
 The fit uses bounded steps from neutral. `protect` adds soft targets for unchanged sections of the base. Explicit goals take priority. Inspect achieved values even when the solver returns successfully. Override a control's range with `limits` in its native units. The head-scaled fields include `chin_width`, `chin_depth`, `nose_depth`, `lip_depth`, `eye_wrap` and `eye_open`.
 
 - Eye controls carry their side's terms in the eye's own frame (inner to outer corner, up, their cross product) and let only the eye joints follow; the other face controls move no joints. Terms whose reach overlaps, such as both eyes at the bridge of the nose, blend by weight.
-- `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure`, `face_sheet` and `face_compare` use: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
-- The bundled rig measures and draws the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. If some requested expressions lack morphs, `sheet["missing"]` lists them and `kata.face_sheet(base, **sheet["next"]["args"])` repeats the available rows. Explicit rigs keep strict checks.
+- `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure` uses: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
+- The bundled rig measures the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. Explicit rigs keep strict checks.
 - `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
-- `face_sheet` draws one row per expression and one column per set of deform controls and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
+- To compare edits and expressions, render each through one fixed camera, as above, and join `picture.color` with `np.hstack`. `picture.project(points)` gives the pixel and depth of model points. To set a reference drawing beside it, fit your own scale and shift from a few matching points.
 
 ```sh
 kata deform run base.glb edited.glb --controls=edits.json
 kata face measure edited.glb | jq .unclosed
-kata face sheet base.glb sheet.png --edits=variants.json --views='[[0,0],[30,10]]'
-kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
 ### Layered eyes
@@ -1105,13 +1106,13 @@ print(kata.expression_check(edited)["reversed"].get("shut"))
 - `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
 - Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
-- Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Use `review_overlay` for silhouettes and `review_depth` for signed depth.
+- Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Pass a reference to `review` for silhouettes and signed depth.
 
 ### Preferred measurement ranges
 
 Pass a guide to `kata.range_guide(base, guide)` or `kata.review(base, guide=guide)` for the same report under `ranges`. The CLI accepts a JSON file with `kata review ranges in.glb --guide=guide.json`. Discover local profiles with `kata.resources("range_guide")`. Without a guide the report uses pooled head anatomy and leaves uncalibrated measures unrated.
 
-`kata.review_turnaround(character, "sheet/", views=None)` (`kata review turnaround in.glb sheet/ out.png`) compares a character with a 2D turnaround: the unlabelled front, side and back PNGs and `registration.json`. It renders each view orthographically at the drawing's size, with the height between the registered sole and top rows, or through your own camera from `cameras={"side": camera}`, and returns one sheet (drawing, render, overlay in the review_overlay colours) and data: silhouette IoU, signed boundary offsets in mm (positive is the character past the drawing) per band between the registered height lines and as the largest hotspots with the parts under them, mean colour per part, and where the sheet's own views disagree. When a view of `registration.json` gives `part_masks` (sheet part name to a mask PNG, white or opaque where the part is) or `part_labels` (`{file, legend: {part: [r,g,b]}, tolerance}`, a flat-colour image; the drawing itself when `file` is left out), each part is also reviewed on its own: per view its IoU, areas, the farthest it sticks out and falls short in mm with height above the sole and lateral position, and mean colour against the drawing, and across views `parts.ranked`, worst first. Sheet parts map to character parts by glob patterns, from `body.part_map` or the `part_map` argument (default: the part path of that name and what lies under it); `part="hair"` draws only that part in the overlay tile. The background threshold, mask level, colour tolerance and the cameras are in `assets/turnaround.json`.
+`kata.review_turnaround(character, "sheet/", views=None)` (`kata review turnaround in.glb sheet/ out.png`) compares a character with a 2D turnaround: the unlabelled front, side and back PNGs and `registration.json`. It renders each view orthographically at the drawing's size, with the height between the registered sole and top rows, or through your own camera from `cameras={"side": camera}`, and returns one sheet (drawing, render, overlay in `review`'s feature colours) and data: silhouette IoU, signed boundary offsets in mm (positive is the character past the drawing) per band between the registered height lines and as the largest hotspots with the parts under them, mean colour per part, and where the sheet's own views disagree. When a view of `registration.json` gives `part_masks` (sheet part name to a mask PNG, white or opaque where the part is) or `part_labels` (`{file, legend: {part: [r,g,b]}, tolerance}`, a flat-colour image; the drawing itself when `file` is left out), each part is also reviewed on its own: per view its IoU, areas, the farthest it sticks out and falls short in mm with height above the sole and lateral position, and mean colour against the drawing, and across views `parts.ranked`, worst first. Sheet parts map to character parts by glob patterns, from `body.part_map` or the `part_map` argument (default: the part path of that name and what lies under it); `part="hair"` draws only that part in the overlay tile. The background threshold, mask level, colour tolerance and the cameras are in `assets/turnaround.json`.
 
 ```python
 guide = {
@@ -1170,7 +1171,7 @@ if "hair_edit" in hit:
 - `views` takes cameras, `[yaw, pitch]` pairs in degrees, `{"steps": 24, "pitches": [0, 30, -30, 90, -90]}` or the `review_head` sphere with both poles. `compare` visits every view. Sheets render only the requested zero-based `rows`, initially the first. Read `columns` for each panel and role. Clay, color, normal, ids, zebra and curvature show each input. Curvature visualizes screen-space normal divergence. Overlay, signed depth and nearest reference surface error show each comparison. `scale_mm` sets the depth and error color range.
 - `registration` defaults to identity. Use `"head"` for upright heads facing +Z with a measurable anatomy scale, or give each role a uniform scale and translation, e.g. `{"candidate": {"scale": 1.1, "offset": [0, 0.03, 0]}}`. The transform applies to evaluated positions in meters. For a close-up give cameras from `kata.frame`. `[yaw, pitch]` frames the selected reference, and `warnings` in the report says when another input reaches outside a view. Use `"framing": "union"` to frame them all. Freeze by saving the resolved plan as JSON.
 - `parts` isolates a union of part patterns across roles. A region's `select` matches parts or mesh regions. Optional `bounds: [min, max]` in registered meters limits pixels and source samples. The nearest point can lie outside the box on the selected destination surface. `samples` sets the area sampling budget per region and side, including hidden surfaces. Use `{"view": 0}` to sample the visible pixels of one view instead. Read counts and both directions separately. The reported tolerance comes from the subdivision fitter's feature classification of the region name or an explicit `tolerance_mm`.
-- Each view reports silhouette IoU, missing and extra pixels, absolute depth differences on all overlapping pixels and signed differences on matched layers. Positive signed depth puts the fit closer. `layers` groups part paths as in `review_depth`. Facing and jump limits appear in `pairing`. Missing observations are unknown. Deltas subtract the baseline. Worst views rank each metric separately. For depth the pixel marks the largest absolute error in that view. A missing pixel belongs to the reference. Use its character and `role="reference"` in `review_frame`.
+- Each view reports silhouette IoU, missing and extra pixels, absolute depth differences on all overlapping pixels and signed differences on matched layers. Positive signed depth puts the fit closer. `layers` maps a name to the part paths whose pixels pair with each other. Facing and jump limits appear in `pairing`. Missing observations are unknown. Deltas subtract the baseline. Worst views rank each metric separately. For depth the pixel marks the largest absolute error in that view. A missing pixel belongs to the reference. Use its character and `role="reference"` in `review_frame`.
 - `explain(sample=...)` follows the triangle anchor even under occlusion. It checks the polygon and ordered point IDs. Recompare after a topology change. `point` is registered and `bind_point` stays in model space. Inspect `steps` for replayability, sculpt weights and edited points. Use `recipe` and `revise` on a live step. Baked geometry can lack a source control.
 - To review an editable cage, put `"subdivision": {"candidate": {"head.face": 2}}` in the plan. Specify exact part paths and positive levels separately for each role. Omitted parts use their current mesh. Pass the live character to `review_frame` and `preview`. The same sampling applies to the camera, area comparison, pixels and preview. The receipt distinguishes input and evaluated fingerprints.
 - On a subdivided hit, `hit["cage"]` contains the parent polygon, face ID and descending control weights, including shared points at UV seams. The top-level IDs and triangle still refer to the evaluated view. Use `kata.address(character, path, anchor, level=2)` for a triangle on that view. Recompare after changing level. Apply edits to the cage.
@@ -1265,7 +1266,7 @@ tucked = kata.sculpt(held, path, "tuck", {"grab": [0, 0.002, -0.001]}, spot)
 edited = kata.sculpt(tucked, path, "blend", {"smooth": {"strength": 0.25, "iterations": 2}}, spot)
 print(kata.sculpt_layers(edited, path), edited.receipt["folds"])
 softer = kata.sculpt(edited, path, "tuck", scale=0.5)
-comparison, report = kata.review_depth(softer, base, camera=[0, 0])
+comparison, report = kata.review(softer, base, views=[[0, 0]])
 softer.save("detail.glb")
 ```
 
@@ -1335,19 +1336,18 @@ The [local VRoid gate](tests/data/deform-gate.json) reports increases between sk
 
 ## Anatomy
 
-`kata.anatomy(character)` measures the unskinned `head.face` surface after annotation. If that exact part is absent, it reads its descendants. Use `parts=[...]` to select specific surfaces. Use it to check an import and review the overlay before keeping the surface anchors. E is the vertical distance in the head frame from the chin bottom to the line through both eye openings. The report gives the world origin and left, up and forward axes, plus each anchor's part, triangle, barycentric coordinates, world position and coordinates in E.
+`kata.anatomy(character)` measures the unskinned `head.face` surface after annotation. If that exact part is absent, it reads its descendants. Use `parts=[...]` to select specific surfaces. Use it to check an import and look at the points on the model before keeping the surface anchors. E is the vertical distance in the head frame from the chin bottom to the line through both eye openings. The report gives the world origin and left, up and forward axes, plus each anchor's part, triangle, barycentric coordinates, world position and coordinates in E.
 
 - Start with an upright head facing +Z. For a head facing −Z use `hints={"turn": True}`. Supply a known pitch about +X in degrees with `hints={"pitch": 10}`. The eye line sets the lateral axis. Eye corners, chin and nose check the orientation. These checks cannot distinguish every small tilt from differences in face shape.
 - The character’s mapping supplies weighted morphs for each part. Eye checks use `eye.blink` and the per-eye blink and wink controls. Mouth checks use `mouth.aa`, `mouth.oh` and `mouth.open`. On imports without expression bindings, the extractor can check raw morphs.
 - Detection uses closed rims mirrored about the selected surface centre. The largest pair with independent closing evidence wins. Separate winks work. `scale.eye_confidence` describes the pair, while `scale.confidence` also accounts for the chin. A geometric chin limits confidence in E.
 - To annotate a closed face, use `hints={"eyes": {"L": "eye.L", "R": "eye.R"}, "mouth": "mouth", "chin": "chin.bottom"}`. Each outline can be a list of landmark names in traversal order or a prefix for sorted, zero-padded names. For separate `.upper.*` and `.lower.*` rows, start both at the same corner. The optional `blink` and `open` hints select a Kata expression or a source morph.
 - Missing evidence gives `{"unknown": reason}`. Horizontal widths need depth cuts on both sides. The rules, windows and pooled bands from 57 characters are in `kata.default_standard()["anatomy"]`, also available as `kata.anatomy_standard()`. The bands describe the sample. They do not determine confidence.
-- `kata.anatomy_overlay(character, report)` draws closed openings and the midline profile. Inspect the front contours from the front and each cheek silhouette from its matching 45° view. The default sheet includes both angles.
+- To see the points on the model, render it in its rest pose and draw over the picture. `kata.render(character, camera).project(points)` turns the `position` of landmarks and curve points into pixels and depth. Join the last point of a curve to the first where it is `closed`. Check front contours from the front and each cheek line from its matching 45° view.
 
 ```sh
 kata anatomy extract head.glb --parts='["head.face"]' > report.json
 jq '.metrics["head.cheek_bow"]' report.json
-kata anatomy overlay head.glb overlay.png --report=report.json
 ```
 
 License: GPL-3.0-or-later.
