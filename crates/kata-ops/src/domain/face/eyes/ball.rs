@@ -20,6 +20,9 @@ impl Eye<'_> {
     }
 
     pub fn pivot(&self) -> DVec3 {
+        if let Some(a) = &self.d.anatomy {
+            return DVec3::from(a.pivot) + DVec3::Z * self.surface(DVec2::ZERO);
+        }
         let at = self.at();
         let z = self.surface(at) - self.d.ball_depth * self.o.spacing / self.o.width;
         let pole = self.iris(DVec2::ZERO);
@@ -28,7 +31,7 @@ impl Eye<'_> {
 
     pub fn valid_pivot(&self) -> bool {
         let z = self.pivot().z;
-        self.iris(DVec2::ZERO).z > z && self.rim().iter().all(|p| p.z > z)
+        self.iris(DVec2::ZERO).z > z && (self.d.anatomy.is_some() || self.rim().iter().all(|p| p.z > z))
     }
 
     fn axes(&self) -> DVec2 {
@@ -36,7 +39,10 @@ impl Eye<'_> {
     }
 
     pub fn sag(&self, offset: DVec2) -> f64 {
-        let depth = self.d.ball_depth * self.o.spacing / self.o.width - self.d.iris_depth;
+        let mut depth = self.d.ball_depth * self.o.spacing / self.o.width;
+        if self.d.anatomy.is_none() {
+            depth -= self.d.iris_depth;
+        }
         depth
             * (1.
                 - (1. - offset.length_squared() * (self.d.ball_flatten / depth).powi(2))
@@ -46,8 +52,11 @@ impl Eye<'_> {
 
     fn globe(&self, offset: DVec2) -> DVec3 {
         let d = self.d;
-        (self.at() + offset)
-            .extend(self.surface(self.at()) - d.iris_depth + offset.dot(self.slope) * d.iris_wrap - self.sag(offset))
+        let tilt = d.anatomy.as_ref().map_or_else(
+            || offset.dot(self.slope) * d.iris_wrap,
+            |a| offset.dot(a.iris_slope.into()),
+        );
+        (self.at() + offset).extend(self.surface(self.at()) - d.iris_depth + tilt - self.sag(offset))
     }
 
     fn iris(&self, p: DVec2) -> DVec3 {
@@ -99,6 +108,9 @@ impl Eye<'_> {
     }
 
     pub fn sclera(&self) -> Patch {
+        if self.d.anatomy.is_some() {
+            return self.cup();
+        }
         let s = &self.t.socket;
         let n = self.t.disk.iris[0];
         let mut xyz = Vec::new();

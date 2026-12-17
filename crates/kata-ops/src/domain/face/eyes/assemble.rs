@@ -76,16 +76,21 @@ impl Face<'_> {
     }
 }
 
-// In a vertical section the normal to the flattened globe is proportional to (flatten² y, z).
-struct Lash {
-    pivot: DVec3,
-    curvature: f64,
+enum Lash {
+    Cap { center_y: f64, radius: f64 },
+    Globe { pivot: DVec3, curvature: f64 },
 }
 
 impl Lash {
+    fn pitch(&self, p: DVec3) -> f64 {
+        match *self {
+            Self::Cap { center_y, radius } => (p.y - center_y).atan2(radius),
+            Self::Globe { pivot, curvature } => ((p.y - pivot.y) * curvature).atan2(p.z - pivot.z),
+        }
+    }
+
     fn sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
-        let pitch = |p: DVec3| ((p.y - self.pivot.y) * self.curvature).atan2(p.z - self.pivot.z);
-        DQuat::from_rotation_x(pitch(root) - pitch(root + delta)) * offset - offset
+        DQuat::from_rotation_x(self.pitch(root) - self.pitch(root + delta)) * offset - offset
     }
 }
 
@@ -109,9 +114,17 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
     let source = Face(face);
     for Layer { eye, joint, patches } in eyes {
         let side = eye.o.side;
-        let lash = (role == "lashes").then(|| Lash {
-            pivot: eye.world_pivot(),
-            curvature: eye.d.ball_flatten.powi(2),
+        let lash = (role == "lashes").then(|| {
+            eye.d.anatomy.as_ref().map_or_else(
+                || Lash::Globe {
+                    pivot: eye.world_pivot(),
+                    curvature: eye.d.ball_flatten.powi(2),
+                },
+                |a| Lash::Cap {
+                    center_y: eye.center.y,
+                    radius: a.lid_radius * eye.o.width,
+                },
+            )
         });
         let first = count(indices.len())?;
         if moving && role != "sclera" {

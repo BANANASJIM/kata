@@ -1015,11 +1015,22 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 ### Layered eyes
 
-To start from a complete example, run `pixi run python -m examples.eyes eyes.glb`. The [script](examples/eyes.py) builds the stock head with the socket and optics groups and draws the two lids with ordinary `layer_bind` strips. In [the design](examples/eyes.json), change the opening, pigment or strokes independently. Each stroke row gives a fraction along the lid landmarks from nose to temple and three offsets in millimetres (out, up, forward). The strips inherit the face morphs and follow revisions to the rim.
+To start from a complete example, run `pixi run python -m examples.eyes eyes.glb`. The [script](examples/eyes.py) builds the stock head with the socket and optics groups. Edit the opening, pigment and strokes independently in [the design](examples/eyes.json). Each stroke is a separate `layer_bind` strip. Its rows give a fraction along the lid landmarks from nose to temple and three offsets in millimetres (out, up, forward). The strips follow revisions to the rim. The strokes in `blink_strokes` also turn by `blink_degrees` at the middle of the lid, tapering to zero at the corners. Delete a stroke, add another or replace it with your own geometry.
+
+The example opts into `design["anatomy"]`. The lids ride a parabolic surface while the iris moves in front of a separate white cup. Use the example design as the `prior` for `eye_fit` to keep this construction when tracing another eye. On a built head, revise the shared design with e.g. `head = kata.eye_rig(head, design={"anatomy": {"iris_slope": [0.1, 0]}})`.
+
+| Value | Effect in the example |
+| --- | --- |
+| `anatomy.lid_radius` | Radius of curvature at the centre in opening widths. A larger radius flattens the arc. Explicit rim depths take precedence at rest. |
+| `sclera_depth` | Distance back from the fitted rim plane to the centre of the white in opening widths. Its edge stays attached to the lid. |
+| `anatomy.iris_slope` | Change in forward depth per unit outward and upward. A negative first value sets the temple edge farther back. This tilts the iris, pupil, cornea and glints together and preserves the front drawing. |
+| `anatomy.pivot` | Eye joint position in opening widths (out, up, forward) from the opening box centre projected along Z onto the fitted rim plane. Place it behind the iris. |
 
 The front iris disk uses UV centre (0.5, 0.5) and radius 0.48. U runs to picture right on both eyes and V runs down. Leave the padding light. The example uses one image for both eyes. Swap it after reloading with `head = head.with_image("iris", Path("new.png").read_bytes(), "image/png")`. The separate pupil and highlights stay in place. Use `eye_gaze` to combine a blink and a vertical turn so lid tracking fades as the eyes close.
 
-After changing the eye shape, render both side glances from the front and at an angle. Check the skin beyond the outer corners at the widest turns you intend to use. If the iris or sclera pokes through, try a smaller `ball_depth` with `head = kata.eye_rig(head, design={"ball_depth": depth})`. This sets the pivot depth as a fraction of eye centre spacing. A shallower pivot shortens pupil travel for the same rotation. Saved rigs keep their recorded depth until revised.
+After changing the eye shape, check both eyes from the front and at an angle while looking in each direction and blinking. If the iris pokes through the skin, increase `iris_depth` or bring the pivot closer to the iris to shorten its travel. Check that the white still clears the iris. With `anatomy`, `ball_depth` controls optical curvature and `iris_slope` replaces `iris_wrap`.
+
+Designs without `anatomy` keep the original moving iris–sclera seam. There, `ball_depth` also sets pivot depth as a fraction of eye centre spacing. Set `anatomy` to `None` on the shared rig to return to that construction.
 
 Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and keeps hand edits.
 

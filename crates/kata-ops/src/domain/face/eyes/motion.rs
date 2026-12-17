@@ -1,5 +1,5 @@
 use super::{
-    data::{Data, Design},
+    data::{Anatomy, Data, Design},
     frame::Eye,
     opening::Opening,
 };
@@ -16,6 +16,17 @@ struct Influence {
     b: usize,
     t: f64,
     weight: f64,
+}
+
+impl Anatomy {
+    pub fn sag(&self, xy: glam::DVec2) -> f64 {
+        xy.length_squared() / (2. * self.lid_radius)
+    }
+
+    fn vertical(&self, p: DVec3, dy: f64) -> DVec3 {
+        let dz = self.sag(p.truncate()) - self.sag((p + DVec3::Y * dy).truncate());
+        DVec3::new(0., dy, dz)
+    }
 }
 
 impl Eye<'_> {
@@ -86,7 +97,12 @@ impl Eye<'_> {
                     ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * self.d.ball_flatten / (2. * (p.z - pivot.z))
                 };
                 let top = if upper { p } else { q };
-                close.z = top.z + sweep(top, close.y);
+                if let Some(a) = &self.d.anatomy {
+                    // On a parabolic cap, the height above the chord depends only on its span.
+                    close.z += a.sag((q - p).truncate()) * motion.closure * (1. - motion.closure);
+                } else {
+                    close.z = top.z + sweep(top, close.y);
+                }
                 let mut add = |name: &str, delta: DVec3| {
                     offsets
                         .entry(name.to_owned())
@@ -94,16 +110,33 @@ impl Eye<'_> {
                 };
                 add("eye.blink", close - p);
                 add(&format!("eye.blink.{}", self.o.side), close - p);
-                let (control, lift) = if upper {
-                    ("eye.blink_arc", self.d.blink_arc)
-                } else {
-                    ("eye.lower_lift", self.d.lower_lift)
-                };
-                add(control, DVec3::Y * lift * taper.powi(2));
+                let height = taper.powi(2);
+                let arc = if upper { self.d.blink_arc * height } else { 0. };
+                if let Some(a) = &self.d.anatomy {
+                    // eye_gaze weights this correction by 4b(1-b), peaking at half closure.
+                    let mid = p.lerp(close, 0.5);
+                    let rise = a.sag((mid - p).truncate());
+                    add("eye.blink_arc", a.vertical(mid, arc) + DVec3::Z * rise);
+                } else if upper {
+                    add("eye.blink_arc", DVec3::Y * arc);
+                }
+                if !upper {
+                    let lift = self.d.lower_lift * height;
+                    add(
+                        "eye.lower_lift",
+                        self.d.anatomy.as_ref().map_or(DVec3::Y * lift, |a| a.vertical(p, lift)),
+                    );
+                }
                 for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
                     let angle = sign * gain * motion.pitch.to_radians() * taper;
-                    let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
-                    add(name, DVec3::new(0., dy, sweep(p, p.y + dy)));
+                    let delta = self.d.anatomy.as_ref().map_or_else(
+                        || {
+                            let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
+                            DVec3::new(0., dy, sweep(p, p.y + dy))
+                        },
+                        |a| a.vertical(p, angle.sin()),
+                    );
+                    add(name, delta);
                 }
             }
         }
@@ -155,7 +188,11 @@ pub(super) fn fit(
     for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
         let eye = Eye::new(&positions, &[], o, d, data);
         if !eye.valid_pivot() {
-            return Err(crate::input("ball_depth must place the pivot behind the iris and lids"));
+            return Err(crate::input(if d.anatomy.is_some() {
+                "anatomy.pivot must be behind the iris"
+            } else {
+                "ball_depth must place the pivot behind the iris and lids"
+            }));
         }
         for id in o.ring() {
             pinned[id] = true;
@@ -242,7 +279,12 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
             .map(|(i, p)| {
                 let center = mesh.positions[if i < n / 2 { 0 } else { n / 2 }];
                 let v = DVec3::from(center.map(f64::from)) - DVec3::from(p.map(f64::from));
-                v.truncate().extend(0.) * (1. - data.motion.pupil_small)
+                let toward_center = if eyes[0].d.anatomy.is_some() {
+                    v
+                } else {
+                    v.truncate().extend(0.)
+                };
+                toward_center * (1. - data.motion.pupil_small)
             })
             .collect();
         mesh.morphs.push(("eye.pupil_small".into(), morph(delta)));

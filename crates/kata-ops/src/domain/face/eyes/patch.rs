@@ -66,9 +66,13 @@ pub(super) fn disk(steps: usize, rings: usize) -> (Vec<DVec2>, Vec<[u32; 3]>) {
     let points = std::iter::once(DVec2::ZERO)
         .chain((1..=rings).flat_map(|k| (0..steps).map(move |i| rim(i) * (k as f64 / rings as f64))))
         .collect();
+    (points, disk_triangles(steps, rings))
+}
+
+pub(super) fn disk_triangles(steps: usize, rings: usize) -> Vec<[u32; 3]> {
     let fan = (0..steps).map(|i| [0, index(i + 1), index((i + 1) % steps + 1)]);
     let outer = strip(rings, steps, true)
         .into_iter()
         .map(|[a, b, c]| [c + 1, b + 1, a + 1]);
-    (points, fan.chain(outer).collect())
+    fan.chain(outer).collect()
 }

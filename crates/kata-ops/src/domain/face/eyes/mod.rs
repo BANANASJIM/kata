@@ -51,7 +51,9 @@ const DESIGN: kata_model::Param = param(
     "Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
-    holds matching upper and lower depths back from the inner corner. Glints use iris radii.",
+    holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
+    Optional anatomy sets lid_radius, iris_slope [dz/out, dz/up] and pivot [out, up, forward] about the \
+    opening center on the fitted rim plane. The sclera then sits sclera_depth behind that plane.",
 )
 .of(Ty::Object("EyeDesign"))
 .defaults(design_defaults)
@@ -243,12 +245,13 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
     });
     let mut made = Vec::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
+        let moving = frames[0].moving(role);
         let eyes = frames
             .iter()
             .zip(&built)
             .map(|(eye, layers)| {
                 let side = eye.o.side;
-                let name = if data.moving.contains(role) {
+                let name = if moving {
                     format!("{}{side}", data.joints.moving)
                 } else {
                     data.joints.fixed.clone()
@@ -261,10 +264,10 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
             })
             .collect::<Result<Vec<_>, Error>>()?;
         let name = format!("eyes.{role}");
-        let mut mesh = assemble::part(face, role, data.moving.contains(role), &eyes, &name)?;
+        let mut mesh = assemble::part(face, role, moving, &eyes, &name)?;
         let path: SemanticPath = parse(&format!("{prefix}.{role}"))?;
         let mut params = resolved.clone();
-        if data.moving.contains(role) {
+        if moving {
             motion::optics(&mut mesh, role, &frames, joint(tree, &data.joints.fixed)?);
         }
         params["design"] = overrides.clone();

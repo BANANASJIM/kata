@@ -135,11 +135,20 @@ impl Eye<'_> {
         let b = points[ids.len() - 1];
         let depth = d.corner_recess * self.o.spacing / self.o.width;
         let chord = b.truncate() - a.truncate();
-        let sag = |p: DVec3| self.sag(p.truncate() - glam::DVec2::new(d.iris_out, d.iris_up));
+        let sag = |p: DVec3| {
+            d.anatomy.as_ref().map_or_else(
+                || self.sag(p.truncate() - glam::DVec2::new(d.iris_out, d.iris_up)),
+                |shape| shape.sag(p.truncate()),
+            )
+        };
         let slope = sag(b) - sag(a) - depth;
         let pole = a.z + sag(a) - d.socket_depth;
         for (p, &s) in points.iter_mut().zip(&t) {
-            let along = (p.truncate() - a.truncate()).dot(chord) / chord.length_squared();
+            let along = if d.anatomy.is_some() {
+                (p.x - a.x) / chord.x
+            } else {
+                (p.truncate() - a.truncate()).dot(chord) / chord.length_squared()
+            };
             p.z = pole + slope * along - sag(*p);
             if upper {
                 p.z += d.lid_overhang * (s * std::f64::consts::PI).sin();

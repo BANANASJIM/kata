@@ -177,7 +177,17 @@ pub(super) struct Follow {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Anatomy {
+    pub lid_radius: f64,
+    pub iris_slope: [f64; 2],
+    pub pivot: [f64; 3],
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Design {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anatomy: Option<Anatomy>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
     pub corner_recess: f64,
@@ -229,6 +239,9 @@ impl Data {
         if let Some(contour) = &design.contour {
             contour.validate()?;
         }
+        if design.anatomy.as_ref().is_some_and(|a| a.lid_radius <= 0.) {
+            return Err(input("anatomy.lid_radius must be positive"));
+        }
         if design.toe_out.abs() >= 90. {
             return Err(input("toe_out must be between -90 and 90 degrees"));
         }
@@ -246,7 +259,7 @@ impl Data {
             .as_object()
             .expect("bundled design")
             .iter()
-            .filter(|(name, _)| !matches!(name.as_str(), "glints" | "contour" | "lid_follow"));
+            .filter(|(name, _)| !matches!(name.as_str(), "glints" | "contour" | "lid_follow" | "anatomy"));
         for (name, value) in numbers {
             let number = value.as_f64().filter(|n| n.is_finite());
             if number.is_none_or(|n| n <= 0. && self.positive.contains(name)) {

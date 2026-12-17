@@ -1,0 +1,111 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from examples import eyes
+
+import kata
+from tests.synthetic import face
+
+FACE = "head.face"
+ANATOMY = {"lid_radius": 1.2, "iris_slope": [-0.2, 0.04], "pivot": [-0.04, 0.02, -0.72]}
+
+
+def test_iris_tilt_changes_only_optical_depth_and_mirrors_toward_the_temples() -> None:
+    base = kata.eye_layers(face(), design={"anatomy": ANATOMY})
+    tilted = kata.eye_rig(base, design={"anatomy": {"iris_slope": [0.1, -0.06]}})
+    np.testing.assert_array_equal(kata.world_matrices(base), kata.world_matrices(tilted))
+    for name in [FACE, "eye.lid", "eye.lashes", "eye.sclera"]:
+        np.testing.assert_array_equal(base.part(name).positions, tilted.part(name).positions)
+    for name in ["eye.iris", "eye.cornea", "eye.pupil", "eye.highlight"]:
+        a, b = (c.part(name).positions for c in (base, tilted))
+        np.testing.assert_array_equal(a[:, :2], b[:, :2])
+        center = base.part("eye.iris").positions[0]
+        expected = 0.3 * (np.abs(a[:, 0]) - center[0]) - 0.1 * (a[:, 1] - center[1])
+        np.testing.assert_allclose(b[:, 2] - a[:, 2], expected, atol=1e-7)
+
+
+def test_depth_and_pivot_are_independent_through_blink_and_gaze() -> None:
+    base = kata.eye_layers(face(), design={"anatomy": ANATOMY})
+    recessed = kata.eye_rig(base, design={"sclera_depth": 0.4})
+    pivot = kata.eye_rig(base, design={"anatomy": {"pivot": [0, 0, -0.5]}})
+    np.testing.assert_array_equal(kata.world_matrices(base), kata.world_matrices(recessed))
+    assert not np.allclose(kata.world_matrices(base), kata.world_matrices(pivot))
+    for name in base.parts():
+        np.testing.assert_array_equal(base.part(name).positions, pivot.part(name).positions)
+    gaze = kata.eye_gaze(base, yaw=15, pitch=-9, blink=0.5)
+    a, b, c = [kata.evaluate(kata.pose(model, gaze)) for model in (base, recessed, pivot)]
+    for name in a:
+        if name == "eye.sclera":
+            assert b[name][0, 2] < a[name][0, 2]
+        else:
+            np.testing.assert_allclose(a[name], b[name], atol=1e-7)
+    for name in [FACE, "eye.lid", "eye.lashes", "eye.sclera"]:
+        np.testing.assert_allclose(a[name], c[name], atol=1e-7)
+    assert not np.allclose(a["eye.iris"], c["eye.iris"])
+
+
+def test_example_replays_with_attached_margins_and_a_turning_lash(tmp_path: Path) -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    path = tmp_path / "eyes.glb"
+    eyes.build(style).save(path)
+    saved, _ = kata.load(path)
+    built = kata.eye_rig(saved, design={"anatomy": {"lid_radius": 1.1}})
+    assert built.receipt["orphans"] == 0
+    assert saved.images == built.images
+    assert not np.allclose(saved.part("eye.lid").positions, built.part("eye.lid").positions)
+    half = kata.evaluate(kata.pose(built, {"name": "half", "expressions": {"eye.half": 1}}))
+    mixed = kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=0.5)))
+    closed = kata.evaluate(kata.pose(built, kata.eye_gaze(built, yaw=15, blink=1)))
+    for name in half:
+        np.testing.assert_allclose(half[name], mixed[name], atol=1e-7)
+    for pose in (mixed, closed):
+        margin = pose["eye.lid"].reshape(2, 3, -1, 3)[:, -1]
+        cup = pose["eye.sclera"].reshape(2, -1, 3)
+        np.testing.assert_allclose(margin, cup[:, -margin.shape[1] :][:, ::-1], atol=1e-7)
+    for side in "LR":
+        name = f"eye.{side}.lashes"
+        edge, root = np.split(built.part(name).positions, 2)
+        tip, base = np.split(closed[name], 2)
+        assert not np.allclose(tip - base, edge - root)
+        np.testing.assert_allclose(np.linalg.norm(tip - base, axis=1), np.linalg.norm(edge - root, axis=1), atol=1e-7)
+
+
+def test_profile_trace_takes_precedence_over_the_lid_cap() -> None:
+    profile = {"width_px": 100, "rim_px": {"upper": [10, 5, 32], "lower": [10, 12, 32]}}
+    fit = kata.eye_fit(
+        [(0, 50), (50, 20), (100, 45)],
+        [(0, 50), (50, 75), (100, 45)],
+        profile=profile,
+        prior={"anatomy": ANATOMY},
+    )
+    design = fit["design"]
+    assert design["anatomy"] == ANATOMY
+    built = kata.eye_layers(face(), design=design)
+    original = kata.eye_layers(face(), design={**design, "anatomy": None})
+    np.testing.assert_array_equal(built.part(FACE).positions, original.part(FACE).positions)
+    assert "anatomy" not in original.receipt["resolved"]["design"]
+
+
+@pytest.mark.parametrize(("name", "value"), [("lid_radius", 0), ("pivot", [0, 0, 1])])
+def test_invalid_support_names_the_field(name: str, value: object) -> None:
+    with pytest.raises(ValueError, match=name):
+        kata.eye_rig(face(), design={"anatomy": {**ANATOMY, name: value}})
+
+
+def test_lids_share_a_curved_path_to_the_closed_seam() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    radius = 1.25
+    design = {"anatomy": {**ANATOMY, "lid_radius": radius}, "blink_arc": 0.0}
+    built = kata.eye_layers(head, design=design)
+    start, half, end = [
+        kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=b)))["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
+        for b in (0, 0.5, 1)
+    ]
+    corner = end.shape[1] // 2
+    np.testing.assert_allclose(end[:, 1:corner], end[:, :corner:-1], atol=1e-7)
+    width = np.ptp(start[:, :, 0], axis=1)
+    span = np.linalg.norm((end - start)[:, :, :2], axis=2)
+    rise = half[:, :, 2] - (start + end)[:, :, 2] / 2
+    np.testing.assert_allclose(rise, span**2 / (8 * radius * width[:, None]), atol=1e-7)
