@@ -186,7 +186,7 @@ impl Receipt {
         let count = folds.inverted + folds.collapsed;
         if count > 0 {
             self.warnings.push(format!(
-                "{} inverted, {} collapsed triangles on {}; folds.faces lists them",
+                "{} inverted, {} collapsed triangles on {}. See folds.faces and folds.kinds in matching order",
                 folds.inverted,
                 folds.collapsed,
                 folds
@@ -196,6 +196,13 @@ impl Receipt {
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
+            if folds.inverted > 0 {
+                self.warnings.push(
+                    "Inverted means the normal turned more than 90 degrees from its reference. \
+                     Turning the whole part can also cause this."
+                        .into(),
+                );
+            }
         }
         self.extras.insert("folds".into(), json!(folds));
     }
