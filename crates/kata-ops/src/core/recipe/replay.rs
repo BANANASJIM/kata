@@ -4,7 +4,7 @@ pub(crate) mod shared;
 mod status;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
-pub(crate) use status::{available, missing_input, reason, retention};
+pub(crate) use status::{available, reason, retention};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -518,9 +518,6 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     let steps = &mesh.recipe;
     if index >= steps.len() {
         return Ok(mesh.clone());
-    }
-    if let Some(why) = missing_input(mesh, index) {
-        return Err(input(format!("{}: {why}", label(path, steps, index))));
     }
     if let Some(before) = &steps[index].before {
         return Ok(with_steps(before, &steps[..index]));

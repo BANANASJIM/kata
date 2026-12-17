@@ -9,7 +9,7 @@ import kata
 from tests.synthetic import triangle
 
 SKIN = "body.skin"
-RETIRED = ("param_generate", "param_fit", "param_tune", "eyes.build", "attach", "follow")
+RETIRED = ("param_generate", "param_fit", "param_tune", "eyes.build", "attach", "follow", "body", "body_surface")
 
 
 def saved(op: str, file: Path) -> None:

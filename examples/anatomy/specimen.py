@@ -1,4 +1,4 @@
-"""Build a small, capped material domain from the original Kata section cage."""
+"""Build a small, capped material domain from a quad cage of the left torso and upper arm."""
 
 import json
 from itertools import combinations
@@ -10,9 +10,10 @@ from meshpy import tet
 from scipy.spatial import ConvexHull
 
 import kata
-from kata import Part, body
+from kata import Part
 
 DATA = json.loads(Path(__file__).with_name("shoulder.json").read_text())
+CAGE = json.loads(Path(__file__).with_name("cage.json").read_text())
 MM = 1000
 
 
@@ -33,21 +34,17 @@ class Domain(NamedTuple):
 
 
 def surface(cut: int) -> tuple[Array, Array, list[str], Array, Array, Array]:
-    construction = body.build(body.Form())
-    head = construction.joints["upper_arm.L"]
+    head = np.array(CAGE["head"])
     origin = head * [0, 1, 1]
-    axis = construction.joints["forearm.L"] - head
+    axis = np.array(CAGE["elbow"]) - head
     axis /= np.linalg.norm(axis)
-    names = construction.names
+    points = [(f"{row}.{i}", p) for row, ring in CAGE["rows_mm"].items() for i, p in enumerate(ring)]
     selected = {
-        i: name
-        for i, name in enumerate(names)
-        if (name.startswith("torso.") and int(name.split(".")[1]) >= cut)
-        or (name.startswith("arm.") and int(name.split(".")[1]) <= DATA["elbow_cut"])
+        i: name for i, (name, _) in enumerate(points) if name.startswith("arm.") or int(name.split(".")[1]) >= cut
     }
     lookup = {key: i for i, key in enumerate(selected)}
-    quads = np.array([[lookup[i] for i in f] for f in construction.faces if selected.keys() >= set(f)])
-    xyz = np.array(construction.xyz)[list(selected)] - origin
+    quads = np.array([[lookup[i] for i in f] for f in CAGE["quads"] if selected.keys() >= set(f)])
+    xyz = np.array([points[i][1] for i in selected]) - origin
     return xyz, quads, list(selected.values()), head - origin, axis, origin
 
 
@@ -61,7 +58,7 @@ def caps(points: Array, names: list[str], cut: int) -> tuple[list[Array], list[l
 
     waist = ring(f"torso.{cut}")
     neck = ring(next(n for n in reversed(names) if n.startswith("torso.")).rsplit(".", 1)[0])
-    elbow = ring(f"arm.{DATA['elbow_cut']}")
+    elbow = ring(next(n for n in reversed(names) if n.startswith("arm.")).rsplit(".", 1)[0])
     mid = np.where(points[:, 0] == 0)[0].tolist()
     faces: list[list[int]] = []
     centers: list[Array] = []

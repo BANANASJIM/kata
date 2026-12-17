@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 import kata
-from kata import body
 from tests.helpers import BONES, META, humanoid, unchanged
 
 
@@ -21,6 +20,23 @@ def typed() -> kata.Part:
                 "uv_corner": {"values": [[0.1, 0.2]] * 4, "level": "corner", "carry": "linear_in_island"},
             }
         )
+    )
+
+
+def quads() -> kata.Part:
+    """Two quads with stable IDs, skin weights and columns on points and polygons."""
+    return kata.Part(
+        [[x, y, 0.0] for y in (0.0, 1.0) for x in (0.0, 1.0, 2.0)],
+        [[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4]],
+        polygon_sizes=[4, 4],
+        point_ids=np.arange(10, 16),
+        joints=[[0, 0, 0, 0]] * 6,
+        weights=[[1.0, 0.0, 0.0, 0.0]] * 6,
+        regions={"left": [0, 1]},
+        attributes={
+            "chart": {"values": np.arange(24.0).reshape(6, 4), "level": "point", "carry": "linear"},
+            "module": {"values": np.array([[1], [2]], np.int32), "level": "face", "carry": "majority"},
+        },
     )
 
 
@@ -51,7 +67,9 @@ def test_attributes_keep_level_carry_and_type_through_a_native_save(tmp_path: Pa
 
 
 def test_reading_and_replacing_attributes_is_lossless() -> None:
-    for ch, path in [(humanoid().with_part("head.face", typed()), "head.face"), (body.generate(level=0), "body.skin")]:
+    for source in (typed(), quads()):
+        path = "head.face"
+        ch = humanoid().with_part(path, source)
         part = ch.part(path)
         rows = part.attributes
         direct = part.replace(attributes=rows)
