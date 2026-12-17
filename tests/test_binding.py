@@ -196,3 +196,11 @@ def test_nearest_projects_onto_a_segment_and_area_pass_corrects_an_inversion() -
         "contact": {DRIVER: [[0, 1]]},
         "turn": {DRIVER: [[0, 0.5]]},
     }
+
+
+def test_mix_replacing_a_strip_response_reports_the_lost_binding() -> None:
+    model = kata.layer_bind(face(), INK, liner())
+    profile = {"iterations": 1, "mixes": {"spark": {"eye.blink": 0.5}}}
+    result = kata.expression_bind(model, DRIVER, profile)
+    assert result.receipt["losses"]
+    assert any(b["part"] == INK and b["morph"] == "response.spark" for b in result.receipt["replaced"])

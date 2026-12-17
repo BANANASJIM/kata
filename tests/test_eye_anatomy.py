@@ -241,7 +241,11 @@ def test_a_custom_wink_folds_the_wall_only_on_the_moving_side() -> None:
     blink = face_part.morphs["eye.blink.L"].positions.copy()
     blink[face_part.positions[:, 0] > 0, 1] += 0.001
     changed = face_part.replace(morphs={**face_part.morphs, "smile": kata.Morph(blink)})
-    wall = kata.eye_layers(head.with_part(FACE, changed), groups=["socket"]).part("eye.lid")
+    rebuilt = kata.eye_layers(head.with_part(FACE, changed), groups=["socket"])
+    strokes = rebuilt.part("eye.L.lashes")
+    assert strokes.material == head.part("eye.L.lashes").material
+    assert np.max(np.abs(strokes.morphs["smile"].positions)) > 0.001
+    wall = rebuilt.part("eye.lid")
     rest = wall.positions.reshape(2, 3, -1, 3)
     smile = (wall.positions + wall.morphs["smile"].positions).reshape(rest.shape)
     np.testing.assert_allclose(smile[1], rest[1], atol=1e-7)
@@ -338,8 +342,15 @@ def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(con
     )
     head = kata.head_surface(kata.Character(), FACE)
     built = kata.eye_layers(head, design=fit["design"])
-    for name in ("corner_recess", "lid_overhang", "corner_forward", "lid_pitch"):
-        assert any(name in w for w in built.receipt["warnings"])
+    assert not any("lid_pitch" in w for w in built.receipt["warnings"])
+    assert set(built.receipt["traced_depth_overrides"]) == {
+        "corner_recess",
+        "lid_overhang",
+        "anatomy.corner_forward",
+        "anatomy.lid_pitch",
+    }
+    changed = kata.eye_rig(built, design={"corner_recess": 0.3, "anatomy": {"lid_pitch": 9}})
+    assert any("corner_recess" in w and "lid_pitch" in w for w in changed.receipt["warnings"])
     if controls:
         built = kata.revise(built, FACE, "head_surface#0", {"design": {"controls": controls}})
     for yaw, pitch, blink in [(15, 12, 0.5), (15, 12, 0.8), (-15, 15, 0.3), (15, -15, 1)]:
@@ -364,7 +375,7 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radi
     head = kata.head_surface(kata.Character(), FACE)
     design["anatomy"]["lid_radius"] = radius
     built = kata.eye_layers(head, design=design)
-    assert any("corner_forward" in warning for warning in built.receipt["warnings"])
+    assert "anatomy.corner_forward" in built.receipt["traced_depth_overrides"]
     original = kata.eye_layers(head, design={**design, "anatomy": None})
     np.testing.assert_array_equal(built.part(FACE).positions, original.part(FACE).positions)
     pivots = kata.world_matrices(built)[1:, :3, 3]

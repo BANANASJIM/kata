@@ -188,7 +188,8 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 
 
 def test_a_blink_is_measured_before_brows_are_built() -> None:
-    eyes = kata.eye_layers(kata.head_surface(kata.Character(), RIG["part"]))
+    base = kata.head_surface(kata.Character(), RIG["part"])
+    eyes = kata.eye_layers(base, groups=["socket", "optics", "ink"])
     report = kata.face_measure(eyes)
     assert report["missing_features"] == ["brow.L", "brow.R"]
     assert report["missing_parts"] == ["brow"]
@@ -197,6 +198,10 @@ def test_a_blink_is_measured_before_brows_are_built() -> None:
     assert opening["eye.blink"] < opening["neutral"]
     with pytest.raises(kata.KataError, match="brow"):
         kata.face_measure(eyes, rig=RIG)
+    for complete in (kata.eye_layers(base), kata.eye_layers(eyes, groups=["brows"])):
+        measured = kata.face_measure(complete, rig=RIG)
+        assert measured["missing_features"] == []
+        assert measured["missing_parts"] == []
 
 
 def test_only_features_and_spans_dependent_on_a_missing_landmark_chain_are_left_out(base: kata.Character) -> None:

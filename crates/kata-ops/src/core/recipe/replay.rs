@@ -77,6 +77,9 @@ pub type Seams = fn(&Mesh, &Step, &SemanticPath, &[f32]) -> Result<Vec<Anchor>, 
 /// Check a revision against the step before it, and drop what a new freeze replaces.
 pub type Revised = fn(&Step, &mut Step, Option<&Freeze>) -> Result<(), Error>;
 
+/// Update dependents of an explicit parameter change once the edited mesh is complete.
+type AfterRevision = fn(&mut PartTree, &SemanticPath, &Step, &Value, &mut Replayed);
+
 type Membership = fn(&PartTree, &SemanticPath, &Step, &Step) -> Result<Members, Error>;
 
 /// Scope of implicit point and polygon IDs when replaying hand edits.
@@ -104,6 +107,7 @@ pub struct Replay {
     pub freezes: Option<Freezes>,
     pub seams: Option<Seams>,
     pub revised: Option<Revised>,
+    pub after_revision: Option<AfterRevision>,
     /// The parameter that marks a skin set by hand, for a step that keeps it through its own edits.
     pub hand_skin: Option<&'static str>,
     /// The handler applies the partial freeze before measuring the final mesh.
@@ -142,6 +146,7 @@ impl Replay {
             freezes: None,
             seams: None,
             revised: None,
+            after_revision: None,
             hand_skin: None,
             handles_freeze: false,
             freeze_error: None,
@@ -298,6 +303,10 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub losses: Vec<String>,
+    #[serde(skip)]
     pub constraints: BTreeMap<String, Value>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
@@ -335,6 +344,8 @@ impl Replayed {
             (&mut self.rebuilt, earlier.rebuilt),
             (&mut self.kept, earlier.kept),
             (&mut self.upgraded, earlier.upgraded),
+            (&mut self.warnings, earlier.warnings),
+            (&mut self.losses, earlier.losses),
         ] {
             for name in more {
                 if !list.contains(&name) {
@@ -349,6 +360,8 @@ impl Replayed {
 
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
+        receipt.warnings.extend_from_slice(&self.warnings);
+        receipt.losses.extend_from_slice(&self.losses);
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
         receipt.scope.kept.clone_from(&self.kept);
         receipt.scope.masked.clone_from(&self.masked);
@@ -896,7 +909,7 @@ pub fn revise(
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
     let group = membership(tree, &key, prior, &step)?;
-    let work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {
+    let mut work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {
         let mut work = tree.clone();
         report
             .notes
@@ -908,6 +921,11 @@ pub fn revise(
         steps.extend(mesh.recipe[index + 1..].iter().cloned());
         rebuild(tree, &key, index, &steps, &mut report)?
     };
+    if let Some(update) = available(prior).and_then(|op| op.after_revision)
+        && !passes(&work.parts[&key].recipe[index])
+    {
+        update(&mut work, &key, prior, changes, &mut report);
+    }
     let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }

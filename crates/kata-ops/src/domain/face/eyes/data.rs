@@ -27,6 +27,7 @@ pub(super) struct Data {
     pub socket: Socket,
     pub shadow: Shadow,
     pub ribbon: Ribbon,
+    pub brows: Brows,
     pub wing: Wing,
     pub drape: f64,
     pub ink_shade: [f32; 3],
@@ -147,6 +148,7 @@ pub(super) struct Glint {
 #[derive(Deserialize)]
 pub(super) struct Motion {
     pub pitch: f64,
+    pub clearance_steps: usize,
     pub relax: kata_kernel::curves::Relaxation,
     pub spread: f64,
     pub closure: f64,
@@ -198,7 +200,38 @@ pub(super) struct Anatomy {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Brow {
+    pub height: f64,
+    pub width: f64,
+    pub thickness: f64,
+    pub arch: f64,
+    pub tilt: f64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Brows {
+    pub samples: usize,
+    pub clearance: f64,
+    pub taper: [f64; 2],
+    pub poses: BTreeMap<String, [f64; 3]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct LidPoses {
+    pub wide: [f64; 3],
+    pub squint: [f64; 3],
+    pub angry: [f64; 3],
+    pub sad: [f64; 3],
+    pub smile: f64,
+    pub wink: f64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Design {
+    pub lid_poses: Option<LidPoses>,
+    pub brow: Option<Brow>,
     pub anatomy: Option<Anatomy>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
@@ -288,6 +321,11 @@ impl Data {
             ));
         }
         let design: Design = crate::from_json("design", &merged.to_string())?;
+        if let Some(b) = &design.brow
+            && (b.width <= 0. || b.thickness <= 0.)
+        {
+            return Err(input("brow width and thickness must be positive"));
+        }
         if let Some(contour) = &design.contour {
             contour.validate()?;
         }
@@ -329,7 +367,7 @@ impl Data {
         let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
             !matches!(
                 name.as_str(),
-                "glints" | "contour" | "lid_follow" | "anatomy" | "blink_corners"
+                "glints" | "contour" | "lid_follow" | "anatomy" | "blink_corners" | "brow" | "lid_poses"
             )
         });
         for (name, value) in numbers {

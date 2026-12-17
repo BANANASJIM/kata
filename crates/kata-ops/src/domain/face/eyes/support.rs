@@ -132,6 +132,7 @@ enum Shape {
 #[derive(Default)]
 pub(super) struct Clearance {
     pub setback: f64,
+    pub for_iris: bool,
     pub shortfall: f64,
 }
 
@@ -190,7 +191,7 @@ impl Support {
     // the default pivot translates with the support during a refit.
     fn optic_setback(&self, cap: Cap, t: &Data, rig: &Design, skin: &impl Fn(DVec2) -> [f64; 2]) -> f64 {
         let a = rig.anatomy.as_ref().expect("cap support");
-        if !rig.traced_depth() || cap.flatten == 0. || a.pivot.is_some() {
+        if cap.flatten == 0. || a.pivot.is_some() {
             return 0.;
         }
         let shared = Self {
@@ -223,15 +224,30 @@ impl Support {
         setback
     }
 
-    pub fn iris_gap(&self, d: &Design) -> Option<f64> {
+    pub fn iris_gap(&self, d: &Design, samples: usize) -> Option<(f64, f64)> {
         let Shape::Cap(cap) = self.shape else { return None };
         let z = self.surface(DVec2::ZERO).z - d.iris_recess - d.concavity;
-        Some(z - cap.front(self.at, d.sclera_depth))
+        let axes = DVec2::new(d.iris_width, d.iris_height) / 2.;
+        let rim = disk_points(samples, 1)
+            .skip(1)
+            .map(|p| {
+                let edge = self.artwork(p, axes, d);
+                edge.z - cap.front(edge.truncate(), d.sclera_depth)
+            })
+            .fold(f64::INFINITY, f64::min);
+        Some((z - cap.front(self.at, d.sclera_depth), rim))
     }
 
     // Keep a lip's depth of skin over the white beyond the opening, both
     // open and shut. Translate the nested surfaces together, preserving radii.
-    pub fn cover(&mut self, t: &Data, rig: &Design, local: &Design, skin: impl Fn(DVec2) -> [f64; 2]) -> Clearance {
+    pub fn cover(
+        &mut self,
+        t: &Data,
+        rig: &Design,
+        local: &Design,
+        height: f64,
+        skin: impl Fn(DVec2) -> [f64; 2],
+    ) -> Clearance {
         let Shape::Cap(mut cap) = self.shape else {
             return Clearance::default();
         };
@@ -249,7 +265,18 @@ impl Support {
                 })
                 .fold(0., f64::max)
         };
-        let setback = required(rig).max(self.optic_setback(cap, t, rig, &skin));
+        // Across a tall opening a flattened iris uses up the radial gap before
+        // the lids even start moving. Reserve the lost curvature over that span.
+        let optics = if rig.traced_depth() {
+            self.optic_setback(cap, t, rig, &skin)
+        } else if rig.lid_poses.is_none() {
+            0.
+        } else {
+            let rise = sag(cap.radius, 1., DVec2::Y * height / 2.);
+            cap.flatten * (rise + rig.lid_depth - rig.iris_depth)
+        };
+        let skin_depth = required(rig);
+        let setback = skin_depth.max(optics);
         // A socket override cannot move the other groups or their pivot.
         let profile = |d: &Design| (d.sclera_flare, d.sclera_depth, d.lid_depth);
         let shortfall = if profile(local) == profile(rig) {
@@ -262,7 +289,11 @@ impl Support {
         if rig.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
             self.pivot.z -= setback;
         }
-        Clearance { setback, shortfall }
+        Clearance {
+            setback,
+            shortfall,
+            for_iris: optics > skin_depth,
+        }
     }
 
     pub fn check(&self, rim: &[DVec3], d: &Design) -> Result<(), Error> {
@@ -395,6 +426,16 @@ impl Support {
             Shape::Globe { flatten, .. } => close.z = top.z + self.sweep(top, close.y, flatten),
         }
         close
+    }
+
+    pub fn raised(&self, bottom: DVec3, seam: DVec3, dy: f64) -> DVec3 {
+        let mut raised = seam + self.lift(seam, dy);
+        if let Shape::Cap(cap) = self.shape {
+            // A linear morph cuts inside the curved support. Keep the rising
+            // lower lid on its arc halfway through, with one common endpoint.
+            raised.z += 2. * cap.rise(bottom, raised, 0.5);
+        }
+        raised
     }
 
     pub fn lift(&self, p: DVec3, dy: f64) -> DVec3 {

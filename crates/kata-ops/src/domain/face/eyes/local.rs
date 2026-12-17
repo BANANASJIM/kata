@@ -5,6 +5,7 @@ use super::data::{Data, Design};
 use crate::{Error, input, recipe::replay};
 
 const SHARED: &[&str] = &[
+    "lid_poses",
     "blink_arc",
     "lower_blink_arc",
     "blink_corners",
