@@ -74,6 +74,30 @@ def test_overlap_and_unverified_cover_faces_are_visible() -> None:
     assert row["targets_m"] == row["support_ids"] == [None]
 
 
+def test_link_and_cover_trace_the_same_sites_when_one_face_changes() -> None:
+    c = assembly()
+    ids = c.part("end").point_ids.tolist()
+    covered = kata.body_cover(c, "end", {"supports": ["base"], "reach_m": 0.03})
+    [capture] = kata.connections(covered, "end", point_ids=ids)["coverage"]
+    patch = {k: capture[k] for k in ("point_ids", "support_ids", "bary")}
+    both = kata.edit_connection(covered, "end", patch | {"id": "rim", "support": "base", "keep_offset": True}).value
+    picked = [ids[1], ids[3]]
+    trace = kata.connections(both, "end", point_ids=picked)
+    cover = trace["coverage"][0]
+    for key in ("point_ids", "faces", "bary", "support_ids", "positions_m", "targets_m"):
+        assert trace["connections"][0][key] == cover[key]
+    changed = both.part("base").replace(indices=[[0, 3, 2], [0, 2, 3]])
+    stale = kata.connections(both.with_part("base", changed), "end", point_ids=picked)
+    [link] = stale["connections"]
+    assert "changed topology" in link["problem"]
+    assert link["support_ids"] == cover["support_ids"]
+    assert "targets_m" not in link
+    [partial] = stale["coverage"]
+    assert partial["lost"] == picked[:1]
+    for key in ("support_ids", "targets_m"):
+        assert partial[key] == [None, cover[key][1]]
+
+
 def test_motion_reports_both_ends_and_an_unattached_shell() -> None:
     c = parts()
     tab = c.part("tab")

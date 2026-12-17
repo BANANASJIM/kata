@@ -1,11 +1,13 @@
-use super::{binding, frozen::Holds};
+use super::{
+    binding,
+    frozen::Holds,
+    trace::{Sites, Trace},
+};
 use crate::recipe::edit::rows_by_id;
 use crate::recipe::replay;
 use crate::spec::{CHARACTER, PATH, op, param};
-use crate::{Args, Error, Out, input, parse, part, typed};
-use kata_connections::{Rows, selected_rows};
-use kata_kernel::{field::referenced, surface};
-use kata_model::{Anchor, JSON_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
+use crate::{Args, Error, Out, input, parse, part};
+use kata_model::{JSON_TY, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -36,39 +38,6 @@ pub const QUERY: OpSpec = op(
 .examples(&[
     "rows = kata.connections(ch, support, details=True)['connections']\nrow = rows[0]\ntrial = kata.edit_connection(ch, row['path'], {'id': row['id'], 'paused': True}, dry_run='exact')",
 ]);
-
-fn locations(tree: &PartTree, mesh: &Mesh, lookup: &Rows, used: &[bool], row: &mut Value) -> Result<(), Error> {
-    let ids: Vec<u64> = typed("point_ids", &row["point_ids"])?;
-    let points: Vec<_> = selected_rows(used, lookup, &ids)
-        .map_err(input)?
-        .into_iter()
-        .map(|index| mesh.positions[index])
-        .collect();
-    row["positions_m"] = json!(points);
-    let name = row["support"].as_str().expect("support path");
-    let support = tree
-        .parts
-        .get(&parse(name)?)
-        .ok_or_else(|| input(format!("missing support {name}")))?;
-    let keys = support.point_keys();
-    let faces: Vec<u32> = typed("faces", &row["faces"])?;
-    let weights: Vec<[f32; 3]> = typed("bary", &row["bary"])?;
-    let corners: Vec<[u64; 3]> = typed("support_ids", &row["support_ids"])?;
-    let targets = faces
-        .into_iter()
-        .zip(weights)
-        .zip(corners)
-        .map(|((face, barycentric), ids)| {
-            let (p, _) = surface::frame(support, Anchor { face, barycentric }).map_err(input)?;
-            if support.indices[face as usize].map(|i| keys[i as usize]) != ids {
-                return Err(input(format!("attachment face {face} changed topology")));
-            }
-            Ok(p.to_array())
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    row["targets_m"] = json!(targets);
-    Ok(())
-}
 
 pub(super) fn memberships<'a>(
     tree: &'a PartTree,
@@ -126,7 +95,8 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         if selection.is_some() && driven != &key {
             continue;
         }
-        coverage.extend(super::cover::list(tree, driven, &key, details, selection.as_ref())?);
+        let trace = Trace::new(tree, driven, details);
+        coverage.extend(super::cover::list(&trace, driven, &key, selection.as_ref())?);
         let Some((index, step, adapter)) = binding(mesh) else {
             continue;
         };
@@ -142,24 +112,15 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         if driven == &key {
             detached = saved.detached();
         }
-        let lookup = details.then(|| (rows_by_id(mesh), referenced(mesh)));
         let holds = Holds::new(mesh, index)?;
-        let describe = |row: &mut Value, ids: &[u64]| holds.describe(row, ids.iter().copied(), details);
-        for mut row in saved.selected(details, selection.as_ref(), describe) {
+        for (mut row, ids) in saved.selected(selection.as_ref()) {
             if driven != &key && row["support"] != path {
                 continue;
             }
             row["path"] = json!(driven);
             row["step"] = json!(step.name(index));
-            if row["paused"] == true {
-                let support = parse(row["support"].as_str().expect("support path"))?;
-                row["missing_support"] = json!(!tree.parts.contains_key(&support));
-            }
-            if let Some((rows, used)) = &lookup
-                && let Err(problem) = locations(tree, mesh, rows, used, &mut row)
-            {
-                row["problem"] = json!(problem.to_string());
-            }
+            holds.describe(&mut row, ids.iter().copied(), details);
+            trace.describe(&mut row, Sites::Links(&saved, &ids))?;
             connections.push(row);
         }
     }

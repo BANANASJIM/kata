@@ -1,5 +1,9 @@
 //! Project cover captures into the same support and point selections as other links.
-use super::{COVER, frozen::Holds};
+use super::{
+    COVER,
+    frozen::Holds,
+    trace::{Sites, Trace},
+};
 use crate::{
     Error, input,
     recipe::{
@@ -7,8 +11,6 @@ use crate::{
         replay::{self, Replayed},
     },
 };
-use kata_anatomy::cover::Site;
-use kata_kernel::surface;
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 use std::{
@@ -35,14 +37,13 @@ pub fn paused_counts(step: &Step) -> BTreeMap<&str, usize> {
     counts
 }
 
-pub fn list(
-    tree: &PartTree,
+pub(super) fn list(
+    trace: &Trace<'_>,
     path: &SemanticPath,
     key: &SemanticPath,
-    details: bool,
     selected: Option<&BTreeSet<u64>>,
 ) -> Result<Vec<Value>, Error> {
-    let mesh = &tree.parts[path];
+    let mesh = trace.mesh;
     let mut rows = Vec::new();
     for (index, step) in mesh.recipe.iter().enumerate().filter(|(_, s)| s.op == COVER) {
         let mut groups: BTreeMap<&str, Vec<_>> = BTreeMap::new();
@@ -66,38 +67,36 @@ pub fn list(
                 group.push(site);
             }
         }
-        let trace = details.then(|| Trace::new(mesh, step)).transpose()?;
+        let flags = trace.details.then(|| Flags::new(mesh, step)).transpose()?;
         let holds = Holds::new(mesh, index)?;
         for (name, group) in groups {
             if group.is_empty() && selected.is_some() {
                 continue;
             }
             let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
-            holds.describe(&mut row, group.iter().filter_map(|s| s["point_id"].as_u64()), details);
-            if details || row["paused"] == true {
-                let support = tree.parts.get(&crate::parse(name)?);
-                if row["paused"] == true {
-                    row["missing_support"] = json!(support.is_none());
-                }
-                if let Some(trace) = &trace {
-                    trace.describe(&mut row, &group, support)?;
-                }
+            let ids = || group.iter().filter_map(|s| s["point_id"].as_u64());
+            holds.describe(&mut row, ids(), trace.details);
+            if let Some(flags) = &flags {
+                row["fixed"] = ids().filter(|id| flags.fixed.contains(id)).map(Value::from).collect();
+                row["suppressed"] = ids()
+                    .filter(|id| flags.suppressed.contains(id))
+                    .map(Value::from)
+                    .collect();
             }
+            trace.describe(&mut row, Sites::Cover(&group))?;
             rows.push(row);
         }
     }
     Ok(rows)
 }
 
-struct Trace<'a> {
-    mesh: &'a Mesh,
-    lookup: kata_connections::Rows,
+struct Flags {
     fixed: BTreeSet<u64>,
     suppressed: BTreeSet<u64>,
 }
 
-impl<'a> Trace<'a> {
-    fn new(mesh: &'a Mesh, step: &Step) -> Result<Self, Error> {
+impl Flags {
+    fn new(mesh: &Mesh, step: &Step) -> Result<Self, Error> {
         let fixed = step.params["settings"]
             .get("fixed")
             .map(|v| crate::typed("fixed", v))
@@ -111,52 +110,7 @@ impl<'a> Trace<'a> {
         } else {
             BTreeSet::new()
         };
-        Ok(Self {
-            mesh,
-            lookup: rows_by_id(mesh),
-            fixed,
-            suppressed,
-        })
-    }
-
-    fn describe(&self, row: &mut Value, sites: &[&Value], support: Option<&Mesh>) -> Result<(), Error> {
-        let keys = support.map(Mesh::point_keys);
-        let mut ids = Vec::new();
-        let mut positions = Vec::new();
-        let mut faces = Vec::new();
-        let mut bary = Vec::new();
-        let mut corners = Vec::new();
-        let mut targets = Vec::new();
-        let mut lost = Vec::new();
-        for value in sites {
-            let site: Site = crate::typed("cover site", value)?;
-            let id = site.point_id;
-            let point = self.lookup.get(&id).map(|r| self.mesh.positions[r[0]]);
-            let triangle = support.zip(keys.as_deref()).and_then(|(m, k)| site.corners(m, k));
-            let target = support
-                .zip(triangle)
-                .and_then(|(m, _)| surface::frame(m, site.anchor).ok())
-                .map(|(p, _)| p.to_array());
-            if point.is_none() || (target.is_none() && row["missing_support"] != true) {
-                lost.push(id);
-            }
-            ids.push(id);
-            positions.push(point);
-            faces.push(site.anchor.face);
-            bary.push(site.anchor.barycentric);
-            corners.push(triangle);
-            targets.push(target);
-        }
-        row["fixed"] = json!(ids.iter().filter(|id| self.fixed.contains(id)).collect::<Vec<_>>());
-        row["suppressed"] = json!(ids.iter().filter(|id| self.suppressed.contains(id)).collect::<Vec<_>>());
-        row["lost"] = json!(lost);
-        row["point_ids"] = json!(ids);
-        row["positions_m"] = json!(positions);
-        row["faces"] = json!(faces);
-        row["bary"] = json!(bary);
-        row["support_ids"] = json!(corners);
-        row["targets_m"] = json!(targets);
-        Ok(())
+        Ok(Self { fixed, suppressed })
     }
 }
 
@@ -210,7 +164,8 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
         .as_array()
         .and_then(|a| a.iter().position(|v| v == cover.as_str()))
         .ok_or_else(|| input(format!("unknown cover support {cover}")))?;
-    let before = list(tree, path, path, false, None)?;
+    let summary = |state| list(&Trace::new(state, path, false), path, path, None);
+    let before = summary(tree)?;
     match (paused, support) {
         (Some(true), None) => {
             if s.stash["held"].get(&cover).is_none() {
@@ -238,7 +193,7 @@ pub fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(P
     }
     let mut report = Replayed::default();
     let value = replay::replay(tree, path, index, &steps, &mut report)?;
-    let after = list(&value, path, path, false, None)?;
+    let after = summary(&value)?;
     let mut receipt = crate::Receipt::new(super::EDIT.name, tree, &value)
         .with("was", before)
         .with("now", after);

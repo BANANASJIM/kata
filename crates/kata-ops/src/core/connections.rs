@@ -17,6 +17,7 @@ pub use placement::{Measurements, measure, origin, run_link};
 pub mod follow;
 pub mod paused;
 mod query;
+mod trace;
 pub use query::{QUERY, run_query};
 
 pub const COVER: &str = "body_cover";

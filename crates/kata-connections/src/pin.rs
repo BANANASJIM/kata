@@ -29,6 +29,13 @@ pub fn corners(mesh: &Mesh, keys: &[u64], anchor: Anchor) -> Result<[u64; 3], St
     Ok(f.map(|r| keys[r as usize]))
 }
 
+pub fn captured_frame(mesh: &Mesh, keys: &[u64], anchor: Anchor, ids: [u64; 3]) -> Result<(Vec3, Axes), String> {
+    if corners(mesh, keys, anchor)? != ids {
+        return Err(format!("attachment face {} changed topology", anchor.face));
+    }
+    surface::frame(mesh, anchor)
+}
+
 fn basis(axes: Axes) -> [[f32; 3]; 3] {
     axes.0.map(|a| a.to_array())
 }
@@ -58,10 +65,7 @@ impl Pin {
     }
 
     pub fn place(&self, support: &Mesh, keys: &[u64]) -> Result<Placement, String> {
-        if corners(support, keys, self.anchor)? != self.corners {
-            return Err(format!("attachment face {} changed topology", self.anchor.face));
-        }
-        let (foot, axes) = surface::frame(support, self.anchor)?;
+        let (foot, axes) = captured_frame(support, keys, self.anchor, self.corners)?;
         let offset = Vec3::from(self.offset);
         let now = basis(axes);
         let rotation = if now == self.frame {
