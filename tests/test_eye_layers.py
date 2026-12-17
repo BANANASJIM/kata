@@ -141,6 +141,28 @@ def test_a_group_leaves_the_other_layers_alone() -> None:
     np.testing.assert_array_equal(optics.part("eye.lid").positions, base.part("eye.lid").positions)
 
 
+def test_regenerating_layers_keeps_offsets_once_and_names_replaced_materials() -> None:
+    path = "eye.iris"
+    name = "eyes.iris"
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    iris = base.part(path)
+    points = iris.positions.copy()
+    points[0, 2] += 0.0001
+    paint = base.materials[name]
+    paint["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 0.0, 0.0, 1.0]
+    hand = base.with_part(path, iris.replace(positions=points)).with_material(name, paint)
+
+    rebuilt = kata.eye_layers(hand, groups=["optics"])
+    np.testing.assert_array_equal(rebuilt.part(path).positions, points)
+    assert rebuilt.materials[name] != paint
+    assert any(name in loss for loss in rebuilt.receipt.losses)
+    again = kata.eye_layers(rebuilt)
+    np.testing.assert_array_equal(again.part(path).positions, points)
+    assert not again.receipt.losses
+    removed = kata.eye_layers(again, groups=["optics"], design={"glints": []})
+    assert any("eye.highlight" in loss for loss in removed.receipt.losses)
+
+
 def test_bad_input_is_named() -> None:
     with pytest.raises(ValueError, match="iris_width"):
         kata.eye_layers(face(), design={"iris_width": -1})

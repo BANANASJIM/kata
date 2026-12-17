@@ -426,12 +426,50 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         binding::layer(&mut work, &path, &face_key);
         made.push(path);
     }
+    if request.path.is_none() {
+        work = carry_layers(work, original, roles, request, data, &mut report)?;
+    }
     Ok((
         work,
         json!({"resolved": resolved, "parts": made,"curves":rim::describe(face,&openings),"bound_rims":rim::drivers(face,&openings)?}),
         report,
         fit,
     ))
+}
+
+// Only a direct rebuild replaces the layer stack. During replay its later steps already run.
+fn carry_layers(
+    mut work: PartTree,
+    before: &PartTree,
+    roles: BTreeSet<&str>,
+    request: &Request,
+    data: &Data,
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    for role in roles {
+        let path = request.layer_path(data, role)?;
+        let Some(old) = before.parts.get(&path) else { continue };
+        if !work.parts.contains_key(&path) {
+            report.losses.push(format!("Removed {path} and its edits"));
+            continue;
+        }
+        if let Some((source, edits)) = replay::live(old)
+            && source.op == SPEC.name
+            && source.freeze.is_off()
+        {
+            work = replay::extend(work, &path, edits, report)?;
+        } else {
+            report.losses.push(format!(
+                "Replaced {path} and its previous recipe. Use eye_rig to update existing layers."
+            ));
+        }
+        if let Some(name) = &old.material
+            && (work.parts[&path].material != old.material || before.materials.get(name) != work.materials.get(name))
+        {
+            report.losses.push(format!("Replaced material {name} on {path}"));
+        }
+    }
+    Ok(work)
 }
 
 fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {
