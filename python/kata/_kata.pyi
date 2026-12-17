@@ -125,6 +125,7 @@ __all__ = [
     "roll_in",
     "sculpt",
     "sculpt_layers",
+    "set_follow",
     "shading_normals",
     "sheets",
     "skin_compress",
@@ -482,6 +483,9 @@ def note(
     ask: bool = False,
     done: bool = False,
 ) -> None: ...
+def set_follow(
+    character: Character, parts: Sequence[str], mode: str, *, primary: str | None = None, dry_run: bool | str = False
+) -> Edit: ...
 def connections(character: Character, path: str, *, details: bool = False) -> dict[str, Any]: ...
 def edit_connection(
     character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
@@ -560,7 +564,13 @@ def structure_check(
     skin: str,
 ) -> dict[str, Any]: ...
 def body_proportion(
-    character: Character, path: str, layout: Mapping[str, Any], controls: Mapping[str, Any] | None = None
+    character: Character,
+    path: str,
+    layout: Mapping[str, Any],
+    controls: Mapping[str, Any] | None = None,
+    *,
+    regroup: bool = False,
+    dry_run: bool | str = False,
 ) -> Edit: ...
 def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> Edit: ...
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
@@ -583,6 +593,8 @@ def deform(
     transport: str | None = None,
     control_set: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
+    *,
+    dry_run: bool | str = False,
 ) -> Edit: ...
 def deform_displace(
     character: Character,
@@ -676,7 +688,14 @@ def hair_review(
     features: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[bytes, dict[str, Any]]: ...
 def freeform(
-    character: Character, path: str, part: Part, *, source: Mapping[str, Any] | None = None, joint: str | None = None
+    character: Character,
+    path: str,
+    part: Part,
+    *,
+    source: Mapping[str, Any] | None = None,
+    replace: bool = False,
+    mapping: Sequence[int] | None = None,
+    joint: str | None = None,
 ) -> Edit: ...
 def recipe(character: Character, path: str | None = None) -> dict[str, Any]: ...
 def revise(
