@@ -99,6 +99,15 @@ def test_structural_errors_say_what_is_valid(
         call(character)
 
 
+def test_nonfinite_normals_do_not_prevent_editing_other_fields() -> None:
+    normals = np.full((3, 3), np.nan, dtype=np.float32)
+    part = kata.Part([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]], normals=normals)
+    updated = part.replace(uvs=[[0, 0], [1, 0], [0, 1]])
+    kept = kata.Character().with_part("sheet", updated).part("sheet")
+    np.testing.assert_array_equal(kept.normals, normals)
+    np.testing.assert_array_equal(kept.uvs, [[0, 0], [1, 0], [0, 1]])
+
+
 @pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
 def test_nonfinite_vertex_names_the_coordinate(value: float) -> None:
     positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0]]
