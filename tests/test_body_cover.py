@@ -122,3 +122,22 @@ def test_binding_twice_is_rejected_even_with_frozen_step_and_hand_edit() -> None
     for ch in [base.value, frozen.value, hand]:
         with pytest.raises(kata.KataError, match=r"revise.*pre-bind"):
             kata.body_cover(ch, "skin", CONFIG)
+
+
+def test_missing_input_names_the_reader_and_keeps_all_choices_as_data() -> None:
+    covered = kata.body_cover(sample(), "skin", CONFIG)
+    ch = covered.value.without_part("muscle")
+    for i in range(40):
+        ch = ch.with_part(f"sample_{i}", covered.part("muscle"))
+    step = kata.recipe(ch, "skin")["steps"][-1]["step"]
+    with pytest.raises(kata.KataError) as caught:
+        kata.revise(ch, "skin", step, {})
+    error = caught.value
+    assert (error.code, error.target, error.expected) == ("unknown_part", "muscle", ch.parts())
+    assert f"skin:{step}" in str(error)
+    assert "no part muscle" in str(error)
+    assert "character.parts()" in str(error)
+    assert "sample_39" not in str(error)
+
+    with pytest.raises(kata.KataError, match="muscle"):
+        ch.with_part("muscle", covered.part("muscle")).part("zuscle")

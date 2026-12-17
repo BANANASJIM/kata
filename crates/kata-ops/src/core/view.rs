@@ -168,9 +168,7 @@ impl Subject {
 pub fn named(tree: &PartTree, positions: &Positions, pattern: &str) -> Result<Vec<DVec3>, Error> {
     let held = points(positions, |path| kata_view::selects(pattern, path));
     if held.is_empty() {
-        let known: Vec<&str> = tree.parts.keys().map(SemanticPath::as_str).collect();
-        let message = format!("no part {pattern}; parts: {}", known.join(", "));
-        return Err(Error::unknown("unknown_part", pattern, known, message));
+        return Err(super::character::missing_part(tree, pattern));
     }
     Ok(held)
 }

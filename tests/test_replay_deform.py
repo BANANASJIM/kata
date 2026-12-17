@@ -133,3 +133,9 @@ def test_deform_reads_another_parts_landmark_after_reload(tmp_path: Path) -> Non
     assert not np.array_equal(moved.part("sheet").positions, loaded.part("sheet").positions)
     expected = kata.deform(kata.revise(ch, "guide", LOFT, {"patch": patch}), field)
     np.testing.assert_array_equal(moved.part("sheet").positions, expected.part("sheet").positions)
+
+    missing = loaded.without_part("guide")
+    for i in range(12):
+        missing = missing.with_part(f"extra_{i}", ref)
+    with pytest.raises(kata.KataError, match=r"sheet:deform#1.*no part guide.*character.parts"):
+        kata.revise(missing, "sheet", DEFORM, {})
