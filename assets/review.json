@@ -19,7 +19,6 @@
     "zebra_cycles": 8.0,
     "curvature_per_mm": 0.2,
     "scale_mm": 1.0,
-    "fine_scale_mm": 0.2,
     "ramp": [
       {
         "at": -1,

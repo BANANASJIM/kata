@@ -81,7 +81,7 @@ pub(crate) const FEATURES: Param = param(
 pub(crate) const SCALE: Param = param(
     "scale",
     "the signed depth scale: the colours run from -scale (behind the reference) to +scale (in front); None is the \
-     bundled 1 mm, and the bundled fine scale is 0.2",
+     bundled 1 mm, and 0.2 shows finer differences",
 )
 .of(Ty::Float)
 .unit("mm")
