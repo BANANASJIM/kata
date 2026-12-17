@@ -266,17 +266,7 @@ fn fresh_id(steps: &[Arc<Step>], op: &str) -> String {
 
 /// Keeps the part as `before` at the top of its steps when nothing below could make it again.
 pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
-    let rewinds = steps.iter().rev().find_map(|step| {
-        let replay = replay::available(step);
-        if step.output.is_some() || replay.is_some_and(|r| r.start) {
-            Some(true)
-        } else if replay.is_none() {
-            Some(false)
-        } else {
-            None
-        }
-    });
-    if rewinds == Some(true) {
+    if replay::restart(steps, false).is_ok() {
         return;
     }
     if let Some(top) = steps.last_mut() {
