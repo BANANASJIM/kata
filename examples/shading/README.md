@@ -144,6 +144,8 @@ print(receipt["manifest"], kata.diff(c, back).changed)
 
 With `redistribute`, the display pass subtracts the selected fraction of bright linear RGB before adding its blurred version. Use strength in [0, 1] and scale sigma in pixels with the output size. A uniform field stays at the same brightness. Omit the flag for additive bloom. Neither path changes `color` or `linear`.
 
+Other pictures take the same program: `recipe={"shading": custom}` in hair and head reviews and in videos, and `plan={"shading": custom}` for the color panel of `review`.
+
 Use `debug.shadow`, `debug.row`, `debug.eye`, `debug.hair_band`, `debug.specular`, `debug.matcap`, `debug.rim`, `debug.outline` or `debug.<hybrid input semantic>`. Inspect numerical data in `linear`. Keep geometry checks on `id`, `normal` and `depth`. Use the `present` channel to compare the final display transform.
 
 All programs use `kata.shading/1`. See [the small agent program](rim.json) and [the hybrid manifest](../../assets/shading/hybrid.json). Single-pass programs supply a surface entry. Optional passes are hull (also defines `extrude(uv0, uv1)`), cornea and reveal. `displacedAlpha` tests the returned surface opacity for displaced cutouts. Raw float output supports one pass. Store custom manifests, WGSL and recipes beside the GLB.

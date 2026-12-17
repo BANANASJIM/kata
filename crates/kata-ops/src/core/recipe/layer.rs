@@ -195,6 +195,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     if let Some(old) = tree.parts.get(path) {
         mesh.material.clone_from(&old.material);
         mesh.layer = old.layer;
+        mesh.smooth_grazing = old.smooth_grazing;
     }
     if layer.rows.is_empty() {
         mesh.normals = Some(vertex_normals(&mesh.positions, &mesh.indices));

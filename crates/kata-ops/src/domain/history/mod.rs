@@ -46,7 +46,7 @@ pub const REVISE: OpSpec = op(
         param(
             "params",
             "a JSON merge patch on the step's parameters: objects merge by key, null removes a key, anything else \
-             replaces; None keeps them",
+             replaces; None keeps them. A name the step does not take is refused",
         )
         .of(Ty::Object("JSON"))
         .optional(),

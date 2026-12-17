@@ -677,6 +677,9 @@ fn strip(tree: &PartTree, manifest: &mut Manifest) -> PartTree {
         if mesh.face_ids.take().is_some() {
             notes.push("face_ids (polygon IDs)".into());
         }
+        if mesh.smooth_grazing.take() == Some(true) {
+            notes.push("smooth_grazing (other viewers shade normals past grazing in their own way)".into());
+        }
         mesh.recipe.clear();
         if !notes.is_empty() {
             entry(manifest, Kind::Dropped, format!("part {path}"), notes.join("; "));

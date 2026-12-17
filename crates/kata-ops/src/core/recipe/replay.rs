@@ -9,7 +9,7 @@ pub(crate) use status::{available, missing_input, reason, retention};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
+use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step, Ty};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -102,6 +102,8 @@ pub struct Replay {
     pub reads: Option<Reads>,
     /// JSON pointer to the surface this step attaches its output to, or clears when absent.
     pub surface: Option<&'static str>,
+    /// What a revision can change, where the step records other parameters than its op's contract.
+    pub takes: Option<&'static [&'static str]>,
 }
 
 impl Replay {
@@ -125,6 +127,7 @@ impl Replay {
             undo: None,
             reads: None,
             surface: None,
+            takes: None,
         }
     }
 
@@ -179,6 +182,14 @@ impl Replay {
     #[must_use]
     pub const fn start(self) -> Self {
         Self { start: true, ..self }
+    }
+
+    #[must_use]
+    pub const fn takes(self, takes: &'static [&'static str]) -> Self {
+        Self {
+            takes: Some(takes),
+            ..self
+        }
     }
 
     #[must_use]
@@ -692,6 +703,7 @@ pub(super) fn rebuild(
             mesh.layer = prior.layer;
         }
     }
+    mesh.smooth_grazing = prior.smooth_grazing;
     masked(mesh, path, report);
     Ok(work)
 }
@@ -866,6 +878,39 @@ pub fn revise(
     Ok((value, report, prior.params.clone()))
 }
 
+/// Refuses a change to a parameter the step neither takes nor holds. Nested objects are typed by each op.
+fn check_names(step: &Step, changes: &Value) -> Result<(), Error> {
+    let (Some(replay), Value::Object(changes), Value::Object(held)) = (available(step), changes, &step.params) else {
+        return Ok(());
+    };
+    let takes: Vec<&str> = if let Some(takes) = replay.takes {
+        takes.to_vec()
+    } else {
+        let params = crate::lookup(replay.op).map_or(&[][..], |op| op.spec.params);
+        let recorded = params.iter().filter(|param| !matches!(param.ty, Ty::Value(_)));
+        let names: Vec<_> = recorded
+            .map(|param| param.name)
+            .filter(|name| *name != "path")
+            .collect();
+        // Only the op can check a step that records more than its contract.
+        if held
+            .keys()
+            .any(|name| name != "path" && !names.contains(&name.as_str()))
+        {
+            return Ok(());
+        }
+        names
+    };
+    let unknown = |name: &&String| !takes.contains(&name.as_str()) && !held.contains_key(*name);
+    changes.keys().find(unknown).map_or(Ok(()), |name| {
+        Err(input(format!(
+            "unknown {} parameter {name}; give changes under {}",
+            step.op,
+            takes.join(", ")
+        )))
+    })
+}
+
 pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Result<Step, Error> {
     if let Some(validate) = available(prior).and_then(|op| op.validate_patch) {
         validate(changes)?;
@@ -877,6 +922,7 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
             "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",
         ));
     }
+    check_names(prior, changes)?;
     if let Some(freeze) = freeze {
         if freeze.is_off() && available(&step).is_some() && step.op != super::FREEFORM {
             step.output = None;

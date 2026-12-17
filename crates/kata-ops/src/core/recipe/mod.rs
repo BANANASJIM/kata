@@ -34,8 +34,8 @@ pub const AGENT: &str = "agent";
 
 /// Steps the recipe itself records.
 pub const CORE: &[replay::Replay] = &[
-    replay::Replay::new(edit::EDIT, edit::run),
-    replay::Replay::new(fields::FIELDS, fields::run),
+    replay::Replay::new(edit::EDIT, edit::run).takes(&["normals"]),
+    replay::Replay::new(fields::FIELDS, fields::run).takes(&["changed"]),
 ];
 
 /// The pattern a draped garment part was made from, through any later steps.
@@ -74,6 +74,8 @@ pub fn generated(
 ) -> Result<PartTree, Error> {
     let field = op.params.last().expect("generator parameters").name;
     stamp(&mut mesh, op.name, json!({"path":path, (field):params}));
+    let old = tree.parts.get(&path).and_then(|old| old.smooth_grazing);
+    mesh.smooth_grazing = mesh.smooth_grazing.or(old);
     insert_part(tree, path, mesh)
 }
 

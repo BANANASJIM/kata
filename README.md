@@ -965,7 +965,7 @@ print(report["structure_drift_m"], report["crossings"], kata.cage_topology(smoot
 
 ## Face
 
-For `head.face`, `head.scalp` and their descendants, the renderer orients shading normals using the visible side of each triangle. At grazing angles it reflects only the component crossing the view tangent. This prevents bright seams across smooth cheeks and chins. The geometry normal channel remains unmodified.
+`part.replace(smooth_grazing=True)` suits any smooth skin. Shading normals then take the visible side of each triangle, and at grazing angles only the component crossing the view tangent is reflected. This prevents bright seams across smooth cheeks and chins. The geometry normal channel remains unmodified. `head_surface` turns it on. It stays with the part through edits, other materials and saving. Part names have no effect, except that `head.face` and `head.scalp` get it on loading files saved before it existed.
 
 Use [feature recipes](examples/features/README.md) to combine a rest sculpt, expression drivers, eyelash strips and landmark-based paint. Start with the synthetic example or find local examples with `kata.resources("feature_recipe")`. Each section works independently, including a repaint on a saved character.
 

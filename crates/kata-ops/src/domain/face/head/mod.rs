@@ -28,7 +28,7 @@ pub(super) const SPEC: OpSpec = op(
 pub(super) const SHAPE: OpSpec = op(
     "head_surface",
     "Generate a symmetric Catmull-Clark quad head from skull sections, relief and concentric aperture curves. \
-     Use subd_evaluate for the skin. The receipt gives ring indices (outer to inner), neck, limit landmarks \
+     Use subd_evaluate for the skin. The part has smooth_grazing on. The receipt gives ring indices (outer to inner), neck, limit landmarks \
      in mm, resolved controls, overlapping writers and limit interpolation error in meters.",
     &[
         CHARACTER,
@@ -99,6 +99,7 @@ pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
     let landmarks = mesh::landmarks(&mesh);
     mesh.positions = cage.into();
     mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    mesh.smooth_grazing = Some(true);
     let mut resolved = json!({"version":head.version,"controls":controls});
     if let Some(e) = ears {
         resolved["ears"] = json!(e);

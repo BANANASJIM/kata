@@ -477,3 +477,25 @@ fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
         "{text}"
     );
 }
+
+#[test]
+fn files_that_implied_smooth_grazing_by_name_get_it_on_the_part_alone() {
+    let mut tree = skinned_character();
+    let hair = tree.parts[&path("hair.bangs.L")].clone();
+    tree.parts.insert(path("head.scalp.ear"), hair);
+    let mut built = gltf::build(&tree).expect("build");
+    for node in built.root["nodes"].as_array_mut().expect("nodes") {
+        if node.get("mesh").is_some() {
+            node["extras"]["kata"]["schema"] = json!(1);
+        }
+    }
+    let (back, _) = gltf::read(&built.to_glb().expect("GLB"), None).expect("read");
+    // All three parts share a material, which stays shared.
+    for name in ["head.face", "head.scalp.ear"] {
+        tree.parts.get_mut(&path(name)).expect(name).smooth_grazing = Some(true);
+    }
+    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
+    tree.parts.get_mut(&path("head.face")).expect("face").smooth_grazing = Some(false);
+    let (again, _) = gltf::read(&gltf::write(&tree).expect("write"), None).expect("read");
+    assert_eq!(format!("{tree:?}"), format!("{again:?}"));
+}

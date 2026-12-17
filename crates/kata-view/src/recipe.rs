@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use kata_model::OutlineUnit;
 use serde::{Deserialize, Serialize};
 
-use crate::Overlay;
+use crate::{Overlay, ShadingChoice};
 
 /// How a character is drawn, whatever the camera.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -14,9 +14,9 @@ pub struct Recipe {
     /// Draw these parts alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
-    /// The shading program, by built-in name; None is `options.shading.program`.
+    /// None is `options.shading.program`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub shading: Option<String>,
+    pub shading: Option<ShadingChoice>,
     #[serde(skip_serializing)]
     pub highlight: Vec<Mark>,
     #[serde(skip_serializing_if = "Option::is_none")]

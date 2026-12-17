@@ -100,15 +100,8 @@ pub fn render(
     options.size = overrides.size.unwrap_or(options.size);
     options.backend = overrides.backend.unwrap_or(options.backend);
     recipe.lighting = overrides.lighting.clone().or(recipe.lighting);
-    let program = match &overrides.shading {
-        Some(kata_view::ShadingChoice::Named(name)) => {
-            recipe.shading = Some(name.clone());
-            None
-        }
-        Some(kata_view::ShadingChoice::Given(value)) => Some(kata_view::Program::load(&value.manifest, &value.source)?),
-        None => None,
-    };
-    if recipe.shading.is_none() && program.is_none() {
+    recipe.shading = overrides.shading.clone().or(recipe.shading);
+    if recipe.shading.is_none() {
         defaults.push(format!("shading: {} (bundled)", options.shading.program));
     }
     let posed = pose
@@ -133,11 +126,8 @@ pub fn render(
         })
         .collect();
     let mapping = overrides.mapping.as_ref().unwrap_or(&tree.mapping);
-    let setup = kata_view::Setup {
-        frames: frames(tree, &options.frames, mapping),
-        program: program.as_ref(),
-    };
-    let mut render = kata_view::render(tree, &geometry, &camera, &recipe, &options, &setup)?;
+    let frames = frames(tree, &options.frames, mapping);
+    let mut render = kata_view::render(tree, &geometry, &camera, &recipe, &options, &frames)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
     (render.pending, render.warnings) = status;

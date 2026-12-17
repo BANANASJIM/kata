@@ -38,6 +38,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[
         crate::recipe::replay::Replay::new(crate::recipe::LAYER_BIND, crate::recipe::layer::run)
             .start()
+            .takes(&["layer", "paint"])
             .apply(crate::recipe::paint::replay)
             .reads(|step| crate::recipe::replay::named(step, "/layer/driver")),
     ],

@@ -93,7 +93,7 @@ pub const RENDER: OpSpec = op(
             "how to draw, whatever the camera: {hide: [PATH or glob like hair.* to leave out, with everything under \
              it], only: [the same, to draw alone], highlight: [{kind: intersection | contact | touch | detached, a: {path, faces: \
              [[first, last], ...]}, b: the same, optional} to colour by kind, with a legend], \
-             shading: the name of a built-in program as for the shading argument, lighting: as the lighting argument, \
+             shading: as the shading argument, lighting: as the lighting argument, \
              outline: {unit: screen_ratio | world_mm, scale}, how outline widths scale, msaa: true for four colour \
              samples and filtered steps, shadows: {resolution: texels per side, default 2048, set 0 to disable, \
              fringe_follow: blend from head forward toward key, default 0.38}, present: {exposure in stops, tint: RGB \

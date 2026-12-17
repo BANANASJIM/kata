@@ -87,8 +87,8 @@ fn draw_with(
         view.matrix,
     );
     let views = load_images(context, tree, scene, &materials, program, options, &active)?;
-    let paths = scene.shown.iter().map(|part| part.path.as_str());
-    let parts = paths.zip(materials.iter().copied());
+    let smooth = scene.shown.iter().map(|part| part.mesh.smooth_grazing == Some(true));
+    let parts = smooth.zip(materials.iter().copied());
     let groups = material_groups(context, &layouts, &views, parts, view, options, &active);
     let (vertices, indices, draws) = geometry(device, scene, pipelines.contains_key(&Mode::Hull));
     let attachment = |format| {

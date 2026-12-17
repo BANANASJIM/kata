@@ -110,3 +110,26 @@ def test_direct_deform_and_revision_both_refresh_hand_edited_ink(tmp_path: Path)
     revised = kata.revise(loaded, DRIVER, deform["step"], {"displacements": {DRIVER: (2 * offsets).tolist()}})
     assert revised.receipt["replay"]["notes"][f"{INK}:edit#1"]["applied"] == len(rows)
     np.testing.assert_allclose(revised.part(INK).positions, ch.part(INK).positions + np.array([0, 0.004, 0]), atol=1e-6)
+
+
+@pytest.mark.parametrize("dry_run", [False, True, "exact"])
+def test_a_name_the_step_does_not_take_is_refused(*, dry_run: bool | str) -> None:
+    ch, _ = edited()
+    for path, step, name, takes in [
+        (INK, "layer_bind#0", "layr", "layer, paint"),
+        (DRIVER, sculpt_step(ch), "scale", "layers"),
+        (INK, "edit#1", "normal", "normals"),
+    ]:
+        with pytest.raises(kata.KataError, match=f"parameter {name}; give changes under {takes}$"):
+            kata.revise(ch, path, step, {name: 1}, dry_run=dry_run)
+
+
+def test_a_saved_step_with_an_unknown_name_stays_editable(tmp_path: Path) -> None:
+    ch = kata.layer_bind(face(), INK, liner(3)).value
+    params = kata.recipe(ch, INK)["steps"][0]["params"] | {"nonsense": 1}
+    stray = ch.part(INK).replace(recipe={"op": "layer_bind", "params": params})
+    ch.with_part(INK, stray).save(tmp_path / "stray.glb")
+    loaded, _ = kata.load(tmp_path / "stray.glb")
+    fewer = kata.revise(loaded, INK, "layer_bind#0", {"layer": {"rows": liner(2)["rows"]}, "nonsense": None})
+    assert len(fewer.part(INK).positions) * 3 == len(ch.part(INK).positions) * 2
+    assert "nonsense" not in kata.recipe(fewer, INK)["steps"][0]["params"]

@@ -124,3 +124,19 @@ def test_skull_contact_and_legacy_design() -> None:
     for bad in ({"detail": [[0, 0, 0]]}, {"controls": {"width": 0}}, {"controls": {"abc": 4}}):
         with pytest.raises(kata.KataError):
             kata.head_surface(kata.Character(), FACE, design={"ears": bad})
+
+
+def test_the_head_moves_alone_and_keeps_its_smooth_grazing(tmp_path: Path) -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    skin, _ = kata.subd_evaluate(head.part(FACE), 1)
+    for part in (head.part(FACE), skin):
+        moved = kata.Character().with_skeleton(None, parts={"skull": part}).with_material("skin", {})
+        moved = moved.with_part("skull", part.replace(material="skin"))
+        edited = kata.sculpt(moved, "skull", "lift", {"grab": [0, 0.001, 0]}, {})
+        edited.save(tmp_path / "moved.glb")
+        assert kata.load(tmp_path / "moved.glb")[0].part("skull").smooth_grazing
+    revised = kata.revise(head, FACE, "head_surface#0", {"design": {"controls": {"nose.tip": 1}}})
+    assert revised.part(FACE).smooth_grazing
+    off = head.with_part(FACE, head.part(FACE).replace(smooth_grazing=False))
+    assert kata.diff(head, off).changed == [f"{FACE}/smooth_grazing"]
+    assert not kata.revise(off, FACE, "head_surface#0").part(FACE).smooth_grazing
