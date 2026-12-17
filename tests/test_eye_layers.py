@@ -183,3 +183,15 @@ def test_invalid_optical_frame_names_the_dimension() -> None:
     ]:
         with pytest.raises(ValueError, match=name):
             kata.eye_rig(head, design={"anatomy": None, name: invalid})
+
+
+def test_installing_a_rig_on_a_replacement_head_moves_the_existing_layers_once() -> None:
+    old = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    design = kata.eye_rig(old).receipt["design"]
+    new = kata.head_surface(old.without_part(FACE), FACE, design={"controls": {"eye.width": 44}})
+    first = kata.eye_rig(new, design=design)
+    again = kata.eye_rig(first, design={})
+    for path in ("eye.iris", "eye.lid", "brow"):
+        assert not np.array_equal(first.part(path).positions, old.part(path).positions)
+        np.testing.assert_array_equal(first.part(path).positions, again.part(path).positions)
+        assert f"{path}:eye_layers#0" in first.receipt["scope"]["rebuilt"]
