@@ -35,7 +35,9 @@ pub const REVISE: OpSpec = op(
      is reported. Where the generator samples named grids (sheets among them), impact.transfers and replay.notes[step].transfer \
      identify the grid, wall, rail segment and normalized stations. On refined grids without rail segments, new samples inside fully edited edges or quads \
      inherit bilinear displacements on that wall. Isolated edits stay on their exact points. Check impact.invalidated for predicted orphans. Local fields \
-     replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
+     replay on matching topology. replay.notes[step].fixed_morph_offsets lists authored morphs whose offsets \
+     were copied onto changed base positions when the original base fingerprint is known. \
+     replay.notes[step].blocked gives recovery instructions for skipped fields, \
      paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \
      under masked. For caller-built parts, the requests list gives required freeform samples in dependency order. Dry runs return the original character. receipt['next'] lists positional inputs (original or candidate) and keyword args to inspect, continue or review. Only exact dry runs measure what \
      the replay would do. constraints rechecks saved pins, slides and clearance on final bind points, in mm.",

@@ -318,3 +318,21 @@ def test_unlocated_hair_edit_names_the_step_and_how_to_reapply(tmp_path: Path) -
         inspect = result.receipt["next"]
         steps = getattr(kata, inspect["op"])(result, **inspect["args"])["steps"]
         assert steps[1]["step"] == "edit#1"
+
+
+def test_fixed_morph_offsets_are_named_only_on_a_changed_base(tmp_path: Path) -> None:
+    base = sheet()
+    part = base.part("sheet")
+    offsets = np.full_like(part.positions, 0.001)
+    authored = part.replace(morphs={"raise": kata.Morph(offsets)})
+    saved = reload(base.with_part("sheet", authored), tmp_path)
+    key = "sheet:fields#1"
+    unchanged = kata.revise(saved, "sheet", LOFT, {})
+    assert "fixed_morph_offsets" not in unchanged.receipt["replay"]["notes"].get(key, {})
+    patch = kata.recipe(saved, "sheet")["steps"][0]["params"]["patch"]
+    patch["poles"][1][1][2] += 0.01
+    changed = kata.revise(saved, "sheet", LOFT, {"patch": patch})
+    note = changed.receipt["replay"]["notes"][key]
+    assert note["fixed_morph_offsets"] == ["raise"]
+    assert "blocked" not in note
+    np.testing.assert_array_equal(changed.part("sheet").morphs["raise"].positions, offsets)

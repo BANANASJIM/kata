@@ -150,6 +150,12 @@ impl Mesh {
             return Err("joints and weights need the same positive row width".into());
         }
         for (name, field) in self.fields() {
+            if let Field::Points(rows) = &field
+                && name.ends_with("positions")
+                && let Some(i) = rows.as_flattened().iter().position(|x| !x.is_finite())
+            {
+                return Err(format!("{name}[{}][{}] must be finite", i / 3, i % 3));
+            }
             if let Some(count) = field.vertex_rows().filter(|&count| count != vertices) {
                 return Err(format!(
                     "{name} has {count} rows; positions has {vertices}, so it needs {vertices}"

@@ -1315,7 +1315,14 @@ fn render(data: &Value, format: &str) -> Result<String, Failure> {
         })
     };
     let cell = |value: &Value| value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-    let line = |values: Vec<String>, separator: &str| values.join(separator) + "\n";
+    let line = |mut values: Vec<String>, separator: &str| {
+        for value in &mut values {
+            if value.contains(separator) || value.contains(['"', '\n', '\r']) {
+                *value = format!("\"{}\"", value.replace('"', "\"\""));
+            }
+        }
+        values.join(separator) + "\n"
+    };
     let delimited = |separator: &str| -> Result<String, Failure> {
         let rows = rows()?;
         let header = rows

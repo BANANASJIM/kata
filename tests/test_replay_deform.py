@@ -21,6 +21,7 @@ def test_controls_and_field_replay_with_their_inputs_and_hand_layers(tmp_path: P
     custom = kata.deform_controls()
     custom["controls"] = {"lift": {"help": "raise", "unit": "m", "range": [-0.1, 0.1], "terms": lift(1)["terms"]}}
     moved = kata.deform(base, lift(0.002), controls={"lift": 0.001}, control_set=custom)
+    assert "cannot be revised later" not in moved.receipt.summary()
     p = moved.part("sheet")
     xyz = p.positions.copy()
     xyz[4, 2] += 0.0005
@@ -88,6 +89,9 @@ def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -
     moved = kata.deform(both, lift(0.001) | {"parts": None})
     assert "multiple parts" in moved.receipt["blocked"][KEY]
     assert moved.receipt["scope"]["blocked"] == moved.receipt["blocked"]
+    assert "Deform applied. Steps that cannot be revised later: 2" in moved.receipt.summary()
+    assert "lining:deform#1" in moved.receipt.summary()
+    assert "scope.blocked" in moved.receipt.summary()
     assert not moved.receipt["scope"]["parts"]["sheet"]["step"]["replayable"]
     assert moved.receipt["next"]["inputs"] == ["original"]
     assert moved.receipt["next"] == moved.receipt.to_dict()["next"]
@@ -129,3 +133,9 @@ def test_deform_reads_another_parts_landmark_after_reload(tmp_path: Path) -> Non
     assert not np.array_equal(moved.part("sheet").positions, loaded.part("sheet").positions)
     expected = kata.deform(kata.revise(ch, "guide", LOFT, {"patch": patch}), field)
     np.testing.assert_array_equal(moved.part("sheet").positions, expected.part("sheet").positions)
+
+    missing = loaded.without_part("guide")
+    for i in range(12):
+        missing = missing.with_part(f"extra_{i}", ref)
+    with pytest.raises(kata.KataError, match=r"sheet:deform#1.*no part guide.*character.parts"):
+        kata.revise(missing, "sheet", DEFORM, {})

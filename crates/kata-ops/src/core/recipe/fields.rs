@@ -17,6 +17,13 @@ pub(crate) fn topology(mesh: &Mesh) -> u64 {
     element_id(&[element_id(&mesh.point_keys()), element_id(&mesh.face_keys()), faces])
 }
 
+fn morph_base(mesh: &Mesh) -> u64 {
+    mesh.positions.iter().fold(0, |id, row| {
+        let [x, y, z] = row.map(|v| u64::from(v.to_bits()));
+        element_id(&[id, x, y, z])
+    })
+}
+
 fn changes<'a, T: PartialEq + Serialize + 'a>(
     old: impl IntoIterator<Item = (&'a String, &'a T)>,
     new: impl IntoIterator<Item = (&'a String, &'a T)>,
@@ -55,6 +62,9 @@ pub fn record(old: &Mesh, new: &Mesh, changed: &[&str]) -> Step {
             ),
             _ => unreachable!("local fields"),
         };
+    }
+    if changed.contains(&"morphs") {
+        step.params["morph_base"] = json!(morph_base(old));
     }
     step.stash["topology"] = json!(topology(old));
     step
@@ -108,5 +118,15 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             _ => return Err(input(format!("unknown local field {key}"))),
         }
     }
-    Ok(mesh.into())
+    let mut ran = Ran::from(mesh);
+    if let Some(base) = step.params["morph_base"].as_u64()
+        && base != morph_base(&ran.mesh)
+        && let Some(morphs) = data.get("morphs").and_then(Value::as_object)
+    {
+        let names: Vec<_> = morphs.keys().filter(|name| !morphs[*name].is_null()).collect();
+        if !names.is_empty() {
+            ran.notes = json!({"fixed_morph_offsets": names});
+        }
+    }
+    Ok(ran)
 }

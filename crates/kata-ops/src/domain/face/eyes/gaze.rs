@@ -149,7 +149,11 @@ fn elevation(v: DVec3) -> f64 {
     v.y.atan2(v.x.hypot(v.z)).to_degrees()
 }
 
-pub(super) fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
+pub(super) fn turn(forward: DVec3, yaw: f64, pitch: f64) -> DQuat {
+    DQuat::from_rotation_arc(forward, direction(forward, yaw, pitch))
+}
+
+fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
     let azimuth = forward.x.atan2(forward.z) + yaw.to_radians();
     let tilt = (elevation(forward) + pitch).to_radians();
     DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z

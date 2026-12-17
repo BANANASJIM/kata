@@ -19,7 +19,7 @@ impl Eye<'_> {
         DVec2::new(self.d.iris_width, self.d.iris_height) / 2.
     }
 
-    fn iris(&self, p: DVec2) -> DVec3 {
+    pub(super) fn iris(&self, p: DVec2) -> DVec3 {
         let mut point = self
             .support
             .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d);

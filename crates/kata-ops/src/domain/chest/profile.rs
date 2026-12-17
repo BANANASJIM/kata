@@ -56,7 +56,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let frozen = if let Some(output) = &step.output
         && !step.freeze.is_off()
     {
-        Some(hold(&mut draft.mesh, output, &selection(output, step)?)?)
+        Some(hold(&mut draft.mesh, output, &selection(output, step)?, step)?)
     } else {
         None
     };

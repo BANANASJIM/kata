@@ -55,3 +55,31 @@ def test_a_retired_step_is_reported_and_the_rest_keeps_working(op: str, tmp_path
     assert kata.explain(picture, behind=0)["groups"]
     (tmp_path / "out.glb").write_bytes(kata.export(again, "gltf")[0])
     np.testing.assert_array_equal(kata.load(tmp_path / "out.glb")[0].part(SKIN).positions, again.part(SKIN).positions)
+
+
+def test_edits_above_a_missing_intermediate_output_need_that_step(tmp_path: Path) -> None:
+    file = tmp_path / "old.glb"
+    edit = kata.deform(triangle(SKIN), displacements={SKIN: [[0, 0, 0.25]] * 3})
+    kata.deform(edit, displacements={SKIN: [[0, 0, 0.5]] * 3}).value.save(file)
+    file.write_bytes(file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1))
+    old, _ = kata.load(file)
+    base, retired, upper = kata.recipe(old, SKIN)["steps"]
+    assert base["kept"]
+    assert not retired["kept"]
+    assert retired["step"] == "former#1"
+    assert not upper["replayable"]
+    assert "former#1" in upper["blocked"]
+    assert "output" in upper["blocked"]
+    name = upper["step"]
+    plan = kata.revise(old, SKIN, name, {}, dry_run=True).receipt
+    assert plan["scope"]["blocked"][f"{SKIN}:{name}"] == upper["blocked"]
+    assert plan["next"]["op"] == "recipe"
+    assert not plan["impact"]["would_rebuild"]
+    with pytest.raises(kata.KataError, match="former#1 cannot run again"):
+        kata.revise(old, SKIN, name, {}, dry_run="exact")
+
+    kata.deform(old, displacements={SKIN: [[0, 0, 0.125]] * 3}).value.save(file)
+    fresh, _ = kata.load(file)
+    last = kata.recipe(fresh, SKIN)["steps"][-1]
+    assert last["replayable"]
+    kata.revise(fresh, SKIN, last["step"], {})

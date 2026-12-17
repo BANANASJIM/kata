@@ -4,7 +4,7 @@ pub(crate) mod shared;
 mod status;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
-pub(crate) use status::{available, reason, retention};
+pub(crate) use status::{Origin, available, origin, reason, restart, retention};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -519,42 +519,11 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     if index >= steps.len() {
         return Ok(mesh.clone());
     }
-    if let Some(before) = &steps[index].before {
-        return Ok(with_steps(before, &steps[..index]));
-    }
-    // A replayable frozen step still needs its input when it is unfrozen.
-    // After loading, the visible mesh also includes all later edits.
-    if available(&steps[index]).map_or_else(|| passes(&steps[index]), |replay| replay.start) {
-        return Ok(with_steps(mesh, &steps[..index]));
-    }
-    if available(&steps[index]).is_none() {
-        return Err(input(format!(
-            "{} cannot run again. {}",
-            label(path, steps, index),
-            reason(&steps[index])
-        )));
-    }
-    if let Some(undo) = available(&steps[index]).and_then(|replay| replay.undo) {
-        let output = if index + 1 == steps.len() {
-            Some(mesh.bare())
-        } else {
-            steps[index].output.as_deref().cloned()
-        };
-        if let Some(output) = output {
-            return Ok(with_steps(&undo(&output, &steps[index])?, &steps[..index]));
-        }
-    }
-    let from = (0..index)
-        .rev()
-        .find(|&at| {
-            steps[at].output.is_some() || steps[at].before.is_some() || available(&steps[at]).is_some_and(|r| r.start)
-        })
-        .ok_or_else(|| {
-            input(format!(
-                "cannot rewind {path} to {}: no earlier step keeps its output or starts the part",
-                steps[index].name(index)
-            ))
-        })?;
+    let from = match origin(mesh, index).map_err(|e| input(format!("{path}:{e}")))? {
+        Origin::Input(before) => return Ok(with_steps(before, &steps[..index])),
+        Origin::Undo(undo, output) => return Ok(with_steps(&undo(&output.bare(), &steps[index])?, &steps[..index])),
+        Origin::Earlier(from) => from,
+    };
     let mut earlier = Replayed::default();
     let start = if let Some(output) = &steps[from].output {
         let mut tree = tree.clone();
@@ -631,10 +600,19 @@ fn run(
                 }
                 let ran = if replay.connections.is_some() && member.is_some() {
                     let view = shared::inputs(&tree, path, member, reads(&step), report)?;
-                    (replay.run)(&view, path, &step)?
+                    (replay.run)(&view, path, &step)
                 } else {
-                    (replay.run)(&tree, path, &step)?
-                };
+                    (replay.run)(&tree, path, &step)
+                }
+                .map_err(|mut error| {
+                    let message = match &mut error {
+                        Error::Problem(problem) => &mut problem.message,
+                        Error::Input(message) => message,
+                        _ => return error,
+                    };
+                    *message = format!("{name}: {message}");
+                    error
+                })?;
                 let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()

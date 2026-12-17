@@ -139,3 +139,14 @@ def test_errors_point_to_the_relevant_input_and_inspection_call() -> None:
         kata.surface_loft(kata.Character(), "sheet", {"u": [0, 1]})
     assert caught.value.target == "patch"
     assert caught.value.suggestion == 'kata.spec("surface_loft")'
+
+
+@pytest.mark.parametrize("op", ["pose", "bake_rest_pose"])
+def test_pose_help_identifies_the_only_required_field(op: str, sample_glb: Path) -> None:
+    help_text = kata.spec(op)["input_schema"]["properties"]["pose"]["description"]
+    assert "Only name is required" in help_text
+    character, _ = kata.load(sample_glb)
+    apply = getattr(kata, op)
+    apply(character, {"name": "rest"})
+    with pytest.raises(ValueError, match="missing field `name`"):
+        apply(character, {"joints": NOD["joints"]})
