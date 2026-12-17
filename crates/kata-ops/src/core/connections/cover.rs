@@ -1,5 +1,5 @@
 //! Project cover captures into the same support and point selections as other links.
-use super::COVER;
+use super::{COVER, frozen::Holds};
 use crate::{
     Error, input,
     recipe::{
@@ -67,16 +67,17 @@ pub fn list(
             }
         }
         let trace = details.then(|| Trace::new(mesh, step)).transpose()?;
+        let holds = Holds::new(mesh, index)?;
         for (name, group) in groups {
             if group.is_empty() && selected.is_some() {
                 continue;
             }
             let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
+            holds.describe(&mut row, group.iter().filter_map(|s| s["point_id"].as_u64()), details);
             if details || row["paused"] == true {
                 let support = tree.parts.get(&crate::parse(name)?);
                 if row["paused"] == true {
                     row["missing_support"] = json!(support.is_none());
-                    row["resume"] = json!({"cover": name, "paused": false});
                 }
                 if let Some(trace) = &trace {
                     trace.describe(&mut row, &group, support)?;

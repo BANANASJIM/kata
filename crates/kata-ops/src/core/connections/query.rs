@@ -1,11 +1,11 @@
-use super::binding;
+use super::{binding, frozen::Holds};
 use crate::recipe::edit::rows_by_id;
 use crate::recipe::replay;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, input, parse, part, typed};
 use kata_connections::{Rows, selected_rows};
 use kata_kernel::{field::referenced, surface};
-use kata_model::{Anchor, JSON_TY, Mesh, OpSpec, PartTree, Ty};
+use kata_model::{Anchor, JSON_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -13,14 +13,15 @@ pub const QUERY: OpSpec = op(
     "connections",
     "Find surface connections from either the driven part or its support. Each row in connections \
      gives the driven path, step, stable id on that path, support, source, paused and point count. \
-     For a paused cover check missing_support, restore the original part if needed and pass the row's path and resume to edit_connection. \
+     Check missing_support on paused rows. To undo a removal use the character from before removal. \
+     frozen_count counts captured points held by frozen steps, named in frozen_by when present. \
      Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
     &[
         CHARACTER,
         PATH,
         param("details", "Include point_ids, final positions_m, oriented support_ids, faces (triangle rows), \
             bary and surface targets_m, in matching order. These are triangle locations on the current surface before offsets. \
-            Inspect problem for unresolved links. Coverage includes fixed, suppressed (an explicit link takes precedence) \
+            Inspect frozen for held IDs and problem for unresolved links. Coverage includes fixed, suppressed (an explicit link takes precedence) \
             and lost ID lists. Unresolved positions, support IDs or targets are null.")
             .of(Ty::Bool).keyword().or("False"),
         param("point_ids", "Trace only these stable driven IDs on path to their saved supports. Implies details. \
@@ -43,7 +44,11 @@ fn locations(tree: &PartTree, mesh: &Mesh, lookup: &Rows, used: &[bool], row: &m
         .map(|index| mesh.positions[index])
         .collect();
     row["positions_m"] = json!(points);
-    let support = part(tree, row["support"].as_str().expect("support path"))?;
+    let name = row["support"].as_str().expect("support path");
+    let support = tree
+        .parts
+        .get(&parse(name)?)
+        .ok_or_else(|| input(format!("missing support {name}")))?;
     let keys = support.point_keys();
     let faces: Vec<u32> = typed("faces", &row["faces"])?;
     let weights: Vec<[f32; 3]> = typed("bary", &row["bary"])?;
@@ -64,26 +69,38 @@ fn locations(tree: &PartTree, mesh: &Mesh, lookup: &Rows, used: &[bool], row: &m
     Ok(())
 }
 
-fn memberships(tree: &PartTree, path: &str) -> Vec<Value> {
-    let mut groups = Vec::new();
-    for (driven, mesh) in &tree.parts {
-        for (i, step) in mesh.recipe.iter().enumerate() {
-            if step.stash.get("transform").is_some()
-                && step.stash["members"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|m| m == path))
-            {
-                groups.push(json!({"driver":driven,"step":step.name(i),"members":step.stash["members"]}));
+pub(super) fn memberships<'a>(
+    tree: &'a PartTree,
+    path: &'a str,
+) -> impl Iterator<Item = (&'a SemanticPath, String, &'a Step, &'a Value)> {
+    tree.parts.iter().flat_map(move |(driver, mesh)| {
+        mesh.recipe.iter().enumerate().filter_map(move |(i, step)| {
+            let members = if step.stash.get("transform").is_some() {
+                &step.stash["members"]
+            } else if step.reads.is_empty() && replay::members::is_layout(step) {
+                &step.stash
+            } else {
+                return None;
+            };
+            members
+                .as_array()?
+                .iter()
+                .any(|m| m == path)
+                .then(|| (driver, step.name(i), step.as_ref(), members))
+        })
+    })
+}
+
+fn groups(tree: &PartTree, path: &str) -> Vec<Value> {
+    memberships(tree, path)
+        .map(|(driver, name, step, members)| {
+            let mut group = json!({"driver":driver, "step":name, "members":members});
+            if replay::members::is_layout(step) {
+                group["segments"] = step.params["layout"]["segments"].clone();
             }
-            if replay::members::is_layout(step)
-                && step.reads.is_empty()
-                && step.stash.as_array().is_some_and(|a| a.iter().any(|m| m == path))
-            {
-                groups.push(json!({"driver":driven,"step":step.name(i),"members":step.stash,"segments":step.params["layout"]["segments"]}));
-            }
-        }
-    }
-    groups
+            group
+        })
+        .collect()
 }
 
 pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
@@ -125,12 +142,18 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
             detached = saved.detached();
         }
         let lookup = details.then(|| (rows_by_id(mesh), referenced(mesh)));
-        for mut row in saved.selected(details, selection.as_ref()) {
+        let holds = Holds::new(mesh, index)?;
+        let describe = |row: &mut Value, ids: &[u64]| holds.describe(row, ids.iter().copied(), details);
+        for mut row in saved.selected(details, selection.as_ref(), describe) {
             if driven != &key && row["support"] != path {
                 continue;
             }
             row["path"] = json!(driven);
             row["step"] = json!(step.name(index));
+            if row["paused"] == true {
+                let support = parse(row["support"].as_str().expect("support path"))?;
+                row["missing_support"] = json!(!tree.parts.contains_key(&support));
+            }
             if let Some((rows, used)) = &lookup
                 && let Err(problem) = locations(tree, mesh, rows, used, &mut row)
             {
@@ -154,7 +177,7 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
     if !coverage.is_empty() {
         result["coverage"] = json!(coverage);
     }
-    let groups = memberships(tree, path);
+    let groups = groups(tree, path);
     if !groups.is_empty() {
         result["groups"] = json!(groups);
     }

@@ -725,7 +725,7 @@ impl Character {
             kata_ops::without_part(&self.0, path)
         })
         .map_err(error)?;
-        for note in kata_ops::removal_warnings(&made, path) {
+        for note in kata_ops::removal_warnings(&self.0, &made, path) {
             PyErr::warn(py, &py.get_type::<PyUserWarning>(), &CString::new(note)?, 1)?;
         }
         Ok(Self(made))

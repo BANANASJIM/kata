@@ -219,7 +219,7 @@ for hit in profile_at(body, path, height_m=0.260):
     print(hit["shell"], hit["at"], hit["span"])
 trace = kata.connections(body, "skin", point_ids=[picked_id])
 for row in trace.get("coverage", []):
-    if row["support"] == path and not (row["paused"] or row["lost"] or row["suppressed"]):
+    if row["support"] == path and not (row["paused"] or row["frozen"] or row["lost"] or row["suppressed"]):
         [hit] = profile_at(body, path, pick=(row["faces"][0], row["bary"][0]))
         patch = {"profile": {"sections": [{"at": hit["at"], "width_scale": 0.95}]}}
         if 0 < hit["at"] < 1:
@@ -306,9 +306,15 @@ To trace a dent, pass stable point IDs from the driven surface, for example the 
 This restricts the query to those sites and includes details. Without a selection, use `details=True` to look
 both ways. Each entry in `coverage` or `connections` pairs final `positions_m` with the captured triangle
 (`faces`, oriented `support_ids`, `bary`) and its current surface point (`targets_m`). This surface point excludes
-the attachment offset. Check `paused`, `problem` for explicit connections and `lost`, `fixed`, `suppressed`
-for cover sites before interpreting motion. Suppression means an active attachment takes precedence at this point, even across different supports.
-An uncaptured point can still move through smoothing or other edits.
+the attachment offset. Check `paused` and `frozen` on both kinds of row, `problem` on explicit
+connections and `lost`, `fixed`, `suppressed` on covers. Suppression means an attachment takes
+precedence at this point, even across different supports. An uncaptured point can still move
+through smoothing or other edits.
+
+`frozen_count` counts captured points held by a freeze. When positive, `frozen_by` names the
+steps on the driven part. Detailed rows list the affected IDs under `frozen`. A later frozen
+output can mask an earlier connection. A partial freeze on either step can hold points in
+their combined placement. Inspect the named step before using `revise(..., freeze=False)`.
 
 ```python
 from examples.supports import motion
@@ -316,8 +322,8 @@ from examples.supports import motion
 trace = kata.connections(candidate, path, point_ids=picked_ids)
 print(trace["uncaptured"])
 for site in trace.get("coverage", []):
-    print(site["point_ids"], site["support"], site["faces"], site["lost"])
-    if not site["lost"]:
+    print(site["point_ids"], site["support"], site["faces"], site["lost"], site["frozen"])
+    if not site.get("missing_support") and not site["lost"]:
         print(motion(original, candidate, site["support"]))
 ```
 
@@ -330,27 +336,31 @@ checks a proposed subset of driven attachment IDs for missing points, competing 
 Keep the original for recovering hand edits. Inspect the proposals before using the returned support triangles
 and barycentric weights with `edit_connection` on an unchanged support.
 
-**Remove a support.** `ch.without_part(path)` returns a character and issues a Python warning
-for each affected cover or attachment patch with its point count, support and recovery call.
-On the surviving part, even the short `connections` query gives the cover's `count` and `paused`
-state. A paused row has `missing_support` and a `resume` edit. Restoring the part alone keeps
-the pause. A replay lists held support names under `paused` and their site counts under
-`paused_counts`. A held site on a missing support is separate from a broken capture in `lost`.
-Counts refer to saved sites, including fixed or overridden points. Selecting points restricts the
-reported count. Resuming applies to the whole support.
+**Remove a support.** Keep the character from before removal. Use that character to undo.
+Removing a member changes shared steps and layouts. Putting one part back can leave different
+memberships and change later edits. For a temporary pause, use `edit_connection` with
+`paused=True` while keeping the support in place, then set `paused=False` on that same link.
+
+`without_part` warns about the groups the part left and the count and support of each paused
+cover or attachment patch. Python can hide repeated warnings from the same line. Query the
+surviving part for the current state. A pause affects one route. Other connections can still
+move those points. Counts include fixed or overridden sites and shrink with a point selection.
+Cover replay lists held supports under `paused` and their counts under `paused_counts`. A held
+site on a missing support is separate from a broken capture in `lost`.
 
 ```python
 cut = original.without_part(path)
-rows = kata.connections(cut, "skin").get("coverage", [])
-restored = cut.with_part(path, original.part(path))
-for row in rows:
+trace = kata.connections(cut, "skin")
+for row in trace["connections"] + trace.get("coverage", []):
     if row["support"] == path and row["paused"]:
-        restored = kata.edit_connection(restored, row["path"], row["resume"]).value
+        print(row["path"], row["support"], row["count"], row["missing_support"])
+restored = original
 ```
 
 For an optional local comparison, [examples/contacts.py](examples/contacts.py) selects neighbors whose
 bounds overlap the chosen part before or after the edit. It also checks the part against itself.
-Use matching triangle rows and point IDs. Pass `neighbors=[other]` to limit the other parts checked.
+Use matching triangle rows and point IDs. Checking all neighbors of a dense mesh can take seconds.
+Pass `neighbors=[other]` to check a particular pair first.
 
 ```python
 from examples.contacts import contacts
@@ -388,7 +398,7 @@ The shared step stores one field. Revision resolves the fields in order, includi
 - Change layout membership with `kata.body_proportion(ch, driver, new_layout, regroup=True)`. Keep the driver and supply the full layout. New members enter in rest coordinates. Omitted controls retain their values. A departing member keeps its placement as a local edit. A new independent chain can instead attach with `edit_connection` at its current gap.
 - When answering a `freeform` request, build from the visible inputs in `source.reads`. A refreshed part leaves shared fields already present in those inputs. The receipt reports that change.
 - To replace a source, use `kata.freeform(ch, path, part, replace=True, mapping=ids)`. Provide one verified old point ID per new vertex, preserving oriented triangles in face order. Supply the new sample before local edits. Without a mapping, dependent captures pause. Inspect `suspended` in the receipt for local steps left out. Keep the original to retry with a mapping.
-- `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. A missing support holds its cover sites while the others continue to follow. Use `edit_connection` with `{"cover": old_path, "support": new_path}` to reuse verified triangle correspondences, or `{"cover": path, "paused": False}` to resume after restoring the support. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
+- `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. To undo, use the character from before removal. For a deliberate replacement, `edit_connection` with `{"cover": old_path, "support": new_path}` reuses verified triangle correspondences. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
 
 ### Editing chest shape at a given volume
 

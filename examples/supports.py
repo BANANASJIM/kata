@@ -50,18 +50,15 @@ def _attachment(c: kata.Character, link: Report, ids: list[int], distances: dict
     result.update(point_ids=ids, peak_m=max(distances[i] for i in ids))
     if "id" in link:
         result["id"] = link["id"]
-    if "problem" in link:
-        result["problem"] = link["problem"]
-        return result
     use = set(ids)
-    for key in ("lost", "suppressed", "fixed"):
+    for key in ("lost", "suppressed", "fixed", "frozen"):
         if key in link:
             result[key] = sorted(use.intersection(link[key]))
+    if "problem" in link:
+        result["problem"] = link["problem"]
     if link.get("missing_support"):
         result["missing_support"] = True
-        result["resume"] = link["resume"]
-        return result
-    if result.get("lost"):
+    if "problem" in result or result.get("lost") or result.get("missing_support"):
         return result
     selection = [i for i, key in enumerate(link["point_ids"]) if key in use]
     positions = np.asarray(link["positions_m"])[selection]

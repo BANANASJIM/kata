@@ -113,7 +113,8 @@ pub const WITH_PART: OpSpec = op(
 pub const WITHOUT_PART: OpSpec = op(
     "without_part",
     "Remove this part and expression binds to it, dropping expressions left without binds. \
-     Connections to the removed support pause until you retarget, resume or detach them.",
+     Connections to the removed support pause. Other connections may still move the same points. \
+     Removing a member changes its shared steps and layouts. To undo, use the character from before removal.",
     &[PATH],
     &["<path>/*", "mapping/expressions.*", "<dependent parts>/recipe"],
 )

@@ -1,24 +1,27 @@
 //! Short recovery instructions for the same pauses at removal and on later replay.
-use super::{COVER, binding, cover};
+use super::{COVER, binding, cover, query};
 use kata_model::{PartTree, SemanticPath};
 
+const UNDO: &str = "To undo, use the character from before removal.";
+
 pub fn notice(path: &SemanticPath, support: &str, count: u64, id: Option<&str>, missing: bool) -> String {
-    let (kind, key, name) = id.map_or(("cover", "cover", support), |id| ("attachment", "id", id));
-    let restore = if missing {
-        "Restore the original support, then call"
+    let kind = id.map_or_else(|| "cover".to_owned(), |id| format!("attachment {id}"));
+    let advice = if missing {
+        UNDO
     } else {
-        "Call"
+        "Inspect the pause with kata.connections."
     };
     let plural = if count == 1 { "" } else { "s" };
-    let path = path.as_str();
     format!(
-        "{path} has {count} {kind} point{plural} paused on {support}. {restore} kata.edit_connection(ch, {path:?}, {{'{key}': {name:?}, 'paused': False}}) to resume."
+        "{path} {kind} on {support} is paused for {count} point{plural}. Other connections can still move them. {advice}"
     )
 }
 
 #[must_use]
-pub fn removal_warnings(tree: &PartTree, removed: &str) -> Vec<String> {
-    let mut messages = Vec::new();
+pub fn removal_warnings(before: &PartTree, tree: &PartTree, removed: &str) -> Vec<String> {
+    let mut messages: Vec<_> = query::memberships(before, removed)
+        .map(|(driver, name, ..)| format!("{removed} left {driver}:{name}. {UNDO}"))
+        .collect();
     for (path, mesh) in &tree.parts {
         if let Some(step) = mesh.step(COVER)
             && step.stash["held"].get(removed).is_some()

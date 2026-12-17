@@ -11,6 +11,7 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+mod frozen;
 mod placement;
 pub use placement::{origin, run_link};
 pub mod follow;

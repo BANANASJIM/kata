@@ -227,11 +227,16 @@ impl Connections {
 
     #[must_use]
     pub fn list(&self, details: bool) -> Vec<Value> {
-        self.selected(details, None)
+        self.selected(details, None, |_, _| {})
     }
 
     #[must_use]
-    pub fn selected(&self, details: bool, selection: Option<&BTreeSet<u64>>) -> Vec<Value> {
+    pub fn selected(
+        &self,
+        details: bool,
+        selection: Option<&BTreeSet<u64>>,
+        mut describe: impl FnMut(&mut Value, &[u64]),
+    ) -> Vec<Value> {
         self.groups
             .iter()
             .filter(|g| g.state != State::Detached)
@@ -255,11 +260,14 @@ impl Connections {
                     if ids.is_empty() {
                         return None;
                     }
+                    describe(&mut item, &ids);
                     item["count"] = json!(ids.len());
                     item["point_ids"] = json!(ids);
                     item["faces"] = json!(faces);
                     item["support_ids"] = json!(corners);
                     item["bary"] = json!(bary);
+                } else {
+                    describe(&mut item, &g.point_ids);
                 }
                 Some(item)
             })
