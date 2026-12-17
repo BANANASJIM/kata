@@ -72,10 +72,8 @@ __all__ = [
     "eye_gaze",
     "eye_layers",
     "eye_rig",
-    "face_compare",
     "face_measure",
     "face_rig",
-    "face_sheet",
     "face_threshold",
     "feature_recipe",
     "frame",
@@ -645,30 +643,6 @@ def face_measure(
     expressions: Mapping[str, Mapping[str, float]] | None = None,
     rig: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def face_sheet(
-    character: Character,
-    edits: Sequence[Mapping[str, float]] | None = None,
-    *,
-    rows: Sequence[str] | None = None,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rig: Mapping[str, Any] | None = None,
-    control_set: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def face_compare(
-    character: Character,
-    reference: Mapping[str, Sequence[float]],
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    expression: str | None = None,
-    image: bytes | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rig: Mapping[str, Any] | None = None,
-) -> tuple[bytes | None, dict[str, Any]]: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
 def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...

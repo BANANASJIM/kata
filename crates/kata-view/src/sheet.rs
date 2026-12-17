@@ -1,4 +1,4 @@
-use image::imageops::{FilterType, replace, resize};
+use image::imageops::replace;
 use image::{Rgba, RgbaImage};
 
 use crate::Error;
@@ -30,28 +30,6 @@ impl Tile {
             marks: Vec::new(),
             lines: Vec::new(),
         }
-    }
-
-    pub fn decode(bytes: &[u8], height: u32) -> Result<(Self, f32), Error> {
-        let image = image::load_from_memory(bytes)
-            .map_err(|error| Error::Image(error.to_string()))?
-            .to_rgba8();
-        #[allow(clippy::cast_precision_loss)]
-        let scale = height as f32 / image.height() as f32;
-        #[allow(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss
-        )]
-        let width = (image.width() as f32 * scale).round().max(1.0) as u32;
-        Ok((
-            Self {
-                image: resize(&image, width, height, FilterType::Triangle),
-                marks: Vec::new(),
-                lines: Vec::new(),
-            },
-            scale,
-        ))
     }
 }
 

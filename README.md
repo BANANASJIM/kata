@@ -978,7 +978,10 @@ base = kata.annotate(kata.load("avatar.vrm")[0]).value
 edited, receipt = kata.deform(base, controls={"eye_spacing": 0.002, "eye_tilt": 4, "mouth_width": 0.1})
 print(receipt["measures"]["eye_gap"], receipt["undeclared_measures"], receipt["unclosed"])
 print(kata.face_measure(edited)["unclosed"])  # []: blinks still close
-png, sheet = kata.face_sheet(base, [{}, {"eye_size": 0.1}], views=[[0, 0]])
+camera = kata.frame(base, part="head.face")
+larger = kata.deform(base, controls={"eye_size": 0.1}).value
+blink = {"name": "blink", "expressions": {"eye.blink": 1}}
+pictures = [kata.render(c, camera, pose=pose, size=(320, 320)) for pose in (None, blink) for c in (base, larger)]
 ```
 
 [Face fitting](examples/face_fit.py) is an editable recipe for upright annotated heads with open eye and mouth rims and a complete `head.face` shell. Work on the base before dressing it. From the repo root, try
@@ -1001,16 +1004,14 @@ Lengths are percentages of D, the lateral distance between eye opening bounding-
 The fit uses bounded steps from neutral. `protect` adds soft targets for unchanged sections of the base. Explicit goals take priority. Inspect achieved values even when the solver returns successfully. Override a control's range with `limits` in its native units. The head-scaled fields include `chin_width`, `chin_depth`, `nose_depth`, `lip_depth`, `eye_wrap` and `eye_open`.
 
 - Eye controls carry their side's terms in the eye's own frame (inner to outer corner, up, their cross product) and let only the eye joints follow; the other face controls move no joints. Terms whose reach overlaps, such as both eyes at the bridge of the nose, blend by weight.
-- `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure`, `face_sheet` and `face_compare` use: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
-- The bundled rig measures and draws the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. If some requested expressions lack morphs, `sheet["missing"]` lists them and `kata.face_sheet(base, **sheet["next"]["args"])` repeats the available rows. Explicit rigs keep strict checks.
+- `kata.face_rig()` (`kata face rig`) is the readback rig `face_measure` uses: features built from landmark chains and regions, the expressions to read and which must close. Pass your own rig to read other names.
+- The bundled rig measures the available features. Check `missing_features`, `missing_parts` and `missing_irises` when reviewing an unfinished head. Explicit rigs keep strict checks.
 - `face_measure` reports, per expression, each feature's corners (`start`, `end`), `width`, `height`, `tilt` and `opening` (the blink gap when closed), and spans such as `eye_gap`, in meters. `unclosed` lists closures whose opening stays above the rig's `closure` fraction of the neutral opening; `missing` lists expressions the character cannot pose.
-- `face_sheet` draws one row per expression and one column per set of deform controls and view, all through one fixed camera, and returns every mark in cell pixels with depth and visibility, the visible fraction of each iris and the cell's measures. `face_compare(base, {"eye.L.upper.00": [x, y], ...}, image=reference_png)` fits scale and shift (no rotation) from your reference points onto the rendered landmarks and reports each landmark's offset in pixels and meters, with a side-by-side PNG.
+- To compare edits and expressions, render each through one fixed camera, as above, and join `picture.color` with `np.hstack`. `picture.project(points)` gives the pixel and depth of model points. To set a reference drawing beside it, fit your own scale and shift from a few matching points.
 
 ```sh
 kata deform run base.glb edited.glb --controls=edits.json
 kata face measure edited.glb | jq .unclosed
-kata face sheet base.glb sheet.png --edits=variants.json --views='[[0,0],[30,10]]'
-kata face compare base.glb --reference=marks.json --image=reference.png --png=compare.png
 ```
 
 ### Layered eyes

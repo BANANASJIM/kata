@@ -9,10 +9,7 @@ fn rig() -> Rig {
         "features": {"slit": {"marks": ["slit.upper", "slit.lower"]}},
         "measured": ["slit"],
         "closure": 0.25,
-        "iterations": 32,
-        "occlusion": 0.001,
-        "markers": {"render": [0, 0, 0, 255], "reference": [0, 0, 0, 255], "size": 1},
-        "sheet": {"rows": [], "views": [], "size": [1, 1]}
+        "iterations": 32
     }))
     .expect("a valid rig")
 }

@@ -273,14 +273,6 @@ impl<'a> Args<'a> {
         }
     }
 
-    pub fn bytes_opt(&self, name: &str) -> Result<Option<&[u8]>, Error> {
-        match self.get(name) {
-            Arg::Bytes(bytes) => Ok(Some(bytes)),
-            Arg::None => Ok(None),
-            _ => Err(Self::mismatch(name, "bytes")),
-        }
-    }
-
     pub fn f32(&self, name: &str) -> Result<&Array<f32>, Error> {
         match self.get(name) {
             Arg::F32(array) => Ok(array),
