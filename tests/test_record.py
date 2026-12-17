@@ -154,13 +154,12 @@ def test_pictures_are_recorded_however_they_are_returned(root: Path) -> None:
         """
 head = sample()
 kata.render(head, [0, 0], size=[64, 64])
-kata.review_relief(head, camera=[0, 0], size=[64, 64])
 kata.review(head, views=[[0, 0]], size=[64, 64])
 """,
     )
     names = {call["op"]: call["call"] for call in of(root, "op.started")}
     pictured = {call["call"] for call in of(root, "op.ended") if "image" in call}
-    assert pictured == {names[op] for op in ("render", "review_relief", "review")}
+    assert pictured == {names[op] for op in ("render", "review")}
 
 
 def test_one_bad_file_does_not_end_recording(root: Path) -> None:

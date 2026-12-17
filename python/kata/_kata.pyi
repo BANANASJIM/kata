@@ -25,7 +25,6 @@ __all__ = [
     "anatomy_estimate",
     "anatomy_follow",
     "anatomy_jacobian",
-    "anatomy_overlay",
     "anatomy_register",
     "anatomy_standard",
     "anatomy_trace",
@@ -66,17 +65,14 @@ __all__ = [
     "evaluate",
     "explain",
     "export",
-    "export_preview",
     "expression_bind",
     "expression_check",
     "eye_fit",
     "eye_gaze",
     "eye_layers",
     "eye_rig",
-    "face_compare",
     "face_measure",
     "face_rig",
-    "face_sheet",
     "face_threshold",
     "feature_recipe",
     "frame",
@@ -94,7 +90,6 @@ __all__ = [
     "head_surface_spec",
     "intersecting_faces",
     "layer_bind",
-    "light_sweep",
     "load",
     "load_shading",
     "muscle_attach",
@@ -120,12 +115,8 @@ __all__ = [
     "resources",
     "retarget",
     "review",
-    "review_depth",
     "review_frame",
     "review_head",
-    "review_metrics",
-    "review_overlay",
-    "review_relief",
     "review_turnaround",
     "revise",
     "rig_pose",
@@ -137,7 +128,6 @@ __all__ = [
     "sculpt",
     "sculpt_layers",
     "shading_normals",
-    "shading_sheet",
     "sheets",
     "skin_compress",
     "skin_correctives",
@@ -481,48 +471,6 @@ def _call(name: str, args: Mapping[str, Any], /) -> Any: ...  # noqa: ANN401
 def spec(name: str | None = None) -> dict[str, Any]: ...
 def resources(kind: str | None = None, *, index: str | PathLike[str] | None = None) -> dict[str, Any]: ...
 def range_guide(character: Character, guide: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
-def review_depth(
-    character: Character,
-    reference: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    scale: float | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def review_overlay(
-    character: Character,
-    reference: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    features: Mapping[str, Sequence[str]] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def review_metrics(
-    character: Character,
-    reference: Character,
-    *,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    features: Mapping[str, Sequence[str]] | None = None,
-    scale: float | None = None,
-) -> dict[str, Any]: ...
-def review_relief(
-    character: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    hide: Sequence[str] | None = None,
-) -> bytes: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(
     text: str,
@@ -557,16 +505,6 @@ def anatomy(
     hints: Mapping[str, Any] | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def anatomy_overlay(
-    character: Character,
-    report: Mapping[str, Any],
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    standard: Mapping[str, Any] | None = None,
-    *,
-    recipe: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def body_surface_spec() -> dict[str, Any]: ...
 def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
 def anatomy_chain(
@@ -702,30 +640,6 @@ def face_measure(
     expressions: Mapping[str, Mapping[str, float]] | None = None,
     rig: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def face_sheet(
-    character: Character,
-    edits: Sequence[Mapping[str, float]] | None = None,
-    *,
-    rows: Sequence[str] | None = None,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rig: Mapping[str, Any] | None = None,
-    control_set: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def face_compare(
-    character: Character,
-    reference: Mapping[str, Sequence[float]],
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    expression: str | None = None,
-    image: bytes | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    rig: Mapping[str, Any] | None = None,
-) -> tuple[bytes | None, dict[str, Any]]: ...
 def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
 def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
@@ -815,40 +729,6 @@ def outline_normals(character: Character, path: str, *, widths: Mapping[str, flo
 def shading_normals(
     character: Character, path: str, *, face: str = "head.face", settings: Mapping[str, Any] | None = None
 ) -> Edit: ...
-def light_sweep(
-    character: Character,
-    path: str,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
-    *,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    settings: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def export_preview(
-    character: Character,
-    profile: str,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
-    *,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    meta: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def shading_sheet(
-    character: Character,
-    reference: Character,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]],
-    *,
-    variants: Mapping[str, Character] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    channel: str | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def skin_report(
     character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
 ) -> dict[str, Any]: ...

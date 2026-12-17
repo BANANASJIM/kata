@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC, data
+from tests.helpers import data
 
 STANDARD: dict[str, Any] = kata.anatomy_standard()
 HEAD: dict[str, Any] = STANDARD["targets"]["head"]
@@ -264,16 +264,6 @@ def test_standard_names_resolve_and_bands_cover_the_head_metrics() -> None:
     )
 
 
-def test_overlay_draws_every_view_in_a_row() -> None:
-    character = face()
-    report = kata.anatomy(character)
-    png, data = kata.anatomy_overlay(character, report, size=(96, 80))
-    assert png.startswith(PNG_MAGIC)
-    assert (int.from_bytes(png[16:20]), int.from_bytes(png[20:24])) == (96 * len(STANDARD["overlay"]["views"]), 80)
-    assert data["curves"] == sorted(HEAD["curves"])
-    assert (data["landmarks"], data["unknown"]) == (len(HEAD["landmarks"]), [])
-
-
 def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
     assert report["scale"]["e"] * 1000 == pytest.approx(expect["E_mm"], abs=ASTRA["tolerance"]["E_mm"])
     for name, value in expect["metrics"].items():
@@ -281,7 +271,7 @@ def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
         assert metric["value"] == pytest.approx(value, abs=ASTRA["tolerance"][metric["unit"]]), name
 
 
-def test_cli_reads_and_draws_like_python(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_cli_reads_like_python(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     character = face()
     character.save(tmp_path / "face.glb")
     run = partial(cli_json, "anatomy", cwd=tmp_path)
@@ -290,17 +280,6 @@ def test_cli_reads_and_draws_like_python(tmp_path: Path, cli_json: Callable[...,
     assert report == kata.anatomy(character, standard=kata.default_standard())
     (tmp_path / "standard.json").write_text(json.dumps(kata.default_standard()))
     assert run("extract", "face.glb", "--standard=standard.json") == report
-    (tmp_path / "report.json").write_text(json.dumps(report))
-    drawn = run(
-        "overlay",
-        "face.glb",
-        "overlay.png",
-        "--report=report.json",
-        "--views=[[0, 0]]",
-        "--size=[64,64]",
-    )
-    assert drawn["unknown"] == []
-    assert (tmp_path / "overlay.png").read_bytes().startswith(PNG_MAGIC)
     assert run("standard") == STANDARD
 
 
@@ -557,7 +536,7 @@ def test_invalid_samples_and_empty_metrics_are_unknown(step: float) -> None:
     assert "unknown" in report["metrics"]["head.eye_width"]
 
 
-def test_rest_geometry_and_overlay_ignore_joint_pose() -> None:
+def test_rest_geometry_ignores_joint_pose() -> None:
     part = face().part("head.face")
     skeleton = kata.Skeleton(["skull"], [-1], [[0, 0, 0]], [[0, 0, 0, 1]], [[1, 1, 1]], [np.eye(4)])
     skinned = part.replace(
@@ -566,12 +545,7 @@ def test_rest_geometry_and_overlay_ignore_joint_pose() -> None:
     character = kata.Character().with_skeleton(skeleton).with_part("head.face", skinned)
     character = character.with_mapping({"bones": {"head": "skull"}})
     posed = kata.pose(character, {"name": "nod", "bones": {"head": {"axis": [1, 0, 0], "degrees": 20}}})
-    report = kata.anatomy(character)
-    assert report == kata.anatomy(posed)
-    original, _ = kata.anatomy_overlay(character, report, views=[[0, 0]], size=(64, 64))
-    png, receipt = kata.anatomy_overlay(posed, report, views=[[0, 0]], size=(64, 64))
-    assert png == original
-    assert "cheek45.L" not in receipt["curves"]
+    assert kata.anatomy(character) == kata.anatomy(posed)
 
 
 def test_off_centre_selection_needs_ordered_eyes() -> None:
@@ -596,22 +570,3 @@ def test_invalid_section_end_and_colliding_names() -> None:
     head["openings"]["mouth"] = head["openings"]["eyes"][0]
     with pytest.raises(ValueError, match="distinct"):
         kata.anatomy(character, standard=standard)
-
-
-def test_overlay_includes_the_closing_segment() -> None:
-    character = face()
-    report = kata.anatomy(character)
-    curve = report["curves"]["eye.L"]
-    # Put an entire lid on the closing edge so its pixels are easy to distinguish.
-    curve["points"] = curve["points"][::18]
-    report["curves"] = {"eye.L": curve}
-    report["landmarks"] = {}
-
-    def render() -> bytes:
-        return kata.anatomy_overlay(character, report, views=[[0, 0]], size=(96, 96))[0]
-
-    closed = render()
-    curve["closed"] = False
-    assert render() != closed
-    curve["points"].append(curve["points"][0])
-    assert render() == closed

@@ -85,7 +85,7 @@ def test_face_threshold_survives_sixteen_bit_sampling_and_raw_readback() -> None
     np.testing.assert_allclose(data[24, [10, 36], 0] * 65535, samples, atol=0.01)
 
 
-def test_face_chart_and_locked_light_sweep(tmp_path: Path) -> None:
+def test_face_chart_shades_evenly_as_the_light_turns(tmp_path: Path) -> None:
     c = sample()
     edited = kata.face_threshold(c, "panel", settings={"resolution": 64, "nose_shadow": 0, "cheek": 0})
     path = tmp_path / "face.glb"
@@ -94,9 +94,14 @@ def test_face_chart_and_locked_light_sweep(tmp_path: Path) -> None:
     assert loaded.images == edited.images
     assert "TEXCOORD_1" in loaded.part("panel").attributes
     np.testing.assert_array_equal(loaded.part("panel").uvs, c.part("panel").uvs)
-    sheet, report = kata.light_sweep(loaded, "panel", [0, 0], size=(48, 48))
-    assert struct.unpack_from(">II", sheet, 16) == (7 * 48, 2 * 48)
-    curve = np.array([p["shadow"] for p in report["curve"]]).reshape(2, 7)
+    rig = kata.default_recipe()["options"]["lighting"]["character"]
+
+    def shadow(yaw: float, pitch: float) -> float:
+        rig["lights"][0]["direction"] = {"yaw": yaw, "pitch": pitch}
+        r = draw(loaded, "debug.shadow", rig)
+        return float(r.channels["linear"][r.channels["id"][..., 0] == 0, 0].mean())
+
+    curve = np.array([[shadow(yaw, pitch) for yaw in range(-90, 91, 30)] for pitch in (0, 40)])
     np.testing.assert_allclose(curve, curve[:, ::-1], atol=0.01)
     assert np.all(np.diff(curve[:, 3:]) >= 0)
     assert curve[0, -1] == pytest.approx(0.5, abs=0.01)
@@ -158,7 +163,7 @@ def test_eye_layers_stencil_and_low_opacity_blend() -> None:
 
 
 @pytest.mark.parametrize(("profile", "program"), [("vrm1", "mtoon"), ("gltf", "pbr")])
-def test_profile_preview_and_readback(profile: str, program: str, tmp_path: Path) -> None:
+def test_exported_materials_read_back(profile: str, program: str, tmp_path: Path) -> None:
     c = kata.face_threshold(
         humanoid().with_image("albedo", ALBEDO, "image/png"), "head.face", settings={"resolution": 32}
     )
@@ -169,13 +174,8 @@ def test_profile_preview_and_readback(profile: str, program: str, tmp_path: Path
     back, _ = kata.load(path)
     assert "head.face.threshold" not in back.images
     assert ("toon" in back.materials["head.face.face"]) == (profile == "vrm1")
-    sheet, report = kata.export_preview(c, profile, [0, 0], size=(48, 48), mapping={"bones": BONES}, meta=META)
-    assert struct.unpack_from(">II", sheet, 16) == (144, 48)
-    assert report["program"] == program
-    assert report["preview_to_readback_pixels"] == 0
-    assert report["manifest"] == receipt["manifest"]
-    assert not any(report["materials"]["preview_to_readback"].values())
-    loss = next(item for item in report["manifest"] if item.get("semantic") == "face.threshold")
+    np.testing.assert_array_equal(draw(back, program).channels["color"], draw(c, program).channels["color"])
+    loss = next(item for item in receipt["manifest"] if item.get("semantic") == "face.threshold")
     assert (loss["profile"], loss["parts"], loss["material"]) == (profile, ["head.face"], "head.face.face")
 
 
@@ -231,7 +231,7 @@ def test_oblique_iris_parallax_and_highlight_motion() -> None:
     assert red(shine | {"iris_mask": {"value": 0}}) < red(shine)
 
 
-def test_present_is_separate_and_variants_share_each_camera() -> None:
+def test_present_is_separate() -> None:
     c = sample(channels={"matcap": {"value": [1.5, 0, 0]}})
     display = {"exposure": -1, "tint": [1, 0.8, 0.5], "bloom": {"threshold": 0.6, "sigma": 3, "strength": 0.5}}
     recipe = {"present": display}
@@ -248,18 +248,6 @@ def test_present_is_separate_and_variants_share_each_camera() -> None:
         np.testing.assert_array_equal(r.channels[name], pixels)
     assert r.png("present") != r.png("color")
     assert r.channels["present"][0, 24, 0] > r.channels["present"][0, 24, 1]
-    sheet, report = kata.shading_sheet(
-        c,
-        sample(),
-        [[0, 0], [30, 0]],
-        recipe=recipe,
-        variants={"alternative": sample()},
-        size=(48, 48),
-        channel="present",
-    )
-    assert struct.unpack_from(">II", sheet, 16) == (192, 96)
-    assert report["columns"] == ["reference", "current", "alternative", "difference"]
-    assert len(report["cameras"]) == 2
 
 
 def test_chart_names_are_private_and_regeneration_reuses_the_uv() -> None:
@@ -317,9 +305,13 @@ def test_eye_takes_ambient_only_and_an_overlay_starts_hidden() -> None:
 
 @pytest.mark.local_resource
 @pytest.mark.parametrize("file", VRM_FILES, ids=[file.stem for file in VRM_FILES])
-def test_real_character_preview_matches_exported_materials_in_both_profiles(file: Path) -> None:
-    c, _ = kata.load(file)
+def test_real_character_materials_read_back_in_both_profiles(file: Path, tmp_path: Path) -> None:
     for profile in ("vrm1", "gltf"):
-        _, report = kata.export_preview(c, profile, [0, 0], size=(192, 256), meta=META)
-        assert not any(report["materials"]["preview_to_readback"].values())
-        assert report["preview_to_readback_pixels"] == 0
+        c, _ = kata.load(file)
+        materials = []
+        for _ in range(2):
+            out = tmp_path / f"out.{profile}.glb"
+            out.write_bytes(kata.export(c, profile, meta=META)[0])
+            c, _ = kata.load(out)
+            materials.append(c.materials)
+        assert materials[0] == materials[1]

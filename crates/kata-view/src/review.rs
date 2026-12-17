@@ -24,7 +24,6 @@ pub struct Settings {
     pub zebra_cycles: f32,
     pub curvature_per_mm: f32,
     pub scale_mm: f32,
-    pub fine_scale_mm: f32,
     pub ramp: Vec<RampStop>,
     pub panel: [u8; 3],
     pub unpaired: [u8; 3],

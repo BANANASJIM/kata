@@ -41,16 +41,6 @@ pub fn export(
     mapping: Option<&str>,
     meta: Option<&str>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
-    let result = distribution(tree, profile, mapping, meta)?;
-    Ok((result.bytes, result.manifest))
-}
-
-pub fn distribution(
-    tree: &PartTree,
-    profile: &str,
-    mapping: Option<&str>,
-    meta: Option<&str>,
-) -> Result<kata_export::Distribution, Error> {
     if profile == kata_export::CORE {
         return Ok(kata_export::core(tree)?);
     }
@@ -67,7 +57,7 @@ pub fn distribution(
         })?)?,
     };
     let invalid = |what: &'static str| move |error: serde_json::Error| Error::Input(format!("{what}: {error}"));
-    Ok(kata_export::vrm(
+    Ok(kata_export::export(
         tree,
         &profile,
         &mapping

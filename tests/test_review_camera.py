@@ -13,24 +13,10 @@ from tests.test_camera import boxes
 type Review = Callable[..., tuple[object, dict[str, Any]]]
 
 SIZE = (48, 48)
-LANDMARKS = ["eye.L.upper.00", "eye.R.upper.00"]
 REVIEWS: dict[str, Review] = {
     "review": lambda ch, ref, cam, **how: kata.review(ch, ref, views=[cam], size=SIZE, **how),
     "relief": lambda ch, _, cam, **how: kata.review(ch, views=[cam], size=SIZE, **how),
-    "depth": lambda ch, ref, cam, **how: kata.review_depth(ch, ref, camera=cam, size=SIZE, **how),
-    "overlay": lambda ch, ref, cam, **how: kata.review_overlay(ch, ref, camera=cam, size=SIZE, **how),
-    "metrics": lambda ch, ref, cam, **how: (None, kata.review_metrics(ch, ref, views=[cam], size=SIZE, **how)),
     "hair": lambda ch, ref, cam, **how: kata.hair_review(ch, "veil", ref, views=[cam], size=SIZE, **how),
-    "face sheet": lambda ch, _, cam, **how: kata.face_sheet(ch, rows=["neutral"], views=[cam], size=SIZE, **how),
-    "face compare": lambda ch, _, cam, **how: kata.face_compare(
-        ch, {name: [at, 0] for at, name in enumerate(LANDMARKS)}, camera=cam, size=SIZE, **how
-    ),
-    "anatomy": lambda ch, _, cam, **how: kata.anatomy_overlay(
-        ch, kata.anatomy(ch, "head"), views=[cam], size=SIZE, **how
-    ),
-    "light": lambda ch, _, cam, **how: kata.light_sweep(ch, "veil", cam, size=SIZE, **how),
-    "shading": lambda ch, ref, cam, **how: kata.shading_sheet(ch, ref, [cam], size=SIZE, **how),
-    "export": lambda ch, _, cam, **how: kata.export_preview(ch, "gltf", cam, size=SIZE, **how),
 }
 OTHERS: dict[str, Review] = {
     "panels": lambda ch, ref, cam: kata.review(ch, ref, views=[cam], size=SIZE, panels=["color"]),
@@ -54,13 +40,13 @@ def test_a_review_whose_camera_sees_nothing_says_so(head: kata.Character, name: 
     assert "shows nothing" in report["warnings"][0]
 
 
-@pytest.mark.parametrize("name", ["review", "relief", "depth", "overlay", "metrics", "face sheet", "anatomy", "hair"])
+@pytest.mark.parametrize("name", ["review", "relief", "hair"])
 def test_a_review_hides_parts(head: kata.Character, name: str) -> None:
     hidden = "head.face" if name == "hair" else "veil"
     veil = head.part("veil")
     moved = head.with_part("veil", veil.replace(positions=np.add(veil.positions, [0, 0, 0.002])))
     camera = kata.frame(head)
-    how: dict[str, Any] = {"features": {"veil": ["veil"]}} if name in {"review", "overlay", "metrics"} else {}
+    how: dict[str, Any] = {"features": {"veil": ["veil"]}} if name == "review" else {}
     shown = REVIEWS[name](moved, head, camera, **how)
     left = REVIEWS[name](moved, head, camera, recipe={"hide": [hidden]}, **how)
     bare = REVIEWS[name](moved.without_part(hidden), head.without_part(hidden), camera, **how)
@@ -69,12 +55,11 @@ def test_a_review_hides_parts(head: kata.Character, name: str) -> None:
     assert left != shown
 
 
-@pytest.mark.parametrize("name", ["face sheet", "anatomy", "hair"])
-def test_a_review_takes_a_light(head: kata.Character, name: str) -> None:
+def test_a_hair_review_takes_a_light(head: kata.Character) -> None:
     light = {"frame": "camera", "direction": [1, 0, 0], "color": [1, 0, 0], "intensity": 1}
     lit = {"lighting": {"lights": [light], "ambient": {"color": [0, 0, 0], "intensity": 0}, "time": 0, "seed": 0}}
     camera = kata.frame(head)
-    assert REVIEWS[name](head, head, camera, recipe=lit)[0] != REVIEWS[name](head, head, camera)[0]
+    assert REVIEWS["hair"](head, head, camera, recipe=lit)[0] != REVIEWS["hair"](head, head, camera)[0]
 
 
 def test_a_comparison_by_panels_needs_no_plan(head: kata.Character) -> None:

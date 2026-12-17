@@ -131,18 +131,6 @@ impl Attribute {
         matches!(self.level, Level::Point | Level::Corner)
     }
 
-    /// Keeps vertices `rows`, in order, when the attribute has one row per vertex.
-    #[must_use]
-    pub fn select_vertices(&self, rows: &[usize]) -> Self {
-        if !self.is_per_vertex() {
-            return self.clone();
-        }
-        Self {
-            values: self.values.select(self.width, rows),
-            ..self.clone()
-        }
-    }
-
     #[must_use]
     pub fn rows(&self) -> usize {
         self.values.len() / self.width.max(1)
