@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 pub mod cover;
 mod placement;
-pub use placement::run_link;
+pub use placement::{origin, run_link};
 pub mod follow;
 mod query;
 pub use query::{QUERY, run_query};
@@ -149,33 +149,18 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
     Ok(())
 }
 
-/// A held intermediate support keeps its whole motion. A descendant
-/// sharing a group with any upstream part may already own some of that
-/// motion. Keep only the difference as a local edit at the cut.
 pub fn after_removal(old: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
-    let groups = shared::inherited(old, removed);
-    if groups.is_empty() {
-        return Ok(());
-    }
-    for (path, _) in replay::schedule(old, std::collections::BTreeSet::from([removed.clone()]), None)? {
-        let mesh = &result.parts[&path];
-        let Some(index) = mesh.recipe.iter().position(|s| is_link(s)) else {
-            continue;
-        };
-        if !mesh
-            .recipe
-            .iter()
-            .any(|s| s.stash["transform"].as_u64().is_some_and(|i| groups.contains(&i)))
-        {
-            continue;
-        }
-        let replayed = replay::rebuild(result, &path, index, &mesh.recipe[index..], &mut Replayed::default())?;
-        let rest = &replayed.parts[&path];
-        if rest.positions != mesh.positions && rest.positions.len() == mesh.positions.len() {
-            crate::recipe::edit::record(rest, result.parts.get_mut(&path).expect("member"), &["positions"]);
-        }
-    }
-    Ok(())
+    let affected = old
+        .parts
+        .iter()
+        .filter(|(_, mesh)| {
+            mesh.recipe
+                .iter()
+                .any(|s| is_link(s) && replay::reads(s).contains(removed))
+        })
+        .map(|(p, _)| p.clone())
+        .collect();
+    replay::timeline::release(result, &affected)
 }
 
 /// Check the proposed recipe in either construction order. Pausing or
@@ -273,12 +258,13 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     };
     let was = saved.list(false);
     let mut seen = Replayed::default();
-    let rest = replay::rewind(tree, path, index, &mut seen)?;
-    let current = replay::rewind(tree, path, index + 1, &mut seen)?;
+    let start = origin(&mesh.recipe, index);
+    let rest = replay::rewind(tree, path, start, &mut seen)?;
+    let current = replay::rewind(tree, path, start + 1, &mut seen)?;
     let rows = rows_by_id(&rest);
     let target = change["support"].as_str().map(parse).transpose()?;
     let supports = replay::reads(&step).into_iter().chain(target.iter().cloned());
-    let view = shared::inputs(tree, path, &mesh.recipe, index, supports, &mut seen)?;
+    let view = shared::inputs(tree, path, &mesh.recipe, start, supports, &mut seen)?;
     let visible = target
         .as_ref()
         .filter(|_| shared::group(&mesh.recipe[..index]).is_some())
@@ -290,10 +276,10 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
         release(&mut saved)?;
     }
-    if saved
+    let retain = saved
         .change(change, &rest, &current, &rows, visible, resolve)
-        .map_err(input)?
-    {
+        .map_err(input)?;
+    if retain {
         release(&mut saved)?;
     }
     store(&mut step, &saved);
@@ -316,6 +302,15 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         let index = value.parts[path].recipe.len() - 1;
         (value, report, index)
     };
+    // Binding with a kept gap changes the graph, preserving the shape at
+    // this cut just as when a support goes away or a layout releases it.
+    let mut value = value;
+    if retain && replay::timeline::first(tree).is_some() {
+        let updated = value.parts[path].recipe.clone();
+        value = tree.clone();
+        value.parts.get_mut(path).expect("part").recipe = updated;
+        replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]))?;
+    }
     let step = &value.parts[path].recipe[index];
     let mut receipt = Receipt::new(EDIT.name, tree, &value)
         .with("step", step.name(index))

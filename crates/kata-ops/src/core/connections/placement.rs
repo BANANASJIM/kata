@@ -7,6 +7,14 @@ use kata_model::{PartTree, SemanticPath, Step};
 use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 
+/// Both solvers measure from the input of the first live attachment.
+pub fn origin(steps: &[Arc<Step>], index: usize) -> usize {
+    steps[..index]
+        .iter()
+        .position(|s| is_link(s) && !replay::passes(s))
+        .unwrap_or(index)
+}
+
 pub fn run_link(
     tree: &PartTree,
     path: &SemanticPath,
@@ -78,7 +86,14 @@ pub fn run_link(
     covered.notes["suppressed"] = json!(skipped);
     covered.notes["miss_m"] = json!({COVER:miss});
     if let Some(warnings) = covered.notes["warnings"].as_array_mut() {
-        warnings.push(json!(format!("Combined cover and explicit attachment once. Explicit targets win at {skipped} shared points. Check for a placement change when updating older files.")));
+        if skipped > 0 {
+            warnings.push(json!(format!(
+                "Combined cover and explicit attachment once. Explicit targets win at {skipped} shared points."
+            )));
+        }
+        if surface.stash.get("origin").is_none() {
+            warnings.push(json!("Check for a placement change when updating older files."));
+        }
         if miss > 4. * f32::EPSILON {
             warnings.push(json!(format!(
                 "Final placement misses cover targets by up to {miss} m."

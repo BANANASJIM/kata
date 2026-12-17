@@ -29,7 +29,7 @@ fn release(tree: &PartTree, path: &SemanticPath, report: &mut Replayed) -> Resul
     steps.remove(i - start);
     let rest = replay::rebuild(tree, path, start, &steps, report)?.parts[path].clone();
     let mut current = replay::rewind(tree, path, end, report)?;
-    edit::record(&rest, &mut current, &["positions"]);
+    replay::timeline::hold(&rest, &mut current, None);
     let mut mesh = prior.clone();
     mesh.recipe = current.recipe;
     for (idx, s) in prior.recipe.iter().enumerate().skip(end) {

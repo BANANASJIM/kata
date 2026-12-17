@@ -740,10 +740,7 @@ pub(crate) fn rebuild(
     let context = [&prior.recipe[..index], steps].concat();
     // Coverage and an explicit attachment solve one placement together.
     let index = if steps.first().is_some_and(|s| crate::core::connections::is_link(s)) {
-        prior.recipe[..index]
-            .iter()
-            .position(|s| crate::core::connections::is_link(s))
-            .unwrap_or(index)
+        crate::core::connections::origin(&prior.recipe, index)
     } else {
         index
     };
@@ -861,7 +858,7 @@ pub fn revise(
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
-    if let Some(start) = timeline::first_group(tree) {
+    if let Some(start) = timeline::first(tree) {
         if mesh.recipe[..=index]
             .iter()
             .any(|s| timeline::order(s).is_some_and(|i| i >= start))

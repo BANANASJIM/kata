@@ -165,7 +165,7 @@ fn apply(
     detach_sculpts(base, &mut edited, request, &field);
     if let Some((stacks, replayed)) = &mut detail {
         if !group::stamp(base, &mut edited, request, set)? {
-            blocked = record::stamp(base, &mut edited, request, set);
+            blocked = record::stamp(base, &mut edited, request, set)?;
         }
         sculpt::replay_edit(tree, &mut edited, stacks, replayed)?;
     }

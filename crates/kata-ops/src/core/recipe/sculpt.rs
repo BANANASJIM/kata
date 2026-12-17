@@ -9,7 +9,7 @@ use kata_model::{Column, Field, Mesh, PartTree, SemanticPath, Step};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::replay::{Ran, Replayed, downstream};
+use super::replay::{Ran, Replayed, timeline};
 use crate::{Error, input, part};
 
 type Rest = BTreeMap<String, Vec<(usize, [f32; 3])>>;
@@ -189,7 +189,7 @@ pub(crate) fn replay_edit(
         })
         .collect::<BTreeSet<_>>();
     if !changed.is_empty() {
-        *edited = downstream(std::mem::take(edited), changed, report)?;
+        *edited = timeline::Placements::default().advance(tree, std::mem::take(edited), changed, report)?;
     }
     Ok(transport)
 }

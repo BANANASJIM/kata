@@ -37,6 +37,9 @@ pub struct Binding {
     selection: Option<u64>,
     fat_m: f32,
     sites: Vec<Site>,
+    /// Offset from the shared placement input to this cover's capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BTreeMap<u64, [f32; 3]>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub held: BTreeMap<String, BTreeMap<u64, [f32; 3]>>,
 }
@@ -157,6 +160,7 @@ impl Settings {
             fat_m: self.fat_m,
             sites,
             held: BTreeMap::new(),
+            origin: Some(BTreeMap::new()),
         })
     }
 
@@ -230,6 +234,16 @@ impl Settings {
         }
         if self.smooth > 0 {
             skin.smooth(&mut delta, &free, self.smooth);
+        }
+        // Smoothing applies to support motion only. The gap already existed
+        // when the cover was bound and must be preserved exactly.
+        if let Some(origin) = &binding.origin {
+            for (site, i, motion) in &mut tracked {
+                if let Some(shift) = origin.get(&site.point_id) {
+                    delta[*i] += Vec3::from(*shift);
+                    *motion += Vec3::from(*shift);
+                }
+            }
         }
         let positions: Vec<[f32; 3]> = skin
             .twins

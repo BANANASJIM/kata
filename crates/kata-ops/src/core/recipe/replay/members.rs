@@ -104,7 +104,7 @@ fn retain_anchor(raw: &mut Value, resolved: &Value, path: &SemanticPath) {
 
 pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> {
     let original = tree.clone();
-    for (path, mesh) in &mut tree.parts {
+    for mesh in tree.parts.values_mut() {
         for step in &mut mesh.recipe {
             if step.op != crate::recipe::DEFORM || step.params["field"].is_null() {
                 continue;
@@ -114,9 +114,6 @@ pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> 
                 retain_anchor(&mut step.params["field"], &step.stash["resolved"], removed);
             } else if super::reads(step).contains(removed) {
                 pin(&mut Arc::make_mut(step).params["field"], removed, &original)?;
-            }
-            if path == removed && step.stash.get("transform").is_some() {
-                Arc::make_mut(step).stash["local"] = json!(false);
             }
         }
     }
