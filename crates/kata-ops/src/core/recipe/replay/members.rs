@@ -226,17 +226,18 @@ fn write_group(
     Ok(())
 }
 
-pub(super) fn paused(step: &Step) -> impl Iterator<Item = &str> {
+/// Pairs of binding ID and support. A cover uses the support as its ID.
+pub(super) fn paused(step: &Step) -> impl Iterator<Item = (&str, &str)> {
     let paused = step.params["connections"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|row| row["paused"] == true)
-        .filter_map(|row| row["support"].as_str());
+        .filter_map(|row| Some((row["id"].as_str()?, row["support"].as_str()?)));
     let held = step.stash["held"]
         .as_object()
         .into_iter()
-        .flat_map(|o| o.keys().map(String::as_str));
+        .flat_map(|o| o.keys().map(|name| (name.as_str(), name.as_str())));
     paused.chain(held)
 }
 
@@ -252,7 +253,7 @@ fn inactive(tree: &PartTree, mesh: &Mesh) -> Vec<Value> {
         if !step.freeze.is_off() {
             reasons.push(json!({"step":name, "state":"frozen"}));
         }
-        for support in paused(step) {
+        for (_, support) in paused(step) {
             let present = crate::parse(support).is_ok_and(|p| tree.parts.contains_key(&p));
             let state = if present { "paused" } else { "missing" };
             reasons.push(json!({"step":name,"support":support,"state":state}));

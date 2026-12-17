@@ -106,16 +106,16 @@ pub(crate) fn bound(mesh: &Mesh) -> bool {
     super::layer::active_before(mesh, details(mesh)).is_some()
 }
 
-/// The tree with every part's detail steps taken off, and those steps by part.
+/// Remove detail on the selected parts and any layers bound to their drivers.
 pub fn peel<'a>(
     tree: &'a PartTree,
     report: &mut Replayed,
-    only: Option<&SemanticPath>,
+    selected: impl Fn(&SemanticPath) -> bool,
 ) -> Result<(Cow<'a, PartTree>, Stacks), Error> {
     let mut base = Cow::Borrowed(tree);
     let mut stacks = Stacks::new();
     for (path, mesh) in &tree.parts {
-        if only.is_some_and(|p| path != p) && !bound(mesh) {
+        if !selected(path) && !bound(mesh) {
             continue;
         }
         let from = details(mesh);

@@ -29,7 +29,9 @@ fn release(tree: &PartTree, path: &SemanticPath, report: &mut Replayed) -> Resul
     steps.remove(i - start);
     let rest = replay::rebuild(tree, path, start, &steps, report)?.parts[path].clone();
     let mut current = replay::rewind(tree, path, end, report)?;
-    replay::timeline::hold(&rest, &mut current, None);
+    // The local remainder replaces this member's part of the layout.
+    // Its readers in the same layout are already selected at this time.
+    replay::timeline::hold(&rest, &mut current, prior.recipe[i].order);
     let mut mesh = prior.clone();
     mesh.recipe = current.recipe;
     for (idx, s) in prior.recipe.iter().enumerate().skip(end) {
@@ -82,6 +84,11 @@ pub fn change(
     }
     root.id.clone_from(&original.id);
     root.order = original.order;
+    if let Some(start) = replay::timeline::first(&work)
+        && original.order.is_some_and(|at| at >= start)
+    {
+        return replay::timeline::revise(&work, driver, i, root, start, report);
+    }
     let mut steps = tree.parts[driver].recipe[i..].to_vec();
     steps[0] = Arc::new(root);
     replay::replay(&work, driver, i, &steps, report)

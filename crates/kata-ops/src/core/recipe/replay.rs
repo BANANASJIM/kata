@@ -549,26 +549,39 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     }
     // A replayable frozen step still needs its input when it is unfrozen.
     // After loading, the visible mesh also includes all later edits.
-    if available(&steps[index]).map_or_else(|| passes(&steps[index]), |replay| replay.start) {
-        return Ok(with_steps(mesh, &steps[..index]));
-    }
-    if available(&steps[index]).is_none() {
+    let step = &steps[index];
+    if let Some(rule) = available(step) {
+        if rule.start {
+            return Ok(with_steps(mesh, &steps[..index]));
+        }
+        if rule.undo.is_some() {
+            // Separate sculpt stacks can be consecutive on this part even
+            // when another part changed in between. Undo down to the cut.
+            let last = (index..steps.len())
+                .find(|&i| steps[i].output.is_some())
+                .unwrap_or(steps.len() - 1);
+            let mut output = steps[last].output.as_deref().unwrap_or(mesh).bare();
+            for i in (index..=last).rev() {
+                let Some(undo) = available(&steps[i]).and_then(|r| r.undo) else {
+                    break;
+                };
+                output = undo(&output, &steps[i])?;
+                if i == index {
+                    return Ok(with_steps(&output, &steps[..index]));
+                }
+            }
+        }
+    } else if !passes(step) {
         return Err(input(format!(
             "{} cannot run again. {}",
             label(path, steps, index),
-            reason(&steps[index])
+            reason(step)
         )));
+    } else if step.order.is_none() {
+        return Ok(with_steps(mesh, &steps[..index]));
     }
-    if let Some(undo) = available(&steps[index]).and_then(|replay| replay.undo) {
-        let output = if index + 1 == steps.len() {
-            Some(mesh.bare())
-        } else {
-            steps[index].output.as_deref().cloned()
-        };
-        if let Some(output) = output {
-            return Ok(with_steps(&undo(&output, &steps[index])?, &steps[..index]));
-        }
-    }
+    // A numbered, retained write has a checkpoint below it. Its saved
+    // output already contains the motion that the timeline will apply.
     let from = (0..index)
         .rev()
         .find(|&at| {

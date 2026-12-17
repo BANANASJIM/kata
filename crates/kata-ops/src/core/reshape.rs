@@ -126,13 +126,14 @@ pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Ed
     {
         return apply(tree, tree, request, set, Some((&BTreeMap::new(), replayed)));
     }
-    let target = request
+    // A displacement list reshapes only the named parts. Peeling detail
+    // elsewhere would also rewind any motion received after that sculpt.
+    let targets = request
         .displacements
-        .filter(|rows| rows.len() == 1 && request.field.is_none() && request.controls.is_none())
-        .and_then(|rows| rows.keys().next())
-        .map(|path| crate::parse(path))
-        .transpose()?;
-    let (base, stacks) = sculpt::peel(tree, &mut replayed, target.as_ref())?;
+        .filter(|_| request.field.is_none() && request.controls.is_none());
+    let (base, stacks) = sculpt::peel(tree, &mut replayed, |p| {
+        targets.is_none_or(|rows| rows.contains_key(p.as_str()))
+    })?;
     apply(tree, &base, request, set, Some((&stacks, replayed)))
 }
 
@@ -479,7 +480,7 @@ pub fn displace(
     }
     let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default(), None)?;
+    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default(), |_| true)?;
     let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
     kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS).map_err(input)

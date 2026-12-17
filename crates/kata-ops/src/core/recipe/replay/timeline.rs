@@ -1,7 +1,7 @@
 //! Order direct writes across parts. All selections at one time read the same
 //! input. Other parts follow that change once before the next edit begins.
 use super::{Replayed, extend, members, ordered, rebuild, rewind, supports};
-use crate::{Error, typed};
+use crate::{Error, recipe::edit::Release, typed};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -54,9 +54,8 @@ pub fn append_step(tree: &PartTree, path: &SemanticPath, mut step: Step) -> Resu
 pub fn stamp(before: &Mesh, mesh: &mut Mesh, mut step: Step, at: u64) {
     mesh.recipe.clone_from(&before.recipe);
     crate::recipe::edit::checkpoint(&mut mesh.recipe, before);
-    step.before = Some(Arc::new(before.bare()));
     step.order = Some(at);
-    mesh.recipe.push(Arc::new(step));
+    crate::recipe::edit::push(&mut mesh.recipe, step, before.bare());
 }
 
 pub fn resolve(tree: &PartTree, step: &mut Step) -> Result<(), Error> {
@@ -177,6 +176,16 @@ impl Stages {
                     resolve(&tree, Arc::make_mut(s))?;
                 }
             }
+            // A former member keeps just its difference from its supports.
+            // Let it follow those supports first. The members still selected
+            // by the layout must not also follow that difference.
+            let offsets: Parts = if parts.values().any(|s| members::is_layout(&s[0])) {
+                parts
+                    .extract_if(.., |_, s| s[0].op == crate::recipe::edit::EDIT)
+                    .collect()
+            } else {
+                Parts::new()
+            };
             let roots: BTreeSet<_> = parts.keys().cloned().collect();
             // Every driver must be present before a member looks up its field.
             for children in [false, true] {
@@ -193,6 +202,14 @@ impl Stages {
                 tree = placements.advance(&before, tree, roots, report)?;
             } else {
                 placements.0.clear();
+            }
+            if !offsets.is_empty() {
+                let before = tree.clone();
+                let direct = parts.keys().chain(offsets.keys()).cloned().collect();
+                for (path, steps) in offsets {
+                    tree = extend(tree, &path, &steps, report)?;
+                }
+                tree = placements.advance(&before, tree, direct, report)?;
             }
             // The selection ends with the field. A later local edit (including
             // one that holds a lost support) also reaches fellow members.
@@ -425,10 +442,25 @@ pub fn rebind(
     let mut work = tree.clone();
     let recipe = &mut work.parts.get_mut(path).expect("part").recipe;
     let previous = super::reads(&recipe[index]);
+    let before: BTreeSet<_> = members::paused(&tree.parts[path].recipe[index]).collect();
+    let after: BTreeSet<_> = members::paused(&steps[0]).collect();
     recipe.truncate(index);
     recipe.extend_from_slice(steps);
     let roots = BTreeSet::from([path.clone()]);
-    for support in super::reads(&steps[0]).iter().filter(|p| !previous.contains(p)) {
+    let key = |id: &str| Release::Paused {
+        path: path.clone(),
+        op: steps[0].op.clone(),
+        id: id.to_owned(),
+    };
+    for (id, _) in before.difference(&after) {
+        let resumed = serde_json::json!(key(id));
+        for mesh in work.parts.values_mut() {
+            mesh.recipe
+                .retain(|s| s.op != crate::recipe::edit::EDIT || s.stash["released"] != resumed);
+        }
+    }
+    let current = super::reads(&steps[0]);
+    for support in current.iter().filter(|p| !previous.contains(p)) {
         // A removal can also shift a field whose pivot followed the missing
         // support. Undo the whole cut except branches still waiting to resume.
         let mut waiting: BTreeSet<_> = work
@@ -441,7 +473,7 @@ pub fn rebind(
                         .iter()
                         .filter(|s| crate::core::connections::is_link(s))
                         .flat_map(|s| members::paused(s))
-                        .any(|name| name == support.as_str())
+                        .any(|(_, name)| name == support.as_str())
             })
             .map(|(p, _)| p.clone())
             .collect();
@@ -454,7 +486,14 @@ pub fn rebind(
             }
         }
     }
-    bindings(&work, &roots, report)
+    let replayed = bindings(&work, &roots, report)?;
+    // A pause, like removal, can change the winning route at an earlier
+    // step. Keep the visible placement until this support resumes.
+    if let Some((id, _)) = after.difference(&before).next() {
+        preserve(&mut work, &replayed, &roots, Some(&key(id)));
+        return Ok(work);
+    }
+    Ok(replayed)
 }
 
 pub fn release(
@@ -476,20 +515,29 @@ pub fn release(
         return Ok(());
     }
     let replayed = bindings(tree, affected, &mut Replayed::scratch())?;
+    preserve(
+        tree,
+        &replayed,
+        affected,
+        removed.cloned().map(Release::Removed).as_ref(),
+    );
+    Ok(())
+}
+
+fn preserve(tree: &mut PartTree, replayed: &PartTree, affected: &BTreeSet<SemanticPath>, release: Option<&Release>) {
     let at = next(tree);
     for (path, mesh) in &mut tree.parts {
         let rest = &replayed.parts[path];
         if affected.contains(path) || rest.positions != mesh.positions {
             hold(rest, mesh, Some(at));
-            if let Some(support) = removed
+            if let Some(reason) = release
                 && let Some(layer) = mesh
                     .recipe
                     .last_mut()
                     .filter(|s| s.order == Some(at) && s.op == crate::recipe::edit::EDIT)
             {
-                Arc::make_mut(layer).stash["released"] = serde_json::json!(support);
+                Arc::make_mut(layer).stash["released"] = serde_json::json!(reason);
             }
         }
     }
-    Ok(())
 }
