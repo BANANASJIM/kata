@@ -28,6 +28,11 @@ impl Eye<'_> {
                 layers.push(("highlight", glints.collect()));
             }
         }
+        if groups.contains("brows")
+            && let Some(shape) = &d.brow
+        {
+            layers.push(("brow", vec![self.brow(shape)]));
+        }
         if groups.contains("ink") {
             layers.extend(self.ink());
         }
