@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 pub const OWN_MAPPING: &str = "mapping: the character's own";
 
 /// Fields, warnings and measures a summary names before it counts the rest.
-const SHOWN: usize = 6;
+pub(super) const SHOWN: usize = 6;
 /// Decimal places of measures in a summary.
 pub const DIGITS: usize = 4;
 

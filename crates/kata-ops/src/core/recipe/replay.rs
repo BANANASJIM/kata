@@ -618,10 +618,18 @@ fn run(
                 }
                 let ran = if replay.connections.is_some() && member.is_some() {
                     let view = shared::inputs(&tree, path, member, reads(&step), report)?;
-                    (replay.run)(&view, path, &step)?
+                    (replay.run)(&view, path, &step)
                 } else {
-                    (replay.run)(&tree, path, &step)?
-                };
+                    (replay.run)(&tree, path, &step)
+                }
+                .map_err(|mut error| {
+                    if let Error::Problem(problem) = &mut error
+                        && problem.code == "unknown_part"
+                    {
+                        problem.message = format!("{name}: {}", problem.message);
+                    }
+                    error
+                })?;
                 let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
