@@ -4,7 +4,7 @@ use kata_model::{Mesh, Morph};
 use std::sync::Arc;
 
 use super::{
-    frame::{Eye, skin_front},
+    frame::{Eye, skin_hit},
     gaze,
     patch::disk_points,
 };
@@ -68,10 +68,12 @@ impl Eye<'_> {
                         .map(|tri| tri.map(|i| base(i) + weight * shift(target, i)))
                         .collect();
                     for &q in points {
-                        let z = skin_front(&skin, q.truncate());
-                        if z.is_finite() {
-                            // The corrective displacement is itself scaled by the expression.
-                            lift = lift.max((q.z + self.o.width * self.d.lid_depth - z) / weight);
+                        if let Some((z, face, bary)) = skin_hit(&skin, q.truncate()) {
+                            // Both the expression and the falloff into surrounding skin scale the correction.
+                            let gain = bary.dot(DVec3::from(faces[face].map(|i| influence[i])));
+                            if gain > 0. {
+                                lift = lift.max((q.z + self.o.width * self.d.lid_depth - z) / (weight * gain));
+                            }
                         }
                     }
                 }

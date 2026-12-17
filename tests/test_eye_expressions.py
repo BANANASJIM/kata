@@ -205,3 +205,16 @@ def test_iris_warnings_without_measurements_reach_the_receipt() -> None:
     design = {"anatomy": {"iris_side_wrap": [0, 0.01]}}
     for model in (kata.eye_layers(head, design=design), kata.eye_rig(starting(), design=design)):
         assert any("single ring" in w for w in model.receipt["warnings"])
+
+
+def test_white_stays_covered_where_lid_motion_fades_into_the_temple() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    model = kata.eye_layers(head, design={"corner_recess": 0}).value
+    gaze = kata.eye_gaze(model, yaw=15, pitch=15)
+    for key in ("eye.smile", "eye.wink.L"):
+        pose = {**gaze, "expressions": {**gaze["expressions"], key: 1}}
+        points = kata.evaluate(kata.pose(model, pose))
+        hits = kata.intersecting_faces(
+            points[FACE], model.part(FACE).indices, points["eye.sclera"], model.part("eye.sclera").indices, touch=0
+        )
+        assert not len(hits["crossing"])

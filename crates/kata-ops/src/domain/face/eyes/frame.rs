@@ -126,9 +126,14 @@ impl<'a> Eye<'a> {
     }
 }
 
-pub(super) fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
-    let mut top = f64::NEG_INFINITY;
-    for [a, b, c] in skin {
+fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
+    skin_hit(skin, p).map_or(f64::NEG_INFINITY, |(z, _, _)| z)
+}
+
+/// Frontmost depth, triangle and barycentric coordinates in the eye projection.
+pub(super) fn skin_hit(skin: &[[DVec3; 3]], p: DVec2) -> Option<(f64, usize, DVec3)> {
+    let mut top = None;
+    for (i, [a, b, c]) in skin.iter().enumerate() {
         if (p.y < a.y && p.y < b.y && p.y < c.y) || (p.y > a.y && p.y > b.y && p.y > c.y) {
             continue;
         }
@@ -137,7 +142,10 @@ pub(super) fn skin_front(skin: &[[DVec3; 3]], p: DVec2) -> f64 {
         let (dx, dy) = (p.x - a.x, p.y - a.y);
         let (u, v) = ((dx * f.y - dy * f.x) / det, (dy * e.x - dx * e.y) / det);
         if u >= 0. && v >= 0. && u + v <= 1. {
-            top = top.max(a.z + u * e.z + v * f.z);
+            let z = a.z + u * e.z + v * f.z;
+            if top.is_none_or(|(depth, _, _)| z > depth) {
+                top = Some((z, i, DVec3::new(1. - u - v, u, v)));
+            }
         }
     }
     top
