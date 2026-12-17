@@ -315,3 +315,31 @@ def test_brow_edges_stay_together_over_a_tall_half_smile() -> None:
     assert not len(hits["crossing"])
     depth = model.part("brow").morphs["eye.smile.L"].positions[:, 2].reshape(2, 2, -1)
     np.testing.assert_allclose(depth[:, 0], depth[:, 1], atol=1e-7)
+
+
+def test_replacing_the_head_restores_face_motion_alongside_existing_layers() -> None:
+    original = starting()
+    bare = kata.head_surface(original.without_part(FACE), FACE).value
+    for head in (kata.eye_rig(bare).value, kata.eye_layers(bare).value):
+        for key in ("eye.blink", "eye.look_up", "eye.smile", "happy", "eye.half"):
+            expected = posed(original, **{key: 1})[FACE]
+            np.testing.assert_allclose(posed(head, **{key: 1})[FACE], expected, atol=1e-7)
+        blink = kata.evaluate(kata.pose(head, kata.eye_gaze(head, blink=1)))
+        np.testing.assert_allclose(blink[FACE], posed(original, **{"eye.blink": 1})[FACE], atol=1e-7)
+
+
+def test_brows_added_last_complete_only_standard_mixes() -> None:
+    base = kata.head_surface(kata.Character(), FACE)
+    first = kata.eye_layers(base, groups=["socket", "optics", "ink"]).value
+    last = kata.eye_layers(first, groups=["brows"]).value
+    together = kata.eye_layers(base).value
+    for key in ("happy", "angry", "sad", "surprised", "relaxed"):
+        np.testing.assert_allclose(posed(last, **{key: 1})["brow"], posed(together, **{key: 1})["brow"], atol=1e-7)
+
+    mapping = first.mapping
+    mapping["expressions"]["happy"] = [{"part": FACE, "morph": "eye.smile.L", "weight": 0.7}]
+    mapping["expressions"]["sad"] = []
+    edited = kata.eye_layers(first.with_mapping(mapping), groups=["brows"])
+    assert not any(b["morph"].startswith("brow.") for b in edited.mapping["expressions"]["happy"])
+    assert edited.mapping["expressions"]["sad"] == []
+    assert any("happy" in w for w in edited.receipt["warnings"])

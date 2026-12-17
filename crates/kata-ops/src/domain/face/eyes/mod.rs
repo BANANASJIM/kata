@@ -357,7 +357,6 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     };
     let dimensions = request.design.as_ref().filter(|_| !local);
     let (rigged, mut report) = setup::install(&work, face_path, dimensions, data, fixed)?;
-    let original = tree;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
@@ -390,6 +389,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         "groups": groups,
         "materials": request.materials,
     });
+    let face_key = parse(face_path)?;
     let mut made = Vec::new();
     for (at, (role, _)) in built[0].iter().enumerate() {
         let name = format!("eyes.{role}");
@@ -414,9 +414,9 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         }
         work = insert_part(work, path.clone(), mesh)?;
         if role == "brow" && !existing_brow {
-            binding::brows(&mut work, &path, data, &mut report, original, face_path);
+            binding::brows(&mut work, &path, data, &mut report, &face_key);
         }
-        binding::layer(&mut work, &path, &parse(face_path)?);
+        binding::layer(&mut work, &path, &face_key);
         made.push(path);
     }
     Ok((

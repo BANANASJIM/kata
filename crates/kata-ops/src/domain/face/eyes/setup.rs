@@ -73,7 +73,7 @@ fn after_revision(tree: &mut PartTree, path: &SemanticPath, prior: &Step, change
     let current = &tree.parts[path].params(RIG.name).expect("installed")["design"];
     let enabled = current["lid_poses"].is_object();
     if enabled != prior.params["design"]["lid_poses"].is_object() {
-        binding::poses(tree, path, enabled, report);
+        binding::poses(tree, path, enabled, &data().expect("bundled eyes"), report);
     }
     let design = &changes["design"];
     // An unchanged null in a saved rig says nothing about a later, local brow.
@@ -133,7 +133,7 @@ pub(super) fn install(
     };
     binding::face(&mut work, &key, data, &mut report);
     if initial.lid_poses.is_some() {
-        binding::poses(&mut work, &key, true, &mut report);
+        binding::poses(&mut work, &key, true, data, &mut report);
     }
     let mut step = Step::new(RIG.name, json!({"design":initial}));
     step.version = RIG_REPLAY.version;
