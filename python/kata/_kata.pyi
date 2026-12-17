@@ -120,12 +120,8 @@ __all__ = [
     "resources",
     "retarget",
     "review",
-    "review_depth",
     "review_frame",
     "review_head",
-    "review_metrics",
-    "review_overlay",
-    "review_relief",
     "review_turnaround",
     "revise",
     "rig_pose",
@@ -481,48 +477,6 @@ def _call(name: str, args: Mapping[str, Any], /) -> Any: ...  # noqa: ANN401
 def spec(name: str | None = None) -> dict[str, Any]: ...
 def resources(kind: str | None = None, *, index: str | PathLike[str] | None = None) -> dict[str, Any]: ...
 def range_guide(character: Character, guide: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
-def review_depth(
-    character: Character,
-    reference: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    scale: float | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def review_overlay(
-    character: Character,
-    reference: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    features: Mapping[str, Sequence[str]] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def review_metrics(
-    character: Character,
-    reference: Character,
-    *,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    layers: Mapping[str, Sequence[str]] | None = None,
-    features: Mapping[str, Sequence[str]] | None = None,
-    scale: float | None = None,
-) -> dict[str, Any]: ...
-def review_relief(
-    character: Character,
-    *,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    hide: Sequence[str] | None = None,
-) -> bytes: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(
     text: str,

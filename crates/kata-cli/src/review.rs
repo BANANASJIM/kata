@@ -54,10 +54,6 @@ pub fn run(
             write(png(), &bytes)?;
             data
         }
-        Out::Bytes(bytes) => {
-            write(png(), &bytes)?;
-            return Ok(Value::Null);
-        }
         Out::Json(data) => data,
         Out::Camera(camera) => return Ok(json!(camera)),
         Out::Render(frame) => return inspect(&frame, png(), flags, load),

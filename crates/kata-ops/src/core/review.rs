@@ -7,10 +7,10 @@ use kata_view::{Backend, Camera, Difference, FeatureReport, Render, ReviewSettin
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use kata_model::{CHARACTER_TY, JSON_TY, OpSpec, Param, Ty};
+use kata_model::{CHARACTER_TY, Param, Ty};
 
 use crate::core::view;
-use crate::spec::{CAMERA_TY, CHARACTER, RECIPE, op, param};
+use crate::spec::{CAMERA_TY, param};
 use crate::{Args, Error, Overrides, Recipe, Subject, View, bundled, from_name, render};
 
 pub const REVIEW_NAME: &str = "review";
@@ -36,14 +36,6 @@ pub(crate) const REFERENCE: Param = param(
     "the character to compare with; [yaw, pitch] frames it, and what it lacks is reported unknown. A file in the CLI",
 )
 .of(CHARACTER_TY);
-const CAMERA: Param = param(
-    "camera",
-    "as for render; None frames the head from the front. Inline JSON in the CLI",
-)
-.of(CAMERA_TY)
-.unit("degrees")
-.keyword()
-.optional();
 pub(crate) const VIEWS: Param = param(
     "views",
     "cameras as for render, one row each; None frames the head from the front, 45 and 135 degrees to both sides and \
@@ -94,53 +86,6 @@ pub(crate) const HIDE: Param = param(
 .of(Ty::List(&Ty::Str))
 .keyword()
 .optional();
-
-pub const DEPTH_OP: OpSpec = op(
-    "review_depth",
-    "Signed depth difference between a character and a reference, both rendered through one camera: \
-     reference depth minus character depth in millimetres, so positive is the character in front. Pixels pair when \
-     both show the same layer facing the camera within the jump limit; the rest are unknown. The image uses a fixed \
-     colour scale, red in front and blue behind. The data has the scale, paired and clipped pixel counts, and \
-     warnings where the camera leaves something out",
-    &[CHARACTER, REFERENCE, CAMERA, RECIPE, SIZE, BACKEND, LAYERS, SCALE],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
-
-pub const OVERLAY_OP: OpSpec = op(
-    "review_overlay",
-    "Feature overlay: the pixels of the chosen features in the reference only (cyan), the character only (magenta) \
-     and both (grey), differences widened for display only. The data has each feature's metrics, as review_metrics",
-    &[CHARACTER, REFERENCE, CAMERA, RECIPE, SIZE, BACKEND, LAYERS, FEATURES],
-    &[],
-)
-.returns(Ty::Tuple(&[Ty::Bytes, JSON_TY]))
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
-
-pub const METRICS_OP: OpSpec = op(
-    "review_metrics",
-    "Per view and feature: status known or unknown (unknown when the reference shows none of it), reference and \
-     character pixels, IoU, centroid shift in the view plane (right, up, mm), paired pixels, median and 95th \
-     percentile |depth difference| (mm) and the worst pixel with its point, part and face on both sides. Measured \
-     on the raw pixels, never the image",
-    &[
-        CHARACTER, REFERENCE, VIEWS, RECIPE, SIZE, BACKEND, LAYERS, FEATURES, SCALE,
-    ],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
-
-pub const RELIEF_OP: OpSpec = op(
-    "review_relief",
-    "Relief clay: grazing light and local normal contrast over the geometry pass, which shows the relief of a flat \
-     face. Reads only normals and coverage, so materials and decals play no part",
-    &[CHARACTER, CAMERA, SIZE, BACKEND, HIDE],
-    &[],
-)
-.returns(Ty::Bytes)
-.errors(&["invalid_input", "unknown_name", "bundled_data", "render"]);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,10 +139,7 @@ pub struct Arguments {
 impl Arguments {
     pub fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
-            views: match crate::args::view(args, "camera")? {
-                Some(camera) => Some(vec![camera]),
-                None => crate::args::views(args, "views")?,
-            },
+            views: crate::args::views(args, "views")?,
             recipe: crate::args::recipe(args)?,
             layers: args.json_opt("layers")?,
             features: args.json_opt("features")?,
@@ -232,12 +174,6 @@ struct Shot {
     target: Render,
     fit: Render,
     difference: Difference,
-}
-
-fn needed<'a>(request: &Request<'a>, what: &str) -> Result<&'a PartTree, Error> {
-    request
-        .reference
-        .ok_or_else(|| Error::Input(format!("{what} compares with a reference; give one")))
 }
 
 /// The cameras to draw from, the bundled ones round the head where none are given.
@@ -375,60 +311,6 @@ fn depth_data(shot: &Shot, scale: f32) -> DepthData {
     }
 }
 
-fn first_shot(tree: &PartTree, request: &Request, what: &str, bundle: &Bundle) -> Result<Shot, Error> {
-    let reference = needed(request, what)?;
-    let cameras = cameras(reference, request, bundle)?;
-    shoot(tree, reference, &cameras[0], request, bundle)
-}
-
-/// The signed depth difference of the first view on a fixed colour scale.
-pub fn depth(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Error> {
-    let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let shot = first_shot(tree, request, "review_depth", &bundle)?;
-    let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
-    let picture = shot.difference.picture(scale, &bundle.settings);
-    let mut data = json!(depth_data(&shot, scale));
-    data["warnings"] = json!(shot.unseen(0));
-    Ok((picture.png()?, data))
-}
-
-/// The features of the first view in two colours, target only and fit only, with their metrics.
-pub fn overlay(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Error> {
-    let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let shot = first_shot(tree, request, "review_overlay", &bundle)?;
-    let groups = features(request, &bundle);
-    let (target, fit) = union(&shot, groups);
-    let picture = kata_view::overlay(
-        &target,
-        &fit,
-        shot.target.size,
-        bundle.settings.expand,
-        &bundle.settings,
-    );
-    Ok((
-        picture.png()?,
-        json!({"camera": shot.target.camera, "features": reports(&shot, groups), "warnings": shot.unseen(0)}),
-    ))
-}
-
-/// Per view: the depth statistics and each feature's overlap, shift and depth difference, as data.
-pub fn metrics(tree: &PartTree, request: &Request) -> Result<Value, Error> {
-    let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let reference = needed(request, "review_metrics")?;
-    let scale = request.scale.unwrap_or(bundle.settings.scale_mm);
-    let mut warnings = Vec::new();
-    let views = cameras(reference, request, &bundle)?
-        .iter()
-        .enumerate()
-        .map(|(index, view)| {
-            let shot = shoot(tree, reference, view, request, &bundle)?;
-            warnings.extend(shot.unseen(index));
-            Ok(json!({"depth": depth_data(&shot, scale), "features": reports(&shot, features(request, &bundle))}))
-        })
-        .collect::<Result<Vec<_>, Error>>()?;
-    Ok(json!({"views": views, "warnings": warnings}))
-}
-
 fn relief_render(tree: &PartTree, view: &View, request: &Request, bundle: &Bundle) -> Result<Render, Error> {
     let mut recipe = request.recipe.clone();
     recipe.shading = Some(bundle.shading.clone());
@@ -445,13 +327,6 @@ fn relief_render(tree: &PartTree, view: &View, request: &Request, bundle: &Bundl
 fn relief_tile(render: &Render, bundle: &Bundle) -> Tile {
     let covered: Vec<bool> = render.id.iter().map(|id| id[0] >= 0).collect();
     kata_view::relief(render, &covered, &bundle.settings)
-}
-
-/// Relief clay of the first view: grazing light and local normal contrast over the geometry pass.
-pub fn relief(tree: &PartTree, request: &Request) -> Result<Vec<u8>, Error> {
-    let bundle: Bundle = bundled("bundled review", REVIEW)?;
-    let cameras = cameras(tree, request, &bundle)?;
-    Ok(relief_tile(&relief_render(tree, &cameras[0], request, &bundle)?, &bundle).png()?)
 }
 
 /// The default review: per view, relief clay of the character and, with a reference, its signed depth
@@ -504,38 +379,6 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
         report["ranges"] = crate::ranges::ranges(tree, guide)?;
     }
     Ok((kata_view::sheet(&tiles, columns, 0)?, report))
-}
-
-pub(crate) fn run_review_depth(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let review = crate::review::Arguments::read(args)?;
-    crate::review::depth(
-        args.character("character")?,
-        &review.request(Some(args.character("reference")?)),
-    )
-    .map(crate::Out::picture)
-}
-
-pub(crate) fn run_review_overlay(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let review = crate::review::Arguments::read(args)?;
-    crate::review::overlay(
-        args.character("character")?,
-        &review.request(Some(args.character("reference")?)),
-    )
-    .map(crate::Out::picture)
-}
-
-pub(crate) fn run_review_metrics(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let review = crate::review::Arguments::read(args)?;
-    crate::review::metrics(
-        args.character("character")?,
-        &review.request(Some(args.character("reference")?)),
-    )
-    .map(|data| crate::Out::json(&data))
-}
-
-pub(crate) fn run_review_relief(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let review = crate::review::Arguments::read(args)?;
-    crate::review::relief(args.character("character")?, &review.request(None)).map(crate::Out::Bytes)
 }
 
 pub(crate) fn default_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

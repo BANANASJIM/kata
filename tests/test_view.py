@@ -199,10 +199,10 @@ def test_comparisons_draw_what_only_one_side_has_in_front_through_one_camera() -
     assert shown(after) == shown(draw(covered, view)) == {"before"}
     assert after.camera == image.camera
     for character, reference in ((covered, bare), (bare, covered)):
-        _, data = kata.review_depth(character, reference, camera=view, size=(64, 64))
-        assert data["paired_pixels"] == 0
+        _, data = kata.review(character, reference, views=[view], size=(64, 64))
+        assert data["views"][0]["depth"]["paired_pixels"] == 0
     features = {"before": ["before"], "seen": ["seen"]}
-    metrics = kata.review_metrics(covered, bare, views=[view], size=(64, 64), features=features)
+    _, metrics = kata.review(covered, bare, views=[view], size=(64, 64), features=features)
     assert metrics["views"][0]["features"]["seen"]["fit_pixels"] == 0
 
 

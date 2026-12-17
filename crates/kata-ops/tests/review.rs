@@ -1,6 +1,6 @@
 use kata_model::{Mesh, PartTree};
 use kata_ops::View;
-use kata_ops::review::{Request, depth, metrics, overlay, relief, review};
+use kata_ops::review::{Request, review};
 use serde_json::{Value, json};
 
 const GRID: u16 = 60;
@@ -70,7 +70,7 @@ fn a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() {
     let views = [View::default()];
     let reference = head(0.0, Some(0.0));
     let fit = head(0.0001, Some(0.0001));
-    let data = metrics(&fit, &request(&reference, &views)).expect("metrics");
+    let (_, data) = review(&fit, &request(&reference, &views)).expect("review");
     let face = metric(&data, "face");
     let worst = face["worst"]["dz_mm"].as_f64().expect("a worst pixel");
     assert!(
@@ -94,13 +94,13 @@ fn a_tenth_of_a_millimetre_is_found_with_its_sign_and_size() {
 fn identical_characters_differ_by_nothing_and_a_missing_reference_feature_is_unknown() {
     let views = [View::default()];
     let same = head(0.0, Some(0.0));
-    let data = metrics(&same, &request(&same, &views)).expect("metrics");
+    let (_, data) = review(&same, &request(&same, &views)).expect("review");
     let face = metric(&data, "face");
     assert_eq!(face["dz_abs_p95_mm"], 0.0);
     assert_eq!(metric(&data, "brow.L")["centroid_shift_mm"], json!([0.0, 0.0]));
     assert_eq!(metric(&data, "brow.L")["iou"], 1.0);
     let bare = head(0.0, None);
-    let data = metrics(&same, &request(&bare, &views)).expect("metrics");
+    let (_, data) = review(&same, &request(&bare, &views)).expect("review");
     let brow = metric(&data, "brow.L");
     assert_eq!(brow["status"], "unknown");
     assert!(brow["reason"].as_str().is_some_and(|reason| reason.contains("brow.L")));
@@ -108,32 +108,27 @@ fn identical_characters_differ_by_nothing_and_a_missing_reference_feature_is_unk
 }
 
 #[test]
-fn the_images_use_the_fixed_scale_and_the_default_review_is_one_sheet_with_data() {
+fn a_review_is_one_sheet_of_relief_depth_on_a_fixed_scale_and_features() {
     let views = [View::default()];
     let reference = head(0.0, Some(0.0));
     let fit = head(0.0005, Some(0.0));
     let png = |bytes: &[u8]| image::load_from_memory(bytes).expect("png").to_rgba8();
-    let (coarse, _) = depth(&fit, &request(&reference, &views)).expect("depth");
-    let fine = depth(
+    let (coarse, data) = review(&fit, &request(&reference, &views)).expect("review");
+    let (fine, _) = review(
         &fit,
         &Request {
             scale: Some(0.2),
             ..request(&reference, &views)
         },
     )
-    .expect("depth")
-    .0;
-    let centre = |bytes: &[u8]| *png(bytes).get_pixel(512, 512);
-    let (a, b) = (centre(&coarse), centre(&fine));
+    .expect("review");
+    let depth = |bytes: &[u8]| *png(bytes).get_pixel(1024 + 512, 512);
     assert_ne!(
-        a, b,
+        depth(&coarse),
+        depth(&fine),
         "a finer scale colours the same 0.5 mm further toward the end colour"
     );
-    let (overlay_png, data) = overlay(&fit, &request(&reference, &views)).expect("overlay");
-    assert!(!overlay_png.is_empty() && data["features"]["face"]["status"] == "known");
-    assert!(relief(&fit, &request(&reference, &views)).expect("relief").len() > 100);
-    let (sheet, data) = review(&fit, &request(&reference, &views)).expect("review");
-    assert_eq!(png(&sheet).width(), 3 * 1024);
+    assert_eq!(png(&coarse).width(), 3 * 1024);
     assert_eq!(data["views"][0]["depth"]["scale_mm"], 1.0);
     let alone = review(
         &fit,

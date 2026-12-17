@@ -17,9 +17,6 @@ LANDMARKS = ["eye.L.upper.00", "eye.R.upper.00"]
 REVIEWS: dict[str, Review] = {
     "review": lambda ch, ref, cam, **how: kata.review(ch, ref, views=[cam], size=SIZE, **how),
     "relief": lambda ch, _, cam, **how: kata.review(ch, views=[cam], size=SIZE, **how),
-    "depth": lambda ch, ref, cam, **how: kata.review_depth(ch, ref, camera=cam, size=SIZE, **how),
-    "overlay": lambda ch, ref, cam, **how: kata.review_overlay(ch, ref, camera=cam, size=SIZE, **how),
-    "metrics": lambda ch, ref, cam, **how: (None, kata.review_metrics(ch, ref, views=[cam], size=SIZE, **how)),
     "hair": lambda ch, ref, cam, **how: kata.hair_review(ch, "veil", ref, views=[cam], size=SIZE, **how),
     "face sheet": lambda ch, _, cam, **how: kata.face_sheet(ch, rows=["neutral"], views=[cam], size=SIZE, **how),
     "face compare": lambda ch, _, cam, **how: kata.face_compare(
@@ -54,13 +51,13 @@ def test_a_review_whose_camera_sees_nothing_says_so(head: kata.Character, name: 
     assert "shows nothing" in report["warnings"][0]
 
 
-@pytest.mark.parametrize("name", ["review", "relief", "depth", "overlay", "metrics", "face sheet", "anatomy", "hair"])
+@pytest.mark.parametrize("name", ["review", "relief", "face sheet", "anatomy", "hair"])
 def test_a_review_hides_parts(head: kata.Character, name: str) -> None:
     hidden = "head.face" if name == "hair" else "veil"
     veil = head.part("veil")
     moved = head.with_part("veil", veil.replace(positions=np.add(veil.positions, [0, 0, 0.002])))
     camera = kata.frame(head)
-    how: dict[str, Any] = {"features": {"veil": ["veil"]}} if name in {"review", "overlay", "metrics"} else {}
+    how: dict[str, Any] = {"features": {"veil": ["veil"]}} if name == "review" else {}
     shown = REVIEWS[name](moved, head, camera, **how)
     left = REVIEWS[name](moved, head, camera, recipe={"hide": [hidden]}, **how)
     bare = REVIEWS[name](moved.without_part(hidden), head.without_part(hidden), camera, **how)

@@ -11,8 +11,6 @@ const ITEMS: usize = 8;
 const LETTERS: usize = 160;
 const TEXT: usize = 1 << 16;
 
-const PNG: &[u8] = b"\x89PNG";
-
 fn brief(value: Value) -> Value {
     match value {
         Value::Array(items) if items.len() > ITEMS => json!(format!("[{} items]", items.len())),
@@ -103,7 +101,6 @@ pub fn outcome(result: &Result<Out, kata_ops::Error>) -> Outcome {
             }
         }
         Ok(Out::Picture(png, _)) => pictured(Picture::png(png.clone())),
-        Ok(Out::Bytes(png)) if png.starts_with(PNG) => pictured(Picture::png(png.clone())),
         Ok(Out::Render(frame)) => rendered(&frame.render),
         Ok(out) => Outcome {
             output: made(out).cloned(),

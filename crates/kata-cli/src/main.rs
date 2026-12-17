@@ -254,30 +254,6 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
-        words: "review depth",
-        ops: &["review_depth", "load"],
-        positional: &["file", "reference", "png"],
-        flags: &["camera", "recipe", "size", "backend", "layers", "scale"],
-    },
-    Verb {
-        words: "review overlay",
-        ops: &["review_overlay", "load"],
-        positional: &["file", "reference", "png"],
-        flags: &["camera", "recipe", "size", "backend", "layers", "features"],
-    },
-    Verb {
-        words: "review metrics",
-        ops: &["review_metrics", "load"],
-        positional: &["file", "reference"],
-        flags: &["views", "recipe", "size", "backend", "layers", "features", "scale"],
-    },
-    Verb {
-        words: "review relief",
-        ops: &["review_relief", "load"],
-        positional: &["file", "png"],
-        flags: &["camera", "size", "backend", "hide"],
-    },
-    Verb {
         words: "review ranges",
         ops: &["range_guide", "load"],
         positional: &["file"],

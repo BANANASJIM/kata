@@ -32,15 +32,6 @@ impl Tile {
         }
     }
 
-    pub fn png(&self) -> Result<Vec<u8>, Error> {
-        encode_png(
-            [self.image.width(), self.image.height()],
-            png::ColorType::Rgba,
-            png::BitDepth::Eight,
-            self.image.as_raw(),
-        )
-    }
-
     pub fn decode(bytes: &[u8], height: u32) -> Result<(Self, f32), Error> {
         let image = image::load_from_memory(bytes)
             .map_err(|error| Error::Image(error.to_string()))?
