@@ -265,3 +265,24 @@ def test_cli_exact_preview_keeps_output_untouched(tmp_path: Path, cli_json: Call
     assert preview["mode"] == "exact"
     assert preview["selection"]["direct"] == ["base", "end"]
     assert output.read_bytes() == b"keep"
+
+
+def test_leaving_a_moved_layout_keeps_only_the_residual_over_each_support(tmp_path: Path) -> None:
+    source = link(link(assembly(), "end", "base"), "tip", "end")
+    spec = layout()
+    for segment, path in zip(spec["segments"], ["end", "base", "tip"], strict=True):
+        segment["parts"] = [path]
+    params = {"shift_m": {"root": [0.02, 0, 0]}}
+    moved = kata.body_proportion(source, "base", spec, params)
+    for segment in spec["segments"]:
+        if segment["parts"] != ["base"]:
+            segment["parts"] = []
+    released = kata.body_proportion(reopen(moved, tmp_path), "base", spec, regroup=True)
+    for p in source.parts():
+        np.testing.assert_allclose(released.part(p).positions, candidate(source, p, 0.02), atol=1e-7)
+    info = released.receipt["selection"]
+    again = kata.revise(
+        reopen(released, tmp_path), info["driver"], info["step"], {"controls": {"shift_m": {"root": [0.03, 0, 0]}}}
+    )
+    for p in source.parts():
+        np.testing.assert_allclose(again.part(p).positions, candidate(source, p, 0.03), atol=1e-7)

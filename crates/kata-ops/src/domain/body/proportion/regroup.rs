@@ -20,7 +20,17 @@ pub(super) fn index(tree: &PartTree, path: &SemanticPath) -> Result<usize, Error
 fn release(tree: &PartTree, path: &SemanticPath, report: &mut Replayed) -> Result<kata_model::Mesh, Error> {
     let i = index(tree, path)?;
     let prior = &tree.parts[path];
-    let rest = replay::rewind(tree, path, i, report)?;
+    // Once the member leaves, its links will see the full support motion.
+    // Only the difference from that placement belongs in the local edit.
+    let rest = if let Some(start) = prior.recipe[..i]
+        .iter()
+        .position(|s| crate::core::connections::is_link(s))
+    {
+        let ungrouped = replay::rebuild(tree, path, start, &prior.recipe[start..i], report)?;
+        ungrouped.parts[path].clone()
+    } else {
+        replay::rewind(tree, path, i, report)?
+    };
     let mut current = replay::rewind(tree, path, i + 1, report)?;
     edit::record(&rest, &mut current, &["positions"]);
     let mut mesh = prior.clone();
