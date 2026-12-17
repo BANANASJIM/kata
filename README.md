@@ -278,6 +278,25 @@ checks a proposed subset of driven attachment IDs for missing points, competing 
 Keep the original for recovering hand edits. Inspect the proposals before using the returned support triangles
 and barycentric weights with `edit_connection` on an unchanged support.
 
+For an optional local comparison, [examples/contacts.py](examples/contacts.py) selects neighbors whose
+bounds overlap the chosen part before or after the edit. It also checks the part against itself.
+Use matching triangle rows and point IDs. Pass `neighbors=[other]` to limit the other parts checked.
+
+```python
+from examples.contacts import contacts
+
+for pair in contacts(original, candidate, path):
+    print(pair["a"], pair["b"], len(pair["added"]), len(pair["kept"]), len(pair["removed"]))
+    for direction in ("a_to_b", "b_to_a"):
+        print(pair["after"].get(direction))
+```
+
+Each key in `a` and `b` gives a path and one stable point ID on the shell. Crossing pairs index the
+two original triangle arrays. Check both directions even without crossings. A shell can lie entirely
+inside its neighbor. `inside` is a vertex count, unknown for open or inward-wound targets. Use simple
+outward shells for signed measurements. `at_m` and `closest_m` locate the deepest sampled vertex and
+its projection. Vertex samples can miss crossings, and crossing counts depend on tessellation.
+
 Use `kata.set_follow(ch, paths, "rigid")` to carry each selected part by translation and rotation when a support changes. Use `"translate"` for translation alone or `"soft"` for the binding's deformation. An unmarked part uses its existing binding. Directly selecting a rigid object for a scale still changes its shape. For incompatible targets each patch has equal weight. Inspect `receipt["replay"]["notes"][key]["miss_m"]` for peak errors by patch. Use `edit_connection` with `{"id": name, "split": other, "point_ids": subset}` to separate two ends, then pass `primary=other` to `set_follow` to fit that end alone. An explicit attachment takes precedence over a cover site for the same point and support.
 
 For a static field, pass `joints=[]`, list the parts to edit (omit for all), and optionally supply `fixed` paths for this step alone. Use a literal point for a world pivot, or the center of a support plus an offset in metres for a pivot that travels with it. A center averages the referenced vertices. Place a moving anchor outside the selection or on its first support. Choose an extent that puts every selected point inside the full reach for a whole-object transform.
