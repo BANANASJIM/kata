@@ -45,24 +45,7 @@ impl Scene {
                 self.tets.extend(cells);
             }
             (Material::Membrane { tension_n_m, area_n_m }, None) => {
-                let rest = material::rest(mesh)?;
-                for tri in &mesh.indices[..] {
-                    let ids = tri.map(|i| i as usize);
-                    let area = normal(ids, &rest).length() * 0.5;
-                    let nodes = ids.map(|i| start + i);
-                    if area == 0. || normal(nodes, &self.start).length() == 0. {
-                        return Err(format!("degenerate membrane triangle {tri:?}"));
-                    }
-                    self.triangles.push((nodes, area, area_n_m.into()));
-                    let [a, b, c] = ids;
-                    for [i, j] in [[a, b], [b, c], [c, a]] {
-                        let len = rest[i].distance(rest[j]);
-                        let stiffness = f64::from(tension_n_m) * area / (3. * len * len);
-                        self.springs.push(([start + i, start + j], len, stiffness));
-                        scale[i] += stiffness;
-                        scale[j] += stiffness;
-                    }
-                }
+                self.add_membrane(mesh, start, tension_n_m, area_n_m, &mut scale)?;
             }
             _ => return Err("supply volume exactly for solid parts".into()),
         }
@@ -97,6 +80,35 @@ impl Scene {
                 mesh: mesh.clone(),
             },
         );
+        Ok(())
+    }
+
+    fn add_membrane(
+        &mut self,
+        mesh: &Mesh,
+        start: usize,
+        tension_n_m: f32,
+        area_n_m: f32,
+        scale: &mut [f64],
+    ) -> Result<(), String> {
+        let rest = material::rest(mesh)?;
+        for tri in &mesh.indices[..] {
+            let ids = tri.map(|i| i as usize);
+            let area = normal(ids, &rest).length() * 0.5;
+            let nodes = ids.map(|i| start + i);
+            if area == 0. || normal(nodes, &self.start).length() == 0. {
+                return Err(format!("degenerate membrane triangle {tri:?}"));
+            }
+            self.triangles.push((nodes, area, area_n_m.into()));
+            let [a, b, c] = ids;
+            for [i, j] in [[a, b], [b, c], [c, a]] {
+                let len = rest[i].distance(rest[j]);
+                let stiffness = f64::from(tension_n_m) * area / (3. * len * len);
+                self.springs.push(([start + i, start + j], len, stiffness));
+                scale[i] += stiffness;
+                scale[j] += stiffness;
+            }
+        }
         Ok(())
     }
 }
