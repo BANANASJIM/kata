@@ -29,7 +29,7 @@ impl Face<'_> {
         Some((self.0.joints.as_ref()?.get(v)?, self.0.weights.as_ref()?.get(v)?))
     }
 
-    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Lash>) {
+    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Eye<'_>>) {
         match &patch.follow {
             Follow::Vertex(ids) => {
                 for (at, id) in ids.iter().enumerate().filter_map(|(at, id)| Some((start + at, (*id)?))) {
@@ -65,7 +65,7 @@ impl Face<'_> {
                             let mut delta = interpolate(&morph.positions);
                             if let Some(lash) = lash.filter(|_| name.starts_with("eye.")) {
                                 let root = interpolate(&self.0.positions);
-                                delta += lash.sweep(patch.xyz[at] - root, root, delta);
+                                delta += lash.lash_sweep(patch.xyz[at] - root, root, delta);
                             }
                             rows.offset(m, start + at, delta.as_vec3().to_array());
                         }
@@ -76,16 +76,32 @@ impl Face<'_> {
     }
 }
 
-// In a vertical section the normal to the flattened globe is proportional to (flatten² y, z).
-struct Lash {
-    pivot: DVec3,
-    curvature: f64,
-}
+impl Eye<'_> {
+    fn wall_motion(&self, name: &str, xyz: &[DVec3], delta: &mut [[f32; 3]]) {
+        let n = xyz.len() / 3;
+        let inset = 1. - self.d.lid_inset as f32;
+        for [x, y, _] in &mut delta[n..] {
+            *x *= inset;
+            *y *= inset;
+        }
+        if self.d.lid_flare() > 0. && (name == "eye.blink" || name.strip_prefix("eye.blink.") == Some(self.o.side)) {
+            // At closure both returns must meet along their full depth.
+            // The corner still carries the unflared extrusion.
+            let straight = xyz[2 * n] - xyz[n];
+            for i in 2 * n..xyz.len() {
+                let fold = straight - (xyz[i] - xyz[i - n]);
+                delta[i][1] += fold.y as f32;
+                delta[i][2] += fold.z as f32;
+            }
+        }
+    }
 
-impl Lash {
-    fn sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
-        let pitch = |p: DVec3| ((p.y - self.pivot.y) * self.curvature).atan2(p.z - self.pivot.z);
-        DQuat::from_rotation_x(pitch(root) - pitch(root + delta)) * offset - offset
+    fn pitch(&self, p: DVec3) -> f64 {
+        self.support.pitch((p - self.center) / self.scale)
+    }
+
+    fn lash_sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
+        DQuat::from_rotation_x(self.pitch(root) - self.pitch(root + delta)) * offset - offset
     }
 }
 
@@ -109,10 +125,7 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
     let source = Face(face);
     for Layer { eye, joint, patches } in eyes {
         let side = eye.o.side;
-        let lash = (role == "lashes").then(|| Lash {
-            pivot: eye.world_pivot(),
-            curvature: eye.d.ball_flatten.powi(2),
-        });
+        let lash = (role == "lashes").then_some(*eye);
         let first = count(indices.len())?;
         if moving && role != "sclera" {
             landmarks.insert(
@@ -130,7 +143,12 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             uvs.extend(patch.uv.iter().map(|p| p.as_vec2().to_array()));
             indices.extend(patch.triangles.iter().map(|t| t.map(|v| v + base)));
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
-            source.follow(patch, start, &mut rows, lash.as_ref());
+            source.follow(patch, start, &mut rows, lash);
+            if role == "lid" && !eye.support.moving_white() {
+                for (&m, delta) in &mut rows.offsets {
+                    eye.wall_motion(&face.morphs[m].0, &patch.xyz, &mut delta[start..positions.len()]);
+                }
+            }
         }
         let region: Column<u32> = (first..count(indices.len())?).collect();
         regions.insert(format!("eye.{side}.{role}"), region);

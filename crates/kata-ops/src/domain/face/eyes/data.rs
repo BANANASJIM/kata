@@ -177,7 +177,22 @@ pub(super) struct Follow {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct Anatomy {
+    pub lid_radius: f64,
+    pub iris_slope: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_forward: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lid_flare: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Design {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anatomy: Option<Anatomy>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
     pub corner_recess: f64,
@@ -188,6 +203,8 @@ pub(super) struct Design {
     pub lid_follow: Follow,
     pub toe_out: f64,
     pub blink_arc: f64,
+    pub lower_blink_arc: f64,
+    pub blink_corners: [f64; 2],
     pub lower_lift: f64,
     pub sclera_depth: f64,
     pub sclera_bulge: f64,
@@ -216,6 +233,12 @@ pub(super) struct Design {
     pub lash_reveal: f64,
 }
 
+impl Design {
+    pub fn lid_flare(&self) -> f64 {
+        self.anatomy.as_ref().and_then(|a| a.lid_flare).unwrap_or_default()
+    }
+}
+
 impl Data {
     /// The bundled design with the given fields replaced, checked for finite values and positive sizes.
     pub fn resolve(&self, given: Option<&Value>) -> Result<Design, Error> {
@@ -228,6 +251,17 @@ impl Data {
         let design: Design = crate::from_json("design", &merged.to_string())?;
         if let Some(contour) = &design.contour {
             contour.validate()?;
+        }
+        if let Some(a) = &design.anatomy {
+            if a.lid_radius <= 0. {
+                return Err(input("anatomy.lid_radius must be positive"));
+            }
+            if design.lid_flare() < 0. {
+                return Err(input("anatomy.lid_flare must be nonnegative"));
+            }
+            if design.sclera_depth.max(design.iris_depth) >= a.lid_radius {
+                return Err(input("sclera_depth and iris_depth must fit within anatomy.lid_radius"));
+            }
         }
         if design.toe_out.abs() >= 90. {
             return Err(input("toe_out must be between -90 and 90 degrees"));
@@ -242,11 +276,12 @@ impl Data {
                 "use ball_flatten in (0,1] and nonnegative iris_recess, glint_lift and lid_follow",
             ));
         }
-        let numbers = merged
-            .as_object()
-            .expect("bundled design")
-            .iter()
-            .filter(|(name, _)| !matches!(name.as_str(), "glints" | "contour" | "lid_follow"));
+        let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "glints" | "contour" | "lid_follow" | "anatomy" | "blink_corners"
+            )
+        });
         for (name, value) in numbers {
             let number = value.as_f64().filter(|n| n.is_finite());
             if number.is_none_or(|n| n <= 0. && self.positive.contains(name)) {

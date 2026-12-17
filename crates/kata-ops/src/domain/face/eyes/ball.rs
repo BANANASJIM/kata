@@ -7,60 +7,28 @@ use super::{
 };
 
 impl Eye<'_> {
-    const fn at(&self) -> DVec2 {
-        DVec2::new(self.d.iris_out, self.d.iris_up)
-    }
-
     pub fn pole(&self) -> DVec3 {
         self.center + self.scale * self.iris(DVec2::ZERO)
     }
 
     pub fn world_pivot(&self) -> DVec3 {
-        self.center + self.scale * self.pivot()
-    }
-
-    pub fn pivot(&self) -> DVec3 {
-        let at = self.at();
-        let z = self.surface(at) - self.d.ball_depth * self.o.spacing / self.o.width;
-        let pole = self.iris(DVec2::ZERO);
-        DVec3::new(at.x - (pole.z - z) * self.d.toe_out.to_radians().tan(), at.y, z)
-    }
-
-    pub fn valid_pivot(&self) -> bool {
-        let z = self.pivot().z;
-        self.iris(DVec2::ZERO).z > z && self.rim().iter().all(|p| p.z > z)
+        self.center + self.scale * self.support.pivot
     }
 
     fn axes(&self) -> DVec2 {
         DVec2::new(self.d.iris_width, self.d.iris_height) / 2.
     }
 
-    pub fn sag(&self, offset: DVec2) -> f64 {
-        let depth = self.d.ball_depth * self.o.spacing / self.o.width - self.d.iris_depth;
-        depth
-            * (1.
-                - (1. - offset.length_squared() * (self.d.ball_flatten / depth).powi(2))
-                    .max(0.)
-                    .sqrt())
-    }
-
-    fn globe(&self, offset: DVec2) -> DVec3 {
-        let d = self.d;
-        (self.at() + offset)
-            .extend(self.surface(self.at()) - d.iris_depth + offset.dot(self.slope) * d.iris_wrap - self.sag(offset))
-    }
-
     fn iris(&self, p: DVec2) -> DVec3 {
         let offset = p * self.axes() * DVec2::new(self.o.sign, 1.);
-        let mut point = self.globe(offset);
-        let sag = self.sag(DVec2::Y * self.axes().max_element());
+        let mut point = self.support.surface(offset);
         let bowl = 1. - p.length_squared();
-        point.z -= (sag + self.d.iris_recess + self.d.concavity * bowl) * bowl;
+        point.z -= (self.support.bowl + self.d.iris_recess + self.d.concavity * bowl) * bowl;
         point
     }
 
     fn cornea(&self, p: DVec2) -> DVec3 {
-        self.globe(p * self.axes() * DVec2::new(self.o.sign, 1.))
+        self.support.surface(p * self.axes() * DVec2::new(self.o.sign, 1.))
             + DVec3::Z * self.t.disk.lift["cornea"] * (1. - p.length_squared())
     }
 
@@ -80,10 +48,12 @@ impl Eye<'_> {
                 }
                 ("cornea", _) => self.cornea(p),
                 ("pupil", _) => {
+                    // Meet the curved iris at the outline, including in grazing views.
+                    let lift = self.support.pupil_lift(p);
                     self.iris(
                         DVec2::new(p.x * (1. + d.pupil_taper * p.y.min(0.)), p.y)
                             * DVec2::new(d.pupil_width / d.iris_width, d.pupil_height / d.iris_height),
-                    ) + DVec3::Z * s.lift[role]
+                    ) + DVec3::Z * (s.lift[role] * lift)
                 }
                 _ => self.iris(p),
             })
@@ -98,7 +68,7 @@ impl Eye<'_> {
         }
     }
 
-    pub fn sclera(&self) -> Patch {
+    pub fn moving_white(&self) -> Patch {
         let s = &self.t.socket;
         let n = self.t.disk.iris[0];
         let mut xyz = Vec::new();
@@ -107,7 +77,7 @@ impl Eye<'_> {
             let axes = self.axes().lerp(DVec2::from(s.floor) * self.d.sclera_flare, t);
             for i in 0..n {
                 let p = DVec2::from_angle(i as f64 * (std::f64::consts::TAU / n as f64)) * DVec2::new(self.o.sign, 1.);
-                let mut q = self.globe(p * axes - self.at() * t);
+                let mut q = self.support.surface(p * axes - self.support.at * t);
                 q.z += t * (self.d.sclera_bulge * (1. - t) - self.d.sclera_depth * t);
                 xyz.push(q);
             }

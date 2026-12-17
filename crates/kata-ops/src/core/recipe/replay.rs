@@ -36,6 +36,8 @@ impl From<Mesh> for Ran {
 
 /// Synchronize tree state such as skeletons and bindings with replayed geometry.
 pub type Apply = fn(&mut PartTree, &SemanticPath, &Step) -> Result<Option<String>, Error>;
+/// Check a revision before merge patch removes explicit nulls.
+pub type ValidatePatch = fn(&Value) -> Result<(), Error>;
 /// Refresh the input snapshot after a previous instance updated the tree during this replay.
 pub type Recapture = fn(&PartTree) -> Value;
 /// Runs a step again on the tree, which holds the part as the step finds it.
@@ -68,6 +70,13 @@ pub struct Members {
 
 type Membership = fn(&PartTree, &SemanticPath, &Step, &Step) -> Result<Members, Error>;
 
+/// Scope of implicit point and polygon IDs when replaying hand edits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RowIds {
+    Part,
+    Topology,
+}
+
 /// How an op's steps run again.
 #[derive(Clone, Copy)]
 pub struct Replay {
@@ -75,6 +84,8 @@ pub struct Replay {
     pub version: u32,
     pub run: Run,
     pub apply: Option<Apply>,
+    pub validate_patch: Option<ValidatePatch>,
+    pub row_ids: RowIds,
     pub recapture: Option<Recapture>,
     pub parameters: Option<Parameters>,
     /// The handler applies the partial freeze before measuring the final mesh.
@@ -103,6 +114,8 @@ impl Replay {
             version: 1,
             run,
             apply: None,
+            validate_patch: None,
+            row_ids: RowIds::Part,
             recapture: None,
             parameters: None,
             handles_freeze: false,
@@ -899,6 +912,9 @@ fn check_names(step: &Step, changes: &Value) -> Result<(), Error> {
 }
 
 pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> Result<Step, Error> {
+    if let Some(validate) = available(prior).and_then(|op| op.validate_patch) {
+        validate(changes)?;
+    }
     let mut step = prior.clone();
     merge(&mut step.params, changes);
     if prior.op == super::GARMENT_DRAPE && step.params["local"] != prior.params["local"] {

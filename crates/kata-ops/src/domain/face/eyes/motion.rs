@@ -59,11 +59,11 @@ impl Eye<'_> {
         }
     }
 
-    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) {
+    fn motions(&self, field: &[Influence], morphs: &mut BTreeMap<String, Vec<DVec3>>) -> Vec<(usize, f64)> {
+        let mut pitch = Vec::new();
         let motion = &self.t.motion;
         let mut offsets = BTreeMap::new();
         let count = self.xyz.len();
-        let pivot = self.pivot();
         for (ids, upper) in [(&self.o.upper, true), (&self.o.lower, false)] {
             let gain = if upper {
                 self.d.lid_follow.upper
@@ -73,20 +73,20 @@ impl Eye<'_> {
             let ts: Vec<_> = (0..ids.len()).map(|i| i as f64 / (ids.len() - 1) as f64).collect();
             let other = if upper { &self.o.lower } else { &self.o.upper };
             let opposite = self.basis(other, &ts);
-            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite).skip(1).take(ids.len() - 2) {
+            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite) {
+                let corner = t == 0. || t == 1.;
+                let end = self.d.blink_corners[usize::from(t > 0.5)];
+                if corner && end == 0. {
+                    continue;
+                }
                 let p = self.xyz[v];
                 let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
-                let taper = (std::f64::consts::PI * t).sin();
-                let mut close = if upper {
-                    p.lerp(q, motion.closure)
-                } else {
-                    q.lerp(p, motion.closure)
-                };
-                let sweep = |p: DVec3, y: f64| {
-                    ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * self.d.ball_flatten / (2. * (p.z - pivot.z))
-                };
-                let top = if upper { p } else { q };
-                close.z = top.z + sweep(top, close.y);
+                let taper = if corner { 0. } else { (std::f64::consts::PI * t).sin() };
+                let height = taper.powi(2);
+                let shift = end * (1. - height);
+                let (top, bottom) = if upper { (p, q) } else { (q, p) };
+                let mut close = self.support.close(top, bottom, motion.closure);
+                close += self.support.lift(close, shift);
                 let mut add = |name: &str, delta: DVec3| {
                     offsets
                         .entry(name.to_owned())
@@ -94,23 +94,23 @@ impl Eye<'_> {
                 };
                 add("eye.blink", close - p);
                 add(&format!("eye.blink.{}", self.o.side), close - p);
-                let (control, lift) = if upper {
-                    ("eye.blink_arc", self.d.blink_arc)
+                let arc = if upper {
+                    self.d.blink_arc
                 } else {
-                    ("eye.lower_lift", self.d.lower_lift)
+                    self.d.lower_blink_arc
                 };
-                add(control, DVec3::Y * lift * taper.powi(2));
-                for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
-                    let angle = sign * gain * motion.pitch.to_radians() * taper;
-                    let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
-                    add(name, DVec3::new(0., dy, sweep(p, p.y + dy)));
+                add("eye.blink_arc", self.support.arc(p, close, arc * height));
+                if !upper {
+                    add("eye.lower_lift", self.support.lift(p, self.d.lower_lift * height));
                 }
+                pitch.push((v, gain * motion.pitch.to_radians() * taper));
             }
         }
         for (name, delta) in offsets {
             let out = morphs.entry(name).or_insert_with(|| vec![DVec3::ZERO; count]);
             self.spread(field, &delta, out);
         }
+        pitch
     }
 }
 
@@ -127,12 +127,12 @@ pub(super) fn fit(
     d: &Design,
     data: &Data,
     drivers: &BTreeMap<String, String>,
-) -> Result<(), Error> {
+) -> Result<super::FitReport, Error> {
     let rest: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let mut positions = rest.clone();
     let mut fields = Vec::new();
     for o in openings {
-        let eye = Eye::new(&rest, &[], o, d, data);
+        let eye = Eye::new(&rest, None, o, d, data);
         let field = eye.field();
         if !drivers.contains_key(o.side) {
             let mut delta = vec![DVec3::ZERO; rest.len()];
@@ -152,21 +152,21 @@ pub(super) fn fit(
     for row in fields.iter().flatten() {
         pinned[row.vertex] = false;
     }
-    for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
-        let eye = Eye::new(&positions, &[], o, d, data);
-        if !eye.valid_pivot() {
-            return Err(crate::input("ball_depth must place the pivot behind the iris and lids"));
-        }
+    let openings = super::opening::openings(mesh)?;
+    let mut pitch = Vec::new();
+    for (o, field) in openings.iter().zip(&fields) {
+        let eye = Eye::new(&positions, None, o, d, data);
+        eye.support.check(&eye.rim(), d)?;
         for id in o.ring() {
             pinned[id] = true;
         }
-        eye.motions(field, &mut morphs);
+        pitch.push(eye.motions(field, &mut morphs));
     }
-    mesh.morphs.retain(|(name, _)| !morphs.contains_key(name));
     let graph = kata_kernel::curves::Graph::new(mesh);
-    for (name, delta) in morphs {
+    let install = |mesh: &mut Mesh, name: String, delta: Vec<DVec3>| {
         let mut shifts = delta.into_iter().map(|p| p.as_vec3().to_array()).collect();
         graph.relax(mesh, &mut shifts, &pinned, &data.motion.relax);
+        mesh.morphs.retain(|(n, _)| *n != name);
         mesh.morphs.push((
             name,
             Morph {
@@ -174,8 +174,31 @@ pub(super) fn fit(
                 normals: None,
             },
         ));
+    };
+    // Closure depends only on the rim. Fit under the closed skin before
+    // computing lid follow, which also depends on the final pivot depth.
+    let (blink, delta) = morphs.remove_entry("eye.blink").expect("paired lids");
+    install(mesh, blink, delta);
+    let mut report = super::FitReport::default();
+    for ((o, field), angles) in openings.iter().zip(&fields).zip(pitch) {
+        let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
+        eye.support.check(&eye.rim(), d)?;
+        report.setback(&eye);
+        for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
+            let mut delta = vec![DVec3::ZERO; rest.len()];
+            for &(v, angle) in &angles {
+                delta[v] = eye.support.look(eye.xyz[v], sign * angle);
+            }
+            let out = morphs
+                .entry(name.into())
+                .or_insert_with(|| vec![DVec3::ZERO; rest.len()]);
+            eye.spread(field, &delta, out);
+        }
     }
-    Ok(())
+    for (name, delta) in morphs {
+        install(mesh, name, delta);
+    }
+    Ok(report)
 }
 
 pub(super) fn yaw_controls(side: &str) -> [String; 2] {
@@ -183,6 +206,8 @@ pub(super) fn yaw_controls(side: &str) -> [String; 2] {
 }
 
 fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
+    // Concentric artwork clears the white by rotation alone.
+    let Some(flatten) = eye.support.flatten() else { return };
     let n = mesh.positions.len();
     let range = side * n / 2..(side + 1) * n / 2;
     let mut delta = vec![DVec3::ZERO; n];
@@ -192,7 +217,7 @@ fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
 
     // The pole follows the joint. At the pole, sag curvature is flatten² times
     // spherical curvature. Blend the remaining tilt back toward the socket frame.
-    let gain = 1. - eye.d.ball_flatten.powi(2);
+    let gain = 1. - flatten.powi(2);
     if gain == 0. {
         return;
     }
@@ -242,7 +267,12 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
             .map(|(i, p)| {
                 let center = mesh.positions[if i < n / 2 { 0 } else { n / 2 }];
                 let v = DVec3::from(center.map(f64::from)) - DVec3::from(p.map(f64::from));
-                v.truncate().extend(0.) * (1. - data.motion.pupil_small)
+                let toward_center = if eyes[0].support.moving_white() {
+                    v.truncate().extend(0.)
+                } else {
+                    v
+                };
+                toward_center * (1. - data.motion.pupil_small)
             })
             .collect();
         mesh.morphs.push(("eye.pupil_small".into(), morph(delta)));

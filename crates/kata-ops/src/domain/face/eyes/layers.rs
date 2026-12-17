@@ -4,6 +4,10 @@ use super::frame::Eye;
 use super::patch::Patch;
 
 impl Eye<'_> {
+    pub fn moving(&self, role: &str) -> bool {
+        self.t.moving.iter().any(|m| m == role) && (role != "sclera" || self.support.moving_white())
+    }
+
     /// The patches of each enabled role in the face's own frame, in a fixed order.
     pub fn layers(&self, groups: &BTreeSet<String>) -> Vec<(String, Vec<Patch>)> {
         let d = self.d;
@@ -30,7 +34,7 @@ impl Eye<'_> {
         layers
             .into_iter()
             .map(|(role, mut patches)| {
-                let moving = self.t.moving.iter().any(|m| m == role);
+                let moving = self.moving(role);
                 for patch in &mut patches {
                     patch.xyz.iter_mut().for_each(|p| *p = self.center + *p * self.scale);
                     if self.o.sign < 0. && !moving {

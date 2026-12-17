@@ -101,8 +101,8 @@ fn ensure_joints(tree: &mut PartTree, data: &Data, centers: [DVec3; 2]) -> Resul
     Ok(ids)
 }
 
-pub(super) fn pivots(tree: &mut PartTree, data: &Data, centers: [DVec3; 2], toe_out: f64) -> Result<(), Error> {
-    let ids = ensure_joints(tree, data, centers)?;
+pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 2]) -> Result<(), Error> {
+    let ids = ensure_joints(tree, data, frames.map(|(center, _)| center))?;
     let rig = tree.skeleton.as_mut().expect("eye joints");
     let mut world: Vec<_> = world_matrices(rig).iter().map(|m| matrix(m).as_dmat4()).collect();
     let reference = rig.bind_reference.get_or_insert_with(|| {
@@ -112,9 +112,9 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, centers: [DVec3; 2], toe_
             .map(|(&m, bind)| (m * matrix(bind).as_dmat4()).to_cols_array_2d())
             .collect()
     });
-    for ((index, center), (_, sign)) in ids.into_iter().zip(centers).zip(SIDES) {
+    for (index, (center, pole)) in ids.into_iter().zip(frames) {
         let scale = world[index].to_scale_rotation_translation().0;
-        let rotation = DQuat::from_rotation_y(sign * toe_out.to_radians());
+        let rotation = DQuat::from_rotation_arc(DVec3::Z, (pole - center).normalize());
         world[index] = DMat4::from_scale_rotation_translation(scale, rotation, center);
         let bind = world[index].inverse() * DMat4::from_cols_array_2d(&reference[index]);
         Arc::make_mut(&mut rig.inverse_binds)[index] = rows(bind.as_mat4());

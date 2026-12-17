@@ -129,22 +129,7 @@ impl Eye<'_> {
                 return Ok(points);
             }
         }
-        // Fit a common globe to both corners. A tilted socket must not tip
-        // the iris just because one lid projects farther forward than the other.
-        let a = points[0];
-        let b = points[ids.len() - 1];
-        let depth = d.corner_recess * self.o.spacing / self.o.width;
-        let chord = b.truncate() - a.truncate();
-        let sag = |p: DVec3| self.sag(p.truncate() - glam::DVec2::new(d.iris_out, d.iris_up));
-        let slope = sag(b) - sag(a) - depth;
-        let pole = a.z + sag(a) - d.socket_depth;
-        for (p, &s) in points.iter_mut().zip(&t) {
-            let along = (p.truncate() - a.truncate()).dot(chord) / chord.length_squared();
-            p.z = pole + slope * along - sag(*p);
-            if upper {
-                p.z += d.lid_overhang * (s * std::f64::consts::PI).sin();
-            }
-        }
+        self.support.fit_rim(&mut points, d, self.o, upper, &t)?;
         Ok(points)
     }
 }

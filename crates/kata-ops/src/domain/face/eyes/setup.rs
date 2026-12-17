@@ -36,8 +36,9 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut mesh = tree.parts[path].clone();
     let openings = opening::openings(&mesh)?;
     let drivers = rim::drivers(&mesh, &openings)?;
-    motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
-    let notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
+    let report = motion::fit(&mut mesh, &openings, &d, &data, &drivers)?;
+    let mut notes = json!({"curves":rim::describe(&mesh,&openings),"bound_rims":drivers});
+    report.annotate(&mut notes);
     Ok(Ran {
         mesh,
         notes,
@@ -51,8 +52,11 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
     let mesh = &tree.parts[path];
     let positions: Vec<_> = mesh.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(mesh)?;
-    let centers = std::array::from_fn(|i| Eye::new(&positions, &[], &openings[i], &d, &data).world_pivot());
-    gaze::pivots(tree, &data, centers, d.toe_out)?;
+    let frames = std::array::from_fn(|i| {
+        let eye = Eye::new(&positions, Some((mesh, &d)), &openings[i], &d, &data);
+        (eye.world_pivot(), eye.pole())
+    });
+    gaze::pivots(tree, &data, frames)?;
     let head = super::joint(tree, &data.joints.fixed)?;
     let face = tree.parts.get_mut(path).expect("fitted face");
     if face.joints.is_none() {
@@ -96,10 +100,14 @@ pub(in crate::domain::face) fn run_rig(args: &Args<'_>) -> Result<Out, Error> {
     let (work, report) = install(tree, face, design.as_ref(), &data)?;
     let mesh = part(&work, face)?;
     let pair = opening::openings(mesh)?;
+    let resolved = &mesh.params(RIG.name).expect("installed")["design"];
     let mut receipt = Receipt::new(RIG.name, tree, &work)
         .with("curves", rim::describe(mesh, &pair))
         .with("bound_rims", rim::drivers(mesh, &pair)?)
-        .with("design", &mesh.params(RIG.name).expect("installed")["design"]);
+        .with("design", resolved);
     report.annotate(&mut receipt);
+    if let Some(given) = design {
+        super::warn_unused(&data, &mut receipt, &given, resolved);
+    }
     Ok(Out::edit(receipt.into_edit(work)))
 }
