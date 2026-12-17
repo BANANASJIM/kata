@@ -1022,7 +1022,10 @@ To start from a complete example, run `pixi run python -m examples.eyes eyes.glb
 | Value | Effect in the example, in opening widths |
 | --- | --- |
 | `anatomy.lid_radius` | Radius of the lid surface. Increase it for a flatter profile. |
+| `anatomy.corner_forward` | Bring both lid ends forward relative to the centre. The effect falls off quadratically towards mid-width. A traced or bound rim supplies its own depth. |
 | `socket_depth` | Move the whole assembly back, including the skin rim. |
+| `blink_corners` | Vertical shifts of the inner and outer corners at full closure. Negative values lower the corners. Each shift tapers to zero at the middle of the lid. |
+| `blink_arc`, `lower_blink_arc` | Extra vertical shifts of the upper and lower lid centres at half closure. Both fade to zero when fully open or shut. |
 | `sclera_depth`, `iris_depth` | Setbacks measured inward along the support radius. Leave room between the white and iris for `iris_recess` and `concavity`. |
 | `anatomy.iris_slope` | Extra forward depth per unit outward and upward across the optics. A negative first value tips the temple edge back while preserving the front drawing. |
 | `anatomy.pivot` | Optional eye joint position (out, up, forward) from the opening box centre projected along Z onto the fitted rim plane. Omit or reset to `None` to turn about the centre of curvature. |
@@ -1037,7 +1040,7 @@ Use `eye_rig` for the whole eye when switching supports or changing the radius o
 
 Recipes without `anatomy` retain the moving iris–sclera seam. Return to it with `head = kata.eye_rig(head, design={"anatomy": None})`. Only this construction uses `ball_depth`, `ball_flatten`, `iris_wrap`, `sclera_bulge` and `toe_out`. If the eye breaks through the skin during a side glance, try a smaller `ball_depth` with `kata.eye_rig`. It sets pivot depth as a fraction of eye centre spacing. A shallower pivot shortens pupil travel for the same turn.
 
-Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and keeps hand edits.
+Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and transports hand edits. Switching supports changes the topology of the white. Check `receipt["orphans"]` and `receipt["replay"]["notes"]` for edits without a reliable match.
 
 ```python
 import kata

@@ -103,7 +103,7 @@ def paint(head: kata.Character, style: Style) -> kata.Character:
 
 
 def blink(rows: list[Style], degrees: float, side: str) -> Style:
-    # Rotate the stroke about the lid, tapering to the fixed corners.
+    # Rotate the stroke about the lid, tapering the rotation to zero at the shared corners.
     offsets = np.array([row["offsets"] for row in rows])
     x, y, z = offsets.transpose(2, 0, 1)
     angle = np.radians(degrees) * np.sin(np.linspace(0, np.pi, x.shape[1]))

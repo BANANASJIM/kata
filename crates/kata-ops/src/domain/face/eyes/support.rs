@@ -156,8 +156,10 @@ impl Support {
                 if !cap.center.is_finite() || cap.center.z >= a.z.min(b.z) {
                     return Err(input("anatomy.lid_radius must cover both corners"));
                 }
+                let forward = d.anatomy.as_ref().and_then(|a| a.corner_forward).unwrap_or_default();
                 for p in points.iter_mut() {
-                    p.z = cap.front(p.truncate(), 0.);
+                    let x = (p.x - a.x) / (b.x - a.x);
+                    p.z = cap.front(p.truncate(), 0.) + forward * (2. * x - 1.).powi(2);
                 }
             }
             Shape::Globe { radius, flatten } => {

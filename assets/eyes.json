@@ -28,6 +28,8 @@
     "lid_follow": {"upper": 0.82, "lower": 0.2},
     "toe_out": 0.0,
     "blink_arc": 0.048,
+    "lower_blink_arc": 0.0,
+    "blink_corners": [0.0, 0.0],
     "lower_lift": 0.024,
     "sclera_depth": 0.175,
     "sclera_bulge": 0.085,

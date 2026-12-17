@@ -180,6 +180,8 @@ pub(super) struct Follow {
 pub(super) struct Anatomy {
     pub lid_radius: f64,
     pub iris_slope: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_forward: Option<f64>,
     // Accept the explicit switch in earlier cap recipes.
     #[serde(default, skip_serializing)]
     cap: Option<bool>,
@@ -202,6 +204,8 @@ pub(super) struct Design {
     pub lid_follow: Follow,
     pub toe_out: f64,
     pub blink_arc: f64,
+    pub lower_blink_arc: f64,
+    pub blink_corners: [f64; 2],
     pub lower_lift: f64,
     pub sclera_depth: f64,
     pub sclera_bulge: f64,
@@ -269,11 +273,12 @@ impl Data {
                 "use ball_flatten in (0,1] and nonnegative iris_recess, glint_lift and lid_follow",
             ));
         }
-        let numbers = merged
-            .as_object()
-            .expect("bundled design")
-            .iter()
-            .filter(|(name, _)| !matches!(name.as_str(), "glints" | "contour" | "lid_follow" | "anatomy"));
+        let numbers = merged.as_object().expect("bundled design").iter().filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "glints" | "contour" | "lid_follow" | "anatomy" | "blink_corners"
+            )
+        });
         for (name, value) in numbers {
             let number = value.as_f64().filter(|n| n.is_finite());
             if number.is_none_or(|n| n <= 0. && self.positive.contains(name)) {

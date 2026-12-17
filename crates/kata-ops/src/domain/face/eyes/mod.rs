@@ -51,12 +51,14 @@ const DESIGN: kata_model::Param = param(
     "design",
     "Sparse overrides. corner_recess and ball_depth use horizontal eye center spacing, \
     toe_out uses degrees, lid_follow has upper and lower pitch gains. Other lengths use opening widths. \
+    blink_corners gives full closure shifts [inner, outer] along Y. blink_arc and lower_blink_arc \
+    give upper and lower mid-blink shifts along Y. \
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
     Optional anatomy sets lid_radius, iris_slope [dz/out, dz/up] and pivot [out, up, forward] about the \
     opening center on the fitted rim plane. With anatomy the white and optics sit on nested front \
     patches, sclera_depth and iris_depth are radial setbacks, iris_slope adds tilt and pivot defaults \
-    to the center of curvature.",
+    to the center of curvature. anatomy.corner_forward advances both corners on untraced lids.",
 )
 .of(Ty::Object("EyeDesign"))
 .defaults(design_defaults)
@@ -232,7 +234,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     replay::merge(&mut shared, &overrides);
     let design = data.resolve(Some(&shared))?;
     if overrides.get("anatomy").is_some() {
-        let support = |d: &data::Design| d.anatomy.as_ref().map(|a| (a.lid_radius, a.pivot));
+        let support = |d: &data::Design| d.anatomy.as_ref().map(|a| (a.lid_radius, a.pivot, a.corner_forward));
         if support(&data.resolve(Some(rig))?) != support(&design) {
             return Err(input("the eye support is shared across groups. Change it with eye_rig"));
         }

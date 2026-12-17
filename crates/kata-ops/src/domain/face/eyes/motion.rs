@@ -72,12 +72,20 @@ impl Eye<'_> {
             let ts: Vec<_> = (0..ids.len()).map(|i| i as f64 / (ids.len() - 1) as f64).collect();
             let other = if upper { &self.o.lower } else { &self.o.upper };
             let opposite = self.basis(other, &ts);
-            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite).skip(1).take(ids.len() - 2) {
+            for ((&v, &t), row) in ids.iter().zip(&ts).zip(opposite) {
+                let corner = t == 0. || t == 1.;
+                let end = self.d.blink_corners[usize::from(t > 0.5)];
+                if corner && end == 0. {
+                    continue;
+                }
                 let p = self.xyz[v];
                 let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
-                let taper = (std::f64::consts::PI * t).sin();
+                let taper = if corner { 0. } else { (std::f64::consts::PI * t).sin() };
+                let height = taper.powi(2);
+                let shift = end * (1. - height);
                 let (top, bottom) = if upper { (p, q) } else { (q, p) };
-                let close = self.support.close(top, bottom, motion.closure);
+                let mut close = self.support.close(top, bottom, motion.closure);
+                close += self.support.lift(close, shift);
                 let mut add = |name: &str, delta: DVec3| {
                     offsets
                         .entry(name.to_owned())
@@ -85,9 +93,12 @@ impl Eye<'_> {
                 };
                 add("eye.blink", close - p);
                 add(&format!("eye.blink.{}", self.o.side), close - p);
-                let height = taper.powi(2);
-                let arc = if upper { self.d.blink_arc * height } else { 0. };
-                add("eye.blink_arc", self.support.arc(p, close, arc));
+                let arc = if upper {
+                    self.d.blink_arc
+                } else {
+                    self.d.lower_blink_arc
+                };
+                add("eye.blink_arc", self.support.arc(p, close, arc * height));
                 if !upper {
                     add("eye.lower_lift", self.support.lift(p, self.d.lower_lift * height));
                 }

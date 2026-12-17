@@ -233,3 +233,30 @@ def test_lid_follow_uses_the_fitted_radius() -> None:
         expected = z * np.sin(theta) + y * (np.cos(theta) - 1)
         moved = up["eye.lid"].reshape(2, 3, -1, 3)[0, 0, mid]
         assert moved[1] - rest[mid, 1] == pytest.approx(expected, abs=1e-7)
+
+
+def test_corner_projection_and_each_lid_path_are_independent() -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    head = eyes.build(style)
+    plain = kata.eye_rig(head, design={"anatomy": {"corner_forward": 0.0}})
+    before, after = [m.part("eye.lid").positions.reshape(2, 3, -1, 3)[:, 0] for m in (plain, head)]
+    width = np.ptp(before[:, :, 0], axis=1)
+    mid = after.shape[1] // 4
+    tips = [0, 2 * mid]
+    np.testing.assert_array_equal(before[:, :, :2], after[:, :, :2])
+    np.testing.assert_allclose(
+        (after - before)[:, tips, 2] / width[:, None], style["design"]["anatomy"]["corner_forward"], atol=1e-6
+    )
+    # The closest sampled station can be just off the exact mid-width.
+    iris_shift = (head.part("eye.iris").positions - plain.part("eye.iris").positions).reshape(2, -1, 3)
+    nearest = (after - before)[:, :, 2].min(axis=1)
+    np.testing.assert_allclose(iris_shift - nearest[:, None, None] * [0, 0, 1], 0.0, atol=1e-7)
+    half, closed = [
+        kata.evaluate(kata.pose(head, kata.eye_gaze(head, blink=b)))["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
+        for b in (0.5, 1)
+    ]
+    delta = (closed - after)[:, :, 1] / width[:, None]
+    np.testing.assert_allclose(delta[:, tips], [style["design"]["blink_corners"]] * 2, atol=1e-6)
+    arc = (half - (after + closed) * 0.5)[:, :, 1] / width[:, None]
+    for i, key in ((mid, "blink_arc"), (-mid, "lower_blink_arc")):
+        np.testing.assert_allclose(arc[:, i], style["design"][key], atol=1e-6)
