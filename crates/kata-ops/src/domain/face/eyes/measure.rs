@@ -22,12 +22,12 @@ fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Option<Ir
             return None;
         }
         let points = skin.map_or_else(|| mesh.positions.clone(), |s| kata_kernel::skin_points(mesh, s));
-        let [low, high] = if let Some(region) = region {
-            bounds(mesh.face_vertices(region).iter().map(|&v| points[v as usize]))
-        } else {
-            bounds(points.iter().copied())
-        }
-        .map(|p| DVec3::from(p.map(f64::from)));
+        let [low, high] = region
+            .map_or_else(
+                || bounds(points.iter().copied()),
+                |region| bounds(mesh.face_vertices(region).iter().map(|&v| points[v as usize])),
+            )
+            .map(|p| DVec3::from(p.map(f64::from)));
         if low.y >= high.y || low.x >= high.x {
             return None;
         }
