@@ -30,6 +30,7 @@ pub(super) struct Data {
     pub brows: Brows,
     pub wing: Wing,
     pub drape: f64,
+    pub optic_shade: [f32; 3],
     pub ink_shade: [f32; 3],
     pub materials: BTreeMap<String, RoleMaterial>,
 }

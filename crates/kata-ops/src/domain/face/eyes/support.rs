@@ -237,6 +237,29 @@ impl Support {
         Some((z - cap.front(self.at, d.sclera_depth), rim))
     }
 
+    // Away from the centre of curvature, the rigid disk can cross the
+    // white on a turn even though its entire rim is clear at rest.
+    pub fn turn_gap(&self, d: &Design, t: &Data) -> Option<f64> {
+        d.anatomy.as_ref()?.pivot?;
+        let Shape::Cap(cap) = self.shape else { return None };
+        let forward = (self.surface(DVec2::ZERO) - DVec3::Z * (d.iris_recess + d.concavity) - self.pivot).normalize();
+        let axes = DVec2::new(d.iris_width, d.iris_height) / 2.;
+        let white = white_axes(t, d);
+        let angle = t.motion.pitch;
+        let mut gap: f64 = 0.;
+        for (yaw, pitch) in [(angle, 0.), (-angle, 0.), (0., angle), (0., -angle)] {
+            let aim = super::gaze::direction(forward, yaw, pitch);
+            let turn = glam::DQuat::from_rotation_arc(forward, aim);
+            for p in disk_points(t.disk.iris[0], 1).skip(1) {
+                let q = self.pivot + turn * (self.artwork(p, axes, d) - self.pivot);
+                if (q.truncate() / white).length_squared() <= 1. {
+                    gap = gap.min(q.z - cap.front(q.truncate(), d.sclera_depth));
+                }
+            }
+        }
+        (gap < 0.).then_some(-gap)
+    }
+
     // Keep a lip's depth of skin over the white beyond the opening, both
     // open and shut. Translate the nested surfaces together, preserving radii.
     pub fn cover(

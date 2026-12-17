@@ -1,5 +1,5 @@
 //! Rest geometry from the mesh, independent of the design that generated it.
-use glam::DVec3;
+use glam::{DVec3, Mat4};
 use kata_face::Rig;
 use kata_kernel::{matrix, spec::point};
 use kata_model::{Mesh, PartTree, SemanticPath, bounds};
@@ -15,23 +15,26 @@ struct Iris {
     high: DVec3,
 }
 
-fn iris(tree: &PartTree, key: &SemanticPath) -> Option<Iris> {
+fn iris(tree: &PartTree, key: &SemanticPath, skin: Option<&[Mat4]>) -> Option<Iris> {
     tree.parts.iter().find_map(|(path, mesh)| {
-        let [low, high] = if let Some(region) = mesh.regions.get(key.as_str()) {
-            bounds(mesh.face_vertices(region).iter().map(|&v| mesh.positions[v as usize]))
-        } else if path == key {
-            bounds(mesh.positions.iter().copied())
-        } else {
+        let region = mesh.regions.get(key.as_str());
+        if region.is_none() && path != key {
             return None;
+        }
+        let points = skin.map_or_else(|| mesh.positions.clone(), |s| kata_kernel::skin_points(mesh, s));
+        let [low, high] = if let Some(region) = region {
+            bounds(mesh.face_vertices(region).iter().map(|&v| points[v as usize]))
+        } else {
+            bounds(points.iter().copied())
         }
         .map(|p| DVec3::from(p.map(f64::from)));
         if low.y >= high.y || low.x >= high.x {
             return None;
         }
-        let center = mesh.landmarks.get(&format!("{key}.center")).map_or_else(
-            || (low + high) / 2.,
-            |&mark| point(mesh, &mesh.positions, mark).as_dvec3(),
-        );
+        let center = mesh
+            .landmarks
+            .get(&format!("{key}.center"))
+            .map_or_else(|| (low + high) / 2., |&mark| point(mesh, &points, mark).as_dvec3());
         Some(Iris { center, low, high })
     })
 }
@@ -92,37 +95,61 @@ pub(in crate::domain::face) fn append(report: &mut Value, tree: &PartTree, rig: 
     };
     let data = data()?;
     let world = crate::world_matrices(tree);
-    let down = if face.params(super::RIG.name).is_some() {
-        let pose = super::gaze::gaze(tree, &data, [0., -data.motion.pitch], 0., None, DVec3::Z)?;
-        let mut posed = crate::pose(tree, &pose, None)?;
-        for (path, positions) in kata_kernel::evaluate(&posed) {
-            posed.parts.get_mut(&path).expect("evaluated part").positions = positions;
-        }
-        Some(posed)
-    } else {
-        None
-    };
     let mut projected = [0.; 2];
     for (o, width) in pair.iter().zip(&mut projected) {
         let name = format!("eye.{}", o.side);
         let key = rig.features.get(&name).and_then(|f| f.iris.as_ref());
-        let disk = key.and_then(|k| iris(tree, k));
+        let disk = key.and_then(|k| iris(tree, k, None));
         let pivot = joint(tree, &format!("{}{}", data.joints.moving, o.side))
             .ok()
             .map(|index| matrix(&world[usize::from(index)]).w_axis.truncate().as_dvec3());
         let (values, span) = measure(face, o, disk.as_ref(), pivot);
         report["eyes"][o.side] = values;
-        if let Some(posed) = &down
-            && let Some(disk) = key.and_then(|k| iris(posed, k))
-        {
-            let points = &posed.parts[&rig.part].positions;
-            let upper: Vec<_> = o.upper.iter().map(|&v| DVec3::from(points[v].map(f64::from))).collect();
-            report["eyes"][o.side]["sclera_band_down"] =
-                json!(upper_gap(&upper, &disk).map(|gap| gap.max(0.) / o.width));
-        }
         *width = span;
+    }
+    if face.params(super::RIG.name).is_some() {
+        travel(report, tree, rig, &pair, &data)?;
     }
     let [near, far] = projected;
     report["far_near_45"] = json!((near > 0.).then(|| far / near));
+    Ok(())
+}
+
+fn travel(report: &mut Value, tree: &PartTree, rig: &Rig, pair: &[Opening], data: &super::Data) -> Result<(), Error> {
+    let neutral = kata_kernel::skinning(tree);
+    let sources: Vec<_> = pair
+        .iter()
+        .filter_map(|o| {
+            let key = rig.features.get(&format!("eye.{}", o.side))?.iris.as_ref()?;
+            Some((o, key, iris(tree, key, Some(&neutral))?.center))
+        })
+        .collect();
+    if sources.is_empty() {
+        return Ok(());
+    }
+    let angle = data.motion.pitch;
+    for (name, turn) in [
+        ("left", [angle, 0.]),
+        ("right", [-angle, 0.]),
+        ("up", [0., angle]),
+        ("down", [0., -angle]),
+    ] {
+        let pose = super::gaze::gaze(tree, data, turn, 0., None, DVec3::Z)?;
+        let posed = crate::pose(tree, &pose, None)?;
+        let skin = kata_kernel::skinning(&posed);
+        let face = (name == "down").then(|| kata_kernel::skin_points(&posed.parts[&rig.part], &skin));
+        for &(o, key, center) in &sources {
+            let Some(disk) = iris(&posed, key, Some(&skin)) else {
+                continue;
+            };
+            let values = &mut report["eyes"][o.side];
+            values["iris_travel"]["degrees"] = json!(angle);
+            values["iris_travel"][name] = json!(((disk.center - center) / o.width).to_array());
+            if let Some(points) = &face {
+                let upper: Vec<_> = o.upper.iter().map(|&v| DVec3::from(points[v].map(f64::from))).collect();
+                values["sclera_band_down"] = json!(upper_gap(&upper, &disk).map(|gap| gap.max(0.) / o.width));
+            }
+        }
+    }
     Ok(())
 }
