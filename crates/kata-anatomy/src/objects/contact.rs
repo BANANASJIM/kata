@@ -1,5 +1,5 @@
 use super::{Object, Scene};
-use glam::{DVec3, Vec3};
+use glam::DVec3;
 use kata_lib::{
     intersect::{intersecting_faces, self_intersecting_faces, surface},
     project::Projector,
@@ -64,11 +64,14 @@ impl Pair {
             let hit = shape.closest(x[i].as_vec3().to_array());
             let tri = b.mesh.indices[hit.anchor.face as usize].map(|j| j as usize + b.surface.start);
             let [p, q, r] = tri.map(|j| x[j]);
-            let weights = hit.anchor.barycentric.map(f64::from);
-            let delta = x[i] - p * weights[0] - q * weights[1] - r * weights[2];
+            // Parry selects the feature in f32. Evaluate the gap and its derivative in
+            // the local frame in f64 so small line search steps still change the energy.
+            let [_, u, v] = hit.anchor.barycentric.map(f64::from);
+            let weights = [1. - u - v, u, v];
+            let delta = (x[i] - p) - (q - p) * u - (r - p) * v;
             let behind = hit.signed_distance.map_or(hit.behind, |d| d < 0.);
             let side = if behind { -sign } else { sign };
-            let gap = side * f64::from(hit.distance);
+            let gap = side * delta.length();
             if gap < minimum {
                 minimum = gap;
                 worst = Some(ids[i - a.surface.start]);
@@ -77,12 +80,8 @@ impl Pair {
                 continue;
             }
             active += 1;
-            let normal = if hit.distance > 0. {
-                (x[i].as_vec3() - Vec3::from(hit.point))
-                    .as_dvec3()
-                    .try_normalize()
-                    .unwrap_or_else(|| delta.normalize_or_zero())
-                    * side
+            let normal = if let Some(unit) = delta.try_normalize() {
+                unit * side
             } else {
                 (q - p).cross(r - p).try_normalize().ok_or("degenerate contact face")? * sign
             };
