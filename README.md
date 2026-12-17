@@ -184,6 +184,33 @@ reset = kata.revise(wider, path, step, {key: {"width_scale": None}})
 
 `width_scale` and `depth_scale` are positive multipliers at the middle. `guide_m` offsets it by XYZ metres. Set a control to `None` to restore its default (1, 1 and zero displacement respectively). For a preset with custom values, keep the original character or reapply its saved parameters. Check crossings against neighboring parts separately by passing their positions and indices as the third and fourth arguments to `intersecting_faces`.
 
+**Shape a particular stretch.** Both controls accept `sections` on an existing rest mesh.
+For example, widen a region closer to its first end, twist it slightly about the long axis and
+displace it sideways. Use a new list to move the peak, or `[]` to clear these adjustments.
+
+```python
+sections = [
+    {"at": 0.15},
+    {"at": 0.35, "width_scale": 1.15, "depth_scale": 0.92, "roll_deg": 12, "guide_m": [0.003, 0, 0]},
+    {"at": 0.60},
+]
+candidate = kata.revise(body, path, step, {key: {"sections": sections}})
+```
+
+Give increasing `at` fractions strictly between the neutral ends at 0 and 1. For `muscle_shape`,
+the coordinate is surface distance from the origin divided by the sum of distances to both ends.
+For `muscle_profile`, it is the normalized projection on `long_axis` within each shell. The latter
+cannot distinguish two stretches that double back to the same projection. The axes stay in the
+input frame. Each section scales the already shaped width and depth about the fitted center line,
+then rotates width toward depth, and adds an XYZ offset in metres. Missing scales are 1 and other
+controls zero. Values ease smoothly between sections. Fixed points and the fade around them still
+apply. A peak in the control need not be the widest point on an irregular mesh.
+
+To carry a bend with a support, select a small band of stable point IDs on the strip and add a
+separate patch with `muscle_attach` after profiling, or use `edit_connection` on a bound part.
+Include the band in the profile's `fixed` IDs. Move the support and inspect both ends as well as
+the bend. Choose the route and check interference yourself. A guide offset alone creates no link.
+
 **Set up a new part.** Choose one method per mesh. The examples assume a fresh character with parts named `lower`, `upper`, `muscle` and `skin`, with the muscle running along +Y and its width along X. Use stable IDs from `part("muscle").point_ids` for every selection.
 
 For local shaping, supply two XYZ directions and any points to protect in `fixed`. Each connected shell scales around its own fitted centre line. Influence fades at both axial extremes and near fixed points along the surface. Use `fixed=[]` if no additional points need protection. Check `inactive_component_ids` for shells without a free interior point.

@@ -10,6 +10,16 @@ use kata_anatomy::muscle::{Binding, Profile, Shape};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
+macro_rules! with_sections {
+    ($base:literal) => {
+        concat!($base, " Optional sections is an ordered list of {at, width_scale, depth_scale, roll_deg, guide_m}. ",
+            "Give strictly increasing at fractions inside (0, 1), measured along the same taper. ",
+            "Only at is required. Scale the existing section (positive multipliers, default 1), then rotate ",
+            "width toward depth in degrees and shift in model-space metres (defaults zero). Smooth interpolation ",
+            "through neutral ends. Use an empty list to clear. Attach intermediate points separately with edit_connection.")
+    };
+}
+
 pub const SPEC: OpSpec = op(
     "muscle_shape",
     "Shape one rest muscle. Each patch follows its named bone triangle and rotated local offset. \
@@ -22,14 +32,14 @@ pub const SPEC: OpSpec = op(
         PATH,
         param(
             "shape",
-            "origin and insertion each give {bone: path, point_ids: [id, ...]}. Select disjoint patches \
+            with_sections!("origin and insertion each give {bone: path, point_ids: [id, ...]}. Select disjoint patches \
              of at least two distinct stable muscle IDs from character.part(path).point_ids. \
              Convert selected rows with character.part(path).point_ids[rows].tolist(). \
              Use a mesh without morphs. Every component needs both ends and the muscle needs free interior vertices. \
              width_axis is a bind-space XYZ width direction projected perpendicular to the origin-to-insertion \
              axis. Depth runs along axis cross width. Optional width_scale and depth_scale are positive mid-belly \
              multipliers (both default 1). guide_m moves the middle by bind-space XYZ metres (default zero). \
-             Influence tapers to zero at both patches using surface distances.",
+             Influence tapers to zero at both patches using surface distances."),
         ).of(Ty::Object("MuscleShape")).defaults(Shape::defaults),
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
@@ -50,12 +60,12 @@ pub const PROFILE: OpSpec = op(
         PATH,
         param(
             "profile",
-            "Supply long_axis and width_axis as XYZ directions. Width projects perpendicular to the long axis. \
+            with_sections!("Supply long_axis and width_axis as XYZ directions. Width projects perpendicular to the long axis. \
              Depth runs along long_axis cross width. Supply fixed as distinct stable IDs from \
              character.part(path).point_ids, or [] to protect only the ends. Each shell scales around its fitted \
              centre line, tapering to zero at axial extremes and spatially around fixed points. Use a mesh without morphs \
              with at least one free interior point. Optional width_scale and depth_scale are positive midsection \
-             multipliers of local offsets, not overall extents (both default 1). guide_m moves the middle by XYZ metres (default zero)."
+             multipliers of local offsets, not overall extents (both default 1). guide_m moves the middle by XYZ metres (default zero).")
         ).of(Ty::Object("MuscleProfile")).defaults(Shape::defaults),
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],

@@ -1,5 +1,5 @@
 //! Local cross sections without a bone binding. Each connected shell has its own centre line and taper.
-use super::{bell, check_rest, unit_scale};
+use super::{Sections, bell, check_rest, unit_scale};
 use crate::registration::kernel;
 use glam::{DVec2, DVec3, Vec3};
 use kata_connections::{components, labels};
@@ -21,6 +21,8 @@ pub struct Profile {
     depth_scale: f64,
     #[serde(default)]
     guide_m: [f64; 3],
+    #[serde(default)]
+    sections: Sections,
 }
 
 // Remove the quadratic trend of each transverse coordinate before scaling.
@@ -62,7 +64,8 @@ impl Profile {
             .filter(|&(&i, &w)| !fixed[i] && w > 0.)
             .count();
         if free == 0
-            || (DVec3::from(self.guide_m) == DVec3::ZERO
+            || (self.sections.is_empty()
+                && DVec3::from(self.guide_m) == DVec3::ZERO
                 && DVec2::new(self.width_scale, self.depth_scale) == DVec2::ONE)
         {
             return Ok(free);
@@ -83,7 +86,8 @@ impl Profile {
             if fixed[i] {
                 continue;
             }
-            let mut influence = basis[2][k];
+            let weight = basis[2][k];
+            let mut influence = weight;
             for &pin in &pins {
                 let r2 = pin.distance_squared(points[k]);
                 if r2 < radius2 {
@@ -93,7 +97,12 @@ impl Profile {
             let edit = DVec3::from(self.guide_m)
                 + across * (self.width_scale - 1.) * x[k]
                 + normal * (self.depth_scale - 1.) * z[k];
-            shifts[i] = (influence * edit).as_vec3();
+            let scale = DVec2::ONE.lerp(DVec2::new(self.width_scale, self.depth_scale), weight);
+            let section = self
+                .sections
+                .shift(basis[1][k], [across, normal], scale * DVec2::new(x[k], z[k]));
+            let fade = if weight > 0. { influence / weight } else { 0. };
+            shifts[i] = (influence * edit + fade * section).as_vec3();
             if !(Vec3::from(mesh.positions[i]) + shifts[i]).is_finite() {
                 return Err("non-finite muscle displacement. Reduce the scales or guide_m".into());
             }
@@ -102,6 +111,7 @@ impl Profile {
     }
 
     pub fn edit(&self, mesh: &Mesh, lookup: &HashMap<u64, Vec<usize>>) -> Result<(Mesh, Value), String> {
+        self.sections.check()?;
         check_rest(mesh, self.width_scale, self.depth_scale)?;
         let axis = DVec3::from(self.long_axis)
             .try_normalize()
@@ -145,12 +155,15 @@ impl Profile {
                 peak = peak.max(before.distance(after));
             }
         }
-        let notes = json!({
+        let mut notes = json!({
             "long_axis":axis.to_array(), "width_axis":across.to_array(), "depth_axis":normal.to_array(),
             "width_scale":self.width_scale,"depth_scale":self.depth_scale,"guide_m":self.guide_m,
             "fixed":self.fixed,"components":shells.len(),"inactive_component_ids":inactive,
             "movable":movable,"moved":moved,"peak_move_m":peak
         });
+        if !self.sections.is_empty() {
+            notes["sections"] = json!(self.sections);
+        }
         Ok((out, notes))
     }
 }
