@@ -15,10 +15,10 @@ pub(super) struct Surface<'a> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Site {
+pub struct Site {
     pub point_id: u64,
     pub support: usize,
-    anchor: Anchor,
+    pub anchor: Anchor,
     corners: u64,
     local: [f32; 3],
     rest: [f32; 3],
@@ -34,11 +34,6 @@ impl<'a> Surface<'a> {
             high,
             projector: std::cell::OnceCell::new(),
         }
-    }
-
-    fn key(&self, face: u32) -> Option<u64> {
-        let rows = *self.mesh.indices.get(face as usize)?;
-        Some(element_id(&rows.map(|i| self.ids[i as usize])))
     }
 
     pub fn project(&self) -> Result<&Projector, String> {
@@ -84,7 +79,7 @@ pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Ve
             point_id,
             support,
             anchor,
-            corners: surface.key(anchor.face)?,
+            corners: element_id(&surface.mesh.indices[anchor.face as usize].map(|i| surface.ids[i as usize])),
             local: local.into(),
             rest: place(surface.mesh, anchor, local).ok()?.into(),
         });
@@ -93,11 +88,15 @@ pub(super) fn bind(surfaces: &[Surface<'_>], point_id: u64, p: Vec3, outward: Ve
 }
 
 impl Site {
+    #[must_use]
+    pub fn corners(&self, mesh: &Mesh, keys: &[u64]) -> Option<[u64; 3]> {
+        let ids = mesh.indices.get(self.anchor.face as usize)?.map(|i| keys[i as usize]);
+        (element_id(&ids) == self.corners).then_some(ids)
+    }
+
     // Carry tangent offsets at edges through twist, without inheriting support stretch.
-    pub fn motion(&self, surface: &Surface<'_>, change: f32) -> Option<Vec3> {
-        if surface.key(self.anchor.face)? != self.corners {
-            return None;
-        }
+    pub(super) fn motion(&self, surface: &Surface<'_>, change: f32) -> Option<Vec3> {
+        self.corners(surface.mesh, &surface.ids)?;
         let local = Vec3::from(self.local);
         let offset = local + local.try_normalize().unwrap_or(Vec3::Z) * change;
         Some(place(surface.mesh, self.anchor, offset).ok()? - Vec3::from(self.rest))

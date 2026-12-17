@@ -11,10 +11,13 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+mod frozen;
 mod placement;
 pub use placement::{Measurements, measure, origin, run_link};
 pub mod follow;
+pub mod paused;
 mod query;
+mod trace;
 pub use query::{QUERY, run_query};
 
 pub const COVER: &str = "body_cover";

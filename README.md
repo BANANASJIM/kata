@@ -184,6 +184,58 @@ reset = kata.revise(wider, path, step, {key: {"width_scale": None}})
 
 `width_scale` and `depth_scale` are positive multipliers at the middle. `guide_m` offsets it by XYZ metres. Set a control to `None` to restore its default (1, 1 and zero displacement respectively). For a preset with custom values, keep the original character or reapply its saved parameters. Check crossings against neighboring parts separately by passing their positions and indices as the third and fourth arguments to `intersecting_faces`.
 
+**Shape a particular stretch.** Both controls accept `sections` on an existing rest mesh.
+For example, widen a region closer to its first end, twist it slightly about the long axis and
+displace it sideways. Use a new list to move the peak, or `[]` to clear these adjustments.
+
+```python
+sections = [
+    {"at": 0.15},
+    {"at": 0.35, "width_scale": 1.15, "depth_scale": 0.92, "roll_deg": 12, "guide_m": [0.003, 0, 0]},
+    {"at": 0.60},
+]
+candidate = kata.revise(body, path, step, {key: {"sections": sections}})
+```
+
+Give increasing `at` fractions strictly between the neutral ends at 0 and 1. For `muscle_shape`,
+the coordinate is surface distance from the origin divided by the sum of distances to both ends.
+For `muscle_profile`, it is the normalized projection on `long_axis` within each shell. The latter
+cannot distinguish two stretches that double back to the same projection. The axes stay in the
+input frame. Each section scales the already shaped width and depth about the fitted center line,
+then rotates width toward depth, and adds an XYZ offset in metres. Missing scales are 1 and other
+controls zero. Values ease smoothly between sections. Fixed points and the fade around them still
+apply. A peak in the control need not be the widest point on an irregular mesh. On a fork, both
+branches share a center line. Widening can spread the branches apart.
+
+**Locate a profile section.** In the repository, start with the neutral profile mesh. For a
+model-space Y cut, inspect every intersected shell separately. An oblique cut can span several
+fractions. The example returns the midpoint as a starting value and the full range in `span`.
+For a picked skin point, follow its saved triangle to a particular spot on the muscle.
+
+```python
+from examples.sections import profile_at
+
+for hit in profile_at(body, path, height_m=0.260):
+    print(hit["shell"], hit["at"], hit["span"])
+trace = kata.connections(body, "skin", point_ids=[picked_id])
+for row in trace.get("coverage", []):
+    if row["support"] == path and not (row["paused"] or row["frozen"] or row["lost"] or row["suppressed"]):
+        [hit] = profile_at(body, path, pick=(row["faces"][0], row["bary"][0]))
+        patch = {"profile": {"sections": [{"at": hit["at"], "width_scale": 0.95}]}}
+        if 0 < hit["at"] < 1:
+            candidate = kata.revise(body, path, hit["step"], patch)
+```
+
+The example projects along each part's own `long_axis`. Use the profile input for the fractions.
+After a later deformation, transfer a pick back to that input using the same oriented triangle and
+weights. A projected height on the final mesh can be misleading. This example applies only to
+`muscle_profile`. The two-ended `muscle_shape` uses surface distances.
+
+To carry a bend with a support, select a small band of stable point IDs on the strip and add a
+separate patch with `muscle_attach` after profiling, or use `edit_connection` on a bound part.
+Include the band in the profile's `fixed` IDs. Move the support and inspect both ends as well as
+the bend. Choose the route and check interference yourself. A guide offset alone creates no link.
+
 **Set up a new part.** Choose one method per mesh. The examples assume a fresh character with parts named `lower`, `upper`, `muscle` and `skin`, with the muscle running along +Y and its width along X. Use stable IDs from `part("muscle").point_ids` for every selection.
 
 For local shaping, supply two XYZ directions and any points to protect in `fixed`. Each connected shell scales around its own fitted centre line. Influence fades at both axial extremes and near fixed points along the surface. Use `fixed=[]` if no additional points need protection. Check `inactive_component_ids` for shells without a free interior point.
@@ -250,6 +302,86 @@ A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to 
 
 `kata.connections(ch, path, details=True)` looks both ways. Inspect `connections` for surface patches, `coverage` for cover sites by support, and `groups` for participating layout or transform steps. The latter two keys appear when relevant. Part names carry no behavior.
 
+To trace a dent, pass stable point IDs from the driven surface, for example the corners returned by a pick.
+This restricts the query to those sites and includes details. Without a selection, use `details=True` to look
+both ways. Each entry in `coverage` or `connections` pairs final `positions_m` with the captured triangle
+(`faces`, oriented `support_ids`, `bary`) and its current surface point (`targets_m`). This surface point excludes
+the attachment offset. Check `paused` and `frozen` on both kinds of row, `problem` on explicit
+connections and `lost`, `fixed`, `suppressed` on covers. Suppression means an attachment takes
+precedence at this point, even across different supports. An uncaptured point can still move
+through smoothing or other edits.
+
+`frozen_count` counts points blocked on this connection when its support moves. A later
+connection can still carry the same point. `frozen_by` names the steps on the driven part
+and `frozen` lists the affected IDs in detailed rows. A partial freeze on either step can
+block points in a combined placement.
+
+Check the named step in `kata.recipe`. For a replayable freeze, use `revise(..., freeze=False)`
+to release it. A kept output with `replayable=False` can also block a connection in an older
+file. Follow the step's `blocked` instructions to rebuild from the earlier input. New multi-part
+displacement edits record their order, so a later support move can carry the kept shape.
+
+```python
+from examples.supports import motion
+
+trace = kata.connections(candidate, path, point_ids=picked_ids)
+print(trace["uncaptured"])
+for site in trace.get("coverage", []):
+    print(site["point_ids"], site["support"], site["faces"], site["lost"], site["frozen"])
+    if not site.get("missing_support") and not site["lost"]:
+        print(motion(original, candidate, site["support"]))
+```
+
+Compare the input with a candidate edit, keeping the input to undo. [The example](examples/supports.py)
+groups motion by connected shell and patch, including stationary ends. Compare actual nearest distances
+with replay errors separately. For a replacement, try `freeform(..., replace=True, mapping=ids)` on the
+original and inspect the new connections, replay and orphans. Without a verified mapping inspect
+`receipt["suspended"]` and paused readers. For changed topology, `correspondence(original, path, sample, old_to_new)`
+checks a proposed subset of driven attachment IDs for missing points, competing claims and movement in metres.
+Keep the original for recovering hand edits. Inspect the proposals before using the returned support triangles
+and barycentric weights with `edit_connection` on an unchanged support.
+
+**Remove a support.** Keep the character from before removal. Use that character to undo.
+Removing a member changes shared steps and layouts. An original part returned at its old path
+can rejoin surviving groups. Its connections stay paused. For a temporary pause, use `edit_connection` with
+`paused=True` while keeping the support in place, then set `paused=False` on that same link.
+
+`without_part` warns about the groups the part left and the count and support of each paused
+cover or attachment patch. Python can hide repeated warnings from the same line. Query the
+surviving part for the current state. A pause affects one route. Other connections can still
+move those points. Counts include fixed or overridden sites and shrink with a point selection.
+Cover replay lists held supports under `paused` and their counts under `paused_counts`. A held
+site on a missing support is separate from a broken capture in `lost`.
+
+```python
+cut = original.without_part(path)
+trace = kata.connections(cut, "skin")
+for row in trace["connections"] + trace.get("coverage", []):
+    if row["support"] == path and row["paused"]:
+        print(row["path"], row["support"], row["count"], row["missing_support"])
+restored = original
+```
+
+For an optional local comparison, [examples/contacts.py](examples/contacts.py) selects neighbors whose
+bounds overlap the chosen part before or after the edit. It also checks the part against itself.
+Use matching triangle rows and point IDs. Checking all neighbors of a dense mesh can take seconds.
+Pass `neighbors=[other]` to check a particular pair first.
+
+```python
+from examples.contacts import contacts
+
+for pair in contacts(original, candidate, path):
+    print(pair["a"], pair["b"], len(pair["added"]), len(pair["kept"]), len(pair["removed"]))
+    for direction in ("a_to_b", "b_to_a"):
+        print(pair["after"].get(direction))
+```
+
+Each key in `a` and `b` gives a path and one stable point ID on the shell. Crossing pairs index the
+two original triangle arrays. Check both directions even without crossings. A shell can lie entirely
+inside its neighbor. `inside` is a vertex count, unknown for open or inward-wound targets. Use simple
+outward shells for signed measurements. `at_m` and `closest_m` locate the deepest sampled vertex and
+its projection. Vertex samples can miss crossings, and crossing counts depend on tessellation.
+
 Use `kata.set_follow(ch, paths, "rigid")` to carry each selected part by translation and rotation when a support changes. Use `"translate"` for translation alone or `"soft"` for the binding's deformation. An unmarked part uses its existing binding. Directly selecting a rigid object for a scale still changes its shape. For incompatible targets each patch has equal weight. Inspect `receipt["replay"]["notes"][key]["miss_m"]` for peak errors by patch. Use `edit_connection` with `{"id": name, "split": other, "point_ids": subset}` to separate two ends, then pass `primary=other` to `set_follow` to fit that end alone. Explicit and cover targets are evaluated from the same incoming mesh. An explicit connection takes priority on its own points, even when the cover reads another support. Other covered points use the cover target. Check the cover miss as well as each patch. Older files open at the saved position. If an earlier edit counted both routes, the next replay can remove that extra movement. Preview before saving.
 
 For a static field, pass `joints=[]`, list the parts to edit (omit for all), and optionally supply `fixed` paths for this step alone. Use a literal point for a world pivot, or the center of a support plus an offset in metres for a pivot that travels with it. A center averages the referenced vertices. An anchor may be inside or outside a shared selection. Each shared field resolves it on the shape at the start of that edit. Choose an extent that puts every selected point inside the full reach for a whole-object transform.
@@ -271,7 +403,7 @@ The shared step stores one field. Revision replays later operations in order. Fo
 - Change layout membership with `kata.body_proportion(ch, driver, new_layout, regroup=True)`. Keep the driver and supply the full layout. New members enter in rest coordinates. Omitted controls retain their values. A departing member keeps its placement as a local edit. A new independent chain can instead attach with `edit_connection` at its current gap.
 - When answering a `freeform` request, build from the visible inputs in `source.reads`. A refreshed part leaves shared fields already present in those inputs. The receipt reports that change.
 - To replace a source, use `kata.freeform(ch, path, part, replace=True, mapping=ids)`. Provide one verified old point ID per new vertex, preserving oriented triangles in face order. Supply the new sample before local edits. Without a mapping, dependent captures pause. Inspect `suspended` in the receipt for local steps left out. Keep the original to retry with a mapping.
-- `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. A missing support holds its cover sites while the others continue to follow. Use `edit_connection` with `{"cover": old_path, "support": new_path}` to reuse verified triangle correspondences, or `{"cover": path, "paused": False}` to resume after restoring the support. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
+- `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. To undo, use the character from before removal. For a deliberate replacement, `edit_connection` with `{"cover": old_path, "support": new_path}` reuses verified triangle correspondences. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
 
 To restore an original part, keep `saved = ch.part(path)` before removal and use `ch = ch.with_part(path, saved)` on the edited character. Surviving groups remember where that exact part belonged. Check `kata.connections(ch, path)["groups"]` and resume the paused connections separately. A different mesh or a group with no survivors needs a new selection or layout. Keep the original character if you need to recover all the previous settings.
 

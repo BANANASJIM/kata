@@ -18,7 +18,8 @@ pub use pin::{Pin, Placement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use shells::{components, labels};
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Resolve<'a> = dyn Fn(&str) -> Result<&'a Mesh, String> + 'a;
 pub type Rows = HashMap<u64, Vec<usize>>;
@@ -208,6 +209,15 @@ impl Connections {
     }
 
     #[must_use]
+    pub fn active_ids(&self) -> BTreeSet<u64> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active)
+            .flat_map(|g| g.point_ids.iter().copied())
+            .collect()
+    }
+
+    #[must_use]
     pub fn detached(&self) -> Vec<String> {
         self.groups
             .iter()
@@ -218,32 +228,75 @@ impl Connections {
 
     #[must_use]
     pub fn list(&self, details: bool) -> Vec<Value> {
+        self.selected(None)
+            .map(|(mut row, ids)| {
+                if details {
+                    Location::describe(&mut row, &self.locations(&ids));
+                }
+                row
+            })
+            .collect()
+    }
+
+    pub fn selected(&self, selection: Option<&BTreeSet<u64>>) -> impl Iterator<Item = (Value, Cow<'_, [u64]>)> {
         self.groups
             .iter()
             .filter(|g| g.state != State::Detached)
-            .map(|g| {
-                let mut item = json!({
-                    "id": g.id, "support": g.support, "count": g.point_ids.len(),
+            .filter_map(move |g| {
+                let ids = match selection {
+                    Some(set) => {
+                        let ids: Vec<_> = g.point_ids.iter().copied().filter(|id| set.contains(id)).collect();
+                        if ids.is_empty() {
+                            return None;
+                        }
+                        Cow::Owned(ids)
+                    }
+                    None => Cow::Borrowed(g.point_ids.as_slice()),
+                };
+                let row = json!({
+                    "id": g.id, "support": g.support, "count": ids.len(),
                     "source": g.source, "paused": g.state == State::Paused
                 });
-                if details {
-                    let mut faces = Vec::new();
-                    let mut corners = Vec::new();
-                    let mut bary = Vec::new();
-                    for id in &g.point_ids {
-                        let (anchor, keys) = self.sites[id].capture.location();
-                        faces.push(anchor.face);
-                        corners.push(keys);
-                        bary.push(anchor.barycentric);
-                    }
-                    item["point_ids"] = json!(g.point_ids);
-                    item["faces"] = json!(faces);
-                    item["support_ids"] = json!(corners);
-                    item["bary"] = json!(bary);
+                Some((row, ids))
+            })
+    }
+
+    #[must_use]
+    pub fn locations(&self, ids: &[u64]) -> Vec<Location> {
+        ids.iter()
+            .map(|&id| {
+                let (anchor, keys) = self.sites[&id].capture.location();
+                Location {
+                    id,
+                    anchor,
+                    corners: Some(keys),
                 }
-                item
             })
             .collect()
+    }
+}
+
+/// A cover stores only a hash of its corners. Report them only if verified.
+pub struct Location {
+    pub id: u64,
+    pub anchor: Anchor,
+    pub corners: Option<[u64; 3]>,
+}
+
+impl Location {
+    pub fn target(&self, mesh: &Mesh, keys: &[u64]) -> Result<Option<[f32; 3]>, String> {
+        let Some(ids) = self.corners else {
+            return Ok(None);
+        };
+        let (point, _) = pin::captured_frame(mesh, keys, self.anchor, ids)?;
+        Ok(Some(point.to_array()))
+    }
+
+    pub fn describe(row: &mut Value, sites: &[Self]) {
+        row["point_ids"] = sites.iter().map(|s| json!(s.id)).collect();
+        row["faces"] = sites.iter().map(|s| json!(s.anchor.face)).collect();
+        row["bary"] = sites.iter().map(|s| json!(s.anchor.barycentric)).collect();
+        row["support_ids"] = sites.iter().map(|s| json!(s.corners)).collect();
     }
 }
 

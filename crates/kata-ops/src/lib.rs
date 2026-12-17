@@ -11,6 +11,7 @@ pub use crate::core::character::{
     with_relations, with_skeleton, without_image, without_material, without_part,
 };
 pub(crate) use crate::core::character::{insert_part, parse};
+pub use crate::core::connections::paused::removal_warnings;
 pub(crate) use crate::core::contact::colliders;
 pub use crate::core::diff::{diff, fingerprint};
 pub use crate::core::error::{ERRORS, Error, Problem, input};

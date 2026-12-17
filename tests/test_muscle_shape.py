@@ -122,7 +122,7 @@ def test_do_not_silently_retarget_the_original_pins() -> None:
 
 def test_defaults_and_recipe_diagnostics() -> None:
     defaults = kata.spec("muscle_shape")["input_schema"]["properties"]["shape"]["defaults"]
-    assert defaults == {"width_scale": 1, "depth_scale": 1, "guide_m": [0, 0, 0]}
+    assert defaults == {"width_scale": 1, "depth_scale": 1, "guide_m": [0, 0, 0], "sections": []}
     ch = kata.muscle_shape(scene(), "muscle", shape())
     assert ch.receipt["muscle"]["origin"]["point_ids"] == [41, 42, 43, 44]
     with pytest.raises(kata.KataError, match="width_scale"):
