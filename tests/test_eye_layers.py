@@ -81,7 +81,10 @@ def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
         assert len(binds) == len(fresh.mapping["expressions"][name])
 
 
-def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_edits() -> None:
+@pytest.mark.parametrize("anatomy", [None, {"lid_radius": 0.86, "iris_slope": [0, 0]}])
+def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_edits(
+    anatomy: dict[str, object] | None,
+) -> None:
     head = kata.head_surface(kata.Character(), FACE)
     ring = head.receipt["rings"]["eye.L"][-1]
     mesh = head.part(FACE)
@@ -89,7 +92,7 @@ def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_ed
     fit = kata.curve_fit(points, [str(v) for v in ring], closed=True)
     settings = {"marks": {"inner": 0, "outer": len(ring) // 2}, "pins": ["inner", "outer"], "t": fit["t"]}
     bound = kata.curve_bind(head, FACE, "rim.L", ring, fit["curve"], settings=settings)
-    built = kata.eye_layers(bound)
+    built = kata.eye_layers(bound, design={"anatomy": anatomy})
     assert built.receipt["bound_rims"] == {"L": "rim.L"}
     np.testing.assert_array_equal(built.part(FACE).positions[ring], bound.part(FACE).positions[ring])
     lid = built.part("eye.lid")

@@ -37,7 +37,9 @@ def test_depth_and_pivot_are_independent_through_blink_and_gaze() -> None:
     gaze = kata.eye_gaze(base, yaw=15, pitch=-9, blink=0.5)
     a, b, c = [kata.evaluate(kata.pose(model, gaze)) for model in (base, recessed, pivot)]
     for name in a:
-        if name == "eye.sclera":
+        if name == "eye.lid":
+            assert b[name][:, 2].min() < a[name][:, 2].min()
+        elif name == "eye.sclera":
             assert b[name][0, 2] < a[name][0, 2]
         else:
             np.testing.assert_allclose(a[name], b[name], atol=1e-7)
@@ -60,7 +62,7 @@ def test_example_replays_with_paint_meeting_corners_and_a_turning_lash(tmp_path:
     assert mat["pbrMetallicRoughness"]["baseColorTexture"]["image"] == "iris"
     assert channels["iris_height"]["texture"]["image"] == "iris.height"
     assert channels["eye.highlight"]["texture"]["image"] == "iris.shine"
-    assert {"iris", "white", "iris.height", "iris.shine"} <= built.images.keys()
+    assert {"iris", "white", "waterline", "iris.height", "iris.shine"} <= built.images.keys()
     assert not np.allclose(saved.part("eye.lid").positions, built.part("eye.lid").positions)
     half = kata.evaluate(kata.pose(built, {"name": "half", "expressions": {"eye.half": 1}}))
     mixed = kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=0.5)))
@@ -113,21 +115,27 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
             assert np.all(optic.max(axis=1) < distance[:, 0].min(axis=1))
 
 
-@pytest.mark.parametrize("anatomy", [ANATOMY, {**ANATOMY, "cap": True}])
-def test_profile_trace_takes_precedence_over_the_lid_cap(anatomy: dict[str, object]) -> None:
-    profile = {"width_px": 100, "rim_px": {"upper": [10, 5, 32], "lower": [10, 12, 32]}}
-    fit = kata.eye_fit(
-        [(0, 50), (50, 20), (100, 45)],
-        [(0, 50), (50, 75), (100, 45)],
-        profile=profile,
-        prior={"anatomy": anatomy},
-    )
-    design = fit["design"]
-    assert design["anatomy"] == anatomy
-    built = kata.eye_layers(face(), design=design)
-    original = kata.eye_layers(face(), design={**design, "anatomy": None})
+def test_measured_lids_constrain_the_whole_support_without_moving_the_trace() -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    design = kata.eye_fit(
+        [(20, 50), (75, 25), (120, 45)],
+        [(20, 50), (40, 65), (75, 75), (120, 45)],
+        iris=(42, 28, 98, 90),
+        profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}},
+        prior=style["design"],
+    )["design"]
+    head = kata.head_surface(kata.Character(), FACE)
+    built = kata.eye_layers(head, design=design)
+    original = kata.eye_layers(head, design={**design, "anatomy": None})
     np.testing.assert_array_equal(built.part(FACE).positions, original.part(FACE).positions)
-    assert "anatomy" not in original.receipt["resolved"]["design"]
+    pivots = kata.world_matrices(built)[1:, :3, 3]
+    for blink in (0, 0.5, 1):
+        pose = kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=blink)))
+        rim = pose["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
+        nearest = np.linalg.norm(rim - pivots[:, None], axis=2).min(axis=1)
+        for name in ("eye.sclera", "eye.iris", "eye.cornea"):
+            points = pose[name].reshape(2, -1, 3)
+            assert np.all(np.linalg.norm(points - pivots[:, None], axis=2).max(axis=1) < nearest)
 
 
 @pytest.mark.parametrize(("name", "value"), [("lid_radius", 0), ("pivot", [0, 0, 1])])
@@ -138,8 +146,7 @@ def test_invalid_support_names_the_field(name: str, value: object) -> None:
 
 def test_lids_share_a_curved_path_to_the_closed_seam() -> None:
     head = kata.head_surface(kata.Character(), FACE)
-    radius = 1.25
-    design = {"anatomy": {**ANATOMY, "lid_radius": radius}, "blink_arc": 0.0}
+    design = {"anatomy": {"lid_radius": 1.25, "iris_slope": [0, 0]}, "blink_arc": 0.0, "lid_overhang": 0.0}
     built = kata.eye_layers(head, design=design)
     start, half, end = [
         kata.evaluate(kata.pose(built, kata.eye_gaze(built, blink=b)))["eye.lid"].reshape(2, 3, -1, 3)[:, 0]
@@ -147,10 +154,10 @@ def test_lids_share_a_curved_path_to_the_closed_seam() -> None:
     ]
     corner = end.shape[1] // 2
     np.testing.assert_allclose(end[:, 1:corner], end[:, :corner:-1], atol=1e-7)
-    width = np.ptp(start[:, :, 0], axis=1)
-    span = np.linalg.norm((end - start)[:, :, :2], axis=2)
-    rise = half[:, :, 2] - (start + end)[:, :, 2] / 2
-    np.testing.assert_allclose(rise, span**2 / (8 * radius * width[:, None]), atol=1e-7)
+    pivots = kata.world_matrices(built)[1:, :3, 3]
+    for rim in (start, half, end):
+        radii = np.linalg.norm(rim - pivots[:, None], axis=2)
+        np.testing.assert_allclose(np.ptp(radii, axis=1), 0.0, atol=1e-7)
 
 
 def test_cap_needs_room_for_both_corners_and_layers() -> None:
@@ -173,3 +180,56 @@ def test_cap_allows_separate_artwork_tilt_and_pivot_overrides() -> None:
     np.testing.assert_array_equal(pivot.part("eye.iris").positions, after)
     for part in ("eye.lid", "eye.sclera"):
         np.testing.assert_array_equal(head.part(part).positions, pivot.part(part).positions)
+
+
+def test_the_iris_hits_a_world_target_after_moving_the_pivot_or_the_head() -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    head = eyes.build(style)
+    changed = kata.revise(head, FACE, "head_surface#0", {"design": {"controls": {"eye.center": 43}}})
+    assert not np.allclose(head.part("eye.iris").positions, changed.part("eye.iris").positions)
+    override = kata.eye_rig(changed, design={"anatomy": {"pivot": [-0.12, -0.04, -0.9]}})
+    target = np.array([0.02, 0.12, 0.34])
+    for model in (head, changed, override):
+        posed = kata.evaluate(kata.pose(model, kata.eye_gaze(model, target=target.tolist())))
+        pivots = kata.world_matrices(model)[1:, :3, 3]
+        sight = posed["eye.iris"].reshape(2, -1, 3)[:, 0] - pivots
+        aim = target - pivots
+        np.testing.assert_allclose(
+            sight / np.linalg.norm(sight, axis=1)[:, None], aim / np.linalg.norm(aim, axis=1)[:, None], atol=1e-6
+        )
+
+
+def test_support_is_shared_and_can_be_replaced_as_a_unit() -> None:
+    built = kata.eye_layers(face(), design={"anatomy": ANATOMY, "ball_depth": 0.61})
+    assert any("ball_depth" in w for w in built.receipt["warnings"])
+    unused = {"ball_flatten": 0.91, "sclera_bulge": 0.05, "iris_wrap": 0.9, "toe_out": 3}
+    warnings = kata.eye_rig(built, design=unused).receipt["warnings"]
+    for field in unused:
+        assert any(field in w for w in warnings)
+    with pytest.raises(ValueError, match="eye_rig"):
+        kata.eye_layers(built, groups=["optics"], design={"anatomy": None})
+    globe = kata.eye_rig(built, design={"anatomy": None})
+    assert "retract.L" in globe.part("eye.sclera").morphs
+    with pytest.raises(ValueError, match="eye_rig"):
+        kata.eye_layers(globe, groups=["socket"], design={"anatomy": ANATOMY})
+    rebuilt = kata.eye_rig(globe, design={"anatomy": ANATOMY})
+    for part in ("eye.sclera", "eye.lid", "eye.iris"):
+        np.testing.assert_array_equal(rebuilt.part(part).positions, built.part(part).positions)
+    np.testing.assert_array_equal(kata.world_matrices(rebuilt), kata.world_matrices(built))
+
+
+def test_lid_follow_uses_the_fitted_radius() -> None:
+    style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
+    head = eyes.build(style)
+    for radius in (0.6, 2.0):
+        built = kata.eye_rig(
+            head, design={"anatomy": {"lid_radius": radius}, "lid_follow": {"upper": 1, "lower": 1}, "lower_lift": 0}
+        )
+        up = kata.evaluate(kata.pose(built, kata.eye_gaze(built, pitch=15)))
+        rest = built.part("eye.lid").positions.reshape(2, 3, -1, 3)[0, 0]
+        mid = len(rest) // 4
+        y, z = (rest[mid] - kata.world_matrices(built)[1, :3, 3])[1:]
+        theta = np.deg2rad(15)
+        expected = z * np.sin(theta) + y * (np.cos(theta) - 1)
+        moved = up["eye.lid"].reshape(2, 3, -1, 3)[0, 0, mid]
+        assert moved[1] - rest[mid, 1] == pytest.approx(expected, abs=1e-7)

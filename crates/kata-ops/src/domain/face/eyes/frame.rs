@@ -1,10 +1,10 @@
 use glam::{DVec2, DVec3};
 
-use super::cap::Cap;
 use super::data::{Data, Design};
 use super::math::lstsq;
 use super::opening::Opening;
-use super::patch::{Follow, Patch, disk_triangles, strip};
+use super::patch::{Follow, Patch, strip};
+use super::support::Support;
 
 /// One eye in an outward, up, forward frame, in opening widths about the opening's box center.
 pub(super) struct Eye<'a> {
@@ -15,9 +15,8 @@ pub(super) struct Eye<'a> {
     pub scale: DVec3,
     pub xyz: Vec<DVec3>,
     skin: Vec<[DVec3; 3]>,
-    offset: f64,
     pub slope: DVec2,
-    pub cap: Option<Cap>,
+    pub support: Support,
 }
 
 pub(super) fn surface_plane(rim: &[DVec3]) -> (f64, DVec2) {
@@ -45,11 +44,7 @@ impl<'a> Eye<'a> {
             .collect();
         let local_rim: Vec<_> = ring.iter().map(|&p| (p - center) / scale).collect();
         let (offset, slope) = surface_plane(&local_rim);
-        let cap = d
-            .anatomy
-            .as_ref()
-            .filter(|a| a.cap)
-            .map(|a| Cap::through(local_rim[0], local_rim[o.upper.len() - 1], a.lid_radius));
+        let support = Support::fit(&local_rim, o, d, offset, slope);
         Self {
             o,
             d,
@@ -58,14 +53,9 @@ impl<'a> Eye<'a> {
             scale,
             xyz,
             skin,
-            offset,
             slope,
-            cap,
+            support,
         }
-    }
-
-    pub fn surface(&self, xy: DVec2) -> f64 {
-        self.offset + xy.dot(self.slope)
     }
 
     pub fn rim(&self) -> Vec<DVec3> {
@@ -76,74 +66,12 @@ impl<'a> Eye<'a> {
         (p.truncate() * (1. - self.d.lid_inset)).extend(p.z - self.d.lid_depth)
     }
 
-    /// The last ring seals to the moving lid. The curved white behind it stays with the head.
-    pub fn cup(&self) -> Patch {
-        let mut ring = self.o.ring();
-        ring.reverse();
-        let rows = self.t.socket.rows;
-        let axes = DVec2::from(self.t.socket.floor) * self.d.sclera_flare;
-        // Each lid spans half the ellipse, even when their point counts differ.
-        let arc = |count: usize, sign: f64| {
-            (1..count).map(move |i| {
-                let angle = std::f64::consts::PI * (i as f64 / (count - 1) as f64);
-                DVec2::from_angle(angle) * sign * axes
-            })
-        };
-        let floor: Vec<_> = arc(self.o.lower.len(), -1.)
-            .chain(arc(self.o.upper.len(), 1.))
-            .collect();
-        let mut xyz = vec![DVec3::Z * (self.offset - self.d.sclera_depth)];
-        for i in 1..=rows {
-            let t = i as f64 / rows as f64;
-            xyz.extend(floor.iter().map(|&p| {
-                let xy = p * t;
-                xy.extend(self.surface(xy) - self.d.sclera_depth - self.d.sclera_bulge * t * t)
-            }));
-        }
-        let mut follow = vec![None; xyz.len()];
-        follow.extend(ring.iter().copied().map(Some));
-        xyz.extend(ring.iter().map(|&v| self.margin(self.xyz[v])));
-        let uv = xyz
-            .iter()
-            .map(|p| p.truncate() * DVec2::from(self.t.socket.uv) + DVec2::splat(0.5))
-            .collect();
-        Patch {
-            xyz,
-            triangles: disk_triangles(ring.len(), rows + 1),
-            uv,
-            follow: Follow::Vertex(follow),
-        }
-    }
-
     pub fn wall(&self) -> Patch {
         let rim = self.rim();
         let n = rim.len();
         let margin: Vec<_> = rim.iter().map(|&p| self.margin(p)).collect();
-        let (lip, back) = if let Some(cap) = self.cap {
-            // A common extrusion reaches under the patch even on the steeper
-            // side and leaves both back edges coincident at full closure.
-            let depth = rim
-                .iter()
-                .zip(&margin)
-                .map(|(p, q)| p.z - cap.front(q.truncate(), self.d.sclera_depth))
-                .fold(0., f64::max);
-            let back = margin.iter().map(|p| *p - DVec3::Z * depth).collect();
-            (margin, back)
-        } else if self.d.anatomy.is_some() {
-            let bevel = rim
-                .iter()
-                .zip(&margin)
-                .map(|(p, q)| q.truncate().extend(f64::midpoint(p.z, q.z)))
-                .collect();
-            (bevel, margin)
-        } else {
-            let back = margin
-                .iter()
-                .map(|p| (p.truncate() * self.d.sclera_flare).extend(p.z - self.d.sclera_depth))
-                .collect();
-            (margin, back)
-        };
-        let xyz = [rim, lip, back].concat();
+        let back = self.support.back(&rim, &margin, self.d);
+        let xyz = [rim, margin, back].concat();
         let ring = self.o.ring();
         let follow = ring.iter().cycle().take(xyz.len()).map(|&v| Some(v)).collect();
         let triangles = strip(3, n, true);

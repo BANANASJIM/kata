@@ -129,46 +129,7 @@ impl Eye<'_> {
                 return Ok(points);
             }
         }
-        // Fit a common globe to both corners. A tilted socket must not tip
-        // the iris just because one lid projects farther forward than the other.
-        let a = points[0];
-        let b = points[ids.len() - 1];
-        let depth = d.corner_recess * self.o.spacing / self.o.width;
-        if let Some(shape) = d.anatomy.as_ref().filter(|a| a.cap) {
-            let inner = a - DVec3::Z * d.socket_depth;
-            let outer = b.truncate().extend(inner.z - depth);
-            let cap = super::cap::Cap::through(inner, outer, shape.lid_radius);
-            if !cap.center.is_finite() || cap.center.z >= inner.z.min(outer.z) {
-                return Err(input("anatomy.lid_radius must cover both corners"));
-            }
-            for (p, &s) in points.iter_mut().zip(&t) {
-                p.z = cap.front(p.truncate(), 0.);
-                if upper {
-                    p.z += d.lid_overhang * (s * std::f64::consts::PI).sin();
-                }
-            }
-            return Ok(points);
-        }
-        let chord = b.truncate() - a.truncate();
-        let sag = |p: DVec3| {
-            d.anatomy.as_ref().map_or_else(
-                || self.sag(p.truncate() - glam::DVec2::new(d.iris_out, d.iris_up)),
-                |shape| shape.sag(p.truncate()),
-            )
-        };
-        let slope = sag(b) - sag(a) - depth;
-        let pole = a.z + sag(a) - d.socket_depth;
-        for (p, &s) in points.iter_mut().zip(&t) {
-            let along = if d.anatomy.is_some() {
-                (p.x - a.x) / chord.x
-            } else {
-                (p.truncate() - a.truncate()).dot(chord) / chord.length_squared()
-            };
-            p.z = pole + slope * along - sag(*p);
-            if upper {
-                p.z += d.lid_overhang * (s * std::f64::consts::PI).sin();
-            }
-        }
+        self.support.fit_rim(&mut points, d, self.o, upper, &t)?;
         Ok(points)
     }
 }

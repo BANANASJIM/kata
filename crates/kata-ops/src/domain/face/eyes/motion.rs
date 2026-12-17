@@ -1,5 +1,5 @@
 use super::{
-    data::{Anatomy, Data, Design},
+    data::{Data, Design},
     frame::Eye,
     opening::Opening,
 };
@@ -16,18 +16,6 @@ struct Influence {
     b: usize,
     t: f64,
     weight: f64,
-}
-
-impl Anatomy {
-    pub fn sag(&self, xy: glam::DVec2) -> f64 {
-        xy.length_squared() / (2. * self.lid_radius)
-    }
-
-    fn vertical(&self, cap: Option<super::cap::Cap>, p: DVec3, dy: f64) -> DVec3 {
-        let height = |xy| cap.map_or_else(|| -self.sag(xy), |c| c.front(xy, 0.));
-        let dz = height((p + DVec3::Y * dy).truncate()) - height(p.truncate());
-        DVec3::new(0., dy, dz)
-    }
 }
 
 impl Eye<'_> {
@@ -75,7 +63,6 @@ impl Eye<'_> {
         let motion = &self.t.motion;
         let mut offsets = BTreeMap::new();
         let count = self.xyz.len();
-        let pivot = self.pivot();
         for (ids, upper) in [(&self.o.upper, true), (&self.o.lower, false)] {
             let gain = if upper {
                 self.d.lid_follow.upper
@@ -90,18 +77,7 @@ impl Eye<'_> {
                 let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
                 let taper = (std::f64::consts::PI * t).sin();
                 let (top, bottom) = if upper { (p, q) } else { (q, p) };
-                let mut close = top.lerp(bottom, motion.closure);
-                let sweep = |p: DVec3, y: f64| {
-                    ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * self.d.ball_flatten / (2. * (p.z - pivot.z))
-                };
-                if let Some(cap) = self.cap {
-                    close.z += cap.rise(top, bottom, motion.closure);
-                } else if let Some(a) = &self.d.anatomy {
-                    // On a parabolic cap, the height above the chord depends only on its span.
-                    close.z += a.sag((q - p).truncate()) * motion.closure * (1. - motion.closure);
-                } else {
-                    close.z = top.z + sweep(top, close.y);
-                }
+                let close = self.support.close(top, bottom, motion.closure);
                 let mut add = |name: &str, delta: DVec3| {
                     offsets
                         .entry(name.to_owned())
@@ -111,36 +87,13 @@ impl Eye<'_> {
                 add(&format!("eye.blink.{}", self.o.side), close - p);
                 let height = taper.powi(2);
                 let arc = if upper { self.d.blink_arc * height } else { 0. };
-                if let Some(a) = &self.d.anatomy {
-                    // eye_gaze weights this correction by 4b(1-b), peaking at half closure.
-                    let mid = p.lerp(close, 0.5);
-                    let rise = self
-                        .cap
-                        .map_or_else(|| a.sag((mid - p).truncate()), |c| c.rise(p, close, 0.5));
-                    add("eye.blink_arc", a.vertical(self.cap, mid, arc) + DVec3::Z * rise);
-                } else if upper {
-                    add("eye.blink_arc", DVec3::Y * arc);
-                }
+                add("eye.blink_arc", self.support.arc(p, close, arc));
                 if !upper {
-                    let lift = self.d.lower_lift * height;
-                    add(
-                        "eye.lower_lift",
-                        self.d
-                            .anatomy
-                            .as_ref()
-                            .map_or(DVec3::Y * lift, |a| a.vertical(self.cap, p, lift)),
-                    );
+                    add("eye.lower_lift", self.support.lift(p, self.d.lower_lift * height));
                 }
                 for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
                     let angle = sign * gain * motion.pitch.to_radians() * taper;
-                    let delta = self.d.anatomy.as_ref().map_or_else(
-                        || {
-                            let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
-                            DVec3::new(0., dy, sweep(p, p.y + dy))
-                        },
-                        |a| a.vertical(self.cap, p, angle.sin()),
-                    );
-                    add(name, delta);
+                    add(name, self.support.look(p, angle));
                 }
             }
         }
@@ -191,14 +144,7 @@ pub(super) fn fit(
     }
     for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
         let eye = Eye::new(&positions, &[], o, d, data);
-        eye.check_cap()?;
-        if !eye.valid_pivot() {
-            return Err(crate::input(if d.anatomy.is_some() {
-                "anatomy.pivot must be behind the iris"
-            } else {
-                "ball_depth must place the pivot behind the iris and lids"
-            }));
-        }
+        eye.support.check(&eye.rim(), d)?;
         for id in o.ring() {
             pinned[id] = true;
         }
@@ -226,9 +172,7 @@ pub(super) fn yaw_controls(side: &str) -> [String; 2] {
 
 fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
     // Concentric artwork clears the white by rotation alone.
-    if eye.cap.is_some() {
-        return;
-    }
+    let Some(flatten) = eye.support.flatten() else { return };
     let n = mesh.positions.len();
     let range = side * n / 2..(side + 1) * n / 2;
     let mut delta = vec![DVec3::ZERO; n];
@@ -238,7 +182,7 @@ fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
 
     // The pole follows the joint. At the pole, sag curvature is flatten² times
     // spherical curvature. Blend the remaining tilt back toward the socket frame.
-    let gain = 1. - eye.d.ball_flatten.powi(2);
+    let gain = 1. - flatten.powi(2);
     if gain == 0. {
         return;
     }
@@ -288,10 +232,10 @@ pub(super) fn optics(mesh: &mut Mesh, role: &str, eyes: &[Eye<'_>], head: u16) {
             .map(|(i, p)| {
                 let center = mesh.positions[if i < n / 2 { 0 } else { n / 2 }];
                 let v = DVec3::from(center.map(f64::from)) - DVec3::from(p.map(f64::from));
-                let toward_center = if eyes[0].d.anatomy.is_some() {
-                    v
-                } else {
+                let toward_center = if eyes[0].support.moving_white() {
                     v.truncate().extend(0.)
+                } else {
+                    v
                 };
                 toward_center * (1. - data.motion.pupil_small)
             })

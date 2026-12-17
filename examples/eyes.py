@@ -65,6 +65,14 @@ def paint(head: kata.Character, style: Style) -> kata.Character:
     head = head.with_image("iris", pigment(style["iris"], x, y), "image/png")
     head = head.with_image("white", white(style["white"]), "image/png")
 
+    # The first half of the lid UV covers the thin lip. Blend the deeper
+    # return into the white so a traced corner does not show a broad pink wall.
+    textures = {"eyes.sclera": "white", "eyes.iris": "iris"}
+    if "waterline" in style:
+        rim = np.array(style["waterline"], dtype="uint8")[:, None, :]
+        head = head.with_image("waterline", rgb_png(rim), "image/png")
+        textures["eyes.lid"] = "waterline"
+
     # Only the band of pigment between the pupil and limbus recedes under parallax.
     band = style["height"]
     r = (np.hypot(x, y) - band["center"]) / band["width"]
@@ -81,11 +89,11 @@ def paint(head: kata.Character, style: Style) -> kata.Character:
     sparkles = glow[..., None] * shine["color"]
     head = head.with_image("iris.shine", rgb_png(sparkles.clip(0, 255).astype("uint8")), "image/png")
 
-    for slot, image in (("eyes.sclera", "white"), ("eyes.iris", "iris")):
+    for slot, image in textures.items():
         material = head.materials[slot]
         material["pbrMetallicRoughness"] = {"baseColorTexture": {"image": image}, "metallicFactor": 0}
         channels = material["toon"]["channels"]
-        for channel, value in style["shading"][slot].items():
+        for channel, value in style["shading"].get(slot, {}).items():
             channels[channel] = {"value": value}
         if slot == "eyes.iris":
             channels["iris_height"] = {"texture": {"image": "iris.height"}}

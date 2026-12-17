@@ -5,7 +5,7 @@ use super::patch::Patch;
 
 impl Eye<'_> {
     pub fn moving(&self, role: &str) -> bool {
-        self.t.moving.iter().any(|m| m == role) && !(role == "sclera" && self.d.anatomy.is_some())
+        self.t.moving.iter().any(|m| m == role) && (role != "sclera" || self.support.moving_white())
     }
 
     /// The patches of each enabled role in the face's own frame, in a fixed order.

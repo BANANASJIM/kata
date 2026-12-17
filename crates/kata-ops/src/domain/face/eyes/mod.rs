@@ -10,7 +10,6 @@
 mod assemble;
 mod ball;
 mod binding;
-mod cap;
 mod data;
 mod fit;
 mod frame;
@@ -24,6 +23,7 @@ mod opening;
 mod patch;
 mod rim;
 mod setup;
+mod support;
 pub(super) use fit::{FIT, run_fit};
 pub(super) use gaze::{GAZE, run_gaze};
 pub(super) use setup::{RIG, RIG_REPLAY, run_rig};
@@ -54,7 +54,7 @@ const DESIGN: kata_model::Param = param(
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
     Optional anatomy sets lid_radius, iris_slope [dz/out, dz/up] and pivot [out, up, forward] about the \
-    opening center on the fitted rim plane. With anatomy.cap the white and optics sit on nested front \
+    opening center on the fitted rim plane. With anatomy the white and optics sit on nested front \
     patches, sclera_depth and iris_depth are radial setbacks, iris_slope adds tilt and pivot defaults \
     to the center of curvature.",
 )
@@ -66,7 +66,7 @@ const DESIGN: kata_model::Param = param(
 pub(super) const SPEC: OpSpec = op(
     "eye_layers",
     "Install eye_rig and generate paired layers from the face openings. Iris, pupil, cornea and highlights \
-     follow the eye joints. Sclera blends into the socket. Lashes sweep with the lids around the globe. \
+     follow the eye joints. With anatomy the white stays with the head. Lashes sweep with the lids. \
      Each layer is one part <prefix>.<layer> with a region eye.<side>.<layer> per eye, UVs, skin \
      and the face's morphs carried over, and the material eyes.<layer>. The openings come from the \
      face's eye.<side>.inner and outer corner landmarks on its open boundary. The step reads the face, so \
@@ -207,11 +207,10 @@ fn selected<'a>(data: &'a Data, request: &Request) -> Result<(BTreeSet<String>, 
     Ok((groups, roles))
 }
 
-fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Replayed), Error> {
-    let data = data()?;
+fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree, Value, Replayed), Error> {
     let prefix = request.prefix.as_deref().unwrap_or(&data.prefix);
     let face_path = request.face.as_deref().unwrap_or(&data.face);
-    let (groups, roles) = selected(&data, request)?;
+    let (groups, roles) = selected(data, request)?;
     let mut work = tree.clone();
     for role in &roles {
         let path = parse(&format!("{prefix}.{role}"))?;
@@ -220,25 +219,32 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
     }
     let prior = crate::part(tree, face_path)?.params(RIG.name);
     let local = prior.is_some() && request.groups.is_some();
-    let (rigged, report) = setup::install(&work, face_path, request.design.as_ref().filter(|_| !local), &data)?;
+    let (rigged, report) = setup::install(&work, face_path, request.design.as_ref().filter(|_| !local), data)?;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
-    let mut shared = face.params(RIG.name).expect("installed")["design"].clone();
+    let rig = &face.params(RIG.name).expect("installed")["design"];
     let overrides = if local {
         request.design.clone().unwrap_or_else(|| json!({}))
     } else {
         json!({})
     };
+    let mut shared = rig.clone();
     replay::merge(&mut shared, &overrides);
     let design = data.resolve(Some(&shared))?;
+    if overrides.get("anatomy").is_some() {
+        let support = |d: &data::Design| d.anatomy.as_ref().map(|a| (a.lid_radius, a.pivot));
+        if support(&data.resolve(Some(rig))?) != support(&design) {
+            return Err(input("the eye support is shared across groups. Change it with eye_rig"));
+        }
+    }
     let positions: Vec<DVec3> = face.positions.iter().map(|p| DVec3::from(p.map(f64::from))).collect();
     let openings = opening::openings(face)?;
     let frames: Vec<_> = openings
         .iter()
-        .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, &data))
+        .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, data))
         .collect();
     for eye in &frames {
-        eye.check_cap()?;
+        eye.support.check(&eye.rim(), &design)?;
     }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
@@ -285,10 +291,10 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
         work = with_material(
             &work,
             &name,
-            material(tree, &data, role, request.materials.get(role), design.lash_reveal)?,
+            material(tree, data, role, request.materials.get(role), design.lash_reveal)?,
         )?;
         work = insert_part(work, path.clone(), mesh)?;
-        binding::layer(&mut work, &path, &parse(face_path)?, &data);
+        binding::layer(&mut work, &path, &parse(face_path)?, data);
         made.push(path);
     }
     Ok((
@@ -298,10 +304,21 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
     ))
 }
 
+fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {
+    if resolved["anatomy"].is_object() {
+        for key in ["ball_depth", "ball_flatten", "iris_wrap", "sclera_bulge", "toe_out"] {
+            if given.get(key).is_some_and(|v| *v != data.design[key]) {
+                receipt.warnings.push(format!("{key} has no effect with anatomy"));
+            }
+        }
+    }
+}
+
 pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let request = Request::read(args)?;
-    let (edited, info, report) = generate(tree, &request)?;
+    let data = data()?;
+    let (edited, info, report) = generate(tree, &request, &data)?;
     let given = json!({"design": request.design.as_ref().unwrap_or(&Value::Null)});
     let mut receipt = Receipt::new(SPEC.name, tree, &edited)
         .with("parts", &info["parts"])
@@ -309,6 +326,7 @@ pub(super) fn run(args: &Args<'_>) -> Result<Out, Error> {
         .with("curves", &info["curves"])
         .with("bound_rims", &info["bound_rims"]);
     report.annotate(&mut receipt);
+    warn_unused(&data, &mut receipt, &given["design"], &info["resolved"]["design"]);
     flatten(
         "design",
         &defaults_used(&given["design"], &info["resolved"]["design"]),
@@ -328,7 +346,7 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
         .0;
     request.groups = Some(vec![group.clone()]);
     request.materials.retain(|role, _| data.groups[group].contains(role));
-    let (edited, _, _) = generate(tree, &request)?;
+    let (edited, _, _) = generate(tree, &request, &data)?;
     let mesh: Mesh = edited
         .parts
         .get(path)

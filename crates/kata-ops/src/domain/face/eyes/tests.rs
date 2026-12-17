@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kata_model::{Anchor, Mesh, Morph, PartTree, SemanticPath, Skeleton};
 use serde_json::json;
 
-use super::{Request, generate};
+use super::{Request, data, generate};
 use crate::recipe::replay::{self, Replayed};
 use crate::{parse, with_part};
 
@@ -110,7 +110,9 @@ fn head() -> PartTree {
 }
 
 fn made() -> PartTree {
-    generate(&head(), &Request::default()).expect("layers").0
+    generate(&head(), &Request::default(), &data().expect("design"))
+        .expect("layers")
+        .0
 }
 
 fn mesh<'a>(tree: &'a PartTree, role: &str) -> &'a Mesh {
@@ -198,7 +200,7 @@ fn groups_rewrite_only_their_layers_and_drop_what_the_design_no_longer_makes() {
         design: Some(json!({"glints": [], "iris_width": 0.5})),
         ..Request::default()
     };
-    let (next, _, _) = generate(&tree, &request).expect("optics");
+    let (next, _, _) = generate(&tree, &request, &data().expect("design")).expect("optics");
     assert!(!next.parts.contains_key(&path("eye.highlight")));
     assert_eq!(mesh(&next, "sclera"), mesh(&tree, "sclera"));
     assert_ne!(mesh(&next, "iris").positions, mesh(&tree, "iris").positions);
@@ -209,7 +211,11 @@ fn groups_rewrite_only_their_layers_and_drop_what_the_design_no_longer_makes() {
 
 #[test]
 fn bad_requests_name_the_problem() {
-    let ask = |request: Request| generate(&head(), &request).expect_err("an error").to_string();
+    let ask = |request: Request| {
+        generate(&head(), &request, &data().expect("design"))
+            .expect_err("an error")
+            .to_string()
+    };
     let design = |design| Request {
         design: Some(design),
         ..Request::default()
@@ -225,7 +231,9 @@ fn bad_requests_name_the_problem() {
     let mut tree = head();
     let face = tree.parts.get_mut(&path("head.face")).expect("face");
     face.landmarks.remove("eye.R.outer");
-    let error = generate(&tree, &Request::default()).expect_err("an error").to_string();
+    let error = generate(&tree, &Request::default(), &data().expect("design"))
+        .expect_err("an error")
+        .to_string();
     assert!(error.contains("eye.R.outer"));
 }
 
@@ -259,7 +267,9 @@ fn the_steps_read_the_face_so_a_revised_head_rebuilds_the_layers() {
         assert!(moved.clone().all(|d| d > 0.0099), "{role}");
         assert_eq!(now.recipe.len(), 1);
     }
-    let direct = generate(&raised(&tree, 0.01), &Request::default()).expect("layers").0;
+    let direct = generate(&raised(&tree, 0.01), &Request::default(), &data().expect("design"))
+        .expect("layers")
+        .0;
     assert_eq!(mesh(&after, "lashes").positions, mesh(&direct, "lashes").positions);
 }
 
@@ -273,7 +283,9 @@ fn a_hand_edit_survives_a_revised_head() {
     let tree = with_part(&tree, "eye.lashes", edited).expect("an edit layer");
     assert_eq!(mesh(&tree, "lashes").recipe.len(), 2);
     let after = replayed(raised(&tree, 0.01));
-    let plain = generate(&raised(&tree, 0.01), &Request::default()).expect("layers").0;
+    let plain = generate(&raised(&tree, 0.01), &Request::default(), &data().expect("design"))
+        .expect("layers")
+        .0;
     let (now, base) = (mesh(&after, "lashes"), mesh(&plain, "lashes"));
     assert!((now.positions[3][1] - base.positions[3][1] - 0.002).abs() < 1e-6);
     assert_eq!(now.positions[4], base.positions[4]);

@@ -29,7 +29,7 @@ impl Face<'_> {
         Some((self.0.joints.as_ref()?.get(v)?, self.0.weights.as_ref()?.get(v)?))
     }
 
-    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Lash>) {
+    fn follow(&self, patch: &Patch, start: usize, rows: &mut Rows, lash: Option<&Eye<'_>>) {
         match &patch.follow {
             Follow::Vertex(ids) => {
                 for (at, id) in ids.iter().enumerate().filter_map(|(at, id)| Some((start + at, (*id)?))) {
@@ -65,7 +65,7 @@ impl Face<'_> {
                             let mut delta = interpolate(&morph.positions);
                             if let Some(lash) = lash.filter(|_| name.starts_with("eye.")) {
                                 let root = interpolate(&self.0.positions);
-                                delta += lash.sweep(patch.xyz[at] - root, root, delta);
+                                delta += lash.lash_sweep(patch.xyz[at] - root, root, delta);
                             }
                             rows.offset(m, start + at, delta.as_vec3().to_array());
                         }
@@ -76,20 +76,12 @@ impl Face<'_> {
     }
 }
 
-enum Lash {
-    Cap { center_y: f64, radius: f64 },
-    Globe { pivot: DVec3, curvature: f64 },
-}
-
-impl Lash {
+impl Eye<'_> {
     fn pitch(&self, p: DVec3) -> f64 {
-        match *self {
-            Self::Cap { center_y, radius } => (p.y - center_y).atan2(radius),
-            Self::Globe { pivot, curvature } => ((p.y - pivot.y) * curvature).atan2(p.z - pivot.z),
-        }
+        self.support.pitch((p - self.center) / self.scale)
     }
 
-    fn sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
+    fn lash_sweep(&self, offset: DVec3, root: DVec3, delta: DVec3) -> DVec3 {
         DQuat::from_rotation_x(self.pitch(root) - self.pitch(root + delta)) * offset - offset
     }
 }
@@ -114,18 +106,7 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
     let source = Face(face);
     for Layer { eye, joint, patches } in eyes {
         let side = eye.o.side;
-        let lash = (role == "lashes").then(|| {
-            eye.d.anatomy.as_ref().map_or_else(
-                || Lash::Globe {
-                    pivot: eye.world_pivot(),
-                    curvature: eye.d.ball_flatten.powi(2),
-                },
-                |a| Lash::Cap {
-                    center_y: eye.center.y,
-                    radius: a.lid_radius * eye.o.width,
-                },
-            )
-        });
+        let lash = (role == "lashes").then_some(*eye);
         let first = count(indices.len())?;
         if moving && role != "sclera" {
             landmarks.insert(
@@ -143,8 +124,8 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             uvs.extend(patch.uv.iter().map(|p| p.as_vec2().to_array()));
             indices.extend(patch.triangles.iter().map(|t| t.map(|v| v + base)));
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
-            source.follow(patch, start, &mut rows, lash.as_ref());
-            if role == "lid" && eye.cap.is_some() {
+            source.follow(patch, start, &mut rows, lash);
+            if role == "lid" && !eye.support.moving_white() {
                 let inset = 1. - eye.d.lid_inset as f32;
                 for delta in rows.offsets.values_mut() {
                     for [x, y, _] in &mut delta[start + patch.xyz.len() / 3..positions.len()] {
