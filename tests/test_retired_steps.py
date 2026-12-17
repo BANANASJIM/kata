@@ -12,6 +12,13 @@ SKIN = "body.skin"
 RETIRED = ("param_generate", "param_fit", "param_tune", "eyes.build", "attach", "follow", "body", "body_surface")
 
 
+def load_retired_deform(file: Path) -> kata.Character:
+    """Rename both the operation and its saved step ID without changing the GLB length."""
+    data = file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1)
+    file.write_bytes(data.replace(b'"id":"deform#1"', b'"id":"former#1"', 1))
+    return kata.load(file)[0]
+
+
 def saved(op: str, file: Path) -> None:
     """Retired step under a deform, with a second part bound to the skin."""
     character = triangle(SKIN)
@@ -55,3 +62,33 @@ def test_a_retired_step_is_reported_and_the_rest_keeps_working(op: str, tmp_path
     assert kata.explain(picture, behind=0)["groups"]
     (tmp_path / "out.glb").write_bytes(kata.export(again, "gltf")[0])
     np.testing.assert_array_equal(kata.load(tmp_path / "out.glb")[0].part(SKIN).positions, again.part(SKIN).positions)
+
+
+def test_edits_above_a_missing_intermediate_output_need_that_step(tmp_path: Path) -> None:
+    file = tmp_path / "old.glb"
+    edit = kata.deform(triangle(SKIN), displacements={SKIN: [[0, 0, 0.25]] * 3})
+    kata.deform(edit, displacements={SKIN: [[0, 0, 0.5]] * 3}).value.save(file)
+    old = load_retired_deform(file)
+    base, retired, upper = kata.recipe(old, SKIN)["steps"]
+    assert base["kept"]
+    assert not retired["kept"]
+    assert retired["step"] == "former#1"
+    assert not upper["replayable"]
+    assert "former#1" in upper["blocked"]
+    assert "output" in upper["blocked"]
+    name = upper["step"]
+    plan = kata.revise(old, SKIN, name, {}, dry_run=True).receipt
+    assert plan["scope"]["blocked"][f"{SKIN}:{name}"] == upper["blocked"]
+    assert plan["next"]["op"] == "recipe"
+    assert not plan["impact"]["would_rebuild"]
+    with pytest.raises(kata.KataError, match="former#1 cannot run again"):
+        kata.revise(old, SKIN, name, {}, dry_run="exact")
+
+    kata.deform(old, displacements={SKIN: [[0, 0, 0.125]] * 3}).value.save(file)
+    fresh, _ = kata.load(file)
+    last = kata.recipe(fresh, SKIN)["steps"][-1]
+    assert last["replayable"]
+    revised = kata.revise(fresh, SKIN, last["step"], {"displacements": {SKIN: [[0, 0, 0.25]] * 3}})
+    np.testing.assert_allclose(revised.part(SKIN).positions, old.part(SKIN).positions + np.array([0, 0, 0.25]))
+    with pytest.raises(kata.KataError, match="former#1 cannot run again"):
+        kata.revise(fresh, SKIN, name, {})

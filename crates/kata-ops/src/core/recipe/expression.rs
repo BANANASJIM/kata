@@ -1,5 +1,5 @@
 //! Editable, per-part expression profiles, kept as recipe steps. Native targets stay available when a mapping changes.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kata_kernel::{
     curves::{Graph, Target},
@@ -99,7 +99,6 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         }
         append(mesh, super::EXPRESSION_BIND, json!({"profile":profile}));
     }
-    let mut replaced = Vec::new();
     for name in profile.controls.keys() {
         let binds = value.mapping.expressions.entry(name.clone()).or_default();
         let morph = format!("expression.{name}");
@@ -109,14 +108,13 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
             weight: 1.0,
         };
         let local = binds.iter().filter(|b| b.part == key);
-        if !local.clone().eq([&bind]) {
-            replaced.extend(local.cloned());
+        if !local.eq([&bind]) {
             binds.retain(|b| b.part != key);
             binds.push(bind);
         }
     }
     let mut pending = profile.mixes;
-    let mixes: Vec<_> = pending.keys().cloned().collect();
+    let changed: BTreeSet<_> = profile.controls.keys().chain(pending.keys()).cloned().collect();
     while !pending.is_empty() {
         let name = pending
             .iter()
@@ -129,10 +127,15 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
         value.mapping.expressions.insert(name, resolved.morphs);
     }
     super::layer::refresh(&mut value)?;
-    for name in mixes {
+    let mut replaced = Vec::new();
+    for name in changed {
         if let Some(old) = tree.mapping.expressions.get(&name) {
             let current = &value.mapping.expressions[&name];
-            replaced.extend(old.iter().filter(|b| !current.contains(b)).cloned());
+            replaced.extend(
+                old.iter()
+                    .filter(|b| !current.iter().any(|now| now.part == b.part && now.morph == b.morph))
+                    .cloned(),
+            );
         }
     }
     let mut receipt = Receipt::new(super::EXPRESSION_BIND, tree, &value).with("residual_m", residual);

@@ -355,7 +355,10 @@ def test_two_sculpts_separated_by_an_edit_elsewhere(tmp_path: Path) -> None:
     fresh = kata.sculpt(assembly(), "tip", "lift", {"grab": [0, 0.001, 0]}, {})
     fresh = kata.deform(fresh, field(["base", "end"], move=[0, 0, 0.002]))
     expected = kata.sculpt(fresh, "tip", "out", {"grab": [0, 0, 0.003]}, {})
-    same(kata.sculpt(reopen(second.value, tmp_path), "tip", "lift", scale=0.5).value, expected.value)
+    loaded = reopen(second.value, tmp_path)
+    steps = kata.recipe(loaded, "tip")["steps"]
+    assert [s["replayable"] for s in steps if s["op"] == "sculpt@1"] == [True, True]
+    same(kata.sculpt(loaded, "tip", "lift", scale=0.5).value, expected.value)
 
 
 @pytest.mark.parametrize("motion", [{"turn": {"axis": [0, 0, 1], "degrees": 60}}, {"scale": [0.2] * 3}])

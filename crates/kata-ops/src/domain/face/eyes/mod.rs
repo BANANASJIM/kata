@@ -265,10 +265,10 @@ impl FitReport {
                 eye.o.side,
                 clearance_mm(mm)
             ));
-        } else if let Some(overlap) = eye.support.turn_gap(eye.d, eye.t) {
+        } else if let Some(overlap) = eye.turn_gap() {
             let mm = overlap * eye.o.width * f64::from(kata_model::MM_PER_M);
             self.warnings.push(format!(
-                "eye.{} iris rim reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
+                "eye.{} iris reaches {} mm behind the fitted white on a {} degree turn. Check anatomy.pivot and sclera_depth.",
                 eye.o.side, clearance_mm(mm), eye.t.motion.pitch
             ));
         }
@@ -363,6 +363,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     };
     let dimensions = request.design.as_ref().filter(|_| !local);
     let (rigged, mut report) = setup::install(&work, face_path, dimensions, data, fixed)?;
+    let original = tree;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
@@ -420,10 +421,13 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         }
         work = insert_part(work, path.clone(), mesh)?;
         if role == "brow" && !existing_brow {
-            binding::brows(&mut work, &path, data, &mut report, &face_key);
+            binding::brows(&mut work, &path, data, &mut report, (original, &face_key));
         }
         binding::layer(&mut work, &path, &face_key);
         made.push(path);
+    }
+    if request.path.is_none() {
+        work = carry_layers(work, original, roles, request, data, &mut report)?;
     }
     Ok((
         work,
@@ -431,6 +435,43 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         report,
         fit,
     ))
+}
+
+// Only a direct rebuild replaces the layer stack. During replay its later steps already run.
+fn carry_layers(
+    mut work: PartTree,
+    before: &PartTree,
+    roles: BTreeSet<&str>,
+    request: &Request,
+    data: &Data,
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    for role in roles {
+        let path = request.layer_path(data, role)?;
+        let Some(old) = before.parts.get(&path) else { continue };
+        if !work.parts.contains_key(&path) {
+            let edits = if old.recipe.len() > 1 { " and its edits" } else { "" };
+            report.losses.push(format!("Removed {path}{edits}"));
+            continue;
+        }
+        if let Some((source, edits)) = replay::live(old)
+            && source.op == SPEC.name
+            && source.freeze.is_off()
+        {
+            work = replay::extend(work, &path, edits, report)?;
+        } else {
+            report.losses.push(format!(
+                "Replaced {path} and its previous recipe. Use eye_rig to update existing layers."
+            ));
+        }
+        if !request.materials.contains_key(role)
+            && let Some(name) = &old.material
+            && (work.parts[&path].material != old.material || before.materials.get(name) != work.materials.get(name))
+        {
+            report.losses.push(format!("Replaced material {name} on {path}"));
+        }
+    }
+    Ok(work)
 }
 
 fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {

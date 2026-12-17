@@ -141,6 +141,47 @@ def test_a_group_leaves_the_other_layers_alone() -> None:
     np.testing.assert_array_equal(optics.part("eye.lid").positions, base.part("eye.lid").positions)
 
 
+def test_regenerating_layers_keeps_offsets_once_and_names_replaced_materials() -> None:
+    path = "eye.iris"
+    name = "eyes.iris"
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    iris = base.part(path)
+    points = iris.positions.copy()
+    points[0, 2] += 0.0001
+    paint = base.materials[name]
+    paint["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 0.0, 0.0, 1.0]
+    hand = base.with_part(path, iris.replace(positions=points)).with_material(name, paint)
+
+    rebuilt = kata.eye_layers(hand, groups=["optics"])
+    np.testing.assert_array_equal(rebuilt.part(path).positions, points)
+    assert rebuilt.materials[name] != paint
+    assert any(name in loss for loss in rebuilt.receipt.losses)
+    again = kata.eye_layers(rebuilt)
+    np.testing.assert_array_equal(again.part(path).positions, points)
+    assert not again.receipt.losses
+    removed = kata.eye_layers(again, groups=["optics"], design={"glints": []})
+    assert any("eye.highlight" in loss for loss in removed.receipt.losses)
+
+
+def test_requested_material_is_not_a_loss() -> None:
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    paint = base.materials["eyes.iris"]
+    paint["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 0.0, 0.0, 1.0]
+    result = kata.eye_layers(base.with_material("red", paint), materials={"iris": "red"})
+    assert result.materials["eyes.iris"] == paint
+    assert not result.receipt.losses
+
+
+def test_only_an_edited_highlight_reports_removed_edits() -> None:
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    highlight = base.part("eye.highlight")
+    hand = base.with_part("eye.highlight", highlight.replace(positions=highlight.positions + 0.0001))
+    for model, edited in ((base, False), (hand, True)):
+        removed = kata.eye_layers(model, design={"glints": []})
+        loss = next(item for item in removed.receipt.losses if "eye.highlight" in item)
+        assert ("edits" in loss) == edited
+
+
 def test_bad_input_is_named() -> None:
     with pytest.raises(ValueError, match="iris_width"):
         kata.eye_layers(face(), design={"iris_width": -1})
@@ -183,3 +224,15 @@ def test_invalid_optical_frame_names_the_dimension() -> None:
     ]:
         with pytest.raises(ValueError, match=name):
             kata.eye_rig(head, design={"anatomy": None, name: invalid})
+
+
+def test_installing_a_rig_on_a_replacement_head_moves_the_existing_layers_once() -> None:
+    old = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    design = kata.eye_rig(old).receipt["design"]
+    new = kata.head_surface(old.without_part(FACE), FACE, design={"controls": {"eye.width": 44}})
+    first = kata.eye_rig(new, design=design)
+    again = kata.eye_rig(first, design={})
+    for path in ("eye.iris", "eye.lid", "brow"):
+        assert not np.array_equal(first.part(path).positions, old.part(path).positions)
+        np.testing.assert_array_equal(first.part(path).positions, again.part(path).positions)
+        assert f"{path}:eye_layers#0" in first.receipt["scope"]["rebuilt"]

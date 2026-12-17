@@ -138,6 +138,7 @@ pub(super) fn install(
     let mut step = Step::new(RIG.name, json!({"design":initial}));
     step.version = RIG_REPLAY.version;
     let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
+    let work = replay::downstream(work, [key].into(), &mut report)?;
     Ok((work, report))
 }
 

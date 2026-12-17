@@ -12,6 +12,8 @@ pub struct Policy {
     pub squashed: f32,
 }
 
+type ByLayer<T> = BTreeMap<SemanticPath, BTreeMap<String, Vec<T>>>;
+
 /// Triangles an edit turned over or flattened, on the rest shape and on each morph target.
 #[derive(Debug, Default, Serialize)]
 pub struct Folds {
@@ -19,7 +21,8 @@ pub struct Folds {
     pub collapsed: usize,
     pub triangles: usize,
     /// Both kinds as triangle indices, by part, then `rest` or the morph's name.
-    pub faces: BTreeMap<SemanticPath, BTreeMap<String, Vec<usize>>>,
+    pub faces: ByLayer<usize>,
+    pub kinds: ByLayer<&'static str>,
 }
 
 fn layers(mesh: &Mesh) -> impl Iterator<Item = (&str, Option<&[[f32; 3]]>)> {
@@ -75,13 +78,17 @@ impl Folds {
                     {
                         continue;
                     }
-                    if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
+                    let kind = if b.length() <= a.length() * f64::from(policy.min_area_ratio) {
                         folds.collapsed += 1;
+                        "collapsed"
                     } else if (reference * a).dot(b) < 0.0 {
                         folds.inverted += 1;
+                        "inverted"
                     } else {
                         continue;
-                    }
+                    };
+                    let kinds = folds.kinds.entry(path.clone()).or_default();
+                    kinds.entry(name.to_owned()).or_default().push(kind);
                     let faces = folds.faces.entry(path.clone()).or_default();
                     faces.entry(name.to_owned()).or_default().push(i);
                 }

@@ -52,7 +52,11 @@ pub(super) fn annotate(
     blocked: BTreeMap<String, String>,
 ) {
     receipt.repeat_with(params(request, set, None));
-    if !blocked.is_empty() {
+    if let Some((first, _)) = blocked.first_key_value() {
+        receipt.warnings.push(format!(
+            "Deform applied. Steps that cannot be revised later: {} (first: {first}). See scope.blocked for reasons.",
+            blocked.len()
+        ));
         receipt.extras.insert("blocked".into(), json!(blocked));
         receipt.scope.blocked = blocked;
         receipt.next = receipt.repeat.clone();

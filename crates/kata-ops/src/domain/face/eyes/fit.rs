@@ -62,6 +62,10 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
 
 impl Contour {
     pub(super) fn validate(&self) -> Result<(), Error> {
+        self.validate_trace(self)
+    }
+
+    fn validate_trace(&self, source: &Self) -> Result<(), Error> {
         let (a, b) = (&self.upper, &self.lower);
         for lid in [a, b] {
             if lid.len() < MIN_CHAIN || !lid.iter().flatten().all(|x| x.is_finite()) {
@@ -71,8 +75,16 @@ impl Contour {
                 return Err(input("adjacent points on a lid must be distinct"));
             }
         }
-        if a[0] != b[0] || a.last() != b.last() || a[0][0] >= a[a.len() - 1][0] {
-            return Err(input("give both lids the same corners, inner to outer"));
+        for (corner, i, j) in [("inner", 0, 0), ("outer", a.len() - 1, b.len() - 1)] {
+            if a[i] != b[j] {
+                return Err(input(format!(
+                    "{corner} corner differs: upper {:?}, lower {:?}. Give both lids the same corners, inner to outer.",
+                    source.upper[i], source.lower[j]
+                )));
+            }
+        }
+        if a[0][0] >= a[a.len() - 1][0] {
+            return Err(input("trace both lids from the inner corner to the outer corner"));
         }
         if let Some(r) = &self.recess {
             if r.upper.len() != a.len()
@@ -104,7 +116,7 @@ struct Frame {
 }
 
 impl Frame {
-    fn fit(trace: &mut Contour) -> Result<Self, Error> {
+    fn fit(trace: &Contour) -> Result<(Self, Contour), Error> {
         let upper = &trace.upper;
         if upper.len() < MIN_CHAIN {
             return Err(input("trace the upper lid with both corners and an interior point"));
@@ -122,11 +134,12 @@ impl Frame {
             width,
             sign,
         };
-        for p in trace.upper.iter_mut().chain(&mut trace.lower) {
+        let mut local = trace.clone();
+        for p in local.upper.iter_mut().chain(&mut local.lower) {
             *p = frame.local(DVec2::from(*p)).to_array();
         }
-        trace.validate()?;
-        Ok(frame)
+        local.validate_trace(trace)?;
+        Ok((frame, local))
     }
 
     fn local(&self, pixel: DVec2) -> DVec2 {
@@ -198,12 +211,11 @@ fn chord(points: &[[f64; 2]]) -> Result<Vec<f64>, Error> {
 }
 
 pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
-    let mut contour = Contour {
+    let (frame, contour) = Frame::fit(&Contour {
         recess: None,
         upper: args.json("upper")?,
         lower: args.json("lower")?,
-    };
-    let frame = Frame::fit(&mut contour)?;
+    })?;
     let t = json!({"upper": chord(&contour.upper)?, "lower": chord(&contour.lower)?});
     let data = data()?;
     let prior = data.start(args.json_opt::<Value>("prior")?.as_ref())?;

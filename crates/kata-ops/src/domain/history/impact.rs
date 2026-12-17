@@ -194,6 +194,10 @@ impl Impact {
         }
         crate::recipe::pending::mark(tree, path, start);
         let mesh = &tree.parts[path];
+        if let Err(reason) = replay::origin(mesh, start) {
+            self.block(&format!("{path}:{}", mesh.recipe[start].name(start)), reason);
+            return Ok(());
+        }
         for (index, step) in mesh.recipe.iter().enumerate() {
             if subdivision::has_constraints(step) {
                 self.recheck.push(format!("{path}:{}", step.name(index)));

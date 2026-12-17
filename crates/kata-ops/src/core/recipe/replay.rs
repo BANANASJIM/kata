@@ -8,7 +8,7 @@ pub(crate) use supports::{ordered, schedule};
 pub(crate) mod timeline;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
-pub(crate) use status::{available, reason, retention};
+pub(crate) use status::{Origin, available, origin, reason, restart, retention};
 pub use timeline::append_step;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -544,55 +544,17 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     if index >= steps.len() {
         return Ok(mesh.clone());
     }
-    if let Some(before) = &steps[index].before {
-        return Ok(with_steps(before, &steps[..index]));
-    }
-    // A replayable frozen step still needs its input when it is unfrozen.
-    // After loading, the visible mesh also includes all later edits.
-    let step = &steps[index];
-    if let Some(rule) = available(step) {
-        if rule.start {
-            return Ok(with_steps(mesh, &steps[..index]));
-        }
-        if rule.undo.is_some() {
-            // Separate sculpt stacks can be consecutive on this part even
-            // when another part changed in between. Undo down to the cut.
-            let last = (index..steps.len())
-                .find(|&i| steps[i].output.is_some())
-                .unwrap_or(steps.len() - 1);
-            let mut output = steps[last].output.as_deref().unwrap_or(mesh).bare();
-            for i in (index..=last).rev() {
-                let Some(undo) = available(&steps[i]).and_then(|r| r.undo) else {
-                    break;
-                };
-                output = undo(&output, &steps[i])?;
-                if i == index {
-                    return Ok(with_steps(&output, &steps[..index]));
-                }
+    let from = match origin(mesh, index).map_err(|e| input(format!("{path}:{e}")))? {
+        Origin::Input(before) => return Ok(with_steps(before, &steps[..index])),
+        Origin::Undo(output, stack) => {
+            let mut input = output.bare();
+            for (undo, step) in stack.into_iter().rev() {
+                input = undo(&input, step)?;
             }
+            return Ok(with_steps(&input, &steps[..index]));
         }
-    } else if !passes(step) {
-        return Err(input(format!(
-            "{} cannot run again. {}",
-            label(path, steps, index),
-            reason(step)
-        )));
-    } else if step.order.is_none() {
-        return Ok(with_steps(mesh, &steps[..index]));
-    }
-    // A numbered, retained write has a checkpoint below it. Its saved
-    // output already contains the motion that the timeline will apply.
-    let from = (0..index)
-        .rev()
-        .find(|&at| {
-            steps[at].output.is_some() || steps[at].before.is_some() || available(&steps[at]).is_some_and(|r| r.start)
-        })
-        .ok_or_else(|| {
-            input(format!(
-                "cannot rewind {path} to {}: no earlier step keeps its output or starts the part",
-                steps[index].name(index)
-            ))
-        })?;
+        Origin::Earlier(from) => from,
+    };
     let mut earlier = Replayed::default();
     let start = if let Some(output) = &steps[from].output {
         let mut tree = tree.clone();
@@ -624,6 +586,16 @@ fn check_freeze(step: &Step) -> Result<(), Error> {
         return Err(input(reason));
     }
     Ok(())
+}
+
+fn at_step(name: &str, mut error: Error) -> Error {
+    let message = match &mut error {
+        Error::Problem(problem) => &mut problem.message,
+        Error::Input(message) => message,
+        _ => return error,
+    };
+    *message = format!("{name}: {message}");
+    error
 }
 
 /// Runs these steps over the part in the tree, appending each to its recipe.
@@ -683,10 +655,11 @@ fn run(
                     shared::inputs(&tree, path, context, index, supports, report)?
                 };
                 let ran = if crate::core::connections::is_link(&step) {
-                    crate::core::connections::run_link(&view, path, &step, replay, context, report)?
+                    crate::core::connections::run_link(&view, path, &step, replay, context, report)
                 } else {
-                    (replay.run)(&view, path, &step)?
-                };
+                    (replay.run)(&view, path, &step)
+                }
+                .map_err(|error| at_step(&name, error))?;
                 let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
@@ -895,10 +868,7 @@ fn revise_steps(
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
     }
     if let Some(start) = timeline::first(tree) {
-        if mesh.recipe[..=index]
-            .iter()
-            .any(|s| timeline::order(s).is_some_and(|i| i >= start))
-        {
+        if index >= timeline::cut(mesh, start) {
             membership(tree, &key, prior, &step)?;
             let value = timeline::revise(tree, &key, index, step, start, &mut report)?;
             return Ok((value, report, prior.params.clone()));
