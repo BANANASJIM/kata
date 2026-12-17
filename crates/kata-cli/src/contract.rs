@@ -43,7 +43,6 @@ pub fn run(
             "character" => Arg::Character(tree.as_ref().expect("a character file")),
             "reference" => reference.as_ref().map_or(Arg::None, Arg::Character),
             "baseline" => baseline.as_ref().map_or(Arg::None, Arg::Character),
-            "turnaround" => Arg::File(file("turnaround").expect("turnaround path").into()),
             _ => argument(param, flags)?,
         };
         args.push(param.name, arg);

@@ -20,15 +20,7 @@ __all__ = [
     "Skeleton",
     "address",
     "anatomy",
-    "anatomy_basis",
-    "anatomy_chain",
-    "anatomy_estimate",
-    "anatomy_follow",
-    "anatomy_jacobian",
-    "anatomy_register",
     "anatomy_standard",
-    "anatomy_trace",
-    "anatomy_warp",
     "annotate",
     "append_chains",
     "bake_rest_pose",
@@ -38,8 +30,6 @@ __all__ = [
     "boundary_loops",
     "cage_topology",
     "camera",
-    "chest_mount",
-    "chest_profile",
     "clearance",
     "closest_points",
     "cloth_motion",
@@ -79,7 +69,6 @@ __all__ = [
     "garment_edit",
     "garment_fit",
     "garment_motion",
-    "garment_shell",
     "hair_cards",
     "hair_edit",
     "hair_layout",
@@ -105,7 +94,6 @@ __all__ = [
     "pose",
     "preview",
     "prune_joints",
-    "range_guide",
     "recipe",
     "rename_joints",
     "render",
@@ -117,7 +105,6 @@ __all__ = [
     "review",
     "review_frame",
     "review_head",
-    "review_turnaround",
     "revise",
     "rig_pose",
     "rig_refit",
@@ -128,7 +115,6 @@ __all__ = [
     "sculpt",
     "sculpt_layers",
     "set_follow",
-    "shading_normals",
     "sheets",
     "skin_compress",
     "skin_correctives",
@@ -140,7 +126,6 @@ __all__ = [
     "spec",
     "strip",
     "structure_align",
-    "structure_check",
     "subd_adapt",
     "subd_cage",
     "subd_evaluate",
@@ -148,30 +133,16 @@ __all__ = [
     "subd_fit",
     "subd_measure",
     "surface_basis",
-    "surface_bending",
-    "surface_blend",
-    "surface_contours",
-    "surface_coons",
     "surface_layer",
     "surface_loft",
-    "surface_nearest",
     "surface_offset",
     "surface_panels",
-    "surface_probe_order",
     "surface_rays",
     "surface_relief",
-    "surface_response",
     "surface_section",
     "surface_settle",
     "surface_shell",
-    "surface_spans",
     "surface_sweep",
-    "surface_visibility",
-    "tissue_drape",
-    "tissue_drape_basis",
-    "tissue_fit",
-    "tissue_mesh",
-    "tissue_solve",
     "transfer_weights",
     "vertex_normals",
     "weld",
@@ -475,7 +446,6 @@ def _call(name: str, args: Mapping[str, Any], /) -> Any: ...  # noqa: ANN401
 
 def spec(name: str | None = None) -> dict[str, Any]: ...
 def resources(kind: str | None = None, *, index: str | PathLike[str] | None = None) -> dict[str, Any]: ...
-def range_guide(character: Character, guide: Mapping[str, Any] | None = None) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(
     text: str,
@@ -515,58 +485,9 @@ def anatomy(
     hints: Mapping[str, Any] | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def anatomy_chain(
-    chains: Sequence[Mapping[str, Any]], *, intervals: int, sides: int, support_m: float, probe_m: float
-) -> dict[str, Any]: ...
-def anatomy_register(
-    character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
-) -> Edit: ...
-def anatomy_warp(
-    character: Character, path: str, fit: Mapping[str, Any], *, values: Mapping[str, float] | None = None
-) -> Edit: ...
-def anatomy_follow(
-    character: Character,
-    path: str,
-    driver: str,
-    step: str,
-    *,
-    values: Mapping[str, float] | None = None,
-    falloff_m: Sequence[Sequence[Sequence[float]]] | None = None,
-) -> Edit: ...
-def anatomy_trace(character: Character, path: str, step: str) -> dict[str, Any]: ...
-def anatomy_basis(
-    fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str], *, values: Mapping[str, float] | None = None
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
-def anatomy_jacobian(
-    fit: Mapping[str, Any], points: ArrayLike, controls: Sequence[str], *, values: Mapping[str, float] | None = None
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
-def anatomy_estimate(
-    fit: Mapping[str, Any],
-    points: ArrayLike,
-    targets: ArrayLike,
-    penalties: Mapping[str, float],
-    *,
-    values: Mapping[str, float] | None = None,
-    directions: ArrayLike | None = None,
-) -> dict[str, Any]: ...
-def tissue_fit(character: Character, path: str, fit: Mapping[str, Any]) -> dict[str, Any]: ...
-def tissue_mesh(character: Character, path: str, profile: Mapping[str, Any], settings: Mapping[str, Any]) -> Edit: ...
-def tissue_solve(character: Character, path: str, system: Mapping[str, Any], load: Mapping[str, Any]) -> Edit: ...
-def tissue_drape(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
-def tissue_drape_basis(
-    character: Character, path: str, settings: Mapping[str, Any], controls: Sequence[str]
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
 def structure_align(
     character: Character, layout: Mapping[str, Any], joints: Mapping[str, Sequence[float]], skin: str
 ) -> Edit: ...
-def structure_check(
-    character: Character,
-    source: Character,
-    layout: Mapping[str, Any],
-    joints: Mapping[str, Sequence[float]],
-    thresholds: Mapping[str, Any],
-    skin: str,
-) -> dict[str, Any]: ...
 def body_proportion(
     character: Character,
     path: str,
@@ -580,15 +501,6 @@ def muscle_shape(character: Character, path: str, shape: Mapping[str, Any]) -> E
 def muscle_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def muscle_attach(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def body_cover(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
-def chest_mount(
-    character: Character,
-    path: str,
-    skin: str,
-    shape: str,
-    footprint: Mapping[str, Any] | None = None,
-    walls: Sequence[str] | None = None,
-) -> Edit: ...
-def chest_profile(character: Character, path: str, profile: Mapping[str, Any]) -> Edit: ...
 def deform(
     character: Character,
     field: Mapping[str, Any] | None = None,
@@ -647,16 +559,13 @@ def eye_layers(
     groups: Sequence[str] | None = None,
     materials: Mapping[str, str] | None = None,
 ) -> Edit: ...
-def feature_recipe(
-    character: Character, recipe: Mapping[str, Any], *, guide: Mapping[str, Any] | None = None
-) -> Edit: ...
+def feature_recipe(character: Character, recipe: Mapping[str, Any]) -> Edit: ...
 def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,
     expressions: Mapping[str, Mapping[str, float]] | None = None,
     rig: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def garment_shell(character: Character, path: str, shell: Mapping[str, Any]) -> Edit: ...
 def garment_fit(character: Character, path: str, fit: Mapping[str, Any]) -> Edit: ...
 def garment_drape(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def garment_edit(character: Character, path: str, edit: Mapping[str, Any]) -> Edit: ...
@@ -766,9 +675,6 @@ def default_shading() -> dict[str, Any]: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...
-def shading_normals(
-    character: Character, path: str, *, face: str = "head.face", settings: Mapping[str, Any] | None = None
-) -> Edit: ...
 def skin_report(
     character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
 ) -> dict[str, Any]: ...
@@ -838,37 +744,9 @@ def surface_shell(
     rim: Sequence[Sequence[int]] | None = None,
 ) -> Edit: ...
 def surface_sweep(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
-def surface_coons(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
-def surface_blend(character: Character, path: str, patch: Mapping[str, Any]) -> Edit: ...
 def surface_panels(character: Character, path: str, pattern: Mapping[str, Any]) -> Edit: ...
 def surface_section(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_rays(character: Character, path: str, rays: Mapping[str, Any]) -> dict[str, Any]: ...
-def surface_nearest(
-    character: Character,
-    path: str,
-    points: ArrayLike,
-    *,
-    region: str | None = None,
-    normals: ArrayLike | None = None,
-    min_cos: float | None = None,
-) -> dict[str, Any]: ...
-def surface_visibility(
-    character: Character, path: str, faces: ArrayLike, barycentric: ArrayLike, views: Mapping[str, Any]
-) -> tuple[NDArray[np.uint32], dict[str, Any]]: ...
-def surface_response(
-    character: Character,
-    path: str,
-    samples: Sequence[Mapping[str, Any]],
-    motions: ArrayLike,
-    *,
-    query_motions: ArrayLike | None = None,
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
-def surface_bending(
-    character: Character, path: str, motions: ArrayLike
-) -> tuple[NDArray[np.float32], dict[str, Any]]: ...
-def surface_probe_order(candidates: ArrayLike, targets: ArrayLike, noise: ArrayLike, count: int) -> dict[str, Any]: ...
-def surface_spans(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
-def surface_contours(character: Character, path: str, plane: Mapping[str, Any]) -> dict[str, Any]: ...
 def surface_settle(character: Character, path: str, settings: Mapping[str, Any]) -> Edit: ...
 def subd_cage(rows: ArrayLike, *, closed: bool = False) -> Part: ...
 def subd_evaluate(
@@ -906,18 +784,6 @@ def roll_in(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]:
 def patch_replace(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def surface_layer(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
 def crease(cage: Part, edit: Mapping[str, Any]) -> tuple[Part, dict[str, Any]]: ...
-def review_turnaround(
-    character: Character,
-    turnaround: str | PathLike[str],
-    *,
-    views: Sequence[str] | None = None,
-    cameras: Mapping[str, Camera | Render | Sequence[float] | Mapping[str, Any]] | None = None,
-    backend: str | None = None,
-    top: str | None = None,
-    background: int | None = None,
-    part_map: Mapping[str, Sequence[str]] | None = None,
-    part: str | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def camera(
     *,
     position: Sequence[float] | None = None,
@@ -962,7 +828,6 @@ def review(
     features: Mapping[str, Sequence[str]] | None = None,
     scale: float | None = None,
     hide: Sequence[str] | None = None,
-    guide: Mapping[str, Any] | None = None,
     plan: Mapping[str, Any] | None = None,
     baseline: Character | None = None,
     panels: Sequence[str] | None = None,

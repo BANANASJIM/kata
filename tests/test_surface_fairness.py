@@ -55,10 +55,7 @@ def rail(x: float) -> dict[str, Any]:
     return {"order": list(controls), "controls": controls, "linear": True}
 
 
-def test_coons_and_sweep_smooth_along_rail_without_bending_the_profile() -> None:
-    curves = {"bottom": section(0, height(0)), "top": section(0.024, height(12)), "left": rail(0), "right": rail(0.02)}
-    patch = GRID | {"rows": ROWS, "fairness": FAIR, "curves": curves} | {k: k for k in curves}
-    filled = kata.surface_coons(kata.Character(), "sheet", patch)
+def test_sweep_smooths_along_rail_without_bending_the_profile() -> None:
     sweep = GRID | {
         "rows": ROWS,
         "curves": {"cross": line([-0.002, 0, 0], [0.002, 0, 0]), "path": rail(0)},
@@ -71,11 +68,10 @@ def test_coons_and_sweep_smooth_along_rail_without_bending_the_profile() -> None
     swept = kata.surface_sweep(kata.Character(), "sheet", sweep | {"fairness": FAIR})
     delta = (swept.part("sheet").positions - base.part("sheet").positions).reshape(len(ROWS), -1, 3)
     np.testing.assert_allclose(np.diff(delta, axis=1), 0, atol=1e-8)
-    for out in [swept, filled]:
-        audit = out.receipt["patch"]
-        assert audit["limit"]["within_budget"]
-        assert variation(audit["limit"]) < variation(audit["fairness"]["before"])
-        assert audit["cage_crossings"]["count"] == 0
+    audit = swept.receipt["patch"]
+    assert audit["limit"]["within_budget"]
+    assert variation(audit["limit"]) < variation(audit["fairness"]["before"])
+    assert audit["cage_crossings"]["count"] == 0
 
 
 def test_periodic_profile_keeps_seam_open_to_fairing_and_coarse_preview() -> None:

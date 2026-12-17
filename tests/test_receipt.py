@@ -6,12 +6,9 @@ import numpy as np
 import pytest
 
 import kata
-from tests.conftest import sample
 from tests.test_hair import FAN, PATH, SCALP, pair
-from tests.test_modeling import SHELL
 from tests.test_replay_local import LOFT, sheet
 from tests.test_review_chain import PLAN
-from tests.test_tissue import slab
 
 
 def replay(base: kata.Character, edit: kata.Edit) -> None:
@@ -31,11 +28,9 @@ def test_one_preview_for_new_and_existing_parts() -> None:
     hair = kata.hair_layout(empty, PATH, pair())
     tip = {"edits": [{"id": "sweep", "set": {"tip": [-0.02, -0.01, 0.09]}}]}
     combed = kata.hair_edit(hair, PATH, tip)
-    body = sample()
-    garment = kata.garment_shell(body, "dress", SHELL)
     patch = sheet()
     shell = kata.surface_shell(patch, "sheet", 0.001)
-    for base, edit in [(empty, hair), (hair, combed), (body, garment), (patch, shell)]:
+    for base, edit in [(empty, hair), (hair, combed), (patch, shell)]:
         replay(base, edit)
         r = edit.receipt
         assert r["mode"] == "candidate"
@@ -49,13 +44,11 @@ def test_one_preview_for_new_and_existing_parts() -> None:
         gap = kata.compare(edit.value, base, plan=study["plan"])
         assert gap["plan"] == study["plan"]
         assert gap["inputs"] == study["inputs"]
-        if edit in (hair, garment):
+        if edit is hair:
             assert gap["surface"]["all"]["candidate"]["to_reference"]["status"] == "unknown"
             assert gap["views"][0]["candidate"]["all"]["extra_pixels"] > 0
     assert combed.receipt["effects"][0]["actual"] == ["sweep"]
     assert combed.receipt["scope"]["parts"][PATH]["motion"]["max_mm"] == pytest.approx(43.589)
-    assert garment.receipt["checks"][0]["status"] == "unknown"
-    assert garment.receipt["checks"][1]["actual"] == garment.receipt["clearance"]["unknown"]
     assert shell.receipt["effects"][0]["actual"] == pytest.approx(1)
     assert shell.receipt["checks"][0]["status"] == "pass"
 
@@ -150,23 +143,6 @@ def test_revision_modes_and_stable_motion_across_resampling() -> None:
                 "point_id": None,
                 "basis": "point_id",
             }
-
-
-def test_revised_solver_keeps_step_diagnostics_and_counts_seams_once() -> None:
-    base, system, load = slab(seam=True)
-    system["solver"]["iterations"] = 1
-    solved = kata.tissue_solve(base, "body.skin", system, load)
-    replay(base, solved)
-    r = solved.receipt
-    assert r["scope"]["parts"]["body.skin"]["motion"]["matched"] == 4
-    residual = r["checks"][0]
-    assert residual["status"] == "fail"
-    assert residual["actual"] == r["equilibrium"]["progress"]["residual_n"]
-    assert residual["requested"] == system["solver"]["tolerance_n"]
-    step = r["scope"]["parts"]["body.skin"]["step"]["step"]
-    repeated = kata.revise(solved, "body.skin", step)
-    assert repeated.receipt["checks"][0] == residual | {"step": f"body.skin:{step}"}
-    assert repeated.receipt.warnings
 
 
 def test_kept_step_cannot_claim_the_requested_shape() -> None:

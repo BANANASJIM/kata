@@ -229,7 +229,6 @@ def test_a_rig_saved_with_the_old_drawing_settings_still_reads(base: kata.Charac
         "sheet": {"rows": ["neutral"], "views": [[0, 0]], "size": [320, 320]},
     }
     assert kata.face_measure(base, rig=RIG | old) == kata.face_measure(base, rig=RIG)
-    assert kata.range_guide(base, {"rig": RIG | old}) == kata.range_guide(base, {"rig": RIG})
     with pytest.raises(kata.KataError, match="unknown field `sheets`"):
         kata.face_measure(base, rig=RIG | {"sheets": {}})
 

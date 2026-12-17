@@ -7,11 +7,8 @@ import numpy as np
 import pytest
 
 import kata
-from tests.test_anatomy_chain import chain as anatomy_chain
-from tests.test_anatomy_chain import local_fit
 from tests.test_body_cover import sample
 from tests.test_body_layers import patch
-from tests.test_chest_profile import LEFT
 from tests.test_connections import reopen
 from tests.test_muscle_shape import scene, shape
 from tests.test_object_follow import assembly, field, link, plate
@@ -99,14 +96,8 @@ def change_input(c: kata.Character, op: str, amount: float, angle: float) -> kat
         for segment, p in zip(spec["segments"], ["muscle", "skin", "x"], strict=True):
             segment["parts"] = [p]
         c = kata.body_proportion(c, "skin", spec, {"shift_m": {"root": [0, amount, 0]}}).value
-    elif op == "chest":
-        c = kata.chest_profile(c, "skin", {"left": {**LEFT, "weights": {"lift": 0.5}}}).value
     elif op == "surface":
         c = kata.surface_offset(c, "skin", amount).value
-    elif op == "anatomy":
-        c = kata.anatomy_register(c, "bone", local_fit(anatomy_chain(0.2))).value
-        owner = kata.recipe(c, "bone")["steps"][-1]["step"]
-        c = kata.anatomy_follow(c, "skin", "bone", owner, values={"second.pivot.depth": 3}).value
     elif op == "replace":
         q = c.part("skin")
         new = kata.Part(q.positions + np.array([0, amount, 0]), q.indices)
@@ -117,14 +108,11 @@ def change_input(c: kata.Character, op: str, amount: float, angle: float) -> kat
     return c
 
 
-@pytest.mark.parametrize("op", ["sculpt", "layout", "chest", "surface", "anatomy", "replace", "follow"])
+@pytest.mark.parametrize("op", ["sculpt", "layout", "surface", "replace", "follow"])
 def test_later_steps_keep_an_earlier_pivot(tmp_path: Path, op: str) -> None:
     rng = np.random.default_rng(892)
     for _ in range(3):
         c = sample().with_part("x", plate(0.2)).with_part("y", plate(0.3))
-        if op == "anatomy":
-            tri = kata.Part([[0.2, 0.3, 0], [0.2, 0.2, 0], [0.16, 0.3, 0]], [[0, 1, 2]], point_ids=[7, 4, 5])
-            c = c.with_part("bone", tri).with_part("skin", tri)
         if op == "follow":
             c = kata.edit_connection(
                 c, "skin", {"id": "edge", "support": "muscle", "point_ids": [10, 11, 12, 13, 14]}
@@ -236,7 +224,7 @@ def test_edit_a_sculpt_under_a_shared_turn(tmp_path: Path) -> None:
 def test_mixed_tools_keep_turn_after_save(tmp_path: Path) -> None:
     for seed in range(24):
         rng = np.random.default_rng(seed)
-        tools = rng.choice(["chest", "layout", "sculpt", "surface", "replace", "follow"], size=4, replace=False)
+        tools = rng.choice(["layout", "sculpt", "surface", "replace", "follow"], size=4, replace=False)
         c = sample().with_part("x", plate(0.2)).with_part("y", plate(0.3))
         c = kata.edit_connection(
             c, "skin", {"id": "edge", "support": "muscle", "point_ids": [10, 11, 12, 13, 14]}

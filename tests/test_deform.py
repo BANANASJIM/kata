@@ -93,13 +93,15 @@ def legging(character: kata.Character, side: str) -> dict[str, Any]:
         ring = leg[np.argsort(np.abs(leg[:, 1] - y))[:48]]
         radius = np.linalg.norm((ring - center)[:, [0, 2]], axis=1).max() + 0.004
         circle = np.stack([np.cos(angles), np.zeros_like(angles), -np.sin(angles)], 1)
-        rows.append({"points": (center + radius * circle).tolist(), "clearance": 0.003})
-    return {"body": SKIN, "layer": 1, "rows": rows}
+        ring = (center + radius * circle).tolist()
+        rows.append([*ring, ring[0]])
+    seam = [{"panel": "tube", "edge": "left"}, {"panel": "tube", "edge": "right"}]
+    return {"body": SKIN, "layer": 1, "panels": {"tube": {"rows": rows}}, "seams": [seam]}
 
 
 def dressed(character: kata.Character) -> kata.Character:
     for side in ("L", "R"):
-        character = kata.garment_shell(character, f"legging.{side}", legging(character, side))
+        character = kata.surface_panels(character, f"legging.{side}", legging(character, side))
     return character
 
 
@@ -276,7 +278,9 @@ def test_hair_and_garments_record_where_they_attach(character: kata.Character) -
         "guides": {"lock": {"points": [root.tolist(), (root + np.array([0, 0.05, 0.02])).tolist()], "width": 0.02}},
         "surface": {"part": SKIN, "region": "scalp"},
     }
-    character = kata.garment_shell(kata.hair_cards(character, "hair.lock", group), "legging.L", legging(character, "L"))
+    character = kata.surface_panels(
+        kata.hair_cards(character, "hair.lock", group), "legging.L", legging(character, "L")
+    )
     hair = character.part("hair.lock")
     assert hair.attributes["_ANCHOR"].shape == (len(hair.positions), 4)
     assert len({tuple(row) for row in hair.attributes["_ANCHOR"]}) == 1

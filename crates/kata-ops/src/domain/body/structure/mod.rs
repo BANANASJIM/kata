@@ -1,5 +1,4 @@
 mod bones;
-mod check;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -12,8 +11,6 @@ use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
 use crate::{Error, Receipt, input, parse, part, recipe::append};
-
-pub use check::{CHECK, run_check};
 
 const LAYOUT: crate::Param = param(
     "layout",

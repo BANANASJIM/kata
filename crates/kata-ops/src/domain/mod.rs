@@ -1,6 +1,5 @@
 pub mod anatomy;
 pub mod body;
-pub mod chest;
 pub mod deform;
 pub mod expression;
 pub mod face;
@@ -15,7 +14,6 @@ pub mod shading;
 pub mod skin;
 pub mod surface;
 pub mod topology;
-pub mod turnaround;
 pub mod view;
 
 use crate::Domain;
@@ -23,7 +21,6 @@ use crate::Domain;
 pub const DOMAINS: &[&Domain] = &[
     &anatomy::DOMAIN,
     &body::DOMAIN,
-    &chest::DOMAIN,
     &deform::DOMAIN,
     &expression::DOMAIN,
     &face::DOMAIN,
@@ -38,6 +35,5 @@ pub const DOMAINS: &[&Domain] = &[
     &skin::DOMAIN,
     &surface::DOMAIN,
     &topology::DOMAIN,
-    &turnaround::DOMAIN,
     &view::DOMAIN,
 ];

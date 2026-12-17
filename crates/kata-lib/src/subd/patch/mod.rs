@@ -87,19 +87,6 @@ pub enum Form {
         #[serde(default)]
         ruled: bool,
     },
-    Coons {
-        bottom: String,
-        top: String,
-        left: String,
-        right: String,
-    },
-    Blend {
-        start: String,
-        end: String,
-        before: String,
-        after: String,
-        scales: [f64; 2],
-    },
     Sweep {
         rail: String,
         profile: String,
@@ -225,10 +212,9 @@ impl Patch {
             Form::Sweep { rail, across, law, .. } => {
                 sweep::start(&curves[rail], *across, law)?;
             }
-            Form::Coons { .. } | Form::Loft { .. } => {
+            Form::Loft { .. } => {
                 self.form.sample(&curves, &[], &[], &mut Value::Null)?;
             }
-            Form::Blend { .. } => {}
         }
         Ok(())
     }
@@ -320,9 +306,6 @@ impl Patch {
         measure::audit(&sampled, &target, &u, &v, closed, &mut report);
         if let Some(request) = &self.fairness {
             measure::budget(&mut report, request.max_error_m);
-        }
-        if let Form::Blend { before, after, .. } = &self.form {
-            report["join"] = measure::join(&sampled, &target, &u, &v, closed[0], [&curves[before], &curves[after]]);
         }
         report["cage_crossings"] = crossings(&mesh)?;
         Ok((mesh, report))

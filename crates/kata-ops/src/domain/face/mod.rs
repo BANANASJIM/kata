@@ -105,8 +105,7 @@ pub fn measure(
 }
 
 fn run_recipe(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let guide = args.json_opt("guide")?.unwrap_or_default();
-    features::apply(args.character("character")?, &args.json("recipe")?, &guide).map(crate::Out::edit)
+    features::apply(args.character("character")?, &args.json("recipe")?).map(crate::Out::edit)
 }
 
 fn run_measure(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

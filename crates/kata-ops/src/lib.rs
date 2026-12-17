@@ -27,7 +27,7 @@ pub use crate::core::resources::{INDEX_ENV, resources};
 pub use crate::core::spec::{lookup, ops, spec};
 pub use crate::core::view::{Subject, View};
 use crate::core::{geometry, receipt, render, spec, validate};
-pub use crate::core::{measure, ranges, recipe, reshape, review};
+pub use crate::core::{measure, recipe, reshape, review};
 pub use crate::domain::DOMAINS;
 pub use kata_model::standard::STANDARD;
 

@@ -30,27 +30,6 @@ def point(ch: kata.Character, uv: list[float], level: int | None = None, *, lini
     return list(np.array(addr["barycentric"]) @ part.positions[part.indices[addr["face"]]])
 
 
-def test_coons_orientation_corner_validation_and_half_step_error() -> None:
-    curves = {
-        "base": section(0),
-        "tip": section(0.02),
-        "x": line([0, 0.02, 0], [0, 0, 0]),
-        "y": line([0.02, 0, 0], [0.02, 0.02, 0]),
-    }
-    patch = GRID | {"curves": curves, "bottom": "base", "top": "tip", "left": "x", "right": "y"}
-    with pytest.raises(kata.KataError, match="misses section"):
-        kata.surface_coons(kata.Character(), "sheet", patch)
-    patch["alignment"] = {"x": {"reverse": True}}
-    out = kata.surface_coons(kata.Character(), "sheet", patch)
-    report = out.receipt["patch"]
-    assert report["intersection_max_mm"] == 0
-    assert report["limit"]["stations_mm"]["max"] < 0.0001
-    assert report["limit"]["all_mm"]["samples"] == 81
-    assert report["limit"]["boundary_mm"]["left"]["max"] > 0.1
-    assert report["limit"]["section_curvature"]["u"]["per_mm"]["max"] > 0
-    assert point(out, [0.5, 0.75], 2) == pytest.approx([0.01, 0.015, 0], abs=1e-7)
-
-
 def test_loft_single_guide_landmarks_and_hand_edit_through_resampling(tmp_path: Path) -> None:
     guide = {"order": ["a", "m", "b"], "controls": {"a": [0.01, 0, 0], "m": [0.01, 0.006, 0.002], "b": [0.01, 0.02, 0]}}
     patch = GRID | {
@@ -100,17 +79,6 @@ def test_live_curve_dependency_probe_and_preview() -> None:
     np.testing.assert_allclose(
         np.subtract(after["bind_point"], sample["bind_point"]), change["bind_delta_m"], atol=1e-7
     )
-
-
-def test_transition_meets_its_supports_without_a_kink() -> None:
-    curves = {"before": section(-0.01), "start": section(0), "end": section(0.02), "after": section(0.03)}
-    out = kata.surface_blend(
-        kata.Character(), "sheet", GRID | {"curves": curves, "scales": [1, 1]} | {k: k for k in curves}
-    )
-    report = out.receipt["patch"]["join"]
-    for side in ("start", "end"):
-        assert report[side]["normal_angle_deg"]["max"] == 0
-        assert report[side]["undefined"] == 0
 
 
 def test_sweep_twist_and_periodic_transport() -> None:

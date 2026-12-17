@@ -11,14 +11,13 @@ use serde_json::{Value, json};
 use crate::recipe::{self, append};
 use crate::reshape::{self, FieldSpec};
 use crate::spec::{CHARACTER, op, param};
-use crate::{Edit, Error, Receipt, input, part, ranges};
+use crate::{Edit, Error, Receipt, input, part};
 
 pub const RECIPE: OpSpec = op(
     "feature_recipe",
     "Apply independent face edits to an annotated base in order. Run deform (controls, field and solved \
       rest sculpts), expression_bind, layer_bind, materials and planar paint. Omitted sections do nothing. \
-      Shape edits are relative to the input base. Inspect steps for subreceipts, \
-      measures for actual changes and ranges for advisory bands. See examples/features",
+      Shape edits are relative to the input base. Inspect steps for subreceipts. See examples/features",
     &[CHARACTER, param("recipe",
         "JSON object (file in CLI). Optional controls and field as in deform. Other sections key by part path: \
           sculpts {path: {iterations, target: one expression_bind control}}, expressions {path: profile}, \
@@ -29,11 +28,10 @@ pub const RECIPE: OpSpec = op(
           Irises precede strokes. t runs from first to last mark in X, or is an X offset on a single mark. \
           Chord follows just the endpoints. Paint keeps the material unless given, otherwise uses core defaults. \
           Iris radii multiply region half extents. Pupil, rim and glints use iris radii. Power 1 diamond, 2 ellipse")
-        .of(Ty::Object("FeatureRecipe")).unit("m, px, sRGB bytes, ratios, deform_controls units"),
-      ranges::GUIDE.keyword()],
+        .of(Ty::Object("FeatureRecipe")).unit("m, px, sRGB bytes, ratios, deform_controls units")],
     &["<covered parts>/*", "skeleton/*", "<path>/*", "mapping/expressions", "<dependent layers>/*", "materials/*", "images/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part","unknown_name","bundled_data"])
-.examples(&["edit = kata.feature_recipe(character, {'controls': {'eye_tilt': 3, 'mouth_width': -0.1}})\nprint(edit.receipt['ranges']['items']['face.eye.L.tilt'])"]);
+.examples(&["edit = kata.feature_recipe(character, {'controls': {'eye_tilt': 3, 'mouth_width': -0.1}})\nprint(edit.receipt['steps'])"]);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,7 +102,7 @@ fn sources(tree: &mut PartTree, recipe: &Recipe) {
     }
 }
 
-pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<Edit, Error> {
+pub fn apply(tree: &PartTree, recipe: &Recipe) -> Result<Edit, Error> {
     let mut value = tree.clone();
     let mut steps = Vec::new();
     if !recipe.controls.is_empty() || recipe.field.is_some() || !recipe.sculpts.is_empty() {
@@ -140,14 +138,6 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
         )?;
     }
     sources(&mut value, recipe);
-    let before = ranges::ranges(tree, guide)?;
-    let after = ranges::ranges(&value, guide)?;
-    for (key, item) in after["items"].as_object().expect("range items") {
-        let was = &before["items"][key]["value"];
-        if *was != item["value"] {
-            receipt.measures.insert(key.clone(), json!([was, item["value"]]));
-        }
-    }
     for step in &steps {
         receipt.losses.extend_from_slice(&step.losses);
         receipt.warnings.extend_from_slice(&step.warnings);
@@ -155,5 +145,5 @@ pub fn apply(tree: &PartTree, recipe: &Recipe, guide: &ranges::Guide) -> Result<
     }
     receipt.op = RECIPE.name;
     receipt.refresh(tree, &value);
-    Ok(receipt.with("steps", steps).with("ranges", after).into_edit(value))
+    Ok(receipt.with("steps", steps).into_edit(value))
 }

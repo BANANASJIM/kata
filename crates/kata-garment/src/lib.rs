@@ -3,104 +3,13 @@ pub mod drape;
 pub mod fit;
 
 use blend::{Blend, Sample};
-use glam::Vec3;
 use kata_kernel::surface::{attachments, offset};
 use kata_kernel::weights::{self, interpolate};
 use kata_lib::panels::{Boundary, Layout, Panel, sheets};
 use kata_lib::project::Projector;
-use kata_lib::strip::{Profile, Strip};
 use kata_model::{Mesh, SemanticPath};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Shell {
-    pub body: SemanticPath,
-    pub region: Option<String>,
-    pub layer: i32,
-    pub rows: Vec<Row>,
-    #[serde(default)]
-    pub open: bool,
-    pub blend: Option<Blend>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Row {
-    pub points: Vec<[f32; 3]>,
-    pub clearance: Profile,
-}
-
-fn fit(shell: &Shell, surface: &Projector, i: usize) -> Result<Vec<[f32; 3]>, String> {
-    let row = &shell.rows[i];
-    let n = row.points.len();
-    let clearance = row.clearance.values("clearance", n)?;
-    let mut points = Vec::new();
-    for (j, (&point, c)) in row.points.iter().zip(clearance).enumerate() {
-        let hit = surface.closest(point);
-        let distance = hit.signed_distance.unwrap_or(hit.distance);
-        if distance >= c {
-            points.push(point);
-            continue;
-        }
-        let foot = Vec3::from(hit.point);
-        let outward = if distance == 0.0 {
-            let next = &shell.rows[(i + 1).min(shell.rows.len() - 1)];
-            let prev = &shell.rows[i.saturating_sub(1)];
-            let down = Vec3::from(next.points[j]) - Vec3::from(prev.points[j]);
-            let left = if shell.open {
-                j.saturating_sub(1)
-            } else {
-                (j + n - 1) % n
-            };
-            let right = if shell.open { (j + 1).min(n - 1) } else { (j + 1) % n };
-            let across = Vec3::from(row.points[right]) - Vec3::from(row.points[left]);
-            down.cross(across).normalize_or_zero()
-        } else {
-            (Vec3::from(point) - foot) / distance
-        };
-        points.push((foot + c * outward).to_array());
-    }
-    if !shell.open {
-        points.push(points[0]);
-    }
-    Ok(points)
-}
-
-pub fn loft(body: &Mesh, names: &[String], shell: &Shell) -> Result<Mesh, String> {
-    let rows = shell.rows.len();
-    if rows < 2 {
-        return Err("a loft needs at least two rows".into());
-    }
-    let columns = shell.rows[0].points.len();
-    let minimum = if shell.open { 2 } else { 3 };
-    if columns < minimum {
-        return Err(format!("give at least {minimum} points per row"));
-    }
-    if let Some(i) = shell.rows.iter().position(|r| r.points.len() != columns) {
-        return Err(format!("row {i}: give {columns} points, as in row 0"));
-    }
-    let surface = Projector::new(body, shell.region.as_deref()).map_err(|e| format!("{}: {e}", shell.body))?;
-    let mut strip = Strip::default();
-    let last = u16::try_from(rows - 1).map_err(|_| "too many rows")?;
-    for i in 0..=last {
-        let points = fit(shell, &surface, usize::from(i)).map_err(|e| format!("row {i}: {e}"))?;
-        strip.row(&points, f32::from(i) / f32::from(last), i == 0)?;
-    }
-    let mut mesh = strip.finish();
-    mesh.layer = Some(shell.layer);
-    let stride = columns + usize::from(!shell.open);
-    bind(
-        &mut mesh,
-        Some((body, &surface)),
-        names,
-        shell.blend.as_ref(),
-        rows * columns,
-        |i| i / stride * columns + (i % stride) % columns,
-    )?;
-    Ok(mesh)
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,51 +100,3 @@ fn bind(
     }
     Ok(())
 }
-
-/// How the lofted mesh sits against the clearance asked of it.
-#[derive(Debug, Serialize)]
-pub struct Audit {
-    pub vertices: usize,
-    /// Vertices with no signed distance, because the body (region) is an open surface.
-    pub unknown: usize,
-    /// Of those, vertices on the back side of the closest body face.
-    pub behind: usize,
-    /// Vertices closer to the body than their clearance, or behind it.
-    pub short: usize,
-    /// The smallest distance past the clearance, in meters; negative where short.
-    pub margin: f32,
-}
-
-/// Measures each vertex of the loft against its clearance; where the body is open, the side of the closest face.
-pub fn audit(body: &Mesh, shell: &Shell, mesh: &Mesh) -> Result<Audit, String> {
-    let surface = Projector::new(body, shell.region.as_deref()).map_err(|e| format!("{}: {e}", shell.body))?;
-    let columns = shell.rows[0].points.len();
-    let stride = columns + usize::from(!shell.open);
-    let clearance = shell
-        .rows
-        .iter()
-        .map(|row| row.clearance.values("clearance", columns))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut audit = Audit {
-        vertices: mesh.positions.len(),
-        unknown: 0,
-        behind: 0,
-        short: 0,
-        margin: f32::INFINITY,
-    };
-    for (i, &point) in mesh.positions.iter().enumerate() {
-        let hit = surface.closest(point);
-        let wanted = clearance[i / stride][i % stride % columns];
-        let depth = hit
-            .signed_distance
-            .unwrap_or(if hit.behind { -hit.distance } else { hit.distance });
-        audit.unknown += usize::from(hit.signed_distance.is_none());
-        audit.behind += usize::from(hit.signed_distance.is_none() && hit.behind);
-        audit.short += usize::from(depth < wanted - SLACK);
-        audit.margin = audit.margin.min(depth - wanted);
-    }
-    Ok(audit)
-}
-
-/// Meters a vertex may sit inside its clearance before it counts as short, for rounding in the fit.
-const SLACK: f32 = 1e-5;

@@ -1,9 +1,8 @@
 //! Local cross sections without a bone binding. Each connected shell has its own centre line and taper.
 use super::{Sections, bell, check_rest, unit_scale};
-use crate::registration::kernel;
 use glam::{DVec2, DVec3, Vec3};
 use kata_connections::{components, labels};
-use kata_kernel::{field::displace_mesh, least_squares};
+use kata_kernel::{field::displace_mesh, field::radial_kernel as kernel, least_squares};
 use kata_model::Mesh;
 use serde::Deserialize;
 use serde_json::{Value, json};

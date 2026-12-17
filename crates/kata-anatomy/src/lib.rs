@@ -1,23 +1,12 @@
-pub mod bending;
-pub mod chest;
-pub mod contours;
 pub mod cover;
 mod cuda;
 mod frame;
 pub mod muscle;
-pub mod nearest;
 mod openings;
-pub mod probes;
 pub mod proportion;
 pub mod rays;
-pub mod registration;
-pub mod response;
-mod sections;
-pub mod spans;
 pub mod structure;
 mod surface;
-pub mod tissue;
-pub mod visibility;
 
 use std::collections::{BTreeMap, BTreeSet};
 

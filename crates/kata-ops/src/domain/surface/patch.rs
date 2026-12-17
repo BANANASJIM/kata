@@ -48,20 +48,6 @@ generator!(
     "Transport a profile along a rail by double reflection with distributed closure roll.",
     "rail and profile name curves. across sets local X. Profile XYZ are across, tangent cross across, tangent. Fairing translates whole profiles. Optional law rows [v, scale_x, scale_y, twist_deg] run from 0 to 1."
 );
-generator!(
-    COONS,
-    run_coons,
-    "surface_coons",
-    "Fill four compatible directed boundaries by transfinite interpolation.",
-    "bottom and top run along u, left and right along v. Use curve names. All four corners must agree."
-);
-generator!(
-    BLEND,
-    run_blend,
-    "surface_blend",
-    "Build a cubic transition between two boundaries using adjacent support curves.",
-    "Name before, start, end, after curves running along u. scales [start, end] give tangent lengths relative to the local gap. Inspect join for sampled position and normal errors."
-);
 
 fn reads(step: &Step) -> Vec<SemanticPath> {
     step.params["patch"]["curves"]
