@@ -102,7 +102,8 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     let (base, mut stacks) = if new_stack {
         (std::borrow::Cow::Borrowed(&earlier), BTreeMap::new())
     } else {
-        peel(&earlier, &mut replayed, (!bound(mesh)).then_some(&key))?
+        let all = bound(mesh);
+        peel(&earlier, &mut replayed, |p| all || p == &key)?
     };
     let steps = stacks.entry(key.clone()).or_default();
     let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);

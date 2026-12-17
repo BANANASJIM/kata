@@ -293,3 +293,126 @@ def test_resuming_one_branch_leaves_the_other_paused(tmp_path: Path) -> None:
     back = cut.with_part("base", moved.part("base"))
     resumed = kata.edit_connection(back, "end", {"id": "base", "paused": False}).value
     same(moved, resumed)
+
+
+@pytest.mark.parametrize("pause_cover", [True, False])
+def test_pause_and_resume_mixed_attachments(tmp_path: Path, *, pause_cover: bool) -> None:
+    rng = np.random.default_rng(832)
+    for i in range(24):
+        source = assembly()
+        explicit = rng.choice(source.part("end").point_ids, size=rng.integers(1, 4), replace=False).tolist()
+
+        def shift(tree: kata.Character, support: str, amount: float) -> kata.Character:
+            return kata.deform(tree, displacements={support: [[0, amount, 0]] * 4}).value
+
+        c = shift(source, "base", rng.uniform(-0.002, 0.002)) if i % 3 else source
+        for attach in (i % 2, 1 - i % 2):
+            if attach:
+                c = kata.edit_connection(c, "end", {"id": "patch", "support": "tip", "point_ids": explicit}).value
+            else:
+                c = kata.body_cover(c, "end", {"supports": ["base"], "reach_m": 0.03}).value
+        key = {"cover": "base"} if pause_cover else {"id": "patch"}
+        held, active = ("base", "tip") if pause_cover else ("tip", "base")
+        moved = shift(c, held, rng.uniform(0.001, 0.006))
+        if i % 4 < 2:
+            moved = reopen(moved, tmp_path)
+        paused = kata.edit_connection(moved, "end", {**key, "paused": True}).value
+        same(moved, paused)
+        paused = reopen(paused, tmp_path)
+        delta = rng.uniform(0.001, 0.003)
+        later = shift(paused, active, delta)
+        dy = [(delta if not pause_cover or pid in explicit else 0) for pid in moved.part("end").point_ids]
+        np.testing.assert_allclose(later.part("end").positions[:, 1] - moved.part("end").positions[:, 1], dy, atol=1e-7)
+        while_paused = shift(later, held, delta)
+        np.testing.assert_allclose(while_paused.part("end").positions, later.part("end").positions, atol=1e-7)
+        resumed = kata.edit_connection(while_paused, "end", {**key, "paused": False}).value
+        same(shift(shift(moved, active, delta), held, delta), resumed)
+
+
+def test_pause_links_on_same_support_independently(tmp_path: Path) -> None:
+    c = kata.body_cover(assembly(), "end", {"supports": ["base"], "reach_m": 0.03}).value
+    for name, point in zip(("a", "b"), c.part("end").point_ids.tolist()[:2], strict=True):
+        c = kata.edit_connection(c, "end", {"id": name, "support": "tip", "point_ids": [point]}).value
+    moved = kata.deform(c, field(["tip"], move=[0, 0.01, 0])).value
+    held = moved
+    for name in ("a", "b"):
+        held = kata.edit_connection(held, "end", {"id": name, "paused": True}).value
+        same(moved, held)
+    later = kata.deform(reopen(held, tmp_path), field(["tip"], move=[0, 0.002, 0])).value
+    for first, second in (("a", "b"), ("b", "a")):
+        one = kata.edit_connection(later, "end", {"id": first, "paused": False}).value
+        dy = [0.002 if name == first else 0 for name in ("a", "b", "", "")]
+        np.testing.assert_allclose(one.part("end").positions[:, 1] - moved.part("end").positions[:, 1], dy, atol=1e-7)
+        both = kata.edit_connection(one, "end", {"id": second, "paused": False}).value
+        same(kata.deform(moved, field(["tip"], move=[0, 0.002, 0])).value, both)
+
+
+def test_two_sculpts_separated_by_an_edit_elsewhere(tmp_path: Path) -> None:
+    first = kata.sculpt(assembly(), "tip", "lift", {"grab": [0, 0.002, 0]}, {})
+    other = kata.deform(first, field(["base", "end"], move=[0, 0, 0.002]))
+    second = kata.sculpt(other, "tip", "out", {"grab": [0, 0, 0.003]}, {})
+    refill(second.value, other.receipt["selection"], tmp_path)
+    fresh = kata.sculpt(assembly(), "tip", "lift", {"grab": [0, 0.001, 0]}, {})
+    fresh = kata.deform(fresh, field(["base", "end"], move=[0, 0, 0.002]))
+    expected = kata.sculpt(fresh, "tip", "out", {"grab": [0, 0, 0.003]}, {})
+    same(kata.sculpt(reopen(second.value, tmp_path), "tip", "lift", scale=0.5).value, expected.value)
+
+
+@pytest.mark.parametrize("motion", [{"turn": {"axis": [0, 0, 1], "degrees": 60}}, {"scale": [0.2] * 3}])
+def test_kept_support_writes_after_a_follower_edit(tmp_path: Path, motion: dict[str, Any]) -> None:
+    c = chain().with_part("other", plate(0.2))
+    first = kata.deform(c, field(["end", "tip"], **motion))
+    moved = kata.deform(first, displacements={p: [[0.01, 0, 0]] * 4 for p in ("base", "other")})
+    for name in ("end", "tip"):
+        np.testing.assert_allclose(
+            moved.part(name).positions, first.part(name).positions + np.array([0.01, 0, 0]), atol=1e-7
+        )
+    refill(moved.value, first.receipt["selection"], tmp_path)
+
+
+@pytest.mark.parametrize("save", [True, False])
+@pytest.mark.parametrize("rotate", [True, False])
+@pytest.mark.parametrize("attached", [True, False])
+def test_layout_member_follows_leaver_once(tmp_path: Path, *, save: bool, rotate: bool, attached: bool) -> None:
+    c = assembly().with_part("end", plate(0.1, 0.004))
+    if attached:
+        c = link(c, "end", "base")
+    c = link(c, "tip", "end")
+    spec = segments()
+    plan = kata.body_proportion(c, "base", spec, {"shift_m": {"root": [0.01, 0, 0]}}).value
+    if rotate:
+        plan, _ = turn(plan, 30)
+    spec["segments"][0]["parts"] = []
+    out = kata.body_proportion(reopen(plan, tmp_path) if save else plan, "base", spec, regroup=True)
+    same(plan, out.value)
+    refill(out.value, out.receipt["selection"], tmp_path)
+    later = kata.deform(out, field(["base"], move=[0, 0, 0.001]))
+    refill(later.value, out.receipt["selection"], tmp_path)
+
+
+def test_retained_support_writes_after_follower_sculpt(tmp_path: Path) -> None:
+    c = kata.sculpt(chain(), "end", "lift", {"grab": [0, 0.002, 0]}, {}).value
+    moved = kata.deform(c, displacements={p: [[0.01, 0, 0]] * 4 for p in ("base", "tip")})
+    np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions + np.array([0.01, 0, 0]), atol=1e-7)
+    turned, step = turn(moved.value, 30)
+    refill(turned, step, tmp_path)
+
+
+def test_revise_new_step_on_former_layout_member(tmp_path: Path) -> None:
+    spec = segments()
+    layout = kata.body_proportion(chain(), "base", spec)
+    scaled = kata.deform(layout, field(["base", "end"], scale=[0.2] * 3))
+    spec["segments"][0]["parts"] = []
+    out = kata.body_proportion(scaled, "base", spec, regroup=True).value
+    moved = kata.deform(reopen(out, tmp_path), field(["end"], move=[0, 0, 0.001]))
+    steps = [s["step"] for s in kata.recipe(moved, "end")["steps"]]
+    assert len(steps) == len(set(steps))
+    refill(moved.value, {"driver": "end", "step": steps[-1]}, tmp_path)
+
+
+def test_arrays_elsewhere_keep_a_sculpted_follower_in_place(tmp_path: Path) -> None:
+    c = kata.sculpt(chain().with_part("other", plate(0.2)), "end", "lift", {"grab": [0, 0.002, 0]}, {})
+    moved = kata.deform(c, field(["base", "tip"], move=[0.01, 0, 0]))
+    later = kata.deform(moved, displacements={p: [[0, 0, 0.004]] * 4 for p in ("tip", "other")})
+    np.testing.assert_allclose(later.part("end").positions, moved.part("end").positions, atol=1e-7)
+    refill(later.value, moved.receipt["selection"], tmp_path)

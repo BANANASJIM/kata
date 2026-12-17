@@ -19,6 +19,15 @@ pub const BASE: &str = "base";
 /// A frame's offsets agree with the recorded world offset to this relative tolerance when it has not turned.
 const SAME_FRAME: f64 = 1e-9;
 
+/// A removed support releases all its connections at once. A manual pause
+/// can instead affect just one binding on one part.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Release {
+    Removed(SemanticPath),
+    Paused { path: SemanticPath, op: String, id: String },
+}
+
 /// The edited points, one row each, as a step keeps them.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,7 +35,7 @@ struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    released: Option<SemanticPath>,
+    released: Option<Release>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     identity: Option<Identity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +123,11 @@ type Frame = [DVec3; 3];
 impl Layer {
     fn offset(&self, index: usize, frame: &Frame) -> DVec3 {
         let world = DVec3::from_array(self.world[index]);
+        // A neighbouring point can resume independently and turn this
+        // triangle. A paused point keeps its offset in model axes.
+        if matches!(self.released, Some(Release::Paused { .. })) {
+            return world;
+        }
         let turned = rotate(frame, self.local[index]);
         if (turned - world).length() <= SAME_FRAME * world.length() {
             world
@@ -293,7 +307,8 @@ pub fn checkpoint(steps: &mut Vec<Arc<Step>>, before: &Mesh) {
     }
 }
 
-fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
+/// A removed step can leave the next numeric name in use.
+pub(crate) fn push(steps: &mut Vec<Arc<Step>>, mut step: Step, before: Mesh) {
     step.id = Some(fresh_id(steps, &step.op));
     step.before = Some(Arc::new(before));
     steps.push(Arc::new(step));

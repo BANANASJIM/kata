@@ -150,7 +150,6 @@ pub(super) fn stamp(
             step.order = Some(order);
             step.stash["blocked"] = json!(scope);
             step.output = Some(Arc::new(mesh.bare()));
-            blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
         } else {
             step.stash = json!({"topology": fields::topology(before), "part": path});
             if request.field.is_some() || request.displacements.is_some() {
@@ -159,9 +158,12 @@ pub(super) fn stamp(
                     crate::recipe::replay::timeline::resolve(tree, &mut step)?;
                 }
             }
-            step.before = Some(Arc::new(before.bare()));
         }
-        mesh.recipe.push(Arc::new(step));
+        edit::push(&mut mesh.recipe, step, before.bare());
+        if scope.is_some() {
+            let step = mesh.top().expect("stamped deform");
+            blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len() - 1)), recover(step));
+        }
     }
     Ok(blocked)
 }
