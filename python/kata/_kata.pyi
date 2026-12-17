@@ -78,6 +78,7 @@ __all__ = [
     "intersecting_faces",
     "joint_frames",
     "joint_pose",
+    "joint_trace",
     "layer_bind",
     "load",
     "load_shading",
@@ -660,6 +661,7 @@ def joint_pose(
     skin: Sequence[str] | None = None,
     dry_run: bool | str = False,
 ) -> Edit: ...
+def joint_trace(character: Character, path: str, point_ids: Sequence[int]) -> dict[str, Any]: ...
 def rig_pose(character: Character, controls: Mapping[str, Sequence[float]]) -> dict[str, Any]: ...
 def append_chains(
     character: Character, parent: str | None, chains: Sequence[Sequence[tuple[str, ArrayLike]]]

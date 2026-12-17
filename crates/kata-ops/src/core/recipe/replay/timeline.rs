@@ -216,6 +216,15 @@ impl Stages {
         Ok((base, stages))
     }
 
+    /// Recover just the simultaneous write at this cut, excluding later local edits.
+    pub fn first_write(mut self, tree: &PartTree, at: u64) -> Result<PartTree, Error> {
+        self.steps.retain(|&order, _| order == at);
+        for steps in self.steps.values_mut().flat_map(|parts| parts.values_mut()) {
+            steps.truncate(1);
+        }
+        self.replay(tree.clone(), &mut Replayed::scratch())
+    }
+
     pub fn replay(self, mut tree: PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
         let mut placements = Placements::default();
         for (at, mut parts) in self.steps {

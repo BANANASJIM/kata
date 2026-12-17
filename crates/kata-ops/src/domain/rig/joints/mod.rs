@@ -1,5 +1,6 @@
 //! Articulated edits carry bind geometry and matching rig frames together.
 mod record;
+pub(super) mod trace;
 pub use record::REPLAY;
 
 use crate::core::connections;

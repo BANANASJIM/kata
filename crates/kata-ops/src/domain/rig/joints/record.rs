@@ -53,11 +53,18 @@ fn revised(prior: &Step, next: &mut Step, _: Option<&Freeze>) -> Result<(), Erro
     Ok(())
 }
 
-fn matrix(solution: &Value, name: &str) -> Result<glam::Mat4, Error> {
+pub(super) fn matrix(solution: &Value, name: &str) -> Result<glam::Mat4, Error> {
     let raw = solution["matrices"]
         .get(name)
         .ok_or_else(|| input(format!("supply a joint frame for {name}")))?;
     Ok(kata_kernel::matrix(&typed("joint matrix", raw)?))
+}
+
+pub(super) fn skin_matrix(stash: &Value, name: &str) -> Result<glam::Mat4, Error> {
+    match stash["palette"].get(name) {
+        Some(v) => Ok(kata_kernel::matrix(&typed("skin motion", v)?)),
+        None => matrix(&stash["solution"], name),
+    }
 }
 
 fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, stash: &Value) -> Result<Mesh, Error> {
@@ -73,10 +80,7 @@ fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, stash: &Value) ->
     let palette = sk
         .names
         .iter()
-        .map(|name| match stash["palette"].get(name) {
-            Some(v) => Ok(kata_kernel::matrix(&typed("skin motion", v)?)),
-            None => matrix(&stash["solution"], name),
-        })
+        .map(|name| skin_matrix(stash, name))
         .collect::<Result<Vec<_>, _>>()?;
     if joints
         .values
@@ -93,13 +97,7 @@ fn weighted(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, stash: &Value) ->
     ))
 }
 
-fn apply(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, owner: &Step) -> Result<Mesh, Error> {
-    if layer::active(mesh).is_some() {
-        return Err(input(format!(
-            "pose the driver of bound layer {path} or detach it first"
-        )));
-    }
-    let solution = &owner.stash["solution"];
+pub(super) fn object<'a>(owner: &'a Step, path: &SemanticPath) -> Result<Option<&'a str>, Error> {
     let objects = owner.params["objects"]
         .as_object()
         .ok_or_else(|| input("expected joint to paths in objects"))?;
@@ -108,8 +106,17 @@ fn apply(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, owner: &Step) -> Res
             .as_array()
             .is_some_and(|list| list.iter().any(|p| p == path.as_str()))
     });
-    let mut moved = if let Some((name, _)) = name {
-        kata_kernel::affine_mesh(mesh, matrix(solution, name)?)
+    Ok(name.map(|(joint, _)| joint.as_str()))
+}
+
+fn apply(tree: &PartTree, path: &SemanticPath, mesh: &Mesh, owner: &Step) -> Result<Mesh, Error> {
+    if layer::active(mesh).is_some() {
+        return Err(input(format!(
+            "pose the driver of bound layer {path} or detach it first"
+        )));
+    }
+    let mut moved = if let Some(name) = object(owner, path)? {
+        kata_kernel::affine_mesh(mesh, matrix(&owner.stash["solution"], name)?)
     } else {
         weighted(tree, path, mesh, &owner.stash)?
     };
