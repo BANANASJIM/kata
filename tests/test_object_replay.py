@@ -144,13 +144,15 @@ def test_copied_members_and_replaced_driver() -> None:
     assert not kata.Character().with_part("end", one.part("end")).without_part("end").parts()
 
 
-def test_generated_layers_refill_after_reload(tmp_path: Path) -> None:
+@pytest.mark.parametrize("control", [False, True])
+def test_generated_layers_refill_after_reload(tmp_path: Path, *, control: bool) -> None:
     start = kata.eye_layers(face()).value
     scaled = kata.deform(start, {**field(list(start.parts()), scale=[0.05] * 3), "rigid": []})
     q = scaled.receipt["selection"]
-    revised = kata.revise(reopen(scaled.value, tmp_path), q["driver"], q["step"], {})
+    edited = kata.deform(scaled, controls={"eye_size": 0.1}).value if control else scaled.value
+    revised = kata.revise(reopen(edited, tmp_path), q["driver"], q["step"], {})
     for p in start.parts():
-        check_shift(scaled.value, revised.value, p, 0)
+        check_shift(edited, revised.value, p, 0)
 
 
 def test_refresh_from_visible_support_absorbs_the_common_field() -> None:

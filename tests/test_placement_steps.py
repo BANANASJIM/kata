@@ -14,7 +14,7 @@ from tests.test_body_layers import patch
 from tests.test_chest_profile import LEFT
 from tests.test_connections import reopen
 from tests.test_muscle_shape import scene, shape
-from tests.test_object_follow import assembly, field, plate
+from tests.test_object_follow import assembly, field, link, plate
 from tests.test_object_replay import chain, segments
 
 
@@ -245,3 +245,51 @@ def test_mixed_tools_keep_turn_after_save(tmp_path: Path) -> None:
         for tool in tools:
             c = change_input(c, tool, rng.uniform(0.001, 0.005), rng.uniform(-20, 20))
         refill(c, step, tmp_path)
+
+
+@pytest.mark.parametrize(("support", "reader"), [("a", "b"), ("b", "a")])
+def test_kept_arrays_after_scale_are_one_step(tmp_path: Path, support: str, reader: str) -> None:
+    c = kata.Character().with_part(support, plate()).with_part(reader, plate(y=0.005))
+    scaled = kata.deform(link(c, reader, support), field([support, reader], scale=[0.2] * 3))
+    offsets = {p: [[0, 0.02, 0]] * len(scaled.part(p).positions) for p in (support, reader)}
+    moved = kata.deform(scaled, displacements=offsets)
+    assert len(moved.receipt["blocked"]) == 2
+    refill(moved.value, scaled.receipt["selection"], tmp_path)
+
+
+@pytest.mark.parametrize("cover", [False, True])
+def test_resume_through_unselected_middle_part(tmp_path: Path, *, cover: bool) -> None:
+    c = assembly()
+    for support, reader in [("base", "end"), ("end", "tip")]:
+        if cover:
+            c = kata.body_cover(c, reader, {"supports": [support], "reach_m": 0.03}).value
+        else:
+            c = link(c, reader, support)
+    moved = kata.deform(c, field(["base", "tip"], move=[0, 0.02, 0]))
+    turned, _ = turn(moved.value, 30)
+    cut = reopen(turned.without_part("base"), tmp_path)
+    back = cut.with_part("base", turned.part("base"))
+    resumed = kata.edit_connection(back, "end", {"cover" if cover else "id": "base", "paused": False}).value
+    same(turned, resumed)
+    refill(resumed, moved.receipt["selection"], tmp_path)
+
+
+@pytest.mark.parametrize("pivot", ["base", "end"])
+def test_return_with_scale_pivot_in_chain(tmp_path: Path, pivot: str) -> None:
+    c = assembly().with_part("other", plate(0.18))
+    c = kata.body_cover(c, "end", {"supports": ["base"], "reach_m": 0.03}).value
+    scaled = kata.deform(c, field(["base", "other"], at={"center": pivot}, scale=[0.3] * 3))
+    cut = reopen(scaled.value.without_part("base"), tmp_path)
+    back = cut.with_part("base", scaled.part("base"))
+    resumed = kata.edit_connection(back, "end", {"cover": "base", "paused": False}).value
+    same(scaled.value, resumed)
+    refill(resumed, scaled.receipt["selection"], tmp_path)
+
+
+def test_resuming_one_branch_leaves_the_other_paused(tmp_path: Path) -> None:
+    c = link(link(assembly(), "end", "base"), "tip", "base")
+    moved = kata.deform(c, field(["base"], move=[0, 0.02, 0])).value
+    cut = reopen(moved.without_part("base"), tmp_path)
+    back = cut.with_part("base", moved.part("base"))
+    resumed = kata.edit_connection(back, "end", {"id": "base", "paused": False}).value
+    same(moved, resumed)

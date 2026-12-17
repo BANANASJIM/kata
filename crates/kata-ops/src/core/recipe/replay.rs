@@ -787,19 +787,7 @@ pub fn replay(
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
     if timeline::first(tree).is_some() && crate::core::connections::is_link(&steps[0]) {
-        let mut work = tree.clone();
-        let recipe = &mut work.parts.get_mut(path).expect("part").recipe;
-        let previous = reads(&recipe[index]);
-        let restored: Vec<_> = reads(&steps[0]).into_iter().filter(|p| !previous.contains(p)).collect();
-        recipe.truncate(index);
-        // An offset captured at removal expires with that missing support.
-        recipe.extend(
-            steps
-                .iter()
-                .filter(|s| s.op != edit::EDIT || !restored.iter().any(|p| s.stash["released"] == p.as_str()))
-                .cloned(),
-        );
-        return timeline::bindings(&work, &BTreeSet::from([path.clone()]), report);
+        return timeline::rebind(tree, path, index, steps, report);
     }
     let work = rebuild(tree, path, index, steps, report)?;
     downstream(work, BTreeSet::from([path.clone()]), report)

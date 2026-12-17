@@ -409,6 +409,48 @@ pub fn bindings(tree: &PartTree, affected: &BTreeSet<SemanticPath>, report: &mut
     stages.replay(base, report)
 }
 
+pub fn rebind(
+    tree: &PartTree,
+    path: &SemanticPath,
+    index: usize,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let mut work = tree.clone();
+    let recipe = &mut work.parts.get_mut(path).expect("part").recipe;
+    let previous = super::reads(&recipe[index]);
+    recipe.truncate(index);
+    recipe.extend_from_slice(steps);
+    let roots = BTreeSet::from([path.clone()]);
+    for support in super::reads(&steps[0]).iter().filter(|p| !previous.contains(p)) {
+        // A removal can also shift a field whose pivot followed the missing
+        // support. Undo the whole cut except branches still waiting to resume.
+        let mut waiting: BTreeSet<_> = work
+            .parts
+            .iter()
+            .filter(|(p, mesh)| {
+                *p != path
+                    && mesh
+                        .recipe
+                        .iter()
+                        .filter(|s| crate::core::connections::is_link(s))
+                        .flat_map(|s| members::paused(s))
+                        .any(|name| name == support.as_str())
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        let readers = supports::motion(&work, waiting.clone(), None)?;
+        waiting.extend(readers.into_iter().map(|(p, _)| p));
+        for (p, mesh) in &mut work.parts {
+            if !waiting.contains(p) {
+                mesh.recipe
+                    .retain(|s| s.op != crate::recipe::edit::EDIT || s.stash["released"] != support.as_str());
+            }
+        }
+    }
+    bindings(&work, &roots, report)
+}
+
 pub fn release(
     tree: &mut PartTree,
     affected: &BTreeSet<SemanticPath>,

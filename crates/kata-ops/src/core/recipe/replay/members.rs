@@ -127,18 +127,20 @@ pub fn remove(tree: &mut PartTree, removed: &SemanticPath) -> Result<(), Error> 
             }
         }
     }
-    change(tree, removed, |_| true, true)
+    // Pinning a pivot can rewrite the departing owner's own field.
+    // Match the part the caller saved, before that rewrite.
+    change(tree, removed, |_| true, Some(&original.parts[removed]))
 }
 
 pub fn leave(tree: &mut PartTree, removed: &SemanticPath, include: impl Fn(&Step) -> bool) -> Result<(), Error> {
-    change(tree, removed, include, false)
+    change(tree, removed, include, None)
 }
 
 fn change(
     tree: &mut PartTree,
     removed: &SemanticPath,
     include: impl Fn(&Step) -> bool,
-    remember: bool,
+    original: Option<&Mesh>,
 ) -> Result<(), Error> {
     let groups = tree.parts[removed].recipe.clone();
     for member in groups.iter().filter(|s| grouped(s) && include(s)) {
@@ -153,8 +155,8 @@ fn change(
             continue;
         };
         let mut root = owner.as_ref().clone();
-        if remember {
-            returning::remember(&mut root, removed, &tree.parts[removed]);
+        if let Some(mesh) = original {
+            returning::remember(&mut root, removed, mesh);
         }
         let mut remaining = shrink(&mut root, removed)?;
         for p in remaining.clone() {
@@ -224,6 +226,20 @@ fn write_group(
     Ok(())
 }
 
+pub(super) fn paused(step: &Step) -> impl Iterator<Item = &str> {
+    let paused = step.params["connections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["paused"] == true)
+        .filter_map(|row| row["support"].as_str());
+    let held = step.stash["held"]
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.keys().map(String::as_str));
+    paused.chain(held)
+}
+
 /// Report only known barriers. A live connection can legitimately leave
 /// a part still (for example, at the center of a rotation).
 fn inactive(tree: &PartTree, mesh: &Mesh) -> Vec<Value> {
@@ -236,17 +252,7 @@ fn inactive(tree: &PartTree, mesh: &Mesh) -> Vec<Value> {
         if !step.freeze.is_off() {
             reasons.push(json!({"step":name, "state":"frozen"}));
         }
-        let paused = step.params["connections"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|row| row["paused"] == true)
-            .filter_map(|row| row["support"].as_str());
-        let held = step.stash["held"]
-            .as_object()
-            .into_iter()
-            .flat_map(|o| o.keys().map(String::as_str));
-        for support in paused.chain(held) {
+        for support in paused(step) {
             let present = crate::parse(support).is_ok_and(|p| tree.parts.contains_key(&p));
             let state = if present { "paused" } else { "missing" };
             reasons.push(json!({"step":name,"support":support,"state":state}));
