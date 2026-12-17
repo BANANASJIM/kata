@@ -5,6 +5,7 @@ mod curve;
 mod loft;
 mod nearest;
 mod offset;
+mod panels;
 mod patch;
 mod probes;
 mod rays;
@@ -288,9 +289,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         patch::generator(patch::SWEEP.name),
         patch::generator(patch::COONS.name),
         patch::generator(patch::BLEND.name),
-        crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
-            .start()
-            .reads(|step| crate::recipe::replay::named(step, "/pattern/body")),
+        crate::recipe::replay::Replay {
+            describe: Some(panels::describe),
+            ..crate::recipe::replay::Replay::new(PANELS.name, crate::recipe::replay::call)
+                .start()
+                .reads(|step| crate::recipe::replay::named(step, "/pattern/body"))
+        },
     ],
     ops: &[
         crate::Op::new(strip::STRIP, run_strip),

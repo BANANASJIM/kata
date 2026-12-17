@@ -2,17 +2,19 @@
 mod generator;
 pub(crate) mod shared;
 mod status;
-pub use generator::{local_edits, reapply};
+pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
 pub(crate) use status::{available, missing_input, reason, retention};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step, Ty};
+use kata_model::{Anchor, Freeze, Mesh, PartTree, SemanticPath, Step, Ty};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::picked::Describe;
+use super::{edit, stations};
 use crate::{Error, input, parse, part};
 
 /// What one step made when it ran again.
@@ -68,6 +70,13 @@ pub struct Members {
     pub notes: Value,
 }
 
+/// Add what a generator must hold or measure to the points its freeze names.
+pub type Freezes = fn(&Step, edit::Frozen) -> Result<edit::Frozen, Error>;
+/// Anchors along a named seam of the mesh this step made, at fractions of its length.
+pub type Seams = fn(&Mesh, &Step, &SemanticPath, &[f32]) -> Result<Vec<Anchor>, Error>;
+/// Check a revision against the step before it, and drop what a new freeze replaces.
+pub type Revised = fn(&Step, &mut Step, Option<&Freeze>) -> Result<(), Error>;
+
 type Membership = fn(&PartTree, &SemanticPath, &Step, &Step) -> Result<Members, Error>;
 
 /// Scope of implicit point and polygon IDs when replaying hand edits.
@@ -88,6 +97,13 @@ pub struct Replay {
     pub row_ids: RowIds,
     pub recapture: Option<Recapture>,
     pub parameters: Option<Parameters>,
+    pub charts: Option<stations::Charts>,
+    pub describe: Option<Describe>,
+    pub freezes: Option<Freezes>,
+    pub seams: Option<Seams>,
+    pub revised: Option<Revised>,
+    /// The parameter that marks a skin set by hand, for a step that keeps it through its own edits.
+    pub hand_skin: Option<&'static str>,
     /// The handler applies the partial freeze before measuring the final mesh.
     pub handles_freeze: bool,
     /// Coupled steps that cannot safely keep one member's output explain how to constrain the whole edit.
@@ -118,6 +134,12 @@ impl Replay {
             row_ids: RowIds::Part,
             recapture: None,
             parameters: None,
+            charts: None,
+            describe: None,
+            freezes: None,
+            seams: None,
+            revised: None,
+            hand_skin: None,
             handles_freeze: false,
             freeze_error: None,
             membership: None,
@@ -567,13 +589,13 @@ fn run(
         let state = tree.parts[path].clone();
         let index = state.recipe.len();
         let mut step = step.as_ref().clone();
-        super::edit::remember_identity(&mut step, &state);
+        edit::remember_identity(&mut step, &state);
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
-                if replay.is_none() && step.op != super::edit::BASE {
+                if replay.is_none() && step.op != edit::BASE {
                     report.notes.insert(name.clone(), json!({"blocked": reason(&step)}));
                 }
                 report.kept.push(name.clone());
@@ -647,7 +669,7 @@ fn run(
 pub fn append_step(tree: &PartTree, path: &SemanticPath, step: Step) -> Result<(PartTree, Replayed), Error> {
     let mesh = &tree.parts[path];
     let mut work = tree.clone();
-    super::edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
+    edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
     let mut report = Replayed::default();
     let value = replay(
         &work,
@@ -917,21 +939,13 @@ pub(crate) fn prepare(prior: &Step, changes: &Value, freeze: Option<Freeze>) -> 
     }
     let mut step = prior.clone();
     merge(&mut step.params, changes);
-    if prior.op == super::GARMENT_DRAPE && step.params["local"] != prior.params["local"] {
-        return Err(input(
-            "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",
-        ));
+    if let Some(revised) = of(&prior.op).and_then(|replay| replay.revised) {
+        revised(prior, &mut step, freeze.as_ref())?;
     }
     check_names(prior, changes)?;
     if let Some(freeze) = freeze {
         if freeze.is_off() && available(&step).is_some() && step.op != super::FREEFORM {
             step.output = None;
-        }
-        if step.op == super::GARMENT_DRAPE
-            && let Some(params) = step.params.as_object_mut()
-        {
-            params.remove("local");
-            step.stash = Value::Null;
         }
         step.freeze = freeze;
     }

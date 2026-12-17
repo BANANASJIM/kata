@@ -7,6 +7,7 @@ pub use preview::{PREVIEW, preview};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kata_lib::panels::exterior;
 use kata_model::{Mesh, OpSpec, Param, PartTree, SemanticPath, Ty};
 use kata_view::Render;
 use serde::Serialize;
@@ -188,17 +189,11 @@ fn name_shell_faces<'a>(mesh: &'a Mesh, names: &mut [Vec<&'a str>]) {
     let (Some(lining), Some(rim)) = (mesh.regions.get("lining"), mesh.regions.get("rim")) else {
         return;
     };
-    for (op, params) in mesh.recipe.iter().rev().map(|s| (s.op.as_str(), &s.params)) {
-        if matches!(op, "surface_panels" | "garment_drape")
-            && params["pattern"]["thickness"].as_f64().is_some_and(|d| d > 0.)
-        {
-            let stride = mesh.positions.len() / 2;
-            if stride == 0 {
-                return;
-            }
-            let mut panel = vec![None; stride];
+    for pattern in mesh.recipe.iter().rev().map(|step| &step.params["pattern"]) {
+        if pattern["panels"].is_object() && pattern["thickness"].as_f64().is_some_and(|d| d > 0.) {
+            let mut panel = vec![None; mesh.positions.len() / 2];
             for (id, faces) in &mesh.regions {
-                if params["pattern"]["panels"].get(id).is_none() {
+                if pattern["panels"].get(id).is_none() {
                     continue;
                 }
                 for &f in faces.iter() {
@@ -211,7 +206,7 @@ fn name_shell_faces<'a>(mesh: &'a Mesh, names: &mut [Vec<&'a str>]) {
             }
             for &f in lining.iter().chain(rim.iter()) {
                 let i = f as usize;
-                if let Some(id) = panel[mesh.indices[i][0] as usize % stride] {
+                if let Some(id) = panel[exterior(mesh, mesh.indices[i][0])] {
                     names[i].insert(0, id);
                 }
             }

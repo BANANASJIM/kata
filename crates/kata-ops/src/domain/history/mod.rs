@@ -32,8 +32,8 @@ pub const REVISE: OpSpec = op(
     "Change one step of a part's recipe and replay from it: the part's later steps run again in order, then every \
      part that reads it. A step that cannot run again passes its kept output on. Edit layers find their points by stable ID and move them in each point's local frame; a \
      point that is gone moves with its polygon when that remains, otherwise it stays in the layer as an orphan and \
-     is reported. For garments and hair, impact.transfers and replay.notes[step].transfer identify the panel or lock, \
-     wall, rail segment and normalized stations. On refined panels, new samples inside fully edited edges or quads \
+     is reported. Where the generator samples named grids (sheets among them), impact.transfers and replay.notes[step].transfer \
+     identify the grid, wall, rail segment and normalized stations. On refined grids without rail segments, new samples inside fully edited edges or quads \
      inherit bilinear displacements on that wall. Isolated edits stay on their exact points. Check impact.invalidated for predicted orphans. Local fields \
      replay on matching topology. replay.notes[step].blocked gives recovery instructions for skipped fields, \
      paint or kept outputs without replay. A frozen step passes its kept output on unchanged, and earlier steps it hides are reported \

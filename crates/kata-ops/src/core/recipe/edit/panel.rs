@@ -5,7 +5,7 @@ use glam::DVec3;
 use kata_model::{Mesh, SemanticPath};
 use serde_json::Value;
 
-use super::super::{GARMENT_DRAPE, stations};
+use super::super::stations;
 use crate::{Error, input, typed};
 
 /// The bounding source samples in current grid indices. Consecutive source
@@ -29,10 +29,15 @@ pub(super) fn interpolate(
 ) -> Result<Vec<(u64, DVec3)>, Error> {
     let source: HashMap<SemanticPath, [u16; 2]> = typed("panel_resolution", resolution)?;
     let mut filled = Vec::new();
-    let Some(step) = mesh.recipe.iter().rev().find(|s| s.op == GARMENT_DRAPE) else {
+    let Some(step) = stations::source(&mesh.recipe) else {
         return Ok(filled);
     };
-    for grid in stations::grids(step)?.into_iter().flatten() {
+    let grids = stations::grids(step)?.unwrap_or_default();
+    let ids = stations::ids(step, &grids);
+    let mut end = 0;
+    for grid in &grids {
+        let start = end;
+        end += (usize::from(grid.steps) + 1) * usize::from(grid.columns);
         let Some(&[rows, cols]) = source.get(&grid.name) else {
             continue;
         };
@@ -42,8 +47,7 @@ pub(super) fn interpolate(
         if grid.steps < rows && grid.columns <= cols {
             continue;
         }
-        let ids: Vec<_> = grid.samples().map(|station| station.id()).collect();
-        let id = |r: u16, c: u16| ids[usize::from(r) * usize::from(grid.columns) + usize::from(c)];
+        let id = |r: u16, c: u16| ids[start + usize::from(r) * usize::from(grid.columns) + usize::from(c)];
         for r in 0..=grid.steps {
             let Some(([top, bottom], v)) = bracket(r, rows - 1, grid.steps) else {
                 continue;

@@ -2,6 +2,7 @@
 mod boundary;
 mod fit;
 mod motion;
+mod saved;
 mod shell;
 
 use kata_garment::drape::{Cut, Draft, Fold, Interface, Local, Region};
@@ -10,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 pub use shell::garment_shell;
 
-use crate::recipe::{attached, defaults, garment_pattern, generated, generation_receipt, replay};
+use crate::recipe::{attached, defaults, edit::Frozen, generated, generation_receipt, replay};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Edit, Error, colliders, input, parse, part, typed};
 
@@ -22,7 +23,7 @@ const CHANGES: &[&str] = &[
 ];
 
 pub const DRAPE: OpSpec = op(
-    crate::recipe::GARMENT_DRAPE,
+    "garment_drape",
     "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
      Receipt charts, fit and last_step_m measure the result.",
     &[
@@ -123,7 +124,7 @@ fn build(tree: &PartTree, path: &str, raw: &Value, op: &OpSpec, region: Option<&
         .map_err(input)?;
     if op.name == EDIT.name && draft.body.is_none() && draft.blend.is_none() {
         let before = part(tree, path)?;
-        let saved = garment_pattern(before)?;
+        let saved = saved::pattern(before)?;
         if saved["body"].is_null()
             && saved["blend"].is_null()
             && before.indices == built.mesh.indices
@@ -203,7 +204,7 @@ pub fn drape(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
 pub fn edit(tree: &PartTree, path: &str, raw: &Value) -> Result<Edit, Error> {
     let change: Change = typed("edit", raw)?;
     let mesh = part(tree, path)?;
-    let mut pattern = garment_pattern(mesh)?.clone();
+    let mut pattern = saved::pattern(mesh)?.clone();
     let old: Draft = typed("recipe.pattern", &pattern)?;
     pattern["material"] = json!(mesh.material);
     pattern["layer"] = json!(mesh.layer);
@@ -251,18 +252,31 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         replay::Replay::new(fit::SPEC.name, replay::call)
             .attaches("/fit/body/part")
             .reads(fit::reads),
-        replay::Replay::new(DRAPE.name, boundary::replay)
-            .start()
-            .takes(&["pattern"])
-            .attaches("/pattern/body")
-            .reads(|step| {
-                step.params["pattern"]["contacts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|contact| parse(contact["part"].as_str()?).ok())
-                    .collect()
+        replay::Replay {
+            charts: Some(saved::CHARTS),
+            describe: Some(saved::describe),
+            seams: Some(saved::anchors),
+            // A local solve fixes everything outside its selection.
+            freezes: Some(|step, frozen| {
+                Ok(Frozen {
+                    all: step.params.get("local").is_some(),
+                    ..frozen
+                })
             }),
+            revised: Some(boundary::revised),
+            ..replay::Replay::new(DRAPE.name, boundary::replay)
+                .start()
+                .takes(&["pattern"])
+                .attaches("/pattern/body")
+                .reads(|step| {
+                    step.params["pattern"]["contacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|contact| parse(contact["part"].as_str()?).ok())
+                        .collect()
+                })
+        },
         replay::Replay::new(shell::GARMENT.name, replay::call)
             .start()
             .takes(&["shell"])

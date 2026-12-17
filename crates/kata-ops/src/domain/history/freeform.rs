@@ -2,12 +2,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use kata_lib::panels::{Layout, station::Grid};
 use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::core::connections;
+use crate::recipe::picked::Picked;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
+use crate::recipe::stations::{self, Charts};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, typed};
 
@@ -106,8 +109,37 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     Ok(ran)
 }
 
+/// The grids `sheets` sampled, for a part built with it.
+fn grids(step: &Step) -> Result<Option<Vec<Grid>>, Error> {
+    let charts: Layout = typed("charts", &step.stash["charts"])?;
+    charts
+        .into_iter()
+        .map(|(name, chart)| chart.grid(name))
+        .collect::<Result<_, _>>()
+        .map(Some)
+        .map_err(input)
+}
+
+fn describe(picked: &Picked, step: &Step, _: &mut Value) -> Option<Value> {
+    let mesh = &picked.tree.parts[picked.path];
+    replay::live(mesh)?;
+    let corners = mesh.indices[picked.anchor.face as usize].map(|v| v as usize);
+    let grids = stations::grids(step).ok()??;
+    let (grid, rc) = stations::place(&grids, corners, picked.anchor.barycentric)?;
+    Some(json!({"sheet":grid.name,"grid_rc":rc}))
+}
+
 pub const REPLAY: Replay = Replay {
     row_ids: replay::RowIds::Topology,
+    charts: Some(Charts {
+        basis: |step| {
+            step.stash["charts"]
+                .is_object()
+                .then_some("sheet name, normalized column u and row v")
+        },
+        grids,
+    }),
+    describe: Some(describe),
     ..Replay::new(SPEC.name, replay_sample)
         .start()
         .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default())

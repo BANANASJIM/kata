@@ -10,11 +10,13 @@ use kata_kernel::{
     field::Field,
     spec::{controls, point, resolve},
 };
+use kata_lib::panels::station;
 use kata_model::{Anchor, Mesh, SemanticPath};
 use kata_view::Crossing;
 use serde_json::{Value, json};
 
 use super::{Frame, Index};
+use crate::recipe::{replay, stations};
 use crate::{Error, reshape};
 
 struct Probe {
@@ -135,17 +137,20 @@ impl<'a> Inspector<'a> {
         ranked.into_iter().map(|(_, v)| v).collect()
     }
 
+    /// The controls a group covers, where its grid runs between several.
     pub(super) fn control_span(&self, element: super::Element, faces: &BTreeSet<u32>) -> Option<[usize; 2]> {
         let mesh = &self.frame.tree.parts[element.path];
-        let source = handles::live_layout(mesh)?;
-        let chart = handles::chart(element, &source.params["style"])?;
+        let grids = stations::grids(replay::live(mesh)?.0).ok()??;
         let mut span = [usize::MAX, 0];
         for &face in faces {
             for vertex in mesh.indices[face as usize] {
-                let vertex = vertex as usize;
-                let row = (vertex - chart.origin(vertex)?) / chart.columns;
-                span[0] = span[0].min(row / chart.steps);
-                span[1] = span[1].max(row.div_ceil(chart.steps));
+                let (grid, [row, _]) = station::locate(&grids, vertex as usize)?;
+                if grid.segments.is_none() || !element.regions.contains(&grid.name.as_str()) {
+                    return None;
+                }
+                let steps = usize::from(grid.steps);
+                span[0] = span[0].min(row / steps);
+                span[1] = span[1].max(row.div_ceil(steps));
             }
         }
         Some(span)
@@ -261,7 +266,6 @@ impl<'a> Inspector<'a> {
                 .collect();
             result["review_regions"] = json!(regions);
         }
-        influence::hair_response(tree, path, anchor, &mut result);
         result
     }
 }

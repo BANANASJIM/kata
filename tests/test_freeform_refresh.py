@@ -1,5 +1,6 @@
 """Regressions at the boundary between external samples and the rest of a recipe."""
 
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -219,3 +220,34 @@ def test_supplied_skin_is_not_silently_rebound_on_copy() -> None:
     copy = kata.freeform(a, OTHER, a.part(PART), joint="neck")
     np.testing.assert_array_equal(copy.part(OTHER).joints, a.part(PART).joints)
     assert any("weights" in w for w in copy.receipt.warnings)
+
+
+def ring(n: int) -> kata.Part:
+    """A closed cone: its first row is one point, its last column repeats the first."""
+    angle, v = np.meshgrid(np.arange(n) * 2 * np.pi / n, np.linspace(0, 1, n // 2 + 1))
+    return kata.sheets({"cone": {"rows": np.stack([v * np.sin(angle), -v, v * np.cos(angle)], -1), "closed": True}})
+
+
+@pytest.mark.parametrize("sample", [tile, ring])
+def test_a_stroke_stays_smooth_on_a_denser_sheet(tmp_path: Path, sample: Callable[[int], kata.Part]) -> None:
+    base = kata.freeform(kata.Character(), PART, sample(8))
+    part, lift = base.part(PART), np.array([0, 0.005, 0])
+    first = base.with_part(PART, part.replace(positions=part.positions + lift * 0.4))
+    moved = first.with_part(PART, part.replace(positions=part.positions + lift))
+    assert [step["step"] for step in kata.recipe(moved, PART)["steps"]] == [STEP, "edit#1"]
+    moved.save(tmp_path / "stroke.glb")
+    loaded, _ = kata.load(tmp_path / "stroke.glb")
+    for n in (16, 32, 8):
+        refined = kata.freeform(loaded, PART, sample(n))
+        assert refined.receipt["orphans"] == 0
+        offsets = refined.part(PART).positions - sample(n).positions
+        np.testing.assert_allclose(np.linalg.norm(offsets, axis=1), 0.005, rtol=0.1)
+
+
+def test_a_pick_names_the_sheet_row_and_column() -> None:
+    base = kata.freeform(kata.Character(), PART, tile(4))
+    frame = kata.render(base, kata.frame(base), size=(64, 64))
+    hit = kata.explain(frame, [(32, 32)], behind=0)["hits"][0]["visible"]
+    assert hit["handles"]["sheet"] == "a"
+    u, v = hit["uv"]
+    np.testing.assert_allclose(hit["handles"]["grid_rc"], [v, u * 4], atol=1e-5)

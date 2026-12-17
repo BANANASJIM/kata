@@ -62,3 +62,30 @@ def test_core_reaches_no_domain() -> None:
         source = file.read_text()
         assert "crate::domain" not in source, file
         assert not _named(source) & set(DOMAINS), (str(file.relative_to(OPS)), sorted(_named(source) & set(DOMAINS)))
+
+
+# Hair and garments register what is special about them, so shared code never needs their names.
+# Entries only leave this list.
+NAMED = {
+    "core/annotate.rs": ["spring.hair or extra", "hair.front"],  # roles `annotate` can give
+    "core/contact.rs": ["garment and surface ops", "kata_garment::fit"],  # contact type both domains measure with
+    "core/diff.rs": ["hair.bangs/positions"],  # example path
+    "core/render.rs": ["HAIR_HIGHLIGHT"],  # standard column the shader reads
+    "core/spec.rs": ["hair.bangs.L"],  # example path
+    "domain/view/camera.rs": ["hair.*"],  # example path
+    "domain/view/mod.rs": ["hair.*"],  # example path
+}
+
+
+def test_shared_code_names_no_hair_or_garment() -> None:
+    found = set()
+    for place in ("core", "domain/history", "domain/view"):
+        for file in (OPS / place).rglob("*.rs"):
+            source, name = file.read_text(), str(file.relative_to(OPS))
+            for known in NAMED.get(name, []):
+                assert known in source, f"remove {known} from NAMED[{name}]"
+                source = source.replace(known, "")
+            found |= {
+                (name, line.strip()) for line in source.splitlines() if re.search("hair|garment", line, re.IGNORECASE)
+            }
+    assert not found
