@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::Vec3;
-use kata_lib::panels::{append_rows, face_range, sheet_normals, station};
+use kata_lib::panels::{Chart, append_rows, face_range, sheet_normals, station};
 use kata_lib::strip::Strip;
 use kata_model::{Mesh, Morph, OpSpec, SemanticPath, Ty};
 use serde::Deserialize;
@@ -76,14 +76,8 @@ impl Sheet {
         Ok(())
     }
 
-    fn ids(&self, name: SemanticPath) -> Result<Vec<u64>, String> {
-        let grid = station::Grid {
-            name,
-            wall: station::Wall::Outer,
-            segments: None,
-            steps: u16::try_from(self.rows.len() - 1).map_err(|_| "too many rows")?,
-            columns: u16::try_from(self.rows[0].len()).map_err(|_| "too many columns")?,
-        };
+    fn ids(&self, name: SemanticPath, chart: &Chart) -> Result<Vec<u64>, String> {
+        let grid = chart.grid(name)?;
         let mut seen = HashMap::new();
         Ok(grid
             .samples()
@@ -125,7 +119,7 @@ fn build(grids: BTreeMap<SemanticPath, Sheet>) -> Result<Mesh, String> {
         sheet.prepare().map_err(|e| format!("{name}: {e}"))?;
         let first = strip.indices.len();
         let chart = append_rows(&mut strip, &sheet.rows)?;
-        ids.extend(sheet.ids(name.clone())?);
+        ids.extend(sheet.ids(name.clone(), &chart)?);
         if let Some(uvs) = sheet.uvs {
             strip.uvs.truncate(chart.start);
             strip.uvs.extend(uvs.into_iter().flatten());

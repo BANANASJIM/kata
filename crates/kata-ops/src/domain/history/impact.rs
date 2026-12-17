@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::core::{patch, structure, subdivision};
-use crate::recipe::{GARMENT_DRAPE, HAIR_LAYOUT, edit, fields, replay, stations};
+use crate::recipe::{edit, fields, replay, stations};
 use crate::{Edit, Error, Receipt, input, parse, part, typed};
 
 #[derive(Default, Serialize)]
@@ -227,13 +227,6 @@ impl Impact {
                 };
             } else {
                 match step.op.as_str() {
-                    HAIR_LAYOUT | GARMENT_DRAPE => {
-                        grid = Grid::default();
-                        match stations::grids(step) {
-                            Ok(charts) => grid.charts = charts,
-                            Err(e) => self.conflicts.push(format!("{key}: {e}")),
-                        }
-                    }
                     patch::OFFSET | patch::SHELL => {
                         if let Err(e) = patch::offset(step) {
                             self.conflicts.push(format!("{key}: {e}"));
@@ -252,7 +245,16 @@ impl Impact {
                         self.binding(&key, step, &mut grid);
                         grid = Grid::default();
                     }
-                    _ => grid = Grid::default(),
+                    _ => {
+                        grid = Grid::default();
+                        // The next sample can have any density.
+                        if !crate::recipe::pending::waiting(step) {
+                            match stations::grids(step) {
+                                Ok(charts) => grid.charts = charts,
+                                Err(e) => self.conflicts.push(format!("{key}: {e}")),
+                            }
+                        }
+                    }
                 }
             }
             let previous = mesh.recipe.get(index + 1).map_or(Some(mesh), |s| s.before.as_deref());
@@ -289,7 +291,7 @@ impl Impact {
             .filter(|key| self.transfers.contains_key(*key))
         {
             receipt.warnings.push(format!(
-                "{key}: material stations unresolved, use dry_run='exact' to check orphans"
+                "{key}: material stations unresolved until the generator runs. dry_run='exact' or the next freeform sample reports orphans"
             ));
         }
         for (step, ids) in &self.invalidated {

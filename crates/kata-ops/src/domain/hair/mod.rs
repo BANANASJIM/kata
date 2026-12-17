@@ -1,5 +1,6 @@
 //! Named sheets retain a replayable layout even after a batch of edits.
 mod cards;
+mod handles;
 pub mod review;
 
 pub use cards::hair_cards;
@@ -13,7 +14,7 @@ use crate::typed;
 use crate::{Edit, Error, PartTree, Receipt, input, parse, part};
 
 pub const LAYOUT: OpSpec = op(
-    crate::recipe::HAIR_LAYOUT,
+    "hair_layout",
     "Loft editable two-rail locks into one hair sheet with one region and UV island per ID. \
      Optionally start with masses or a fan. The recipe step stores the expanded controls.",
     &[
@@ -225,13 +226,20 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     name: "hair",
     summary: "editable hair sheets and hair cards",
     replays: &[
-        crate::recipe::replay::Replay::new(crate::recipe::HAIR_LAYOUT, crate::recipe::replay::call)
-            .start()
-            .takes(&["style"]),
-        crate::recipe::replay::Replay::new(cards::HAIR.name, crate::recipe::replay::call)
-            .start()
-            .takes(&["group"])
-            .reads(|step| crate::recipe::replay::named(step, "/group/surface/part")),
+        replay::Replay {
+            charts: Some(handles::CHARTS),
+            describe: Some(handles::describe),
+            freezes: Some(handles::freezes),
+            hand_skin: Some("skin_override"),
+            ..replay::Replay::new(LAYOUT.name, replay::call).start().takes(&["style"])
+        },
+        replay::Replay {
+            describe: Some(|picked, step, _| Some(handles::card(picked, step))),
+            ..replay::Replay::new(cards::HAIR.name, replay::call)
+                .start()
+                .takes(&["group"])
+                .reads(|step| replay::named(step, "/group/surface/part"))
+        },
     ],
     ops: &[
         crate::Op::new(cards::HAIR, run_cards),

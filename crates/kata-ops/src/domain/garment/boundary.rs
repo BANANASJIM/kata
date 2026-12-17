@@ -60,6 +60,21 @@ pub(super) fn saved(step: &Step) -> Result<Option<Region<'_>>, Error> {
     }))
 }
 
+pub(super) fn revised(prior: &Step, step: &mut Step, freeze: Option<&Freeze>) -> Result<(), Error> {
+    if step.params["local"] != prior.params["local"] {
+        return Err(input(
+            "Use kata.garment_edit(character, path, {'local': selector}) to choose a new boundary or revise(..., freeze=False) to release it",
+        ));
+    }
+    if freeze.is_some()
+        && let Some(params) = step.params.as_object_mut()
+    {
+        params.remove("local");
+        step.stash = serde_json::Value::Null;
+    }
+    Ok(())
+}
+
 pub(super) fn replay(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<replay::Ran, Error> {
     let Some(region) = saved(step)? else {
         return replay::call(tree, path, step);

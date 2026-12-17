@@ -27,6 +27,21 @@ pub struct Grid {
     pub columns: u16,
 }
 
+/// The grid holding a vertex and its row and column there, in a mesh that lists its samples in this order.
+#[must_use]
+pub fn locate(grids: &[Grid], vertex: usize) -> Option<(&Grid, [usize; 2])> {
+    let mut index = vertex;
+    for grid in grids {
+        let columns = usize::from(grid.columns);
+        let count = (grid.segments.unwrap_or(1) * usize::from(grid.steps) + 1) * columns;
+        if index < count {
+            return Some((grid, [index / columns, index % columns]));
+        }
+        index -= count;
+    }
+    None
+}
+
 impl Grid {
     /// A rail joint belongs to the next segment, except at the tip.
     pub fn samples(&self) -> impl Iterator<Item = Station> {

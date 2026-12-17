@@ -2,12 +2,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use kata_lib::panels::{Layout, station::Grid};
 use kata_model::{EDIT_TY, Field, Mesh, MorphBind, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::core::connections;
+use crate::recipe::edit;
+use crate::recipe::picked::Picked;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
+use crate::recipe::stations::{self, Charts};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, insert_part, parse, part, typed};
 
@@ -106,8 +110,37 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     Ok(ran)
 }
 
+/// The grids `sheets` sampled, for a part built with it.
+fn grids(step: &Step) -> Result<Option<Vec<Grid>>, Error> {
+    let charts: Layout = typed("charts", &step.stash["charts"])?;
+    charts
+        .into_iter()
+        .map(|(name, chart)| chart.grid(name))
+        .collect::<Result<_, _>>()
+        .map(Some)
+        .map_err(input)
+}
+
+fn describe(picked: &Picked, step: &Step, _: &mut Value) -> Option<Value> {
+    let mesh = &picked.tree.parts[picked.path];
+    replay::live(mesh)?;
+    let grids = stations::grids(step).ok()??;
+    let corners = stations::corners(step, &grids, mesh, picked.anchor.face)?;
+    let (grid, rc) = stations::place(&grids, corners, picked.anchor.barycentric)?;
+    Some(json!({"sheet":grid.name,"grid_rc":rc}))
+}
+
 pub const REPLAY: Replay = Replay {
     row_ids: replay::RowIds::Topology,
+    charts: Some(Charts {
+        basis: |step| {
+            step.stash["charts"]
+                .is_object()
+                .then_some("sheet name, normalized column u and row v")
+        },
+        grids,
+    }),
+    describe: Some(describe),
     ..Replay::new(SPEC.name, replay_sample)
         .start()
         .reads(|step| serde_json::from_value(step.params["reads"].clone()).unwrap_or_default())
@@ -210,8 +243,11 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     mesh.recipe.push(Arc::new(step));
     let mut value = insert_part(tree.clone(), path.clone(), mesh)?;
     let mut replaced_placement = false;
-    if let Some(old) = prior {
+    if let (Some(old), Some(previous)) = (prior, previous) {
         let mut tail = old.recipe[1..].to_vec();
+        for step in &mut tail {
+            edit::learn_stations(Arc::make_mut(step), previous)?;
+        }
         replaced_placement = !source.reads.is_empty() && connections::clear_detached_placement(&mut tail)?;
         value = replay::extend(value, &path, &tail, &mut report)?;
     }
