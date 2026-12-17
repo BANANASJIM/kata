@@ -1017,20 +1017,23 @@ kata face compare base.glb --reference=marks.json --image=reference.png --png=co
 
 To start from a complete example, run `pixi run python -m examples.eyes eyes.glb`. The [script](examples/eyes.py) builds the stock head with the socket and optics groups. Edit the opening, pigment and strokes independently in [the design](examples/eyes.json). Each stroke is a separate `layer_bind` strip. Its rows give a fraction along the lid landmarks from nose to temple and three offsets in millimetres (out, up, forward). The strips follow revisions to the rim. The strokes in `blink_strokes` also turn by `blink_degrees` at the middle of the lid, tapering to zero at the corners. Delete a stroke, add another or replace it with your own geometry.
 
-The example opts into `design["anatomy"]`. The lids ride a parabolic surface while the iris moves in front of a separate white cup. Use the example design as the `prior` for `eye_fit` to keep this construction when tracing another eye. On a built head, revise the shared design with e.g. `head = kata.eye_rig(head, design={"anatomy": {"iris_slope": [0.1, 0]}})`.
+**Shape.** Use the example's whole `design` as the `prior` for `eye_fit`. With `anatomy.cap` enabled, the two corners place a curved front surface. The white is a convex patch tucked under the lids. The iris, pupil and cornea rotate together on slightly larger radii. Only the front patches are meshed. Explicit rim depths and bound curves still take precedence at rest.
 
-| Value | Effect in the example |
+| Value | Effect in the example, in opening widths |
 | --- | --- |
-| `anatomy.lid_radius` | Radius of curvature at the centre in opening widths. A larger radius flattens the arc. Explicit rim depths take precedence at rest. |
-| `sclera_depth` | Distance back from the fitted rim plane to the centre of the white in opening widths. Its edge stays attached to the lid. |
-| `anatomy.iris_slope` | Change in forward depth per unit outward and upward. A negative first value sets the temple edge farther back. This tilts the iris, pupil, cornea and glints together and preserves the front drawing. |
-| `anatomy.pivot` | Eye joint position in opening widths (out, up, forward) from the opening box centre projected along Z onto the fitted rim plane. Place it behind the iris. |
+| `anatomy.lid_radius` | Radius through the corners. Increase it for a flatter profile. |
+| `socket_depth` | Move the whole assembly back, including the skin rim. |
+| `sclera_depth`, `iris_depth` | Setbacks measured inward along the support radius. Leave room between the white and iris for `iris_recess` and `concavity`. |
+| `anatomy.iris_slope` | Extra forward depth per unit outward and upward across the optics. A negative first value tips the temple edge back while preserving the front drawing. |
+| `anatomy.pivot` | Optional eye joint position (out, up, forward) from the opening box centre projected along Z onto the fitted rim plane. Omit or reset to `None` to turn about the centre of curvature. |
 
-The front iris disk uses UV centre (0.5, 0.5) and radius 0.48. U runs to picture right on both eyes and V runs down. Leave the padding light. The example uses one image for both eyes. Swap it after reloading with `head = head.with_image("iris", Path("new.png").read_bytes(), "image/png")`. The separate pupil and highlights stay in place. Use `eye_gaze` to combine a blink and a vertical turn so lid tracking fades as the eyes close.
+Try `head = kata.eye_rig(head, design={"anatomy": {"iris_slope": [0.02, 0]}})`. Check both corners from above, below and in profile with the ink and iris hidden. The exposed white should curve forward between the lids. Keep the upper and lower stroke ends together in all three coordinates. Then check `eye_gaze` at full turns and through a blink. For skin breakthrough, adjust `socket_depth` first. A deep white alone can leave a trench inside the lid. Large changes to tilt, pivot or a traced profile can break clearance.
 
-After changing the eye shape, check both eyes from the front and at an angle while looking in each direction and blinking. If the iris pokes through the skin, increase `iris_depth` or bring the pivot closer to the iris to shorten its travel. Check that the white still clears the iris. With `anatomy`, `ball_depth` controls optical curvature and `iris_slope` replaces `iris_wrap`.
+**Paint.** Ordinary glTF viewers get the white shading, iris pattern and main catchlights through base colour textures. Both eyes use the same iris UV centre (0.5, 0.5) and radius 0.48. U goes right and V down. Keep the padding light. Replace the paint with `head = head.with_image("iris", Path("new.png").read_bytes(), "image/png")`. The pupil remains a separate mesh. For independent glint geometry, clear `iris.catchlights` in the example and supply `design.glints`.
 
-Designs without `anatomy` keep the original moving iris–sclera seam. There, `ball_depth` also sets pivot depth as a fraction of eye centre spacing. Set `anatomy` to `None` on the shared rig to return to that construction.
+**Shading.** Kata's hybrid shader reads `iris.height` for parallax in the coloured band and `iris.shine` for secondary reflections that follow the light and view. Edit `height`, `shine` and `shading` independently. Set `eye.parallax` to `"none"` and `eye.intensity` to zero to compare with both effects off. The mesh and base colour images stay the same.
+
+Recipes without `anatomy` retain the moving iris–sclera seam. Set `anatomy` to `None` to return to it. Earlier recipes with `anatomy` and no `cap` retain their recessed white, explicit pivot and parabolic lid path.
 
 Start with an upright +Z rest head. Each eye needs an open boundary on `head.face` with vertex landmarks for the inner and outer corners. `kata.eye_layers` generates sclera, iris, pupil, cornea, highlights, lids and lashes. Revising the head or the `eye_rig` design rebuilds them and keeps hand edits.
 

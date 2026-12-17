@@ -13,9 +13,13 @@ from examples.hair import rgb_png
 type Style = dict[str, Any]
 
 
-def pigment(art: Style, radius: float) -> bytes:
-    samples = ((np.arange(art["size"]) + 0.5) / art["size"] - 0.5) / radius
+def chart(size: int, radius: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
+    samples = ((np.arange(size) + 0.5) / size - 0.5) / radius
     x, y = np.meshgrid(samples, samples)
+    return x, y
+
+
+def pigment(art: Style, x: np.ndarray, y: np.ndarray) -> bytes:
     r = np.hypot(x, y)
     stops, *rgb = np.array(art["ramp"]).T
     color = np.stack([np.interp(y - art["bend"] * x**2, stops, c) for c in rgb], axis=-1)
@@ -39,8 +43,55 @@ def pigment(art: Style, radius: float) -> bytes:
     color[r > 1 - art["rim_width"]] = art["rim"]
     for u, v, rx, ry, amount in art["reflections"]:
         glaze((((x - u) / rx) ** 2 + ((y - v) / ry) ** 2 < 1) * amount, light)
+    for u, v, rx, ry in art["catchlights"]:
+        color[((x - u) / rx) ** 2 + ((y - v) / ry) ** 2 < 1] = 255
     color[r > 1] = 255
     return rgb_png(color.clip(0, 255).astype("uint8"))
+
+
+def white(art: Style) -> bytes:
+    x, y = chart(art["size"])
+    rx, ry = art["axes"]
+    radius = (x / rx) ** 2 + (y / ry) ** 2
+    weight = np.clip(art["edge"] * radius - art["top"] * y, 0, 1)
+    center = np.array(art["center"])
+    color = center + weight[..., None] * (np.array(art["shade"]) - center)
+    return rgb_png(color.astype("uint8"))
+
+
+def paint(head: kata.Character, style: Style) -> kata.Character:
+    uv = np.asarray(head.part("eye.iris").uvs)
+    x, y = chart(style["iris"]["size"], float(np.ptp(uv[:, 0])) / 2)
+    head = head.with_image("iris", pigment(style["iris"], x, y), "image/png")
+    head = head.with_image("white", white(style["white"]), "image/png")
+
+    # Only the band of pigment between the pupil and limbus recedes under parallax.
+    band = style["height"]
+    r = (np.hypot(x, y) - band["center"]) / band["width"]
+    height = 1 - np.maximum(0, 1 - r**2) ** 2
+    head = head.with_image(
+        "iris.height", rgb_png(np.repeat((255 * height).astype("uint8")[..., None], 3, axis=2)), "image/png"
+    )
+
+    shine = style["shine"]
+    glow = np.zeros_like(x)
+    for u, v, rx, ry, strength in shine["spots"]:
+        falloff = np.maximum(0, 1 - ((x - u) / rx) ** 2 - ((y - v) / ry) ** 2)
+        glow += strength * falloff ** shine["power"]
+    sparkles = glow[..., None] * shine["color"]
+    head = head.with_image("iris.shine", rgb_png(sparkles.clip(0, 255).astype("uint8")), "image/png")
+
+    for slot, image in (("eyes.sclera", "white"), ("eyes.iris", "iris")):
+        material = head.materials[slot]
+        material["pbrMetallicRoughness"] = {"baseColorTexture": {"image": image}, "metallicFactor": 0}
+        channels = material["toon"]["channels"]
+        for channel, value in style["shading"][slot].items():
+            channels[channel] = {"value": value}
+        if slot == "eyes.iris":
+            channels["iris_height"] = {"texture": {"image": "iris.height"}}
+            channels["eye.highlight"] = {"texture": {"image": "iris.shine"}}
+        head = head.with_material(slot, material)
+    return head
 
 
 def blink(rows: list[Style], degrees: float, side: str) -> Style:
@@ -98,13 +149,7 @@ def build(style: Style) -> kata.Character:
         material["pbrMetallicRoughness"]["baseColorFactor"] = tint
         head = head.with_material(name, material)
 
-    uv = np.asarray(head.part("eye.iris").uvs)
-    radius = float(np.ptp(uv[:, 0])) / 2
-    head = head.with_image("iris", pigment(style["iris"], radius), "image/png")
-    material = head.materials["eyes.iris"]
-    material["pbrMetallicRoughness"] = {"baseColorTexture": {"image": "iris"}, "metallicFactor": 0}
-    head = head.with_material("eyes.iris", material)
-    return draw_ink(head, style)
+    return draw_ink(paint(head, style), style)
 
 
 if __name__ == "__main__":

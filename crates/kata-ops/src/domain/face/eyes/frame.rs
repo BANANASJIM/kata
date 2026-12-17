@@ -1,5 +1,6 @@
 use glam::{DVec2, DVec3};
 
+use super::cap::Cap;
 use super::data::{Data, Design};
 use super::math::lstsq;
 use super::opening::Opening;
@@ -16,6 +17,7 @@ pub(super) struct Eye<'a> {
     skin: Vec<[DVec3; 3]>,
     offset: f64,
     pub slope: DVec2,
+    pub cap: Option<Cap>,
 }
 
 pub(super) fn surface_plane(rim: &[DVec3]) -> (f64, DVec2) {
@@ -43,6 +45,11 @@ impl<'a> Eye<'a> {
             .collect();
         let local_rim: Vec<_> = ring.iter().map(|&p| (p - center) / scale).collect();
         let (offset, slope) = surface_plane(&local_rim);
+        let cap = d
+            .anatomy
+            .as_ref()
+            .filter(|a| a.cap)
+            .map(|a| Cap::through(local_rim[0], local_rim[o.upper.len() - 1], a.lid_radius));
         Self {
             o,
             d,
@@ -53,6 +60,7 @@ impl<'a> Eye<'a> {
             skin,
             offset,
             slope,
+            cap,
         }
     }
 
@@ -111,7 +119,17 @@ impl<'a> Eye<'a> {
         let rim = self.rim();
         let n = rim.len();
         let margin: Vec<_> = rim.iter().map(|&p| self.margin(p)).collect();
-        let (lip, back) = if self.d.anatomy.is_some() {
+        let (lip, back) = if let Some(cap) = self.cap {
+            // A common extrusion reaches under the patch even on the steeper
+            // side and leaves both back edges coincident at full closure.
+            let depth = rim
+                .iter()
+                .zip(&margin)
+                .map(|(p, q)| p.z - cap.front(q.truncate(), self.d.sclera_depth))
+                .fold(0., f64::max);
+            let back = margin.iter().map(|p| *p - DVec3::Z * depth).collect();
+            (margin, back)
+        } else if self.d.anatomy.is_some() {
             let bevel = rim
                 .iter()
                 .zip(&margin)

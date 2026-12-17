@@ -180,7 +180,10 @@ pub(super) struct Follow {
 pub(super) struct Anatomy {
     pub lid_radius: f64,
     pub iris_slope: [f64; 2],
-    pub pivot: [f64; 3],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cap: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -239,8 +242,16 @@ impl Data {
         if let Some(contour) = &design.contour {
             contour.validate()?;
         }
-        if design.anatomy.as_ref().is_some_and(|a| a.lid_radius <= 0.) {
-            return Err(input("anatomy.lid_radius must be positive"));
+        if let Some(a) = &design.anatomy {
+            if a.lid_radius <= 0. {
+                return Err(input("anatomy.lid_radius must be positive"));
+            }
+            if !a.cap && a.pivot.is_none() {
+                return Err(input("supply anatomy.pivot for a recessed socket"));
+            }
+            if a.cap && design.sclera_depth.max(design.iris_depth) >= a.lid_radius {
+                return Err(input("sclera_depth and iris_depth must fit within anatomy.lid_radius"));
+            }
         }
         if design.toe_out.abs() >= 90. {
             return Err(input("toe_out must be between -90 and 90 degrees"));

@@ -20,8 +20,11 @@ impl Eye<'_> {
     }
 
     pub fn pivot(&self) -> DVec3 {
-        if let Some(a) = &self.d.anatomy {
-            return DVec3::from(a.pivot) + DVec3::Z * self.surface(DVec2::ZERO);
+        if let Some(p) = self.d.anatomy.as_ref().and_then(|a| a.pivot) {
+            return DVec3::from(p) + DVec3::Z * self.surface(DVec2::ZERO);
+        }
+        if let Some(cap) = self.cap {
+            return cap.center;
         }
         let at = self.at();
         let z = self.surface(at) - self.d.ball_depth * self.o.spacing / self.o.width;
@@ -56,13 +59,22 @@ impl Eye<'_> {
             || offset.dot(self.slope) * d.iris_wrap,
             |a| offset.dot(a.iris_slope.into()),
         );
-        (self.at() + offset).extend(self.surface(self.at()) - d.iris_depth + tilt - self.sag(offset))
+        let xy = self.at() + offset;
+        let z = self.cap.map_or_else(
+            || self.surface(self.at()) - d.iris_depth + tilt - self.sag(offset),
+            |cap| cap.front(xy, d.iris_depth) + tilt,
+        );
+        xy.extend(z)
     }
 
     fn iris(&self, p: DVec2) -> DVec3 {
         let offset = p * self.axes() * DVec2::new(self.o.sign, 1.);
         let mut point = self.globe(offset);
-        let sag = self.sag(DVec2::Y * self.axes().max_element());
+        let sag = if self.cap.is_some() {
+            0.
+        } else {
+            self.sag(DVec2::Y * self.axes().max_element())
+        };
         let bowl = 1. - p.length_squared();
         point.z -= (sag + self.d.iris_recess + self.d.concavity * bowl) * bowl;
         point
@@ -89,10 +101,16 @@ impl Eye<'_> {
                 }
                 ("cornea", _) => self.cornea(p),
                 ("pupil", _) => {
+                    // Meet the curved iris at the outline, including in grazing views.
+                    let lift = if self.cap.is_some() {
+                        1. - p.length_squared()
+                    } else {
+                        1.
+                    };
                     self.iris(
                         DVec2::new(p.x * (1. + d.pupil_taper * p.y.min(0.)), p.y)
                             * DVec2::new(d.pupil_width / d.iris_width, d.pupil_height / d.iris_height),
-                    ) + DVec3::Z * s.lift[role]
+                    ) + DVec3::Z * (s.lift[role] * lift)
                 }
                 _ => self.iris(p),
             })
@@ -108,6 +126,9 @@ impl Eye<'_> {
     }
 
     pub fn sclera(&self) -> Patch {
+        if let Some(cap) = self.cap {
+            return self.white(cap);
+        }
         if self.d.anatomy.is_some() {
             return self.cup();
         }

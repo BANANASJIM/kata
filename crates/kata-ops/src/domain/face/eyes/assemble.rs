@@ -144,6 +144,15 @@ pub(super) fn part(face: &Mesh, role: &str, moving: bool, eyes: &[Layer<'_>], ma
             indices.extend(patch.triangles.iter().map(|t| t.map(|v| v + base)));
             rows.skin[start..positions.len()].fill(vec![(*joint, 1.)]);
             source.follow(patch, start, &mut rows, lash.as_ref());
+            if role == "lid" && eye.cap.is_some() {
+                let inset = 1. - eye.d.lid_inset as f32;
+                for delta in rows.offsets.values_mut() {
+                    for [x, y, _] in &mut delta[start + patch.xyz.len() / 3..positions.len()] {
+                        *x *= inset;
+                        *y *= inset;
+                    }
+                }
+            }
         }
         let region: Column<u32> = (first..count(indices.len())?).collect();
         regions.insert(format!("eye.{side}.{role}"), region);

@@ -23,8 +23,9 @@ impl Anatomy {
         xy.length_squared() / (2. * self.lid_radius)
     }
 
-    fn vertical(&self, p: DVec3, dy: f64) -> DVec3 {
-        let dz = self.sag(p.truncate()) - self.sag((p + DVec3::Y * dy).truncate());
+    fn vertical(&self, cap: Option<super::cap::Cap>, p: DVec3, dy: f64) -> DVec3 {
+        let height = |xy| cap.map_or_else(|| -self.sag(xy), |c| c.front(xy, 0.));
+        let dz = height((p + DVec3::Y * dy).truncate()) - height(p.truncate());
         DVec3::new(0., dy, dz)
     }
 }
@@ -88,16 +89,14 @@ impl Eye<'_> {
                 let p = self.xyz[v];
                 let q: DVec3 = other.iter().zip(row).map(|(&id, w)| self.xyz[id] * w).sum();
                 let taper = (std::f64::consts::PI * t).sin();
-                let mut close = if upper {
-                    p.lerp(q, motion.closure)
-                } else {
-                    q.lerp(p, motion.closure)
-                };
+                let (top, bottom) = if upper { (p, q) } else { (q, p) };
+                let mut close = top.lerp(bottom, motion.closure);
                 let sweep = |p: DVec3, y: f64| {
                     ((p.y - pivot.y).powi(2) - (y - pivot.y).powi(2)) * self.d.ball_flatten / (2. * (p.z - pivot.z))
                 };
-                let top = if upper { p } else { q };
-                if let Some(a) = &self.d.anatomy {
+                if let Some(cap) = self.cap {
+                    close.z += cap.rise(top, bottom, motion.closure);
+                } else if let Some(a) = &self.d.anatomy {
                     // On a parabolic cap, the height above the chord depends only on its span.
                     close.z += a.sag((q - p).truncate()) * motion.closure * (1. - motion.closure);
                 } else {
@@ -115,8 +114,10 @@ impl Eye<'_> {
                 if let Some(a) = &self.d.anatomy {
                     // eye_gaze weights this correction by 4b(1-b), peaking at half closure.
                     let mid = p.lerp(close, 0.5);
-                    let rise = a.sag((mid - p).truncate());
-                    add("eye.blink_arc", a.vertical(mid, arc) + DVec3::Z * rise);
+                    let rise = self
+                        .cap
+                        .map_or_else(|| a.sag((mid - p).truncate()), |c| c.rise(p, close, 0.5));
+                    add("eye.blink_arc", a.vertical(self.cap, mid, arc) + DVec3::Z * rise);
                 } else if upper {
                     add("eye.blink_arc", DVec3::Y * arc);
                 }
@@ -124,7 +125,10 @@ impl Eye<'_> {
                     let lift = self.d.lower_lift * height;
                     add(
                         "eye.lower_lift",
-                        self.d.anatomy.as_ref().map_or(DVec3::Y * lift, |a| a.vertical(p, lift)),
+                        self.d
+                            .anatomy
+                            .as_ref()
+                            .map_or(DVec3::Y * lift, |a| a.vertical(self.cap, p, lift)),
                     );
                 }
                 for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
@@ -134,7 +138,7 @@ impl Eye<'_> {
                             let dy = (p.z - pivot.z) * angle.sin() + (p.y - pivot.y) * (angle.cos() - 1.);
                             DVec3::new(0., dy, sweep(p, p.y + dy))
                         },
-                        |a| a.vertical(p, angle.sin()),
+                        |a| a.vertical(self.cap, p, angle.sin()),
                     );
                     add(name, delta);
                 }
@@ -187,6 +191,7 @@ pub(super) fn fit(
     }
     for (o, field) in super::opening::openings(mesh)?.iter().zip(&fields) {
         let eye = Eye::new(&positions, &[], o, d, data);
+        eye.check_cap()?;
         if !eye.valid_pivot() {
             return Err(crate::input(if d.anatomy.is_some() {
                 "anatomy.pivot must be behind the iris"
@@ -220,6 +225,10 @@ pub(super) fn yaw_controls(side: &str) -> [String; 2] {
 }
 
 fn turn(mesh: &mut Mesh, eye: &Eye<'_>, side: usize) {
+    // Concentric artwork clears the white by rotation alone.
+    if eye.cap.is_some() {
+        return;
+    }
     let n = mesh.positions.len();
     let range = side * n / 2..(side + 1) * n / 2;
     let mut delta = vec![DVec3::ZERO; n];

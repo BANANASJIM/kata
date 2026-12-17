@@ -10,6 +10,7 @@
 mod assemble;
 mod ball;
 mod binding;
+mod cap;
 mod data;
 mod fit;
 mod frame;
@@ -53,7 +54,9 @@ const DESIGN: kata_model::Param = param(
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
     Optional anatomy sets lid_radius, iris_slope [dz/out, dz/up] and pivot [out, up, forward] about the \
-    opening center on the fitted rim plane. The sclera then sits sclera_depth behind that plane.",
+    opening center on the fitted rim plane. With anatomy.cap the white and optics sit on nested front \
+    patches, sclera_depth and iris_depth are radial setbacks, iris_slope adds tilt and pivot defaults \
+    to the center of curvature.",
 )
 .of(Ty::Object("EyeDesign"))
 .defaults(design_defaults)
@@ -234,6 +237,9 @@ fn generate(tree: &PartTree, request: &Request) -> Result<(PartTree, Value, Repl
         .iter()
         .map(|o| frame::Eye::new(&positions, &face.indices, o, &design, &data))
         .collect();
+    for eye in &frames {
+        eye.check_cap()?;
+    }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
     let resolved = json!({
