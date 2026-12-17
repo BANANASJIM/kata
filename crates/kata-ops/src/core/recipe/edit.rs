@@ -59,8 +59,11 @@ impl Identity {
             faces: mesh.face_ids.is_some(),
         }
     }
+    fn same(&self, mesh: &Mesh) -> bool {
+        self.topology == super::fields::topology(mesh)
+    }
     fn matching(&self, mesh: &Mesh) -> (bool, bool) {
-        let same = self.topology == super::fields::topology(mesh);
+        let same = self.same(mesh);
         (
             same || (self.points && mesh.point_ids.is_some()),
             same || (self.faces && mesh.face_ids.is_some()),
@@ -85,6 +88,21 @@ pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
     {
         step.stash["identity"] = json!(Identity::of(before));
     }
+}
+
+/// Layers saved before their generator recorded stations learn them from the sample they were made on.
+pub fn learn_stations(step: &mut Step, source: &Step) -> Result<(), Error> {
+    let Some(sample) = source.output.as_deref().filter(|_| step.op == EDIT) else {
+        return Ok(());
+    };
+    let layer = Layer::deserialize(&step.stash).map_err(input)?;
+    if layer.transfer.is_null() && layer.identity.is_some_and(|identity| identity.same(sample)) {
+        let transfer = super::stations::basis(source, &layer.ids);
+        if !transfer.is_null() {
+            step.stash["transfer"] = transfer;
+        }
+    }
+    Ok(())
 }
 
 type Frame = [DVec3; 3];
@@ -113,10 +131,7 @@ fn frame(normal: DVec3, toward: DVec3) -> Frame {
 
 /// Orient the area-weighted normal by material direction on a chart, otherwise by the lowest-ID neighbor.
 fn frames(mesh: &Mesh, steps: &[Arc<Step>]) -> Result<HashMap<u64, Frame>, Error> {
-    let chart = steps.iter().any(|s| {
-        matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE)
-            || (s.op == super::FREEFORM && s.stash["charts"].is_object())
-    });
+    let chart = super::stations::source(steps).is_some();
     let keys = mesh.point_keys();
     let mut normals: HashMap<u64, DVec3> = HashMap::new();
     let mut nearest: HashMap<u64, (u64, DVec3)> = HashMap::new();
@@ -235,11 +250,7 @@ pub(crate) fn layer_stash(before: &Mesh, after: &Mesh, steps: &[Arc<Step>]) -> O
         layer.triangles.push(triangle);
         layer.barycentric.push(weights);
     }
-    if let Some(source) = steps
-        .iter()
-        .rev()
-        .find(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE))
-    {
+    if let Some(source) = super::stations::source(steps) {
         layer.transfer = super::stations::basis(source, &layer.ids);
     }
     Some(serde_json::to_value(layer).expect("layers serialize"))
@@ -320,12 +331,10 @@ pub fn record(old: &Mesh, mesh: &mut Mesh, changed: &[&str]) {
     let before = if points
         && let Some(top) = old.top().filter(|step| step.op == EDIT && step.freeze.is_off())
         && let Some(under) = &top.before
-        && top.stash.get("transfer").is_none()
-        && top
-            .stash
-            .get("identity")
-            .is_none_or(|basis| basis["topology"] == super::fields::topology(old))
-    {
+        && top.stash.get("identity").map_or_else(
+            || top.stash.get("transfer").is_none(),
+            |basis| basis["topology"] == super::fields::topology(old),
+        ) {
         steps.pop();
         under.as_ref().clone()
     } else {
@@ -400,22 +409,33 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         }
         transported.push(json!({"id": id, "to": to}));
     }
+    let sampled = super::stations::source(&mesh.recipe).is_some();
     let mut notes = json!({"applied": applied.len(), "transported": transported, "orphans": orphans});
     if let Some(resolution) = layer.transfer.get("panel_resolution") {
-        let inferred = panel::interpolate(&mesh, resolution, &applied)?;
+        let (inferred, missed) = panel::interpolate(&mesh, resolution, &applied, &rows)?;
         let direct = applied.len();
-        applied.extend(inferred.into_iter().filter(|(id, _)| rows.contains_key(id)));
+        for (id, offset) in inferred.into_iter().filter(|(id, _)| rows.contains_key(id)) {
+            applied.entry(id).or_insert(offset);
+        }
         notes["interpolation"] = json!({"method":"bilinear", "count":applied.len() - direct});
+        if missed {
+            notes["unfilled"] = json!(
+                "Some points between edited ones stayed in place. The part no longer has the sheet samples around them. Repeat the stroke at this density, or keep the point IDs and separate borders that sheets gives"
+            );
+        }
+    } else if sampled
+        && let Some(identity) = &layer.identity
+        && !identity.same(&mesh)
+    {
+        notes["unfilled"] = json!(
+            "Points added between edited ones stayed in place. This stroke was saved without the density of its sheet. Repeat it at this density"
+        );
     }
     for (id, offset) in applied.into_iter().chain(moved) {
         for &row in &rows[&id] {
             positions[row] = (dvec(positions[row]) + offset).as_vec3().to_array();
         }
     }
-    let sampled = mesh
-        .recipe
-        .iter()
-        .any(|s| matches!(s.op.as_str(), super::HAIR_LAYOUT | super::GARMENT_DRAPE));
     if let Some(transfer) = super::stations::transfer(step, sampled) {
         notes["transfer"] = transfer;
     }
@@ -457,24 +477,29 @@ pub(crate) fn frozen_ids(output: &Mesh, freeze: &Freeze) -> Result<BTreeSet<u64>
     })
 }
 
-pub fn selection(output: &Mesh, step: &Step) -> Result<BTreeSet<u64>, Error> {
-    let mut ids = frozen_ids(output, &step.freeze)?;
-    // At a collapsed tip, some rail samples have no incident face in the region.
-    if step.op == super::HAIR_LAYOUT
-        && let Freeze::Region { region } = &step.freeze
-    {
-        let grids = super::stations::grids(step)?.expect("hair grids");
-        let mut lock = grids.iter().filter(|grid| grid.name.as_str() == region).peekable();
-        if lock.peek().is_none() {
-            return Err(input(format!(
-                "frozen lock {region} is missing. Restore it or use revise(..., freeze=False) before removing it"
-            )));
-        }
-        for grid in lock {
-            ids.extend(grid.samples().map(|s| s.id()));
-        }
+/// What a partly frozen step keeps.
+#[derive(Default)]
+pub struct Frozen {
+    pub ids: BTreeSet<u64>,
+    /// Refuse to run once any of the points is gone.
+    pub all: bool,
+    /// Pairs of points that should meet, measured with the border of the frozen ones.
+    pub joins: Vec<[u64; 2]>,
+}
+
+pub fn frozen(output: &Mesh, step: &Step) -> Result<Frozen, Error> {
+    let frozen = Frozen {
+        ids: frozen_ids(output, &step.freeze)?,
+        ..Frozen::default()
+    };
+    match replay::of(&step.op).and_then(|replay| replay.freezes) {
+        Some(extend) => extend(step, frozen),
+        None => Ok(frozen),
     }
-    Ok(ids)
+}
+
+pub fn selection(output: &Mesh, step: &Step) -> Result<BTreeSet<u64>, Error> {
+    frozen(output, step).map(|frozen| frozen.ids)
 }
 
 /// Puts frozen points back where `output` has them; returns how many and the largest jump at their border.

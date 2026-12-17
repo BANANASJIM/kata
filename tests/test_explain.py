@@ -331,6 +331,14 @@ def test_inverted_panel_and_active_fold_keep_material_coordinates() -> None:
     assert rim["handles"]["panel"] == "skirt"
 
 
+def test_a_shell_over_panels_names_each_panel_once() -> None:
+    vest = kata.surface_panels(sample(), "vest", joined() | {"thickness": 0})
+    lined = kata.surface_shell(vest, "vest", 0.002)
+    frame = kata.render(lined, fit(lined, [180, 0], "vest"), recipe={"only": ["vest"]}, size=(100, 100))
+    groups = kata.explain(frame, behind=0)["groups"]
+    assert ["b", "lining"] in [group["regions"] for group in groups]
+
+
 def test_preview_screen_delta_inverts_joint_rotation_and_preserves_frozen_inputs() -> None:
     base = sample()
     pose = {"name": "turn", "joints": {"head": {"axis": [0, 1, 0], "degrees": 45}}}

@@ -1,7 +1,6 @@
 pub mod blend;
 pub mod drape;
 pub mod fit;
-pub mod seat;
 
 use blend::{Blend, Sample};
 use glam::Vec3;

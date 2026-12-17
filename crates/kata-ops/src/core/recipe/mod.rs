@@ -5,8 +5,10 @@ pub mod fields;
 pub mod layer;
 pub mod paint;
 pub(crate) mod pending;
+pub mod picked;
 pub mod replay;
 pub mod sculpt;
+mod seat;
 pub mod stations;
 
 use std::sync::Arc;
@@ -15,7 +17,6 @@ use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Source, Step}
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::input;
 use crate::receipt::Receipt;
 use crate::{Error, insert_part, part};
 
@@ -26,8 +27,6 @@ pub const DEFORM: &str = "deform";
 pub const SCULPT: &str = "sculpt";
 pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
-pub const GARMENT_DRAPE: &str = "garment_drape";
-pub const HAIR_LAYOUT: &str = "hair_layout";
 pub const SHEETS: &str = "sheets";
 pub const FREEFORM: &str = "freeform";
 pub const AGENT: &str = "agent";
@@ -37,16 +36,6 @@ pub const CORE: &[replay::Replay] = &[
     replay::Replay::new(edit::EDIT, edit::run).takes(&["normals"]),
     replay::Replay::new(fields::FIELDS, fields::run).takes(&["changed"]),
 ];
-
-/// The pattern a draped garment part was made from, through any later steps.
-pub fn garment_pattern(mesh: &Mesh) -> Result<&Value, Error> {
-    if mesh.recipe.is_empty() {
-        return Err(input("give a garment_drape part"));
-    }
-    mesh.params(GARMENT_DRAPE)
-        .map(|params| &params["pattern"])
-        .ok_or_else(|| input("give a garment_drape part with its saved pattern"))
-}
 
 #[must_use]
 pub fn attached(mut tree: PartTree, path: &SemanticPath, surface: Option<&SemanticPath>) -> PartTree {
@@ -122,16 +111,15 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     {
         return;
     }
-    // Hair controls address chart vertices independently of their skin. Record a
+    // Some controls address vertices independently of their skin. Record a
     // skin override so edits can keep those rows and disclose a sampling change.
-    if let Some(top) = old
-        .top()
-        .filter(|step| step.op == HAIR_LAYOUT && step.params.is_object())
+    if let Some(top) = old.top().filter(|step| step.params.is_object())
+        && let Some(mark) = replay::of(&top.op).and_then(|replay| replay.hand_skin)
         && changed.iter().all(|key| matches!(*key, "joints" | "weights"))
     {
         let mut step = top.clone();
-        step.params["skin_override"] = json!(true);
-        *mesh.recipe.last_mut().expect("hair step") = Arc::new(step);
+        step.params[mark] = json!(true);
+        *mesh.recipe.last_mut().expect("generator step") = Arc::new(step);
         return;
     }
     edit::record(old, mesh, &changed);

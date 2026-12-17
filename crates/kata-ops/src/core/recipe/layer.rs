@@ -12,7 +12,7 @@ use kata_model::{Anchor, DROPPED_WEIGHT, Mesh, MorphBind, PartTree, SemanticPath
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::replay::Ran;
+use super::replay::{Ran, Replay, Seams};
 use super::{attached, generation_receipt, stamp};
 use crate::geometry::{closest_points, strip};
 use crate::{Edit, Error, input, parse, part};
@@ -41,7 +41,7 @@ struct Layer {
     #[serde(skip_serializing_if = "Option::is_none")]
     seam: Option<Seam>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    seat: Option<kata_garment::seat::Seat>,
+    seat: Option<super::seat::Seat>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     keep_skin: bool,
     driver: SemanticPath,
@@ -94,12 +94,14 @@ fn surface(tree: &PartTree, path: &SemanticPath, layer: &mut Layer) -> Result<(M
     let driver = &tree.parts[&layer.driver];
     let mut seat = layer.seat.as_ref();
     if let Some(seam) = &layer.seam {
-        let draft: kata_garment::drape::Draft = crate::typed("driver.pattern", super::garment_pattern(driver)?)?;
+        let (step, _, seams) = sewn(driver).ok_or_else(|| {
+            input(format!(
+                "{} has no named seams. Bind with anchors, or use a sewn driver",
+                layer.driver
+            ))
+        })?;
         let at = seam.at.values("at", mesh.positions.len()).map_err(input)?;
-        layer.anchors = draft
-            .assemble()
-            .and_then(|a| a.anchors(&draft, driver, &seam.id, &at))
-            .map_err(input)?;
+        layer.anchors = seams(driver, step, &seam.id, &at)?;
         if layer.offsets.is_empty()
             && let Some(origin) = seam.origin
         {
@@ -273,13 +275,25 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     Ok(())
 }
 
+// A bound sheet keeps its design, so trim can still name its seams.
+fn sewn(mesh: &Mesh) -> Option<(&Step, &'static Replay, Seams)> {
+    mesh.recipe.iter().rev().find_map(|step| {
+        let replay = super::replay::of(&step.op)?;
+        Some((step.as_ref(), replay, replay.seams?))
+    })
+}
+
 // A surface rebind keeps the rest UVs and their editable paint alongside the material.
 fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
     let mut params = json!({"path":path,"layer":layer});
     if layer.rows.is_empty()
-        && let Ok(pattern) = super::garment_pattern(mesh)
+        && let Some((step, replay, _)) = sewn(mesh)
     {
-        params["on"] = json!({"op":super::GARMENT_DRAPE,"params":{"path":path,"pattern":pattern}});
+        let mut design = json!({"path":path});
+        for &name in replay.takes.unwrap_or_default() {
+            design[name] = step.params[name].clone();
+        }
+        params["on"] = json!({"op":step.op,"params":design});
     }
     if let Some(top) = old.and_then(Mesh::top) {
         for key in ["paint", "paint_slot"] {

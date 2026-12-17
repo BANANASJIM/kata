@@ -213,25 +213,23 @@ const fn panel(rows: Vec<Vec<Point>>, uvs: Vec<[f32; 2]>) -> Panel {
 type Forks = BTreeMap<Id, [Option<usize>; 2]>;
 
 impl Style {
-    /// A fork has two UV islands, so triangle adjacency misses a gap opened by freezing one side.
+    /// Sample pairs along the forks. A fork has two UV islands, so triangle adjacency misses a gap opened by
+    /// freezing one side.
     #[must_use]
-    pub fn fork_gap(&self, mesh: &Mesh) -> f32 {
+    pub fn joins(&self) -> Vec<[u64; 2]> {
         let columns = usize::from(self.columns);
-        let mut start = 0;
-        let mut origins = BTreeMap::new();
-        for (id, lock) in &self.locks {
-            origins.insert(id, start);
-            start += lock.samples(self.steps, columns);
-        }
-        let mut gap = 0.0_f32;
+        let charts: BTreeMap<_, Vec<_>> = self
+            .grids()
+            .filter(|grid| grid.wall == Wall::Outer)
+            .map(|grid| (grid.name.clone(), grid.samples().map(|s| s.id()).collect()))
+            .collect();
+        let mut pairs = Vec::new();
         for (a, b, end) in &self.forks {
             for row in 0..=end * usize::from(self.steps) {
-                let left = mesh.positions[origins[a] + row * columns + columns - 1];
-                let right = mesh.positions[origins[b] + row * columns];
-                gap = gap.max(Vec3::from(left).distance(right.into()));
+                pairs.push([charts[a][row * columns + columns - 1], charts[b][row * columns]]);
             }
         }
-        gap
+        pairs
     }
 
     pub fn edited(&self, batch: &Batch, mesh: &Mesh, skeleton: Option<&Skeleton>) -> Result<(Self, Built), String> {

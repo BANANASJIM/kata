@@ -47,7 +47,7 @@ pub enum Side {
     Bottom,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 pub struct Chart {
     pub start: usize,
     pub rows: usize,
@@ -55,6 +55,17 @@ pub struct Chart {
 }
 
 impl Chart {
+    /// The outer grid sampled evenly over this chart.
+    pub fn grid(&self, name: SemanticPath) -> Result<station::Grid, String> {
+        Ok(station::Grid {
+            name,
+            wall: station::Wall::Outer,
+            segments: None,
+            steps: u16::try_from(self.rows - 1).map_err(|_| "too many rows")?,
+            columns: u16::try_from(self.columns).map_err(|_| "too many columns")?,
+        })
+    }
+
     /// Vertex and rootward/tipward neighbours, with one-sided differences at each end.
     pub fn along(&self) -> impl Iterator<Item = (usize, usize, usize)> {
         let end = self.start + self.rows * self.columns;
@@ -342,6 +353,17 @@ pub fn face_range(start: usize, end: usize) -> Result<Column<u32>, String> {
         .map(u32::try_from)
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())
+}
+
+/// The lining repeats every outer vertex after the last one.
+#[must_use]
+pub fn exterior(mesh: &Mesh, vertex: u32) -> usize {
+    let vertex = vertex as usize;
+    if mesh.regions.contains_key("lining") && mesh.regions.contains_key("rim") {
+        vertex % (mesh.positions.len() / 2).max(1)
+    } else {
+        vertex
+    }
 }
 
 fn thicken(

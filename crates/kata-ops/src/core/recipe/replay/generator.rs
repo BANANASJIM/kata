@@ -1,43 +1,45 @@
 //! Replacing a generator preserves its frozen samples before replaying the local edits above it.
 use std::sync::Arc;
 
+use glam::Vec3;
 use kata_model::{Freeze, Mesh, PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
 
 use super::{Replayed, extend};
-use crate::recipe::{HAIR_LAYOUT, edit};
+use crate::recipe::edit;
 use crate::{Error, Receipt, input};
+
+/// The generator at the bottom of a part while nothing but hand edits follows it.
+#[must_use]
+pub fn live(mesh: &Mesh) -> Option<(&Step, &[Arc<Step>])> {
+    let (first, rest) = mesh.recipe.split_first()?;
+    rest.iter()
+        .all(|s| matches!(s.op.as_str(), edit::EDIT | crate::recipe::fields::FIELDS))
+        .then_some((first, rest))
+}
 
 /// A generator-specific edit must not cache already displaced points and then displace them again.
 #[must_use]
 pub fn local_edits<'a>(mesh: &'a Mesh, generator: &str) -> &'a [Arc<Step>] {
-    let Some((first, rest)) = mesh.recipe.split_first() else {
-        return &[];
-    };
-    if first.op == generator
-        && rest
-            .iter()
-            .all(|s| matches!(s.op.as_str(), edit::EDIT | crate::recipe::fields::FIELDS))
-    {
-        rest
-    } else {
-        &[]
-    }
+    live(mesh)
+        .filter(|(first, _)| first.op == generator)
+        .map_or(&[], |(_, edits)| edits)
 }
 
 pub(super) fn hold(mesh: &mut Mesh, output: &Mesh, step: &Step) -> Result<Value, Error> {
-    let held = edit::selection(output, step)?;
-    let mut seam = edit::hold(mesh, output, &held)?;
-    if seam["held"] != held.len() && (step.op == HAIR_LAYOUT || step.params.get("local").is_some()) {
+    let edit::Frozen { ids, all, joins } = edit::frozen(output, step)?;
+    let mut seam = edit::hold(mesh, output, &ids)?;
+    if all && seam["held"] != ids.len() {
         return Err(input(format!(
             "only {} of {} frozen samples remain. Restore their sampling or use revise(..., freeze=False) before changing topology",
             seam["held"],
-            held.len()
+            ids.len()
         )));
     }
-    if step.op == HAIR_LAYOUT {
-        let style: kata_hair::sheet::Style = crate::typed("style", &step.params["style"])?;
-        let gap = style.fork_gap(mesh);
+    if !joins.is_empty() {
+        let rows = edit::rows_by_id(mesh);
+        let at = |id| Vec3::from(mesh.positions[rows[&id][0]]);
+        let gap = joins.iter().map(|&[a, b]| at(a).distance(at(b))).fold(0., f32::max);
         if seam["seam_m"].as_f64().is_some_and(|jump| f64::from(gap) > jump) {
             seam["seam_m"] = json!(gap);
         }
