@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.test_retired_steps import load_retired_deform
 
 CONFIG: dict[str, Any] = {"supports": ["muscle"], "reach_m": 0.03, "fat_m": 0.004, "details": True}
 PATCH = {"point_id": 10, "fade_m": [0.0, 0.02], "delta_m": 0.002}
@@ -50,8 +51,7 @@ def test_retired_step_under_a_cover_explains_how_to_move_both_parts(tmp_path: Pa
     file = tmp_path / "covered.glb"
     base = kata.deform(sample(), displacements={"skin": np.full_like(XY, 0.0001)})
     kata.body_cover(base, "skin", CONFIG).save(file)
-    file.write_bytes(file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1))
-    old, _ = kata.load(file)
+    old = load_retired_deform(file)
     offset = np.full_like(XY, 0.004)
     with pytest.raises(kata.KataError, match=r"skin:former#1.*deform both together"):
         kata.deform(old, displacements={"muscle": offset})
@@ -92,7 +92,7 @@ def test_binding_does_not_jump_to_a_different_support() -> None:
     assert len(samples) == 1
     assert samples[0]["support"] == "muscle"
     step = kata.recipe(edit, "skin")["steps"][-1]["step"]
-    with pytest.raises(kata.KataError, match="binding"):
+    with pytest.raises(kata.KataError, match=f"skin:{step}: binding"):
         kata.revise(edit, "skin", step, {"settings": {"supports": ["opposite", "muscle"]}})
     changed = edit.with_part("muscle", kata.Part(XY, np.array(TRIS)[:, ::-1], point_ids=[20, 21, 22, 23, 24, 20]))
     params = kata.recipe(edit, "skin")["steps"][-1]["params"]
@@ -138,20 +138,13 @@ def test_binding_twice_is_rejected_even_with_frozen_step_and_hand_edit() -> None
             kata.body_cover(ch, "skin", CONFIG)
 
 
-def test_missing_input_names_the_reader_and_keeps_all_choices_as_data() -> None:
+def test_missing_support_pauses_cover_and_keeps_skin_in_place() -> None:
     covered = kata.body_cover(sample(), "skin", CONFIG)
     ch = covered.value.without_part("muscle")
-    for i in range(40):
-        ch = ch.with_part(f"sample_{i}", covered.part("muscle"))
     step = kata.recipe(ch, "skin")["steps"][-1]["step"]
-    with pytest.raises(kata.KataError) as caught:
-        kata.revise(ch, "skin", step, {})
-    error = caught.value
-    assert (error.code, error.target, error.expected) == ("unknown_part", "muscle", ch.parts())
-    assert f"skin:{step}" in str(error)
-    assert "no part muscle" in str(error)
-    assert "character.parts()" in str(error)
-    assert "sample_39" not in str(error)
-
-    with pytest.raises(kata.KataError, match="muscle"):
-        ch.with_part("muscle", covered.part("muscle")).part("zuscle")
+    revised = kata.revise(ch, "skin", step, {})
+    np.testing.assert_array_equal(revised.part("skin").positions, covered.part("skin").positions)
+    (sites,) = kata.connections(revised, "skin")["coverage"]
+    assert sites["support"] == "muscle"
+    assert sites["paused"]
+    assert any("Held cover sites" in w and "muscle" in w for w in revised.receipt.warnings)

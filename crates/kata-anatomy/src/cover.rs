@@ -37,6 +37,11 @@ pub struct Binding {
     selection: Option<u64>,
     fat_m: f32,
     sites: Vec<Site>,
+    /// Offset from the shared placement input to this cover's capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<BTreeMap<u64, [f32; 3]>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, BTreeMap<u64, [f32; 3]>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -126,7 +131,10 @@ impl Settings {
 
     pub fn bind(&self, mesh: &Mesh, parts: &[&Mesh]) -> Result<Binding, String> {
         let skin = Skin::new(mesh)?;
-        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        let surfaces: Vec<_> = parts.iter().map(|m| Surface::new(m)).collect();
+        for surface in &surfaces {
+            surface.project()?;
+        }
         if self.supports.is_empty()
             || self.supports.len() != surfaces.len()
             || self.supports.iter().collect::<BTreeSet<_>>().len() != surfaces.len()
@@ -154,10 +162,21 @@ impl Settings {
             selection: self.selection(),
             fat_m: self.fat_m,
             sites,
+            held: BTreeMap::new(),
+            origin: Some(BTreeMap::new()),
         })
     }
 
     pub fn solve(&self, mesh: &Mesh, parts: &[&Mesh], binding: &Binding) -> Result<(Vec<[f32; 3]>, Value), String> {
+        self.solve_active(
+            mesh,
+            &parts.iter().copied().map(Some).collect::<Vec<_>>(),
+            binding,
+            true,
+        )
+    }
+
+    fn validate_binding(&self, binding: &Binding) -> Result<(), String> {
         if binding.supports != self.supports
             || binding.reach_m.to_bits() != self.reach_m.to_bits()
             || binding.selection != self.selection()
@@ -167,8 +186,19 @@ impl Settings {
         if !(self.fat_m >= 0. && self.fat_m.is_finite()) {
             return Err("give nonnegative finite fat_m".into());
         }
+        Ok(())
+    }
+
+    pub fn solve_active(
+        &self,
+        mesh: &Mesh,
+        parts: &[Option<&Mesh>],
+        binding: &Binding,
+        measure: bool,
+    ) -> Result<(Vec<[f32; 3]>, Value), String> {
+        self.validate_binding(binding)?;
         let skin = Skin::new(mesh)?;
-        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        let surfaces = parts.iter().map(|m| m.map(Surface::new)).collect::<Vec<_>>();
         let mut fat = vec![self.fat_m; mesh.positions.len()];
         for patch in self.patches.values() {
             skin.patch(patch, &mut fat)?;
@@ -188,6 +218,16 @@ impl Settings {
                 lost.push(site.point_id);
                 continue;
             };
+            let Some(s) = s else {
+                if let Some(d) = binding
+                    .held
+                    .get(&binding.supports[site.support])
+                    .and_then(|m| m.get(&site.point_id))
+                {
+                    delta[i] = Vec3::from(*d);
+                }
+                continue;
+            };
             let Some(motion) = site.motion(s, fat[i].max(0.) - binding.fat_m) else {
                 lost.push(site.point_id);
                 continue;
@@ -201,6 +241,16 @@ impl Settings {
         if self.smooth > 0 {
             skin.smooth(&mut delta, &free, self.smooth);
         }
+        // Smoothing applies to support motion only. The gap already existed
+        // when the cover was bound and must be preserved exactly.
+        if let Some(origin) = &binding.origin {
+            for (site, i, motion) in &mut tracked {
+                if let Some(shift) = origin.get(&site.point_id) {
+                    delta[*i] += Vec3::from(*shift);
+                    *motion += Vec3::from(*shift);
+                }
+            }
+        }
         let positions: Vec<[f32; 3]> = skin
             .twins
             .iter()
@@ -209,19 +259,23 @@ impl Settings {
             .collect();
         let mut samples = Vec::new();
         let mut conflicts = lost.clone();
-        let mut peak = 0_f32;
-        let mut moved = 0;
+        let peak = delta.iter().map(|d| d.length()).fold(0_f32, f32::max);
+        let moved = delta.iter().filter(|&&d| d != Vec3::ZERO).count();
         let mut min_gap: Option<f32> = None;
         let bound = tracked.len();
+        if !measure {
+            return Ok((positions, json!({"moved":moved})));
+        }
         for (site, i, motion) in tracked {
-            let gap = surfaces[site.support].gap(positions[i].into());
+            let gap = surfaces[site.support]
+                .as_ref()
+                .expect("active site")
+                .gap(positions[i].into())?;
             let fixed = !free[i];
             let missed = (motion - delta[i]).length();
             if fat[i] < 0. || gap < fat[i] || (fixed && missed > 0.) {
                 conflicts.push(site.point_id);
             }
-            peak = peak.max(delta[i].length());
-            moved += usize::from(delta[i] != Vec3::ZERO);
             min_gap = Some(min_gap.map_or(gap, |old| old.min(gap)));
             if self.details {
                 samples.push(json!({"point_id":site.point_id,"support":self.supports[site.support],
@@ -230,7 +284,7 @@ impl Settings {
         }
         Ok((
             positions,
-            json!({"bound":bound,"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
+            json!({"bound":bound,"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
         ))
     }
 }

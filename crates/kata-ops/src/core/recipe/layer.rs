@@ -302,8 +302,11 @@ fn saved(mesh: &Mesh) -> Option<&Value> {
 }
 
 pub(crate) fn active(mesh: &Mesh) -> Option<usize> {
-    let at = mesh
-        .recipe
+    active_before(mesh, mesh.recipe.len())
+}
+
+pub(super) fn active_before(mesh: &Mesh, end: usize) -> Option<usize> {
+    let at = mesh.recipe[..end]
         .iter()
         .rposition(|s| !matches!(s.op.as_str(), super::edit::EDIT | super::fields::FIELDS))?;
     (mesh.recipe[at].op == super::LAYER_BIND).then_some(at)

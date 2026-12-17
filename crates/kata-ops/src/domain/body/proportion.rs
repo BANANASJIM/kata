@@ -1,5 +1,5 @@
+mod regroup;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use kata_anatomy::proportion::{Controls, Layout, Solution, solve};
 use kata_model::{EDIT_TY, PartTree, SemanticPath, Step, Ty};
@@ -8,10 +8,7 @@ use serde_json::{Value, json};
 
 use crate::core::connections;
 use crate::receipt::{Readings, Status};
-use crate::recipe::{
-    edit::checkpoint,
-    replay::{self, Members, Ran, Replay, Replayed},
-};
+use crate::recipe::replay::{self, Members, Ran, Replay, Replayed};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
 
@@ -33,7 +30,7 @@ pub const SPEC: kata_model::OpSpec = op(
              in [0, 0.5), mounts: optional map from joint to parent segment name}. A mounted joint \
              follows that segment through a link from its endpoint or another mounted joint. \
              A bone between mounts uses both carried endpoints before any further length scaling. One parent per child. A segment may carry several parts. Use distinct paths \
-             across segments. Keep membership fixed when revising. Use targets_m to pin joints. \
+             across segments. Use regroup=True with the full layout to change membership. Use targets_m to pin joints. \
              Individual steps cannot be frozen.",
         ).of(Ty::Object("ProportionLayout")).unit("m"),
         param(
@@ -49,6 +46,8 @@ pub const SPEC: kata_model::OpSpec = op(
              (right-handed degrees), in addition to any gradual twist. \
              A part-free mount has no independent controls. Remove an override with None in a revise patch.",
         ).of(Ty::Object("ProportionControls")).optional().unit("ratio, m"),
+        param("regroup","Replace the existing layout on its driver. Supply new members in rest coordinates. Departing members keep their current placement as a local edit. Omit controls to retain them.").of(Ty::Bool).keyword().or("False"),
+        connections::PREVIEW,
     ],
     &["<parts>/positions", "<parts>/normals", "<parts>/recipe", "<dependent layers>/*"],
 )
@@ -85,7 +84,7 @@ fn solution(step: &Step) -> Result<Solution, Error> {
     let Settings { layout, controls } = typed("body_proportion", &step.params)?;
     if json!(members(&layout)?) != step.stash {
         return Err(input(
-            "keep the original bone paths or start from the unbound character",
+            "keep the original bone paths in revise or use body_proportion(..., regroup=True) on the existing driver",
         ));
     }
     solve(&layout, &controls).map_err(input)
@@ -211,7 +210,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let solved = solution(source)?;
     let mesh = solved.apply(path.as_str(), &tree.parts[path]).map_err(input)?;
     let notes = if step.reads.is_empty() {
-        notes(tree, &validate_links(tree, path, step)?, &solved)?
+        notes(tree, &typed("proportion members", &step.stash)?, &solved)?
     } else {
         Value::Null
     };
@@ -230,44 +229,71 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     if !paths.contains(&driver) {
         return Err(input(format!("include driver {driver} among layout segment parts")));
     }
-    let controls = args.json_opt::<Controls>("controls")?.unwrap_or_default();
+    let regroup: bool = args.json("regroup")?;
+    let controls = match args.json_opt::<Controls>("controls")? {
+        Some(controls) => controls,
+        None if regroup => part(tree, driver.as_str())?
+            .step(SPEC.name)
+            .map(|s| typed("controls", &s.params["controls"]))
+            .transpose()?
+            .unwrap_or_default(),
+        None => Controls::default(),
+    };
     let mut root = Step::new(SPEC.name, json!({"layout":raw,"controls":controls}));
     root.stash = json!(paths);
+    let at = replay::timeline::next(tree);
     let mut child = Step::new(SPEC.name, json!({}));
     child.reads.push(driver.clone());
+
     let solved = solution(&root)?;
     let mut group = Members {
         op: SPEC.name,
         unchanged: BTreeSet::new(),
         notes: notes(tree, &paths, &solved)?,
     };
-    let mut work = tree.clone();
     let mut report = Replayed::default();
-    for path in &paths {
-        let mesh = part(tree, path.as_str())?;
-        if mesh.step(SPEC.name).is_some() {
-            return Err(input(format!(
-                "{path} already has body_proportion; revise the driver step"
-            )));
+    let value = if regroup {
+        regroup::change(tree, &driver, &paths, root, &child, &mut report)?
+    } else {
+        let mut work = tree.clone();
+        for path in &paths {
+            let mesh = part(tree, path.as_str())?;
+            if mesh.step(SPEC.name).is_some() {
+                return Err(input(format!(
+                    "{path} already has body_proportion; revise the driver step"
+                )));
+            }
+            let current = work.parts.get_mut(path).expect("known part");
+            let step = if path == &driver { root.clone() } else { child.clone() };
+            let label = format!("{path}:{}", step.name(current.recipe.len()));
+            if path == &driver {
+                report.notes.insert(label.clone(), group.notes.clone());
+            }
+            if solved.unchanged(None, path.as_str(), Some(mesh)) {
+                group.unchanged.insert(path.clone());
+            } else {
+                *current = solved.apply(path.as_str(), current).map_err(input)?;
+                report.rebuilt.push(label);
+            }
+            replay::timeline::stamp(mesh, current, step, at);
         }
-        let current = work.parts.get_mut(path).expect("known part");
-        checkpoint(&mut current.recipe, mesh);
-        let mut step = if path == &driver { root.clone() } else { child.clone() };
-        let label = format!("{path}:{}", step.name(current.recipe.len()));
-        if path == &driver {
-            report.notes.insert(label.clone(), group.notes.clone());
-        }
-        if solved.unchanged(None, path.as_str(), Some(mesh)) {
-            group.unchanged.insert(path.clone());
-        } else {
-            *current = solved.apply(path.as_str(), current).map_err(input)?;
-            report.rebuilt.push(label);
-        }
-        step.before = Some(Arc::new(mesh.bare()));
-        current.recipe.push(Arc::new(step));
-    }
-    let value = replay::propagate(work, paths, &mut report, Some(&group))?;
+        replay::timeline::Placements::default().advance_group(tree, work, paths.clone(), &mut report, Some(&group))?
+    };
     let mut receipt = Receipt::new(SPEC.name, tree, &value).with("proportion", &group.notes);
+    let index = regroup::index(&value, &driver)?;
+    let owner = &value.parts[&driver].recipe[index];
+    if let Some(selection) = replay::members::describe(tree, &value, driver.as_str(), owner, index)? {
+        receipt = receipt.with("selection", selection);
+    }
     report.annotate(&mut receipt);
+    let dry: Value = args.json("dry_run")?;
+    receipt.repeat_with(json!({"path":driver,"layout":raw,"controls":controls,"regroup":regroup,"dry_run":dry}));
+    if connections::preview(&dry)? {
+        receipt.mode = crate::Mode::Exact;
+        receipt.preview = Value::Null;
+        receipt.next = receipt.repeat.clone();
+        receipt.next["args"]["dry_run"] = json!(false);
+        return Ok(Out::edit(receipt.into_edit(tree.clone())));
+    }
     Ok(Out::edit(receipt.into_edit(value)))
 }

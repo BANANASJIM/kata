@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::recipe::replay::Replayed;
-use crate::recipe::sculpt::{peel, read, replay_edit};
+use crate::recipe::replay::{Replayed, timeline};
+use crate::recipe::sculpt::{bound, peel, read, replay_edit};
 use kata_model::{Mesh, PartTree, Step};
 
 use crate::reshape;
@@ -68,11 +68,43 @@ fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bo
     }
 }
 
+// A new brush works on the visible shape. Changing an existing brush edits
+// its original input, even across a later field on a different part.
+fn input_for_layer(
+    tree: &PartTree,
+    mesh: &Mesh,
+    name: &str,
+    report: &mut Replayed,
+) -> Result<(PartTree, timeline::Stages), Error> {
+    if bound(mesh) {
+        return Ok((tree.clone(), timeline::Stages::default()));
+    }
+    for step in mesh.recipe.iter().filter(|s| s.op == crate::recipe::SCULPT) {
+        if let Some(n) = step.order
+            && n + 1 < timeline::next(tree)
+            && read_step(step, mesh)?.iter().any(|l| l.name == name)
+        {
+            return timeline::Stages::before_edit(tree, n + 1, report);
+        }
+    }
+    Ok((tree.clone(), timeline::Stages::default()))
+}
+
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
     let mut replayed = Replayed::default();
-    let (base, mut stacks) = peel(tree, &mut replayed)?;
+    let (earlier, stages) = input_for_layer(tree, mesh, name, &mut replayed)?;
+    let new_stack = !bound(mesh)
+        && earlier.parts[&key]
+            .step(crate::recipe::SCULPT)
+            .is_some_and(|s| s.order.is_some_and(|n| n + 1 < timeline::next(&earlier)));
+    let (base, mut stacks) = if new_stack {
+        (std::borrow::Cow::Borrowed(&earlier), BTreeMap::new())
+    } else {
+        let all = bound(mesh);
+        peel(&earlier, &mut replayed, |p| all || p == &key)?
+    };
     let steps = stacks.entry(key.clone()).or_default();
     let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);
     let mut stack = at.map_or_else(|| Ok(Vec::new()), |at| read_step(&steps[at], mesh))?;
@@ -119,11 +151,15 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         }
     }
     put(steps, at, &stack, base.parts[&key].recipe.is_empty());
+    if at.is_none() {
+        Arc::make_mut(&mut steps[0]).order = Some(timeline::next(&earlier));
+    }
     if steps.is_empty() {
         stacks.remove(&key);
     }
     let mut value = base.into_owned();
-    let transport = replay_edit(tree, &mut value, &stacks, &mut replayed)?;
+    let transport = replay_edit(&earlier, &mut value, &stacks, &mut replayed, false)?;
+    let value = stages.replay(value, &mut replayed)?;
     let set = reshape::control_set(None)?;
     let mut receipt = reshape::receipt(tree, &value, &set, &tree.mapping.bones, None)?;
     receipt.op = SCULPT.name;

@@ -135,7 +135,12 @@ def test_deform_reads_another_parts_landmark_after_reload(tmp_path: Path) -> Non
     np.testing.assert_array_equal(moved.part("sheet").positions, expected.part("sheet").positions)
 
     missing = loaded.without_part("guide")
+    pinned = kata.revise(missing, "sheet", DEFORM, {})
+    np.testing.assert_array_equal(pinned.part("sheet").positions, loaded.part("sheet").positions)
+    assert kata.recipe(pinned, "sheet")["steps"][1]["reads"] == []
+
+    # Only a new reference to the removed guide needs the missing part.
     for i in range(12):
         missing = missing.with_part(f"extra_{i}", ref)
     with pytest.raises(kata.KataError, match=r"sheet:deform#1.*no part guide.*character.parts"):
-        kata.revise(missing, "sheet", DEFORM, {})
+        kata.revise(missing, "sheet", DEFORM, {"field": field})

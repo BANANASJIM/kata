@@ -36,7 +36,7 @@ use pose::{BAKE_REST_POSE, DEFAULT_POSES, EVALUATE, POSE_OP, WORLD_MATRICES};
 pub const CORE: Domain = Domain {
     name: "core",
     summary: "characters and their parts, files, discovery, poses, diffs and review",
-    replays: &[connections::REPLAY],
+    replays: &[connections::REPLAY, connections::follow::REPLAY],
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
@@ -46,6 +46,7 @@ pub const CORE: Domain = Domain {
         Op::contract(note::NOTE),
         Op::contract(PARTS),
         Op::contract(PART),
+        Op::new(connections::follow::SPEC, connections::follow::run),
         Op::new(connections::QUERY, connections::run_query),
         Op::new(connections::EDIT, connections::run_edit),
         Op::contract(WITH_PART),

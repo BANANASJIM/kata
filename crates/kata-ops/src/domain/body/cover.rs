@@ -7,7 +7,7 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub const SPEC: OpSpec = op(
-    "body_cover",
+    crate::core::connections::COVER,
     concat!(
         "Bind a rest skin to outward-facing bone or muscle surfaces. Each point follows its original triangle on replay. ",
         "Inspect cover.bound, moved, peak_m and min_gap_m. Set details: true for per-point cover.samples with point_id, support, gap_m (nearest distance to that support, signed by winding on open surfaces), ",
@@ -40,14 +40,17 @@ pub const SPEC: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "unknown_name"]);
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| {
-    step.params["settings"]["supports"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|path| parse(path.as_str()?).ok())
-        .collect()
-});
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
+    .unmeasured(|tree, path, step| solve(tree, path, step, false))
+    .reads(|step| {
+        step.params["settings"]["supports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| parse(path.as_str()?).ok())
+            .filter(|path| step.stash["held"].get(path.as_str()).is_none())
+            .collect()
+    });
 
 fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) -> Result<Vec<&'a Mesh>, Error> {
     settings
@@ -63,6 +66,10 @@ fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) ->
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    solve(tree, path, step, true)
+}
+
+fn solve(tree: &PartTree, path: &SemanticPath, step: &Step, measure: bool) -> Result<Ran, Error> {
     if let Some(name) = step
         .params
         .as_object()
@@ -74,13 +81,31 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     }
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let mut mesh = tree.parts[path].clone();
-    let binding = typed("cover binding", &step.stash)?;
+    let binding: kata_anatomy::cover::Binding = typed("cover binding", &step.stash)?;
+    let active = settings
+        .supports
+        .iter()
+        .map(|name| {
+            if binding.held.contains_key(name) {
+                Ok(None)
+            } else {
+                part(tree, name).map(Some)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let (positions, mut notes) = settings
-        .solve(&mesh, &supports(tree, path, &settings)?, &binding)
+        .solve_active(&mesh, &active, &binding, measure)
         .map_err(input)?;
     if notes["moved"] != 0 {
         mesh.positions = positions.into();
         mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    }
+    if !measure {
+        return Ok(Ran {
+            mesh,
+            notes,
+            params: None,
+        });
     }
     let mut readings = Readings::default();
     let mut warnings = Vec::new();
@@ -93,6 +118,9 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         "points",
     );
     readings.effect("minimum support gap", Value::Null, &notes["min_gap_m"], "m");
+    if !binding.held.is_empty() {
+        warnings.push(format!("Held cover sites on absent supports {}", notes["paused"]));
+    }
     if notes["bound"] == 0 {
         warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
     }
@@ -123,7 +151,23 @@ pub fn run_cover(args: &Args<'_>) -> Result<Out, Error> {
     }
     let raw: Value = args.json("settings")?;
     let settings: Settings = typed("settings", &raw)?;
-    let binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
+    let mut binding = settings.bind(mesh, &supports(tree, &key, &settings)?).map_err(input)?;
+    let index = crate::core::connections::origin(&mesh.recipe, mesh.recipe.len());
+    if index < mesh.recipe.len() {
+        use crate::recipe::replay::{Replayed, rewind};
+        let mut report = Replayed::default();
+        let start = rewind(tree, &key, index, &mut report)?;
+        let placed = rewind(tree, &key, index + 1, &mut report)?;
+        binding.origin = Some(
+            start
+                .point_keys()
+                .iter()
+                .zip(start.positions.iter().zip(placed.positions.iter()))
+                .filter(|(_, (a, b))| glam::Vec3::from(**a) != glam::Vec3::from(**b))
+                .map(|(&id, (&a, &b))| (id, (glam::Vec3::from(b) - glam::Vec3::from(a)).to_array()))
+                .collect(),
+        );
+    }
     let mut step = Step::new(SPEC.name, json!({"settings":raw}));
     step.stash = json!(binding);
     crate::recipe::append_reported(tree, &key, SPEC.name, step, "cover")

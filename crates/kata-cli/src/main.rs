@@ -164,6 +164,7 @@ const VERBS: &[Verb] = &[
             "field",
             "controls",
             "displacements",
+            "dry_run",
             "transport",
             "control_set",
             "mapping",
@@ -934,7 +935,15 @@ fn deform(words: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, S
         transport: named(flags, "transport")?,
         ..request
     };
-    written(files[1], &kata_ops::reshape::deform(tree, &request, &set)?)
+    let dry = match flags.get("dry_run").map(String::as_str) {
+        Some("exact") => json!("exact"),
+        _ => json!(json_flag::<bool>(flags, "dry_run")?.unwrap_or_default()),
+    };
+    let edit = kata_ops::reshape::deform_with_preview(tree, &request, &set, dry)?;
+    if edit.receipt.mode == kata_ops::Mode::Exact {
+        return Ok(json!(edit.receipt));
+    }
+    written(files[1], &edit)
 }
 
 fn written(out: &str, edit: &kata_ops::Edit) -> Result<Value, Failure> {

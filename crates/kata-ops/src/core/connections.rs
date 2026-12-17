@@ -10,8 +10,32 @@ use kata_connections::{Connections, Resolve, Rows};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
+pub mod cover;
+mod placement;
+pub use placement::{Measurements, measure, origin, run_link};
+pub mod follow;
 mod query;
 pub use query::{QUERY, run_query};
+
+pub const COVER: &str = "body_cover";
+pub fn is_link(step: &Step) -> bool {
+    step.op == COVER || replay::available(step).is_some_and(|r| r.connections.is_some())
+}
+
+pub const PREVIEW: crate::Param = param(
+    "dry_run",
+    "Use 'exact' or True to return the input with the full replay receipt.",
+)
+.of(Ty::Union(&[Ty::Bool, Ty::Choice(&["exact"])]))
+.keyword()
+.or("False");
+pub fn preview(value: &Value) -> Result<bool, Error> {
+    match value {
+        Value::Bool(v) => Ok(*v),
+        Value::String(s) if s == "exact" => Ok(true),
+        _ => Err(input("dry_run expects a bool or 'exact'")),
+    }
+}
 
 pub const EDIT: OpSpec = op(
     "edit_connection",
@@ -34,12 +58,9 @@ pub const EDIT: OpSpec = op(
              later edits) to leave a gap. The offset rotates with the support. {id, split: new_id, point_ids} splits \
              off a subset without moving it. {id, paused: true} stops following until paused: false. \
              {id, detach: true} releases one, {detach: true} releases all. For template selections use \
-             {id, restore: true} to restore the original binding.",
+             {id, restore: true} to restore the original binding. For a cover, {cover: support path, paused: bool} holds or resumes its sites, or {cover: old path, support: new path} reuses the captured triangles on a verified replacement.",
         ).of(Ty::Object("ConnectionEdit")),
-        param("dry_run", "Use 'exact' or True to return the input with the full replay receipt.")
-            .of(Ty::Union(&[Ty::Bool, Ty::Choice(&["exact"])]))
-            .keyword()
-            .or("False"),
+        PREVIEW,
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
 )
@@ -84,24 +105,62 @@ fn store(step: &mut Step, saved: &Connections) {
 
 // Record the last pose before removing a support. Each paused group remains editable,
 // even after reopening a part with later hand edits and several missing supports.
-pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut PartTree) {
+pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
     for (path, mesh) in &tree.parts {
+        for (i, _) in mesh
+            .recipe
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.op == COVER && replay::reads(s).contains(removed))
+        {
+            let steps = &mut result.parts.get_mut(path).expect("reader").recipe;
+            let step = Arc::make_mut(&mut steps[i]);
+            if step.before.is_none()
+                && mesh.recipe[..i]
+                    .iter()
+                    .any(|s| replay::available(s).is_none() && !replay::passes(s))
+            {
+                // An obsolete generator can leave only its final mesh. Keep it
+                // intact and break the stale read even without a rest surface.
+                step.stash["held"][removed.as_str()] = json!({});
+            } else {
+                cover::hold(tree, path, i, step, removed)?;
+            }
+        }
         if let Some((index, step, adapter)) = binding(mesh)
             && replay::reads(step).contains(removed)
-            && let Ok(mut saved) = (adapter.load)(&step.stash)
-            && let Ok(view) = shared::inputs(
+        {
+            let mut saved = (adapter.load)(&step.stash).map_err(input)?;
+            let view = shared::inputs(
                 tree,
                 path,
-                shared::group(&mesh.recipe),
+                &mesh.recipe,
+                index,
                 [removed.clone()],
                 &mut Replayed::default(),
-            )
-            && saved.pause_support(removed.as_str(), &view.parts[removed]).is_ok()
-        {
+            )?;
+            saved
+                .pause_support(removed.as_str(), &view.parts[removed])
+                .map_err(input)?;
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
             store(Arc::make_mut(&mut steps[index]), &saved);
         }
     }
+    Ok(())
+}
+
+pub fn after_removal(old: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
+    let affected = old
+        .parts
+        .iter()
+        .filter(|(_, mesh)| {
+            mesh.recipe
+                .iter()
+                .any(|s| is_link(s) && replay::reads(s).contains(removed))
+        })
+        .map(|(p, _)| p.clone())
+        .collect();
+    replay::timeline::release(result, &affected, Some(removed))
 }
 
 /// Check the proposed recipe in either construction order. Pausing or
@@ -199,12 +258,13 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     };
     let was = saved.list(false);
     let mut seen = Replayed::default();
-    let rest = replay::rewind(tree, path, index, &mut seen)?;
-    let current = replay::rewind(tree, path, index + 1, &mut seen)?;
+    let start = origin(&mesh.recipe, index);
+    let rest = replay::rewind(tree, path, start, &mut seen)?;
+    let current = replay::rewind(tree, path, start + 1, &mut seen)?;
     let rows = rows_by_id(&rest);
     let target = change["support"].as_str().map(parse).transpose()?;
     let supports = replay::reads(&step).into_iter().chain(target.iter().cloned());
-    let view = shared::inputs(tree, path, shared::group(&mesh.recipe), supports, &mut seen)?;
+    let view = shared::inputs(tree, path, &mesh.recipe, start, supports, &mut seen)?;
     let visible = target
         .as_ref()
         .filter(|_| shared::group(&mesh.recipe[..index]).is_some())
@@ -216,10 +276,10 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
         release(&mut saved)?;
     }
-    if saved
+    let retain = saved
         .change(change, &rest, &current, &rows, visible, resolve)
-        .map_err(input)?
-    {
+        .map_err(input)?;
+    if retain {
         release(&mut saved)?;
     }
     store(&mut step, &saved);
@@ -242,6 +302,15 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         let index = value.parts[path].recipe.len() - 1;
         (value, report, index)
     };
+    // Binding with a kept gap changes the graph, preserving the shape at
+    // this cut just as when a support goes away or a layout releases it.
+    let mut value = value;
+    if retain && replay::timeline::first(tree).is_some() {
+        let updated = value.parts[path].recipe.clone();
+        value = tree.clone();
+        value.parts.get_mut(path).expect("part").recipe = updated;
+        replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]), None)?;
+    }
     let step = &value.parts[path].recipe[index];
     let mut receipt = Receipt::new(EDIT.name, tree, &value)
         .with("step", step.name(index))
@@ -259,15 +328,15 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     part(tree, path)?;
     let change: Value = args.json("change")?;
     let dry_run: Value = args.json("dry_run")?;
-    let preview = match &dry_run {
-        Value::Bool(value) => *value,
-        Value::String(s) if s == "exact" => true,
-        _ => return Err(input("dry_run expects a bool or 'exact'")),
-    };
+    let preview = preview(&dry_run)?;
     if let Some(target) = change["support"].as_str() {
         part(tree, target)?;
     }
-    let (value, mut receipt) = update(tree, &key, &change)?;
+    let (value, mut receipt) = if change.get("cover").is_some() {
+        cover::update(tree, &key, &change)?
+    } else {
+        update(tree, &key, &change)?
+    };
     receipt.repeat_with(json!({"path":path,"change":change,"dry_run":dry_run}));
     if preview {
         receipt.mode = Mode::Exact;

@@ -64,7 +64,7 @@ pub fn restart(steps: &[Arc<Step>], in_memory: bool) -> Result<usize, String> {
 
 pub enum Origin<'a> {
     Input(&'a Mesh),
-    Undo(Undo, &'a Mesh),
+    Undo(&'a Mesh, Vec<(Undo, &'a Step)>),
     Earlier(usize),
 }
 
@@ -73,19 +73,27 @@ pub fn origin(mesh: &Mesh, index: usize) -> Result<Origin<'_>, String> {
     if let Some(before) = &step.before {
         return Ok(Origin::Input(before));
     }
-    let rule = available(step);
-    if rule.map_or_else(|| passes(step), |r| r.start) {
-        return Ok(Origin::Input(mesh));
+    match available(step) {
+        Some(rule) if rule.start => return Ok(Origin::Input(mesh)),
+        None if !passes(step) => return Err(format!("{} cannot run again. {}", step.name(index), reason(step))),
+        // A numbered retained write has an earlier checkpoint. Using its
+        // visible result as the input would repeat the support motion.
+        None if step.order.is_none() => return Ok(Origin::Input(mesh)),
+        _ => {}
     }
-    let Some(rule) = rule else {
-        return Err(format!("{} cannot run again. {}", step.name(index), reason(step)));
-    };
-    if let Some(undo) = rule.undo {
-        if index + 1 == mesh.recipe.len() {
-            return Ok(Origin::Undo(undo, mesh));
+    // Separate sculpt stacks can be consecutive on this part even when
+    // another part changed in between. Undo from the first known output.
+    let mut stack = Vec::new();
+    for (i, entry) in mesh.recipe.iter().enumerate().skip(index) {
+        let Some(undo) = available(entry).and_then(|rule| rule.undo) else {
+            break;
+        };
+        stack.push((undo, entry.as_ref()));
+        if let Some(output) = entry.output.as_deref() {
+            return Ok(Origin::Undo(output, stack));
         }
-        if let Some(output) = &step.output {
-            return Ok(Origin::Undo(undo, output));
+        if i + 1 == mesh.recipe.len() {
+            return Ok(Origin::Undo(mesh, stack));
         }
     }
     restart(&mesh.recipe[..index], true).map(Origin::Earlier)

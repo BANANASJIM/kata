@@ -10,7 +10,7 @@ use kata_model::{
 };
 use serde_json::{Value, json};
 
-use crate::recipe::{invalidate, mark_edited};
+use crate::recipe::{invalidate, mark_edited, replay::members};
 use crate::spec::{PATH, mapping_shape, op, param};
 use crate::validate::{check_material, check_skin};
 use crate::{Args, Error, Out, Problem, input};
@@ -343,7 +343,18 @@ pub(super) fn missing_part(tree: &PartTree, path: &str) -> Error {
 
 pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
     let path = parse(path)?;
-    if mesh.recipe.is_empty()
+    let old = tree.parts.get(&path);
+    if old.is_none() && mesh.recipe.iter().any(|s| members::grouped(s)) {
+        if let Some(mut restored) = members::rejoin(tree, &path, &mesh)? {
+            restored = insert_part(restored, path.clone(), mesh)?;
+            crate::recipe::pending::invalidate(&mut restored, path)?;
+            return Ok(restored);
+        }
+        mark_edited(&mut mesh);
+    }
+    let foreign = !members::same_fields(old, &mesh);
+    if (foreign && mesh.recipe.iter().any(|s| s.stash.get("transform").is_some()))
+        || mesh.recipe.is_empty()
         || mesh
             .recipe
             .iter()
@@ -352,9 +363,14 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
         mark_edited(&mut mesh);
     } else if let Some(old) = tree.parts.get(&path) {
         invalidate(old, &mut mesh);
+        crate::recipe::replay::timeline::hand(tree, old, &mut mesh);
     }
     let changed = tree.parts.get(&path) != Some(&mesh);
-    let mut result = insert_part(tree.clone(), path.clone(), mesh)?;
+    let mut result = tree.clone();
+    if old.is_some() && !crate::recipe::replay::members::same_fields(old, &mesh) {
+        crate::recipe::replay::members::leave(&mut result, &path, |s| s.stash.get("transform").is_some())?;
+    }
+    let mut result = insert_part(result, path.clone(), mesh)?;
     if changed {
         crate::recipe::pending::invalidate(&mut result, path)?;
     }
@@ -373,8 +389,10 @@ pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     part(tree, path)?;
     let path = parse(path)?;
     let mut result = tree.clone();
-    super::connections::before_removal(tree, &path, &mut result);
+    super::connections::before_removal(tree, &path, &mut result)?;
+    crate::recipe::replay::members::remove(&mut result, &path)?;
     result.parts.remove(&path);
+    super::connections::after_removal(tree, &path, &mut result)?;
     result.mapping.expressions.retain(|_, binds| {
         let before = binds.len();
         binds.retain(|bind| bind.part != path);

@@ -246,6 +246,35 @@ restored = kata.sculpt(pulled, "upper", "pull", remove=True)
 
 A cheap `dry_run=True` on a revision estimates impact. Use `dry_run="exact"` to validate the controls and evaluate the geometry. Check warnings and replay notes before applying the change.
 
+### Editing connected objects at rest
+
+`kata.connections(ch, path, details=True)` looks both ways. Inspect `connections` for surface patches, `coverage` for cover sites by support, and `groups` for participating layout or transform steps. The latter two keys appear when relevant. Part names carry no behavior.
+
+Use `kata.set_follow(ch, paths, "rigid")` to carry each selected part by translation and rotation when a support changes. Use `"translate"` for translation alone or `"soft"` for the binding's deformation. An unmarked part uses its existing binding. Directly selecting a rigid object for a scale still changes its shape. For incompatible targets each patch has equal weight. Inspect `receipt["replay"]["notes"][key]["miss_m"]` for peak errors by patch. Use `edit_connection` with `{"id": name, "split": other, "point_ids": subset}` to separate two ends, then pass `primary=other` to `set_follow` to fit that end alone. Explicit and cover targets are evaluated from the same incoming mesh. An explicit connection takes priority on its own points, even when the cover reads another support. Other covered points use the cover target. Check the cover miss as well as each patch. Older files open at the saved position. If an earlier edit counted both routes, the next replay can remove that extra movement. Preview before saving.
+
+For a static field, pass `joints=[]`, list the parts to edit (omit for all), and optionally supply `fixed` paths for this step alone. Use a literal point for a world pivot, or the center of a support plus an offset in metres for a pivot that travels with it. A center averages the referenced vertices. An anchor may be inside or outside a shared selection. Each shared field resolves it on the shape at the start of that edit. Choose an extent that puts every selected point inside the full reach for a whole-object transform.
+
+```python
+term = dict(at={"center": "base"}, extent=2, falloff=[1, 2], scale=[0.2, 0.2, 0.2])
+field = dict(parts=["link", "tip"], joints=[], terms=[term])
+trial = kata.deform(ch, field, dry_run="exact")
+print(trial.receipt["selection"])
+large = kata.deform(ch, field)
+group = large.receipt["selection"]
+smaller = kata.revise(large, group["driver"], group["step"], {"field": {"terms": [dict(term, scale=[0.1, 0.1, 0.1])]}})
+```
+
+On the CLI, use `kata deform run in.glb out.glb --field=field.json --dry_run=exact` for the receipt alone. The output path stays untouched.
+
+The shared step stores one field. Revision replays later operations in order. For example, a muscle profile added after a turn uses the turned shape. A static field with `joints=[]` acts on the visible surface, including earlier sculpt layers. In `receipt["selection"]`, `direct` lists the chosen parts, including those outside the reach. Use `moved` for changed positions and `followed` for changes outside the selection. For a stationary follower, `inactive` lists known paused, missing or frozen connections when present. Keep the original selection when revising. New parts do not inherit old scales. Use `field.fixed` for temporary pins, and pause an attachment to stop following across steps. For an oblique stretch, give `frame={"axes": [x, y, z]}` with a right-handed orthonormal basis and set `scale=[0.2, 0, 0]`. A field scale is a fractional change. A proportion control uses a multiplier.
+
+- Change layout membership with `kata.body_proportion(ch, driver, new_layout, regroup=True)`. Keep the driver and supply the full layout. New members enter in rest coordinates. Omitted controls retain their values. A departing member keeps its placement as a local edit. A new independent chain can instead attach with `edit_connection` at its current gap.
+- When answering a `freeform` request, build from the visible inputs in `source.reads`. A refreshed part leaves shared fields already present in those inputs. The receipt reports that change.
+- To replace a source, use `kata.freeform(ch, path, part, replace=True, mapping=ids)`. Provide one verified old point ID per new vertex, preserving oriented triangles in face order. Supply the new sample before local edits. Without a mapping, dependent captures pause. Inspect `suspended` in the receipt for local steps left out. Keep the original to retry with a mapping.
+- `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. A missing support holds its cover sites while the others continue to follow. Use `edit_connection` with `{"cover": old_path, "support": new_path}` to reuse verified triangle correspondences, or `{"cover": path, "paused": False}` to resume after restoring the support. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
+
+To restore an original part, keep `saved = ch.part(path)` before removal and use `ch = ch.with_part(path, saved)` on the edited character. Surviving groups remember where that exact part belonged. Check `kata.connections(ch, path)["groups"]` and resume the paused connections separately. A different mesh or a group with no survivors needs a new selection or layout. Keep the original character if you need to recover all the previous settings.
+
 ### Editing chest shape at a given volume
 
 On a rest skin with a saved `chest_profile`, inspect each side's named shapes and change just the controls you need. This example starts from a neutral profile with a `width` shape. Preview the left side halfway toward that shape while keeping its original volume.
@@ -1248,7 +1277,7 @@ result = getattr(kata, action["op"])(edited, **action["args"])
 - Local attributes, regions, landmarks, UVs and morphs replay as a `fields` step on matching topology. A changed topology skips those assignments and retains them for restoration. Check `replay.notes[step].blocked` before reapplying them to a different sampling. Material and layer stay on the part across geometric revisions. Saved planar paint projects again on the rebuilt surface.
 - Other replacements record an `agent` step that keeps the supplied geometry. A warning marks a kept but not replayable step even after unfreezing. To let upstream changes through, restore the recipe before that step and reapply the intended edits.
 - `freeze=True` keeps a step's current output whatever its inputs do, `{"ids": [...]}` or `{"region": name}` keeps only those points and reports the jump at their border, and `False` reruns a replayable step. `replay.masked` lists the earlier steps a frozen or unreplayable output hides.
-- A single-part `deform@2` replays its field, control set and vertex displacements. Displacements require the original topology and ordering. For a changed sampling, remove the old arrays with `{"displacements": None}` and supply new rows to `kata.deform`. A deform that changes multiple parts or the skeleton keeps its output. To recompute it, call `kata.deform(original, **receipt["next"]["args"])` on the pre-deform character. Legacy records that kept only row counts need the original arrays.
+- A single-part `deform@2` replays its field, control set and vertex displacements. Displacements require the original topology and ordering. For a changed sampling, remove the old arrays with `{"displacements": None}` and supply new rows to `kata.deform`. Static multi-part fields can share a step as described under [connected objects](#editing-connected-objects-at-rest). Coupled edits involving skeleton motion, joint attachments, control sets or several displacement arrays keep their outputs. To recompute it, call `kata.deform(original, **receipt["next"]["args"])` on the pre-deform character. Legacy records that kept only row counts need the original arrays.
 - Check `replayable`, `kept` and `blocked` in each recipe row. When a step cannot run again, a saved output can mask upstream changes. Inspect the named conflict in a plan and the recovery instructions in the receipt. Native saves preserve recipes and kept outputs. Export drops them.
 
 ## Local sculpting

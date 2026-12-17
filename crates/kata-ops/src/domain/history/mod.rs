@@ -219,6 +219,9 @@ pub fn revise_edit(
     let resolved = &value.parts[&parse(path)?].recipe[index];
     let now = &resolved.params;
     let mut receipt = Receipt::new(REVISE.name, tree, &value);
+    if let Some(selection) = replay::members::describe(tree, &value, path, resolved, index)? {
+        receipt = receipt.with("selection", selection);
+    }
     report.annotate(&mut receipt);
     receipt.repeat = repeat;
     if exact_preview {

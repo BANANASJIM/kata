@@ -1,10 +1,15 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
 mod generator;
+pub(crate) mod members;
 pub(crate) mod shared;
 mod status;
+mod supports;
+pub(crate) use supports::{ordered, schedule};
+pub(crate) mod timeline;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
 pub(crate) use status::{Origin, available, origin, reason, restart, retention};
+pub use timeline::append_step;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -95,6 +100,8 @@ pub struct Replay {
     pub op: &'static str,
     pub version: u32,
     pub run: Run,
+    /// Compute geometry while postponing expensive measurements.
+    pub(crate) unmeasured: Option<Run>,
     pub apply: Option<Apply>,
     pub validate_patch: Option<ValidatePatch>,
     pub row_ids: RowIds,
@@ -135,6 +142,7 @@ impl Replay {
             op,
             version: 1,
             run,
+            unmeasured: None,
             apply: None,
             validate_patch: None,
             row_ids: RowIds::Part,
@@ -181,6 +189,14 @@ impl Replay {
     pub const fn parameters(self, parameters: Parameters) -> Self {
         Self {
             parameters: Some(parameters),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn unmeasured(self, run: Run) -> Self {
+        Self {
+            unmeasured: Some(run),
             ..self
         }
     }
@@ -303,6 +319,8 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
+    pub(crate) measurements: crate::core::connections::Measurements,
+    #[serde(skip)]
     pub warnings: Vec<String>,
     #[serde(skip)]
     pub losses: Vec<String>,
@@ -322,6 +340,13 @@ pub struct Replayed {
 }
 
 impl Replayed {
+    pub(crate) fn scratch() -> Self {
+        Self {
+            measurements: crate::core::connections::Measurements::Skip,
+            ..Self::default()
+        }
+    }
+
     fn record(&mut self, name: &str, step: &mut Step, ran: Ran) -> Mesh {
         if let Some(params) = ran.params {
             step.params = params;
@@ -521,7 +546,13 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     }
     let from = match origin(mesh, index).map_err(|e| input(format!("{path}:{e}")))? {
         Origin::Input(before) => return Ok(with_steps(before, &steps[..index])),
-        Origin::Undo(undo, output) => return Ok(with_steps(&undo(&output.bare(), &steps[index])?, &steps[..index])),
+        Origin::Undo(output, stack) => {
+            let mut input = output.bare();
+            for (undo, step) in stack.into_iter().rev() {
+                input = undo(&input, step)?;
+            }
+            return Ok(with_steps(&input, &steps[..index]));
+        }
         Origin::Earlier(from) => from,
     };
     let mut earlier = Replayed::default();
@@ -534,9 +565,9 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
         let mut tree = tree.clone();
         tree.parts
             .insert(path.clone(), rewind(&tree, path, from, &mut earlier)?);
-        run(tree, path, &steps[from..=from], &mut earlier, shared::group(steps))?
+        run(tree, path, &steps[from..=from], &mut earlier, steps)?
     };
-    let tree = run(start, path, &steps[from + 1..index], &mut earlier, shared::group(steps))?;
+    let tree = run(start, path, &steps[from + 1..index], &mut earlier, steps)?;
     report.absorb(earlier);
     Ok(tree.parts[path].clone())
 }
@@ -557,13 +588,23 @@ fn check_freeze(step: &Step) -> Result<(), Error> {
     Ok(())
 }
 
+fn at_step(name: &str, mut error: Error) -> Error {
+    let message = match &mut error {
+        Error::Problem(problem) => &mut problem.message,
+        Error::Input(message) => message,
+        _ => return error,
+    };
+    *message = format!("{name}: {message}");
+    error
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
     path: &SemanticPath,
     steps: &[Arc<Step>],
     report: &mut Replayed,
-    member: Option<&Step>,
+    context: &[Arc<Step>],
 ) -> Result<PartTree, Error> {
     if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter().chain(steps)) {
         return Err(input(format!("{path}: {reason}")));
@@ -598,21 +639,27 @@ fn run(
                 {
                     step.stash = capture(&tree);
                 }
-                let ran = if replay.connections.is_some() && member.is_some() {
-                    let view = shared::inputs(&tree, path, member, reads(&step), report)?;
-                    (replay.run)(&view, path, &step)
+                let view = if step.op == crate::recipe::DEFORM || members::is_layout(&step) {
+                    std::borrow::Cow::Borrowed(&tree)
                 } else {
-                    (replay.run)(&tree, path, &step)
+                    let mut supports = reads(&step);
+                    if crate::core::connections::is_link(&step) {
+                        supports.extend(
+                            context
+                                .iter()
+                                .skip(index + 1)
+                                .filter(|s| crate::core::connections::is_link(s))
+                                .flat_map(|s| reads(s)),
+                        );
+                    }
+                    shared::inputs(&tree, path, context, index, supports, report)?
+                };
+                let ran = if crate::core::connections::is_link(&step) {
+                    crate::core::connections::run_link(&view, path, &step, replay, context, report)
+                } else {
+                    (replay.run)(&view, path, &step)
                 }
-                .map_err(|mut error| {
-                    let message = match &mut error {
-                        Error::Problem(problem) => &mut problem.message,
-                        Error::Input(message) => message,
-                        _ => return error,
-                    };
-                    *message = format!("{name}: {message}");
-                    error
-                })?;
+                .map_err(|error| at_step(&name, error))?;
                 let mut mesh = report.record(&name, &mut step, ran);
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
@@ -646,6 +693,7 @@ fn run(
             report.constraints.insert(label(path, &mesh.recipe, i), check);
         }
     }
+    masked(mesh, path, report);
     // A frozen fit masks the attachment of an earlier generator as well as its geometry.
     let attachment = steps
         .iter()
@@ -659,22 +707,6 @@ fn run(
     Ok(tree)
 }
 
-/// Record and apply a new edit with the same downstream replay as a revision.
-pub fn append_step(tree: &PartTree, path: &SemanticPath, step: Step) -> Result<(PartTree, Replayed), Error> {
-    let mesh = &tree.parts[path];
-    let mut work = tree.clone();
-    edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
-    let mut report = Replayed::default();
-    let value = replay(
-        &work,
-        path,
-        work.parts[path].recipe.len(),
-        &[Arc::new(step)],
-        &mut report,
-    )?;
-    Ok((value, report))
-}
-
 /// Runs these steps over the part as the tree holds it, appending each, without replaying readers.
 pub fn extend(
     tree: PartTree,
@@ -682,12 +714,13 @@ pub fn extend(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
-    run(tree, path, steps, report, shared::group(steps))
+    let context = [tree.parts[path].recipe.as_slice(), steps].concat();
+    run(tree, path, steps, report, &context)
 }
 
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
-pub(super) fn rebuild(
+pub(crate) fn rebuild(
     tree: &PartTree,
     path: &SemanticPath,
     index: usize,
@@ -696,8 +729,16 @@ pub(super) fn rebuild(
 ) -> Result<PartTree, Error> {
     let prior = &tree.parts[path];
     let mut work = tree.clone();
+    let context = [&prior.recipe[..index], steps].concat();
+    // Coverage and an explicit attachment solve one placement together.
+    let index = if steps.first().is_some_and(|s| crate::core::connections::is_link(s)) {
+        crate::core::connections::origin(&prior.recipe, index)
+    } else {
+        index
+    };
+    let steps = &context[index..];
     work.parts.insert(path.clone(), rewind(tree, path, index, report)?);
-    let mut work = run(work, path, steps, report, shared::group(&prior.recipe))?;
+    let mut work = run(work, path, steps, report, &context)?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
         let changed = |field: &str| {
@@ -720,7 +761,6 @@ pub(super) fn rebuild(
         }
     }
     mesh.smooth_grazing = prior.smooth_grazing;
-    masked(mesh, path, report);
     Ok(work)
 }
 
@@ -732,6 +772,9 @@ pub fn replay(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
+    if timeline::first(tree).is_some() && crate::core::connections::is_link(&steps[0]) {
+        return timeline::rebind(tree, path, index, steps, report);
+    }
     let work = rebuild(tree, path, index, steps, report)?;
     downstream(work, BTreeSet::from([path.clone()]), report)
 }
@@ -752,74 +795,6 @@ pub(crate) fn propagate(
         tree = rebuild(&tree, &next, index, &steps, report)?;
     }
     Ok(tree)
-}
-
-pub(crate) fn schedule(
-    tree: &PartTree,
-    changed: BTreeSet<SemanticPath>,
-    members: Option<&Members>,
-) -> Result<Vec<(SemanticPath, usize)>, Error> {
-    let scoped = members.map(|group| (group, changed.clone()));
-    let affected = |path: &SemanticPath, step: &Step, read: &SemanticPath| {
-        let Some((group, _)) = scoped.as_ref().filter(|(_, roots)| roots.contains(read)) else {
-            return true;
-        };
-        if step.op == group.op {
-            return !group.unchanged.contains(path);
-        }
-        !group.unchanged.contains(read) || !available(step).is_some_and(|op| op.geometry_reads)
-    };
-    let first = |tree: &PartTree, path: &SemanticPath, changed: &BTreeSet<SemanticPath>| {
-        tree.parts[path].recipe.iter().position(|step| {
-            reads(step)
-                .iter()
-                .any(|read| changed.contains(read) && affected(path, step, read))
-        })
-    };
-    let mut reached = changed.clone();
-    loop {
-        let more: Vec<_> = tree
-            .parts
-            .keys()
-            .filter(|path| !reached.contains(*path) && first(tree, path, &reached).is_some())
-            .cloned()
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        reached.extend(more);
-    }
-    // Keep the edited roots in the sort so a path back to one is a cycle.
-    let mut done = changed;
-    let mut order = Vec::new();
-    for next in ordered(tree, reached)? {
-        if !done.contains(&next) {
-            let index = first(tree, &next, &done).expect("a reading step");
-            order.push((next.clone(), index));
-        }
-        done.insert(next);
-    }
-    Ok(order)
-}
-
-pub(super) fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
-    let mut order = Vec::new();
-    while !pending.is_empty() {
-        let next = pending
-            .iter()
-            .find(|path| {
-                tree.parts[*path]
-                    .recipe
-                    .iter()
-                    .flat_map(|step| reads(step))
-                    .all(|read| !pending.contains(&read) || read == **path)
-            })
-            .cloned()
-            .ok_or_else(|| input(format!("parts read each other in a cycle: {pending:?}")))?;
-        pending.remove(&next);
-        order.push(next);
-    }
-    Ok(order)
 }
 
 /// Frozen steps hide what came before them from what comes after.
@@ -862,20 +837,50 @@ pub fn revise(
     changes: &Value,
     freeze: Option<Freeze>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
+    let (value, mut report, prior) = revise_steps(tree, path, name, changes, freeze)?;
+    crate::core::connections::measure(&mut report)?;
+    Ok((value, report, prior))
+}
+
+fn revise_steps(
+    tree: &PartTree,
+    path: &str,
+    name: &str,
+    changes: &Value,
+    freeze: Option<Freeze>,
+) -> Result<(PartTree, Replayed, Value), Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
     let index = find(mesh, path, name)?;
     let prior = &mesh.recipe[index];
-    let mut step = prepare(prior, changes, freeze).map_err(|e| input(format!("{path}:{name}: {e}")))?;
+    let mut step = prepare(prior, changes, freeze.clone()).map_err(|e| input(format!("{path}:{name}: {e}")))?;
     if available(prior).is_none() && (step.params != prior.params || (step.output.is_none() && step.freeze.is_off())) {
         return Err(input(format!("{path}:{name} cannot run again. {}", reason(prior))));
     }
-    let mut report = Replayed::default();
+    let mut report = Replayed {
+        measurements: crate::core::connections::Measurements::Later(BTreeMap::new()),
+        ..Replayed::default()
+    };
     if !step.freeze.is_off() && step.output.is_none() {
         step.output = Some(Arc::new(rewind(tree, &key, index + 1, &mut report)?.bare()));
     }
     if step.op == crate::core::structure::BIND && prior.params["divisions"] != step.params["divisions"] {
         crate::core::structure::reserve(&mut step, &mesh.recipe[index..])?;
+    }
+    if let Some(start) = timeline::first(tree) {
+        if index >= timeline::cut(mesh, start) {
+            membership(tree, &key, prior, &step)?;
+            let value = timeline::revise(tree, &key, index, step, start, &mut report)?;
+            return Ok((value, report, prior.params.clone()));
+        }
+        let (mut base, stages) = timeline::Stages::take(tree, start)?;
+        // A freeze holds the visible output at the time of the request.
+        if !step.freeze.is_off() && prior.output.is_none() {
+            Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;
+        }
+        let (value, mut earlier, was) = revise_steps(&base, path, name, changes, freeze)?;
+        let value = stages.replay(value, &mut earlier)?;
+        return Ok((value, earlier, was));
     }
     let group = membership(tree, &key, prior, &step)?;
     let mut work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {

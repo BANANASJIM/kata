@@ -12,6 +12,13 @@ SKIN = "body.skin"
 RETIRED = ("param_generate", "param_fit", "param_tune", "eyes.build", "attach", "follow", "body", "body_surface")
 
 
+def load_retired_deform(file: Path) -> kata.Character:
+    """Rename both the operation and its saved step ID without changing the GLB length."""
+    data = file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1)
+    file.write_bytes(data.replace(b'"id":"deform#1"', b'"id":"former#1"', 1))
+    return kata.load(file)[0]
+
+
 def saved(op: str, file: Path) -> None:
     """Retired step under a deform, with a second part bound to the skin."""
     character = triangle(SKIN)
@@ -61,8 +68,7 @@ def test_edits_above_a_missing_intermediate_output_need_that_step(tmp_path: Path
     file = tmp_path / "old.glb"
     edit = kata.deform(triangle(SKIN), displacements={SKIN: [[0, 0, 0.25]] * 3})
     kata.deform(edit, displacements={SKIN: [[0, 0, 0.5]] * 3}).value.save(file)
-    file.write_bytes(file.read_bytes().replace(b'"op":"deform"', b'"op":"former"', 1))
-    old, _ = kata.load(file)
+    old = load_retired_deform(file)
     base, retired, upper = kata.recipe(old, SKIN)["steps"]
     assert base["kept"]
     assert not retired["kept"]
@@ -82,4 +88,7 @@ def test_edits_above_a_missing_intermediate_output_need_that_step(tmp_path: Path
     fresh, _ = kata.load(file)
     last = kata.recipe(fresh, SKIN)["steps"][-1]
     assert last["replayable"]
-    kata.revise(fresh, SKIN, last["step"], {})
+    revised = kata.revise(fresh, SKIN, last["step"], {"displacements": {SKIN: [[0, 0, 0.25]] * 3}})
+    np.testing.assert_allclose(revised.part(SKIN).positions, old.part(SKIN).positions + np.array([0, 0, 0.25]))
+    with pytest.raises(kata.KataError, match="former#1 cannot run again"):
+        kata.revise(fresh, SKIN, name, {})

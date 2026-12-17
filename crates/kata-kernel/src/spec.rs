@@ -10,6 +10,7 @@ use crate::field::{Axes, Field, FieldError, Rigid, Term, joint, mean};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Point {
+    Center(SemanticPath),
     Landmark(SemanticPath, String),
     Region(SemanticPath, String),
     Joint(String),
@@ -20,7 +21,7 @@ pub enum Point {
 impl Point {
     pub fn collect_parts(&self, paths: &mut Vec<SemanticPath>) {
         match self {
-            Self::Landmark(path, _) | Self::Region(path, _) => paths.push(path.clone()),
+            Self::Center(path) | Self::Landmark(path, _) | Self::Region(path, _) => paths.push(path.clone()),
             Self::Mix(terms) => {
                 for (at, _) in terms {
                     at.collect_parts(paths);
@@ -138,6 +139,8 @@ impl TermSpec {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldSpec {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed: Vec<SemanticPath>,
     #[serde(default)]
     pub terms: Vec<TermSpec>,
     #[serde(default)]
@@ -277,6 +280,7 @@ fn world(tree: &PartTree, bones: &Bones, name: &str) -> Result<Mat4, FieldError>
 
 pub fn locate(tree: &PartTree, bones: &Bones, at: &Point) -> Result<Vec3, FieldError> {
     match at {
+        Point::Center(path) => Ok(mean(region(tree, path, None)?.into_iter())),
         Point::Landmark(path, name) => {
             let mesh = part(tree, path)?;
             Ok(mean(mark_points(mesh, &mesh.positions, name)?.into_iter()))
@@ -418,9 +422,14 @@ pub fn resolve(tree: &PartTree, spec: &FieldSpec, bones: &Bones, tolerance: f32)
     }
     terms.sort_by_key(|term| term.group);
     let rigid = rigid_groups(tree, spec, bones)?;
+    let mut parts = spec.parts.clone();
+    if !spec.fixed.is_empty() {
+        let paths = parts.get_or_insert_with(|| tree.parts.keys().cloned().collect());
+        paths.retain(|p| !spec.fixed.contains(p));
+    }
     Ok(Field {
         terms,
-        parts: spec.parts.clone(),
+        parts,
         rigid,
         joints: spec
             .joints

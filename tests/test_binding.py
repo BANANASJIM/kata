@@ -210,3 +210,23 @@ def test_mix_replacing_a_strip_response_reports_the_lost_binding() -> None:
     assert not adjusted.receipt.losses
     assert not adjusted.receipt.get("replaced")
     assert all(b["weight"] == pytest.approx(0.8) for b in adjusted.mapping["expressions"]["spark"])
+
+
+def test_missing_input_names_the_reader_and_keeps_all_choices_as_data() -> None:
+    bound = kata.layer_bind(face(), INK, liner()).value
+    ch = bound.without_part(DRIVER)
+    mesh = triangle("a").part("a")
+    for i in range(40):
+        ch = ch.with_part(f"sample_{i}", mesh)
+    step = kata.recipe(ch, INK)["steps"][-1]["step"]
+    with pytest.raises(kata.KataError) as caught:
+        kata.revise(ch, INK, step, {})
+    error = caught.value
+    assert (error.code, error.target, error.expected) == ("unknown_part", DRIVER, ch.parts())
+    assert f"{INK}:{step}" in str(error)
+    assert f"no part {DRIVER}" in str(error)
+    assert "character.parts()" in str(error)
+    assert "sample_39" not in str(error)
+
+    with pytest.raises(kata.KataError, match=r"head\.face"):
+        ch.with_part(DRIVER, bound.part(DRIVER)).part("head.facx")

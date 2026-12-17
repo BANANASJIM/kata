@@ -4,7 +4,9 @@ use kata_model::{EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param,
 
 use crate::Error;
 use crate::reshape::record;
-use crate::reshape::{ControlSet, Displacements, FieldSpec, Request, SET, SET_PARAM, control_set, deform, displace};
+use crate::reshape::{
+    ControlSet, Displacements, FieldSpec, Request, SET, SET_PARAM, control_set, deform_with_preview, displace,
+};
 use crate::spec::{CHARACTER, MAPPING, PATH, param};
 
 const FIELD: Param = param(
@@ -17,7 +19,7 @@ const FIELD: Param = param(
      meters in space, scale: [x, y, z] fractions about pivot, turn: {axis in space, degrees} about pivot, parts: \
      [PATH], geodesic: [PATH], seeds: [PATH, REGION] (where geodesic distance starts; None: at's region), mirror: \
      bool, group: NAME}. POINT is {landmark: [PATH, NAME]} (a name, or the prefix of names one segment longer, \
-     averaged), {region: [PATH, NAME]} (mean of its vertices), {joint: JOINT}, {point: [x, y, z]} or {mix: [[POINT, \
+     averaged), {center: PATH} (mean of referenced vertices), {region: [PATH, NAME]} (mean of its vertices), {joint: JOINT}, {point: [x, y, z]} or {mix: [[POINT, \
      weight], ...]} (weights summing to 1; negative ones extrapolate). An along frame \
      uses the direction from the first point to the second, orthogonalized up and their cross product. Explicit axes \
      must be orthonormal and right-handed. Joint names resolve through the mapping, then by literal name. A group \
@@ -51,7 +53,9 @@ pub const DEFORM: OpSpec = OpSpec::new(
      could not measure), undeclared_measures (measures that moved though no change names them or a prefix of them, \
      like eye.L for eye.L.width), unclosed (points that met a surface within gap in a morph target and moved more \
      than gap away from it) and, with displacements, transport (what the policy did not carry). Single-part steps replay \
-     fields and controls, and displacements on matching topology. A change to several parts or the skeleton \
+     fields and controls, and displacements on matching topology. Use joints=[] in a field to record a shared static transform. \
+     Optional fixed paths stay still only in this step. Inspect selection.driver and selection.step to revise the field. \
+     Other coupled changes to several parts or the skeleton \
      keeps its output. See blocked and next to rerun on the pre-deform character",
     &[
         CHARACTER,
@@ -74,6 +78,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
         .optional(),
         SET_PARAM,
         MAPPING.optional(),
+        crate::core::connections::PREVIEW,
     ],
 )
 .footprint(Footprint {
@@ -199,7 +204,9 @@ fn run_deform(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
         transport: args.json_opt("transport")?,
         ..shared.request()
     };
-    deform(args.character("character")?, &request, &shared.set).map(crate::Out::edit)
+    let tree = args.character("character")?;
+    let edit = deform_with_preview(tree, &request, &shared.set, args.json("dry_run")?)?;
+    Ok(crate::Out::edit(edit))
 }
 
 fn run_displace(args: &crate::Args<'_>) -> Result<crate::Out, Error> {

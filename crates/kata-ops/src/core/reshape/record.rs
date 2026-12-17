@@ -13,6 +13,7 @@ use crate::{Error, input, typed};
 
 pub const REPLAY: Replay = Replay {
     version: 3,
+    revised: Some(super::group::revised),
     ..Replay::new(DEFORM, run).reads(reads)
 };
 
@@ -27,7 +28,7 @@ struct Inputs {
     mapping: Option<Mapping>,
 }
 
-fn params(request: &Request, set: &ControlSet, local: Option<&SemanticPath>) -> Value {
+pub(super) fn params(request: &Request, set: &ControlSet, local: Option<&SemanticPath>) -> Value {
     let mut args = json!({
         "field": request.field, "controls": request.controls,
         "control_set": (!set.bundled).then_some(set), "mapping": request.mapping,
@@ -65,6 +66,10 @@ pub(super) fn annotate(
 
 fn reads(step: &Step) -> Vec<SemanticPath> {
     let mut paths = Vec::new();
+    if step.stash.get("transform").is_some() {
+        // Group anchors read an earlier state, not the support's final output.
+        return paths;
+    }
     if let Ok(field) = FieldSpec::deserialize(&step.params["field"]) {
         for term in field.terms {
             term.collect_parts(&mut paths);
@@ -126,7 +131,8 @@ pub(super) fn stamp(
     edited: &mut PartTree,
     request: &Request,
     set: &ControlSet,
-) -> BTreeMap<String, String> {
+    order: u64,
+) -> Result<BTreeMap<String, String>, Error> {
     let paths = affected(tree, edited);
     let scope = coupled(tree, edited, &paths, request);
     let mut blocked = BTreeMap::new();
@@ -144,20 +150,36 @@ pub(super) fn stamp(
         mesh.recipe.clone_from(&before.recipe);
         edit::checkpoint(&mut mesh.recipe, before);
         if let Some(scope) = scope {
+            // Install all retained outputs before any follower can read them.
+            step.order = Some(order);
             step.stash["blocked"] = json!(scope);
             step.output = Some(Arc::new(mesh.bare()));
-            blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
         } else {
             step.stash = json!({"topology": fields::topology(before), "part": path});
-            step.before = Some(Arc::new(before.bare()));
+            if request.field.is_some() || request.displacements.is_some() {
+                step.order = Some(order);
+                if request.field.is_some() {
+                    crate::recipe::replay::timeline::resolve(tree, &mut step)?;
+                }
+            }
         }
-        mesh.recipe.push(Arc::new(step));
+        edit::push(&mut mesh.recipe, step, before.bare());
+        if scope.is_some() {
+            let step = mesh.top().expect("stamped deform");
+            blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len() - 1)), recover(step));
+        }
     }
-    blocked
+    Ok(blocked)
 }
 
 fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    let args: Inputs = typed("deform", &step.params)?;
+    if step.stash.get("transform").is_some() {
+        return super::group::run(tree, path, step);
+    }
+    let mut args: Inputs = typed("deform", &step.params)?;
+    if let Some(raw) = step.stash.get("resolved") {
+        args.field = Some(typed("field", raw)?);
+    }
     let request = Request {
         field: args.field.as_ref(),
         controls: args.controls.as_ref(),

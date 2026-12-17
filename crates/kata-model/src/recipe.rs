@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +11,10 @@ pub type Recipe = Vec<Arc<Step>>;
 /// One recorded call: the op and the parameters it ran with, what else it read, what it kept.
 #[derive(Clone, Debug)]
 pub struct Step {
+    /// The edit that installed this step. Simultaneous writes share a number.
+    pub order: Option<u64>,
+    /// A group keeps only the membership needed to recognize a returning part.
+    pub departed: BTreeMap<SemanticPath, Value>,
     /// The name the step answers to; legacy steps have none and answer to `op#index`.
     pub id: Option<String>,
     pub op: String,
@@ -31,15 +35,17 @@ pub struct Step {
 
 impl PartialEq for Step {
     fn eq(&self, other: &Self) -> bool {
-        (&self.id, &self.op, self.version, &self.params, &self.reads, &self.stash)
-            == (
-                &other.id,
-                &other.op,
-                other.version,
-                &other.params,
-                &other.reads,
-                &other.stash,
-            )
+        self.order == other.order
+            && self.departed == other.departed
+            && (&self.id, &self.op, self.version, &self.params, &self.reads, &self.stash)
+                == (
+                    &other.id,
+                    &other.op,
+                    other.version,
+                    &other.params,
+                    &other.reads,
+                    &other.stash,
+                )
             && (self.output.as_deref(), &self.freeze, self.link) == (other.output.as_deref(), &other.freeze, other.link)
     }
 }
@@ -78,6 +84,10 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StepFile {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub departed: BTreeMap<SemanticPath, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub op: String,
@@ -109,6 +119,8 @@ impl Step {
     #[must_use]
     pub fn new(op: &str, params: Value) -> Self {
         Self {
+            departed: BTreeMap::new(),
+            order: None,
             id: None,
             op: op.to_owned(),
             version: 1,
@@ -125,7 +137,9 @@ impl Step {
     /// What old files could hold: an op and its parameters, nothing kept beside them.
     #[must_use]
     pub fn is_legacy(&self) -> bool {
-        self.id.is_none()
+        self.departed.is_empty()
+            && self.order.is_none()
+            && self.id.is_none()
             && self.version == 1
             && self.reads.is_empty()
             && self.stash.is_null()
@@ -142,6 +156,8 @@ impl Step {
     #[must_use]
     pub fn file(&self, output: Option<usize>) -> StepFile {
         StepFile {
+            departed: self.departed.clone(),
+            order: self.order,
             id: self.id.clone(),
             op: self.op.clone(),
             version: self.version,
@@ -165,6 +181,8 @@ impl Step {
     #[must_use]
     pub fn from_file(file: StepFile, output: Option<Arc<Mesh>>) -> Self {
         Self {
+            departed: file.departed,
+            order: file.order,
             id: file.id,
             op: file.op,
             version: file.version,
