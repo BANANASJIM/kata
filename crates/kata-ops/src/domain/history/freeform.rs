@@ -1,4 +1,5 @@
 //! The caller owns the algorithm. A recipe stores its inputs and the last sample, before any local edits.
+mod replace;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -29,6 +30,8 @@ pub const SPEC: OpSpec = op(
         Returning a sample for a pending path answers its current request, even if the geometry is unchanged. \
         To drive this part with edit_connection, supply a sample independent of its support and leave reads empty. \
         To drive it through reads, detach its surface connections first. The new sample replaces the detached placement.").of(Ty::Object("Source")).keyword().optional(),
+        param("replace","Replace an existing source with a new rest sample. Supply mapping to retain connections and hand edits. Without it, pause downstream supports and list suspended local steps. Keep the original character to recover.").of(Ty::Bool).keyword().or("False"),
+        param("mapping","One old point ID per new vertex. Requires the same oriented triangles in face order. Explicit correspondence, even when IDs are implicit.").of(Ty::List(&Ty::Int)).keyword().optional(),
         param("joint","Rigid weight 1 on this joint (mapped or literal). Omit to reuse it. Supplied weights take precedence.").of(Ty::Str).keyword().optional(),
     ],
     &["<path>/*","mapping/expressions","<parts reading path>/*"],
@@ -185,15 +188,20 @@ fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn run(args: &Args<'_>) -> Result<Out, Error> {
-    let tree = args.character("character")?;
-    let path = parse(args.str("path")?)?;
-    let prior = tree.parts.get(&path);
+fn previous_source<'a>(
+    path: &SemanticPath,
+    prior: Option<&'a Mesh>,
+    replace: bool,
+    mapped: bool,
+) -> Result<Option<&'a Step>, Error> {
     let previous = prior
         .and_then(|m| m.recipe.first())
         .map(Arc::as_ref)
         .filter(|s| s.op == SPEC.name);
-    if prior.is_some() && previous.is_none() {
+    if (replace && prior.is_none()) || (!replace && mapped) {
+        return Err(input("use replace=True on an existing path with an optional mapping"));
+    }
+    if !replace && prior.is_some() && previous.is_none() {
         return Err(input(format!(
             "{path} already has a different source. Use a new path or remove the part first"
         )));
@@ -203,6 +211,16 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
             "{path}: unfreeze the generator with revise(..., freeze=False) before replacing its sample"
         )));
     }
+    Ok(previous)
+}
+
+pub fn run(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let path = parse(args.str("path")?)?;
+    let prior = tree.parts.get(&path);
+    let replace: bool = args.json("replace")?;
+    let ids: Option<Vec<u64>> = args.json_opt("mapping")?;
+    let previous = previous_source(&path, prior, replace, ids.is_some())?;
     let declared = args.json_opt::<Value>("source")?;
     let inherited = declared.is_none();
     let mut source: Source = declared
@@ -237,13 +255,22 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     if unverified {
         step.stash["params_unverified"] = json!(true);
     }
-    step.output = Some(Arc::new(mesh.bare()));
     let mut report = Replayed::default();
+    let mut work = tree.clone();
+    let unmapped = replace && ids.is_none();
+    let tail = if replace {
+        replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?
+    } else {
+        Vec::new()
+    };
+    step.output = Some(Arc::new(mesh.bare()));
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
-    let mut value = insert_part(tree.clone(), path.clone(), mesh)?;
+    let mut value = insert_part(work, path.clone(), mesh)?;
     let mut replaced_placement = false;
-    if let (Some(old), Some(previous)) = (prior, previous) {
+    if replace {
+        value = replay::extend(value, &path, &tail, &mut report)?;
+    } else if let (Some(old), Some(previous)) = (prior, previous) {
         let mut tail = old.recipe[1..].to_vec();
         for step in &mut tail {
             edit::learn_stations(Arc::make_mut(step), previous)?;
@@ -255,6 +282,11 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
+    if unmapped {
+        let suspended = &value.parts[&path].recipe[0].stash["suspended"];
+        receipt = receipt.with("suspended", suspended);
+        receipt.warnings.push(format!("{path}: no mapping. Paused dependent captures and suspended local edits. Use edit_connection to reconnect or retry on the original with mapping."));
+    }
     if replaced_placement {
         receipt.warnings.push(format!(
             "{path}: the generator now supplies placement. Replaced the detached connection offset"
