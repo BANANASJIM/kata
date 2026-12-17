@@ -149,3 +149,10 @@ def test_explicit_skin_overrides_a_rigid_binding_and_reports_bad_samples() -> No
     points[2, 0] = np.nan
     with pytest.raises(ValueError, match="finite"):
         kata.freeform(mixed, PATH, sample.replace(positions=points))
+
+
+def test_a_refresh_keeps_smooth_grazing_unless_the_new_part_says_otherwise() -> None:
+    base = kata.freeform(kata.Character(), DRIVER, fold(1).replace(smooth_grazing=True))
+    kept = kata.freeform(base, DRIVER, fold(2))
+    assert kept.part(DRIVER).smooth_grazing
+    assert kata.freeform(kept, DRIVER, fold(2).replace(smooth_grazing=False)).part(DRIVER).smooth_grazing is False

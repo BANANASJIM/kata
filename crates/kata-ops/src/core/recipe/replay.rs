@@ -690,6 +690,7 @@ pub(super) fn rebuild(
             mesh.layer = prior.layer;
         }
     }
+    mesh.smooth_grazing = prior.smooth_grazing;
     masked(mesh, path, report);
     Ok(work)
 }

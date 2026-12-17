@@ -24,7 +24,7 @@ struct KataMaterial {
     outline: vec4<f32>,
     uv: vec4<f32>,
     transform: vec4<f32>,
-    face_skin: f32,
+    smooth_grazing: f32,
 }
 
 @group(0) @binding(0) var<uniform> kata_host: KataHost;

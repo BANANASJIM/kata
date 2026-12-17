@@ -8,9 +8,6 @@ use crate::bind::{base_factor, ramp};
 use crate::draw;
 use crate::light::LIGHTS;
 use crate::recipe::Options;
-use crate::scene::matches_name;
-
-const FACE_SKIN: [&str; 2] = ["head.face", "head.scalp"];
 
 pub(super) fn uniform(device: &wgpu::Device, contents: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&BufferInitDescriptor {
@@ -113,12 +110,12 @@ pub(super) struct KataMaterial {
     outline: [f32; 4],
     uv: [f32; 4],
     transform: [f32; 4],
-    face_skin: f32,
+    smooth_grazing: f32,
     pad: [f32; 3],
 }
 
 impl KataMaterial {
-    pub(super) fn new(material: Option<&Material>, options: &Options, view: &View, path: &str) -> Self {
+    pub(super) fn new(material: Option<&Material>, options: &Options, view: &View, smooth_grazing: bool) -> Self {
         let base = base_factor(material, options.shading.base);
         let pbr = material.and_then(|material| material.pbr_metallic_roughness.as_ref());
         let core = registry()
@@ -163,7 +160,7 @@ impl KataMaterial {
             outline: draw::width(material, view),
             uv: texture.uv,
             transform: texture.transform,
-            face_skin: flag(FACE_SKIN.iter().any(|root| matches_name(root, path))),
+            smooth_grazing: flag(smooth_grazing),
             pad: [0.0; 3],
         }
     }

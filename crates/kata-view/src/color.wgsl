@@ -1,7 +1,7 @@
 @fragment
 fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location(0) vec4<f32> {
-    // Screen Y increases downwards. Use the visible side of the triangle to orient
-    // two-sided skin even when the shading normal crosses grazing inside it.
+    // Screen Y increases downwards. Under smooth_grazing the visible side of the triangle orients
+    // the surface even when the shading normal crosses grazing inside it.
     let side = cross(dpdy(in.world), dpdx(in.world));
     let base = kata_base(kata_base_uv(in));
     if !kata_between(in.world) || (!MOVE_ALPHA && !kata_drawn(base.a)) || (IS_HULL && in.width <= 0.0) {
@@ -13,8 +13,8 @@ fn kata_color(in: KataVarying, @builtin(primitive_index) face: u32) -> @location
     let art = normalize(in.art);
     let oriented = select(art, -art, dot(art, side) < 0.0);
     // Keep the tangent component continuous and Surface.normal in the view hemisphere.
-    let skin = oriented - 2.0 * max(dot(oriented, view), 0.0) * view;
-    let facing = select(select(art, -art, dot(art, view) > 0.0), skin, kata_material.face_skin > 0.5);
+    let smooth_normal = oriented - 2.0 * max(dot(oriented, view), 0.0) * view;
+    let facing = select(select(art, -art, dot(art, view) > 0.0), smooth_normal, kata_material.smooth_grazing > 0.5);
     var ctx: ShadingContext;
     ctx.eye = kata_host.eye.xyz;
     ctx.view_dir = -view;

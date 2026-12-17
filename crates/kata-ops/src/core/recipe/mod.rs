@@ -74,6 +74,8 @@ pub fn generated(
 ) -> Result<PartTree, Error> {
     let field = op.params.last().expect("generator parameters").name;
     stamp(&mut mesh, op.name, json!({"path":path, (field):params}));
+    let old = tree.parts.get(&path).and_then(|old| old.smooth_grazing);
+    mesh.smooth_grazing = mesh.smooth_grazing.or(old);
     insert_part(tree, path, mesh)
 }
 

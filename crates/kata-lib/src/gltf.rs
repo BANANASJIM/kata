@@ -19,7 +19,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
+    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry, within,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1329,6 +1329,9 @@ struct Stored<'a> {
 impl Stored<'_> {
     fn apply(&self, part: &mut Mesh, path: &SemanticPath, kata: &KataExtras, report: &mut Report) -> Result<(), Error> {
         part.layer = kata.layer;
+        part.smooth_grazing = kata
+            .smooth_grazing
+            .or_else(|| implied_smooth_grazing(kata).then_some(true));
         part.regions.clone_from(&kata.regions);
         part.landmarks.clone_from(&kata.landmarks);
         part.polygon_sizes.clone_from(&kata.polygon_sizes);
@@ -1371,6 +1374,14 @@ impl Stored<'_> {
         }
         Ok(part)
     }
+}
+
+/// Before schema 2 the renderer took the setting from these names, so the file could not state it.
+fn implied_smooth_grazing(kata: &KataExtras) -> bool {
+    kata.schema < 2
+        && ["head.face", "head.scalp"]
+            .iter()
+            .any(|root| within(kata.path.as_str(), root))
 }
 
 fn apply_attributes(
@@ -1468,6 +1479,7 @@ fn kata_extras_of(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> KataExtras
         source: None,
         recipe: None,
         layer: mesh.layer,
+        smooth_grazing: mesh.smooth_grazing,
         regions: mesh.regions.clone(),
         landmarks: mesh.landmarks.clone(),
         polygon_sizes: mesh.polygon_sizes.clone(),

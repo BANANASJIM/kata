@@ -18,6 +18,7 @@ pub enum Field<'a> {
     FaceIds(&'a [u64]),
     Anchor(&'a Anchor),
     Layer(i32),
+    Flag(bool),
     Material(&'a str),
     Recipe(&'a [std::sync::Arc<Step>]),
 }
@@ -43,6 +44,7 @@ impl Field<'_> {
             Field::PointIds(rows) | Field::FaceIds(rows) => json!(rows),
             Field::Anchor(anchor) => json!(anchor),
             Field::Layer(layer) => json!(layer),
+            Field::Flag(on) => json!(on),
             Field::Material(name) => json!(name),
             Field::Recipe(steps) => crate::recipe::describe(steps),
         }
@@ -96,6 +98,9 @@ impl Mesh {
         }
         if let Some(layer) = self.layer {
             put("layer".into(), Field::Layer(layer));
+        }
+        if let Some(on) = self.smooth_grazing {
+            put("smooth_grazing".into(), Field::Flag(on));
         }
         if !self.recipe.is_empty() {
             put("recipe".into(), Field::Recipe(&self.recipe));

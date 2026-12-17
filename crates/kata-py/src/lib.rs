@@ -235,7 +235,7 @@ fn entries<'py>(value: &Bound<'py, PyAny>) -> PyResult<Vec<(String, Bound<'py, P
         .collect()
 }
 
-const PART_FIELDS: [&str; 16] = [
+const PART_FIELDS: [&str; 17] = [
     "positions",
     "indices",
     "polygon_sizes",
@@ -251,6 +251,7 @@ const PART_FIELDS: [&str; 16] = [
     "landmarks",
     "material",
     "layer",
+    "smooth_grazing",
     "recipe",
 ];
 
@@ -300,6 +301,7 @@ fn set(mesh: &mut Mesh, field: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         }
         "material" => mesh.material = value.extract()?,
         "layer" => mesh.layer = value.extract()?,
+        "smooth_grazing" => mesh.smooth_grazing = value.extract()?,
         "recipe" => {
             mesh.recipe = kata_model::recipe::parse(&from_python(value, "recipe")?)
                 .map_err(kata_ops::input)
@@ -321,7 +323,7 @@ struct Part(Mesh);
 #[pymethods]
 impl Part {
     #[new]
-    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, recipe=None))]
+    #[pyo3(signature = (positions, indices, *, polygon_sizes=None, point_ids=None, face_ids=None, normals=None, uvs=None, joints=None, weights=None, attributes=None, morphs=None, regions=None, landmarks=None, material=None, layer=None, smooth_grazing=None, recipe=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         positions: &Bound<'_, PyAny>,
@@ -339,6 +341,7 @@ impl Part {
         landmarks: Option<&Bound<'_, PyAny>>,
         material: Option<&Bound<'_, PyAny>>,
         layer: Option<&Bound<'_, PyAny>>,
+        smooth_grazing: Option<&Bound<'_, PyAny>>,
         recipe: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut mesh = Mesh::default();
@@ -359,6 +362,7 @@ impl Part {
             landmarks,
             material,
             layer,
+            smooth_grazing,
             recipe,
         ];
         for (field, value) in PART_FIELDS.iter().zip(values) {
@@ -533,6 +537,12 @@ impl Part {
     #[getter]
     const fn layer(&self) -> Option<i32> {
         self.0.layer
+    }
+
+    /// Keeps shading continuous where smoothed normals pass grazing, as on a head. Otherwise they flip toward the viewer.
+    #[getter]
+    const fn smooth_grazing(&self) -> Option<bool> {
+        self.0.smooth_grazing
     }
 
     #[getter]

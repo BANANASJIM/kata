@@ -15,7 +15,7 @@ pub(super) fn material_groups<'a>(
     context: &Context,
     layouts: &Layouts,
     views: &Images,
-    parts: impl Iterator<Item = (&'a str, Option<&'a Material>)>,
+    parts: impl Iterator<Item = (bool, Option<&'a Material>)>,
     view: &View,
     options: &Options,
     active: &BTreeSet<String>,
@@ -25,7 +25,7 @@ pub(super) fn material_groups<'a>(
     let fallback = upload(context, [1, 1], texture_format(ColorSpace::Linear), &[u8::MAX; 4]);
     let count = program.manifest.inputs.len().max(1);
     parts
-        .map(|(path, material)| {
+        .map(|(smooth_grazing, material)| {
             let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
             let textures = textures(material, program, options, active);
             let samplers: Vec<wgpu::Sampler> = textures
@@ -42,7 +42,7 @@ pub(super) fn material_groups<'a>(
                 .collect();
             let values = uniform(
                 device,
-                bytemuck::bytes_of(&KataMaterial::new(material, options, view, path)),
+                bytemuck::bytes_of(&KataMaterial::new(material, options, view, smooth_grazing)),
             );
             let ramp = device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
