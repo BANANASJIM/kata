@@ -70,7 +70,12 @@ fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bo
 
 // A new brush works on the visible shape. Changing an existing brush edits
 // its original input, even across a later field on a different part.
-fn input_for_layer(tree: &PartTree, mesh: &Mesh, name: &str) -> Result<(PartTree, timeline::Stages), Error> {
+fn input_for_layer(
+    tree: &PartTree,
+    mesh: &Mesh,
+    name: &str,
+    report: &mut Replayed,
+) -> Result<(PartTree, timeline::Stages), Error> {
     if bound(mesh) {
         return Ok((tree.clone(), timeline::Stages::default()));
     }
@@ -79,7 +84,7 @@ fn input_for_layer(tree: &PartTree, mesh: &Mesh, name: &str) -> Result<(PartTree
             && n + 1 < timeline::next(tree)
             && read_step(step, mesh)?.iter().any(|l| l.name == name)
         {
-            return timeline::Stages::take(tree, n + 1);
+            return timeline::Stages::before_edit(tree, n + 1, report);
         }
     }
     Ok((tree.clone(), timeline::Stages::default()))
@@ -89,7 +94,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
     let mesh = part(tree, path)?;
     let key = parse(path)?;
     let mut replayed = Replayed::default();
-    let (earlier, stages) = input_for_layer(tree, mesh, name)?;
+    let (earlier, stages) = input_for_layer(tree, mesh, name, &mut replayed)?;
     let new_stack = !bound(mesh)
         && earlier.parts[&key]
             .step(crate::recipe::SCULPT)

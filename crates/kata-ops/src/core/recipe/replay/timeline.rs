@@ -107,11 +107,20 @@ impl Stages {
     pub fn take(tree: &PartTree, start: u64) -> Result<(PartTree, Self), Error> {
         Self::split(tree, start, &BTreeSet::new(), &mut Replayed::scratch())
     }
+    /// Editing a layer may need to run older steps to recover its input
+    /// after loading. Their upgrades and warnings belong in the receipt.
+    pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
+        let mut earlier = Replayed::scratch();
+        let result = Self::split(tree, start, &BTreeSet::new(), &mut earlier)?;
+        report.absorb(earlier);
+        Ok(result)
+    }
+
     fn split(
         tree: &PartTree,
         start: u64,
         recapture: &BTreeSet<SemanticPath>,
-        discarded: &mut Replayed,
+        report: &mut Replayed,
     ) -> Result<(PartTree, Self), Error> {
         let mut base = tree.clone();
         let mut stages = Self::default();
@@ -144,9 +153,9 @@ impl Stages {
                     || (s.op != crate::recipe::FREEFORM && supports::inputs(s).iter().any(|p| changed.contains(p)))
             });
             if let Some(from) = from {
-                base = rebuild(&base, &path, from, &mesh.recipe[from..cut], discarded)?;
+                base = rebuild(&base, &path, from, &mesh.recipe[from..cut], report)?;
             } else if cut < mesh.recipe.len() {
-                let prior = rewind(&base, &path, cut, discarded)?;
+                let prior = rewind(&base, &path, cut, report)?;
                 base.parts.insert(path.clone(), prior);
             } else {
                 continue;
