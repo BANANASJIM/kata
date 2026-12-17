@@ -13,6 +13,7 @@ use crate::{Error, input, typed};
 
 pub const REPLAY: Replay = Replay {
     version: 3,
+    revised: Some(super::group::revised),
     ..Replay::new(DEFORM, run).reads(reads)
 };
 
@@ -27,7 +28,7 @@ struct Inputs {
     mapping: Option<Mapping>,
 }
 
-fn params(request: &Request, set: &ControlSet, local: Option<&SemanticPath>) -> Value {
+pub(super) fn params(request: &Request, set: &ControlSet, local: Option<&SemanticPath>) -> Value {
     let mut args = json!({
         "field": request.field, "controls": request.controls,
         "control_set": (!set.bundled).then_some(set), "mapping": request.mapping,
@@ -153,6 +154,9 @@ pub(super) fn stamp(
 }
 
 fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    if step.stash.get("transform").is_some() {
+        return super::group::run(tree, path, step);
+    }
     let args: Inputs = typed("deform", &step.params)?;
     let request = Request {
         field: args.field.as_ref(),

@@ -37,6 +37,10 @@ pub struct Binding {
     selection: Option<u64>,
     fat_m: f32,
     sites: Vec<Site>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, BTreeMap<u64, [f32; 3]>>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    suppressed: BTreeSet<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,10 +158,16 @@ impl Settings {
             selection: self.selection(),
             fat_m: self.fat_m,
             sites,
+            held: BTreeMap::new(),
+            suppressed: BTreeSet::new(),
         })
     }
 
     pub fn solve(&self, mesh: &Mesh, parts: &[&Mesh], binding: &Binding) -> Result<(Vec<[f32; 3]>, Value), String> {
+        self.solve_active(mesh, &parts.iter().copied().map(Some).collect::<Vec<_>>(), binding)
+    }
+
+    fn validate_binding(&self, binding: &Binding) -> Result<(), String> {
         if binding.supports != self.supports
             || binding.reach_m.to_bits() != self.reach_m.to_bits()
             || binding.selection != self.selection()
@@ -167,8 +177,21 @@ impl Settings {
         if !(self.fat_m >= 0. && self.fat_m.is_finite()) {
             return Err("give nonnegative finite fat_m".into());
         }
+        Ok(())
+    }
+
+    pub fn solve_active(
+        &self,
+        mesh: &Mesh,
+        parts: &[Option<&Mesh>],
+        binding: &Binding,
+    ) -> Result<(Vec<[f32; 3]>, Value), String> {
+        self.validate_binding(binding)?;
         let skin = Skin::new(mesh)?;
-        let surfaces = parts.iter().map(|m| Surface::new(m)).collect::<Result<Vec<_>, _>>()?;
+        let surfaces = parts
+            .iter()
+            .map(|m| m.map(Surface::new).transpose())
+            .collect::<Result<Vec<_>, _>>()?;
         let mut fat = vec![self.fat_m; mesh.positions.len()];
         for patch in self.patches.values() {
             skin.patch(patch, &mut fat)?;
@@ -186,6 +209,19 @@ impl Settings {
             };
             let Some(&i) = skin.rows.get(&site.point_id) else {
                 lost.push(site.point_id);
+                continue;
+            };
+            if binding.suppressed.contains(&site.point_id) {
+                continue;
+            }
+            let Some(s) = s else {
+                if let Some(d) = binding
+                    .held
+                    .get(&binding.supports[site.support])
+                    .and_then(|m| m.get(&site.point_id))
+                {
+                    delta[i] = Vec3::from(*d);
+                }
                 continue;
             };
             let Some(motion) = site.motion(s, fat[i].max(0.) - binding.fat_m) else {
@@ -209,19 +245,20 @@ impl Settings {
             .collect();
         let mut samples = Vec::new();
         let mut conflicts = lost.clone();
-        let mut peak = 0_f32;
-        let mut moved = 0;
+        let peak = delta.iter().map(|d| d.length()).fold(0_f32, f32::max);
+        let moved = delta.iter().filter(|&&d| d != Vec3::ZERO).count();
         let mut min_gap: Option<f32> = None;
         let bound = tracked.len();
         for (site, i, motion) in tracked {
-            let gap = surfaces[site.support].gap(positions[i].into());
+            let gap = surfaces[site.support]
+                .as_ref()
+                .expect("active site")
+                .gap(positions[i].into());
             let fixed = !free[i];
             let missed = (motion - delta[i]).length();
             if fat[i] < 0. || gap < fat[i] || (fixed && missed > 0.) {
                 conflicts.push(site.point_id);
             }
-            peak = peak.max(delta[i].length());
-            moved += usize::from(delta[i] != Vec3::ZERO);
             min_gap = Some(min_gap.map_or(gap, |old| old.min(gap)));
             if self.details {
                 samples.push(json!({"point_id":site.point_id,"support":self.supports[site.support],
@@ -230,7 +267,7 @@ impl Settings {
         }
         Ok((
             positions,
-            json!({"bound":bound,"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
+            json!({"bound":bound,"suppressed":binding.suppressed.len(),"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
         ))
     }
 }

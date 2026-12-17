@@ -6,6 +6,7 @@ mod field;
 mod follow;
 mod pin;
 mod replay;
+pub use replay::End;
 mod shells;
 
 use anchors::Sample;

@@ -19,6 +19,7 @@ use crate::recipe::{replay, sculpt};
 use crate::spec::param;
 use crate::{Error, Param, input, parse, part};
 
+pub mod group;
 pub mod record;
 
 pub const SET: &str = include_str!("../../../../assets/controls.json");
@@ -150,7 +151,9 @@ fn apply(
         .transpose()?;
     detach_sculpts(base, &mut edited, request, &field);
     if let Some((stacks, replayed)) = &mut detail {
-        blocked = record::stamp(base, &mut edited, request, set);
+        if !group::stamp(base, &mut edited, request, set)? {
+            blocked = record::stamp(base, &mut edited, request, set);
+        }
         sculpt::replay_edit(tree, &mut edited, stacks, replayed)?;
     }
     let folds = Folds::find(tree, &edited, set.folds, &info.rigid)?;
@@ -165,6 +168,11 @@ fn apply(
         }
     }
     if let Some((_, replayed)) = &detail {
+        if let Some(spec) = request.field
+            && spec.joints.as_ref().is_some_and(Vec::is_empty)
+        {
+            receipt = receipt.with("selection", group::describe(tree, &edited, spec)?);
+        }
         record::annotate(&mut receipt, request, set, blocked);
         replayed.annotate(&mut receipt);
     }

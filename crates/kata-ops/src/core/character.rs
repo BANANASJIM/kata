@@ -372,7 +372,8 @@ pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     part(tree, path)?;
     let path = parse(path)?;
     let mut result = tree.clone();
-    super::connections::before_removal(tree, &path, &mut result);
+    super::connections::before_removal(tree, &path, &mut result)?;
+    crate::recipe::replay::members::remove(&mut result, &path)?;
     result.parts.remove(&path);
     result.mapping.expressions.retain(|_, binds| {
         let before = binds.len();

@@ -7,7 +7,57 @@ use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+pub struct End {
+    pub name: String,
+    pub pairs: Vec<(glam::DVec3, glam::DVec3)>,
+}
+
 impl Connections {
+    pub fn rigid_ends<'a>(
+        &self,
+        mesh: &Mesh,
+        rows: &Rows,
+        resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
+    ) -> Result<Vec<End>, String> {
+        let poses = self.poses(resolve)?;
+        let mut result = Vec::new();
+        for g in self.groups.iter().filter(|g| g.state != State::Detached) {
+            let mut pairs = Vec::new();
+            for &id in &g.point_ids {
+                let &i = rows
+                    .get(&id)
+                    .and_then(|v| v.first())
+                    .ok_or_else(|| format!("missing point {id}"))?;
+                let start = Vec3::from(mesh.positions[i]).as_dvec3();
+                let point = start + self.baseline(id).as_dvec3();
+                let goal = match (&self.sites[&id].capture, poses[&id]) {
+                    (Capture::Sample(sample), Pose::Triangle(now)) => {
+                        let foot = |triangle: [[f32; 3]; 3]| {
+                            triangle
+                                .into_iter()
+                                .zip(sample.anchor.barycentric)
+                                .map(|(p, w)| Vec3::from(p).as_dvec3() * f64::from(w))
+                                .sum::<glam::DVec3>()
+                        };
+                        let fit =
+                            kata_kernel::field::Similarity::fit(&sample.shifts(now)).map_err(|e| e.to_string())?;
+                        let offset =
+                            point + Vec3::from(sample.shift.unwrap_or_default()).as_dvec3() - foot(sample.rest);
+                        foot(now) + kata_kernel::field::polar_rotation(fit.matrix()) * offset
+                    }
+                    (Capture::Pin(_), Pose::Pin(p)) => point + Vec3::from(p.delta).as_dvec3(),
+                    _ => return Err(format!("wrong pose for {id}")),
+                };
+                pairs.push((start, goal));
+            }
+            result.push(End {
+                name: g.id.clone(),
+                pairs,
+            });
+        }
+        Ok(result)
+    }
+
     fn poses<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Result<HashMap<u64, Pose>, String> {
         let mut poses: HashMap<_, _> = self
             .sites

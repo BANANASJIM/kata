@@ -7,7 +7,7 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub const SPEC: OpSpec = op(
-    "body_cover",
+    crate::core::connections::COVER,
     concat!(
         "Bind a rest skin to outward-facing bone or muscle surfaces. Each point follows its original triangle on replay. ",
         "Inspect cover.bound, moved, peak_m and min_gap_m. Set details: true for per-point cover.samples with point_id, support, gap_m (nearest distance to that support, signed by winding on open surfaces), ",
@@ -46,6 +46,7 @@ pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| {
         .into_iter()
         .flatten()
         .filter_map(|path| parse(path.as_str()?).ok())
+        .filter(|path| step.stash["held"].get(path.as_str()).is_none())
         .collect()
 });
 
@@ -74,10 +75,19 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     }
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let mut mesh = tree.parts[path].clone();
-    let binding = typed("cover binding", &step.stash)?;
-    let (positions, mut notes) = settings
-        .solve(&mesh, &supports(tree, path, &settings)?, &binding)
-        .map_err(input)?;
+    let binding: kata_anatomy::cover::Binding = typed("cover binding", &step.stash)?;
+    let active = settings
+        .supports
+        .iter()
+        .map(|name| {
+            if binding.held.contains_key(name) {
+                Ok(None)
+            } else {
+                part(tree, name).map(Some)
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (positions, mut notes) = settings.solve_active(&mesh, &active, &binding).map_err(input)?;
     if notes["moved"] != 0 {
         mesh.positions = positions.into();
         mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
@@ -93,6 +103,15 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         "points",
     );
     readings.effect("minimum support gap", Value::Null, &notes["min_gap_m"], "m");
+    if notes["suppressed"] != 0 {
+        warnings.push(format!(
+            "{} cover points also attached to the same support. Using the explicit connection once.",
+            notes["suppressed"]
+        ));
+    }
+    if !binding.held.is_empty() {
+        warnings.push(format!("Held cover sites on absent supports {}", notes["paused"]));
+    }
     if notes["bound"] == 0 {
         warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
     }

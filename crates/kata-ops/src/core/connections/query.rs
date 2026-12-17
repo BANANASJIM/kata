@@ -12,7 +12,7 @@ pub const QUERY: OpSpec = op(
     "connections",
     "Find surface connections from either the driven part or its support. Each row in connections \
      gives the driven path, step, stable id on that path, support, source, paused and point count. \
-     Pass path and id to edit_connection. Released ids for this part appear separately in detached.",
+     Pass path and id to edit_connection. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
     &[
         CHARACTER,
         PATH,
@@ -65,7 +65,25 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
     let details: bool = args.json("details")?;
     let mut detached = Vec::new();
     let mut connections = Vec::new();
+    let mut coverage = Vec::new();
+    let mut groups = Vec::new();
     for (driven, mesh) in &tree.parts {
+        super::cover::list(driven, mesh, &key, details, &mut coverage);
+        for (i, step) in mesh.recipe.iter().enumerate() {
+            if step.stash.get("transform").is_some()
+                && step.stash["members"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|m| m == path))
+            {
+                groups.push(json!({"driver":driven,"step":step.name(i),"members":step.stash["members"]}));
+            }
+            if replay::members::is_layout(step)
+                && step.reads.is_empty()
+                && step.stash.as_array().is_some_and(|a| a.iter().any(|m| m == path))
+            {
+                groups.push(json!({"driver":driven,"step":step.name(i),"members":step.stash,"segments":step.params["layout"]["segments"]}));
+            }
+        }
         let Some((index, step, adapter)) = binding(mesh) else {
             continue;
         };
@@ -96,5 +114,18 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
             connections.push(row);
         }
     }
-    Ok(Out::json(&json!({"connections":connections,"detached":detached})))
+    let mut result = json!({"connections":connections,"detached":detached});
+    if !coverage.is_empty() {
+        result["coverage"] = json!(coverage);
+    }
+    if !groups.is_empty() {
+        result["groups"] = json!(groups);
+    }
+    if let Some(step) = tree.parts[&key].step(super::follow::SPEC.name) {
+        result["follow"] = step.params.clone();
+    }
+    if let Some(steps) = tree.parts[&key].recipe.first().and_then(|s| s.stash.get("suspended")) {
+        result["suspended"] = steps.clone();
+    }
+    Ok(Out::json(&result))
 }

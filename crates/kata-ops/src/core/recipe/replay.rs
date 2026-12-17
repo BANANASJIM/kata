@@ -1,5 +1,6 @@
 //! Replaying a part's steps from one of them onward, and the parts that read it after.
 mod generator;
+pub(crate) mod members;
 pub(crate) mod shared;
 mod status;
 pub use generator::{live, local_edits, reapply};
@@ -565,9 +566,9 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
         let mut tree = tree.clone();
         tree.parts
             .insert(path.clone(), rewind(&tree, path, from, &mut earlier)?);
-        run(tree, path, &steps[from..=from], &mut earlier, shared::group(steps))?
+        run(tree, path, &steps[from..=from], &mut earlier, steps)?
     };
-    let tree = run(start, path, &steps[from + 1..index], &mut earlier, shared::group(steps))?;
+    let tree = run(start, path, &steps[from + 1..index], &mut earlier, steps)?;
     report.absorb(earlier);
     Ok(tree.parts[path].clone())
 }
@@ -594,7 +595,7 @@ fn run(
     path: &SemanticPath,
     steps: &[Arc<Step>],
     report: &mut Replayed,
-    member: Option<&Step>,
+    context: &[Arc<Step>],
 ) -> Result<PartTree, Error> {
     if let Some(reason) = crate::core::connections::freeform_conflict(tree.parts[path].recipe.iter().chain(steps)) {
         return Err(input(format!("{path}: {reason}")));
@@ -629,9 +630,8 @@ fn run(
                 {
                     step.stash = capture(&tree);
                 }
-                let ran = if replay.connections.is_some() && member.is_some() {
-                    let view = shared::inputs(&tree, path, member, reads(&step), report)?;
-                    (replay.run)(&view, path, &step)?
+                let ran = if crate::core::connections::is_link(&step) {
+                    crate::core::connections::run_link(&tree, path, &step, replay, context, report)?
                 } else {
                     (replay.run)(&tree, path, &step)?
                 };
@@ -704,12 +704,13 @@ pub fn extend(
     steps: &[Arc<Step>],
     report: &mut Replayed,
 ) -> Result<PartTree, Error> {
-    run(tree, path, steps, report, shared::group(steps))
+    let context = [tree.parts[path].recipe.as_slice(), steps].concat();
+    run(tree, path, steps, report, &context)
 }
 
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
-pub(super) fn rebuild(
+pub(crate) fn rebuild(
     tree: &PartTree,
     path: &SemanticPath,
     index: usize,
@@ -719,7 +720,8 @@ pub(super) fn rebuild(
     let prior = &tree.parts[path];
     let mut work = tree.clone();
     work.parts.insert(path.clone(), rewind(tree, path, index, report)?);
-    let mut work = run(work, path, steps, report, shared::group(&prior.recipe))?;
+    let context = [&prior.recipe[..index], steps].concat();
+    let mut work = run(work, path, steps, report, &context)?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
         let changed = |field: &str| {
@@ -824,7 +826,7 @@ pub(crate) fn schedule(
     Ok(order)
 }
 
-pub(super) fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
+pub(crate) fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<Vec<SemanticPath>, Error> {
     let mut order = Vec::new();
     while !pending.is_empty() {
         let next = pending

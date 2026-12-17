@@ -10,8 +10,54 @@ use kata_connections::{Connections, Resolve, Rows};
 use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
+pub mod cover;
+pub mod follow;
 mod query;
 pub use query::{QUERY, run_query};
+
+pub const COVER: &str = "body_cover";
+pub fn is_link(step: &Step) -> bool {
+    step.op == COVER || replay::available(step).is_some_and(|r| r.connections.is_some())
+}
+
+pub fn run_link(
+    tree: &PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    rule: &Replay,
+    context: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<Ran, Error> {
+    let state = &tree.parts[path];
+    let index = state.recipe.len();
+    let view = shared::inputs(tree, path, context, index, replay::reads(step), report)?;
+    let mut effective = std::borrow::Cow::Borrowed(step);
+    if step.op == COVER {
+        let later = context.get(index + 1..).unwrap_or_default();
+        let skip = cover::overlap(state, later, step)?;
+        if !skip.is_empty() {
+            effective.to_mut().stash["suppressed"] = json!(skip);
+        }
+    }
+    let mut ran = (rule.run)(&view, path, &effective)?;
+    follow::constrain(&view, path, step, rule, &mut ran)?;
+    Ok(ran)
+}
+
+pub const PREVIEW: crate::Param = param(
+    "dry_run",
+    "Use 'exact' or True to return the input with the full replay receipt.",
+)
+.of(Ty::Union(&[Ty::Bool, Ty::Choice(&["exact"])]))
+.keyword()
+.or("False");
+pub fn preview(value: &Value) -> Result<bool, Error> {
+    match value {
+        Value::Bool(v) => Ok(*v),
+        Value::String(s) if s == "exact" => Ok(true),
+        _ => Err(input("dry_run expects a bool or 'exact'")),
+    }
+}
 
 pub const EDIT: OpSpec = op(
     "edit_connection",
@@ -34,12 +80,9 @@ pub const EDIT: OpSpec = op(
              later edits) to leave a gap. The offset rotates with the support. {id, split: new_id, point_ids} splits \
              off a subset without moving it. {id, paused: true} stops following until paused: false. \
              {id, detach: true} releases one, {detach: true} releases all. For template selections use \
-             {id, restore: true} to restore the original binding.",
+             {id, restore: true} to restore the original binding. For a cover, {cover: support path, paused: bool} holds or resumes its sites, or {cover: old path, support: new path} reuses the captured triangles on a verified replacement.",
         ).of(Ty::Object("ConnectionEdit")),
-        param("dry_run", "Use 'exact' or True to return the input with the full replay receipt.")
-            .of(Ty::Union(&[Ty::Bool, Ty::Choice(&["exact"])]))
-            .keyword()
-            .or("False"),
+        PREVIEW,
     ],
     &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
 )
@@ -84,24 +127,37 @@ fn store(step: &mut Step, saved: &Connections) {
 
 // Record the last pose before removing a support. Each paused group remains editable,
 // even after reopening a part with later hand edits and several missing supports.
-pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut PartTree) {
+pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
     for (path, mesh) in &tree.parts {
+        for (i, _) in mesh
+            .recipe
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.op == COVER && replay::reads(s).contains(removed))
+        {
+            let steps = &mut result.parts.get_mut(path).expect("reader").recipe;
+            cover::hold(tree, path, i, Arc::make_mut(&mut steps[i]), removed)?;
+        }
         if let Some((index, step, adapter)) = binding(mesh)
             && replay::reads(step).contains(removed)
-            && let Ok(mut saved) = (adapter.load)(&step.stash)
-            && let Ok(view) = shared::inputs(
+        {
+            let mut saved = (adapter.load)(&step.stash).map_err(input)?;
+            let view = shared::inputs(
                 tree,
                 path,
-                shared::group(&mesh.recipe),
+                &mesh.recipe,
+                index,
                 [removed.clone()],
                 &mut Replayed::default(),
-            )
-            && saved.pause_support(removed.as_str(), &view.parts[removed]).is_ok()
-        {
+            )?;
+            saved
+                .pause_support(removed.as_str(), &view.parts[removed])
+                .map_err(input)?;
             let steps = &mut result.parts.get_mut(path).expect("existing reader").recipe;
             store(Arc::make_mut(&mut steps[index]), &saved);
         }
     }
+    Ok(())
 }
 
 /// Check the proposed recipe in either construction order. Pausing or
@@ -204,7 +260,7 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     let rows = rows_by_id(&rest);
     let target = change["support"].as_str().map(parse).transpose()?;
     let supports = replay::reads(&step).into_iter().chain(target.iter().cloned());
-    let view = shared::inputs(tree, path, shared::group(&mesh.recipe), supports, &mut seen)?;
+    let view = shared::inputs(tree, path, &mesh.recipe, index, supports, &mut seen)?;
     let visible = target
         .as_ref()
         .filter(|_| shared::group(&mesh.recipe[..index]).is_some())
@@ -259,15 +315,15 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     part(tree, path)?;
     let change: Value = args.json("change")?;
     let dry_run: Value = args.json("dry_run")?;
-    let preview = match &dry_run {
-        Value::Bool(value) => *value,
-        Value::String(s) if s == "exact" => true,
-        _ => return Err(input("dry_run expects a bool or 'exact'")),
-    };
+    let preview = preview(&dry_run)?;
     if let Some(target) = change["support"].as_str() {
         part(tree, target)?;
     }
-    let (value, mut receipt) = update(tree, &key, &change)?;
+    let (value, mut receipt) = if change.get("cover").is_some() {
+        cover::update(tree, &key, &change)?
+    } else {
+        update(tree, &key, &change)?
+    };
     receipt.repeat_with(json!({"path":path,"change":change,"dry_run":dry_run}));
     if preview {
         receipt.mode = Mode::Exact;

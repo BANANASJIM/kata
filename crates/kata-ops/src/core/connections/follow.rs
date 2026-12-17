@@ -1,0 +1,214 @@
+//! The response to a support belongs to the driven object, independently of its shape.
+use super::{binding, is_link};
+use crate::recipe::{
+    edit,
+    replay::{self, Ran, Replay, Replayed},
+};
+use crate::spec::{CHARACTER, op, param};
+use crate::{Args, Error, Mode, Out, Receipt, input, part, typed};
+use glam::{DMat3, DVec3};
+use kata_connections::End;
+use kata_kernel::field::{displace_mesh, polar_rotation};
+use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, sync::Arc};
+
+pub const SPEC: OpSpec = op(
+    "set_follow",
+    "Set how each named object follows supports. Direct edits can always reshape it. Unmarked objects retain their existing behavior. Inspect replay.notes for errors per connection.",
+    &[
+        CHARACTER,
+        param("parts","Distinct driven part paths.").of(Ty::List(&Ty::Str)),
+        param("mode","soft uses the binding field, rigid fits one rotation and translation, translate only shifts. Patches have equal weight.").of(Ty::Choice(&["soft","rigid","translate"])),
+        param("primary","Fit only this connection id. Split a connection to prioritize one end.").of(Ty::Str).keyword().optional(),
+        super::PREVIEW,
+    ], &["<parts>/recipe","<parts>/positions","<dependent layers>/*"],
+).returns(EDIT_TY).errors(&["invalid_input","unknown_part"])
+.examples(&["carried = kata.set_follow(ch, ['link', 'tip'], 'rigid')"]);
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Response {
+    Soft,
+    Rigid,
+    Translate,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    mode: Response,
+    primary: Option<String>,
+}
+
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild);
+
+fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let _: Policy = typed("follow", &step.params)?;
+    Ok(Ran::from(tree.parts[path].clone()))
+}
+
+pub fn run(args: &Args<'_>) -> Result<Out, Error> {
+    let tree = args.character("character")?;
+    let parts: Vec<SemanticPath> = args.json("parts")?;
+    let policy = Policy {
+        mode: args.json("mode")?,
+        primary: args.json_opt("primary")?,
+    };
+    let paths: BTreeSet<_> = parts.iter().cloned().collect();
+    if paths.is_empty() || paths.len() != parts.len() {
+        return Err(input("give distinct part paths"));
+    }
+    if policy.mode == Response::Soft && policy.primary.is_some() {
+        return Err(input("primary selects a patch for rigid or translate follow"));
+    }
+    let mut work = tree.clone();
+    let mut report = Replayed::default();
+    for path in replay::ordered(tree, paths.clone())? {
+        let mesh = part(&work, path.as_str())?;
+        if let Some(id) = &policy.primary {
+            let Some((_, step, adapter)) = binding(mesh) else {
+                return Err(input(format!("no connection {id} on {path}")));
+            };
+            let links = (adapter.load)(&step.stash).map_err(input)?;
+            if !links.list(false).iter().any(|r| r["id"] == *id && r["paused"] == false) {
+                return Err(input(format!("no active connection {id} on {path}")));
+            }
+        }
+        let step = Arc::new(Step::new(SPEC.name, json!(policy)));
+        if let Some(index) = mesh.recipe.iter().position(|s| s.op == SPEC.name || is_link(s)) {
+            let mut steps = mesh.recipe[index..].to_vec();
+            if steps[0].op == SPEC.name {
+                steps[0] = step;
+            } else {
+                for (i, later) in steps.iter_mut().enumerate() {
+                    let name = later.name(index + i);
+                    Arc::make_mut(later).id = Some(name);
+                }
+                steps.insert(0, step);
+            }
+            work = replay::rebuild(&work, &path, index, &steps, &mut report)?;
+        } else {
+            let item = work.parts.get_mut(&path).expect("selected");
+            let before = item.clone();
+            edit::checkpoint(&mut item.recipe, &before);
+            item.recipe.push(step);
+        }
+    }
+    let value = replay::downstream(work, paths, &mut report)?;
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    report.annotate(&mut receipt);
+    let dry: Value = args.json("dry_run")?;
+    receipt.repeat_with(json!({"parts":parts,"mode":policy.mode,"primary":policy.primary,"dry_run":dry}));
+    if super::preview(&dry)? {
+        receipt.mode = Mode::Exact;
+        receipt.preview = Value::Null;
+        receipt.next = receipt.repeat.clone();
+        receipt.next["args"]["dry_run"] = json!(false);
+        return Ok(Out::edit(receipt.into_edit(tree.clone())));
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
+}
+
+fn point(mesh: &Mesh, i: usize) -> DVec3 {
+    glam::Vec3::from(mesh.positions[i]).as_dvec3()
+}
+
+fn ends(tree: &PartTree, path: &SemanticPath, target: &Mesh, step: &Step, rule: &Replay) -> Result<Vec<End>, Error> {
+    let source = &tree.parts[path];
+    let Some(adapter) = rule.connections else {
+        return Ok(vec![End {
+            name: step.op.clone(),
+            pairs: (0..source.positions.len())
+                .map(|i| (point(source, i), point(target, i)))
+                .collect(),
+        }]);
+    };
+    let saved = (adapter.load)(&step.stash).map_err(input)?;
+    saved
+        .rigid_ends(source, &edit::rows_by_id(source), |s| super::support(tree, path, s))
+        .map_err(input)
+}
+
+pub fn constrain(tree: &PartTree, path: &SemanticPath, step: &Step, rule: &Replay, ran: &mut Ran) -> Result<(), Error> {
+    let source = &tree.parts[path];
+    let Some(settings) = source.step(SPEC.name) else {
+        return Ok(());
+    };
+    let policy: Policy = typed("follow", &settings.params)?;
+    if policy.mode == Response::Soft {
+        return Ok(());
+    }
+    let ends = ends(tree, path, &ran.mesh, step, rule)?;
+    let mut samples = Vec::new();
+    for end in &ends {
+        if policy.primary.as_ref().is_some_and(|p| *p != end.name) {
+            continue;
+        }
+        let n = f64::from(u32::try_from(end.pairs.len()).map_err(input)?);
+        samples.extend(end.pairs.iter().map(|&(a, b)| (a, b, 1. / n)));
+    }
+    if samples.is_empty() {
+        if let Some(primary) = policy.primary {
+            ran.mesh = source.clone();
+            ran.notes["warnings"] = json!([format!("Primary {primary} unavailable. Holding placement.")]);
+        }
+        return Ok(());
+    }
+    let weight: f64 = samples.iter().map(|p| p.2).sum();
+    let a = samples.iter().map(|&(x, _, w)| x * w).sum::<DVec3>() / weight;
+    let shift = samples.iter().map(|&(x, y, w)| (y - x) * w).sum::<DVec3>() / weight;
+    let rotation = if policy.mode == Response::Translate
+        || samples.iter().all(|&(x, y, _)| y - x == samples[0].1 - samples[0].0)
+    {
+        DMat3::IDENTITY
+    } else {
+        let mut covariance = DMat3::ZERO;
+        for (x, y, w) in samples {
+            let u = x - a;
+            let v = (y - a - shift) * w;
+            covariance += DMat3::from_cols(v * u.x, v * u.y, v * u.z);
+        }
+        polar_rotation(covariance)
+    };
+    let delta = |x: DVec3| shift + (rotation - DMat3::IDENTITY) * (x - a);
+    ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
+    let mut readings: crate::receipt::Readings = if let Some(value) = ran.notes.get("readings") {
+        typed("binding readings", value)?
+    } else {
+        crate::receipt::Readings::default()
+    };
+    let mut errors = json!({});
+    for end in ends {
+        let miss = end
+            .pairs
+            .iter()
+            .map(|&(x, y)| (x + delta(x)).distance(y))
+            .fold(0., f64::max);
+        errors[&end.name] = json!(miss);
+        readings.check(
+            &format!("{} follow error", end.name),
+            crate::receipt::Status::tested(miss <= f64::from(f32::EPSILON)),
+            0.,
+            miss,
+            "m",
+        );
+        if miss > f64::from(f32::EPSILON) {
+            let message = format!(
+                "{} misses its target by up to {miss} m under {} follow",
+                end.name, settings.params["mode"]
+            );
+            let warnings = ran
+                .notes
+                .as_object_mut()
+                .expect("binding notes")
+                .entry("warnings")
+                .or_insert_with(|| json!([]));
+            warnings.as_array_mut().expect("warnings").push(json!(message));
+        }
+    }
+    ran.notes["readings"] = json!(readings);
+    ran.notes["miss_m"] = errors;
+    Ok(())
+}

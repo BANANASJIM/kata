@@ -178,7 +178,14 @@ pub(crate) fn replay_edit(
         .iter()
         .filter_map(|(path, mesh)| {
             let old = &tree.parts[path];
-            (mesh.positions != old.positions || mesh.morphs != old.morphs).then(|| path.clone())
+            (mesh.positions != old.positions
+                || mesh.morphs != old.morphs
+                || mesh
+                    .recipe
+                    .iter()
+                    .skip(old.recipe.len())
+                    .any(|s| s.stash.get("transform").is_some()))
+            .then(|| path.clone())
         })
         .collect::<BTreeSet<_>>();
     if !changed.is_empty() {
