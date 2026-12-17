@@ -10,7 +10,7 @@ The low-level `Character.with_*` and `without_*` methods return a `Character` di
 A character is a value: edits return new values, `kata.diff` reports what changed, and GLB with Kata extras round-trips bit for bit.
 Materials (glTF PBR plus the `KATA_materials_toon` semantic channels, registered in `kata.default_standard()["materials"]`; a value outside a channel's range is kept and reported, and VRM export writes the nearest value VRM allows and lists it in the manifest) and images are data in the character; `kata.export(character, "vrm1", meta=meta)` and `kata model export` write VRM 1.0 and return what the file lost.
 Start with [From pixels to edits](#from-pixels-to-edits) to trace a render back to controls and compare a candidate in the same view.
-See [Character shading](examples/shading/README.md) for the default hybrid program, eye layers, light sweeps, display effects and export comparisons.
+See [Character shading](examples/shading/README.md) for the default hybrid program, eye layers, light studies, display effects and export comparisons.
 `kata.load` and every CLI FILE read glTF, GLB, VRM, FBX and PMX 2.0/2.1, told apart by content; FBX and PMX are converted to meters, +Y up, +Z forward, and the report lists what they had that Kata does not keep (`kata.load(file, mmd_unit_meters=...)` sets PMX's unit, 0.08 m by default).
 `pixi run check` runs every gate; `pixi run wheel` builds the Python wheel.
 

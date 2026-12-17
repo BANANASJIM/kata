@@ -4,6 +4,7 @@
 
 ```python
 from pathlib import Path
+import numpy as np
 import kata
 
 ref, report = kata.load("character.glb")
@@ -26,16 +27,20 @@ c = style(c, "eye.L.iris", "eye", **{"eye.layer": "iris", "eye.parallax": "offse
 alt = style(c, "eye.L.iris", "eye", **{"eye.parallax": "pom", "eye.caustic": 0.5})
 face = kata.frame(c, bone="head", fov=30)
 drawn = {"lighting": "character", "msaa": True, "outline": {"unit": "screen_ratio", "scale": 1}}
-views = [kata.frame(c, part="eye.L.iris"), face, [30, 10]]
-png, comparison = kata.shading_sheet(c, ref, views, variants={"depth": alt}, recipe=drawn, size=(512, 512))
-Path("looks.png").write_bytes(png)
-png, sweep = kata.light_sweep(c, "head.face", face)
-Path("sweep.png").write_bytes(png)
-print([point["shadow"] for point in sweep["curve"]])
+for view in (kata.frame(c, part="eye.L.iris"), face):
+    looks = [kata.render(x, view, recipe=drawn, size=(512, 512)).color[..., :3] for x in (ref, c, alt)]
+    strip = np.hstack([*looks, np.abs(looks[1].astype(int) - looks[0]).astype(np.uint8)])
+light = kata.default_recipe()["options"]["lighting"]["character"]
+for yaw in range(-90, 91, 30):
+    light["lights"][0]["direction"] = {"yaw": yaw, "pitch": 0}
+    lit = kata.render(c, face, lighting=light)
+    weight = kata.render(c, face, lighting=light, shading="debug.shadow")
+    seen = weight.id[..., 0] == weight.parts.index("head.face")
+    print(yaw, weight.linear[seen, 0].mean())
 c.save("look.glb")
 ```
 
-Each row of `shading_sheet` locks the camera to the reference. Columns contain reference, current, named variants in sorted order, and the absolute current/reference difference in sRGB. Supply posed characters, or change the lighting in `recipe`. `light_sweep` measures mean shadow weight on the named part's visible pixels. A fully hidden part gives `None`.
+Keep one camera for everything you compare. `strip` is an ordinary array with the reference, the current look, the alternative and the absolute difference in sRGB. Save it with any image library. Turning the first light shows where the face shadow falls, and the red channel of `debug.shadow` is the shadow weight, averaged here over the visible pixels of the face.
 
 ## Author and bind
 
@@ -130,15 +135,17 @@ print(frame.summary["coverage"], frame.summary["losses"])
 threshold = kata.render(c, face, shading="debug.face.threshold").channels["linear"]
 display = {"exposure": -0.1, "bloom": {"threshold": 0.8, "sigma": 9, "strength": 0.2, "redistribute": True}}
 kata.render(c, face, recipe=drawn | {"present": display}).save("still.png", "present")
-png, report = kata.export_preview(c, "gltf", face)
-Path("delivery.png").write_bytes(png)
-print(report["manifest"], report["materials"], report["preview_to_readback_pixels"])
+data, receipt = kata.export(c, "gltf")
+Path("delivery.glb").write_bytes(data)
+back, _ = kata.load("delivery.glb")
+kata.render(back, face, recipe=drawn, shading="pbr").save("delivery.png")
+print(receipt["manifest"], kata.diff(c, back).changed)
 ```
 
 With `redistribute`, the display pass subtracts the selected fraction of bright linear RGB before adding its blurred version. Use strength in [0, 1] and scale sigma in pixels with the output size. A uniform field stays at the same brightness. Omit the flag for additive bloom. Neither path changes `color` or `linear`.
 
-Use `debug.shadow`, `debug.row`, `debug.eye`, `debug.hair_band`, `debug.specular`, `debug.matcap`, `debug.rim`, `debug.outline` or `debug.<hybrid input semantic>`. Inspect numerical data in `linear`. Keep geometry checks on `id`, `normal` and `depth`. Use `channel="present"` in a comparison sheet for the final display transform.
+Use `debug.shadow`, `debug.row`, `debug.eye`, `debug.hair_band`, `debug.specular`, `debug.matcap`, `debug.rim`, `debug.outline` or `debug.<hybrid input semantic>`. Inspect numerical data in `linear`. Keep geometry checks on `id`, `normal` and `depth`. Use the `present` channel to compare the final display transform.
 
 All programs use `kata.shading/1`. See [the small agent program](rim.json) and [the hybrid manifest](../../assets/shading/hybrid.json). Single-pass programs supply a surface entry. Optional passes are hull (also defines `extrude(uv0, uv1)`), cornea and reveal. `displacedAlpha` tests the returned surface opacity for displaced cutouts. Raw float output supports one pass. Store custom manifests, WGSL and recipes beside the GLB.
 
-`export_preview` shows native, target materials and actual reimport in the target rest pose, using Kata's renderer for all three. Choose `gltf` for metallic-roughness GLB or `vrm1` with humanoid mapping and metadata for MToon. Check the profile manifest for dropped effects and the two material diffs for field changes. A matching readback proves agreement with Kata's target preview. External renderers may shade the same file differently.
+Judge an export by reading the file back and rendering it beside the original through one camera. Use `pbr` for `gltf`, which carries metallic-roughness materials, and `mtoon` for `vrm1`, which needs humanoid mapping and metadata. `vrm1` also turns the arms to its T-pose, so compare the head or pose both alike. Check the manifest for dropped effects. External renderers may shade the same file differently.

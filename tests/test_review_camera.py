@@ -17,9 +17,6 @@ REVIEWS: dict[str, Review] = {
     "review": lambda ch, ref, cam, **how: kata.review(ch, ref, views=[cam], size=SIZE, **how),
     "relief": lambda ch, _, cam, **how: kata.review(ch, views=[cam], size=SIZE, **how),
     "hair": lambda ch, ref, cam, **how: kata.hair_review(ch, "veil", ref, views=[cam], size=SIZE, **how),
-    "light": lambda ch, _, cam, **how: kata.light_sweep(ch, "veil", cam, size=SIZE, **how),
-    "shading": lambda ch, ref, cam, **how: kata.shading_sheet(ch, ref, [cam], size=SIZE, **how),
-    "export": lambda ch, _, cam, **how: kata.export_preview(ch, "gltf", cam, size=SIZE, **how),
 }
 OTHERS: dict[str, Review] = {
     "panels": lambda ch, ref, cam: kata.review(ch, ref, views=[cam], size=SIZE, panels=["color"]),

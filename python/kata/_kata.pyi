@@ -65,7 +65,6 @@ __all__ = [
     "evaluate",
     "explain",
     "export",
-    "export_preview",
     "expression_bind",
     "expression_check",
     "eye_fit",
@@ -91,7 +90,6 @@ __all__ = [
     "head_surface_spec",
     "intersecting_faces",
     "layer_bind",
-    "light_sweep",
     "load",
     "load_shading",
     "muscle_attach",
@@ -130,7 +128,6 @@ __all__ = [
     "sculpt",
     "sculpt_layers",
     "shading_normals",
-    "shading_sheet",
     "sheets",
     "skin_compress",
     "skin_correctives",
@@ -732,40 +729,6 @@ def outline_normals(character: Character, path: str, *, widths: Mapping[str, flo
 def shading_normals(
     character: Character, path: str, *, face: str = "head.face", settings: Mapping[str, Any] | None = None
 ) -> Edit: ...
-def light_sweep(
-    character: Character,
-    path: str,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
-    *,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    settings: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def export_preview(
-    character: Character,
-    profile: str,
-    camera: Camera | Render | Sequence[float] | Mapping[str, Any],
-    *,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    meta: Mapping[str, Any] | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
-def shading_sheet(
-    character: Character,
-    reference: Character,
-    views: Sequence[Camera | Render | Sequence[float] | Mapping[str, Any]],
-    *,
-    variants: Mapping[str, Character] | None = None,
-    recipe: Mapping[str, Any] | None = None,
-    size: Sequence[int] | None = None,
-    backend: str | None = None,
-    mapping: Mapping[str, Any] | None = None,
-    channel: str | None = None,
-) -> tuple[bytes, dict[str, Any]]: ...
 def skin_report(
     character: Character, path: str, positions: ArrayLike, reference: ArrayLike, region: str | None = None
 ) -> dict[str, Any]: ...

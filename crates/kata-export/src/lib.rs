@@ -97,14 +97,6 @@ fn lost(tree: &PartTree, manifest: &mut Manifest, name: &str, profile: &str, sem
     });
 }
 
-/// The two stages before encoding share the exact target rest pose.
-pub struct Distribution {
-    pub native: PartTree,
-    pub target: PartTree,
-    pub bytes: Vec<u8>,
-    pub manifest: Manifest,
-}
-
 fn distribution(tree: &mut PartTree) -> Result<gltf::Built, Error> {
     let used: BTreeSet<_> = tree
         .materials
@@ -123,7 +115,7 @@ fn distribution(tree: &mut PartTree) -> Result<gltf::Built, Error> {
 }
 
 /// Standard metallic-roughness GLB, in the authored rest pose, with no Kata extras.
-pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
+pub fn core(tree: &PartTree) -> Result<(Vec<u8>, Manifest), Error> {
     let mut manifest = Manifest::new();
     let mut copy = strip(tree, &mut manifest);
     for target in std::mem::take(&mut copy.relations.drivers).keys() {
@@ -168,12 +160,7 @@ pub fn core(tree: &PartTree) -> Result<Distribution, Error> {
         "Kata extras",
         "node metadata, recipes and relations",
     );
-    Ok(Distribution {
-        bytes: distribution(&mut copy)?.to_glb()?,
-        native: tree.clone(),
-        target: copy,
-        manifest,
-    })
+    Ok((distribution(&mut copy)?.to_glb()?, manifest))
 }
 
 pub fn export(
@@ -182,16 +169,6 @@ pub fn export(
     mapping: &Mapping,
     meta: &Map<String, Value>,
 ) -> Result<(Vec<u8>, Manifest), Error> {
-    let result = vrm(tree, profile, mapping, meta)?;
-    Ok((result.bytes, result.manifest))
-}
-
-pub fn vrm(
-    tree: &PartTree,
-    profile: &Profile,
-    mapping: &Mapping,
-    meta: &Map<String, Value>,
-) -> Result<Distribution, Error> {
     let mut manifest = Manifest::new();
     let humanoid = humanoid(tree, profile, mapping, &mut manifest)?;
     let meta = meta_with_defaults(profile, meta, &mut manifest)?;
@@ -206,8 +183,7 @@ pub fn vrm(
         ),
     );
     let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let native = rest(tree, profile, &humanoid, backward, &mut manifest);
-    let tree = &native;
+    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest);
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -260,12 +236,7 @@ pub fn vrm(
         "expressions": expressions,
     }});
     vrm_extensions(&mut built.root, &stripped);
-    Ok(Distribution {
-        bytes: built.to_glb()?,
-        native,
-        target,
-        manifest,
-    })
+    Ok((built.to_glb()?, manifest))
 }
 
 fn vrm_extensions(root: &mut Value, tree: &PartTree) {
