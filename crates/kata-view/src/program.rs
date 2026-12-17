@@ -131,21 +131,33 @@ pub struct Program {
 }
 
 /// A program as a value: the manifest and the WGSL; `reads` is worked out again and may be left out.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramValue {
     pub manifest: Value,
     pub source: String,
-    #[serde(default, rename = "reads")]
+    #[serde(default, rename = "reads", skip_serializing)]
     _reads: serde::de::IgnoredAny,
 }
 
 /// A shading program by its built-in name, or given as a value.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ShadingChoice {
     Named(String),
     Given(ProgramValue),
+}
+
+// Deriving this for an untagged enum would hide which field of the program is wrong.
+impl<'de> Deserialize<'de> for ShadingChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(name) => Ok(Self::Named(name)),
+            value => serde_json::from_value(value)
+                .map(Self::Given)
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 impl Program {

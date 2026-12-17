@@ -25,6 +25,16 @@ OTHERS: dict[str, Review] = {
 }
 
 
+DRAWS: dict[str, Callable[..., bytes]] = {
+    "hair": lambda ch, shading: kata.hair_review(
+        ch, "head.face", views=[[0, 0]], size=SIZE, recipe={"shading": shading}
+    )[0],
+    "review": lambda ch, shading: kata.review(
+        ch, ch, plan={"views": [[0, 0]], "size": SIZE, "shading": shading}, panels=["color", "clay"]
+    )[0],
+}
+
+
 @pytest.fixture(scope="module")
 def head() -> kata.Character:
     character = kata.eye_layers(kata.head_surface(kata.Character(), "head.face")).value
@@ -90,3 +100,12 @@ def test_a_picture_has_every_channel_by_name(head: kata.Character) -> None:
         asked = kata.render(head, size=SIZE, channels=[name]).channels[name]
         np.testing.assert_array_equal(getattr(picture, name), asked)
     assert picture.color is picture.channels["color"]
+
+
+@pytest.mark.parametrize("name", DRAWS)
+def test_a_picture_takes_an_agents_program_as_render_does(head: kata.Character, name: str) -> None:
+    draw = DRAWS[name]
+    mine = kata.default_shading()["programs"]["flat"]
+    assert draw(head, mine) == draw(head, "flat") != draw(head, "hybrid")
+    with pytest.raises(kata.KataError, match="missing field `source`"):
+        draw(head, {"manifest": mine["manifest"]})

@@ -23,7 +23,7 @@ const PLAN: Param = param(
      each {scale,offset} maps evaluated meters to scale * point + offset. Default identity. \
      subdivision: {role: {exact part path: positive level}} samples live cages for review, compare, review_frame and preview. \
      parts: part patterns to isolate. regions: {name: {select: part or region patterns, optional bounds: [min,max] \
-     in registered meters, tolerance_mm}}. samples: area probe count or {view: index} for visible pixels. Also size, backend, lighting, scale_mm, \
+     in registered meters, tolerance_mm}}. samples: area probe count or {view: index} for visible pixels. Also size, backend, lighting and shading as for render, scale_mm, \
      layers like the argument. Read the resolved settings in plan.",
 )
 .of(Ty::Object("ReviewPlan"))
@@ -117,7 +117,7 @@ struct Study {
     originals: Vec<String>,
     plan: Plan,
     settings: ReviewSettings,
-    clay: String,
+    clay: crate::ShadingChoice,
     inputs: Vec<(Role, PartTree)>,
 }
 
@@ -165,14 +165,16 @@ impl Study {
     }
 
     fn row(&self, view: usize, clay: bool) -> Result<Vec<Render>, Error> {
-        let recipe = Recipe {
-            shading: clay.then(|| self.clay.clone()),
-            ..Recipe::default()
-        };
         let camera = self.plan.camera(view)?.into();
         self.inputs
             .iter()
-            .map(|(role, tree)| crate::render(tree, &camera, recipe.clone(), &self.plan.options(*role), None))
+            .map(|(role, tree)| {
+                let mut options = self.plan.options(*role);
+                if clay {
+                    options.shading = Some(self.clay.clone());
+                }
+                crate::render(tree, &camera, Recipe::default(), &options, None)
+            })
             .collect()
     }
 
@@ -193,7 +195,7 @@ pub(super) fn run_review(args: &Args<'_>) -> Result<Out, Error> {
     }
     if ["features", "hide", "recipe", "guide"].into_iter().any(given) {
         return Err(input(
-            "with plan, baseline, panels or rows use plan.regions, plan.parts and plan.lighting, and call range_guide \
+            "with plan, baseline, panels or rows use plan.regions, plan.parts, plan.lighting and plan.shading, and call range_guide \
              separately",
         ));
     }

@@ -168,14 +168,6 @@ pub struct Render {
     pub id: Vec<[i32; 2]>,
 }
 
-/// What the caller resolves beyond the recipe.
-#[derive(Clone, Debug, Default)]
-pub struct Setup<'a> {
-    pub frames: Frames,
-    /// Draw with this program instead of the recipe's.
-    pub program: Option<&'a Program>,
-}
-
 /// The program a render drew with.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProgramSummary {
@@ -241,7 +233,7 @@ pub fn render(
     given: &Camera,
     recipe: &Recipe,
     options: &Options,
-    setup: &Setup,
+    frames: &Frames,
 ) -> Result<Render, Error> {
     let size = options.size;
     if size.contains(&0) {
@@ -250,18 +242,15 @@ pub fn render(
     check_display(recipe)?;
     let scene = Scene::new(tree, geometry, recipe)?;
     let camera = given.fill(size);
-    let lit = light::resolve(recipe, options, &setup.frames, &camera)?;
-    let named;
-    let program = if let Some(program) = setup.program {
-        program
-    } else {
-        named = Program::builtin(recipe.shading.as_ref().unwrap_or(&options.shading.program))?;
-        &named
-    };
+    let lit = light::resolve(recipe, options, frames, &camera)?;
+    let program = &recipe
+        .shading
+        .as_ref()
+        .map_or_else(|| Program::builtin(&options.shading.program), Program::choose)?;
     let view = gpu::View {
         camera: &camera,
         lit: &lit,
-        head: light::head(&setup.frames, &camera),
+        head: light::head(frames, &camera),
         outline: recipe.outline,
         shadows: recipe.shadows,
         msaa: recipe.msaa && !program.manifest.raw,
