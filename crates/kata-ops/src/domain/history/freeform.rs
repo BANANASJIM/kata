@@ -186,6 +186,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     if let Some(old) = prior {
         mesh.material = mesh.material.or_else(|| old.material.clone());
         mesh.layer = mesh.layer.or(old.layer);
+        mesh.smooth_grazing = mesh.smooth_grazing.or(old.smooth_grazing);
     }
     let prior_source = previous.filter(|_| inherited && source.name.is_some());
     let unchanged = prior_source.is_some_and(|prev| prev.output.as_deref() == Some(&mesh));

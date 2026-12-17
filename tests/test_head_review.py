@@ -84,9 +84,8 @@ def test_head_cli_matches_python_at_one_view(sample_glb: Path, tmp_path: Path, c
         kata.review_head(ch, out, camera=camera, orbit={"views": [[0, -91]]})
 
 
-@pytest.mark.parametrize("path", ["head.face", "head.scalp.ear"])
 @pytest.mark.parametrize("authored", [False, True])
-def test_smooth_skin_keeps_its_shading_side_across_grazing(path: str, *, authored: bool) -> None:
+def test_a_smooth_grazing_part_keeps_its_shading_side_under_any_name(*, authored: bool) -> None:
     # The whole plane faces +X and +Z. The vertex normals stay on that
     # side while crossing the view tangent between left and right.
     part = kata.Part(
@@ -98,7 +97,7 @@ def test_smooth_skin_keeps_its_shading_side_across_grazing(path: str, *, authore
         # Rotate just the shading field around Z. Picking must keep the original normals.
         art = [[0.64, 0.48, 0.6], [0.64, 0.48, -0.6]] * 2
         part = part.replace(attributes={"_KATA_SHADING_NORMAL": art})
-    ch = kata.Character().with_part(path, part)
+    ch = kata.Character().with_part("panel", part.replace(smooth_grazing=True))
     shader = kata.load_shading(
         {
             "abi": "kata.shading/1",
@@ -120,3 +119,9 @@ def test_smooth_skin_keeps_its_shading_side_across_grazing(path: str, *, authore
         tangent = np.array([0.8, 0.6] if authored else [1, 0])
         np.testing.assert_allclose(sign * surface[:, :2], normals[:, :1] * tangent, atol=0.002)
         np.testing.assert_allclose(sign * surface[:, 2], np.abs(normals[:, 2]), atol=0.002)
+    face, panel, smoothed = (
+        kata.render(character, [0, 0], size=(32, 32), shading=shader).channels["linear"]
+        for character in (*(kata.Character().with_part(path, part) for path in ("head.face", "panel")), ch)
+    )
+    np.testing.assert_array_equal(face, panel)
+    assert np.any(face != smoothed)

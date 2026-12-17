@@ -306,12 +306,20 @@ def test_eye_takes_ambient_only_and_an_overlay_starts_hidden() -> None:
 @pytest.mark.local_resource
 @pytest.mark.parametrize("file", VRM_FILES, ids=[file.stem for file in VRM_FILES])
 def test_real_character_materials_read_back_in_both_profiles(file: Path, tmp_path: Path) -> None:
+    def rounded(materials: dict[str, Any]) -> dict[str, Any]:
+        # MToon states a ramp as shift and toony, so its stops come back within float32.
+        for material in materials.values():
+            for stop in material.get("toon", {}).get("ramp", {}).get("stops", []):
+                stop["at"] = round(stop["at"], 5)
+        return materials
+
+    c, _ = kata.load(file)
+    out = tmp_path / "out.glb"
     for profile in ("vrm1", "gltf"):
-        c, _ = kata.load(file)
-        materials = []
-        for _ in range(2):
-            out = tmp_path / f"out.{profile}.glb"
-            out.write_bytes(kata.export(c, profile, meta=META)[0])
-            c, _ = kata.load(out)
-            materials.append(c.materials)
-        assert materials[0] == materials[1]
+        out.write_bytes(kata.export(c, profile, meta=META)[0])
+        back, _ = kata.load(out)
+        target = rounded(c.materials)
+        if profile == "gltf":
+            for material in target.values():
+                material.pop("toon", None)
+        assert rounded(back.materials) == target

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use kata_model::{AlphaMode, Image, Material, Mesh, PartTree, Pbr, SemanticPath, TextureRef};
-use kata_view::{Basis, Camera, Channel, Frame, Frames, Geometry, Options, Recipe, Render, Setup};
+use kata_view::{Basis, Camera, Channel, Frame, Frames, Geometry, Options, Recipe, Render};
 
 const RECIPE: &str = r#"{"msaa": false}"#;
 const OPTIONS: &str = r#"{
@@ -71,7 +71,7 @@ fn render(
     recipe: &Recipe,
     options: &Options,
 ) -> Result<Render, kata_view::Error> {
-    kata_view::render(tree, geometry, &front(), recipe, options, &Setup::default())
+    kata_view::render(tree, geometry, &front(), recipe, options, &Frames::new())
 }
 
 fn draw(parts: &[(&str, Mesh)], recipe: &str, options: &str) -> Render {
@@ -132,7 +132,7 @@ fn the_same_input_gives_identical_bytes() {
     for camera in [front(), perspective] {
         let draw = || {
             let recipe = Recipe::default();
-            kata_view::render(&tree, &positions, &camera, &recipe, &options, &Setup::default()).expect("render")
+            kata_view::render(&tree, &positions, &camera, &recipe, &options, &Frames::new()).expect("render")
         };
         let (first, second) = (draw(), draw());
         for channel in [Channel::Color, Channel::Depth, Channel::Normal, Channel::Id] {
@@ -156,14 +156,7 @@ fn normals_stay_unflipped_and_depth_is_metric() {
     let (tree, positions) = scene(&[("quad", quad(0.0))]);
     let options = serde_json::from_str::<Options>(OPTIONS).expect("options");
     let back = camera(r#"{"position": [1, 0.5, -3], "look_at": [1, 0.5, 0], "height": 2}"#);
-    let image = kata_view::render(
-        &tree,
-        &positions,
-        &back,
-        &Recipe::default(),
-        &options,
-        &Setup::default(),
-    );
+    let image = kata_view::render(&tree, &positions, &back, &Recipe::default(), &options, &Frames::new());
     let image = image.expect("render");
     let hit = image.id.iter().position(|id| id[0] == 0).expect("a hit");
     assert!((image.normal[hit][2] - 1.0).abs() < 1e-6);
@@ -500,13 +493,8 @@ fn a_light_turns_with_its_frame_and_falls_back_to_the_camera() {
         "intensity": 1.0}], "ambient": {"color": [1, 1, 1], "intensity": 0.2}, "time": 0, "seed": 0}"#;
     let recipe: Recipe = serde_json::from_str(&with(RECIPE, &format!(r#""lighting": {lighting}"#))).expect("recipe");
     let options: Options = serde_json::from_str(OPTIONS).expect("options");
-    let lit = |frames: Frames| {
-        let setup = Setup {
-            frames,
-            ..Setup::default()
-        };
-        kata_view::render(&tree, &positions, &front(), &recipe, &options, &setup).expect("render")
-    };
+    let lit =
+        |frames: Frames| kata_view::render(&tree, &positions, &front(), &recipe, &options, &frames).expect("render");
     let turned: Basis = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
     let upright: Basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     let head = lit(Frames::from([(Frame::Head, turned), (Frame::Body, upright)]));
@@ -553,7 +541,7 @@ fn a_named_lighting_must_exist_and_a_rim_lights_the_silhouette() {
     let [plain, rimmed] = [OPTIONS, rim.as_str()].map(|options| {
         let options = serde_json::from_str::<Options>(options).expect("options");
         let recipe = Recipe::default();
-        kata_view::render(&tree, &positions, &tilted, &recipe, &options, &Setup::default()).expect("render")
+        kata_view::render(&tree, &positions, &tilted, &recipe, &options, &Frames::new()).expect("render")
     });
     let center = 3 * 8 + 3;
     assert!(
@@ -594,23 +582,12 @@ fn an_agent_input_reads_its_texture_decoded_by_scale_and_offset() {
     });
     let source = "fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult {\n    \
                   return ShadeResult(vec3<f32>(read_level(g.uv0)), 1.0);\n}\n";
-    let program = kata_view::Program::load(&manifest, source).expect("program");
+    let shading = serde_json::json!({"manifest": manifest, "source": source});
+    let recipe = serde_json::from_str(&with(RECIPE, &format!(r#""shading": {shading}"#))).expect("recipe");
     let (mut tree, positions) = textured(None);
     let draw = |tree: &PartTree| {
-        let setup = Setup {
-            program: Some(&program),
-            ..Setup::default()
-        };
         let options = serde_json::from_str(OPTIONS).expect("options");
-        kata_view::render(
-            tree,
-            &positions,
-            &front(),
-            &serde_json::from_str(RECIPE).expect("recipe"),
-            &options,
-            &setup,
-        )
-        .expect("render")
+        kata_view::render(tree, &positions, &front(), &recipe, &options, &Frames::new()).expect("render")
     };
     let constant = draw(&tree);
     assert!((constant.linear[3 * 8 + 3][0] - 0.25).abs() < 1e-3);

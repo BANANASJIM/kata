@@ -69,6 +69,7 @@ fn field_bytes<'a>(field: &Field<'a>) -> Cow<'a, [u8]> {
             Cow::Owned(bytemuck::cast_slice(&words).to_vec())
         }
         Field::Layer(layer) => Cow::Owned(layer.to_ne_bytes().to_vec()),
+        Field::Flag(on) => Cow::Owned(vec![u8::from(on)]),
         Field::Material(name) => Cow::Borrowed(name.as_bytes()),
         Field::Recipe(steps) => {
             Cow::Owned(serde_json::to_vec(&kata_model::recipe::describe(steps)).expect("recipes serialize"))

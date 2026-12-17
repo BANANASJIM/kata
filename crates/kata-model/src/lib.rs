@@ -77,6 +77,9 @@ pub struct Mesh {
     pub landmarks: BTreeMap<String, Anchor>,
     pub material: Option<String>,
     pub layer: Option<i32>,
+    /// Keep shading continuous where smoothed normals pass grazing, instead of flipping them toward the viewer.
+    /// None is off, and takes the setting of the part it replaces.
+    pub smooth_grazing: Option<bool>,
     pub recipe: Recipe,
 }
 
@@ -244,7 +247,7 @@ pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];
 pub const UP: [f32; 3] = [0.0, 1.0, 0.0];
 pub const FORWARD: [f32; 3] = [0.0, 0.0, 1.0];
 
-pub const EXTRAS_SCHEMA: u32 = 1;
+pub const EXTRAS_SCHEMA: u32 = 2;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Extras {
@@ -258,6 +261,8 @@ pub struct KataExtras {
     pub path: SemanticPath,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth_grazing: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     /// Steps old files cannot nest in `source`.

@@ -210,6 +210,7 @@ class Part:
         landmarks: Mapping[str, _Anchor] | None = None,
         material: str | None = None,
         layer: int | None = None,
+        smooth_grazing: bool | None = None,
         recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     ) -> Self: ...
     def replace(
@@ -230,6 +231,7 @@ class Part:
         landmarks: Mapping[str, _Anchor] | None = ...,
         material: str | None = ...,
         layer: int | None = ...,
+        smooth_grazing: bool | None = ...,
         recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = ...,
     ) -> Part: ...
     @property
@@ -266,6 +268,8 @@ class Part:
     def material(self) -> str | None: ...
     @property
     def layer(self) -> int | None: ...
+    @property
+    def smooth_grazing(self) -> bool | None: ...
     @property
     def recipe(self) -> Any: ...  # noqa: ANN401
 

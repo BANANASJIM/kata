@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use glam::Vec3;
 use kata_model::{MM_PER_M, PartTree, SemanticPath};
-use kata_view::{Backend, Camera, LightingChoice};
+use kata_view::{Backend, Camera, LightingChoice, ShadingChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -47,6 +47,7 @@ pub(super) struct Plan {
     #[serde(default)]
     backend: Backend,
     lighting: Option<LightingChoice>,
+    shading: Option<ShadingChoice>,
     pub parts: Vec<String>,
     pub regions: BTreeMap<String, Region>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -211,6 +212,7 @@ impl Plan {
             size: Some(self.size),
             backend: Some(self.backend),
             lighting: self.lighting.clone(),
+            shading: self.shading.clone(),
             registration: self.registration[&role],
             include: Some(self.parts.clone()),
             ..Overrides::default()

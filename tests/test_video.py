@@ -286,14 +286,15 @@ def test_cli_refuses_stdout_for_the_video_and_prints_the_bundled_values(
 def test_clay_beside_toon_is_two_cells_of_one_character(sample_glb: Path, tmp_path: Path) -> None:
     character, _ = kata.load(sample_glb)
     out = tmp_path / "side.png"
+    mine = kata.default_shading()["programs"]["clay"]
     summary = kata.render_video(
         [
             {"label": "toon", "character": character},
-            {"label": "clay", "character": character, "recipe": {"shading": "clay"}},
+            {"label": "clay", "character": character, "recipe": {"shading": mine}},
         ],
         {"still": {}},
         out,
         size=SIZE,
     )
-    assert [cell["recipe"].get("shading") for cell in summary["cells"]] == [None, "clay"]
+    assert [cell["recipe"].get("shading") for cell in summary["cells"]] == [None, mine]
     assert out.read_bytes().startswith(PNG_MAGIC)

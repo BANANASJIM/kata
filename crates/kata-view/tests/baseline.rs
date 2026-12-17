@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use kata_model::{Material, Mesh, PartTree, SemanticPath};
-use kata_view::{Camera, Geometry, Options, Recipe, Render, Setup};
+use kata_view::{Camera, Frames, Geometry, Options, Recipe, Render};
 
 const RECIPE: &str = r#"{"msaa": false}"#;
 const OPTIONS: &str = r#"{
@@ -55,7 +55,7 @@ fn draw(material: Option<Material>, recipe: &str, options: &str) -> Render {
         &Camera::read(&camera).expect("camera"),
         &serde_json::from_str::<Recipe>(recipe).expect("recipe"),
         &serde_json::from_str::<Options>(options).expect("options"),
-        &Setup::default(),
+        &Frames::new(),
     )
     .expect("render")
 }

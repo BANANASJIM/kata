@@ -22,7 +22,7 @@ pub const REVIEW: &str = include_str!("../../../../assets/review.json");
 pub(crate) struct Bundle {
     pub size: [u32; 2],
     /// The program relief clay draws with.
-    pub shading: String,
+    pub shading: kata_view::ShadingChoice,
     /// The sides the head is seen from.
     pub views: Vec<[f64; 2]>,
     pub bone: String,
