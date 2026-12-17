@@ -163,6 +163,25 @@ def test_regenerating_layers_keeps_offsets_once_and_names_replaced_materials() -
     assert any("eye.highlight" in loss for loss in removed.receipt.losses)
 
 
+def test_requested_material_is_not_a_loss() -> None:
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    paint = base.materials["eyes.iris"]
+    paint["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 0.0, 0.0, 1.0]
+    result = kata.eye_layers(base.with_material("red", paint), materials={"iris": "red"})
+    assert result.materials["eyes.iris"] == paint
+    assert not result.receipt.losses
+
+
+def test_only_an_edited_highlight_reports_removed_edits() -> None:
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE)).value
+    highlight = base.part("eye.highlight")
+    hand = base.with_part("eye.highlight", highlight.replace(positions=highlight.positions + 0.0001))
+    for model, edited in ((base, False), (hand, True)):
+        removed = kata.eye_layers(model, design={"glints": []})
+        loss = next(item for item in removed.receipt.losses if "eye.highlight" in item)
+        assert ("edits" in loss) == edited
+
+
 def test_bad_input_is_named() -> None:
     with pytest.raises(ValueError, match="iris_width"):
         kata.eye_layers(face(), design={"iris_width": -1})

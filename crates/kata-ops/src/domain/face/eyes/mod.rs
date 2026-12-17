@@ -450,7 +450,8 @@ fn carry_layers(
         let path = request.layer_path(data, role)?;
         let Some(old) = before.parts.get(&path) else { continue };
         if !work.parts.contains_key(&path) {
-            report.losses.push(format!("Removed {path} and its edits"));
+            let edits = if old.recipe.len() > 1 { " and its edits" } else { "" };
+            report.losses.push(format!("Removed {path}{edits}"));
             continue;
         }
         if let Some((source, edits)) = replay::live(old)
@@ -463,7 +464,8 @@ fn carry_layers(
                 "Replaced {path} and its previous recipe. Use eye_rig to update existing layers."
             ));
         }
-        if let Some(name) = &old.material
+        if !request.materials.contains_key(role)
+            && let Some(name) = &old.material
             && (work.parts[&path].material != old.material || before.materials.get(name) != work.materials.get(name))
         {
             report.losses.push(format!("Replaced material {name} on {path}"));
