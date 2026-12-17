@@ -16,20 +16,35 @@ pub fn group(steps: &[Arc<Step>]) -> Option<&Step> {
         .map(AsRef::as_ref)
 }
 
-/// Find the group members behind a support using only the reads available to a plan.
-pub fn sources(tree: &PartTree, support: SemanticPath, members: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
+/// Walk support reads up to the first selected part on each route.
+fn ancestors(tree: &PartTree, support: SemanticPath, stop: impl Fn(&SemanticPath) -> bool) -> BTreeSet<SemanticPath> {
     let mut seen = BTreeSet::new();
     let mut next = vec![support];
     while let Some(path) = next.pop() {
         if seen.insert(path.clone())
-            && !members.contains(&path)
+            && !stop(&path)
             && let Some(mesh) = tree.parts.get(&path)
         {
             next.extend(mesh.recipe.iter().flat_map(|step| super::supports::inputs(step)));
         }
     }
+    seen
+}
+
+pub fn sources(tree: &PartTree, support: SemanticPath, members: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
+    let mut seen = ancestors(tree, support, |p| members.contains(p));
     seen.retain(|path| members.contains(path));
     seen
+}
+
+/// Deletion holds the support's inherited motion as well as its own fields.
+pub fn inherited(tree: &PartTree, path: &SemanticPath) -> BTreeSet<u64> {
+    ancestors(tree, path.clone(), |_| false)
+        .iter()
+        .filter_map(|p| tree.parts.get(p))
+        .flat_map(|m| &m.recipe)
+        .filter_map(|s| s.stash["transform"].as_u64())
+        .collect()
 }
 
 pub fn inputs<'a>(

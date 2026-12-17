@@ -60,6 +60,12 @@ pub fn hold(
     removed: &SemanticPath,
 ) -> Result<(), Error> {
     let mut report = Replayed::default();
+    // An explicit link and a cover are evaluated together at the first
+    // active link, regardless of which one was installed first.
+    let index = tree.parts[path].recipe[..index]
+        .iter()
+        .position(|s| super::is_link(s) && !replay::passes(s))
+        .unwrap_or(index);
     let before = replay::rewind(tree, path, index, &mut report)?;
     let after = replay::rewind(tree, path, index + 1, &mut report)?;
     let rows = rows_by_id(&before);

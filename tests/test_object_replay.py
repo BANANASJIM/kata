@@ -238,3 +238,39 @@ def test_two_routes_measure_final_cover_error() -> None:
     notes = competing.receipt["replay"]["notes"]
     assert notes["tip:body_cover#2"]["miss_m"]["body_cover"] == pytest.approx(0.003, abs=1e-7)
     assert notes["tip:edit_connection#1"]["miss_m"]["base"] < 1e-7
+
+
+def test_removed_intermediate_also_holds_inherited_motion(tmp_path: Path) -> None:
+    source = chain().with_part("outer", plate(y=0.015))
+    source = link(source, "outer", "tip")
+    first = move(source, ["base", "outer"], 0.02)
+    held = reopen(first.without_part("end"), tmp_path)
+    check_shift(first, move(held, ["tip"], 0.001), "outer", 0.001)
+    again = kata.revise(held, "base", "deform#1", {}).value
+    check_shift(first, again, "outer", 0)
+    check_shift(first, again, "tip", 0)
+
+
+@pytest.mark.parametrize("link_first", [False, True])
+def test_paused_cover_keeps_combined_placement_in_either_order(tmp_path: Path, *, link_first: bool) -> None:
+    c = assembly()
+    for explicit in [link_first, not link_first]:
+        if explicit:
+            c = link(c, "end", "base")
+        else:
+            c = kata.body_cover(c, "end", {"supports": ["base"], "reach_m": 0.03}).value
+    moved = move(c, ["base"], 0.02)
+    held = reopen(moved, tmp_path).without_part("base")
+    for mode in ["soft", "rigid"]:
+        check_shift(moved, kata.set_follow(held, ["end"], mode).value, "end", 0)
+
+
+def test_local_offset_after_removal_also_reaches_former_group_members(tmp_path: Path) -> None:
+    source = link(chain().with_part("outer", plate(y=0.015)), "outer", "tip")
+    first = move(source, ["base", "tip"], 0.005)
+    second = move(first, list(source.parts()), 0.009)
+    held = reopen(second.without_part("base"), tmp_path)
+    group = kata.connections(held, "outer")["groups"][0]
+    again = kata.revise(held, group["driver"], group["step"], {}).value
+    for p in held.parts():
+        check_shift(second, again, p, 0)

@@ -129,14 +129,15 @@ impl Stages {
                     tree = extend(tree, path, &steps[..1], report)?;
                 }
             }
-            // A link made after the field can read any member, including
-            // when the field owner is now supported by a former child.
-            for (path, steps) in &parts {
+            tree = downstream(tree, roots, report)?;
+            // The selection ends with the field. A later local edit (including
+            // one that holds a lost support) also reaches fellow members.
+            for (path, steps) in parts {
                 if steps.len() > 1 {
-                    tree = extend(tree, path, &steps[1..], report)?;
+                    tree = extend(tree, &path, &steps[1..], report)?;
+                    tree = downstream(tree, BTreeSet::from([path]), report)?;
                 }
             }
-            tree = downstream(tree, roots, report)?;
         }
         Ok(tree)
     }

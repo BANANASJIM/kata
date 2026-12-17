@@ -150,14 +150,10 @@ pub fn before_removal(tree: &PartTree, removed: &SemanticPath, result: &mut Part
 }
 
 /// A held intermediate support keeps its whole motion. A descendant
-/// sharing a group with the deleted part may already own some of that
+/// sharing a group with any upstream part may already own some of that
 /// motion. Keep only the difference as a local edit at the cut.
 pub fn after_removal(old: &PartTree, removed: &SemanticPath, result: &mut PartTree) -> Result<(), Error> {
-    let groups: std::collections::BTreeSet<_> = old.parts[removed]
-        .recipe
-        .iter()
-        .filter_map(|s| s.stash["transform"].as_u64())
-        .collect();
+    let groups = shared::inherited(old, removed);
     if groups.is_empty() {
         return Ok(());
     }
