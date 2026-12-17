@@ -6,7 +6,7 @@ use kata_model::{PartTree, SemanticPath, Step};
 use std::collections::BTreeSet;
 
 pub(super) fn inputs(step: &Step) -> Vec<SemanticPath> {
-    if super::timeline::order(step).is_some() {
+    if step.op == crate::recipe::DEFORM && super::timeline::order(step).is_some() {
         Vec::new()
     } else {
         reads(step)
@@ -18,13 +18,20 @@ pub fn schedule(
     changed: BTreeSet<SemanticPath>,
     members: Option<&Members>,
 ) -> Result<Vec<(SemanticPath, usize)>, Error> {
-    plan(tree, changed, members, |_| true)
+    let roots = changed.clone();
+    plan(tree, changed, members, |s| {
+        !super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver))
+    })
 }
 
 /// Layout members read the driver's parameters. Moving its geometry
 /// does not change those parameters.
-pub(super) fn motion(tree: &PartTree, changed: BTreeSet<SemanticPath>) -> Result<Vec<(SemanticPath, usize)>, Error> {
-    plan(tree, changed, None, |s| !super::members::is_layout(s))
+pub(super) fn motion(
+    tree: &PartTree,
+    changed: BTreeSet<SemanticPath>,
+    group: Option<&Members>,
+) -> Result<Vec<(SemanticPath, usize)>, Error> {
+    plan(tree, changed, group, |s| !super::members::is_layout(s))
 }
 
 fn plan(
@@ -86,6 +93,9 @@ pub fn ordered(tree: &PartTree, mut pending: BTreeSet<SemanticPath>) -> Result<V
                 tree.parts[*path]
                     .recipe
                     .iter()
+                    // The layout settings are available before any geometry
+                    // is read, even if their owner follows another member.
+                    .filter(|step| !super::members::is_layout(step))
                     .flat_map(|step| inputs(step))
                     .all(|read| !pending.contains(&read) || read == **path)
             })

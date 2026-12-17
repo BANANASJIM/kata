@@ -127,6 +127,7 @@ pub(super) fn stamp(
     edited: &mut PartTree,
     request: &Request,
     set: &ControlSet,
+    order: u64,
 ) -> Result<BTreeMap<String, String>, Error> {
     let paths = affected(tree, edited);
     let scope = coupled(tree, edited, &paths, request);
@@ -151,7 +152,7 @@ pub(super) fn stamp(
         } else {
             step.stash = json!({"topology": fields::topology(before), "part": path});
             if request.field.is_some() || request.displacements.is_some() {
-                step.stash["order"] = json!(crate::recipe::replay::timeline::next(tree));
+                step.order = Some(order);
                 if request.field.is_some() {
                     crate::recipe::replay::timeline::resolve(tree, &mut step)?;
                 }

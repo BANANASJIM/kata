@@ -1,5 +1,5 @@
-//! A shared field reads a snapshot. Replay its members together, then let
-//! other readers see the result before resolving the next field's anchors.
+//! Order direct writes across parts. All selections at one time read the same
+//! input. Other parts follow that change once before the next edit begins.
 use super::{Replayed, extend, members, ordered, rebuild, rewind, supports};
 use crate::{Error, typed};
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
@@ -13,12 +13,19 @@ type Parts = BTreeMap<SemanticPath, Vec<Arc<Step>>>;
 pub struct Stages(BTreeMap<u64, Parts>);
 
 pub(super) fn order(step: &Step) -> Option<u64> {
-    if step.op != crate::recipe::DEFORM && step.op != crate::recipe::edit::EDIT {
-        return None;
-    }
-    step.stash["order"]
-        .as_u64()
-        .or_else(|| step.stash["transform"].as_u64())
+    step.order.or_else(|| match step.op.as_str() {
+        crate::recipe::DEFORM | crate::recipe::edit::EDIT => step.stash["order"]
+            .as_u64()
+            .or_else(|| step.stash["transform"].as_u64()),
+        _ => None,
+    })
+}
+
+fn local(step: &Step) -> bool {
+    matches!(
+        step.op.as_str(),
+        crate::recipe::DEFORM | crate::recipe::SCULPT | crate::recipe::edit::EDIT
+    )
 }
 
 pub fn next(tree: &PartTree) -> u64 {
@@ -29,6 +36,27 @@ pub fn next(tree: &PartTree) -> u64 {
         .max()
         .unwrap_or(0)
         + 1
+}
+
+/// Record and apply a new edit with the same downstream replay as a revision.
+pub fn append_step(tree: &PartTree, path: &SemanticPath, mut step: Step) -> Result<(PartTree, Replayed), Error> {
+    step.order = Some(next(tree));
+    let mesh = &tree.parts[path];
+    let mut work = tree.clone();
+    crate::recipe::edit::checkpoint(&mut work.parts.get_mut(path).expect("part").recipe, mesh);
+    let mut report = Replayed::default();
+    let applied = extend(work, path, &[Arc::new(step)], &mut report)?;
+    let value = Placements::default().advance(tree, applied, BTreeSet::from([path.clone()]), &mut report)?;
+    Ok((value, report))
+}
+
+/// Install a precomputed write, including simultaneous group members.
+pub fn stamp(before: &Mesh, mesh: &mut Mesh, mut step: Step, at: u64) {
+    mesh.recipe.clone_from(&before.recipe);
+    crate::recipe::edit::checkpoint(&mut mesh.recipe, before);
+    step.before = Some(Arc::new(before.bare()));
+    step.order = Some(at);
+    mesh.recipe.push(Arc::new(step));
 }
 
 pub fn resolve(tree: &PartTree, step: &mut Step) -> Result<(), Error> {
@@ -50,10 +78,19 @@ pub fn resolve(tree: &PartTree, step: &mut Step) -> Result<(), Error> {
     Ok(())
 }
 
+/// Until the first local field the initial dependency graph is enough.
+/// Later writes, including new readers, must run in installation order.
 pub fn first(tree: &PartTree) -> Option<u64> {
     tree.parts
         .values()
-        .flat_map(|m| &m.recipe)
+        .flat_map(|m| {
+            let mut attached = false;
+            m.recipe.iter().filter(move |s| {
+                let after_link = attached;
+                attached |= crate::core::connections::is_link(s);
+                local(s) || (after_link && !crate::core::connections::is_link(s) && !members::is_layout(s))
+            })
+        })
         .filter_map(|s| order(s))
         .min()
 }
@@ -61,19 +98,34 @@ pub fn first(tree: &PartTree) -> Option<u64> {
 pub fn after_layout(tree: &PartTree, driver: &SemanticPath, index: usize) -> Option<u64> {
     tree.parts[driver].recipe[index + 1..]
         .iter()
+        .filter(|s| local(s))
         .filter_map(|s| order(s))
         .min()
 }
 
 impl Stages {
     pub fn take(tree: &PartTree, start: u64) -> Result<(PartTree, Self), Error> {
-        Self::split(tree, start, &BTreeSet::new())
+        Self::split(tree, start, &BTreeSet::new(), &mut Replayed::scratch())
     }
-    fn split(tree: &PartTree, start: u64, recapture: &BTreeSet<SemanticPath>) -> Result<(PartTree, Self), Error> {
+    /// Editing a layer may need to run older steps to recover its input
+    /// after loading. Their upgrades and warnings belong in the receipt.
+    pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
+        let mut earlier = Replayed::scratch();
+        let result = Self::split(tree, start, &BTreeSet::new(), &mut earlier)?;
+        report.absorb(earlier);
+        Ok(result)
+    }
+
+    fn split(
+        tree: &PartTree,
+        start: u64,
+        recapture: &BTreeSet<SemanticPath>,
+        report: &mut Replayed,
+    ) -> Result<(PartTree, Self), Error> {
         let mut base = tree.clone();
         let mut stages = Self::default();
         let mut changed = BTreeSet::new();
-        let mut discarded = Replayed::default();
+
         for path in ordered(tree, tree.parts.keys().cloned().collect())? {
             let mesh = &tree.parts[&path];
             let cut = mesh
@@ -101,9 +153,9 @@ impl Stages {
                     || (s.op != crate::recipe::FREEFORM && supports::inputs(s).iter().any(|p| changed.contains(p)))
             });
             if let Some(from) = from {
-                base = rebuild(&base, &path, from, &mesh.recipe[from..cut], &mut discarded)?;
+                base = rebuild(&base, &path, from, &mesh.recipe[from..cut], report)?;
             } else if cut < mesh.recipe.len() {
-                let prior = rewind(&base, &path, cut, &mut discarded)?;
+                let prior = rewind(&base, &path, cut, report)?;
                 base.parts.insert(path.clone(), prior);
             } else {
                 continue;
@@ -116,6 +168,7 @@ impl Stages {
     pub fn replay(self, mut tree: PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
         let mut placements = Placements::default();
         for (_, mut parts) in self.0 {
+            let before = tree.clone();
             for steps in parts.values_mut() {
                 if let Some(s) = steps
                     .first_mut()
@@ -124,7 +177,6 @@ impl Stages {
                     resolve(&tree, Arc::make_mut(s))?;
                 }
             }
-            let before = tree.clone();
             let roots: BTreeSet<_> = parts.keys().cloned().collect();
             // Every driver must be present before a member looks up its field.
             for children in [false, true] {
@@ -184,12 +236,23 @@ impl Placements {
     pub fn advance(
         &mut self,
         before: &PartTree,
-        mut tree: PartTree,
+        tree: PartTree,
         roots: BTreeSet<SemanticPath>,
         report: &mut Replayed,
     ) -> Result<PartTree, Error> {
+        self.advance_group(before, tree, roots, report, None)
+    }
+
+    pub fn advance_group(
+        &mut self,
+        before: &PartTree,
+        mut tree: PartTree,
+        roots: BTreeSet<SemanticPath>,
+        report: &mut Replayed,
+        group: Option<&super::Members>,
+    ) -> Result<PartTree, Error> {
         let mut previous = std::mem::take(&mut self.0);
-        for (path, index) in supports::motion(&tree, roots)? {
+        for (path, index) in supports::motion(&tree, roots, group)? {
             let mesh = &before.parts[&path];
             let index = if crate::core::connections::is_link(&mesh.recipe[index]) {
                 crate::core::connections::origin(&mesh.recipe, index)
@@ -197,20 +260,40 @@ impl Placements {
                 index
             };
             let steps = &mesh.recipe[index..];
-            let cut = steps.iter().position(|s| order(s).is_some() || members::is_layout(s));
+            let attachment = crate::core::connections::is_link(&steps[0]);
+            let cut = steps.iter().enumerate().position(|(i, s)| {
+                members::is_layout(s)
+                    || (order(s).is_some()
+                        && (s.op == crate::recipe::DEFORM
+                            || (attachment && i > 0 && !crate::core::connections::is_link(s))))
+            });
             if cut.is_none() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s)) {
                 tree = rebuild(&tree, &path, index, steps, report)?;
                 continue;
             }
-            let mut scratch = Replayed::default();
+            let mut scratch = Replayed::scratch();
             let mut start = rewind(before, &path, index, &mut scratch)?;
             // Earlier layout parameters are already reflected in both shapes.
             start.recipe.retain(|s| !members::is_layout(s));
-            let prefix = &steps[..cut.unwrap_or(steps.len())];
+            let end = cut.unwrap_or(steps.len());
+            let mut prefix = steps[..end].to_vec();
+            // Attachments on either side of a local edit share one placement.
+            if attachment {
+                for (i, later) in steps
+                    .iter()
+                    .enumerate()
+                    .skip(end)
+                    .filter(|(_, s)| crate::core::connections::is_link(s))
+                {
+                    let mut peer = later.clone();
+                    Arc::make_mut(&mut peer).id = Some(later.name(index + i));
+                    prefix.push(peer);
+                }
+            }
             let placement = |state: &PartTree, notes: &mut Replayed| {
                 let mut work = state.clone();
                 work.parts.insert(path.clone(), start.clone());
-                extend(work, &path, prefix, notes)
+                extend(work, &path, &prefix, notes)
             };
             let key = (path.clone(), index);
             let a = if let Some(last) = previous.remove(&key) {
@@ -273,7 +356,8 @@ fn carry(mesh: &Mesh, from: &Mesh, to: &Mesh) -> Result<Option<Mesh>, Error> {
 /// Keep it separate from a preceding layer if another part changed in between.
 pub fn hand(tree: &PartTree, old: &kata_model::Mesh, mesh: &mut kata_model::Mesh) {
     use crate::recipe::edit;
-    if old.positions == mesh.positions
+    if crate::recipe::layer::active(old).is_some()
+        || old.positions == mesh.positions
         || old.indices != mesh.indices
         || old.point_keys() != mesh.point_keys()
         || first(tree).is_none()
@@ -297,7 +381,7 @@ pub fn hand(tree: &PartTree, old: &kata_model::Mesh, mesh: &mut kata_model::Mesh
         .skip(old.recipe.len())
         .find(|s| s.op == edit::EDIT)
     {
-        Arc::make_mut(layer).stash["order"] = serde_json::json!(next(tree));
+        Arc::make_mut(layer).order = Some(next(tree));
     }
 }
 
@@ -313,21 +397,50 @@ pub fn hold(rest: &Mesh, current: &mut Mesh, at: Option<u64>) {
     if let Some(time) = at
         && let Some(top) = current.recipe.last_mut().filter(|s| s.op == edit::EDIT)
     {
-        Arc::make_mut(top).stash["order"] = serde_json::json!(time);
+        Arc::make_mut(top).order = Some(time);
     }
 }
 
-pub fn release(tree: &mut PartTree, affected: &BTreeSet<SemanticPath>) -> Result<(), Error> {
-    let Some(start) = first(tree).filter(|_| !affected.is_empty()) else {
+/// An existing policy or binding belongs at its original position. Rebuild the
+/// initial bindings there, then replay every subsequent edit in order.
+pub fn bindings(tree: &PartTree, affected: &BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
+    let start = first(tree).unwrap_or_else(|| next(tree));
+    let (base, stages) = Stages::split(tree, start, affected, report)?;
+    stages.replay(base, report)
+}
+
+pub fn release(
+    tree: &mut PartTree,
+    affected: &BTreeSet<SemanticPath>,
+    removed: Option<&SemanticPath>,
+) -> Result<(), Error> {
+    if affected.is_empty()
+        || (first(tree).is_none()
+            && !affected.iter().any(|p| {
+                tree.parts[p]
+                    .recipe
+                    .iter()
+                    .filter(|s| crate::core::connections::is_link(s))
+                    .nth(1)
+                    .is_some()
+            }))
+    {
         return Ok(());
-    };
-    let (base, stages) = Stages::split(tree, start, affected)?;
-    let replayed = stages.replay(base, &mut Replayed::default())?;
+    }
+    let replayed = bindings(tree, affected, &mut Replayed::scratch())?;
     let at = next(tree);
     for (path, mesh) in &mut tree.parts {
         let rest = &replayed.parts[path];
         if affected.contains(path) || rest.positions != mesh.positions {
             hold(rest, mesh, Some(at));
+            if let Some(support) = removed
+                && let Some(layer) = mesh
+                    .recipe
+                    .last_mut()
+                    .filter(|s| s.order == Some(at) && s.op == crate::recipe::edit::EDIT)
+            {
+                Arc::make_mut(layer).stash["released"] = serde_json::json!(support);
+            }
         }
     }
     Ok(())

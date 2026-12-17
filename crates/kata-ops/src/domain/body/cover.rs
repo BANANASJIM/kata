@@ -42,15 +42,17 @@ pub const SPEC: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "unknown_name"]);
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild).reads(|step| {
-    step.params["settings"]["supports"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|path| parse(path.as_str()?).ok())
-        .filter(|path| step.stash["held"].get(path.as_str()).is_none())
-        .collect()
-});
+pub const REPLAY: Replay = Replay::new(SPEC.name, rebuild)
+    .unmeasured(|tree, path, step| solve(tree, path, step, false))
+    .reads(|step| {
+        step.params["settings"]["supports"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|path| parse(path.as_str()?).ok())
+            .filter(|path| step.stash["held"].get(path.as_str()).is_none())
+            .collect()
+    });
 
 fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) -> Result<Vec<&'a Mesh>, Error> {
     settings
@@ -66,6 +68,10 @@ fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) ->
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    solve(tree, path, step, true)
+}
+
+fn solve(tree: &PartTree, path: &SemanticPath, step: &Step, measure: bool) -> Result<Ran, Error> {
     if let Some(name) = step
         .params
         .as_object()
@@ -89,10 +95,19 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (positions, mut notes) = settings.solve_active(&mesh, &active, &binding).map_err(input)?;
+    let (positions, mut notes) = settings
+        .solve_active(&mesh, &active, &binding, measure)
+        .map_err(input)?;
     if notes["moved"] != 0 {
         mesh.positions = positions.into();
         mesh.normals = Some(kata_lib::mesh::vertex_normals(&mesh.positions, &mesh.indices));
+    }
+    if !measure {
+        return Ok(Ran {
+            mesh,
+            notes,
+            params: None,
+        });
     }
     let mut readings = Readings::default();
     let mut warnings = Vec::new();

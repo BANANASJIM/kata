@@ -81,8 +81,11 @@ pub fn layers(step: &Step, rows: usize) -> Result<Vec<Layer>, Error> {
 }
 
 pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
-    mesh.step(super::SCULPT)
-        .map_or_else(|| Ok(Vec::new()), |step| layers(step, mesh.positions.len()))
+    let mut all = Vec::new();
+    for step in mesh.recipe.iter().filter(|s| s.op == super::SCULPT) {
+        all.extend(layers(step, mesh.positions.len())?);
+    }
+    Ok(all)
 }
 
 /// Where the detail steps at the top of a part begin: a sculpt stack and the edit layers over it.
@@ -94,15 +97,27 @@ fn details(mesh: &Mesh) -> usize {
         .map_or(0, |below| below + 1);
     steps[top..]
         .iter()
-        .position(|step| step.op == super::SCULPT)
+        .rposition(|step| step.op == super::SCULPT)
         .map_or(steps.len(), |first| top + first)
 }
 
+/// A layer remains bound under its own details.
+pub(crate) fn bound(mesh: &Mesh) -> bool {
+    super::layer::active_before(mesh, details(mesh)).is_some()
+}
+
 /// The tree with every part's detail steps taken off, and those steps by part.
-pub fn peel<'a>(tree: &'a PartTree, report: &mut Replayed) -> Result<(Cow<'a, PartTree>, Stacks), Error> {
+pub fn peel<'a>(
+    tree: &'a PartTree,
+    report: &mut Replayed,
+    only: Option<&SemanticPath>,
+) -> Result<(Cow<'a, PartTree>, Stacks), Error> {
     let mut base = Cow::Borrowed(tree);
     let mut stacks = Stacks::new();
     for (path, mesh) in &tree.parts {
+        if only.is_some_and(|p| path != p) && !bound(mesh) {
+            continue;
+        }
         let from = details(mesh);
         if from == mesh.recipe.len() {
             continue;
@@ -169,8 +184,9 @@ pub(crate) fn replay_edit(
     edited: &mut PartTree,
     stacks: &Stacks,
     report: &mut Replayed,
+    reshaped: bool,
 ) -> Result<Value, Error> {
-    let transport = replay(edited, stacks)?;
+    let transport = replay(edited, stacks, reshaped)?;
     // Bound layers are already refreshed. Include their writes among the roots
     // so downstream replay does not rebuild the layers a second time.
     let changed = edited
@@ -178,7 +194,8 @@ pub(crate) fn replay_edit(
         .iter()
         .filter_map(|(path, mesh)| {
             let old = &tree.parts[path];
-            (mesh.positions != old.positions
+            ((reshaped && stacks.contains_key(path) && bound(mesh))
+                || mesh.positions != old.positions
                 || mesh.morphs != old.morphs
                 || mesh
                     .recipe
@@ -195,7 +212,7 @@ pub(crate) fn replay_edit(
 }
 
 /// Puts each part's detail steps back on, drivers before the layers bound to them.
-fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
+fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool) -> Result<Value, Error> {
     let mut by_depth = BTreeMap::new();
     for path in stacks.keys() {
         by_depth
@@ -210,7 +227,15 @@ fn replay(tree: &mut PartTree, stacks: &Stacks) -> Result<Value, Error> {
         }
         for path in paths {
             let mut report = super::replay::Replayed::default();
-            *tree = super::replay::extend(std::mem::take(tree), path, &stacks[path], &mut report)?;
+            let mut stack = stacks[path].clone();
+            // Controls and displacement edits reshape the input of a detail stack.
+            if reshaped {
+                let next = timeline::next(tree);
+                for (i, step) in stack.iter_mut().enumerate() {
+                    Arc::make_mut(step).order = Some(next + i as u64);
+                }
+            }
+            *tree = super::replay::extend(std::mem::take(tree), path, &stack, &mut report)?;
             for notes in report.notes.values() {
                 if !notes["transport"].is_null() {
                     transport[path.as_str()] = notes["transport"].clone();

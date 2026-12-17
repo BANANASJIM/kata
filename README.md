@@ -337,8 +337,8 @@ Keep the original for recovering hand edits. Inspect the proposals before using 
 and barycentric weights with `edit_connection` on an unchanged support.
 
 **Remove a support.** Keep the character from before removal. Use that character to undo.
-Removing a member changes shared steps and layouts. Putting one part back can leave different
-memberships and change later edits. For a temporary pause, use `edit_connection` with
+Removing a member changes shared steps and layouts. An original part returned at its old path
+can rejoin surviving groups. Its connections stay paused. For a temporary pause, use `edit_connection` with
 `paused=True` while keeping the support in place, then set `paused=False` on that same link.
 
 `without_part` warns about the groups the part left and the count and support of each paused
@@ -393,12 +393,14 @@ smaller = kata.revise(large, group["driver"], group["step"], {"field": {"terms":
 
 On the CLI, use `kata deform run in.glb out.glb --field=field.json --dry_run=exact` for the receipt alone. The output path stays untouched.
 
-The shared step stores one field. Revision resolves the fields in order, including later edits on individual members. In `receipt["selection"]`, `direct` lists the chosen parts, including those outside the reach. Use `moved` for changed positions and `followed` for changes outside the selection. For a stationary follower, `inactive` lists known paused, missing or frozen connections when present. Keep the original selection when revising. New parts do not inherit old scales. Use `field.fixed` for temporary pins, and pause an attachment to stop following across steps. For an oblique stretch, give `frame={"axes": [x, y, z]}` with a right-handed orthonormal basis and set `scale=[0.2, 0, 0]`. A field scale is a fractional change. A proportion control uses a multiplier.
+The shared step stores one field. Revision replays later operations in order. For example, a muscle profile added after a turn uses the turned shape. A static field with `joints=[]` acts on the visible surface, including earlier sculpt layers. In `receipt["selection"]`, `direct` lists the chosen parts, including those outside the reach. Use `moved` for changed positions and `followed` for changes outside the selection. For a stationary follower, `inactive` lists known paused, missing or frozen connections when present. Keep the original selection when revising. New parts do not inherit old scales. Use `field.fixed` for temporary pins, and pause an attachment to stop following across steps. For an oblique stretch, give `frame={"axes": [x, y, z]}` with a right-handed orthonormal basis and set `scale=[0.2, 0, 0]`. A field scale is a fractional change. A proportion control uses a multiplier.
 
 - Change layout membership with `kata.body_proportion(ch, driver, new_layout, regroup=True)`. Keep the driver and supply the full layout. New members enter in rest coordinates. Omitted controls retain their values. A departing member keeps its placement as a local edit. A new independent chain can instead attach with `edit_connection` at its current gap.
 - When answering a `freeform` request, build from the visible inputs in `source.reads`. A refreshed part leaves shared fields already present in those inputs. The receipt reports that change.
 - To replace a source, use `kata.freeform(ch, path, part, replace=True, mapping=ids)`. Provide one verified old point ID per new vertex, preserving oriented triangles in face order. Supply the new sample before local edits. Without a mapping, dependent captures pause. Inspect `suspended` in the receipt for local steps left out. Keep the original to retry with a mapping.
 - `ch.without_part(path)` leaves the remaining members editable. Query a surviving member for the new driver. To undo, use the character from before removal. For a deliberate replacement, `edit_connection` with `{"cover": old_path, "support": new_path}` reuses verified triangle correspondences. Inspect cover losses and conflicts. Use `intersecting_faces` on relevant pairs and compare the same views before and after.
+
+To restore an original part, keep `saved = ch.part(path)` before removal and use `ch = ch.with_part(path, saved)` on the edited character. Surviving groups remember where that exact part belonged. Check `kata.connections(ch, path)["groups"]` and resume the paused connections separately. A different mesh or a group with no survivors needs a new selection or layout. Keep the original character if you need to recover all the previous settings.
 
 ### Editing chest shape at a given volume
 

@@ -118,7 +118,21 @@ fn detach_sculpts(tree: &PartTree, edited: &mut PartTree, request: &Request, fie
 
 pub fn deform(tree: &PartTree, request: &Request, set: &ControlSet) -> Result<Edit, Error> {
     let mut replayed = replay::Replayed::default();
-    let (base, stacks) = sculpt::peel(tree, &mut replayed)?;
+    // Static selections act on visible points, including earlier details.
+    if request.controls.is_none()
+        && request
+            .field
+            .is_some_and(|f| f.parts.is_some() || f.joints.as_ref().is_some_and(Vec::is_empty))
+    {
+        return apply(tree, tree, request, set, Some((&BTreeMap::new(), replayed)));
+    }
+    let target = request
+        .displacements
+        .filter(|rows| rows.len() == 1 && request.field.is_none() && request.controls.is_none())
+        .and_then(|rows| rows.keys().next())
+        .map(|path| crate::parse(path))
+        .transpose()?;
+    let (base, stacks) = sculpt::peel(tree, &mut replayed, target.as_ref())?;
     apply(tree, &base, request, set, Some((&stacks, replayed)))
 }
 
@@ -164,10 +178,11 @@ fn apply(
         .transpose()?;
     detach_sculpts(base, &mut edited, request, &field);
     if let Some((stacks, replayed)) = &mut detail {
-        if !group::stamp(base, &mut edited, request, set)? {
-            blocked = record::stamp(base, &mut edited, request, set)?;
+        let order = replay::timeline::next(base);
+        if !group::stamp(base, &mut edited, request, set, order)? {
+            blocked = record::stamp(base, &mut edited, request, set, order)?;
         }
-        sculpt::replay_edit(tree, &mut edited, stacks, replayed)?;
+        sculpt::replay_edit(tree, &mut edited, stacks, replayed, true)?;
     }
     let folds = Folds::find(tree, &edited, set.folds, &info.rigid)?;
     let mut receipt = receipt(tree, &edited, set, bones, Some(&spec.changes))?;
@@ -464,7 +479,7 @@ pub fn displace(
     }
     let (spec, _) = spec(request, set)?;
     let bones = &request.mapping.unwrap_or(&tree.mapping).bones;
-    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default())?;
+    let (base, _) = sculpt::peel(tree, &mut replay::Replayed::default(), None)?;
     let field = resolve(&base, &spec, bones, set.tolerance).map_err(input)?;
     let path = path.map(parse).transpose()?;
     kata_kernel::field::displace_points(&base, &field, path.as_ref(), points, TOOLS).map_err(input)

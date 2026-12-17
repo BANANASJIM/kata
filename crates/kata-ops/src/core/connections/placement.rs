@@ -15,6 +15,45 @@ pub fn origin(steps: &[Arc<Step>], index: usize) -> usize {
         .unwrap_or(index)
 }
 
+/// Only the last solve for each reader contributes diagnostics to a revision.
+/// Prefix and support meshes share their immutable arrays with the replay.
+#[derive(Clone, Debug, Default)]
+pub enum Measurements {
+    #[default]
+    Now,
+    Skip,
+    Later(std::collections::BTreeMap<SemanticPath, (PartTree, Vec<Arc<Step>>)>),
+}
+
+impl Measurements {
+    fn schedule(&mut self, tree: &PartTree, path: &SemanticPath, context: &[Arc<Step>]) {
+        let mesh = &tree.parts[path];
+        let i = mesh.recipe.len();
+        if let Self::Later(pending) = self
+            && context[i..].iter().any(|s| s.op == COVER)
+            && !mesh.recipe.iter().any(|s| is_link(s) && !replay::passes(s))
+        {
+            pending.insert(path.clone(), (tree.clone(), context.to_vec()));
+        }
+    }
+}
+
+pub fn measure(report: &mut Replayed) -> Result<(), Error> {
+    let Measurements::Later(pending) = std::mem::take(&mut report.measurements) else {
+        return Ok(());
+    };
+    for (path, (input, context)) in pending {
+        let i = input.parts[&path].recipe.len();
+        let step = &context[i];
+        let rule = replay::available(step).expect("replayed binding");
+        let name = format!("{path}:{}", step.name(i));
+        report.notes.remove(&name);
+        let ran = run_link(&input, &path, step, rule, &context, report)?;
+        report.notes.insert(name, ran.notes);
+    }
+    Ok(())
+}
+
 pub fn run_link(
     tree: &PartTree,
     path: &SemanticPath,
@@ -25,7 +64,23 @@ pub fn run_link(
 ) -> Result<Ran, Error> {
     let mesh = &tree.parts[path];
     let i = mesh.recipe.len();
+    let quick = !matches!(report.measurements, Measurements::Now);
+    let solve = |rule: &Replay| {
+        if quick {
+            rule.unmeasured.unwrap_or(rule.run)
+        } else {
+            rule.run
+        }
+    };
+    report.measurements.schedule(tree, path, context);
     if mesh.recipe.iter().any(|s| is_link(s) && !replay::passes(s)) {
+        // A second attachment can be installed after the first has
+        // already moved the part. Its capture describes this visible pose.
+        if !report.notes.contains_key(&format!("{path}:{}", step.name(i))) {
+            let mut captured = (rule.run)(tree, path, step)?;
+            captured.mesh = mesh.clone();
+            return Ok(captured);
+        }
         return Ok(Ran::from(mesh.clone()));
     }
     let Some((j, peer)) = context
@@ -34,7 +89,7 @@ pub fn run_link(
         .skip(i + 1)
         .find(|(_, s)| is_link(s) && !replay::passes(s))
     else {
-        let mut ran = (rule.run)(tree, path, step)?;
+        let mut ran = solve(rule)(tree, path, step)?;
         follow::constrain(tree, path, step, rule, &mut ran, None)?;
         return Ok(ran);
     };
@@ -45,7 +100,7 @@ pub fn run_link(
         (step, rule, peer.as_ref(), peer_rule)
     };
     let mut attachment = (lr.run)(tree, path, link)?;
-    let mut covered = (sr.run)(tree, path, surface)?;
+    let mut covered = solve(sr)(tree, path, surface)?;
     let adapter = lr.connections.ok_or_else(|| input("expected one explicit binding"))?;
     let saved = (adapter.load)(&link.stash).map_err(input)?;
     let explicit = saved.active_ids();

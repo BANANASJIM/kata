@@ -1,6 +1,5 @@
 mod regroup;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use kata_anatomy::proportion::{Controls, Layout, Solution, solve};
 use kata_model::{EDIT_TY, PartTree, SemanticPath, Step, Ty};
@@ -9,10 +8,7 @@ use serde_json::{Value, json};
 
 use crate::core::connections;
 use crate::receipt::{Readings, Status};
-use crate::recipe::{
-    edit::checkpoint,
-    replay::{self, Members, Ran, Replay, Replayed},
-};
+use crate::recipe::replay::{self, Members, Ran, Replay, Replayed};
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, part, typed};
 
@@ -214,7 +210,7 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let solved = solution(source)?;
     let mesh = solved.apply(path.as_str(), &tree.parts[path]).map_err(input)?;
     let notes = if step.reads.is_empty() {
-        notes(tree, &validate_links(tree, path, step)?, &solved)?
+        notes(tree, &typed("proportion members", &step.stash)?, &solved)?
     } else {
         Value::Null
     };
@@ -245,8 +241,10 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     };
     let mut root = Step::new(SPEC.name, json!({"layout":raw,"controls":controls}));
     root.stash = json!(paths);
+    let at = replay::timeline::next(tree);
     let mut child = Step::new(SPEC.name, json!({}));
     child.reads.push(driver.clone());
+
     let solved = solution(&root)?;
     let mut group = Members {
         op: SPEC.name,
@@ -266,8 +264,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
                 )));
             }
             let current = work.parts.get_mut(path).expect("known part");
-            checkpoint(&mut current.recipe, mesh);
-            let mut step = if path == &driver { root.clone() } else { child.clone() };
+            let step = if path == &driver { root.clone() } else { child.clone() };
             let label = format!("{path}:{}", step.name(current.recipe.len()));
             if path == &driver {
                 report.notes.insert(label.clone(), group.notes.clone());
@@ -278,10 +275,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
                 *current = solved.apply(path.as_str(), current).map_err(input)?;
                 report.rebuilt.push(label);
             }
-            step.before = Some(Arc::new(mesh.bare()));
-            current.recipe.push(Arc::new(step));
+            replay::timeline::stamp(mesh, current, step, at);
         }
-        replay::propagate(work, paths.clone(), &mut report, Some(&group))?
+        replay::timeline::Placements::default().advance_group(tree, work, paths.clone(), &mut report, Some(&group))?
     };
     let mut receipt = Receipt::new(SPEC.name, tree, &value).with("proportion", &group.notes);
     let index = regroup::index(&value, &driver)?;

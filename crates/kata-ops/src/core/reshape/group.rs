@@ -2,13 +2,13 @@
 //! own input, never on another member's already transformed coordinates.
 use super::{ControlSet, FieldSpec, Request, TOOLS, record};
 use crate::recipe::{
-    DEFORM, edit, expression, layer,
+    DEFORM, expression, layer,
     replay::{self, Ran},
 };
 use crate::{Error, input, part};
 use kata_model::{PartTree, SemanticPath, Step};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::collections::BTreeSet;
 
 pub fn selection(tree: &PartTree, field: &FieldSpec) -> Result<BTreeSet<SemanticPath>, Error> {
     let mut paths: BTreeSet<_> = field.parts.as_ref().map_or_else(
@@ -28,7 +28,13 @@ pub fn selection(tree: &PartTree, field: &FieldSpec) -> Result<BTreeSet<Semantic
     Ok(paths)
 }
 
-pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &ControlSet) -> Result<bool, Error> {
+pub fn stamp(
+    tree: &PartTree,
+    edited: &mut PartTree,
+    request: &Request,
+    set: &ControlSet,
+    group: u64,
+) -> Result<bool, Error> {
     let Some(field) = request.field else { return Ok(false) };
     if request.displacements.is_some()
         || request.controls.is_some()
@@ -53,8 +59,11 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
         return Ok(false);
     }
     let order = replay::ordered(tree, tree.parts.keys().cloned().collect())?;
-    let driver = order.iter().find(|p| paths.contains(*p)).expect("nonempty selection");
-    let group = replay::timeline::next(tree);
+    let driver = order
+        .iter()
+        .find(|p| paths.contains(*p) && !field.fixed.contains(*p))
+        .or_else(|| paths.first())
+        .expect("nonempty selection");
     for path in &paths {
         let before = &tree.parts[path];
         let mesh = edited.parts.get_mut(path).expect("selected");
@@ -69,10 +78,7 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
         }
         step.stash["transform"] = json!(group);
         step.stash["part"] = json!(path);
-        step.before = Some(Arc::new(before.bare()));
-        mesh.recipe.clone_from(&before.recipe);
-        edit::checkpoint(&mut mesh.recipe, before);
-        mesh.recipe.push(Arc::new(step));
+        replay::timeline::stamp(before, mesh, step, group);
     }
     Ok(true)
 }
@@ -126,10 +132,11 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 pub fn describe(tree: &PartTree, changed: &PartTree, field: &FieldSpec) -> Result<Value, Error> {
     let paths = selection(tree, field)?;
     let mut result = replay::members::selection(tree, changed, &paths, &field.fixed);
+    let time = replay::timeline::next(tree);
     if let Some((path, i, step)) = changed.parts.iter().find_map(|(p, m)| {
-        let i = m.recipe.len().checked_sub(1)?;
-        let step = &m.recipe[i];
-        (step.stash.get("members").is_some() && tree.parts[p].recipe.len() < m.recipe.len()).then_some((p, i, step))
+        m.recipe.iter().enumerate().rev().find_map(|(i, step)| {
+            (step.stash.get("members").is_some() && step.stash["transform"] == time).then_some((p, i, step))
+        })
     }) {
         result["driver"] = json!(path);
         result["step"] = json!(step.name(i));

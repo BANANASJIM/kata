@@ -94,7 +94,9 @@ fn project(
         if common(path, step) {
             continue;
         }
-        if super::timeline::order(step).is_some() || super::members::is_layout(step) {
+        if (step.op == crate::recipe::DEFORM && super::timeline::order(step).is_some())
+            || super::members::is_layout(step)
+        {
             continue;
         }
         for parent in reads(step) {

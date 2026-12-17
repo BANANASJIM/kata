@@ -243,6 +243,32 @@ fn refresh(
     Ok((tail, refreshed, replaced_placement))
 }
 
+// Replay edits over the new rest mesh. A generator that reads the visible
+// character supplies a sample in the current pose instead.
+fn inputs(tree: &PartTree, rest: bool) -> Result<(PartTree, replay::timeline::Stages), Error> {
+    replay::timeline::first(tree).filter(|_| rest).map_or_else(
+        || Ok((tree.clone(), replay::timeline::Stages::default())),
+        |start| replay::timeline::Stages::take(tree, start),
+    )
+}
+
+// A generator refresh samples the current inputs. A replacement changes
+// the starting mesh and replays its readers before the later fields.
+fn followers(
+    tree: &PartTree,
+    value: PartTree,
+    path: &SemanticPath,
+    refresh: bool,
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let roots = BTreeSet::from([path.clone()]);
+    if refresh {
+        replay::timeline::Placements::default().advance(tree, value, roots, report)
+    } else {
+        replay::downstream(value, roots, report)
+    }
+}
+
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
@@ -285,18 +311,17 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         step.stash["params_unverified"] = json!(true);
     }
     let mut report = Replayed::default();
-    // A mapped sample replaces the input at the start of the recipe.
-    let (mut work, stages) = if let Some(start) = replay::timeline::first(tree).filter(|_| ids.is_some()) {
-        replay::timeline::Stages::take(tree, start)?
-    } else {
-        (tree.clone(), replay::timeline::Stages::default())
-    };
+    let refreshing = !replace && prior.is_some();
+    let current = refreshing && !source.reads.is_empty();
+    let rest = ids.is_some() || (refreshing && source.reads.is_empty());
+    let (mut work, stages) = inputs(tree, rest)?;
     let unmapped = replace && ids.is_none();
     let (tail, refreshed, replaced_placement) = if replace {
         let steps = replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?;
         (steps, false, false)
-    } else if let (Some(old), Some(previous)) = (prior, previous) {
-        refresh(&mut work, &path, &source, old, previous)?
+    } else if let Some(previous) = previous {
+        let old = work.parts[&path].clone();
+        refresh(&mut work, &path, &source, &old, previous)?
     } else {
         (Vec::new(), false, false)
     };
@@ -306,7 +331,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut value = insert_part(work, path.clone(), mesh)?;
     value = replay::extend(value, &path, &tail, &mut report)?;
     expressions(&mut value, &path, prior);
-    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let value = followers(tree, value, &path, current, &mut report)?;
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
