@@ -184,6 +184,7 @@ pub(super) fn fit(
         let eye = Eye::new(&positions, Some((mesh, d)), o, d, data);
         eye.support.check(&eye.rim(), d)?;
         report.setback(&eye);
+        report.iris(&eye);
         for (name, sign) in [("eye.look_up", 1.), ("eye.look_down", -1.)] {
             let mut delta = vec![DVec3::ZERO; rest.len()];
             for &(v, angle) in &angles {

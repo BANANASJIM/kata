@@ -17,6 +17,7 @@ mod gaze;
 mod ink;
 mod layers;
 mod local;
+mod material;
 mod math;
 pub(super) mod measure;
 mod motion;
@@ -34,7 +35,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec3;
-use kata_model::{ChannelValue, EDIT_TY, Material, Mesh, OpSpec, PartTree, Pbr, SemanticPath, Step, Ty};
+use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -58,10 +59,11 @@ const DESIGN: kata_model::Param = param(
     Trace contour.upper and lower inner to outer about the opening center, +Y up. Optional contour.recess \
     holds matching upper and lower depths back from the inner corner. Glints use iris radii. \
     Optional anatomy fits a convex white under the lids. lid_radius sets curvature, lid_pitch (degrees) \
-    turns the support about the corners. corner_forward advances untraced corners. lid_flare tucks the \
+    turns an untraced support about the corners. corner_forward advances untraced corners. lid_flare tucks the \
     inner wall under each lid up to the edge of the white. sclera_depth and iris_depth are radial \
     setbacks before shaping the optics. iris_flatten blends from the curved patch (0) to its tangent \
-    plane (1) before iris_recess and concavity. iris_slope adds tilt [dz/out, dz/up]. pivot [out, up, \
+    plane (1) before iris_recess and concavity. iris_side_wrap [inner, outer] returns each side over \
+    a fraction of the iris radius. iris_slope adds tilt [dz/out, dz/up]. pivot [out, up, \
     forward] about the opening center on the fitted rim plane defaults to the center of curvature.",
 )
 .of(Ty::Object("EyeDesign"))
@@ -126,6 +128,7 @@ fn design_defaults() -> Value {
 #[serde(default)]
 struct Request {
     path: Option<String>,
+    fixed_white: bool,
     prefix: Option<String>,
     face: Option<String>,
     design: Option<Value>,
@@ -137,6 +140,7 @@ impl Request {
     fn read(args: &Args<'_>) -> Result<Self, Error> {
         Ok(Self {
             path: None,
+            fixed_white: false,
             prefix: args.str_opt("prefix")?.map(str::to_owned),
             face: args.str_opt("face")?.map(str::to_owned),
             design: args.json_opt("design")?,
@@ -153,49 +157,6 @@ fn joint(tree: &PartTree, name: &str) -> Result<u16, Error> {
         .and_then(|skeleton| skeleton.names.iter().position(|n| n == target))
         .and_then(|at| u16::try_from(at).ok())
         .ok_or_else(|| input(format!("expected a mapped {name} joint")))
-}
-
-fn material(
-    tree: &PartTree,
-    data: &Data,
-    role: &str,
-    source: Option<&String>,
-    design: &data::Design,
-) -> Result<Material, Error> {
-    let spec = &data.materials[role];
-    let mut material = match source {
-        Some(name) => tree.materials.get(name).cloned().ok_or_else(|| {
-            input(format!(
-                "missing {role} material {name}; add it with with_material first"
-            ))
-        })?,
-        None => Material {
-            pbr_metallic_roughness: Some(Pbr {
-                base_color_factor: Some(if role == "lid" && design.anatomy.is_some() {
-                    data.materials["sclera"].color
-                } else {
-                    spec.color
-                }),
-                ..Pbr::default()
-            }),
-            ..Material::default()
-        },
-    };
-    material.double_sided = Some(true);
-    if spec.blend {
-        material.alpha_mode = Some(kata_model::AlphaMode::Blend);
-    }
-    let toon = material.toon.get_or_insert_default();
-    toon.class = Some("eye".into());
-    let channel = |value: Value| ChannelValue {
-        value: Some(value),
-        ..ChannelValue::default()
-    };
-    toon.channels.insert("eye.layer".into(), channel(json!(spec.layer)));
-    let reveal = if role == "lashes" { design.lash_reveal } else { 0. };
-    toon.channels
-        .insert("eye.see_through_hair".into(), channel(json!(reveal)));
-    Ok(material)
 }
 
 fn selected<'a>(data: &'a Data, request: &Request) -> Result<(BTreeSet<String>, BTreeSet<&'a str>), Error> {
@@ -252,6 +213,49 @@ impl FitReport {
         }
     }
 
+    fn iris(&mut self, eye: &frame::Eye<'_>) {
+        if let Some(gap) = eye.support.iris_gap(eye.d)
+            && gap < 0.
+        {
+            let side = eye.o.side;
+            let mm = -gap * eye.o.width * f64::from(kata_model::MM_PER_M);
+            self.readings.check(
+                &format!("eye.{side} iris centre behind white"),
+                crate::receipt::Status::Fail,
+                0,
+                mm,
+                "mm",
+            );
+            let distance = clearance_mm(mm);
+            self.warnings.push(format!(
+                "eye.{side} iris centre is {distance} mm behind the white. The pupil may be hidden. Reduce iris_recess or concavity, or increase sclera_depth."
+            ));
+        }
+    }
+
+    fn layer(
+        &mut self,
+        eye: &frame::Eye<'_>,
+        request: &Request,
+        roles: &BTreeSet<&str>,
+        overrides: &Value,
+        report: &Replayed,
+    ) {
+        // Report the shared fit once on the rig. Replay only local readings on the affected layer.
+        let role = request.path.as_ref().and_then(|path| path.rsplit('.').next());
+        if role.is_none() && report.rebuilt.is_empty() {
+            self.setback(eye);
+        }
+        if role.is_none_or(|r| matches!(r, "iris" | "sclera"))
+            && !overrides.as_object().expect("layer changes").is_empty()
+        {
+            self.iris(eye);
+        }
+        if roles.contains("sclera") && role.is_none_or(|r| r == "sclera") {
+            self.socket(eye);
+        }
+    }
+
     fn socket(&mut self, eye: &frame::Eye<'_>) {
         let side = eye.o.side;
         let mm = eye.clearance.shortfall * eye.o.width * f64::from(kata_model::MM_PER_M);
@@ -290,7 +294,13 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     }
     let prior = crate::part(tree, face_path)?.params(RIG.name);
     let local = prior.is_some() && request.groups.is_some();
-    let (rigged, report) = setup::install(&work, face_path, request.design.as_ref().filter(|_| !local), data)?;
+    let fixed = if request.path.is_some() {
+        request.fixed_white
+    } else {
+        setup::starts_fixed(tree, face_path)
+    };
+    let dimensions = request.design.as_ref().filter(|_| !local);
+    let (rigged, report) = setup::install(&work, face_path, dimensions, data, fixed)?;
     let tree = &rigged;
     let face = crate::part(tree, face_path)?;
     let rig = &face.params(RIG.name).expect("installed")["design"];
@@ -305,13 +315,7 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
     let mut fit = FitReport::default();
     for eye in &frames {
         eye.support.check(&eye.rim(), &design)?;
-        // Replay reports the shared fit once on the rig, not once per layer.
-        if request.path.is_none() && report.rebuilt.is_empty() {
-            fit.setback(eye);
-        }
-        if roles.contains("sclera") && request.path.as_ref().is_none_or(|path| path.ends_with(".sclera")) {
-            fit.socket(eye);
-        }
+        fit.layer(eye, request, &roles, &overrides, &report);
     }
     let built: Vec<_> = frames.iter().map(|eye| eye.layers(&groups)).collect();
     let mut work = tree.clone();
@@ -351,15 +355,20 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
         }
         params["design"] = overrides.clone();
         params["path"] = json!(path);
+        params["fixed_white"] = json!(shared.anatomy.is_some());
         if role == "lid" {
             rim::identify(&mut mesh, face, &openings);
         }
         stamp(&mut mesh, SPEC.name, params);
-        work = with_material(
-            &work,
-            &name,
-            material(tree, data, role, request.materials.get(role), &design)?,
-        )?;
+        let source = request.materials.get(role);
+        let keep_lid = role == "lid"
+            && source.is_none()
+            && tree.materials.contains_key(&name)
+            && prior.is_some_and(|p| p["design"]["anatomy"].is_object() == shared.anatomy.is_some());
+        if !keep_lid {
+            let mat = material::material(tree, data, role, source, shared.anatomy.is_some(), design.lash_reveal)?;
+            work = with_material(&work, &name, mat)?;
+        }
         work = insert_part(work, path.clone(), mesh)?;
         binding::layer(&mut work, &path, &parse(face_path)?, data);
         made.push(path);
@@ -373,15 +382,22 @@ fn generate(tree: &PartTree, request: &Request, data: &Data) -> Result<(PartTree
 }
 
 fn warn_unused(data: &Data, receipt: &mut Receipt, given: &Value, resolved: &Value) {
-    if resolved["anatomy"].is_object() {
-        if resolved["anatomy"]["corner_forward"].is_number()
-            && resolved["contour"]["recess"].is_object()
-            && (given["anatomy"].get("corner_forward").is_some() || given["contour"].get("recess").is_some())
-        {
-            receipt
-                .warnings
-                .push("anatomy.corner_forward has no effect with a traced depth profile".into());
+    if resolved["contour"]["recess"].is_object() {
+        for field in [
+            "corner_recess",
+            "lid_overhang",
+            "anatomy.corner_forward",
+            "anatomy.lid_pitch",
+        ] {
+            let value = |d: &Value| field.split('.').fold(d, |v, key| &v[key]).is_number();
+            if value(given) || (given["contour"].get("recess").is_some() && value(resolved)) {
+                receipt
+                    .warnings
+                    .push(format!("{field} has no effect with a traced depth profile"));
+            }
         }
+    }
+    if resolved["anatomy"].is_object() {
         for key in ["ball_depth", "ball_flatten", "iris_wrap", "sclera_bulge", "toe_out"] {
             if given.get(key).is_some_and(|v| *v != data.design[key]) {
                 receipt.warnings.push(format!("{key} has no effect with anatomy"));
@@ -436,7 +452,10 @@ fn replay_layer(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran
         .get(path)
         .cloned()
         .ok_or_else(|| input(format!("{} made no part {path}", SPEC.name)))?;
+    let mut params = step.params.clone();
+    params["fixed_white"] = mesh.params(SPEC.name).expect("generated layer")["fixed_white"].clone();
     let mut ran = Ran::from(mesh);
+    ran.params = Some(params);
     fit.annotate(&mut ran.notes);
     Ok(ran)
 }

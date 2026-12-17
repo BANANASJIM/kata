@@ -56,6 +56,7 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
         let eye = Eye::new(&positions, Some((mesh, &d)), &openings[i], &d, &data);
         (eye.world_pivot(), eye.pole())
     });
+    super::material::sync_lid(tree, &data, path, d.anatomy.is_some())?;
     gaze::pivots(tree, &data, frames)?;
     let head = super::joint(tree, &data.joints.fixed)?;
     let face = tree.parts.get_mut(path).expect("fitted face");
@@ -69,17 +70,32 @@ fn sync(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<Option<
 
 pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay::new(RIG.name, rebuild).apply(sync);
 
+/// Replacing the head can discard the rig while leaving its readers intact.
+/// Layers from before the change of defaults have no construction marker.
+pub(super) fn starts_fixed(tree: &PartTree, face: &str) -> bool {
+    tree.parts
+        .values()
+        .filter_map(|mesh| mesh.params(super::SPEC.name))
+        .find(|p| p["face"] == face)
+        .is_none_or(|p| p["fixed_white"] == true)
+}
+
 pub(super) fn install(
     tree: &PartTree,
     face: &str,
     design: Option<&Value>,
     data: &Data,
+    fixed: bool,
 ) -> Result<(PartTree, Replayed), Error> {
     let mesh = part(tree, face)?;
     let mut report = Replayed::default();
     if let Some((i, step)) = mesh.recipe.iter().enumerate().find(|(_, step)| step.op == RIG.name) {
         if let Some(patch) = design {
-            let (work, changes, _) = replay::revise(tree, face, &step.name(i), &json!({"design":patch}), None)?;
+            let mut changes = json!({"design":patch});
+            if patch.get("anatomy").is_none() && Data::recorded(patch) {
+                changes["design"] = json!(data.resolve(Some(patch))?);
+            }
+            let (work, changes, _) = replay::revise(tree, face, &step.name(i), &changes, None)?;
             return Ok((work, changes));
         }
         return Ok((tree.clone(), report));
@@ -87,7 +103,12 @@ pub(super) fn install(
     let key = parse(face)?;
     let mut work = tree.clone();
     edit::checkpoint(&mut work.parts.get_mut(&key).expect("face").recipe, mesh);
-    let step = Step::new(RIG.name, json!({"design":data.start(design)?}));
+    let initial = if fixed {
+        data.start(design)?
+    } else {
+        data.resolve(design)?
+    };
+    let step = Step::new(RIG.name, json!({"design":initial}));
     let work = replay::extend(work, &key, &[Arc::new(step)], &mut report)?;
     Ok((work, report))
 }
@@ -97,7 +118,7 @@ pub(in crate::domain::face) fn run_rig(args: &Args<'_>) -> Result<Out, Error> {
     let data = data()?;
     let face = args.str_opt("face")?.unwrap_or(&data.face);
     let design = args.json_opt("design")?;
-    let (work, report) = install(tree, face, design.as_ref(), &data)?;
+    let (work, report) = install(tree, face, design.as_ref(), &data, starts_fixed(tree, face))?;
     let mesh = part(&work, face)?;
     let pair = opening::openings(mesh)?;
     let resolved = &mesh.params(RIG.name).expect("installed")["design"];

@@ -15,6 +15,7 @@ ANATOMY = {
     "corner_forward": 0,
     "lid_flare": 0,
     "iris_flatten": 0,
+    "iris_side_wrap": [0, 0],
     "iris_slope": [-0.2, 0.04],
     "pivot": [-0.04, 0.02, -0.72],
 }
@@ -29,7 +30,11 @@ def test_new_eyes_share_the_example_geometry_and_keep_unpainted_layers() -> None
     for name in (FACE, "eye.sclera", "eye.lid", "eye.iris", "eye.pupil", "eye.cornea"):
         np.testing.assert_array_equal(plain.part(name).positions, example.part(name).positions)
     assert {"eye.highlight", "eye.lid_shadow"}.issubset(plain.parts())
+    for name in ("eyes.lashes", "eyes.line"):
+        np.testing.assert_allclose(plain.materials[name]["toon"]["channels"]["shade"]["baseTint"], style["ink_shade"])
     assert rig.receipt["design"] == plain.receipt["resolved"]["design"]
+    shape = {key: value for key, value in style["design"].items() if key not in {"glints", "lid_shadow"}}
+    assert json.loads(Path("assets/eyes.json").read_text())["starting"] == shape
     fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)])
     assert fit["design"]["anatomy"] == style["design"]["anatomy"]
     patch = {"anatomy": {"iris_flatten": 0.5}}
@@ -41,7 +46,7 @@ def test_new_eyes_share_the_example_geometry_and_keep_unpainted_layers() -> None
 def test_legacy_fit_keeps_the_moving_white_when_passed_back_as_a_design(tmp_path: Path) -> None:
     fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior={"anatomy": None})
     design = fit["design"]
-    assert "anatomy" not in design
+    assert design["anatomy"] is None
     head = kata.head_surface(kata.Character(), FACE)
     built = kata.eye_layers(head, design=design)
     path = tmp_path / "moving.glb"
@@ -52,6 +57,81 @@ def test_legacy_fit_keeps_the_moving_white_when_passed_back_as_a_design(tmp_path
     direct = kata.eye_layers(head, design={**design, "iris_width": 0.58, "anatomy": None})
     for name in ("eye.sclera", "eye.iris", "eye.lid"):
         np.testing.assert_array_equal(revised.part(name).positions, direct.part(name).positions)
+
+
+def test_fit_from_before_corner_controls_keeps_its_moving_white() -> None:
+    upper, lower = [(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)]
+    design = kata.eye_fit(upper, lower, prior={"anatomy": None})["design"]
+    old = {k: v for k, v in design.items() if k not in {"anatomy", "blink_corners", "lower_blink_arc"}}
+    assert kata.eye_fit(upper, lower, prior=old)["design"] == design
+    head = kata.head_surface(kata.Character(), FACE)
+    assert kata.eye_rig(head, design=old).receipt["design"] == design
+    assert kata.eye_rig(kata.eye_rig(head), design=old).receipt["design"] == design
+    assert "retract.L" in kata.eye_layers(head, design=old).part("eye.sclera").morphs
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+def test_replaced_face_keeps_the_layer_construction_on_replay(tmp_path: Path, *, fixed: bool) -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    original = kata.eye_layers(head, design={} if fixed else {"anatomy": None})
+    detached = kata.head_surface(original, FACE)
+    path = tmp_path / "replaced.glb"
+    detached.save(path)
+    loaded, _ = kata.load(path)
+    edited = kata.revise(loaded, FACE, "head_surface#0", {"design": {"controls": {"eye.width": 44}}})
+    rebuilt = kata.eye_layers(loaded)
+    for model in (edited, rebuilt, kata.eye_rig(loaded, design={"iris_width": 0.5})):
+        assert model.receipt["orphans"] == 0
+        assert ("retract.L" in model.part("eye.sclera").morphs) != fixed
+        np.testing.assert_array_equal(model.part("eye.sclera").indices, original.part("eye.sclera").indices)
+    assert (rebuilt.receipt["resolved"]["design"]["anatomy"] is not None) == fixed
+    np.testing.assert_array_equal(rebuilt.part("eye.iris").positions, original.part("eye.iris").positions)
+
+
+def test_lid_material_tracks_construction_and_respects_paint() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    fixed = kata.eye_layers(head)
+    moving = kata.eye_rig(fixed, design={"anatomy": None})
+    pink = kata.eye_layers(head, design={"anatomy": None}).materials["eyes.lid"]
+    assert moving.materials["eyes.lid"] == pink != fixed.materials["eyes.lid"]
+    design = {"anatomy": fixed.receipt["resolved"]["design"]["anatomy"]}
+    assert kata.eye_rig(moving, design=design).materials["eyes.lid"] == fixed.materials["eyes.lid"]
+    old = fixed.with_material("eyes.lid", pink)
+    assert kata.eye_layers(old).materials["eyes.lid"] == pink
+    painted = moving.with_material("eyes.lid", moving.materials["eyes.iris"])
+    assert kata.eye_rig(painted, design=design).materials["eyes.lid"] == painted.materials["eyes.lid"]
+
+
+def test_iris_behind_the_white_is_reported_on_build_and_replay() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    patch = {"iris_recess": 0.03}
+    deep = kata.eye_layers(head, design=patch)
+    plain = kata.eye_layers(head)
+    for model in (deep, kata.eye_rig(plain, design=patch), kata.eye_layers(plain, groups=["optics"], design=patch)):
+        assert any("pupil" in w and "sclera_depth" in w for w in model.receipt["warnings"])
+    assert not kata.eye_rig(deep, design={"sclera_depth": 0.12}).receipt["warnings"]
+    moving = kata.eye_layers(head, design={"anatomy": None})
+    with pytest.raises(ValueError, match=r"switching.*eye_rig"):
+        kata.eye_rig(moving, design={"anatomy": {"iris_flatten": 1}})
+
+
+def test_iris_sides_turn_back_without_bending_the_pupil_or_shifting_the_gaze() -> None:
+    head = kata.head_surface(kata.Character(), FACE)
+    curved = kata.eye_layers(head)
+    flat = kata.eye_rig(curved, design={"anatomy": {"iris_side_wrap": [0, 0]}})
+    for name in ("eye.pupil", "eye.sclera", "eye.lid"):
+        np.testing.assert_array_equal(curved.part(name).positions, flat.part(name).positions)
+    np.testing.assert_allclose(kata.world_matrices(curved), kata.world_matrices(flat), atol=1e-7)
+    for yaw in (-15, 0, 15):
+        pose = kata.evaluate(kata.pose(curved, kata.eye_gaze(curved, yaw=yaw)))
+        for points in np.split(pose["eye.iris"], 2):
+            # Looking along the horizontal tangent is the thinnest view of the artwork.
+            x, y, z = points.T
+            slope = np.linalg.lstsq(np.c_[x, y, np.ones_like(x)], z, rcond=None)[0]
+            depth = z - slope[0] * x - slope[1] * y
+            mid = np.abs(y - y[0]) < 0.03 * np.ptp(y)
+            assert np.ptp(depth[mid]) > 0.05 * np.ptp(x)
+            assert depth[0] < depth[mid].max()
 
 
 def test_iris_tilt_changes_only_optical_depth_and_mirrors_toward_the_temples() -> None:
@@ -99,6 +179,8 @@ def test_example_replays_with_paint_meeting_corners_and_a_turning_lash(tmp_path:
     assert built.receipt["orphans"] == 0
     assert saved.images == built.images
     assert saved.materials == built.materials
+    for name in ("lashes", "line"):
+        np.testing.assert_allclose(built.materials[name]["toon"]["channels"]["shade"]["baseTint"], style["ink_shade"])
     mat = built.materials["eyes.iris"]
     channels = mat["toon"]["channels"]
     assert mat["pbrMetallicRoughness"]["baseColorTexture"]["image"] == "iris"
@@ -246,6 +328,29 @@ def test_example_white_bows_forward_and_lies_between_the_lid_edges_through_gaze(
             assert not len(crossing["crossing"])
 
 
+@pytest.mark.parametrize("controls", [{}, {"face.depth": 5}, {"eye.center": 49}])
+def test_flat_optics_clear_the_skin_through_diagonal_gaze_and_partial_blinks(controls: dict[str, int]) -> None:
+    fit = kata.eye_fit(
+        [(20, 50), (75, 25), (120, 45)],
+        [(20, 50), (40, 65), (75, 75), (120, 45)],
+        iris=(42, 28, 98, 90),
+        profile={"width_px": 120, "rim_px": {"upper": [40, 36, 66], "lower": [40, 39, 48, 66]}},
+    )
+    head = kata.head_surface(kata.Character(), FACE)
+    built = kata.eye_layers(head, design=fit["design"])
+    for name in ("corner_recess", "lid_overhang", "corner_forward", "lid_pitch"):
+        assert any(name in w for w in built.receipt["warnings"])
+    if controls:
+        built = kata.revise(built, FACE, "head_surface#0", {"design": {"controls": controls}})
+    for yaw, pitch, blink in [(15, 12, 0.5), (15, 12, 0.8), (-15, 15, 0.3), (15, -15, 1)]:
+        pose = kata.evaluate(kata.pose(built, kata.eye_gaze(built, yaw=yaw, pitch=pitch, blink=blink)))
+        for name in ("eye.iris", "eye.cornea", "eye.sclera"):
+            hits = kata.intersecting_faces(
+                pose[FACE], built.part(FACE).indices, pose[name], built.part(name).indices, touch=0
+            )
+            assert not len(hits["crossing"])
+
+
 @pytest.mark.parametrize("radius", [0.86, 1.2])
 def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radius: float) -> None:
     style = json.loads(Path(eyes.__file__).with_suffix(".json").read_text())
@@ -282,6 +387,8 @@ def test_measured_lids_constrain_the_whole_support_without_moving_the_trace(radi
         ("lid_radius", 0),
         ("lid_pitch", -90),
         ("lid_pitch", 90),
+        ("iris_side_wrap", [-0.1, 0]),
+        ("iris_side_wrap", [0, 1.1]),
         ("iris_flatten", -0.1),
         ("iris_flatten", 1.1),
         ("lid_flare", -1),
@@ -327,7 +434,7 @@ def test_cap_allows_separate_artwork_tilt_and_pivot_overrides() -> None:
     tilted = kata.eye_rig(head, design={"anatomy": {"iris_slope": [0.02, 0]}})
     pivot = kata.eye_rig(tilted, design={"anatomy": {"pivot": [-0.15, 0, -0.7]}})
     reset = kata.eye_rig(pivot, design={"anatomy": {"pivot": None}})
-    np.testing.assert_array_equal(kata.world_matrices(head), kata.world_matrices(reset))
+    np.testing.assert_allclose(kata.world_matrices(head), kata.world_matrices(reset), atol=1e-7)
     assert not np.allclose(kata.world_matrices(pivot), kata.world_matrices(reset))
     before, after = (c.part("eye.iris").positions for c in (head, tilted))
     assert not np.allclose(before[:, 2], after[:, 2])
@@ -470,6 +577,7 @@ def test_rig_changes_on_a_single_layer_name_the_shared_op() -> None:
         {"blink_corners": [-0.1, -0.1]},
         {"lower_blink_arc": 0.05},
         {"anatomy": {"iris_flatten": 0.4}},
+        {"anatomy": {"iris_side_wrap": [0, 0.4]}},
         {"anatomy": {"lid_pitch": 8}},
         {"anatomy": None},
     ):

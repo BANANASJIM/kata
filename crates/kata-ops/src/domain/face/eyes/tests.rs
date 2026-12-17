@@ -357,6 +357,7 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":{"lid_radius":1.2,"iris_slope":[0,0]}})),
         &data().expect("design"),
+        false,
     )
     .expect("switch");
     assert_eq!(report.orphans(), 1);
@@ -365,6 +366,7 @@ fn a_saved_white_without_edit_identity_uses_the_previous_topology() {
         "head.face",
         Some(&json!({"anatomy":null})),
         &data().expect("design"),
+        false,
     )
     .expect("switch back");
     assert_eq!(report.orphans(), 0);

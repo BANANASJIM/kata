@@ -20,15 +20,17 @@ impl Eye<'_> {
     }
 
     fn iris(&self, p: DVec2) -> DVec3 {
-        let offset = p * self.axes() * DVec2::new(self.o.sign, 1.);
-        let mut point = self.support.surface(offset);
+        let mut point = self
+            .support
+            .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d);
         let bowl = 1. - p.length_squared();
         point.z -= (self.support.bowl + self.d.iris_recess + self.d.concavity * bowl) * bowl;
         point
     }
 
     fn cornea(&self, p: DVec2) -> DVec3 {
-        self.support.surface(p * self.axes() * DVec2::new(self.o.sign, 1.))
+        self.support
+            .artwork(p * DVec2::new(self.o.sign, 1.), self.axes(), self.d)
             + DVec3::Z * self.t.disk.lift["cornea"] * (1. - p.length_squared())
     }
 

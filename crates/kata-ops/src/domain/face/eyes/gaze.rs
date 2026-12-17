@@ -149,6 +149,12 @@ fn elevation(v: DVec3) -> f64 {
     v.y.atan2(v.x.hypot(v.z)).to_degrees()
 }
 
+pub(super) fn direction(forward: DVec3, yaw: f64, pitch: f64) -> DVec3 {
+    let azimuth = forward.x.atan2(forward.z) + yaw.to_radians();
+    let tilt = (elevation(forward) + pitch).to_radians();
+    DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z
+}
+
 pub(in crate::domain::face) fn run_gaze(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let data = data()?;
@@ -202,9 +208,7 @@ pub(super) fn gaze(
             aim
         } else {
             vertical += pitch;
-            let azimuth = forward.x.atan2(forward.z) + yaw.to_radians();
-            let tilt = (elevation(forward) + pitch).to_radians();
-            DQuat::from_rotation_y(azimuth) * DQuat::from_rotation_x(-tilt) * DVec3::Z
+            direction(forward, yaw, pitch)
         };
         let turn = if target.is_some() {
             direction.x.atan2(direction.z) - forward.x.atan2(forward.z)

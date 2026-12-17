@@ -68,6 +68,7 @@ pub(super) fn resolve(data: &Data, rig: &Design, given: Option<&Value>) -> Resul
             "lid_radius",
             "lid_pitch",
             "iris_flatten",
+            "iris_side_wrap",
             "corner_forward",
             "lid_flare",
             "pivot",

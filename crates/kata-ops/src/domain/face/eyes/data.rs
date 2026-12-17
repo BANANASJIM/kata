@@ -20,6 +20,7 @@ pub(super) struct Data {
     pub moving: Vec<String>,
     pub joints: Joints,
     pub design: Value,
+    pub starting: Value,
     pub positive: Vec<String>,
     pub motion: Motion,
     pub disk: Disk,
@@ -28,6 +29,7 @@ pub(super) struct Data {
     pub ribbon: Ribbon,
     pub wing: Wing,
     pub drape: f64,
+    pub ink_shade: [f32; 3],
     pub materials: BTreeMap<String, RoleMaterial>,
 }
 
@@ -183,6 +185,8 @@ pub(super) struct Anatomy {
     pub lid_pitch: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub iris_flatten: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iris_side_wrap: Option<[f64; 2]>,
     pub iris_slope: [f64; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_forward: Option<f64>,
@@ -195,7 +199,6 @@ pub(super) struct Anatomy {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Design {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub anatomy: Option<Anatomy>,
     pub contour: Option<Contour>,
     pub socket_depth: f64,
@@ -207,7 +210,9 @@ pub(super) struct Design {
     pub lid_follow: Follow,
     pub toe_out: f64,
     pub blink_arc: f64,
+    #[serde(default)]
     pub lower_blink_arc: f64,
+    #[serde(default)]
     pub blink_corners: [f64; 2],
     pub lower_lift: f64,
     pub sclera_depth: f64,
@@ -238,36 +243,33 @@ pub(super) struct Design {
 }
 
 impl Design {
+    pub fn traced_depth(&self) -> bool {
+        self.contour.as_ref().is_some_and(|c| c.recess.is_some())
+    }
+
     pub fn lid_flare(&self) -> f64 {
         self.anatomy.as_ref().and_then(|a| a.lid_flare).unwrap_or_default()
     }
 }
 
 impl Data {
-    /// Only new eyes inherit the example. Stored rigs already own their shape,
-    /// including older designs where a missing anatomy means a moving white.
+    /// Old `eye_fit` results predate the explicit moving-white marker and
+    /// the lower arc and corner controls. Keep the recorded dimensions intact.
+    pub fn recorded(value: &Value) -> bool {
+        Design::deserialize(value).is_ok()
+    }
+
     pub fn start(&self, given: Option<&Value>) -> Result<Design, Error> {
+        if let Some(patch) = given
+            && (patch.get("anatomy").is_some_and(Value::is_null) || Self::recorded(patch))
+        {
+            return self.resolve(given);
+        }
+        let mut shape = self.starting.clone();
         if let Some(patch) = given {
-            let complete = self
-                .design
-                .as_object()
-                .expect("dimensions")
-                .keys()
-                .all(|key| patch.get(key).is_some());
-            if complete || patch.get("anatomy").is_some_and(Value::is_null) {
-                return self.resolve(given);
-            }
+            crate::recipe::replay::merge(&mut shape, patch);
         }
-        let mut style: Value = bundled("starting eye", include_str!("../../../../../../examples/eyes.json"))?;
-        let shape = &mut style["design"];
-        // The example paints these details. Unpainted eyes keep the separate layers.
-        for key in ["glints", "lid_shadow"] {
-            shape[key] = self.design[key].clone();
-        }
-        if let Some(patch) = given {
-            crate::recipe::replay::merge(shape, patch);
-        }
-        self.resolve(Some(shape))
+        self.resolve(Some(&shape))
     }
 
     /// Resolve recorded dimensions without adding new shape controls.
@@ -277,6 +279,13 @@ impl Data {
             None | Some(Value::Null) => {}
             Some(patch @ Value::Object(_)) => crate::recipe::replay::merge(&mut merged, patch),
             Some(_) => return Err(input("design is an object of eye dimensions")),
+        }
+        if let Some(a) = merged["anatomy"].as_object()
+            && !(a.contains_key("lid_radius") && a.contains_key("iris_slope"))
+        {
+            return Err(input(
+                "switching a moving white to anatomy requires lid_radius and iris_slope together on eye_rig",
+            ));
         }
         let design: Design = crate::from_json("design", &merged.to_string())?;
         if let Some(contour) = &design.contour {
@@ -291,6 +300,11 @@ impl Data {
             }
             if a.iris_flatten.is_some_and(|k| !(0. ..=1.).contains(&k)) {
                 return Err(input("anatomy.iris_flatten must be in [0, 1]"));
+            }
+            if a.iris_side_wrap
+                .is_some_and(|sides| sides.iter().any(|k| !(0. ..=1.).contains(k)))
+            {
+                return Err(input("anatomy.iris_side_wrap fractions must be in [0, 1]"));
             }
             if design.lid_flare() < 0. {
                 return Err(input("anatomy.lid_flare must be nonnegative"));

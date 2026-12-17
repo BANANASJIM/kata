@@ -18,11 +18,13 @@ struct Cap {
 
 impl Cap {
     /// Positive pitch raises the pivot about the corner chord, tipping the upper lid forward.
-    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy) -> Self {
+    fn through(a: DVec3, b: DVec3, anatomy: &Anatomy, traced: bool) -> Self {
         let radius = anatomy.lid_radius;
         let half = (b - a) / 2.;
         let mut forward = half.cross(DVec3::Y).normalize();
-        if let Some(pitch) = anatomy.lid_pitch
+        // A measured rim already carries the tilt of the lids.
+        if !traced
+            && let Some(pitch) = anatomy.lid_pitch
             && let Some(axis) = half.try_normalize()
         {
             forward = glam::DQuat::from_axis_angle(axis, pitch.to_radians()) * forward;
@@ -133,6 +135,7 @@ pub(super) struct Clearance {
     pub shortfall: f64,
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct Support {
     shape: Shape,
     pub pivot: DVec3,
@@ -154,7 +157,7 @@ impl Support {
     pub fn fit(rim: &[DVec3], o: &Opening, d: &Design, offset: f64, slope: DVec2) -> Self {
         let at = DVec2::new(d.iris_out, d.iris_up);
         if let Some(a) = &d.anatomy {
-            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a);
+            let mut cap = Cap::through(rim[0], rim[o.upper.len() - 1], a, d.traced_depth());
             cap.center.z -= rim.iter().map(|p| cap.front(p.truncate(), 0.) - p.z).fold(0., f64::max);
             return Self {
                 shape: Shape::Cap(cap),
@@ -182,10 +185,54 @@ impl Support {
         }
     }
 
+    // The artwork can swing beyond the white. Sample its unwrapped outer
+    // edge at rest and at the axial and diagonal limits of lid follow. Only
+    // the default pivot translates with the support during a refit.
+    fn optic_setback(&self, cap: Cap, t: &Data, rig: &Design, skin: &impl Fn(DVec2) -> [f64; 2]) -> f64 {
+        let a = rig.anatomy.as_ref().expect("cap support");
+        if !rig.traced_depth() || cap.flatten == 0. || a.pivot.is_some() {
+            return 0.;
+        }
+        let shared = Self {
+            at: DVec2::new(rig.iris_out, rig.iris_up),
+            iris_z: -rig.iris_depth,
+            tilt: a.iris_slope.into(),
+            ..*self
+        };
+        let pole = shared.surface(DVec2::ZERO) - DVec3::Z * (rig.iris_recess + rig.concavity);
+        let forward = (pole - self.pivot).normalize();
+        let axes = DVec2::new(rig.iris_width, rig.iris_height) / 2.;
+        let edge: Vec<_> = disk_points(t.disk.iris[0], 1)
+            .skip(1)
+            .map(|p| shared.surface(p * axes) - self.pivot)
+            .collect();
+        let angles = [-t.motion.pitch, 0., t.motion.pitch];
+        let mut setback: f64 = 0.;
+        for yaw in angles {
+            for pitch in angles {
+                let aim = super::gaze::direction(forward, yaw, pitch);
+                let turn = glam::DQuat::from_rotation_arc(forward, aim);
+                for &v in &edge {
+                    let q = self.pivot + turn * v;
+                    for z in skin(q.truncate()).into_iter().filter(|z| z.is_finite()) {
+                        setback = setback.max(q.z + rig.lid_depth - z);
+                    }
+                }
+            }
+        }
+        setback
+    }
+
+    pub fn iris_gap(&self, d: &Design) -> Option<f64> {
+        let Shape::Cap(cap) = self.shape else { return None };
+        let z = self.surface(DVec2::ZERO).z - d.iris_recess - d.concavity;
+        Some(z - cap.front(self.at, d.sclera_depth))
+    }
+
     // Keep a lip's depth of skin over the white beyond the opening, both
     // open and shut. Translate the nested surfaces together, preserving radii.
     pub fn cover(&mut self, t: &Data, rig: &Design, local: &Design, skin: impl Fn(DVec2) -> [f64; 2]) -> Clearance {
-        let Shape::Cap(cap) = &mut self.shape else {
+        let Shape::Cap(mut cap) = self.shape else {
             return Clearance::default();
         };
         let required = |d: &Design| {
@@ -202,7 +249,7 @@ impl Support {
                 })
                 .fold(0., f64::max)
         };
-        let setback = required(rig);
+        let setback = required(rig).max(self.optic_setback(cap, t, rig, &skin));
         // A socket override cannot move the other groups or their pivot.
         let profile = |d: &Design| (d.sclera_flare, d.sclera_depth, d.lid_depth);
         let shortfall = if profile(local) == profile(rig) {
@@ -211,6 +258,7 @@ impl Support {
             (required(local) - setback).max(0.)
         };
         cap.center.z -= setback;
+        self.shape = Shape::Cap(cap);
         if rig.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
             self.pivot.z -= setback;
         }
@@ -240,6 +288,27 @@ impl Support {
         Ok(())
     }
 
+    // Keep the drawing around the pupil intact. Return the two sides
+    // toward the curved support, tapering out at the top and bottom.
+    pub fn artwork(&self, p: DVec2, axes: DVec2, d: &Design) -> DVec3 {
+        let offset = p * axes;
+        let mut q = self.surface(offset);
+        if let Shape::Cap(cap) = self.shape
+            && let Some([inner, outer]) = d.anatomy.as_ref().and_then(|a| a.iris_side_wrap)
+        {
+            let width = if p.x < 0. { inner } else { outer };
+            if width > 0. {
+                let radius = p.length().min(1.);
+                let band = ((radius - (1. - width)) / width).max(0.);
+                // Continue the recessed centre's curvature at the rim.
+                let curved = cap.front(q.truncate(), d.iris_depth) + offset.dot(self.tilt);
+                let recess = cap.flatten * d.iris_recess * radius.powi(2);
+                q.z += (curved - recess - q.z) * (p.x.clamp(-1., 1.) * band).powi(2);
+            }
+        }
+        q
+    }
+
     pub fn surface(&self, offset: DVec2) -> DVec3 {
         let xy = self.at + offset;
         let tilt = offset.dot(self.tilt);
@@ -267,7 +336,7 @@ impl Support {
         match self.shape {
             Shape::Cap(_) => {
                 let anatomy = d.anatomy.as_ref().expect("cap support");
-                let cap = Cap::through(a, b, anatomy);
+                let cap = Cap::through(a, b, anatomy, false);
                 if !cap.center.is_finite() || cap.center.z >= a.z.min(b.z) {
                     return Err(input("anatomy.lid_radius must cover both corners"));
                 }
