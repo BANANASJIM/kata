@@ -14,7 +14,7 @@ pub const SPEC: OpSpec = op(
         "Inspect cover.bound, moved, peak_m and min_gap_m. Set details: true for per-point cover.samples with point_id, support, gap_m (nearest distance to that support, signed by winding on open surfaces), ",
         "fat_m (assigned coverage), fixed and miss_m (unrealized motion). Inspect conflicts and lost point IDs. ",
         "On replay paused lists held supports and paused_counts gives the number of captured points on each. ",
-        "A held point on a missing support is paused, not a lost triangle. Check crossings and other supports separately.",
+        "A pause on a missing support is excluded from lost. Check crossings and other supports separately.",
     ),
     &[
         CHARACTER,
@@ -105,21 +105,13 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         "points",
     );
     readings.effect("minimum support gap", Value::Null, &notes["min_gap_m"], "m");
-    if notes["suppressed"] != 0 {
-        warnings.push(format!(
-            "{} cover points also attached to the same support. Using the explicit connection once.",
-            notes["suppressed"]
-        ));
+    let counts = cover::paused_counts(step);
+    for (&name, &count) in &counts {
+        let missing = !tree.parts.contains_key(&parse(name)?);
+        warnings.push(paused::notice(path, name, count as u64, None, missing));
     }
-    if !binding.held.is_empty() {
-        let counts = cover::paused_counts(step);
-        for (&name, &count) in &counts {
-            let missing = !tree.parts.contains_key(&parse(name)?);
-            warnings.push(paused::notice(path, name, count as u64, None, missing));
-        }
-        notes["paused_counts"] = json!(counts);
-    }
-    if notes["bound"] == 0 && binding.held.is_empty() {
+    notes["paused_counts"] = json!(counts);
+    if notes["bound"] == 0 && counts.is_empty() {
         warnings.push("No eligible cover points. Check selection, reach and winding.".to_owned());
     }
     if conflicts > 0 {

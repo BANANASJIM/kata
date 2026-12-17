@@ -214,6 +214,35 @@ fn previous_source<'a>(
     Ok(previous)
 }
 
+fn refresh(
+    tree: &mut PartTree,
+    path: &SemanticPath,
+    source: &Source,
+    old: &Mesh,
+    previous: &Step,
+) -> Result<(Vec<Arc<Step>>, bool, bool), Error> {
+    // The caller builds a fresh sample from the visible inputs. It already
+    // includes any field shared with those inputs. Release just those memberships.
+    let inputs: BTreeSet<_> = source
+        .reads
+        .iter()
+        .flat_map(|p| &tree.parts[p].recipe)
+        .filter_map(|s| s.stash["transform"].as_u64())
+        .collect();
+    let absorbed = |s: &Step| s.stash["transform"].as_u64().is_some_and(|id| inputs.contains(&id));
+    let refreshed = old.recipe.iter().any(|s| absorbed(s));
+    if refreshed {
+        replay::members::leave(tree, path, absorbed)?;
+    }
+    let mut tail = old.recipe[1..].to_vec();
+    tail.retain(|s| !absorbed(s));
+    for step in &mut tail {
+        edit::learn_stations(Arc::make_mut(step), previous)?;
+    }
+    let replaced_placement = !source.reads.is_empty() && connections::clear_detached_placement(&mut tail)?;
+    Ok((tail, refreshed, replaced_placement))
+}
+
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
@@ -258,30 +287,28 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let mut report = Replayed::default();
     let mut work = tree.clone();
     let unmapped = replace && ids.is_none();
-    let tail = if replace {
-        replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?
+    let (tail, refreshed, replaced_placement) = if replace {
+        let steps = replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?;
+        (steps, false, false)
+    } else if let (Some(old), Some(previous)) = (prior, previous) {
+        refresh(&mut work, &path, &source, old, previous)?
     } else {
-        Vec::new()
+        (Vec::new(), false, false)
     };
     step.output = Some(Arc::new(mesh.bare()));
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
     let mut value = insert_part(work, path.clone(), mesh)?;
-    let mut replaced_placement = false;
-    if replace {
-        value = replay::extend(value, &path, &tail, &mut report)?;
-    } else if let (Some(old), Some(previous)) = (prior, previous) {
-        let mut tail = old.recipe[1..].to_vec();
-        for step in &mut tail {
-            edit::learn_stations(Arc::make_mut(step), previous)?;
-        }
-        replaced_placement = !source.reads.is_empty() && connections::clear_detached_placement(&mut tail)?;
-        value = replay::extend(value, &path, &tail, &mut report)?;
-    }
+    value = replay::extend(value, &path, &tail, &mut report)?;
     expressions(&mut value, &path, prior);
     let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
+    if refreshed {
+        receipt.warnings.push(format!(
+            "{path}: refreshed from current inputs. Left shared fields already included in the sample."
+        ));
+    }
     if unmapped {
         let suspended = &value.parts[&path].recipe[0].stash["suspended"];
         receipt = receipt.with("suspended", suspended);

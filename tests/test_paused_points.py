@@ -43,6 +43,7 @@ def test_removal_warns_at_once_and_replay_matches_the_persistent_query(tmp_path:
     assert row["paused"]
     assert not row["missing_support"]
     resumed = kata.edit_connection(restored, held["path"], held["resume"])
+    assert resumed.receipt["replay"]["notes"]["end:body_cover#1"]["paused_counts"] == {}
     assert all("resume" not in r for r in kata.connections(resumed, "end")["coverage"])
     for path in bound.parts():
         np.testing.assert_array_equal(resumed.part(path).positions, bound.part(path).positions)

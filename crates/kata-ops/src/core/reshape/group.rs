@@ -44,6 +44,11 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
         return Ok(false);
     }
     let paths = selection(tree, field)?;
+    if paths.iter().any(|p| layer::active(&tree.parts[p]).is_some()) && !field.fixed.is_empty() {
+        return Err(input(
+            "fixed cannot include a bound layer in this field. Edit its driver or detach the layer first.",
+        ));
+    }
     if paths.len() < 2 || paths.iter().any(|p| layer::active(&tree.parts[p]).is_some()) {
         return Ok(false);
     }
@@ -53,19 +58,7 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
     }
     let order = replay::ordered(tree, tree.parts.keys().cloned().collect())?;
     let driver = order.iter().find(|p| paths.contains(*p)).expect("nonempty selection");
-    if refs.iter().any(|p| paths.contains(p) && p != driver) {
-        return Err(input(format!(
-            "Use a pivot outside the group or on its first support {driver}"
-        )));
-    }
-    let group = tree
-        .parts
-        .values()
-        .flat_map(|m| &m.recipe)
-        .filter_map(|s| s.stash["transform"].as_u64())
-        .max()
-        .unwrap_or_default()
-        + 1;
+    let group = replay::timeline::next(tree);
     for path in &paths {
         let before = &tree.parts[path];
         let mesh = edited.parts.get_mut(path).expect("selected");
@@ -75,10 +68,12 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
             step.params = record::params(request, set, None);
             step.stash["members"] = json!(paths);
             step.stash["local"] = json!(refs.contains(path));
+            replay::timeline::resolve(tree, &mut step)?;
         } else {
             step.reads.push(driver.clone());
         }
         step.stash["transform"] = json!(group);
+        step.stash["order"] = json!(group);
         step.stash["part"] = json!(path);
         step.before = Some(Arc::new(before.bare()));
         mesh.recipe.clone_from(&before.recipe);
@@ -88,28 +83,20 @@ pub fn stamp(tree: &PartTree, edited: &mut PartTree, request: &Request, set: &Co
     Ok(true)
 }
 
-pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    let mut view = std::borrow::Cow::Borrowed(tree);
+pub(crate) fn resolve(tree: &PartTree, step: &Step) -> Result<(FieldSpec, kata_kernel::field::Field), Error> {
     let owner = if let Some(driver) = step.reads.first() {
         if step.params != json!({}) {
             return Err(input(format!("revise the shared deform on {driver}")));
         }
         let mesh = part(tree, driver.as_str())?;
-        let (i, source) = mesh
-            .recipe
-            .iter()
-            .enumerate()
-            .find(|(_, s)| s.op == DEFORM && s.stash["transform"] == step.stash["transform"])
-            .ok_or_else(|| input(format!("missing shared deform on {driver}")))?;
-        if source.stash["local"] == true {
-            let before = replay::rewind(tree, driver, i, &mut replay::Replayed::default())?;
-            view.to_mut().parts.insert(driver.clone(), before);
-        }
+        let source = mesh.recipe.iter().find(|s| s.op == DEFORM && s.stash["transform"] == step.stash["transform"])
+            .ok_or_else(|| input(format!("missing shared deform on {driver}. Restore the original part or use freeform(..., replace=True) on the original character.")))?;
         source.as_ref()
     } else {
         step
     };
-    let mut field: FieldSpec = crate::typed("field", &owner.params["field"])?;
+    let raw = owner.stash.get("resolved").unwrap_or_else(|| &owner.params["field"]);
+    let field: FieldSpec = crate::typed("field", raw)?;
     if !field.joints.as_ref().is_some_and(Vec::is_empty)
         || field.rigid.as_ref().is_some_and(|g| !g.is_empty())
         || !owner.params["controls"].is_null()
@@ -117,21 +104,26 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     {
         return Err(input("shared deforms take a static field with joints=[]"));
     }
-    if field.fixed.contains(path) {
-        return Ok(Ran::from(tree.parts[path].clone()));
-    }
-    field.parts = Some(vec![path.clone()]);
+
     let set = super::control_set(crate::typed("control_set", &owner.params["control_set"])?)?;
     let mapping: Option<kata_model::Mapping> = crate::typed("mapping", &owner.params["mapping"])?;
     let resolved = kata_kernel::spec::resolve(
-        &view,
+        tree,
         &field,
         &mapping.as_ref().unwrap_or(&tree.mapping).bones,
         set.tolerance,
     )
     .map_err(input)?;
-    let mut value =
-        kata_kernel::field::apply(&view, &resolved, TOOLS, &mut kata_kernel::field::Diagnostics::default())?;
+    Ok((field, resolved))
+}
+
+pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
+    let (field, mut resolved) = resolve(tree, step)?;
+    if field.fixed.contains(path) {
+        return Ok(Ran::from(tree.parts[path].clone()));
+    }
+    resolved.parts = Some(vec![path.clone()]);
+    let mut value = kata_kernel::field::apply(tree, &resolved, TOOLS, &mut kata_kernel::field::Diagnostics::default())?;
     let mut mesh = value.parts.remove(path).expect("member");
     expression::refresh_mesh(&mut mesh)?;
     Ok(Ran::from(mesh))
@@ -180,11 +172,6 @@ pub fn revised(prior: &Step, next: &mut Step, freeze: Option<&kata_model::Freeze
         term.collect_parts(&mut refs);
     }
     let owner: SemanticPath = crate::typed("driver", &prior.stash["part"])?;
-    if refs.iter().any(|p| members.contains(p) && p != &owner) {
-        return Err(input(format!(
-            "use a pivot outside this group or on its driver {owner}"
-        )));
-    }
     next.stash["local"] = json!(refs.contains(&owner));
     Ok(())
 }

@@ -40,8 +40,6 @@ pub struct Binding {
     sites: Vec<Site>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub held: BTreeMap<String, BTreeMap<u64, [f32; 3]>>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    suppressed: BTreeSet<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,7 +158,6 @@ impl Settings {
             fat_m: self.fat_m,
             sites,
             held: BTreeMap::new(),
-            suppressed: BTreeSet::new(),
         })
     }
 
@@ -212,9 +209,6 @@ impl Settings {
                 lost.push(site.point_id);
                 continue;
             };
-            if binding.suppressed.contains(&site.point_id) {
-                continue;
-            }
             let Some(s) = s else {
                 if let Some(d) = binding
                     .held
@@ -268,7 +262,7 @@ impl Settings {
         }
         Ok((
             positions,
-            json!({"bound":bound,"suppressed":binding.suppressed.len(),"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
+            json!({"bound":bound,"paused":binding.held.keys().collect::<Vec<_>>(),"min_gap_m":min_gap,"moved":moved,"peak_m":peak,"samples":samples,"conflicts":conflicts,"lost":lost}),
         ))
     }
 }

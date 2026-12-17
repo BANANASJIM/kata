@@ -18,7 +18,7 @@ pub use pin::{Pin, Placement};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use shells::{components, labels};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Resolve<'a> = dyn Fn(&str) -> Result<&'a Mesh, String> + 'a;
 pub type Rows = HashMap<u64, Vec<usize>>;
@@ -208,6 +208,15 @@ impl Connections {
     }
 
     #[must_use]
+    pub fn active_ids(&self) -> BTreeSet<u64> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active)
+            .flat_map(|g| g.point_ids.iter().copied())
+            .collect()
+    }
+
+    #[must_use]
     pub fn detached(&self) -> Vec<String> {
         self.groups
             .iter()
@@ -222,7 +231,7 @@ impl Connections {
     }
 
     #[must_use]
-    pub fn selected(&self, details: bool, selection: Option<&std::collections::BTreeSet<u64>>) -> Vec<Value> {
+    pub fn selected(&self, details: bool, selection: Option<&BTreeSet<u64>>) -> Vec<Value> {
         self.groups
             .iter()
             .filter(|g| g.state != State::Detached)

@@ -130,3 +130,23 @@ def test_correspondence_after_a_face_was_removed() -> None:
     assert unused["unused"]
     assert "problem" in unused
     assert "move_m" not in unused
+
+
+@pytest.mark.parametrize("link_first", [False, True])
+def test_trace_matches_replay_priority_across_different_supports(*, link_first: bool) -> None:
+    c = assembly()
+    ids = c.part("tip").point_ids[:2].tolist()
+    for explicit in [link_first, not link_first]:
+        if explicit:
+            c = kata.edit_connection(c, "tip", {"id": "rim", "support": "base", "point_ids": ids}).value
+        else:
+            c = kata.body_cover(c, "tip", {"supports": ["end"], "reach_m": 0.03}).value
+    [row] = kata.connections(c, "end", details=True)["coverage"]
+    assert row["suppressed"] == ids
+    moved = kata.deform(c, field(["end"], move=[0, 0.01, 0]))
+    notes = moved.receipt["replay"]["notes"]
+    assert notes[f"tip:{row['step']}"]["suppressed"] == len(ids)
+    np.testing.assert_allclose(moved.part("tip").positions[:, 1], [0.01, 0.01, 0.02, 0.02])
+    paused = kata.edit_connection(c, "tip", {"id": "rim", "paused": True})
+    [held] = kata.connections(paused, "tip", point_ids=ids)["coverage"]
+    assert held["suppressed"] == []

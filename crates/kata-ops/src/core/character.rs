@@ -342,7 +342,10 @@ pub fn part<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
 
 pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
     let path = parse(path)?;
-    if mesh.recipe.is_empty()
+    let old = tree.parts.get(&path);
+    let foreign = !crate::recipe::replay::members::same_fields(old, &mesh);
+    if (foreign && mesh.recipe.iter().any(|s| s.stash.get("transform").is_some()))
+        || mesh.recipe.is_empty()
         || mesh
             .recipe
             .iter()
@@ -353,7 +356,11 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
         invalidate(old, &mut mesh);
     }
     let changed = tree.parts.get(&path) != Some(&mesh);
-    let mut result = insert_part(tree.clone(), path.clone(), mesh)?;
+    let mut result = tree.clone();
+    if old.is_some() && !crate::recipe::replay::members::same_fields(old, &mesh) {
+        crate::recipe::replay::members::leave(&mut result, &path, |s| s.stash.get("transform").is_some())?;
+    }
+    let mut result = insert_part(result, path.clone(), mesh)?;
     if changed {
         crate::recipe::pending::invalidate(&mut result, path)?;
     }
@@ -375,6 +382,7 @@ pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
     super::connections::before_removal(tree, &path, &mut result)?;
     crate::recipe::replay::members::remove(&mut result, &path)?;
     result.parts.remove(&path);
+    super::connections::after_removal(tree, &path, &mut result)?;
     result.mapping.expressions.retain(|_, binds| {
         let before = binds.len();
         binds.retain(|bind| bind.part != path);

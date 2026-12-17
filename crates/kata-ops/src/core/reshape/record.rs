@@ -62,6 +62,10 @@ pub(super) fn annotate(
 
 fn reads(step: &Step) -> Vec<SemanticPath> {
     let mut paths = Vec::new();
+    if step.stash.get("transform").is_some() {
+        // Group anchors read an earlier state, not the support's final output.
+        return paths;
+    }
     if let Ok(field) = FieldSpec::deserialize(&step.params["field"]) {
         for term in field.terms {
             term.collect_parts(&mut paths);
@@ -146,6 +150,13 @@ pub(super) fn stamp(
             blocked.insert(format!("{path}:{}", step.name(mesh.recipe.len())), recover(&step));
         } else {
             step.stash = json!({"topology": fields::topology(before), "part": path});
+            if request
+                .field
+                .is_some_and(|field| field.joints.as_ref().is_some_and(Vec::is_empty))
+                || request.displacements.is_some()
+            {
+                step.stash["order"] = json!(crate::recipe::replay::timeline::next(tree));
+            }
             step.before = Some(Arc::new(before.bare()));
         }
         mesh.recipe.push(Arc::new(step));

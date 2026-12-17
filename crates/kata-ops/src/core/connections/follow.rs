@@ -63,6 +63,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     if policy.mode == Response::Soft && policy.primary.is_some() {
         return Err(input("primary selects a patch for rigid or translate follow"));
     }
+    for path in &paths {
+        part(tree, path.as_str())?;
+    }
     let mut work = tree.clone();
     let mut report = Replayed::default();
     for path in replay::ordered(tree, paths.clone())? {
@@ -115,15 +118,21 @@ fn point(mesh: &Mesh, i: usize) -> DVec3 {
     glam::Vec3::from(mesh.positions[i]).as_dvec3()
 }
 
+pub(super) fn coverage(source: &Mesh, target: &Mesh, ids: &BTreeSet<u64>) -> End {
+    let keys = source.point_keys();
+    End {
+        name: super::COVER.into(),
+        pairs: (0..source.positions.len())
+            .filter(|&i| ids.contains(&keys[i]))
+            .map(|i| (point(source, i), point(target, i)))
+            .collect(),
+    }
+}
+
 fn ends(tree: &PartTree, path: &SemanticPath, target: &Mesh, step: &Step, rule: &Replay) -> Result<Vec<End>, Error> {
     let source = &tree.parts[path];
     let Some(adapter) = rule.connections else {
-        return Ok(vec![End {
-            name: step.op.clone(),
-            pairs: (0..source.positions.len())
-                .map(|i| (point(source, i), point(target, i)))
-                .collect(),
-        }]);
+        return Ok(vec![coverage(source, target, &super::cover::ids(step))]);
     };
     let saved = (adapter.load)(&step.stash).map_err(input)?;
     saved
@@ -131,7 +140,14 @@ fn ends(tree: &PartTree, path: &SemanticPath, target: &Mesh, step: &Step, rule: 
         .map_err(input)
 }
 
-pub fn constrain(tree: &PartTree, path: &SemanticPath, step: &Step, rule: &Replay, ran: &mut Ran) -> Result<(), Error> {
+pub fn constrain(
+    tree: &PartTree,
+    path: &SemanticPath,
+    step: &Step,
+    rule: &Replay,
+    ran: &mut Ran,
+    extra: Option<End>,
+) -> Result<(), Error> {
     let source = &tree.parts[path];
     let Some(settings) = source.step(SPEC.name) else {
         return Ok(());
@@ -140,7 +156,9 @@ pub fn constrain(tree: &PartTree, path: &SemanticPath, step: &Step, rule: &Repla
     if policy.mode == Response::Soft {
         return Ok(());
     }
-    let ends = ends(tree, path, &ran.mesh, step, rule)?;
+    let mut ends = ends(tree, path, &ran.mesh, step, rule)?;
+    ends.extend(extra);
+    ends.retain(|e| !e.pairs.is_empty());
     let mut samples = Vec::new();
     for end in &ends {
         if policy.primary.as_ref().is_some_and(|p| *p != end.name) {
@@ -186,15 +204,22 @@ pub fn constrain(tree: &PartTree, path: &SemanticPath, step: &Step, rule: &Repla
             .iter()
             .map(|&(x, y)| (x + delta(x)).distance(y))
             .fold(0., f64::max);
+        // Triangle projection and fitting both round coordinates to f32.
+        let size = end
+            .pairs
+            .iter()
+            .flat_map(|(x, y)| [x.length(), y.length()])
+            .fold(1., f64::max);
+        let tolerance = 4. * f64::from(f32::EPSILON) * size;
         errors[&end.name] = json!(miss);
         readings.check(
             &format!("{} follow error", end.name),
-            crate::receipt::Status::tested(miss <= f64::from(f32::EPSILON)),
+            crate::receipt::Status::tested(miss <= tolerance),
             0.,
             miss,
             "m",
         );
-        if miss > f64::from(f32::EPSILON) {
+        if miss > tolerance {
             let message = format!(
                 "{} misses its target by up to {miss} m under {} follow",
                 end.name, settings.params["mode"]

@@ -1,5 +1,5 @@
 //! Project cover captures into the same support and point selections as other links.
-use super::{COVER, binding};
+use super::COVER;
 use crate::{
     Error, input,
     recipe::{
@@ -72,12 +72,15 @@ pub fn list(
                 continue;
             }
             let mut row = json!({"path":path,"step":step.name(index),"support":name,"count":group.len(),"paused":step.stash["held"].get(name).is_some()});
-            if row["paused"] == true {
-                row["missing_support"] = json!(!tree.parts.contains_key(&crate::parse(name)?));
-                row["resume"] = json!({"cover": name, "paused": false});
-            }
-            if let Some(trace) = &trace {
-                trace.describe(&mut row, &group, crate::part(tree, name).ok())?;
+            if details || row["paused"] == true {
+                let support = tree.parts.get(&crate::parse(name)?);
+                if row["paused"] == true {
+                    row["missing_support"] = json!(support.is_none());
+                    row["resume"] = json!({"cover": name, "paused": false});
+                }
+                if let Some(trace) = &trace {
+                    trace.describe(&mut row, &group, support)?;
+                }
             }
             rows.push(row);
         }
@@ -99,11 +102,19 @@ impl<'a> Trace<'a> {
             .map(|v| crate::typed("fixed", v))
             .transpose()?
             .unwrap_or_default();
+        let suppressed = if let Some((_, link, adapter)) = super::binding(mesh)
+            && !replay::passes(step)
+            && !replay::passes(link)
+        {
+            (adapter.load)(&link.stash).map_err(input)?.active_ids()
+        } else {
+            BTreeSet::new()
+        };
         Ok(Self {
             mesh,
             lookup: rows_by_id(mesh),
             fixed,
-            suppressed: overlap(mesh, &[], step)?.into_iter().collect(),
+            suppressed,
         })
     }
 
@@ -156,6 +167,12 @@ pub fn hold(
     removed: &SemanticPath,
 ) -> Result<(), Error> {
     let mut report = Replayed::default();
+    // An explicit link and a cover are evaluated together at the first
+    // active link, regardless of which one was installed first.
+    let index = tree.parts[path].recipe[..index]
+        .iter()
+        .position(|s| super::is_link(s) && !replay::passes(s))
+        .unwrap_or(index);
     let before = replay::rewind(tree, path, index, &mut report)?;
     let after = replay::rewind(tree, path, index + 1, &mut report)?;
     let rows = rows_by_id(&before);
@@ -172,31 +189,8 @@ pub fn hold(
     Ok(())
 }
 
-// An explicit attachment wins over an automatic cover site on the same support.
-// The suppression is derived on each run so pause, detach and reconnect stay reversible.
-pub fn overlap(state: &Mesh, later: &[Arc<Step>], step: &Step) -> Result<Vec<u64>, Error> {
-    let future = later
-        .iter()
-        .find_map(|s| Some((s.as_ref(), replay::available(s)?.connections?)));
-    let Some((link, adapter)) = future.or_else(|| binding(state).map(|(_, s, a)| (s, a))) else {
-        return Ok(Vec::new());
-    };
-    let saved = (adapter.load)(&link.stash).map_err(input)?;
-    let groups = saved.list(true);
-    let mut owners = BTreeMap::new();
-    for group in groups.iter().filter(|g| g["paused"] == false) {
-        for id in group["point_ids"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_u64)
-        {
-            owners.insert(id, &group["support"]);
-        }
-    }
-    Ok(sites(step)
-        .filter_map(|(name, id, _)| owners.get(&id).is_some_and(|s| *s == name).then_some(id))
-        .collect())
+pub fn ids(step: &Step) -> BTreeSet<u64> {
+    sites(step).map(|(_, id, _)| id).collect()
 }
 
 #[derive(serde::Deserialize)]
