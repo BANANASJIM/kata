@@ -107,7 +107,7 @@ struct Taper {
 impl Shape {
     #[must_use]
     pub fn defaults() -> Value {
-        json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default()})
+        json!({"width_scale":unit_scale(),"depth_scale":unit_scale(),"guide_m":<[f64;3]>::default(),"sections":Sections::default()})
     }
 
     pub fn edit(

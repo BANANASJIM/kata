@@ -204,7 +204,8 @@ cannot distinguish two stretches that double back to the same projection. The ax
 input frame. Each section scales the already shaped width and depth about the fitted center line,
 then rotates width toward depth, and adds an XYZ offset in metres. Missing scales are 1 and other
 controls zero. Values ease smoothly between sections. Fixed points and the fade around them still
-apply. A peak in the control need not be the widest point on an irregular mesh.
+apply. A peak in the control need not be the widest point on an irregular mesh. On a fork, both
+branches share a center line. Widening can spread the branches apart.
 
 **Locate a profile section.** In the repository, start with the neutral profile mesh. For a
 model-space Y cut, inspect every intersected shell separately. An oblique cut can span several
