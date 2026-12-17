@@ -1,29 +1,6 @@
 {
   "name": "kata",
   "version": 1,
-  "body_surface": {
-    "template": "kata.body@1",
-    "skin": "body.skin",
-    "frame": ["left", "up", "front"],
-    "modules": {
-      "torso": {"id": 1, "rows": ["torso", "pelvis", "leg"]},
-      "neck": {"id": 2, "rows": ["torso"], "from": 23},
-      "shoulder": {"id": 3, "rows": ["arm"]},
-      "arm": {"id": 4, "rows": ["arm"], "from": 3},
-      "hand": {"id": 5, "rows": ["arm"], "from": 16, "include": ["palm", "web", "thumb", "index", "middle", "ring", "little"]},
-      "leg": {"id": 6, "rows": ["leg"], "from": 1},
-      "foot": {"id": 7, "rows": ["leg"], "from": 18, "include": ["heel", "foot", "toe", "toe0", "toe1", "toe2", "toe3", "toe4"]}
-    },
-    "seams": {
-      "neck.head": ["neck", "head"],
-      "torso.neck": ["torso", "neck"],
-      "torso.shoulder": ["torso", "shoulder"],
-      "shoulder.arm": ["shoulder", "arm"],
-      "arm.hand": ["arm", "hand"],
-      "torso.leg": ["torso", "leg"],
-      "leg.foot": ["leg", "foot"]
-    }
-  },
   "chest": {
     "seam": "torso.chest",
     "frame": ["left", "up", "front"],
@@ -1365,10 +1342,6 @@
     }
   },
   "attributes": {
-    "body.chart": {"level": "point", "carry": "linear"},
-    "body.digit": {"level": "point", "carry": "linear"},
-    "body.rest": {"level": "point", "carry": "linear"},
-    "body.module": {"level": "face", "carry": "majority"},
     "positions": {"level": "point", "carry": "linear"},
     "normals": {"level": "corner", "carry": "linear", "unit": true},
     "uvs": {"level": "corner", "carry": "linear_in_island"},

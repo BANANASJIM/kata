@@ -4,7 +4,7 @@ pub(crate) mod shared;
 mod status;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
-pub(crate) use status::{available, missing_input, reason, retention};
+pub(crate) use status::{available, reason, retention};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -78,7 +78,7 @@ pub type Seams = fn(&Mesh, &Step, &SemanticPath, &[f32]) -> Result<Vec<Anchor>, 
 pub type Revised = fn(&Step, &mut Step, Option<&Freeze>) -> Result<(), Error>;
 
 /// Update dependents of an explicit parameter change once the edited mesh is complete.
-type AfterRevision = fn(&mut PartTree, &SemanticPath, &Step, &Value);
+type AfterRevision = fn(&mut PartTree, &SemanticPath, &Step, &Value, &mut Replayed);
 
 type Membership = fn(&PartTree, &SemanticPath, &Step, &Step) -> Result<Members, Error>;
 
@@ -303,6 +303,10 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Replayed {
     #[serde(skip)]
+    pub warnings: Vec<String>,
+    #[serde(skip)]
+    pub losses: Vec<String>,
+    #[serde(skip)]
     pub constraints: BTreeMap<String, Value>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
@@ -340,6 +344,8 @@ impl Replayed {
             (&mut self.rebuilt, earlier.rebuilt),
             (&mut self.kept, earlier.kept),
             (&mut self.upgraded, earlier.upgraded),
+            (&mut self.warnings, earlier.warnings),
+            (&mut self.losses, earlier.losses),
         ] {
             for name in more {
                 if !list.contains(&name) {
@@ -354,6 +360,8 @@ impl Replayed {
 
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
+        receipt.warnings.extend_from_slice(&self.warnings);
+        receipt.losses.extend_from_slice(&self.losses);
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
         receipt.scope.kept.clone_from(&self.kept);
         receipt.scope.masked.clone_from(&self.masked);
@@ -510,9 +518,6 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     let steps = &mesh.recipe;
     if index >= steps.len() {
         return Ok(mesh.clone());
-    }
-    if let Some(why) = missing_input(mesh, index) {
-        return Err(input(format!("{}: {why}", label(path, steps, index))));
     }
     if let Some(before) = &steps[index].before {
         return Ok(with_steps(before, &steps[..index]));
@@ -910,7 +915,7 @@ pub fn revise(
     if let Some(update) = available(prior).and_then(|op| op.after_revision)
         && !passes(&work.parts[&key].recipe[index])
     {
-        update(&mut work, &key, prior, changes);
+        update(&mut work, &key, prior, changes, &mut report);
     }
     let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))

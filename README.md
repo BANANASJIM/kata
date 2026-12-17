@@ -97,7 +97,7 @@ if r["mode"] == "candidate" and r["preview"] is not None:
 - `preview` is a starting review plan framing the union of the selected inputs, or null for no visual comparison. Override views, parts or subdivision before review. Use the returned plan for fixed cameras, including `review_frame` and pixel-level `preview`. An addition with no reference can show extra pixels while distance stays unknown.
 - `repeat` is a JSON call on the same original input, including dry-run mode. When present, use `getattr(kata, call["op"])(before, **call["args"])` with `call = r["repeat"]`. This is separate from the part's saved recipe and may include large input arrays. `next` suggests a follow-up. Both calls list positional roles in `inputs` and keyword arguments in `args`. Review takes the candidate and original, and dry-run continuations take the original. Inspect the suggestion before calling it.
 
-The first domains to supply explicit readings and repeat calls are deformation, body surfaces, hair layout and editing, garment drapes, edits and shells, tissue solves, surface offsets and shells, and recipe revision. Other edits share the envelope and can leave readings empty and `repeat` null.
+The first domains to supply explicit readings and repeat calls are deformation, hair layout and editing, garment drapes, edits and shells, tissue solves, surface offsets and shells, and recipe revision. Other edits share the envelope and can leave readings empty and `repeat` null.
 
 For a frozen hair lock or local garment solve, read the frozen point count under `checks` and the boundary jump in mm under `effects`. The garment's selected sample count refers to the pattern, while the frozen point count includes both walls. For a coupled deformation, `scope.blocked` explains why individual steps cannot replay. Follow `next` on the original character to rerun the full edit.
 
@@ -268,53 +268,11 @@ Each weight multiplies one displacement field. The fields add and omitted weight
 
 Each side scales the combined offsets to target the input skin's signed volume times `volume_scale` (default 1, zero returns to the wall). Volume measures the space swept by outward-facing triangles from the recovered wall. The solver follows the increasing branch up to the first maximum. If the sweep starts inward or stays flat, it leaves the blend unscaled for inspection. Compare `base_ml`, `target_ml`, `actual_ml` and `met` in `receipt["chest"]` or replay notes. Measurements include frozen neighbors. Inspect `conflicts` for point IDs blocked by a partial freeze or on triangles turning through 90 degrees. Check self-intersections, clearance and the shape in several views separately.
 
-## Building a body from sections
+## Anatomy registration and soft tissue
 
-`kata.body` generates a symmetric, skinned `body.skin` from anatomical sections, with an open neck for the head. It works without an asset directory. The form defines the joint spans, volumes and static muscle relief. A second layer edits the construction cage in local millimetres. Later layers replace only the named values. The skin stores the resolved recipe, including defaults.
+Register an atlas with `kata.anatomy_register` and set up [CUDA equilibrium](examples/anatomy/static/README.md). Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them. The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries.
 
-```python
-import kata
-from kata import body
-
-base = body.generate()
-shape = {"form": {"trunk": 412, "waist_width": 156, "clavicle": 5}}
-detail = {"handles": {"arm.4.2": [0, 1.5, 0]}}
-variant = body.generate(body.recipe(base), shape, detail)
-variant.save("body.glb")
-saved = body.recipe(kata.load("body.glb")[0])
-longer = body.generate(saved, {"form": {"upper_arm": 255}})
-rim, neck_to_world = body.neck(longer)
-```
-
-- `body.Form()` lists the parameters. Lengths, full widths, radii and relief use mm. Finger and thumb spread and curl use degrees. `body.compose(*layers)` resolves a JSON recipe. Read a local preset with `json.loads(Path(entry["path"]).read_text())` from `kata.resources("body_preset")["resources"]`.
-- `body.build(body.Form(**saved["form"]))` exposes construction rows, joint origins and skin weights. Its `names` address the left half and shared midline before mirroring. `body.frame(name)` gives the three local axes. The version fixes the row layout. `level=0` gives quads, each additional level applies a uniform cubic subdivision step to positions and weights. Native mesh positions and the ordered neck rim use metres.
-- `body.field(longer, "biceps", delta=2)` measures the change on the evaluated skin in metres. The field follows the joint span. It measures a static edit. Motion uses initial linear skinning weights and still needs pose validation. Expression controls belong to the attached head.
-- Keep local edits in `handles` to replay them after a form change. Rebuild before external edits or assembly. `generate` creates a new body and does not carry attachments, downstream sculpt layers or a face. Inspect extreme combinations with `kata.intersecting_faces` and render several views.
-- [Offline fitting](examples/fit_body.py) uses SciPy in a separate authoring environment. Run `kata.annotate` on the input, select skin only, ground the feet and center the hip midpoint on the Y axis. Supply the joint lengths and a starting form to `fit(skin, form, partial=True)` for incomplete observations. The solver fits mirrored construction handles against triangles, smooths across neighboring rows and reports local collision backoff. Save its first return value as a local JSON preset. Replay uses Kata and NumPy alone.
-- The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries. Register an atlas with `kata.anatomy_register` and set up [CUDA equilibrium](examples/anatomy/static/README.md). Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them.
-- [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
-
-### Shaping the anatomical surface
-
-Use `kata.body_surface` on a fresh subdivided body. Level 2 resolves the small folds. Inspect the defaults and units with `kata.body_surface_spec()["controls"]`. A layer overrides only the controls it names. The receipt lists the zero-based writers of each overlapping control.
-
-```python
-import kata
-from kata import body
-
-base = body.generate({"form": {"waist_width": 161}}, level=2)
-chest = {"breast.volume": 1.1, "breast.yaw": 12, "breast.upper_slope": 1.04}
-flank = {"rib.angle": 19, "waist.span": 1.12, "back.scapula": 5}
-result = kata.body_surface(base, layers=[chest, flank])
-left_right = result.receipt["seams"]["arm.hand"]
-rim, neck_to_world = body.neck(result)
-surface = kata.recipe(result, "body.skin")["steps"][-1]
-variant = kata.revise(result, "body.skin", surface["step"], {"controls": {"hip.crest": 3}})
-```
-
-- The form sets the rib dimensions, breast root, spacing, height, projection and pelvic proportions. The surface fits a new envelope over those sections. Within that envelope use the surface controls for the costal margin, fold, scapulae, spine groove and lumbar relief. Cage handle displacements survive the replacement. `breast.spacing` adds to the full separation along the rib arc. `breast.height` shifts the base. `breast.volume` scales projection and relief at fixed footprint, with zero leaving the chest wall. It has no calibration in millilitres.
-- The skin stays welded. `kata.default_standard()["body_surface"]` names the modules and their interfaces. `body.module` assigns each quad. Each seam contains one or two ordered loops of point IDs following its first module's winding. Use `body.neck` for the head attachment order. `body.chart` carries signed lateral and anterior coordinates, trunk height and support. `body.digit` carries side, dorsal, length fraction and digit code. `body.rest` stores the procedural reference in metres before handle edits. These fields stay on the rest mesh for future pose corrections.
-- The navel inset adds topology. Its footprint follows the local quad spacing. Compare variations at the same subdivision level. Native saves keep the input skin and ordered layers. Revise the surface step with `layers` to replace the stack or `controls` to append an override. Read resolved values in the initial receipt or the step's replay notes. To change the base form, call `body.generate` again with the base parameters, then reapply the layers. Local `body_surface_preset` resources store `surface` (version), `base` and `layers`. Check the version against `body_surface_spec()["version"]` before replaying them.
+[Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
 ## A head from sections
 
@@ -458,7 +416,7 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 
 ## Placing joints
 
-To change a head or body by parameters, use [`head_surface`](#a-head-from-sections) and [`kata.body`](#building-a-body-from-sections), and [`deform`](#deform) for local shape.
+To change a head by parameters, use [`head_surface`](#a-head-from-sections). For a body, [edit its layers](#editing-a-neutral-body-in-layers). Use [`deform`](#deform) for local shape.
 
 **Joint anchors** place a pivot inside the skin. For example, give `kata.rig_refit(character, anchors)` a pair of surface landmarks on a cross section. Bone names resolve through the mapping first. Points use the same syntax as `deform`. All targets resolve on the input before any pivot moves. Other joints keep their world positions. Inverse binds preserve the input skin, and the existing orientations and weights remain in use.
 
@@ -1045,16 +1003,16 @@ Try `head = kata.eye_rig(head, design={"anatomy": {"iris_slope": [0.02, 0]}})`. 
 
 Use `eye_rig` for changes to the shared support, lid contour or motion. Set `sclera_flare`, `sclera_depth` and `lid_depth` there to refit the whole eye against the skin. A local socket override keeps the shared support in place. If the white loses the required skin clearance, the receipt warns and gives the shortfall in millimetres under `checks`. With a rig installed, `eye_layers(groups=...)` stores only differences from its design. The only local `anatomy` field is `iris_slope`. Its override stays in the recipe while the moving white is active and takes effect again when you restore `anatomy`. The eye joint’s local +Z points from the pivot through the iris centre. `lid_follow` gives each lid a fraction of the pitch angle around its support, tapering to zero at the corners.
 
-**Lids and brows.** A fresh shared eye adds `eye.wide`, `eye.squint`, `eye.angry`, `eye.sad`, `eye.smile` and one-sided `eye.smile.L`, `eye.wink.L` and their right counterparts. The smile and wink lift the seam of the closed lids. On a fixed white the rig samples these closures at quarter steps against the turning iris, including vertical lid follow. It advances the lids where they need room. Inspect intermediate poses after changing the contour or overriding the optics locally. Try one closure at a time. Adding a second full closure can push the lids through one another. Use `kata.eye_gaze` for a blink along its curved path.
+**Lids and brows.** A fresh shared eye adds `eye.wide`, `eye.squint`, `eye.angry`, `eye.sad`, `eye.smile` and one-sided `eye.smile.L`, `eye.wink.L` and their right counterparts. The smile and wink lift the seam of the closed lids. With a fixed white the rig samples these closures at quarter steps against the white and turning cornea, including vertical lid follow. It advances the skin locally to cover new contact. The receipt reports the peak adjustment and warns about open-eye crossings and remaining overlap at sampled poses. For a tall opening without a depth trace, enabling the poses can move the white and optics back to make room for a flattened iris. Check the profile after upgrading. Inspect intermediate poses after changing the contour or overriding the optics locally. Try one closure at a time. Adding a second full closure can push the lids through one another. Use `kata.eye_gaze` for a blink along its curved path.
 
 ```python
 head = kata.eye_rig(head, design={"lid_poses": {"squint": [-0.1, 0.3, 0]}, "brow": {"arch": 0.07}})
 pose = {"name": "wink", "expressions": {"eye.wink.L": 1.0, "brow.up.R": 0.7}}
 ```
 
-In `lid_poses`, each open pose sets three fractions of the local gap. The first two move the upper and lower lids upward. The third tilts the upper lid from nose to temple. The closed poses `smile` and `wink` each take a single lift fraction. Use `eye_rig` to change these shared settings. Rebuilding the socket with `eye_layers` also refreshes strips bound to the face after hand edits. Bind any new expression to its face morph for playback. A rebuild keeps edited, empty and deleted expressions. The generated lid and ink layers inherit the current face bindings.
+In `lid_poses`, each open pose sets three fractions of the local gap. The first two move the upper and lower lids upward. The third tilts the upper lid from nose to temple. The closed poses `smile` and `wink` each take a single lift fraction. Use `eye_rig` to change these shared settings. Rebuilding the socket with `eye_layers` also refreshes strips bound to the face after hand edits. When installing lid poses, existing bindings on this face and explicitly empty expressions take precedence. A separate part such as a lash can already answer the same name without blocking a replacement face. Check the receipt for name conflicts. Bind any new expression to its face morph for playback. A rebuild keeps edited, empty and deleted expressions. When transferring a face, copy its expression bindings into the destination mapping too. The generated lid and ink layers inherit the current face bindings.
 
-The `brows` group builds the `brow` part over the forehead. A default build keeps a separately authored brow. Select the group explicitly to replace it. The design's `brow` sets height, width, thickness, arch and tilt in opening widths. Use `brow.up`, `brow.down`, `brow.angry` and `brow.sad` together or with a side suffix. The standard mixes `happy`, `angry`, `sad`, `surprised` and `relaxed` use their eye and brow components and preserve independent mouth bindings. Older designs may omit the poses and brows. Add brows with `eye_layers(head, groups=["brows"])`. Remove generated brows with `eye_rig(head, design={"brow": None})`. The starting values live in `assets/eyes.json` under `starting`.
+The `brows` group builds the `brow` part over the forehead. A default build keeps a separately authored brow. Select the group explicitly to replace it. The design's `brow` sets height, width, thickness, arch and tilt in opening widths. Use `brow.up`, `brow.down`, `brow.angry` and `brow.sad` together or with a side suffix. The standard mixes `happy`, `angry`, `sad`, `surprised` and `relaxed` use their eye and brow components and preserve independent mouth bindings. Older designs may omit the poses and brows. Add brows with `eye_layers(head, groups=["brows"])`. This also adds their contributions to standard mixes while preserving custom face mixes. An unchanged null in the complete rig design keeps these local brows. Generated brows have editable depth offsets that follow the moving skin. Check a smile alone and with lowered brows, including the last few frames. Remove generated brows with `eye_rig(head, design={"brow": None})`. The starting values live in `assets/eyes.json` under `starting`.
 
 **Fitting a head.** Measure opening width and the gap between inner corners against face width at eye height in the same frontal projection. For a symmetric face, half the sum of the opening and gap gives each centre's distance from the midline. On `head_surface`, `eye.center` and `eye.width` use arc lengths around the skull. Check the projected rim after changing either control. The eye contour and iris size alone do not set the spacing. Inspect the temporal corner and both lids from the side after resizing.
 
@@ -1083,7 +1041,7 @@ kata.render(head, kata.frame(head, [0, 0], part="head.face"), pose=pose).save("l
 head.save("fitted.glb")
 ```
 
-When mixing expressions outside Kata, fade the vertical lid follow and lower lift by `1 - blink` as `eye_gaze` does. Full downward follow on top of full closure can expose the inner wall.
+When mixing expressions outside Kata, fade the vertical lid follow and lower lift by `1 - blink` as `eye_gaze` does. Full downward follow on top of full closure can expose the inner wall. Full upward follow can reveal the iris. These follow controls affect both eyes.
 
 On an imported rig, check the eye joints' local axes in `kata.world_matrices(head)`. By default `eye_gaze` aims local +Z. If local +X points through each iris, use `kata.eye_gaze(head, yaw=10, forward_axis=[1, 0, 0])`. Both eyes use the same local vector, including for point targets. If the two joints use different local sight axes, supply separate joint turns to `kata.pose`. This changes the sight direction used to calculate the turn and leaves the pivots in place.
 
@@ -1146,7 +1104,7 @@ print(kata.intersecting_faces(shut[face], triangles[0], shut[iris], triangles[1]
 print(kata.expression_check(edited)["reversed"].get("shut"))
 ```
 
-- `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. Material, texture, shading and lighting are independent. Keep driver topology stable.
+- `layer_bind` generates UV strips on ordered landmark chains. Each row accepts one offset or one per mark. To bind any existing mesh, omit `rows` and choose a driver and optional region. The saved recipe records triangle anchors and model-space offsets. Supply your own `anchors` and `offsets` for precise placement. Skin and driver morphs follow those anchors. Limit inheritance with `morphs` or add `responses` such as `{"spark": [[0, 0.001, 0]]}` for a local movement. After adding a response with `revise`, call `layer_bind` on that strip to install its binding. Material, texture, shading and lighting are independent. Keep driver topology stable.
 - `expression_bind` replaces an authored control's binds on the selected part. Native targets remain available. A control can start with `basis` weights on local native morphs. Curves match by index or project onto the nearest segment of the posed chain. An empty curve holds its marks fixed. Use curve `offsets` for interpolated vectors, `regions` for translation and additive scale about a region mean, or control `offsets` for per-vertex deltas in meters. Profile updates merge by name. Mixes resolve into ordinary binds in dependency order. Reapply a mix after changing an ingredient's mapping.
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
 - Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.

@@ -132,6 +132,7 @@ enum Shape {
 #[derive(Default)]
 pub(super) struct Clearance {
     pub setback: f64,
+    pub for_iris: bool,
     pub shortfall: f64,
 }
 
@@ -291,11 +292,14 @@ impl Support {
         // the lids even start moving. Reserve the lost curvature over that span.
         let optics = if rig.traced_depth() {
             self.optic_setback(cap, t, rig, &skin)
+        } else if rig.lid_poses.is_none() {
+            0.
         } else {
             let rise = sag(cap.radius, 1., DVec2::Y * height / 2.);
             cap.flatten * (rise + rig.lid_depth - rig.iris_depth)
         };
-        let setback = required(rig).max(optics);
+        let skin_depth = required(rig);
+        let setback = skin_depth.max(optics);
         // A socket override cannot move the other groups or their pivot.
         let profile = |d: &Design| (d.sclera_flare, d.sclera_depth, d.lid_depth);
         let shortfall = if profile(local) == profile(rig) {
@@ -308,7 +312,11 @@ impl Support {
         if rig.anatomy.as_ref().is_some_and(|a| a.pivot.is_none()) {
             self.pivot.z -= setback;
         }
-        Clearance { setback, shortfall }
+        Clearance {
+            setback,
+            shortfall,
+            for_iris: optics > skin_depth,
+        }
     }
 
     pub fn check(&self, rim: &[DVec3], d: &Design) -> Result<(), Error> {

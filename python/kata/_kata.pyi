@@ -35,8 +35,6 @@ __all__ = [
     "blend_weights",
     "body_cover",
     "body_proportion",
-    "body_surface",
-    "body_surface_spec",
     "boundary_loops",
     "cage_topology",
     "camera",
@@ -509,8 +507,6 @@ def anatomy(
     hints: Mapping[str, Any] | None = None,
     standard: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def body_surface_spec() -> dict[str, Any]: ...
-def body_surface(character: Character, *, layers: Sequence[Mapping[str, float]] | None = None) -> Edit: ...
 def anatomy_chain(
     chains: Sequence[Mapping[str, Any]], *, intervals: int, sides: int, support_m: float, probe_m: float
 ) -> dict[str, Any]: ...

@@ -4,7 +4,7 @@ use kata_model::{Mesh, Morph, PartTree, SemanticPath};
 
 use super::{
     data::Brow,
-    frame::Eye,
+    frame::{Eye, skin_hit},
     patch::{Follow, Patch, strip},
 };
 
@@ -14,7 +14,7 @@ pub(super) fn authored(tree: &PartTree, path: &SemanticPath) -> bool {
     })
 }
 
-pub(super) fn remove(tree: &mut PartTree, face: &str) {
+pub(super) fn remove(tree: &mut PartTree, face: &str, report: &mut crate::recipe::replay::Replayed) {
     let paths: Vec<_> = tree
         .parts
         .iter()
@@ -24,6 +24,7 @@ pub(super) fn remove(tree: &mut PartTree, face: &str) {
         .map(|(path, _)| path.clone())
         .collect();
     for path in paths {
+        report.losses.push(format!("removed {path} and its edits and bindings"));
         tree.parts.remove(&path);
         super::binding::clear(tree, &path);
     }
@@ -75,7 +76,7 @@ impl Eye<'_> {
     }
 }
 
-pub(super) fn poses(mesh: &mut Mesh, eyes: &[Eye<'_>]) {
+pub(super) fn poses(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
     for (j, eye) in eyes.iter().enumerate() {
         let shape = eye.d.brow.as_ref().expect("generated brow");
         let count = mesh.positions.len();
@@ -88,6 +89,88 @@ pub(super) fn poses(mesh: &mut Mesh, eyes: &[Eye<'_>]) {
             }
             mesh.morphs.push((
                 format!("{name}.{}", eye.o.side),
+                Morph {
+                    positions: delta.into(),
+                    normals: None,
+                },
+            ));
+        }
+    }
+
+    follow_skin(mesh, face, eyes);
+}
+
+// A single depth target must keep the strip outside the moving skin across
+// independent brow poses. Test intermediate weights as the forehead rolls up.
+fn follow_skin(mesh: &mut Mesh, face: &Mesh, eyes: &[Eye<'_>]) {
+    let first = &eyes[0];
+    let steps = first.t.motion.clearance_steps;
+    let n = first.t.brows.samples;
+    let step_width = first.d.brow.as_ref().expect("generated brow").width / (n - 1) as f64;
+    let poses: Vec<_> = mesh
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, &rest)| {
+            let rest = DVec3::from(rest.map(f64::from));
+            std::iter::once(rest)
+                .chain(mesh.morphs.iter().filter_map(|(_, m)| {
+                    let d = m.positions[i];
+                    (d != [0.; 3]).then(|| rest + DVec3::from(d.map(f64::from)))
+                }))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let low = poses.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    for (name, motion) in &face.morphs {
+        if !name.starts_with("eye.") {
+            continue;
+        }
+        let mut lift = vec![0_f64; mesh.positions.len()];
+        for step in 1..=steps {
+            let weight = step as f64 / steps as f64;
+            let skin: Vec<_> = face
+                .indices
+                .iter()
+                .filter(|tri| tri.iter().any(|&v| motion.positions[v as usize] != [0.; 3]))
+                .map(|tri| {
+                    tri.map(|v| {
+                        let i = v as usize;
+                        DVec3::from(face.positions[i].map(f64::from))
+                            + weight * DVec3::from(motion.positions[i].map(f64::from))
+                    })
+                })
+                .filter(|tri| tri.iter().any(|p| p.y >= low))
+                .collect();
+            for (i, depth) in lift.iter_mut().enumerate() {
+                let eye = &eyes[i / (mesh.positions.len() / 2)];
+                let gap = poses[i]
+                    .iter()
+                    .filter_map(|p| skin_hit(&skin, p.truncate()).map(|(z, _, _)| p.z - z))
+                    .fold(f64::INFINITY, f64::min);
+                *depth = depth.max(eye.t.brows.clearance * eye.o.width - gap / weight);
+            }
+        }
+        if lift.iter().any(|&d| d > 0.) {
+            // Both edges at a station move together so the stroke cannot roll edge-on.
+            let mut delta = Vec::with_capacity(lift.len());
+            for side in lift.chunks_exact(2 * n) {
+                let edge = (0..n).map(|i| {
+                    let peak = side
+                        .iter()
+                        .enumerate()
+                        .map(|(j, d)| {
+                            let dx = i.abs_diff(j % n) as f64 * step_width;
+                            d * super::motion::falloff(dx / first.t.motion.spread)
+                        })
+                        .fold(0., f64::max);
+                    [0., 0., peak as f32]
+                });
+                delta.extend(edge);
+                delta.extend_from_within(delta.len() - n..);
+            }
+            mesh.morphs.push((
+                name.clone(),
                 Morph {
                     positions: delta.into(),
                     normals: None,
