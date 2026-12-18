@@ -7,8 +7,8 @@ pub use crate::core::args::{from_json, from_name, typed};
 pub(crate) use crate::core::assets::thresholds;
 pub use crate::core::assets::{DEFAULT_POSES, RECIPE, bundled};
 pub use crate::core::character::{
-    glb, load, load_with, part, part_path, parts, save, sources, with_image, with_mapping, with_material, with_part,
-    with_relations, with_skeleton, without_image, without_material, without_part,
+    glb, load, load_with, part, parts, save, with_image, with_mapping, with_material, with_part, with_relations,
+    with_skeleton, without_image, without_material, without_part,
 };
 pub(crate) use crate::core::character::{insert_part, parse};
 pub use crate::core::connections::paused::removal_warnings;
@@ -16,8 +16,8 @@ pub(crate) use crate::core::contact::colliders;
 pub use crate::core::diff::{diff, fingerprint};
 pub use crate::core::error::{ERRORS, Error, Problem, input};
 pub use crate::core::export::export_receipt;
-pub use crate::core::geometry::{closest_points, project_points, strip};
-pub use crate::core::op::{Arg, Args, Array, Domain, Frame, Op, Out};
+pub use crate::core::geometry::{closest_points, project_points};
+pub use crate::core::op::{Arg, Args, Array, Data, Domain, Frame, Op, Out};
 pub use crate::core::pose::{PoseSet, bake_rest_pose, bake_rest_pose_edit, evaluate, pose, pose_edit, world_matrices};
 pub(crate) use crate::core::pose::{expression_pose, posed};
 pub use crate::core::receipt::{Edit, Mode, OWN_MAPPING, Receipt};

@@ -131,10 +131,10 @@ def test_errors_point_to_the_relevant_input_and_inspection_call() -> None:
     assert caught.value.suggestion == "kata.spec('with_material')"
     with pytest.raises(kata.KataError) as caught:
         kata.Character().part("hair/blue")
-    assert caught.value.suggestion == 'kata.part_path("hair/blue")'
+    assert caught.value.suggestion == "did you mean hair_blue?"
     with pytest.raises(kata.KataError) as caught:
         kata.head_surface(kata.Character(), "head.face", design={"controls": {"nose.tpi": 0.5}})
-    assert caught.value.suggestion == "kata.head_surface_spec()"
+    assert caught.value.suggestion == "kata.data('head_surface')"
     with pytest.raises(kata.KataError) as caught:
         kata.surface_loft(kata.Character(), "sheet", {"u": [0, 1]})
     assert caught.value.target == "patch"
@@ -150,3 +150,22 @@ def test_pose_help_identifies_the_only_required_field(op: str, sample_glb: Path)
     apply(character, {"name": "rest"})
     with pytest.raises(ValueError, match="missing field `name`"):
         apply(character, {"joints": NOD["joints"]})
+
+
+def test_data_lists_its_names_and_refuses_an_unknown_one() -> None:
+    names = kata.data()
+    assert set(names) == {
+        "standard",
+        "sources",
+        "poses",
+        "deform_controls",
+        "head_surface",
+        "eye_presets",
+        "face_rig",
+        "shading",
+        "render",
+    }
+    assert all(isinstance(kata.data(name), dict) for name in names)
+    with pytest.raises(kata.KataError) as caught:
+        kata.data("pose")
+    assert (caught.value.code, caught.value.target) == ("unknown_name", "pose")

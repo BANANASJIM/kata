@@ -1,7 +1,3 @@
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
-
 import numpy as np
 import pytest
 
@@ -39,7 +35,7 @@ def test_pick_uses_the_drawn_triangle_and_window_even_with_only_color(fov: float
     np.testing.assert_allclose(image.project([point])[0, :2], np.add(xy, 0.5), atol=1e-3)
 
 
-def test_region_contains_only_visible_faces_and_cli_matches(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_region_contains_only_visible_faces() -> None:
     ch = patch()
     image = kata.render(ch, [0, 0], size=(64, 64))
     pick = kata.pick(image, [(0, 0), (32, 32)], rect=(0, 0, 64, 64))
@@ -49,15 +45,3 @@ def test_region_contains_only_visible_faces_and_cli_matches(tmp_path: Path, cli_
         kata.pick(image, [(64, 0)])
     with pytest.raises(kata.KataError, match="rect"):
         kata.pick(image, rect=(0, 1, 64, 64))
-    ch.save(tmp_path / "patch.glb")
-    result = cli_json(
-        "view",
-        "render",
-        "patch.glb",
-        "view.png",
-        "--size=[64,64]",
-        "--pixels=[[0,0],[32,32]]",
-        "--rect=[0,0,64,64]",
-        cwd=tmp_path,
-    )
-    assert result["pick"] == pick

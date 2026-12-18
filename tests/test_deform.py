@@ -1,7 +1,4 @@
 import json
-import subprocess
-from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +10,7 @@ from tests.conftest import sample
 from tests.helpers import VRM_FILES, anchored, crossings, data, drifts, gltf_json, meetings, resolved
 from tests.synthetic import RING, face, figure
 
-SET: dict[str, Any] = kata.deform_controls()
+SET: dict[str, Any] = kata.data("deform_controls")
 BODY = {name: c for name, c in SET["controls"].items() if "head.face" not in json.dumps(c["terms"])}
 GATE = data("deform-gate")
 JAW_WIDTH = "jaw_width"
@@ -297,66 +294,6 @@ def test_hair_and_garments_record_where_they_attach(character: kata.Character) -
     assert np.allclose(anchored(hair, edited.part(SKIN)) - hair.positions, [0, 0.005, 0], atol=2e-4)
 
 
-def test_cli_binds_deforms_previews_and_clears(
-    character: kata.Character, tmp_path: Path, binary: Path, cli_json: Callable[..., Any]
-) -> None:
-    dressed(character).save(tmp_path / "base.glb")
-    (tmp_path / "controls.json").write_text(json.dumps({"knee_height": -0.01}))
-    (tmp_path / "field.json").write_text(json.dumps({"parts": [SKIN]}))
-    knee = joint(character, "shin.L").tolist()
-    (tmp_path / "points.json").write_text(json.dumps([knee]))
-    run = partial(cli_json, cwd=tmp_path)
-
-    layer = json.dumps({"driver": SKIN, "keep_skin": True})
-    run("layer", "bind", "base.glb", "bound.glb", "--path=legging.L", f"--layer={layer}")
-    receipt = run(
-        "deform",
-        "run",
-        "bound.glb",
-        "out.glb",
-        "--controls=controls.json",
-        "--field=field.json",
-    )
-    assert set(receipt["moved"]) == {SKIN, "legging.L"}
-    [moved] = run("deform", "displace", "base.glb", "--points=points.json", "--controls=controls.json")
-    assert np.allclose(np.subtract(moved, knee), [0, -0.01, 0], atol=5e-4)
-    assert run("deform", "controls")["controls"].keys() == SET["controls"].keys()
-    assert "legging.L/positions" in receipt["diff"]["changed"]
-    cleared = run(
-        "surface",
-        "clearance",
-        "out.glb",
-        "cleared.glb",
-        "--path=legging.L",
-        f"--surface={SKIN}",
-        "--clearance=0.003",
-    )
-    assert "diff" in cleared
-    source = b""
-    for args, expected in [
-        (["layer", "bind", "base.glb", "-", "--path=legging.L", f"--layer={layer}"], "bound.glb"),
-        (
-            [
-                "deform",
-                "run",
-                "-",
-                "-",
-                "--controls=controls.json",
-                "--field=field.json",
-            ],
-            "out.glb",
-        ),
-        (
-            ["surface", "clearance", "-", "-", "--path=legging.L", f"--surface={SKIN}", "--clearance=0.003"],
-            "cleared.glb",
-        ),
-    ]:
-        result = subprocess.run([binary, *args], input=source, capture_output=True, cwd=tmp_path, check=True)  # noqa: S603
-        assert result.stdout == (tmp_path / expected).read_bytes()
-        assert "report" in json.loads(result.stderr.splitlines()[-1])
-        source = result.stdout
-
-
 @pytest.mark.local_resource
 @pytest.mark.parametrize("file", VRM_FILES, ids=[file.stem for file in VRM_FILES])
 def test_joint_anchored_deform_works_on_a_ready_made_vrm(file: Path) -> None:
@@ -519,7 +456,7 @@ def test_clearance_uses_open_face_orientation_and_keeps_authored_normals() -> No
 
 
 def test_crease_exemption_is_limited_to_skin_of_one_mesh_and_deep_flexion() -> None:
-    poses = kata.default_poses()["poses"]
+    poses = kata.data("poses")["poses"]
     deep, shallow = (("squat_120", "touching", "body", "patch"), ("squat_30", "touching", "body", "patch"))
     grown = GATE["k"] + 1
     same = {"body": 1, "patch": 1}

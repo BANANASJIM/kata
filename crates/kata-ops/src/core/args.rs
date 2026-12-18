@@ -33,16 +33,6 @@ pub fn u32_vector(values: Vec<u32>) -> Out {
     Out::U32(crate::Array { values, shape })
 }
 
-pub fn skin((joints, weights): &crate::Skin) -> Out {
-    Out::Tuple(vec![
-        Out::U16(crate::Array {
-            values: joints.as_flattened().to_vec(),
-            shape: vec![joints.len(), 4],
-        }),
-        Out::rows(weights),
-    ])
-}
-
 pub fn weight_columns(rows: &[crate::Weights]) -> Out {
     let joints: Vec<[u16; 4]> = rows.iter().map(|row| row.joints).collect();
     let weights: Vec<[f32; 4]> = rows.iter().map(|row| row.weights).collect();

@@ -221,4 +221,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(LAYERS, run_layers),
         crate::Op::new(SCULPT, run_sculpt),
     ],
+    data: &[],
 };

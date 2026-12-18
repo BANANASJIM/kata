@@ -1,6 +1,4 @@
-import json
 import struct
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -189,18 +187,10 @@ def test_uv_arc_seam_normal_highlight_ridge_and_head_space() -> None:
     np.testing.assert_allclose(kata.evaluate(kata.pose(hair, turn))[PATH][64], [0.06, 1.55, 0.01], atol=1e-6)
 
 
-def test_cli_and_review(tmp_path: Path, sample_glb: Path, cli_json: Callable[..., Any]) -> None:
-    path = f"--path={PATH}"
-    first = tmp_path / "first.glb"
-    last = tmp_path / "last.glb"
+def test_review() -> None:
     batch = {"edits": [{"id": "inner", "delta": {"tip": [0, -0.02, 0]}}]}
-    (tmp_path / "style").write_text(json.dumps(pair()))
-    (tmp_path / "batch").write_text(json.dumps(batch))
-    cli_json("hair", "layout", sample_glb, first, path, f"--style={tmp_path}/style")
-    cli_json("hair", "edit", first, last, path, f"--batch={tmp_path}/batch")
     before = kata.hair_layout(sample(), PATH, pair())
     after = kata.hair_edit(before, PATH, batch)
-    assert unchanged(kata.diff(after, kata.load(last)[0]))
     views = [kata.frame(after, side, at=[0, 0, 0], radius=0.12).to_dict() for side in ([0, 0], [30, 0])]
     features = {"sweep": ["sweep"]}
     images = set()
@@ -213,21 +203,6 @@ def test_cli_and_review(tmp_path: Path, sample_glb: Path, cli_json: Callable[...
         assert front["locks"]["sweep"] == front["features"]["sweep"] > 0
         assert front["reference"]["sweep"] > 0
     assert len(images) >= 3
-    out = tmp_path / "out.png"
-    result = cli_json(
-        "hair",
-        "review",
-        last,
-        out,
-        path,
-        f"--reference={first}",
-        "--mode=flow",
-        f"--views={json.dumps(views)}",
-        "--size=[160,180]",
-        f"--features={json.dumps(features)}",
-    )
-    assert result == report
-    assert out.read_bytes() == png
 
 
 def test_actionable_errors_and_atomic_edits() -> None:

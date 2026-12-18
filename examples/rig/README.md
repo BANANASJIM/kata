@@ -61,7 +61,7 @@ for frame in packed.receipt["pose_errors"]:
 packed.value.save("runtime.glb")
 ```
 
-The input stays intact. For each vertex, repeated joints are combined, the largest `limit` weights are retained (default four, ties favor lower joint indices), and the survivors are normalized. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` in the receipt for original and discarded mass before normalization. Each frame has `errors_m` in the same order. Both skins see the same posed skeleton and morphs. These distances isolate compression from the error against a tissue solve. Use `revise` on the recorded step to change poses or limit.
+The input stays intact. For each vertex, repeated joints are combined, the largest `limit` weights are retained (default four, ties favor lower joint indices), and the survivors are normalized. Zero rows stay zero. Read `mass` and `dropped` alongside `point_ids` in the receipt for original and discarded mass before normalization. Each frame has `errors_m` in the same order. Both skins see the same posed skeleton and morphs. These distances isolate compression from other errors. Use `revise` on the recorded step to change poses or limit.
 
 ### Refitting a runtime skin over many poses
 

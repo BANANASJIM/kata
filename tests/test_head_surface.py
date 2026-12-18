@@ -9,7 +9,7 @@ FACE = "head.face"
 
 
 def test_head_limit_stations_and_radial_basis() -> None:
-    spec = kata.head_surface_spec()
+    spec = kata.data("head_surface")
     design = {"version": spec["version"], "controls": {"scale": 0.9}, "layers": [{"nose.tip": 1}, {"nose.tip": 2}]}
     edit = kata.head_surface(kata.Character(), FACE, design=design, derivatives=True)
     rec = edit.receipt
@@ -67,7 +67,7 @@ def test_invalid_design(bad: dict[str, object]) -> None:
 
 def test_head_chains_feed_the_face_rig() -> None:
     head = kata.head_surface(kata.Character(), FACE, design={"controls": {"eye.tilt": 2}})
-    rig = kata.face_rig()
+    rig = kata.data("face_rig")
     rig["features"] = {k: v for k, v in rig["features"].items() if not k.startswith("brow")}
     rig["measured"] = list(rig["features"])
     data = kata.face_measure(head, {"neutral": {}}, rig)
@@ -113,7 +113,7 @@ def test_welded_ears_preserve_openings_and_ids(tmp_path: Path, *, crown: bool) -
 
 def test_skull_contact_and_legacy_design() -> None:
     old = kata.head_surface(kata.Character(), FACE, design={"version": "kata.head@1"})
-    spec = kata.head_surface_spec()
+    spec = kata.data("head_surface")
     assert spec["skull"]["shifts"].keys().isdisjoint(spec["volumes"])
     assert "temple.arc" not in old.receipt["design"]["controls"]
     design = {"controls": {"parietal.lateral": -35}}

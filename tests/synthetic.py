@@ -11,7 +11,7 @@ Anchor = tuple[int, tuple[float, float, float]]
 Joints = dict[str, tuple[str | None, list[float]]]
 SIDES = (("L", 1.0), ("R", -1.0))
 RING = 12
-AIMS = {aim["joint"]: aim for aim in kata.default_standard()["rest"]["aims"]}
+AIMS = {aim["joint"]: aim for aim in kata.data("standard")["rest"]["aims"]}
 ARM = math.radians(AIMS["upper_arm.L"]["down"])
 SPREAD = math.radians(AIMS["thigh.L"]["out"])
 
@@ -329,5 +329,5 @@ def eye_design(patch: dict[str, Any] | None = None) -> dict[str, Any]:
             out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
         return out
 
-    start: dict[str, Any] = kata.eye_presets()["eyes/start"]["design"]
+    start: dict[str, Any] = kata.data("eye_presets")["eyes/start"]["design"]
     return merge(start, patch or {})

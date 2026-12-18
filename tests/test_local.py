@@ -1,13 +1,12 @@
 import json
 import os
-import shutil
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 import kata
-from tests.helpers import TOOLS, VRM_FILES, data, gltf_json, run, validate
+from tests.helpers import VRM_FILES, gltf_json, validate
 
 
 @pytest.mark.local_resource
@@ -22,43 +21,6 @@ def test_local_glb_round_trips_bit_identically(tmp_path: Path) -> None:
     assert (diff.created, diff.changed, diff.removed) == ([], [], [])
     again.save(second)
     assert first.read_bytes() == second.read_bytes()
-
-
-@pytest.mark.local_resource
-def test_local_glb_exports_to_vrm_that_validates_and_imports_in_blender(tmp_path: Path) -> None:
-    character, _ = kata.load(os.environ["KATA_LOCAL_GLB"])
-    skin = next(name for name in character.materials if name.endswith("skin"))
-    toon = {
-        "channels": {"shade": {"value": [0.8, 0.6, 0.6]}},
-        "outline": {"mode": "hull", "width": 2, "unit": "world_mm"},
-    }
-    character = character.with_material(skin, {**character.materials[skin], "toon": toon})
-    mapping = data("perlica-mapping")
-    vrm, receipt = kata.export(character, "vrm1", mapping, data("perlica-meta"))
-    manifest = receipt["manifest"]
-    print(json.dumps(manifest, indent=1))  # noqa: T201
-    file = tmp_path / "perlica.vrm"
-    file.write_bytes(vrm)
-    validate(file)
-    blender = run(
-        [
-            shutil.which("blender") or "blender",
-            "-b",
-            "--python",
-            str(TOOLS / "blender" / "import_vrm.py"),
-            "--",
-            str(file),
-        ]
-    )
-    assert blender.returncode == 0, blender.stderr
-    report = json.loads(
-        next(line for line in blender.stdout.splitlines() if line.startswith("KATA_REPORT")).split(" ", 1)[1]
-    )
-    print(json.dumps({**report, "humanoid": len(report["humanoid"])}))  # noqa: T201
-    assert report["result"] == ["FINISHED"]
-    assert (report["armatures"], report["bones"], report["mtoon"]) == (1, 79, 1)
-    names = {kata_name: bone for bone, kata_name in kata.sources()["vrm1"]["humanoid"].items()}
-    assert report["humanoid"] == {names[bone]: joint for bone, joint in mapping["bones"].items()}
 
 
 @pytest.mark.local_resource

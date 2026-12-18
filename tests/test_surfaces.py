@@ -1,5 +1,3 @@
-import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,16 +17,12 @@ def contacts(character: kata.Character, path: str, *rules: dict[str, Any]) -> li
     return rows
 
 
-def test_slice_open_mesh_multiple_hits_and_region(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
+def test_slice_open_mesh_multiple_hits_and_region() -> None:
     plane = {"origin": [0.025, 1.55, -1], "normal": [0, 2, 0], "rays": [[0, 0, 1], [0, 0, -1]]}
     c = sample()
     cut = kata.surface_section(c, "body", plane)
     assert cut["radii"] == [[1], []]
     assert [s["face"] for s in cut["segments"]] == [0, 1]
-    (tmp_path / "plane").write_text(json.dumps(plane))
-    assert cli_json("surface", "section", sample_glb, "--path=body", f"--plane={tmp_path}/plane") == cut
     part = c.part("body")
     c = c.with_part("body", part.replace(regions={"lower": [0]}))
     assert len(kata.surface_section(c, "body", {**plane, "region": "lower"})["segments"]) == 1
@@ -64,9 +58,7 @@ def joined() -> dict[str, Any]:
     }
 
 
-def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
+def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(tmp_path: Path) -> None:
     c = sample()
     pattern = joined()
     edit = kata.surface_panels(c, "vest", pattern)
@@ -81,9 +73,8 @@ def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(
     assert vest.uvs[6, 0] == 0
     np.testing.assert_allclose(vest.positions[[1, 6]], [[0.05, 1.6, 0.01]] * 2)
     assert unchanged(kata.diff(edit, kata.surface_panels(c, "vest", vest.recipe[-1]["params"]["pattern"])))
-    (tmp_path / "pattern").write_text(json.dumps(pattern))
     dest = tmp_path / "vest.glb"
-    cli_json("surface", "panels", sample_glb, dest, "--path=vest", f"--pattern={tmp_path}/pattern")
+    edit.value.save(dest)
     assert unchanged(kata.diff(edit, kata.load(dest)[0]))
     next_body = edit.part("body").replace(positions=edit.part("body").positions + np.array([0, 0, 0.03]))
     np.testing.assert_allclose(anchored(vest, next_body), vest.positions + np.array([0, 0, 0.03]), atol=1e-6)
@@ -143,7 +134,7 @@ def test_buried_sheet_and_layer_order_without_crossing() -> None:
     assert contacts(edit, "body", {"part": "vest", "side": "normal"})[0]["below"] == 6
 
 
-def test_corrective_is_measured_after_lbs_and_round_trip(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_corrective_is_measured_after_lbs_and_round_trip(tmp_path: Path) -> None:
     c = sample()
     skeleton = c.skeleton
     assert skeleton is not None
@@ -164,10 +155,8 @@ def test_corrective_is_measured_after_lbs_and_round_trip(tmp_path: Path, cli_jso
     assert edit.receipt["before"]["strain"]["max"] == pytest.approx(strain, abs=1e-6)
     np.testing.assert_array_equal(c.part("scarf").positions, edit.part("scarf").positions)
     assert edit.receipt["after"]["contacts"][0]["worst"]["gap_m"] == pytest.approx(0.002, abs=1e-7)
-    c.save(tmp_path / "in.glb")
-    (tmp_path / "settings").write_text(json.dumps(settings))
     dest = tmp_path / "out.glb"
-    cli_json("surface", "settle", tmp_path / "in.glb", dest, "--path=scarf", f"--settings={tmp_path}/settings")
+    edit.value.save(dest)
     actual = kata.evaluate(kata.pose(kata.load(dest)[0], edit.receipt["pose"]))["scarf"]
     np.testing.assert_allclose(actual[:, 2], 0.002, atol=1e-7)
 

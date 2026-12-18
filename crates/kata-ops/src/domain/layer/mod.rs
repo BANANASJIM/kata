@@ -12,7 +12,7 @@ pub const BIND: OpSpec = op(
     "Bind a UV strip along landmark curves or bind an existing mesh to a driver surface. Keeps material and layer. \
      Replaces skin by default, morphs and expression binds on path. Rebuilds from the saved recipe when its driver changes",
     &[CHARACTER, PATH, param("layer",
-        "JSON object (file in CLI): {driver: PATH, rows: [{curve: landmark chain prefix, offsets: [[x,y,z],...], v}], \
+        "JSON object: {driver: PATH, rows: [{curve: landmark chain prefix, offsets: [[x,y,z],...], v}], \
          responses: {expression: [[dx,dy,dz],...]}}. At least two rows, one offset per mark or one for all. \
          Omit rows to bind the existing part by nearest triangle (optional region), or give anchors [{face,barycentric}] \
          and offsets per vertex. On a garment driver, seam: {id, at, origin} follows a seam (first side) or interface, \
@@ -43,4 +43,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             .reads(|step| crate::recipe::replay::named(step, "/layer/driver")),
     ],
     ops: &[crate::Op::new(BIND, run_bind)],
+    data: &[],
 };

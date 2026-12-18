@@ -1,7 +1,5 @@
 """Edit an articulated body at rest, independent of any specific model."""
 
-import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -160,21 +158,6 @@ def test_owner_replacement_and_part_reassignment(tmp_path: Path) -> None:
     revised = kata.revise(back, group["driver"], group["step"], changes)
     np.testing.assert_array_equal(revised.part("tile").positions, ch.part("tile").positions)
     np.testing.assert_allclose(revised.part("tab").positions, 2 * ch.part("tab").positions - np.array([0, 1, 0]))
-
-
-def test_cli_frames_and_exact_preview(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    ch = parts()
-    src, out = tmp_path / "objects.kata", tmp_path / "posed.kata"
-    ch.save(src)
-    settings = (f"--joints={json.dumps(CHAIN)}", '--transforms={"base":{"move":[0,0,1]}}')
-    info = cli_json("joint", "frames", src, *settings)
-    command = ("joint", "pose", src, out, *settings, '--objects={"link":["tile"]}')
-    preview = cli_json(*command, "--dry_run=exact")
-    assert preview["solution"] == info["solution"]
-    assert not out.exists()
-    report = cli_json(*command)
-    assert report["solution"] == preview["solution"]
-    np.testing.assert_array_equal(kata.load(out)[0].part("tile").positions[:, 2], np.ones(4))
 
 
 def test_weights_added_outside_the_geometry_recipe_survive_replay(tmp_path: Path) -> None:

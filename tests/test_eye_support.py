@@ -232,7 +232,7 @@ def test_requests_that_cannot_build_name_what_to_give() -> None:
 
 
 def test_presets_are_data_the_caller_passes() -> None:
-    presets = kata.eye_presets()
+    presets = kata.data("eye_presets")
     assert {"eyes/start", "eyes/moving"} <= set(presets)
     for preset in presets.values():
         assert preset["description"]
@@ -253,15 +253,17 @@ def test_parts_that_show_through_the_closed_lids_are_reported(forward: float) ->
 
 def test_a_preset_or_a_whole_design_takes_the_rig_off_its_support_parts() -> None:
     c, _, _ = rigged_balls()
-    moving = kata.eye_rig(c, design=kata.eye_presets()["eyes/moving"]["design"])
+    moving = kata.eye_rig(c, design=kata.data("eye_presets")["eyes/moving"]["design"])
     assert moving.receipt["design"]["support"] is None
     assert moving.receipt["design"]["anatomy"] is None
-    start = kata.eye_presets()["eyes/start"]["design"]
+    start = kata.data("eye_presets")["eyes/start"]["design"]
     fixed = kata.eye_rig(c, design=start)
     assert fixed.receipt["design"]["support"] is None
     assert fixed.receipt["design"]["anatomy"] == start["anatomy"]
     fit = kata.eye_fit(
-        [(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior=kata.eye_presets()["eyes/moving"]["design"]
+        [(0, 0), (50, -20), (100, 0)],
+        [(0, 0), (50, 20), (100, 0)],
+        prior=kata.data("eye_presets")["eyes/moving"]["design"],
     )["design"]
     assert kata.eye_rig(c, design=fit).receipt["design"]["support"] is None
     back = kata.eye_rig(fixed.value, design={"support": BALLS})

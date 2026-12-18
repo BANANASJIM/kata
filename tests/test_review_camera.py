@@ -106,7 +106,7 @@ def test_a_picture_has_every_channel_by_name(head: kata.Character) -> None:
 @pytest.mark.parametrize("name", DRAWS)
 def test_a_picture_takes_an_agents_program_as_render_does(head: kata.Character, name: str) -> None:
     draw = DRAWS[name]
-    mine = kata.default_shading()["programs"]["flat"]
+    mine = kata.data("shading")["programs"]["flat"]
     assert draw(head, mine) == draw(head, "flat") != draw(head, "hybrid")
     with pytest.raises(kata.KataError, match="missing field `source`"):
         draw(head, {"manifest": mine["manifest"]})

@@ -94,7 +94,7 @@ def test_face_chart_shades_evenly_as_the_light_turns(tmp_path: Path) -> None:
     assert loaded.images == edited.images
     assert "TEXCOORD_1" in loaded.part("panel").attributes
     np.testing.assert_array_equal(loaded.part("panel").uvs, c.part("panel").uvs)
-    rig = kata.default_recipe()["options"]["lighting"]["character"]
+    rig = kata.data("render")["options"]["lighting"]["character"]
 
     def shadow(yaw: float, pitch: float) -> float:
         rig["lights"][0]["direction"] = {"yaw": yaw, "pitch": pitch}

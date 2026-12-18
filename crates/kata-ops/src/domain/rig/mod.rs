@@ -18,7 +18,7 @@ pub const RIG_REFIT: OpSpec = op(
             "anchors",
             "bone or joint to Point, with mapping taking precedence. Use {landmark: [part, name]}, \
             {region: [part, name]}, {joint: name}, {point: [x, y, z]} or {mix: [[Point, weight], ...]} summing to 1. \
-            JSON file in the CLI. On replay, literal points follow the input joint frame",
+            On replay, literal points follow the input joint frame",
         )
         .of(Ty::Map(&Ty::Object("Point")))
         .unit("m"),
@@ -45,10 +45,7 @@ pub const PRUNE_JOINTS: OpSpec = op(
      ancestor; kept joints are reparented to their nearest kept ancestor; rigid attachments follow their joint's \
      weights (one whose joint has no destination keeps its name). Pruning every joint leaves \
      no skeleton. The receipt's moves maps each removed joint to the joint that took its weights, or None",
-    &[
-        CHARACTER,
-        param("keep", "joint names to keep; in the CLI, a JSON file holding the list").of(Ty::List(&Ty::Str)),
-    ],
+    &[CHARACTER, param("keep", "joint names to keep").of(Ty::List(&Ty::Str))],
     &[],
 )
 .footprint(Footprint {
@@ -77,10 +74,7 @@ pub const PRUNE_JOINTS: OpSpec = op(
 pub const RENAME_JOINTS: OpSpec = op(
     "rename_joints",
     "Return a new character with joints renamed; joints left out keep their names; rigid attachments follow",
-    &[
-        CHARACTER,
-        param("names", "{old name: new name}, a JSON file in the CLI").of(Ty::Map(&Ty::Str)),
-    ],
+    &[CHARACTER, param("names", "{old name: new name}").of(Ty::Map(&Ty::Str))],
     &[],
 )
 .footprint(Footprint {
@@ -99,14 +93,10 @@ pub const RETARGET: OpSpec = op(
      joint, or None",
     &[
         CHARACTER,
-        param(
-            "skeleton",
-            "the target skeleton; in the CLI, a GLB whose skeleton it is",
-        )
-        .of(Ty::Value("Skeleton")),
+        param("skeleton", "the target skeleton").of(Ty::Value("Skeleton")),
         param(
             "joints",
-            "{source joint: target joint}, a JSON file in the CLI; None maps joints with equal names",
+            "{source joint: target joint}; None maps joints with equal names",
         )
         .of(Ty::Map(&Ty::Str))
         .optional(),
@@ -169,7 +159,7 @@ pub const APPEND: OpSpec = op(
         param("parent", "joint name, or None for new roots").of(Ty::Union(&[Ty::Str, Ty::Nothing])),
         param(
             "chains",
-            "list of chains of [name, [x,y,z]] in bind space, a JSON file in the CLI. On replay, points follow the parent bind frame",
+            "list of chains of [name, [x,y,z]] in bind space. On replay, points follow the parent bind frame",
         )
         .of(Ty::List(&Ty::List(&Ty::Tuple(&[
             Ty::Str,
@@ -338,4 +328,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(RENAME_JOINTS, run_rename),
         crate::Op::new(RETARGET, run_retarget),
     ],
+    data: &[],
 };

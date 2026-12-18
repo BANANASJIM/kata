@@ -17,7 +17,7 @@ pub const BIND: OpSpec = op(
     "Bake a part's semantic expression profile to named morph targets. Keep original targets, replace the binding on \
      this part per authored control and flatten optional mixes. Deform edits solve the curves again",
     &[CHARACTER,PATH,param("profile",
-        "JSON object (file in CLI) {iterations, controls: {expression: {curves: {chain: {toward, amount, nearest, offsets}}, \
+        "JSON object {iterations, controls: {expression: {curves: {chain: {toward, amount, nearest, offsets}}, \
          regions: {region: {move, scale}}, basis: {native morph: weight}, min_area_ratio, offsets}}, \
          mixes: {expression: {control: weight}}}. Curve offsets are \
          linearly interpolated by mark index, toward blends to another chain. Scale is additive about the region mean. \
@@ -38,13 +38,10 @@ pub const CHECK: OpSpec = op(
      combined expressions by name",
     &[
         CHARACTER,
-        param(
-            "expressions",
-            "{name: {mapped expression or morph: weight}}, JSON file in CLI",
-        )
-        .of(Ty::Map(&Ty::Map(&Ty::Float)))
-        .unit("expression or morph weight")
-        .optional(),
+        param("expressions", "{name: {mapped expression or morph: weight}}")
+            .of(Ty::Map(&Ty::Map(&Ty::Float)))
+            .unit("expression or morph weight")
+            .optional(),
     ],
     &[],
 )
@@ -138,4 +135,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::recipe::expression::run,
     )],
     ops: &[crate::Op::new(BIND, run_bind), crate::Op::new(CHECK, run_check)],
+    data: &[],
 };

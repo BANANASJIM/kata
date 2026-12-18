@@ -2,7 +2,7 @@
 
 **The goal is a character that looks good.** Judge the finished model by what you see. Every tool, method and measurement serves that goal.
 
-Kata is an agent-native toolkit for game-quality anime characters. Its user is an agent. Read `README.md` for the API. Design docs live in a separate private docs repo.
+Kata is an agent-native toolkit for game-quality anime characters. Its user is an agent. Start with `README.md`; `kata.spec()` and `kata.data()` give the API and the bundled data. Design docs live in a separate private docs repo.
 
 ## Start from intent
 
@@ -35,7 +35,7 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 
 ## Layout and layering
 
-- Dependencies point down only: `kata-model` → `kata-kernel`/`kata-lib`/`kata-view` → domain crates → `kata-ops` → `kata-py`/`kata-cli`.
+- Dependencies point down only: `kata-model` → `kata-kernel`/`kata-lib`/`kata-view` → domain crates → `kata-ops` → `kata-py`.
 - **An op lives in its domain**: `crates/kata-ops/src/domain/<name>/`, as a `run_*` handler beside the domain's `DOMAIN` list (`crate::Op::new(SPEC, run_x)`). `core/` holds only what several domains share.
 - **A domain never references another domain.** Move shared pieces down into `core/` or a lower crate.
 - **Python functions are generated from op contracts.** Don't hand-write kata-py wrappers. Don't build a parallel Python API outside the contract. Before adding a capability, ask whether an agent can do it well with a script and ordinary libraries. If so, leave it to the agent. Otherwise a reusable capability becomes an op. Design defaults become data or examples.

@@ -1,6 +1,4 @@
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -159,14 +157,10 @@ def test_driver_refreshes_bound_ink_and_expression_and_removes_cleanly() -> None
     same(kata.sculpt(edit, DRIVER, "lid", remove=True), bound)
 
 
-def test_sculpt_cli_and_structural_errors(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_sculpt_layers_and_structural_errors() -> None:
     ch = patch()
-    ch.save(tmp_path / "ch.glb")
-    flags = ["--path=body.skin", '--selection={"region":"near"}']
-    weights = cli_json("sculpt", "select", "ch.glb", *flags, cwd=tmp_path)
-    np.testing.assert_array_equal(weights, kata.soft_select(ch, SKIN, {"region": "near"}))
-    cli_json("sculpt", "edit", "ch.glb", "out.glb", *flags, "--name=stay", "--brush=pin", cwd=tmp_path)
-    [layer] = cli_json("sculpt", "layers", "out.glb", flags[0], cwd=tmp_path)
+    pinned = kata.sculpt(ch, SKIN, "stay", "pin", {"region": "near"})
+    [layer] = kata.sculpt_layers(pinned, SKIN)
     assert (layer["brush"], layer["vertices"]) == ("pin", 5)
     with pytest.raises(kata.KataError, match="no layer"):
         kata.sculpt(ch, SKIN, "unknown", enabled=False)

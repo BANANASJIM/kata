@@ -1,6 +1,4 @@
-import os
-import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +6,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import PNG_MAGIC, crossed, crossings, data
+from tests.helpers import PNG_MAGIC, crossed, crossings
 
 CHANNELS = {
     "color": (4, np.uint8),
@@ -92,54 +90,6 @@ def test_project_maps_world_points_to_the_pixels_that_show_them(sample_glb: Path
     x, y, depth = render.project([center])[0]
     assert render.channels["id"][int(y), int(x), 0] >= 0
     assert abs(render.channels["depth"][int(y), int(x)] - depth) < 1e-2
-
-
-def test_cli_writes_a_png_and_reports_pixels_per_part(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    out = tmp_path / "id.png"
-    summary = cli_json(
-        "view",
-        "render",
-        sample_glb,
-        out,
-        "--camera=[90, 0]",
-        "--channel=id",
-        "--size=[32,32]",
-        "--lighting=character",
-    )
-    assert out.read_bytes().startswith(PNG_MAGIC)
-    assert summary["size"] == [32, 32]
-    assert (summary["lighting"]["name"], summary["lighting"]["lights"][0]["frame"]) == ("character", "head")
-    assert {part["path"] for part in summary["parts"]} == {"body", "hair.bangs", "hair.tail"}
-    assert summary["adapter"]["kind"] != "Cpu"
-    header = out.read_bytes()
-    assert (header[24], header[25]) == (16, 6)
-
-
-@pytest.mark.local_resource
-def test_perlica_front_closeup_and_a_framed_finding(tmp_path: Path) -> None:
-    character, _ = kata.load(os.environ["KATA_PERLICA_GLB"])
-    mapping = data("perlica-mapping")
-    (_, path, _), hits = max(crossings(character).items(), key=lambda item: len(item[1]))
-    at = kata.evaluate(character)[path][character.part(path).indices[hits[:, 0]]].reshape(-1, 3)
-    reach = max(2 * float(np.ptp(at, axis=0).max()), 0.03)
-    shots = {
-        "front": {},
-        "face": {"camera": kata.frame(character, bone="head", fov=30, mapping=mapping), "mapping": mapping},
-        "crossing": {"camera": kata.frame(character, [30, 15], at=at.mean(0), radius=reach)},
-    }
-    kata.render(character, size=(16, 16))
-    for name, shot in shots.items():
-        start = time.perf_counter()
-        render = kata.render(character, **shot)
-        seconds = time.perf_counter() - start
-        (tmp_path / f"{name}.png").write_bytes(render.png("color"))
-        hit = int((render.channels["id"][..., 0] >= 0).sum())
-        top = sorted(render.summary["parts"], key=lambda part: -part["pixels"])[:2]
-        print(name, f"{seconds * 1000:.0f}ms", hit, "px", render.summary["adapter"]["name"], top)  # noqa: T201
-        assert hit > 0
-    print(render.summary["losses"])  # noqa: T201
 
 
 def test_clay_hide_and_highlight_show_in_the_summary_and_the_pixels(sample_glb: Path) -> None:

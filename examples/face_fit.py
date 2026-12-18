@@ -89,7 +89,7 @@ def controls(ch: kata.Character) -> Record:
     scale = report["scale"]
     e = scale["e"]
     origin = np.array(scale["origin"])
-    result = kata.deform_controls()
+    result = kata.data("deform_controls")
 
     def term(at: Points, shape: list[float], **delta: Any) -> Record:  # noqa: ANN401
         return {"at": {"point": at.tolist()}, "extent": e, "shape": shape, "falloff": [0.32, 1], **delta}

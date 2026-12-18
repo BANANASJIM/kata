@@ -19,7 +19,7 @@ pub const RECIPE: OpSpec = op(
       rest sculpts), expression_bind, layer_bind, materials and planar paint. Omitted sections do nothing. \
       Shape edits are relative to the input base. Inspect steps for subreceipts. See examples/features",
     &[CHARACTER, param("recipe",
-        "JSON object (file in CLI). Optional controls and field as in deform. Other sections key by part path: \
+        "JSON object. Optional controls and field as in deform. Other sections key by part path: \
           sculpts {path: {iterations, target: one expression_bind control}}, expressions {path: profile}, \
           layers {path: layer}, materials {path: material}, paint {path: {size: [w,h], base: RGBA, strokes: \
           [{name, curves: [landmark prefixes], points: [[t,dy,radius],...], color: RGBA, feather: 0, chord: false}], \
@@ -28,7 +28,7 @@ pub const RECIPE: OpSpec = op(
           Irises precede strokes. t runs from first to last mark in X, or is an X offset on a single mark. \
           Chord follows just the endpoints. Paint keeps the material unless given, otherwise uses core defaults. \
           Iris radii multiply region half extents. Pupil, rim and glints use iris radii. Power 1 diamond, 2 ellipse")
-        .of(Ty::Object("FeatureRecipe")).unit("m, px, sRGB bytes, ratios, deform_controls units")],
+        .of(Ty::Object("FeatureRecipe")).unit("m, px, sRGB bytes, ratios, data('deform_controls') units")],
     &["<covered parts>/*", "skeleton/*", "<path>/*", "mapping/expressions", "<dependent layers>/*", "materials/*", "images/*"],
 ).returns(EDIT_TY).errors(&["invalid_input","unknown_part","unknown_name","bundled_data"])
 .examples(&["edit = kata.feature_recipe(character, {'controls': {'eye_tilt': 3, 'mouth_width': -0.1}})\nprint(edit.receipt['steps'])"]);

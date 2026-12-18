@@ -28,7 +28,7 @@ pub const MAPPING: Param = param(
     "mapping",
     concat!(
         mapping_shape!(),
-        ", names as default_standard() gives them; a JSON file for the CLI; None is the character's own mapping"
+        ", names as data('standard') gives them; None is the character's own mapping"
     ),
 )
 .of(Ty::Object("Mapping"));
@@ -44,7 +44,7 @@ pub const CAMERA_TY: Ty = Ty::Union(&[
 /// How to draw, for an op that shows colour.
 pub const RECIPE: Param = param(
     "recipe",
-    "how to draw, as for render; None is default_recipe()[\"recipe\"]",
+    "how to draw, as for render; None is data('render')[\"recipe\"]",
 )
 .of(Ty::Object("Recipe"))
 .unit("as for render")

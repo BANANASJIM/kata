@@ -1,8 +1,6 @@
 import json
 from base64 import b64encode
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 from urllib.parse import quote
 
 import kata
@@ -86,9 +84,10 @@ def test_load_names_what_it_cannot_read_and_keeps_the_rest(tmp_path: Path) -> No
     assert kata.load(file)[0].materials["m2"]["normalTexture"]["image"] == "i2"
 
 
-def test_convert_embeds_the_images(cli_json: Callable[..., Any], tmp_path: Path) -> None:
+def test_saving_embeds_the_images(tmp_path: Path) -> None:
     (tmp_path / "ok.png").write_bytes(PNG)
     out = tmp_path / "out.glb"
-    report = cli_json("model", "convert", scene(tmp_path, ["ok.png", "missing.png"]), out)
-    assert any("missing.png" in note for note in report["losses"])
+    character, report = kata.load(scene(tmp_path, ["ok.png", "missing.png"]))
+    assert any("missing.png" in note for note in report.losses)
+    character.save(out)
     assert kata.load(out)[0].images == {"i0": ("image/png", PNG)}

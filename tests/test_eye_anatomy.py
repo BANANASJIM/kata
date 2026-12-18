@@ -43,7 +43,7 @@ def test_new_eyes_share_the_example_geometry_and_keep_unpainted_layers() -> None
 
 
 def test_a_fit_on_the_moving_white_preset_keeps_it_through_saving(tmp_path: Path) -> None:
-    moving = kata.eye_presets()["eyes/moving"]["design"]
+    moving = kata.data("eye_presets")["eyes/moving"]["design"]
     fit = kata.eye_fit([(0, 0), (50, -20), (100, 0)], [(0, 0), (50, 20), (100, 0)], prior=moving)
     design = fit["design"]
     assert design["anatomy"] is None

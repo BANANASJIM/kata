@@ -1,7 +1,4 @@
-import json
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -15,14 +12,13 @@ MAPPING = {
 }
 
 
-def test_bundled_poses_resolve_through_the_mapping(sample_glb: Path, cli_json: Callable[..., Any]) -> None:
+def test_bundled_poses_resolve_through_the_mapping(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
-    assert cli_json("check", "poses") == kata.default_poses()
     assert [pose["name"] for pose in resolved(character)] == ["rest"]
     mapped = resolved(character, MAPPING)
     names = ["rest", "head_turn_left", "head_turn_right", "head_down", "head_up", "eye.blink"]
     assert [pose["name"] for pose in mapped] == names
-    for pose in kata.default_poses()["poses"]:
+    for pose in kata.data("poses")["poses"]:
         if pose in mapped:
             kata.pose(character, pose, MAPPING)
         else:
@@ -79,19 +75,6 @@ def test_kernel_and_intersection_are_callable_directly(sample_glb: Path) -> None
         kata.pose(character, {"name": "x", "joints": {"tail": {"axis": [1, 0, 0], "degrees": 3}}})
 
 
-def test_cli_model_pose_writes_the_posed_character(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    (tmp_path / "nod.json").write_text(
-        json.dumps({"name": "nod", "joints": {"spine": {"axis": [1, 0, 0], "degrees": 30}}})
-    )
-    done = cli_json("model", "pose", sample_glb, "posed.glb", "--pose=nod.json", cwd=tmp_path)
-    assert done["diff"]["changed"] == ["skeleton/rotations"]
-    posed, _ = kata.load(tmp_path / "posed.glb")
-    expected = kata.pose(kata.load(sample_glb)[0], json.loads((tmp_path / "nod.json").read_text()))
-    assert kata.diff(expected, posed).changed == []
-
-
 def test_intersecting_faces_checks_one_mesh_and_tells_touching_from_crossing() -> None:
     flat = [[-1, 0, -1], [1, 0, -1], [0, 0, 1]]
     faces = [[0, 1, 2], [3, 4, 5]]
@@ -107,7 +90,7 @@ def test_intersecting_faces_checks_one_mesh_and_tells_touching_from_crossing() -
 
 def test_pose_takes_the_pose_set_shape_through_a_mapping(sample_glb: Path) -> None:
     character, _ = kata.load(sample_glb)
-    bundled = {pose["name"]: pose for pose in kata.default_poses()["poses"]}
+    bundled = {pose["name"]: pose for pose in kata.data("poses")["poses"]}
     by_bone = kata.pose(character, bundled["head_down"], MAPPING)
     turn = bundled["head_down"]["bones"]
     by_joint = kata.pose(character, {"name": "nod", "joints": {"head": turn["head"], "spine": turn["neck"]}})
@@ -134,16 +117,3 @@ def test_bake_rest_pose_keeps_the_look_and_makes_it_the_rest(sample_glb: Path) -
         ),
         "skeleton/inverse_binds",
     ]
-
-
-def test_cli_model_pose_and_bake_rest_take_a_mapping(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    pose = next(p for p in kata.default_poses()["poses"] if p["name"] == "head_down")
-    (tmp_path / "pose.json").write_text(json.dumps(pose))
-    (tmp_path / "mapping.json").write_text(json.dumps(MAPPING))
-    character, _ = kata.load(sample_glb)
-    for verb, op in [("pose", kata.pose), ("bake-rest", kata.bake_rest_pose)]:
-        cli_json("model", verb, sample_glb, "out.glb", "--pose=pose.json", "--mapping=mapping.json", cwd=tmp_path)
-        written, _ = kata.load(tmp_path / "out.glb")
-        assert kata.diff(op(character, pose, MAPPING), written).changed == []

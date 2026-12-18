@@ -1,8 +1,5 @@
 import json
 import os
-import subprocess
-from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +10,8 @@ import kata
 from tests.helpers import REST, VRM_FILES, crossings, drifts
 from tests.synthetic import eye_design, face
 
-RIG: dict[str, Any] = kata.face_rig()
-SET: dict[str, Any] = kata.deform_controls()
+RIG: dict[str, Any] = kata.data("face_rig")
+SET: dict[str, Any] = kata.data("deform_controls")
 CONTROLS = {name: c for name, c in SET["controls"].items() if RIG["part"] in json.dumps(c["terms"])}
 EYES = ["eye.L", "eye.R"]
 MATURE = sorted(Path(os.environ["KATA_MATURE_DIR"]).glob("*.glb")) if "KATA_MATURE_DIR" in os.environ else []
@@ -50,7 +47,7 @@ def assert_clean(character: kata.Character, edits: dict[str, float]) -> None:
 
 
 def test_the_face_rig_reads_standard_names() -> None:
-    standard = kata.default_standard()
+    standard = kata.data("standard")
     controls = {name for group in standard["expressions"]["controls"].values() for name in group}
     assert RIG["part"] in standard["parts"]
     assert set(RIG["expressions"]) - {"neutral"} <= controls
@@ -224,72 +221,6 @@ def test_a_bare_head_lists_the_expressions_and_irises_it_lacks() -> None:
 def test_a_rig_with_an_unknown_setting_names_it(base: kata.Character) -> None:
     with pytest.raises(kata.KataError, match="unknown field `occlusion`"):
         kata.face_measure(base, rig=RIG | {"occlusion": 0.001})
-
-
-def test_cli_edits_and_measures_the_face(
-    base: kata.Character,
-    tmp_path: Path,
-    cli: Callable[..., subprocess.CompletedProcess[str]],
-    cli_json: Callable[..., Any],
-) -> None:
-    base.save(tmp_path / "base.glb")
-    (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
-    run = partial(cli_json, cwd=tmp_path)
-
-    receipt = run("deform", "run", "base.glb", "out.glb", "--controls=edits.json")
-    assert receipt["undeclared_measures"] == []
-    assert run("face", "measure", "out.glb")["unclosed"] == []
-    assert run("face", "rig")["features"].keys() == RIG["features"].keys()
-    assert cli("face", "measure", cwd=tmp_path).returncode == 2
-
-
-def test_cli_pipes_chain_verbs_like_files(base: kata.Character, tmp_path: Path, binary: Path) -> None:
-    base.save(tmp_path / "base.glb")
-    (tmp_path / "edits.json").write_text(json.dumps({"eye_tilt": 4}))
-    (tmp_path / "pose.json").write_text(json.dumps({"name": "look", "bones": {EYES[0]: LOOKS[0]}}))
-    steps = [
-        ["model", "pose", "base.glb", "-", "--pose=pose.json"],
-        ["deform", "run", "-", "-", "--controls=edits.json"],
-        ["parts", "list", "-"],
-    ]
-
-    def call(*args: str) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.run([binary, *args], capture_output=True, check=False, cwd=tmp_path)  # noqa: S603
-
-    def piped(count: int) -> tuple[bytes, list[bytes], int]:
-        procs: list[subprocess.Popen[bytes]] = []
-        for step in steps[:count]:
-            stdin = procs[-1].stdout if procs else None
-            procs.append(
-                subprocess.Popen(  # noqa: S603
-                    [binary, *step], stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=tmp_path
-                )
-            )
-        for upstream in procs[:-1]:
-            if upstream.stdout:
-                upstream.stdout.close()
-        out, last = procs[-1].communicate()
-        errors = [p.stderr.read() if p.stderr else b"" for p in procs[:-1]] + [last]
-        return out, errors, procs[-1].returncode
-
-    posed = call("model", "pose", "base.glb", "posed.glb", "--pose=pose.json")
-    edited = call("deform", "run", "posed.glb", "edited.glb", "--controls=edits.json")
-    listed = call("parts", "list", "edited.glb")
-    glb, errors, _ = piped(2)
-    assert glb == (tmp_path / "edited.glb").read_bytes()
-    reports = [
-        json.loads(line)["report"] for error in errors for line in error.splitlines() if line.startswith(b'{"report"')
-    ]
-    assert reports == [json.loads(posed.stdout), json.loads(edited.stdout)]
-    report, _, code = piped(3)
-    assert (report, code) == (listed.stdout, 0)
-    terminal_master, terminal = os.openpty()
-    refused = subprocess.run(  # noqa: S603
-        [binary, *steps[0]], stdout=terminal, stderr=subprocess.PIPE, check=False, cwd=tmp_path
-    )
-    os.close(terminal_master)
-    os.close(terminal)
-    assert (refused.returncode, json.loads(refused.stderr)["code"]) == (2, "usage")
 
 
 @pytest.mark.local_resource

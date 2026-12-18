@@ -1,7 +1,5 @@
 import json
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -58,8 +56,3 @@ def test_resources_names_the_kinds_on_a_typo(index: Path) -> None:
     with pytest.raises(kata.KataError) as error:
         kata.resources("bas", index=index)
     assert error.value.code == "unknown_name"
-
-
-def test_cli_resources_matches_python(index: Path, cli_json: Callable[..., Any]) -> None:
-    listed = cli_json("resources", "--kind=component_library", f"--index={index}")
-    assert listed == kata.resources("component_library", index=index)

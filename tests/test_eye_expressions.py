@@ -72,7 +72,7 @@ def test_brows_and_standard_mixes_survive_head_edit_and_reload(tmp_path: Path, *
                 assert sign * delta[index][0, 1] > 0
                 np.testing.assert_allclose(pose["eye.lid"], neutral["eye.lid"], atol=1e-7)
         for key in ("happy", "surprised", "sad", "angry", "relaxed"):
-            recipe = kata.default_standard()["expressions"]["compounds"][key]
+            recipe = kata.data("standard")["expressions"]["compounds"][key]
             mix = {k: v for k, v in recipe.items() if k.startswith(("eye.", "brow."))}
             explicit = posed(head, **mix)
             face = posed(head, **{key: 1})

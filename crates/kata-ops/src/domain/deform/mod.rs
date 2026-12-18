@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use kata_model::{EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param, Ty};
+use kata_model::{EDIT_TY, Footprint, Mapping, OpSpec, POINTS_TY, Param, Ty};
 
 use crate::Error;
 use crate::reshape::record;
@@ -12,7 +12,7 @@ use crate::spec::{CHARACTER, MAPPING, PATH, param};
 const FIELD: Param = param(
     "field",
     "{terms: [TERM], parts: [PATH] (None: every part), joints: [JOINT] (None: every joint), rigid: [{joint, parts}] \
-     (omitted uses rigid attachments grouped by joint), changes: [intended measures]}, a JSON file in the CLI. TERM \
+     (omitted uses rigid attachments grouped by joint), changes: [intended measures]}. TERM \
      is {at: POINT, frame: world | {joint: JOINT} | {along: {from: POINT, to: POINT, up}} | {axes: [x, y, z]}, \
      space: a frame for the motion (None: frame), extent: meters | [POINT, POINT], shape: [x, y, z] (multiplies \
      extent per frame axis), falloff: [full, none] in reaches, pivot: [x, y, z] in space from at, move: [x, y, z] \
@@ -32,12 +32,12 @@ const FIELD: Param = param(
 .optional();
 const CONTROLS: Param = param(
     "controls",
-    "{control: value} from the control set (deform_controls), a JSON file in the CLI; each adds its terms times the \
+    "{control: value} from the control set (data('deform_controls')); each adds its terms times the \
      value to the field, lets its joints move (all when one of them names none; a field's joints decide when \
      given) and declares its changes; values outside the typical range are hinted",
 )
 .of(Ty::Map(&Ty::Float))
-.unit("per control, as deform_controls lists")
+.unit("per control, as data('deform_controls') lists")
 .optional();
 
 pub const DEFORM: OpSpec = OpSpec::new(
@@ -63,7 +63,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
         CONTROLS,
         param(
             "displacements",
-            "{path: (N, 3)} meters per vertex, a JSON file in the CLI; applied after the field",
+            "{path: (N, 3)} meters per vertex; applied after the field",
         )
         .of(Ty::Map(&POINTS_TY))
         .unit("m")
@@ -102,8 +102,8 @@ pub const DEFORM: OpSpec = OpSpec::new(
          retain the original rest transform",
         "hair and garments in parts follow by the same field; for large edits leave them out and bind them to the \
          surface with layer_bind first, then clearance and transfer_weights. layer_bind drops a part's own morphs and \
-         keeps its offsets in model space, so on a large turn carry the offsets with the surface as the README shows. \
-         Bind again after clearance",
+         keeps its offsets in model space, so on a large turn carry them in each face's frame (closest_points \
+         gives face and barycentric). Bind again after clearance",
         "displacements move only their parts: joints, rigid groups and attached parts are not carried and are listed \
          under transport",
     ],
@@ -124,9 +124,7 @@ pub const DISPLACE: OpSpec = crate::spec::op(
      deform would move them; None applies every term",
     &[
         CHARACTER,
-        param("points", "points (N, 3), a JSON file in the CLI")
-            .of(POINTS_TY)
-            .unit("m"),
+        param("points", "points (N, 3)").of(POINTS_TY).unit("m"),
         FIELD,
         CONTROLS,
         PATH.optional(),
@@ -137,19 +135,6 @@ pub const DISPLACE: OpSpec = crate::spec::op(
 )
 .returns(POINTS_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"]);
-
-pub const CONTROL_SET: OpSpec = crate::spec::op(
-    "deform_controls",
-    "The bundled control set, body and face: controls (help, unit, typical range, terms per unit, the joints each may \
-     move with its skin (None: any), the measures each changes), measures (span between two points, height of a point, tilt in degrees of the line from one point to \
-     another, width of a part or region in a band at a point), gap for unclosed, tolerance for measures and joint \
-     motion, folds for telling collapsed and already squashed triangles. Face controls anchor on the standard landmarks annotate finds \
-     (eye corners and lid chains, mouth corners and lip chains, nose tip) and on brow regions",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
 
 /// The field, controls, control set and mapping deform and `deform_displace` share.
 struct Shared {
@@ -229,6 +214,15 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ops: &[
         crate::Op::new(DEFORM, run_deform).recovery(record::recover),
         crate::Op::new(DISPLACE, run_displace),
-        crate::Op::new(CONTROL_SET, |_| Ok(crate::Out::Json(SET.to_owned()))),
     ],
+    data: &[crate::Data {
+        name: "deform_controls",
+        summary: "The control set, body and face: controls (help, unit, typical range, terms per unit, the joints each \
+                  may move with its skin (None: any), the measures each changes), measures (span between two points, \
+                  height of a point, tilt in degrees of the line from one point to another, width of a part or region \
+                  in a band at a point), gap for unclosed, tolerance for measures and joint motion, folds for telling \
+                  collapsed and already squashed triangles. Face controls anchor on the standard landmarks annotate \
+                  finds (eye corners and lid chains, mouth corners and lip chains, nose tip) and on brow regions",
+        read: || Ok(crate::Out::Json(SET.to_owned())),
+    }],
 };

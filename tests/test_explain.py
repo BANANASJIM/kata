@@ -1,6 +1,4 @@
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -286,29 +284,6 @@ def test_eye_layers_and_local_controls() -> None:
     edit = kata.deform(ch, controls=up["controls"])
     _, report = kata.preview(r, edit)
     assert report["inside"]["ownership_changed"] > 0
-
-
-def test_cli_explain_and_compare(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    ch = patch()
-    ch.save(tmp_path / "before.glb")
-    other = ch.without_part("front")
-    other.save(tmp_path / "after.glb")
-    result = cli_json(
-        "view",
-        "render",
-        "before.glb",
-        "preview.png",
-        "--size=[64,64]",
-        "--pixels=[[32,32]]",
-        "--behind=1",
-        "--compare=after.glb",
-        cwd=tmp_path,
-    )
-    r = kata.render(ch, [0, 0], size=(64, 64))
-    assert result["explain"] == kata.explain(r, [(32, 32)], behind=1)
-    after, report = kata.preview(r, other)
-    assert result["preview"] == report
-    assert after.png("color") == (tmp_path / "preview.png").read_bytes()
 
 
 def test_inverted_panel_and_active_fold_keep_material_coordinates() -> None:

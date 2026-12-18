@@ -284,4 +284,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(motion::GARMENT_MOTION, motion::run_garment_motion),
         crate::Op::new(motion::CLOTH_MOTION, motion::run_cloth_motion),
     ],
+    data: &[],
 };

@@ -4,6 +4,7 @@ pub mod assets;
 pub mod character;
 pub mod connections;
 pub mod contact;
+pub mod data;
 pub mod diff;
 pub mod error;
 pub mod export;
@@ -26,11 +27,11 @@ pub mod validate;
 pub mod view;
 
 use character::{
-    LOAD, MAPPING_OP, PART, PART_PATH, PARTS, SAVE, SKELETON, SOURCES, WITH_IMAGE, WITH_MAPPING, WITH_MATERIAL,
-    WITH_PART, WITH_RELATIONS, WITH_SKELETON, WITHOUT_IMAGE, WITHOUT_MATERIAL, WITHOUT_PART,
+    LOAD, MAPPING_OP, PART, PARTS, SAVE, SKELETON, WITH_IMAGE, WITH_MAPPING, WITH_MATERIAL, WITH_PART, WITH_RELATIONS,
+    WITH_SKELETON, WITHOUT_IMAGE, WITHOUT_MATERIAL, WITHOUT_PART,
 };
-use op::{Domain, Op, Out};
-use pose::{BAKE_REST_POSE, DEFAULT_POSES, EVALUATE, POSE_OP, WORLD_MATRICES};
+use op::{Domain, Op};
+use pose::{BAKE_REST_POSE, EVALUATE, POSE_OP, WORLD_MATRICES};
 use recipe::replay::articulation::motion;
 
 pub const CORE: Domain = Domain {
@@ -46,6 +47,7 @@ pub const CORE: Domain = Domain {
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
+        Op::new(data::DATA, data::run),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::contract(note::NOTE),
@@ -58,25 +60,20 @@ pub const CORE: Domain = Domain {
         Op::contract(WITHOUT_PART),
         Op::contract(MAPPING_OP),
         Op::contract(WITH_MAPPING),
-        Op::new(annotate::DEFAULT_STANDARD, |_| {
-            Ok(Out::Json(crate::STANDARD.to_owned()))
-        }),
         Op::new(annotate::ANNOTATE, annotate::run_annotate),
-        Op::new(SOURCES, |_| Ok(Out::json(&character::sources()))),
         Op::contract(WITH_SKELETON),
         Op::contract(SKELETON),
-        Op::new(PART_PATH, character::run_part_path),
         Op::contract(WITH_MATERIAL),
         Op::contract(WITHOUT_MATERIAL),
         Op::contract(WITH_IMAGE),
         Op::contract(WITHOUT_IMAGE),
         Op::new(export::EXPORT, export::run_export),
         Op::contract(WITH_RELATIONS),
-        Op::new(DEFAULT_POSES, |_| Ok(Out::Json(crate::DEFAULT_POSES.to_owned()))),
         Op::new(POSE_OP, pose::run_pose),
         Op::new(BAKE_REST_POSE, pose::run_bake_rest_pose),
         Op::new(EVALUATE, pose::run_evaluate),
         Op::new(WORLD_MATRICES, pose::run_world_matrices),
         Op::new(diff::DIFF, diff::run_diff),
     ],
+    data: data::CORE,
 };

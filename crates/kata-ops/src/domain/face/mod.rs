@@ -19,30 +19,19 @@ pub use kata_face::{Expression, Rig};
 const FACE_RIG: Param = param(
     "rig",
     "the face rig: features built from landmarks and regions of the character, the expressions to read and which \
-     must close; a JSON file in the CLI. None uses the bundled rig and skips unavailable \
+     must close. None uses the bundled rig and skips unavailable \
      features, reporting missing_features, missing_parts and missing_irises. An explicit rig is strict",
 )
 .of(Ty::Object("FaceRig"))
 .optional();
 const EXPRESSIONS: Param = param(
     "expressions",
-    "{name: {expression or morph: weight}}, a JSON file in the CLI; names resolve through the character mapping, \
+    "{name: {expression or morph: weight}}; names resolve through the character mapping, \
      then as morphs on every part that has them; None is the rig's expressions",
 )
 .of(Ty::Map(&Ty::Map(&Ty::Float)))
 .unit("expression or morph weight")
 .optional();
-pub const FACE: OpSpec = crate::spec::op(
-    "face_rig",
-    "The bundled face rig face_measure reads: its part, features (from landmark chains \
-     and regions, framed by their first mark or another feature), measured features, spans, expressions, the \
-     closures each must reach. Face shape edits are deform controls (deform_controls)",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
-
 pub const MEASURE: OpSpec = crate::spec::op(
     "face_measure",
     "Per expression, each measured feature's center, start and end (the first mark's end points, like the inner and \
@@ -134,15 +123,34 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         eyes::REPLAY,
     ],
     ops: &[
-        crate::Op::new(head::SPEC, head::run_spec),
         crate::Op::new(head::SHAPE, head::run_surface),
         crate::Op::new(eyes::FIT, eyes::run_fit),
-        crate::Op::new(eyes::PRESETS, eyes::run_presets),
         crate::Op::new(eyes::RIG, eyes::run_rig),
         crate::Op::new(eyes::GAZE, eyes::run_gaze),
         crate::Op::new(eyes::SPEC, eyes::run),
         crate::Op::new(features::RECIPE, run_recipe),
-        crate::Op::new(FACE, |_| Ok(crate::Out::Json(crate::measure::RIG.to_owned()))),
         crate::Op::new(MEASURE, run_measure),
+    ],
+    data: &[
+        crate::Data {
+            name: "head_surface",
+            summary: "The head version, control defaults, skull sections, volume centers and spreads \
+                      [u,v,sigma_u,sigma_v], aperture counts, radial spline grids and cage layout in design mm, as \
+                      head_surface reads them. Use relief and ears.relief with surface_relief",
+            read: head::spec,
+        },
+        crate::Data {
+            name: "eye_presets",
+            summary: "Eye presets by name, each {description, design}. A preset is data: pass its design, edited or \
+                      whole, to eye_rig, eye_layers or eye_fit",
+            read: eyes::presets,
+        },
+        crate::Data {
+            name: "face_rig",
+            summary: "The face rig face_measure reads: its part, features (from landmark chains and regions, framed \
+                      by their first mark or another feature), measured features, spans, expressions, the closures \
+                      each must reach. Face shape edits are deform controls (data('deform_controls'))",
+            read: || Ok(crate::Out::Json(crate::measure::RIG.to_owned())),
+        },
     ],
 };

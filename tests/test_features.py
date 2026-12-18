@@ -1,5 +1,4 @@
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -89,15 +88,6 @@ def test_paint_and_layer_sources_survive_reshaping() -> None:
     assert tuned.images == edit.images
     assert tuned.part("mark").recipe[-1]["params"]["paint"]["strokes"][0]["name"] == "dot"
     np.testing.assert_allclose(tuned.part("mark").positions, tuned.part(SKIN).positions, atol=1e-7)
-
-
-def test_cli_uses_the_same_recipe(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    base = face()
-    base.save(tmp_path / "base.glb")
-    result = cli_json("feature", "recipe", "base.glb", "styled.glb", f"--recipe={INK}", cwd=tmp_path)
-    edit = kata.feature_recipe(base, json.loads(INK.read_text()))
-    assert result == edit.receipt.to_dict()
-    assert unchanged(kata.diff(kata.load(tmp_path / "styled.glb")[0], edit))
 
 
 @pytest.mark.local_resource

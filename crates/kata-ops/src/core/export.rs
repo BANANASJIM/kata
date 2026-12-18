@@ -21,7 +21,7 @@ pub const EXPORT: OpSpec = op(
         MAPPING.optional(),
         param(
             "meta",
-            "format metadata the profile requires, like name and authors; a JSON file for the CLI",
+            "format metadata the profile requires, like name and authors",
         )
         .of(Ty::Object("Meta"))
         .optional(),

@@ -240,7 +240,7 @@ pub const CONVENTION: Convention = Convention {
     part_paths: "dot-separated segments of letters, digits and _, like hair.bangs.L; load derives them from glTF node \
                  names (part_path shows how) and reports each one that differs",
     joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are; the character's \
-                  mapping names them in the Kata standard (default_standard())",
+                  mapping names them in the Kata standard (data('standard'))",
 };
 
 pub const LEFT: [f32; 3] = [1.0, 0.0, 0.0];

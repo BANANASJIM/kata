@@ -5,10 +5,10 @@ use std::path::Path;
 use kata_lib::gltf;
 use kata_lib::import::{self, Options as ImportOptions};
 use kata_model::{
-    CHARACTER_TY, IMAGE_MIME_TYPES, Image, JSON_TY, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations,
-    Report, SemanticPath, Skeleton, Ty, registry,
+    CHARACTER_TY, IMAGE_MIME_TYPES, Image, Mapping, Material, Mesh, OpSpec, Param, PartTree, Relations, Report,
+    SemanticPath, Skeleton, Ty, registry,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::recipe::{invalidate, mark_edited, replay::members};
 use crate::spec::{PATH, mapping_shape, op, param};
@@ -146,16 +146,6 @@ pub const WITH_MAPPING: OpSpec = op(
 .errors(&["invalid_input", "unknown_part"])
 .method();
 
-pub const SOURCES: OpSpec = op(
-    "sources",
-    "The bundled source maps: per source (VRM 0.x, VRM 1.0, VRoid, MMD/PMX, Mixamo, generic) its names for Kata \
-     joints, parts, slots and expressions; annotate and load read them",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
-
 pub const WITH_SKELETON: OpSpec = op(
     "with_skeleton",
     "Return a new character with this skeleton, or none, and these parts added or replaced in the same step; \
@@ -187,16 +177,6 @@ pub const SKELETON: OpSpec = op(
 .errors(&[])
 .method();
 
-pub const PART_PATH: OpSpec = op(
-    "part_path",
-    "The part path load derives from a glTF node name: characters other than letters, digits, _ and . become _, \
-     repeated or edge _ and empty segments go",
-    &[param("name", "a glTF node, mesh or material name").of(Ty::Str)],
-    &[],
-)
-.returns(Ty::Str)
-.errors(&["invalid_input"]);
-
 pub const WITH_MATERIAL: OpSpec = op(
     "with_material",
     "Return a new character with this material added or replaced; parts use it through their material field",
@@ -208,7 +188,7 @@ pub const WITH_MATERIAL: OpSpec = op(
              baseTint, texture, component, scale, offset}}, ramp: {stops: [{at, color: CHANNEL, cool: CHANNEL}], rows: \
              {ID: {stops, interpolation}}, interpolation: linear | smooth | step}, outline: {mode: none | hull, width, unit: screen_ratio | world_mm}}. \
              Channel names, types, ranges, units, defaults and texture encodings are \
-             default_standard()[\"materials\"]; your own channels start with studio.; a channel's value is its \
+             data('standard')['materials']; your own channels start with studio.; a channel's value is its \
              constant, baseTint multiplies the base colour, a texture decodes as sample * scale + offset. \
              A constant outside its range is kept and raises a UserWarning. \
              Textures are {image: NAME, texCoord, extensions: {KHR_texture_transform}, sampler: {magFilter, minFilter, wrapS, wrapT}}. A channel or \
@@ -272,8 +252,13 @@ pub const WITH_RELATIONS: OpSpec = op(
 .method();
 
 pub fn parse(path: &str) -> Result<SemanticPath, Error> {
-    path.parse()
-        .map_err(|error| input(error).suggest(format!("kata.part_path({})", json!(path))))
+    path.parse().map_err(|error| {
+        let error = input(error);
+        match SemanticPath::from_name(path) {
+            Ok(derived) => error.suggest(format!("did you mean {derived}?")),
+            Err(_) => error,
+        }
+    })
 }
 
 pub fn load(file: &Path) -> Result<(PartTree, Report), Error> {
@@ -430,11 +415,6 @@ pub fn with_mapping(tree: &PartTree, mapping: Mapping) -> Result<PartTree, Error
     })
 }
 
-#[must_use]
-pub fn sources() -> Value {
-    kata_model::source::raw_sources()
-}
-
 pub fn with_skeleton(
     tree: &PartTree,
     skeleton: Option<Skeleton>,
@@ -468,10 +448,6 @@ pub fn with_skeleton(
         check_skin(path, mesh, tree.skeleton.as_ref())?;
     }
     Ok(tree)
-}
-
-pub fn part_path(name: &str) -> Result<SemanticPath, Error> {
-    gltf::part_path(name, &mut Report::default()).map_err(input)
 }
 
 pub fn with_material(tree: &PartTree, name: &str, material: Material) -> Result<PartTree, Error> {
@@ -581,8 +557,4 @@ pub(super) fn run_load(args: &Args<'_>) -> Result<Out, Error> {
     };
     let (tree, report) = crate::load_with(args.file("file")?, options)?;
     Ok(Out::Tuple(vec![Out::Character(Box::new(tree)), Out::Report(report)]))
-}
-
-pub(super) fn run_part_path(args: &Args<'_>) -> Result<Out, Error> {
-    crate::part_path(args.str("name")?).map(|path| Out::Str(path.into()))
 }

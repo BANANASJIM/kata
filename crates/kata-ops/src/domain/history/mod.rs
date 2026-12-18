@@ -290,4 +290,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(RECIPE, run_recipe),
         crate::Op::new(REVISE, run_revise),
     ],
+    data: &[],
 };

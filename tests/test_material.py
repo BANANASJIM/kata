@@ -57,7 +57,7 @@ def test_a_toon_value_outside_its_range_is_kept_and_reported(tmp_path: Path) -> 
 
 
 def test_the_registry_is_in_the_standard() -> None:
-    registry = kata.default_standard()["materials"]
+    registry = kata.data("standard")["materials"]
     assert registry["channels"]["class_id"]["sampling"] == "nearest"
     assert registry["core"]["pbrMetallicRoughness"]["metallicFactor"] == 0
     assert set(registry["classes"]) >= {"skin", "face", "eye", "hair", "cloth", "leather", "metal", "stocking"}

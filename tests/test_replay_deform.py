@@ -18,7 +18,7 @@ def lift(height: float) -> dict[str, Any]:
 
 def test_controls_and_field_replay_with_their_inputs_and_hand_layers(tmp_path: Path) -> None:
     base = sheet()
-    custom = kata.deform_controls()
+    custom = kata.data("deform_controls")
     custom["controls"] = {"lift": {"help": "raise", "unit": "m", "range": [-0.1, 0.1], "terms": lift(1)["terms"]}}
     moved = kata.deform(base, lift(0.002), controls={"lift": 0.001}, control_set=custom)
     assert "cannot be revised later" not in moved.receipt.summary()
