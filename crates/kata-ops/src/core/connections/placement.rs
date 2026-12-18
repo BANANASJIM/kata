@@ -91,9 +91,10 @@ pub fn run_link(
         .find(|(_, s)| is_link(s) && !replay::passes(s))
     else {
         let mut ran = solve(rule)(tree, path, step)?;
+        let followed = ran.mesh.clone();
         follow::constrain(tree, path, step, rule, &mut ran, None)?;
         super::relate(step, &mut ran)?;
-        follow::measure(tree, path, step, rule, &mut ran, None)?;
+        follow::measure(tree, path, (step, rule), &mut ran, &followed, None)?;
         return Ok(ran);
     };
     combine(tree, path, (step, rule), (j, peer), report)
@@ -150,14 +151,8 @@ fn combine(
         .map(|(i, _)| at(i).distance(glam::Vec3::from(attachment.mesh.positions[i])))
         .fold(0f32, f32::max);
     super::relate(link, &mut attachment)?;
-    follow::measure(
-        tree,
-        path,
-        link,
-        lr,
-        &mut attachment,
-        Some(follow::coverage(mesh, &covered.mesh, &remaining)),
-    )?;
+    let extra = follow::coverage(mesh, &covered.mesh, &remaining);
+    follow::measure(tree, path, (link, lr), &mut attachment, &covered.mesh, Some(extra))?;
     let miss = keys
         .iter()
         .enumerate()

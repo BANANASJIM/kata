@@ -215,12 +215,13 @@ pub fn constrain(
 
 /// Measures how far the part as it finally stands, after its meets, misses each connection's
 /// targets under a rigid or translating follow, and warns where it misses.
+/// `target` is the follow's result before the rigid fit, which a cover alone aims at.
 pub fn measure(
     tree: &PartTree,
     path: &SemanticPath,
-    step: &Step,
-    rule: &Replay,
+    (step, rule): (&Step, &Replay),
     ran: &mut Ran,
+    target: &Mesh,
     extra: Option<End>,
 ) -> Result<(), Error> {
     let source = &tree.parts[path];
@@ -231,7 +232,7 @@ pub fn measure(
     if policy.mode == Response::Soft || ran.notes.get("placed_miss_m").is_none() {
         return Ok(());
     }
-    let mut ends = ends(tree, path, &ran.mesh, step, rule)?;
+    let mut ends = ends(tree, path, target, step, rule)?;
     ends.extend(extra);
     ends.retain(|e| !e.pairs.is_empty());
     let rows = edit::rows_by_id(&ran.mesh);

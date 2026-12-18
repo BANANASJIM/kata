@@ -74,8 +74,16 @@ pub fn apply(saved: &Connections, mut mesh: Mesh, warnings: &mut Vec<Value>) -> 
         let Some(note) = notes.get_mut(&meet.id).filter(|n| n["state"] == "recomputed") else {
             continue;
         };
-        let Some(gap) = meet.measure(&original, &lookup, &closed(&mesh, meet).map_err(input)?) else {
-            continue;
+        let gap = match meet.measure(&original, &lookup, &closed(&mesh, meet).map_err(input)?) {
+            Ok(gap) => gap,
+            Err(lost) => {
+                note["final"] = json!({"reason": lost.reason, "point_ids": lost.missing});
+                warnings.push(json!(format!(
+                    "meet {}: after the step {} ({:?}), so its gap cannot be measured again; gap_error_m is from its own solve",
+                    meet.id, lost.reason, lost.missing
+                )));
+                continue;
+            }
         };
         note["solved_gap_error_m"] = note["gap_error_m"].clone();
         note["gap_error_m"] = json!(gap);

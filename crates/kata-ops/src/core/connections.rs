@@ -426,10 +426,11 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     } else {
         update(tree, &key, &change)?
     };
-    if let Some(conflict) = expressions::conflict(&value, &key) {
+    let added = expressions::reconcile(&mut value);
+    let before = expressions::conflicts(tree);
+    if let Some(conflict) = expressions::conflicts(&value).into_iter().find(|c| !before.contains(c)) {
         return Err(input(conflict));
     }
-    let added = expressions::reconcile(&mut value);
     if !added.is_empty() {
         receipt.extras.insert("expressions".into(), json!(added));
     }

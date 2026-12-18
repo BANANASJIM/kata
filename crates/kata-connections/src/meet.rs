@@ -76,7 +76,7 @@ impl Line {
         let total = *lengths.last().expect("length");
         if total <= 0. || !total.is_finite() {
             return Err(Lost {
-                missing: Vec::new(),
+                missing: ids.to_vec(),
                 reason: "a line collapsed to a point".into(),
             });
         }
@@ -231,19 +231,23 @@ impl Meet {
 
     /// The gap error as the part stands now: `open` holds the rest positions from before the
     /// meets, `closed` the positions now (rest or the morph's target).
-    #[must_use]
-    pub fn measure(&self, open: &Mesh, lookup: &Rows, closed: &[Vec3]) -> Option<f32> {
+    /// When a line has collapsed to a point, the error names its points.
+    pub fn measure(&self, open: &Mesh, lookup: &Rows, closed: &[Vec3]) -> Result<f32, Lost> {
         let used = referenced(open);
-        if [&self.a, &self.b]
-            .iter()
-            .any(|ids| !absent(ids, &used, lookup).is_empty())
-        {
-            return None;
+        let missing: Vec<u64> = [&self.a, &self.b]
+            .into_iter()
+            .flat_map(|ids| absent(ids, &used, lookup))
+            .collect();
+        if !missing.is_empty() {
+            return Err(Lost {
+                missing,
+                reason: "line points are no longer on the part".into(),
+            });
         }
         let rest: Vec<Vec3> = open.positions.iter().copied().map(Vec3::from).collect();
-        let a = Line::new(&self.a, &used, lookup, &rest, closed).ok()?;
-        let b = Line::new(&self.b, &used, lookup, &rest, closed).ok()?;
-        Some(self.gap_error(&a, &b, &vec![Vec3::ZERO; closed.len()]))
+        let a = Line::new(&self.a, &used, lookup, &rest, closed)?;
+        let b = Line::new(&self.b, &used, lookup, &rest, closed)?;
+        Ok(self.gap_error(&a, &b, &vec![Vec3::ZERO; closed.len()]))
     }
 
     // Each point near the lines takes the move of the line point it is nearest to across the

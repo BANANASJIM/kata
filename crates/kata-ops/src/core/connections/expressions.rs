@@ -26,9 +26,13 @@ pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
     added
 }
 
-/// Two supports' morphs of one name that different expressions play would merge into one
-/// morph on the driven part and play together, so such a connection is refused.
-pub fn conflict(tree: &PartTree, path: &SemanticPath) -> Option<String> {
+/// Every part that inherits one morph name from two supports that different expressions play.
+/// The two would merge into one morph on that part and play together.
+pub fn conflicts(tree: &PartTree) -> Vec<String> {
+    tree.parts.keys().filter_map(|path| conflict(tree, path)).collect()
+}
+
+fn conflict(tree: &PartTree, path: &SemanticPath) -> Option<String> {
     let (_, step, _) = binding(tree.parts.get(path)?)?;
     let saved = resolved(step).ok()??;
     let inherited = saved.inherited(|s| support(tree, path, s)).ok()?;

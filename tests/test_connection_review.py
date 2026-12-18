@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import head_design
 from tests.test_connection_relations import held, lift, rows
 from tests.test_muscle_shape import scene, shape
 from tests.test_object_follow import assembly, field, plate
@@ -179,7 +180,7 @@ def test_names_are_shared_and_one_lost_meet_does_not_block_another() -> None:
     with pytest.raises(kata.KataError, match="already names"):
         kata.edit_connection(m, "zip", {"id": "low", "split": "m", "point_ids": a[:2]})
     face = "head.face"
-    h = kata.head_surface(kata.Character(), face, design={"ears": {}}).value
+    h = kata.head_surface(kata.Character(), face, design=head_design({"ears": {}})).value
     for i in (1, 2):
         ids = h.part(face).point_ids[-8 * i :][:4].tolist()
         h = kata.edit_connection(h, face, {"id": f"edge{i}", "meet": {"a": ids[:2], "b": ids[2:]}}).value
@@ -277,3 +278,47 @@ def test_later_meets_report_the_final_gap_of_earlier_ones() -> None:
         note(last, "zip:edit_connection#1", "first")["gap_error_m"], abs(y[1] - y[0] - 0.002), atol=1e-8
     )
     assert any("misses its gap" in w for w in last.receipt.warnings)
+
+
+def test_a_clash_made_upstream_by_the_last_edit_is_refused() -> None:
+    c = support()
+    c = c.with_part("origin", plate(y=0.02).replace(morphs={"wave": kata.Morph(2 * WAVE)}))
+    mapping = c.mapping
+    mapping["expressions"]["second"] = [{"part": "origin", "morph": "wave", "weight": 1.0}]
+    c = c.with_mapping(mapping)
+    ids = c.part("end").point_ids.tolist()
+    for path, owner, points in (("end", "base", ids[:2]), ("end", "tip", ids[2:])):
+        change = {"id": owner, "support": owner, "point_ids": points, "morphs": True}
+        c = kata.edit_connection(c, path, change).value
+    last = {"id": "origin", "support": "origin", "point_ids": c.part("tip").point_ids.tolist(), "morphs": True}
+    for dry in (False, "exact"):
+        with pytest.raises(kata.KataError, match="different expressions play"):
+            kata.edit_connection(c, "tip", last, dry_run=dry)
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_a_rigid_cover_reports_its_miss_from_the_cover_target(policy: str) -> None:
+    raw = kata.body_cover(assembly(), "end", {"supports": ["base"], "reach_m": 0.03}).value
+    stretch = field(["base"], scale=[0.5, 0, 0])
+    soft = kata.deform(raw, stretch).part("end").positions
+    fit = kata.deform(kata.set_follow(raw, ["end"], policy).value, stretch)
+    miss = np.linalg.norm(soft - fit.part("end").positions, axis=1).max()
+    np.testing.assert_allclose(
+        fit.receipt["replay"]["notes"]["end:body_cover#1"]["miss_m"]["body_cover"], miss, atol=1e-7
+    )
+    assert any("misses" in w for w in fit.receipt.warnings)
+
+
+def test_a_line_a_later_meet_collapses_is_reported_not_remeasured() -> None:
+    part = kata.Part(
+        np.array([[x, 0, z] for z in [0, 10, 20] for x in [-10, 10]]) * 0.001,
+        [[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]],
+    )
+    a, b, c, d, e, f = part.point_ids.tolist()
+    m = kata.edit_connection(
+        kata.Character().with_part("zip", part), "zip", {"id": "h", "meet": {"a": [a, b], "b": [c, d], "gap_m": 0.002}}
+    )
+    n = kata.edit_connection(m.value, "zip", {"id": "v", "meet": {"a": [c, e], "b": [d, f]}})
+    report = note(n, "zip:edit_connection#1", "h")
+    assert report["final"]["point_ids"] == [c, d]
+    assert any("cannot be measured again" in w for w in n.receipt.warnings)
