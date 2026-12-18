@@ -133,6 +133,8 @@ def main() -> None:
     parser.add_argument("--root", type=Path, default=default_root(), help="record directory (default: %(default)s)")
     parser.add_argument("--port", type=int, default=PORT)
     args = parser.parse_args()
+    if not (WEB / "node_modules" / "three" / "build" / "three.module.js").is_file():
+        parser.error("three.js is not installed: run `pixi run board-deps` first")
     try:
         server = serve(args.root, args.port)
     except OSError as cause:
