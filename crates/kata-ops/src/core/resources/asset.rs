@@ -90,7 +90,7 @@ pub fn sha256(bytes: &[u8]) -> String {
     })
 }
 
-type Files = HashMap<PathBuf, (String, Arc<PartTree>)>;
+type Files = HashMap<PathBuf, (String, Arc<Content>)>;
 
 thread_local! {
     /// Files already checked during the current rebuild, by path.
@@ -122,20 +122,52 @@ impl Drop for Session {
     }
 }
 
-/// The file's parts, parsed from the same bytes that were checked to have this digest.
-fn read(file: &PathBuf, expected: &str) -> Result<Arc<PartTree>, Error> {
-    static PARSED: OnceLock<Mutex<HashMap<String, Arc<PartTree>>>> = OnceLock::new();
+/// An asset file as parsed: its parts, and what the importer could not keep.
+pub struct Content {
+    tree: PartTree,
+    losses: Vec<String>,
+}
+
+/// The files a glTF names beside itself: buffers and images given by a URI that is not inline data.
+fn sidecars(bytes: &[u8]) -> Vec<String> {
+    let json = if let Some(header) = bytes.strip_prefix(b"glTF") {
+        let length = header
+            .get(8..12)
+            .and_then(|word| word.try_into().ok())
+            .map_or(0, |word| u32::from_le_bytes(word) as usize);
+        header.get(16..16 + length).unwrap_or_default()
+    } else if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        bytes
+    } else {
+        return Vec::new();
+    };
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    ["buffers", "images"]
+        .iter()
+        .flat_map(|key| root[*key].as_array().into_iter().flatten())
+        .filter_map(|item| item["uri"].as_str())
+        .filter(|uri| !uri.starts_with("data:"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The file's content, parsed from the same bytes that were checked to have this digest. Nothing beside the
+/// file is read, so the digest covers everything the part is made from.
+fn read(file: &PathBuf, expected: &str) -> Result<Arc<Content>, Error> {
+    static PARSED: OnceLock<Mutex<HashMap<String, Arc<Content>>>> = OnceLock::new();
     let mismatch = |actual: &str| {
         input(format!(
             "{} has SHA-256 {actual}, not {expected}. Restore the file or register a new version",
             file.display()
         ))
     };
-    if let Some((digest, tree)) =
+    if let Some((digest, content)) =
         CHECKED.with(|checked| checked.borrow().as_ref().and_then(|files| files.get(file).cloned()))
     {
         return if digest == expected {
-            Ok(tree)
+            Ok(content)
         } else {
             Err(mismatch(&digest))
         };
@@ -150,35 +182,36 @@ fn read(file: &PathBuf, expected: &str) -> Result<Arc<PartTree>, Error> {
     }
     let parsed = PARSED.get_or_init(Mutex::default);
     let known = parsed.lock().expect("parsed assets").get(&digest).cloned();
-    let tree = if let Some(tree) = known {
-        tree
+    let content = if let Some(content) = known {
+        content
     } else {
-        // Nothing beside the file is read: its digest must cover all the content.
-        let alone = |reason: String| {
-            input(format!(
-                "{} cannot be read on its own; it needs buffers or images beside it ({reason}). Store the asset as one \
-                 GLB with embedded data",
-                file.display()
-            ))
-        };
-        let (tree, report) = kata_lib::import::read(&bytes, None, crate::ImportOptions::default())
-            .map_err(|error| alone(error.to_string()))?;
-        if !report.losses.is_empty() {
-            return Err(alone(report.losses.join("; ")));
+        let beside = sidecars(&bytes);
+        if !beside.is_empty() {
+            return Err(input(format!(
+                "{} needs files beside it ({}), which its digest does not cover. Store the asset as one GLB with \
+                 embedded buffers and images",
+                file.display(),
+                beside.join(", ")
+            )));
         }
-        let tree = Arc::new(tree);
+        let (tree, report) = kata_lib::import::read(&bytes, None, crate::ImportOptions::default())
+            .map_err(|error| input(format!("{} is not a file Kata reads: {error}", file.display())))?;
+        let content = Arc::new(Content {
+            tree,
+            losses: report.losses,
+        });
         parsed
             .lock()
             .expect("parsed assets")
-            .insert(digest.clone(), tree.clone());
-        tree
+            .insert(digest.clone(), content.clone());
+        content
     };
     CHECKED.with(|checked| {
         if let Some(files) = checked.borrow_mut().as_mut() {
-            files.insert(file.clone(), (digest.clone(), tree.clone()));
+            files.insert(file.clone(), (digest.clone(), content.clone()));
         }
     });
-    Ok(tree)
+    Ok(content)
 }
 
 fn remap(mesh: &mut Mesh, from: Option<&Skeleton>, to: Option<&Skeleton>) -> Result<(), String> {
@@ -278,7 +311,8 @@ fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<(Mesh, Vec<Stri
             wanted.sha256
         )));
     }
-    let tree = read(&file, &wanted.sha256).map_err(|error| input(format!("asset {name}: {error}")))?;
+    let content = read(&file, &wanted.sha256).map_err(|error| input(format!("asset {name}: {error}")))?;
+    let tree = &content.tree;
     let object = match &wanted.source_path {
         Some(object) => parse(object)?,
         None if tree.parts.len() == 1 => tree.parts.keys().next().expect("one part").clone(),
@@ -302,7 +336,11 @@ fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<(Mesh, Vec<Stri
             )
         })?
         .bare();
-    let mut losses = Vec::new();
+    let mut losses: Vec<_> = content
+        .losses
+        .iter()
+        .map(|loss| format!("asset {name}: {loss}"))
+        .collect();
     if let Some(material) = mesh.material.take() {
         let images: Vec<_> = tree
             .materials
@@ -331,25 +369,27 @@ fn run(tree: &PartTree, _: &SemanticPath, step: &Step) -> Result<Ran, Error> {
 
 /// Reads of one step of `path` and binding records that name it follow it to its new name.
 fn rename(tree: &mut PartTree, path: &SemanticPath, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
     let label = |name: &str| format!("{path}:{name}");
+    let names = |read: &serde_json::Value| read["part"] == path.as_str() && read["step"] == old;
     for mesh in tree.parts.values_mut() {
         for step in &mut mesh.recipe {
-            let reads = step.params["reads"].as_array().is_some_and(|reads| {
-                reads
-                    .iter()
-                    .any(|read| read["part"] == path.as_str() && read["step"] == old)
-            });
+            let reads = step.params["reads"]
+                .as_array()
+                .is_some_and(|reads| reads.iter().any(names));
             let bound = step.bound["earlier"].get(label(old)).is_some();
             if !reads && !bound {
                 continue;
             }
             let step = Arc::make_mut(step);
-            for read in step.params["reads"].as_array_mut().into_iter().flatten() {
-                if read["part"] == path.as_str() && read["step"] == old {
+            if let Some(reads) = step.params.get_mut("reads").and_then(serde_json::Value::as_array_mut) {
+                for read in reads.iter_mut().filter(|read| names(read)) {
                     read["step"] = json!(new);
                 }
             }
-            if let Some(earlier) = step.bound["earlier"].as_object_mut()
+            if let Some(earlier) = step.bound.get_mut("earlier").and_then(serde_json::Value::as_object_mut)
                 && let Some(params) = earlier.shift_remove(&label(old))
             {
                 earlier.insert(label(new), params);

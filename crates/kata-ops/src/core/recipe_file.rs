@@ -36,10 +36,13 @@ fn built(file: File) -> Result<(PartTree, Report), Error> {
     let mut replayed = Replayed::scratch();
     let mut report = Report::default();
     let recipe = format::decode(file)?;
-    if let Err(dangling) = check::dangling(&recipe) {
-        report.warnings.push(dangling.to_string());
-    }
-    let tree = check::rebuild(&recipe, &mut replayed)?;
+    let dangling = check::dangling(&recipe).err().map(|error| error.to_string());
+    // A read of a missing step can make the order impossible; name it rather than only the cycle.
+    let tree = check::rebuild(&recipe, &mut replayed).map_err(|error| match &dangling {
+        Some(missing) => input(format!("{missing}. {error}")),
+        None => error,
+    })?;
+    report.warnings.extend(dangling);
     for (step, notes) in &replayed.notes {
         if let Some(reason) = notes["blocked"].as_str() {
             report.warnings.push(format!("{step}: {reason}"));

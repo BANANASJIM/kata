@@ -382,7 +382,7 @@ def test_an_asset_must_hold_all_its_data(tmp_path: Path, monkeypatch: pytest.Mon
     file = tmp_path / "split.gltf"
     file.write_text(json.dumps(gltf))
     index(tmp_path, monkeypatch, entry(file, "test/split"))
-    with pytest.raises(kata.KataError, match="on its own"):
+    with pytest.raises(kata.KataError, match=r"needs files beside it \(points.bin\)"):
         kata.asset(kata.Character(), "skin", "test/split", 1)
 
 
@@ -413,4 +413,54 @@ def test_the_format_version_is_checked_before_the_cache(tmp_path: Path, monkeypa
     body["version"] = 999
     file.write_text(json.dumps(body))
     with pytest.raises(kata.KataError, match="version 999"):
+        kata.load(file)
+
+
+def test_an_embedded_glb_with_extra_mesh_data_installs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "parts.glb"
+    kata.Character().with_part("skin", kata.Part(ABOVE, [[0, 1, 2]], point_ids=[10, 11, 12])).save(file)
+    data = file.read_bytes()
+    size = int.from_bytes(data[12:16], "little")
+    doc = json.loads(data[20 : 20 + size])
+    doc["meshes"][0]["extras"] = {"note": "kept on the node"}
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    body = len(text).to_bytes(4, "little") + b"JSON" + text + data[20 + size :]
+    file.write_bytes(b"glTF" + (2).to_bytes(4, "little") + (12 + len(body)).to_bytes(4, "little") + body)
+    index(tmp_path, monkeypatch, entry(file))
+    installed = kata.asset(kata.Character(), "skin", "test/parts", 1)
+    np.testing.assert_array_equal(installed.part("skin").positions, ABOVE.astype(np.float32))
+
+
+def test_replace_leaves_binding_parameters_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = kata.Character().with_part("skin", kata.Part(ABOVE, [[0, 1, 2]], point_ids=[10, 11, 12]))
+    asset = register(
+        tmp_path, monkeypatch, raw.with_part("muscle", kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[1, 2, 3]))
+    )
+    muscle = kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[1, 2, 3])
+    ch = kata.freeform(installed(raw, asset), "muscle", muscle, source={"name": "fit", "params": {"p": 1}}).value
+    bound = cover(ch, 0.004)
+    revised = kata.revise(bound, "muscle", "freeform#0", {"params": {"p": 2}}).value
+    revised = kata.freeform(revised, "muscle", muscle).value
+    after = kata.asset(revised, "muscle", asset, 1, source_path="muscle", replace=True).value
+    assert last(after, "skin")["params"] == last(revised, "skin")["params"]
+    thicker = kata.revise(after, "skin", last(after, "skin")["step"], {"settings": {"fat_m": 0.005}}).value
+    assert thicker.part("skin").positions[:, 2] * 1000 == pytest.approx([11] * 3)
+    same(reopened(thicker, tmp_path / "after.json"), thicker)
+
+
+def test_a_misnamed_read_in_a_back_read_chain_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = kata.Character().with_part("skin", kata.Part(ABOVE, [[0, 1, 2]], point_ids=[10, 11, 12]))
+    fitting = kata.deform(
+        installed(raw, register(tmp_path, monkeypatch, raw)), displacements={"skin": [[0, 0, 0.001]] * 3}
+    )
+    muscle = kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[20, 21, 22])
+    fit = {"name": "fit", "reads": [{"part": "skin", "step": "deform#1"}]}
+    bound = cover(kata.freeform(fitting.value, "muscle", muscle, source=fit).value, 0.0)
+    file = tmp_path / "chain.json"
+    bound.save(file)
+    body = json.loads(file.read_text())
+    body["parts"]["muscle"]["recipe"][0]["params"]["reads"][0]["step"] = "typo#5"
+    file.write_text(json.dumps(body))
+    with pytest.raises(kata.KataError, match="typo#5"):
         kata.load(file)
