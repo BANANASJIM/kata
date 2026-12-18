@@ -299,25 +299,48 @@ fn handed_columns(step: &Step) -> Option<&Value> {
     .then(|| &step.stash["handed"])
 }
 
-/// Turns each result handed in through `with_part` into main's frozen agent step.
+/// Whether a result handed in through `with_part` is still exactly what main would keep frozen: as recorded,
+/// with no request, no reason, no sample of its own and no changed parameters.
+fn clean(step: &Step) -> bool {
+    step.params == json!({"reads": [], "params": {}, "joint": null})
+        && step.stash.as_object().is_some_and(|stash| stash.len() == 1)
+        && step.sample.is_none()
+        && step.freeze.is_off()
+        && step.output.is_some()
+}
+
+/// Turns each result handed in through `with_part` into main's frozen agent step holding the same output.
 ///
-/// The agent step holds the same output, as main records it, so a part that takes part in a built-in
-/// connection keeps main's behaviour.
-pub fn as_main_agent(recipe: &mut [Arc<Step>]) {
+/// A step that `existed` (another step may read it by name) keeps its name; a new one is named as main names
+/// it. A hand-in that waits, keeps a sample or was revised is not converted: the name of the first is returned,
+/// and nothing changes, so the caller can refuse rather than lose it.
+pub fn as_main_agent(recipe: &mut [Arc<Step>], existed: impl Fn(usize, &Step) -> bool) -> Result<(), String> {
+    if let Some((i, step)) = recipe
+        .iter()
+        .enumerate()
+        .find(|(_, s)| handed_columns(s).is_some() && !clean(s))
+    {
+        return Err(step.name(i));
+    }
     for i in 0..recipe.len() {
         let Some(columns) = handed_columns(&recipe[i]).cloned() else {
             continue;
         };
         let old = recipe[i].clone();
-        let id = fresh_id(&recipe[..i], super::AGENT);
+        let id = if existed(i, &old) {
+            old.id.clone()
+        } else {
+            Some(fresh_id(&recipe[..i], super::AGENT))
+        };
         recipe[i] = Arc::new(Step {
-            id: Some(id),
+            id,
             output: old.output.clone(),
             before: old.before.clone(),
             freeze: Freeze::Whole(true),
             ..Step::new(super::AGENT, json!({"changed": columns}))
         });
     }
+    Ok(())
 }
 
 #[must_use]

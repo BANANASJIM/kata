@@ -281,7 +281,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         bytes = std::fs::read(file).map_err(io)?;
     }
     let mut loaded = read_file(file, &bytes, options)?;
-    crate::recipe::pending::admit(&mut loaded.0).map_err(|error| {
+    crate::recipe::pending::admit(&mut loaded.0, None).map_err(|error| {
         input(format!(
             "{}: {error}. Only builds before this check wrote such a file; open it with the build that wrote it \
              and take the part out of its connections or remove the step, then save it again",
@@ -343,6 +343,8 @@ pub fn glb(tree: &PartTree) -> Result<Vec<u8>, Error> {
 }
 
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
+    // Kata writes no file it would refuse to open.
+    crate::recipe::pending::admit(&mut tree.clone(), Some(tree))?;
     if file.extension().is_some_and(|ext| ext == "json") {
         return super::recipe_file::save(tree, file);
     }
@@ -373,8 +375,18 @@ pub(super) fn missing_part(tree: &PartTree, path: &str) -> Error {
 /// The character with `mesh` at `path`, which then passes the same check as an op's result.
 pub fn with_part(tree: &PartTree, path: &str, mesh: Mesh) -> Result<PartTree, Error> {
     let mut result = put_part(tree, path, mesh)?;
-    crate::recipe::pending::admit(&mut result)?;
+    admitted(tree, &mut result)?;
     Ok(result)
+}
+
+/// `result`, made from `given`, after the entry check: requests are worked out again on what it returns.
+fn admitted(given: &PartTree, result: &mut PartTree) -> Result<(), Error> {
+    let before = result.parts.clone();
+    crate::recipe::pending::admit(result, Some(given))?;
+    if result.parts != before {
+        crate::recipe::pending::invalidate(result)?;
+    }
+    Ok(())
 }
 
 fn put_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree, Error> {
@@ -490,6 +502,11 @@ pub fn with_skeleton(
         use crate::recipe::replay::articulation::motion;
         motion::install(original, &mut tree, motion::REPLACE, json!({}), None)?;
     }
+    // What the followers of the replaced parts last ran on, before the replacements, as with_part records.
+    let replacing = parts.peek().is_some();
+    if replacing {
+        crate::recipe::pending::stamp(&mut tree);
+    }
     for (path, mesh) in parts {
         let path = parse(&path)?;
         mesh.validate().map_err(input)?;
@@ -498,6 +515,10 @@ pub fn with_skeleton(
     }
     for (path, mesh) in &tree.parts {
         check_skin(path, mesh, tree.skeleton.as_ref())?;
+    }
+    if replacing {
+        crate::recipe::pending::invalidate(&mut tree)?;
+        admitted(original, &mut tree)?;
     }
     Ok(tree)
 }

@@ -879,3 +879,66 @@ def test_a_generator_first_step_follows_a_surface_under_mains_rule() -> None:
     ch = kata.edit_connection(ch, "gen", {"support": "other", "id": "link", "point_ids": [1, 2, 3]}).value
     out = lift(ch, "other", 2)
     assert (seen, height(out.part("gen"))) == ([], 8)
+
+
+@pytest.mark.parametrize("kind", ["edit", "cover", "layer"])
+@pytest.mark.parametrize("direction", ["follower in", "support in"])
+def test_with_skeleton_parts_cannot_mix_the_two(kind: str, direction: str) -> None:
+    linked = linked_pair(kind)
+    if direction == "follower in":
+        with pytest.raises(kata.KataError, match=MIXED):
+            with_later_step("a", "named").with_skeleton(None, parts={"b": linked.part("b")})
+    else:
+        with pytest.raises(kata.KataError, match=MIXED):
+            linked.with_skeleton(None, parts={"a": with_later_step("a", "writes").part("a")})
+
+
+def grown(ch: kata.Character, path: str) -> kata.Character:
+    """with_part adds a point and a face: a result handed in that is not only points and columns."""
+    p = ch.part(path)
+    return ch.with_part(
+        path,
+        p.replace(
+            positions=np.vstack([p.positions, [[0.1, 0.1, 0.02]]]),
+            indices=[[0, 1, 2], [1, 3, 2]],
+            point_ids=[1, 2, 3, 4],
+        ),
+    )
+
+
+@pytest.mark.parametrize("how", ["link", "put in"])
+def test_linking_keeps_the_name_another_part_reads(how: str, tmp_path: Path) -> None:
+    ch = grown(kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value, "a")
+    named = kata.recipe(ch, "a")["steps"][-1]["step"]
+    ch = kata.freeform(
+        ch, "other", plate(30), source={"name": f"reader-{how}", "version": 1, "reads": [{"part": "a", "step": named}]}
+    ).value
+    linked = link_to(ch, "edit") if how == "link" else ch.with_part("b", linked_pair().part("b"))
+    steps = kata.recipe(linked, "a")["steps"]
+    assert (steps[-1]["step"], steps[-1]["op"].split("@")[0]) == (named, "agent")
+    assert waits(linked) == []
+    answered = kata.freeform(linked, "other", plate(31)).value
+    answered.save(tmp_path / "answered.json")
+    reopened, _ = kata.load(tmp_path / "answered.json")
+    assert height(reopened.part("other")) == 31
+
+
+@pytest.mark.parametrize("how", ["link", "put in", "cover", "group"])
+def test_linking_refuses_a_hand_in_that_keeps_a_sample(how: str) -> None:
+    ch = grown(kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value, "a")
+    step = kata.recipe(ch, "a")["steps"][-1]["step"]
+    narrowed = kata.revise(ch, "a", step, {"writes": ["positions"]}).value
+    assert len(narrowed.part("a").positions) == 3
+    assert waits(narrowed)
+
+    def connect() -> object:
+        if how == "put in":
+            return narrowed.with_part("b", linked_pair().part("b"))
+        if how == "group":
+            return kata.deform(narrowed, GROUP)
+        return link_to(narrowed, "edit" if how == "link" else "cover")
+
+    with pytest.raises(kata.KataError, match="waits, keeps a sample of its own or was revised"):
+        connect()
+    restored = kata.revise(narrowed, "a", step, {"writes": None}).value
+    assert len(restored.part("a").positions) == 4
