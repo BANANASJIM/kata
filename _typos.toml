@@ -1,0 +1,21 @@
+[files]
+extend-exclude = ["board/kata_board/web/vendor/", "third_party/", "*.lock", "package-lock.json"]
+
+[default.extend-words]
+# glTF and three.js material term.
+metalness = "metalness"
+# numpy array flag.
+writeable = "writeable"
+
+[default.extend-identifiers]
+# Misspelled on purpose: tests check the "did you mean" suggestion.
+shadow_bais = "shadow_bais"
+widht_scale = "widht_scale"
+# A source naming alias the vocabulary matches.
+hilight = "hilight"
+# FBX keyword.
+ByVertice = "ByVertice"
+# einsum subscripts, time of impact, lower bound of a.
+nd = "nd"
+toi = "toi"
+alo = "alo"
