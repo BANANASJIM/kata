@@ -15,9 +15,12 @@ const BOX: Ty = Ty::Tuple(&[Ty::Float; 4]);
 
 pub(in crate::domain::face) const FIT: OpSpec = op(
     "eye_fit",
-    "Fit a shared eye design to one frontal drawing, X right and Y down. Trace both lids from nose to temple. \
-     Boxes are [left, top, right, bottom] including hidden edges. The pupil center takes priority over the iris. \
-     Returns {design, frame, t, observed, inherited}. Pass design to eye_layers. Depth needs a calibrated profile.",
+    "Measure one eye in a frontal drawing, X right and Y down. Trace both lids from nose to temple. \
+     Boxes are [left, top, right, bottom] including hidden edges. Returns {trace, frame, t}: trace holds the \
+     opening outline (contour, +Y up, X outward from the opening center), iris, pupil and glint boxes as center \
+     [out, up] and size in opening widths, and depth from a calibrated profile, whatever the construction. \
+     With prior it also returns {design, observed, inherited}: the prior with what was measured, for eye_rig or \
+     eye_layers. There the pupil center takes priority over the iris.",
     &[
         param("upper", "Upper skin rim including both corners.")
             .of(TRACE)
@@ -48,9 +51,11 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
         .keyword(),
         param(
             "prior",
-            "The design that supplies what the drawing does not show, such as a preset's design from eye_presets().",
+            "A design to fill with the measurements, such as a preset's design from eye_presets(). None returns \
+             only the trace.",
         )
         .of(Ty::Object("EyeDesign"))
+        .optional()
         .keyword(),
     ],
     &[],
@@ -212,6 +217,13 @@ fn chord(points: &[[f64; 2]]) -> Result<Vec<f64>, Error> {
     curve::chord(&xyz, false).map_err(input)
 }
 
+/// A measured box as center [out, up] and size in opening widths.
+fn measured(frame: &Frame, rect: [f64; 4]) -> Result<(DVec2, DVec2, Value), Error> {
+    let (at, size) = bounds(rect)?;
+    let local = json!({"center": frame.local(at).to_array(), "size": (size / frame.width).to_array()});
+    Ok((at, size, local))
+}
+
 pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
     let (frame, contour) = Frame::fit(&Contour {
         recess: None,
@@ -219,45 +231,77 @@ pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         lower: args.json("lower")?,
     })?;
     let t = json!({"upper": chord(&contour.upper)?, "lower": chord(&contour.lower)?});
-    let data = data()?;
-    let prior = data.construct(Some(&args.json::<Value>("prior")?))?;
     let mut patch = json!({"contour": contour});
     if let Some(profile) = args.json_opt::<Profile>("profile")? {
         profile.apply(&mut patch)?;
     }
+    let mut trace = json!({
+        "contour": patch["contour"],
+        "depth": {"socket": patch.get("socket_depth"), "corner": patch.get("corner_recess")},
+    });
+    let mut boxes = Vec::new();
+    for part in ["iris", "pupil"] {
+        if let Some(rect) = args.json_opt(part)? {
+            let (at, size, local) = measured(&frame, rect)?;
+            trace[part] = local;
+            boxes.push((part, at, size));
+        }
+    }
+    let glints = args
+        .json_opt::<Vec<[f64; 4]>>("glints")?
+        .map(|rects| {
+            rects
+                .into_iter()
+                .map(|rect| measured(&frame, rect))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    if let Some(glints) = &glints {
+        trace["glints"] = json!(glints.iter().map(|(_, _, local)| local).collect::<Vec<_>>());
+    }
+    let side = SIDES
+        .iter()
+        .find(|(_, sign)| *sign == frame.sign)
+        .expect("opening side")
+        .0;
+    let mut out = json!({
+        "trace": trace, "t": t,
+        "frame": {"side": side, "center_px": frame.center.to_array(), "width_px": frame.width},
+    });
+    let Some(prior) = args.json_opt::<Value>("prior")? else {
+        return Ok(Out::json(&out));
+    };
+    let data = data()?;
+    let prior = data.construct(Some(&prior))?;
     let mut center = frame.center + DVec2::new(frame.sign * prior.iris_out, -prior.iris_up) * frame.width;
     let mut diameter = DVec2::new(prior.iris_width, prior.iris_height) * frame.width;
     let mut source = "prior";
-    for part in ["iris", "pupil"] {
-        if let Some(rect) = args.json_opt(part)? {
-            let (at, size) = bounds(rect)?;
-            if part == "iris" {
-                diameter = size;
-            }
-            center = at;
-            source = part;
-            patch[format!("{part}_width")] = json!(size.x / frame.width);
-            patch[format!("{part}_height")] = json!(size.y / frame.width);
-            let local = frame.local(at);
-            patch["iris_out"] = json!(local.x);
-            patch["iris_up"] = json!(local.y);
+    for (part, at, size) in boxes {
+        if part == "iris" {
+            diameter = size;
         }
+        center = at;
+        source = part;
+        patch[format!("{part}_width")] = json!(size.x / frame.width);
+        patch[format!("{part}_height")] = json!(size.y / frame.width);
+        let local = frame.local(at);
+        patch["iris_out"] = json!(local.x);
+        patch["iris_up"] = json!(local.y);
     }
-    if let Some(boxes) = args.json_opt::<Vec<[f64; 4]>>("glints")? {
-        let lights = boxes
+    if let Some(glints) = glints {
+        let lights: Vec<_> = glints
             .into_iter()
-            .map(|rect| {
-                let (pos, size) = bounds(rect)?;
+            .map(|(pos, size, _)| {
                 let p = (pos - center) * DVec2::new(2., -2.) / diameter;
                 let r = size / diameter;
-                Ok(Glint {
+                Glint {
                     x: p.x,
                     y: p.y,
                     rx: r.x,
                     ry: r.y,
-                })
+                }
             })
-            .collect::<Result<Vec<_>, Error>>()?;
+            .collect();
         patch["glints"] = json!(lights);
     }
     let mut design = json!(prior);
@@ -268,14 +312,10 @@ pub(in crate::domain::face) fn run_fit(args: &Args<'_>) -> Result<Out, Error> {
         .expect("eye design")
         .keys()
         .partition(|name| patch.get(name).is_some());
-    let side = SIDES
-        .iter()
-        .find(|(_, sign)| *sign == frame.sign)
-        .expect("opening side")
-        .0;
-    Ok(Out::json(&json!({
-        "design":resolved,"observed":observed,"inherited":inherited,"t":t,
-        "frame":{"side":side,"center_px":frame.center.to_array(),"width_px":frame.width,
-            "iris_center_px":center.to_array(),"center_source":source},
-    })))
+    out["observed"] = json!(observed);
+    out["inherited"] = json!(inherited);
+    out["design"] = resolved;
+    out["frame"]["iris_center_px"] = json!(center.to_array());
+    out["frame"]["center_source"] = json!(source);
+    Ok(Out::json(&out))
 }

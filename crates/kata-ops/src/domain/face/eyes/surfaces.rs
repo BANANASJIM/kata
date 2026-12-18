@@ -11,7 +11,7 @@ use crate::{Error, input, parse, part};
 
 pub(super) struct Surfaces {
     pub triangles: Vec<[DVec3; 3]>,
-    /// Each vertex with the side whose eye joint turns it.
+    /// Each vertex and triangle centre with the side whose eye joint turns it.
     pub points: Vec<(DVec3, Option<usize>)>,
     /// The mapped eye joints at rest, by side.
     pub joints: [Option<DVec3>; 2],
@@ -60,7 +60,15 @@ pub(super) fn gather(tree: &PartTree, face: &str, d: &Design, data: &Data) -> Re
                 })
             })
         };
-        points.extend(xyz.iter().enumerate().map(|(i, &p)| (p, turning(i))));
+        let turns: Vec<_> = (0..xyz.len()).map(turning).collect();
+        points.extend(xyz.iter().copied().zip(turns.iter().copied()));
+        // Triangle centres catch a crossing between widely spaced vertices. A centre turns with an eye
+        // only where its whole triangle does.
+        points.extend(mesh.indices.iter().map(|tri| {
+            let [a, b, c] = tri.map(|v| v as usize);
+            let side = turns[a].filter(|side| turns[b] == Some(*side) && turns[c] == Some(*side));
+            ((xyz[a] + xyz[b] + xyz[c]) / 3., side)
+        }));
     }
     Ok(Some(Surfaces {
         triangles,
