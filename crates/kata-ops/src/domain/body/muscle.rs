@@ -146,7 +146,8 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     })
 }
 
-fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
+/// Refuses a part bound by `muscle_attach`, and with `binding` also one bound by `muscle_shape`.
+fn unbound<'a>(tree: &'a PartTree, path: &str, binding: bool) -> Result<&'a Mesh, Error> {
     let mesh = part(tree, path)?;
     for (i, step) in mesh.recipe.iter().enumerate() {
         if step.op == ATTACH.name {
@@ -155,20 +156,15 @@ fn unshaped<'a>(tree: &'a PartTree, path: &str) -> Result<&'a Mesh, Error> {
                 step.op
             )));
         }
-        let name = if step.op == SPEC.name {
-            "shape"
-        } else if step.op == PROFILE.name {
-            "profile"
-        } else {
-            continue;
-        };
-        return Err(input(format!(
-            "{path} already has {}. Read the current {name} in kata.recipe(character, '{path}'). \
-             Use kata.revise(character, '{path}', '{}', {{'{name}': {{'width_scale': scale}}}}, dry_run='exact') \
-             with your own scale. Check crossings after applying it. To switch methods start from the character before binding or profiling.",
-            step.op,
-            step.name(i)
-        )));
+        if binding && step.op == SPEC.name {
+            return Err(input(format!(
+                "{path} already has {}. Read the current shape in kata.recipe(character, '{path}'). \
+                 Use kata.revise(character, '{path}', '{}', {{'shape': {{'width_scale': scale}}}}, dry_run='exact') \
+                 with your own scale. Check crossings after applying it. To bind other ends start from the character before binding.",
+                step.op,
+                step.name(i)
+            )));
+        }
     }
     Ok(mesh)
 }
@@ -191,7 +187,7 @@ fn bind(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Value, Erro
 pub fn run_profile(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
-    unshaped(tree, path)?;
+    unbound(tree, path, false)?;
     let profile: Value = args.json("profile")?;
     let mut params = json!({"profile":profile});
     if let Some(keep) = args.json_opt::<Value>("keep")? {
@@ -208,7 +204,7 @@ pub fn run_muscle(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = args.str("path")?;
     let key = parse(path)?;
-    let mesh = unshaped(tree, path)?;
+    let mesh = unbound(tree, path, true)?;
     if let Some(step) = mesh.step(connections::EDIT.name)
         && step.params["connections"] != json!([])
     {
