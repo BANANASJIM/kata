@@ -438,9 +438,6 @@ impl Replayed {
             .get("request")
             .map_or(Value::Null, |request| request["changed"].clone());
         super::pending::settle(step, &changed);
-        if let Some(stash) = step.stash.as_object_mut() {
-            stash.shift_remove(super::pending::UNREPLAYED);
-        }
         if changed.is_null() {
             // An earlier pass of this replay may have asked before the step's inputs were final.
             self.kept.retain(|kept| kept != name);
@@ -850,6 +847,9 @@ fn run(
                     Err(input(format!("{} takes no keep request", step.op)))
                 }
                 .map_err(|error| at_step(&name, error))?;
+                if step.op != super::FREEFORM && !reads(&step).is_empty() {
+                    step.inputs = super::pending::read_signatures(&view, &step);
+                }
                 let mut mesh = report.record(&name, &mut step, ran);
                 let done = complete(&state, &mut mesh, &step, replay).map_err(|e| input(format!("{name}: {e}")))?;
                 report.completed(&name, done);

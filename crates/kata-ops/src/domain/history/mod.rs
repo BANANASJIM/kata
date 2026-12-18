@@ -229,6 +229,7 @@ pub fn revise_edit(
     }
     let (mut value, mut report, was) = revise(tree, path, step, changes, freeze)?;
     // Decide samples on the finished character before the receipt explains the replay.
+    crate::recipe::pending::stamp(&mut value);
     crate::recipe::pending::recheck(&mut value)?;
     report.settle(&value);
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;

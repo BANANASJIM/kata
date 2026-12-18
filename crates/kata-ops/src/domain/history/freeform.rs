@@ -294,7 +294,7 @@ fn new_step(tree: &PartTree, source: &Source, sample: &Mesh, unverified: bool) -
     if source.name.is_some() {
         step.inputs = crate::recipe::inputs::signatures(tree, &step)?;
         // A read that still waits for its own sample will change once answered, as a replay would say.
-        let changed = crate::recipe::inputs::changed(tree, &step, &BTreeMap::new(), true)?;
+        let changed = crate::recipe::inputs::changed(tree, &step, &crate::recipe::pending::held(tree)?, true)?;
         crate::recipe::pending::settle(&mut step, &changed);
     }
     Ok(step)

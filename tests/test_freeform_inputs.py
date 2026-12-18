@@ -274,3 +274,32 @@ def test_a_removed_input_does_not_block_other_edits(tmp_path: Path, monkeypatch:
     added = kata.freeform(lost, "extra", kata.Part(ABOVE, [[0, 1, 2]]))
     assert any(CAP in warning and ("with_part" in warning or "revise" in warning) for warning in added.receipt.warnings)
     assert requests(added.value.with_part(CAP, made.part(CAP))) == []
+
+
+def padded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> kata.Character:
+    """A pad that follows the cap through a built-in step, before any caller's sample exists."""
+    ch = start(tmp_path, monkeypatch)
+    pad = kata.freeform(ch, "accessory.pad", kata.Part(ABOVE + np.array([0, 0, 0.006]), [[0, 1, 2]])).value
+    return kata.layer_bind(pad, "accessory.pad", {"driver": CAP}).value
+
+
+def test_a_follower_remembers_what_it_last_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pad = padded(tmp_path, monkeypatch)
+    cap = pad.part(CAP)
+    early = band(pad.with_part(CAP, cap.replace(positions=cap.positions + 0.005)), 0.001, reads=["accessory.pad"])
+    waiting = [(BAND, {"algorithm": False, "reads": ["accessory.pad"]})]
+    assert changes(early) == waiting
+    made = band(pad, 0.001, reads=["accessory.pad"])
+    moved = made.with_part(CAP, cap.replace(positions=cap.positions + 0.005))
+    assert changes(moved.with_part("accessory.pad", made.part("accessory.pad"))) == waiting
+
+
+def test_a_frozen_follower_hands_on_its_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made = band(padded(tmp_path, monkeypatch), 0.001, reads=["accessory.pad"])
+    cap = made.part(CAP)
+    moved = made.with_part(CAP, cap.replace(positions=cap.positions + 0.005))
+    step = kata.recipe(moved, "accessory.pad")["steps"][-1]["step"]
+    frozen = kata.revise(moved, "accessory.pad", step, freeze=True).value
+    assert requests(frozen) == []
+    thawed = kata.revise(frozen, "accessory.pad", step, freeze=False).value
+    assert changes(thawed) == [(BAND, {"algorithm": False, "reads": ["accessory.pad"]})]

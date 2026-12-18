@@ -103,6 +103,11 @@ pub fn changed(
     })
 }
 
+/// The parts a caller's step reads.
+pub fn read_parts(step: &Step) -> Vec<SemanticPath> {
+    source(step).1.iter().map(|read| read.part().clone()).collect()
+}
+
 /// The reads the character cannot give: a part it does not have, as `(part, None)`, or a step the part does not
 /// have, as `(part, Some(step))`.
 pub fn missing(tree: &PartTree, step: &Step) -> Vec<(SemanticPath, Option<String>)> {

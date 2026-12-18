@@ -8,9 +8,6 @@ use serde_json::{Value, json};
 use super::{FREEFORM, replay};
 use crate::core::diff::part_signature;
 
-/// On a built-in step a low-level replacement skipped: what each read part was when the step last ran.
-pub const UNREPLAYED: &str = "unreplayed";
-
 pub fn request(path: &SemanticPath, step: &Step) -> Option<Value> {
     let p = &step.params;
     (step.op == FREEFORM && p["name"].is_string()).then(|| {
@@ -139,9 +136,42 @@ fn has_callers(tree: &PartTree) -> bool {
     tree.parts.values().any(|m| m.recipe.iter().any(|s| s.op == FREEFORM))
 }
 
+/// A built-in step that reads other parts, whose `inputs` keep what it read when it last ran.
+fn follows(step: &Step) -> bool {
+    step.op != FREEFORM && !replay::reads(step).is_empty()
+}
+
+/// What a built-in step reads as the tree holds it now: `{reads: {part: signature}}`.
+pub fn read_signatures(tree: &PartTree, step: &Step) -> Value {
+    let reads: serde_json::Map<String, Value> = replay::reads(step)
+        .into_iter()
+        .filter_map(|read| Some((read.to_string(), json!(part_signature(tree.parts.get(&read)?)))))
+        .collect();
+    json!({"reads": reads})
+}
+
+/// Records what each built-in step that has no record yet reads as the tree holds it now. The op that made
+/// the step has just run it on these inputs.
+pub fn stamp(tree: &mut PartTree) {
+    let stamps: Vec<(SemanticPath, usize, Value)> = tree
+        .parts
+        .iter()
+        .flat_map(|(path, mesh)| {
+            mesh.recipe
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.inputs.is_null() && follows(step))
+                .map(|(index, step)| (path.clone(), index, read_signatures(tree, step)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (path, index, signatures) in stamps {
+        Arc::make_mut(&mut tree.parts.get_mut(&path).expect("part").recipe[index]).inputs = signatures;
+    }
+}
+
 /// Decides every caller's step on the finished character, each after the parts it reads. A replay decides on
-/// the character as it stands midway; this is the decision that holds. A built-in step a low-level replacement
-/// skipped counts as changing its part until it runs again or its inputs are back.
+/// the character as it stands midway; this is the decision that holds.
 pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
     if !has_callers(tree) {
         return Ok(());
@@ -157,27 +187,48 @@ pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
     Ok(())
 }
 
-/// The parts whose output a skipped built-in step leaves out of date, from that step on. A skipped step stays
-/// skipped while a part it read differs from what it last ran on, or is itself out of date; otherwise its
-/// inputs are back and the mark is dropped.
-pub fn held(tree: &mut PartTree) -> Result<BTreeMap<SemanticPath, usize>, crate::Error> {
+/// The parts that caller's steps depend on whose output is out of date, from which step on: a built-in step
+/// that reads a part now different from what it last ran on, or out of date itself. A read without a record
+/// counts as current. A step that hands on a
+/// fixed output, such as a frozen one, stops this. Only parts that caller's steps read, directly or not, are
+/// looked at.
+pub fn held(tree: &PartTree) -> Result<BTreeMap<SemanticPath, usize>, crate::Error> {
+    let mut upstream: BTreeSet<SemanticPath> = BTreeSet::new();
+    let mut todo: Vec<SemanticPath> = tree
+        .parts
+        .values()
+        .flat_map(|mesh| mesh.recipe.iter().filter(|s| asks(s)))
+        .flat_map(|step| super::inputs::read_parts(step))
+        .collect();
+    while let Some(path) = todo.pop() {
+        if let Some(mesh) = tree.parts.get(&path)
+            && upstream.insert(path)
+        {
+            todo.extend(mesh.recipe.iter().flat_map(|s| replay::reads(s)));
+        }
+    }
     let mut moved = BTreeMap::new();
-    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())? {
-        for index in 0..tree.parts[&path].recipe.len() {
-            let Some(was) = tree.parts[&path].recipe[index].stash[UNREPLAYED].as_object() else {
+    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())?
+        .into_iter()
+        .filter(|path| upstream.contains(path))
+    {
+        for (index, step) in tree.parts[&path].recipe.iter().enumerate() {
+            if asks(step) || replay::passes(step) {
+                continue;
+            }
+            let Some(was) = step.inputs["reads"].as_object() else {
                 continue;
             };
-            let live = was.iter().any(|(read, signature)| {
-                crate::parse(read).ok().is_none_or(|read| {
-                    moved.contains_key(&read)
-                        || tree.parts.get(&read).map(part_signature).as_deref() != signature.as_str()
+            // Only what the step reads now counts: a paused or detached connection reads nothing.
+            let stale = replay::reads(step).iter().any(|read| {
+                was.get(read.as_str()).is_some_and(|signature| {
+                    moved.contains_key(read)
+                        || tree.parts.get(read).map(part_signature).as_deref() != signature.as_str()
                 })
             });
-            if live {
-                moved.entry(path.clone()).or_insert(index);
-            } else {
-                let step = Arc::make_mut(&mut tree.parts.get_mut(&path).expect("part").recipe[index]);
-                step.stash.as_object_mut().expect("stash").shift_remove(UNREPLAYED);
+            if stale {
+                moved.insert(path.clone(), index);
+                break;
             }
         }
     }
@@ -218,40 +269,8 @@ pub fn moves(tree: &PartTree, path: &SemanticPath, index: usize, changed: &BTree
     (index + 1..steps.len()).find(|&i| replay::reads(&steps[i]).iter().any(|read| changed.contains(read)))
 }
 
-/// A low-level replacement of `input` (as `before` held it) does not run recipes. Each built-in step that would
-/// have followed it keeps what its changed reads were when it last ran, then every caller's step is checked.
-pub fn invalidate(tree: &mut PartTree, before: &PartTree, input: &SemanticPath) -> Result<(), crate::Error> {
-    if !has_callers(tree) {
-        return Ok(());
-    }
-    let mut changed = BTreeSet::from([input.clone()]);
-    for (path, index) in replay::schedule(tree, replay::whole_parts([input.clone()]), None)? {
-        let Some(from) = moves(tree, &path, index, &changed) else {
-            continue;
-        };
-        let was: Vec<(String, String)> = replay::reads(&tree.parts[&path].recipe[from])
-            .into_iter()
-            .filter(|read| changed.contains(read))
-            .map(|read| {
-                let source = if read == *input {
-                    before.parts.get(&read)
-                } else {
-                    tree.parts.get(&read)
-                };
-                (read.to_string(), source.map_or_else(String::new, part_signature))
-            })
-            .collect();
-        let step = Arc::make_mut(&mut tree.parts.get_mut(&path).expect("reader").recipe[from]);
-        if !step.stash.is_object() {
-            step.stash = json!({});
-        }
-        let held = step.stash[UNREPLAYED].as_object().cloned().unwrap_or_default();
-        let mut merged = held;
-        for (read, signature) in was {
-            merged.entry(read).or_insert(json!(signature));
-        }
-        step.stash[UNREPLAYED] = Value::Object(merged);
-        changed.insert(path);
-    }
+/// A low-level replacement does not run recipes, so the built-in steps that follow the replaced part keep what
+/// they last ran on and count as out of date. Decide every caller's step.
+pub fn invalidate(tree: &mut PartTree) -> Result<(), crate::Error> {
     recheck(tree)
 }

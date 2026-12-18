@@ -433,10 +433,13 @@ impl Placements {
     }
 }
 
-/// Steps a placement ran again keep what they asked of the caller, such as a pending sample, though only
-/// the motion of their result is carried.
+/// Steps a placement ran again keep what they asked of the caller, such as a pending sample, and a built-in
+/// step keeps what it read when it ran, though only the motion of their result is carried.
 fn keep_requests(mesh: &mut Mesh, index: usize, ran: &[Arc<Step>]) {
     for (step, again) in mesh.recipe[index..].iter_mut().zip(ran) {
+        if step.op != crate::recipe::FREEFORM && step.inputs != again.inputs {
+            Arc::make_mut(step).inputs.clone_from(&again.inputs);
+        }
         for key in ["pending", "changed"] {
             if step.stash.get(key) != again.stash.get(key) {
                 let stash = &mut Arc::make_mut(step).stash;

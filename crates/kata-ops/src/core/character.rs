@@ -356,8 +356,9 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
     let old = tree.parts.get(&path);
     if old.is_none() && mesh.recipe.iter().any(|s| members::grouped(s)) {
         if let Some(mut restored) = members::rejoin(tree, &path, &mesh)? {
+            crate::recipe::pending::stamp(&mut restored);
             restored = insert_part(restored, path.clone(), mesh)?;
-            crate::recipe::pending::invalidate(&mut restored, tree, &path)?;
+            crate::recipe::pending::invalidate(&mut restored)?;
             return Ok(restored);
         }
         mark_edited(&mut mesh);
@@ -380,9 +381,11 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
     if old.is_some() && !crate::recipe::replay::members::same_fields(old, &mesh) {
         crate::recipe::replay::members::leave(&mut result, &path, |s| s.stash.get("transform").is_some())?;
     }
+    // What the followers of this part last ran on, before the replacement they do not follow.
+    crate::recipe::pending::stamp(&mut result);
     let mut result = insert_part(result, path.clone(), mesh)?;
     if changed {
-        crate::recipe::pending::invalidate(&mut result, tree, &path)?;
+        crate::recipe::pending::invalidate(&mut result)?;
     }
     Ok(result)
 }

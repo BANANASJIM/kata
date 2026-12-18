@@ -369,7 +369,7 @@ pub(super) fn preview(
             .extend(warnings.iter().filter_map(Value::as_str).map(str::to_owned));
     }
     let mut draft = tree.clone();
-    impact.moved = crate::recipe::pending::held(&mut draft)?;
+    impact.moved = crate::recipe::pending::held(&draft)?;
     draft.parts.get_mut(&key).expect("part").recipe[index] = Arc::new(proposed);
     if !group.as_ref().is_some_and(|g| g.unchanged.contains(&key)) {
         impact.visit(&mut draft, &key, index, stride)?;

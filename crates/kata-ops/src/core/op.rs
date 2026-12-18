@@ -376,8 +376,8 @@ impl Out {
         Self::Edit(Box::new(edit))
     }
 
-    /// The result as the caller receives it: a new character with each caller's sample decided on the finished
-    /// character. A plan only estimates and an exact preview decides on the character it computed, so both are
+    /// The result as the caller receives it: a new character whose new built-in steps record what they read, with
+    /// each caller's sample decided on the finished character. A plan only estimates and an exact preview decides on the character it computed, so both are
     /// left as they are.
     pub fn finished(self) -> Result<Self, Error> {
         let Self::Edit(mut edit) = self else {
@@ -390,6 +390,7 @@ impl Out {
             return Ok(Self::Edit(edit));
         }
         let before = edit.value.clone();
+        crate::recipe::pending::stamp(&mut edit.value);
         crate::recipe::pending::recheck(&mut edit.value)?;
         edit.receipt.pending(&before, &edit.value);
         Ok(Self::Edit(edit))
