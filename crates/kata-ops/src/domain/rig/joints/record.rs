@@ -155,7 +155,7 @@ pub(super) fn install(tree: &PartTree, params: Value) -> Result<(PartTree, Repla
     for path in &paths {
         part(tree, path.as_str())?;
     }
-    let driver = replay::ordered(tree, tree.parts.keys().cloned().collect())?
+    let driver = replay::ordered(tree, &tree.parts.keys().cloned().collect())?
         .into_iter()
         .find(|path| paths.contains(path))
         .ok_or_else(|| input("assign parts in objects or select weighted parts in skin"))?;

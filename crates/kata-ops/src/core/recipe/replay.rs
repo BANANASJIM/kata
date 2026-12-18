@@ -6,7 +6,7 @@ pub(crate) mod members;
 pub(crate) mod shared;
 mod status;
 mod supports;
-pub(crate) use supports::{ordered, schedule};
+pub(crate) use supports::{Changed, ordered, schedule, whole_parts};
 pub(crate) mod timeline;
 pub(crate) use generator::hold as generator_hold;
 pub use generator::{live, local_edits, reapply};
@@ -353,9 +353,9 @@ pub fn named(step: &Step, pointer: &str) -> Vec<SemanticPath> {
         .collect()
 }
 
-/// The parts a step read: those it names, and those its op reads from its parameters.
+/// The parts a step read as they are: those it names, and those its op reads from its parameters.
 #[must_use]
-pub fn reads(step: &Step) -> Vec<SemanticPath> {
+pub fn whole(step: &Step) -> Vec<SemanticPath> {
     let mut reads = step.reads.clone();
     let Some(replay) = available(step) else {
         return reads;
@@ -365,6 +365,18 @@ pub fn reads(step: &Step) -> Vec<SemanticPath> {
     for read in surface.chain(other) {
         if !reads.contains(&read) {
             reads.push(read);
+        }
+    }
+    reads
+}
+
+/// Every part a step read, as it is or through one of its steps.
+#[must_use]
+pub fn reads(step: &Step) -> Vec<SemanticPath> {
+    let mut reads = whole(step);
+    for (part, _) in pinned(step) {
+        if !reads.contains(&part) {
+            reads.push(part);
         }
     }
     reads
@@ -933,23 +945,24 @@ pub fn replay(
         return timeline::rebind(tree, path, index, steps, report);
     }
     let work = rebuild(tree, path, index, steps, report)?;
-    downstream(work, BTreeSet::from([path.clone()]), report)
+    propagate(work, Changed::from([(path.clone(), index)]), report, None)
 }
 
 /// Replays every part that reads a changed part, drivers first, from the first step that reads one.
 pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut Replayed) -> Result<PartTree, Error> {
-    propagate(tree, changed, report, None)
+    propagate(tree, whole_parts(changed), report, None)
 }
 
 pub(crate) fn propagate(
     mut tree: PartTree,
-    changed: BTreeSet<SemanticPath>,
+    changed: Changed,
     report: &mut Replayed,
     members: Option<&Members>,
 ) -> Result<PartTree, Error> {
-    for (next, index) in schedule(&tree, changed, members)? {
-        let steps = tree.parts[&next].recipe[index..].to_vec();
-        tree = rebuild(&tree, &next, index, &steps, report)?;
+    let original = tree.clone();
+    for (next, from, until) in supports::steps(&tree, changed, members)? {
+        let steps = original.parts[&next].recipe[from..until].to_vec();
+        tree = rebuild(&tree, &next, from, &steps, report)?;
     }
     Ok(tree)
 }
@@ -1078,7 +1091,7 @@ fn revise_steps(
         let to = crate::typed("layout positions", &group.notes["joints_m"])?;
         articulation::layout::carry(&mut work, &from, &to, prior);
     }
-    let value = propagate(work, BTreeSet::from([key]), &mut report, group.as_ref())?;
+    let value = propagate(work, Changed::from([(key, index)]), &mut report, group.as_ref())?;
     Ok((value, report, prior.params.clone()))
 }
 

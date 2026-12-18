@@ -43,6 +43,42 @@ fn changes<'a, T: PartialEq + Serialize + 'a>(
     Value::Object(patch)
 }
 
+/// The columns in which two meshes differ, by name, geometry first.
+#[must_use]
+pub fn differing(a: &Mesh, b: &Mesh) -> Vec<&'static str> {
+    [
+        ("positions", a.positions == b.positions),
+        ("triangles", a.indices == b.indices),
+        ("polygon_sizes", a.polygon_sizes == b.polygon_sizes),
+        ("point_ids", a.point_keys() == b.point_keys()),
+        ("face_ids", a.face_keys() == b.face_keys()),
+        ("normals", a.normals == b.normals),
+        ("uvs", a.uvs == b.uvs),
+        ("joints", a.joints == b.joints),
+        ("weights", a.weights == b.weights),
+        ("attributes", a.attributes == b.attributes),
+        ("morphs", a.morphs == b.morphs),
+        ("regions", a.regions == b.regions),
+        ("landmarks", a.landmarks == b.landmarks),
+    ]
+    .into_iter()
+    .filter(|(_, same)| !same)
+    .map(|(name, _)| name)
+    .collect()
+}
+
+/// The columns a `fields` step can set over a mesh of the same topology.
+pub const LOCAL: [&str; 8] = [
+    "normals",
+    "uvs",
+    "joints",
+    "weights",
+    "attributes",
+    "morphs",
+    "regions",
+    "landmarks",
+];
+
 #[must_use]
 pub fn record(old: &Mesh, new: &Mesh, changed: &[&str]) -> Step {
     let mut step = Step::new(FIELDS, json!({"changed":changed}));
@@ -56,6 +92,7 @@ pub fn record(old: &Mesh, new: &Mesh, changed: &[&str]) -> Step {
             "landmarks" => changes(&old.landmarks, &new.landmarks),
             "regions" => changes(&old.regions, &new.regions),
             "uvs" => json!(new.uvs),
+            "normals" => json!(new.normals),
             "morphs" => changes(
                 old.morphs.iter().map(|(k, v)| (k, v)),
                 new.morphs.iter().map(|(k, v)| (k, v)),
@@ -105,6 +142,7 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
             "landmarks" => apply(&mut mesh.landmarks, value)?,
             "regions" => apply(&mut mesh.regions, value)?,
             "uvs" => mesh.uvs = typed(key, value)?,
+            "normals" => mesh.normals = typed(key, value)?,
             "morphs" => {
                 let mut targets: BTreeMap<_, _> = mesh.morphs.iter().cloned().collect();
                 apply(&mut targets, value)?;

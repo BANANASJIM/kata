@@ -66,7 +66,9 @@ struct Source {
 }
 
 impl Source {
-    fn check(&self, tree: &PartTree, path: &SemanticPath) -> Result<(), Error> {
+    /// With `steps`, also that each step read exists. A rebuild can reach a kept sample before a step it
+    /// read, which a later stage installs; the sample does not read it again.
+    fn check(&self, tree: &PartTree, path: &SemanticPath, steps: bool) -> Result<(), Error> {
         if self.name.as_ref().is_some_and(|s| s.trim().is_empty())
             || (self.name.is_none() && (!self.reads.is_empty() || !self.params.is_empty()))
         {
@@ -81,7 +83,9 @@ impl Source {
                 )));
             }
             let mesh = part(tree, read.part().as_str())?;
-            if let Read::Step { part, step } = read {
+            if let Read::Step { part, step } = read
+                && steps
+            {
                 replay::find(mesh, part.as_str(), step)?;
             }
         }
@@ -117,7 +121,7 @@ impl Source {
 
 fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let source: Source = typed("source", &step.params)?;
-    source.check(tree, path)?;
+    source.check(tree, path, false)?;
     let mut mesh = step
         .output
         .as_deref()
@@ -165,7 +169,13 @@ pub const REPLAY: Replay = Replay {
     describe: Some(describe),
     ..Replay::new(SPEC.name, replay_sample).start().reads(|step| {
         let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
-        reads.iter().map(|read| read.part().clone()).collect()
+        reads
+            .into_iter()
+            .filter_map(|read| match read {
+                Read::Part(part) => Some(part),
+                Read::Step { .. } => None,
+            })
+            .collect()
     })
 };
 
@@ -299,7 +309,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
         .map(|v| typed("source", v))
         .transpose()?
         .unwrap_or_default();
-    source.check(tree, &path)?;
+    source.check(tree, &path, true)?;
     let sample = args.part("part")?;
     check_sample(&path, sample)?;
     let mut mesh = sample.bare();

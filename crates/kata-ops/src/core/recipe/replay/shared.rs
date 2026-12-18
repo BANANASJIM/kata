@@ -25,7 +25,7 @@ fn ancestors(tree: &PartTree, support: SemanticPath, stop: impl Fn(&SemanticPath
             && !stop(&path)
             && let Some(mesh) = tree.parts.get(&path)
         {
-            next.extend(mesh.recipe.iter().flat_map(|step| super::supports::inputs(step)));
+            next.extend(mesh.recipe.iter().flat_map(|step| super::supports::all_inputs(step)));
         }
     }
     seen

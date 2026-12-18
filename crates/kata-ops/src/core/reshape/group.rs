@@ -58,7 +58,7 @@ pub fn stamp(
     if paths.len() < 2 || paths.iter().any(|p| layer::active(&tree.parts[p]).is_some()) {
         return Ok(false);
     }
-    let order = replay::ordered(tree, tree.parts.keys().cloned().collect())?;
+    let order = replay::ordered(tree, &tree.parts.keys().cloned().collect())?;
     let driver = order
         .iter()
         .find(|p| paths.contains(*p) && !field.fixed.contains(*p))

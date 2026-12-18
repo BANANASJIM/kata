@@ -76,7 +76,8 @@ pub const SAVE: OpSpec = op(
     "save",
     "Write GLB with Kata extras; loading it back gives the same values bit for bit. A .json file is a recipe file: \
      the recipe from assets without computed geometry, checked to rebuild the character exactly, with a cache \
-     beside it (name.cache.glb). Parts must start from kata.asset or freeform",
+     beside it (name.cache.glb). Each part must start from a step Kata can run again (kata.asset, a generator) or \
+     freeform, not from bare geometry",
     &[FILE],
     &[],
 )
@@ -279,7 +280,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
     } else {
         bytes = std::fs::read(file).map_err(io)?;
     }
-    if bytes.first() == Some(&b'{')
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{')
         && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && super::recipe_file::is_recipe_file(&value)
     {

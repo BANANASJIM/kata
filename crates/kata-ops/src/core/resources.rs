@@ -21,7 +21,9 @@ const KIND: Param = param(
 const INDEX: Param = param(
     "index",
     "JSON index file of local resources: {resources: [{name, kind, path, description, provenance}]}, paths \
-     relative to the file. An asset entry adds id, version, sha256 (of the file) and license. None reads the \
+     relative to the file. An asset entry adds id, version, sha256 (of the file), and may add license, author, \
+     source (where the original came from), units, axes and numbering (how point and face IDs are assigned). \
+     Each id and version names one content. None reads the \
      file named by the KATA_LOCAL_INDEX environment variable",
 )
 .of(Ty::File)
@@ -64,6 +66,16 @@ pub struct Entry {
     pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    axes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    numbering: Option<String>,
 }
 
 /// The index file and its entries, from `index` or the file `KATA_LOCAL_INDEX` names.
