@@ -8,6 +8,9 @@ use kata_model::Mesh;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// Sliding points with a nearer face elsewhere, that walked over a fold, and past the support's edge.
+type Slid = (Vec<Value>, Vec<Value>, Vec<Value>);
+
 impl Connections {
     pub fn rigid_ends<'a>(
         &self,
@@ -217,29 +220,12 @@ impl Connections {
             }
         }
         let slid = slides.len();
-        let (rivals, folds) = Self::land_all(&mut motion, slides, (mesh, base, lookup), &resolve)?;
+        let (rivals, folds, beyond) = Self::land_all(&mut motion, slides, (mesh, base, lookup), &resolve)?;
         let mut notes = json!({"bound":bound, "fixed":fixed,"patches":patches});
         if slid > 0 {
             notes["slid"] = json!(slid);
         }
-        let mut warnings = Vec::new();
-        if !folds.is_empty() {
-            warnings.push(format!(
-                "{} sliding points walked over a fold of their support. See slide_folds.",
-                folds.len()
-            ));
-            notes["slide_folds"] = json!(folds);
-        }
-        if !rivals.is_empty() {
-            warnings.push(format!(
-                "{} sliding points have a nearer surface elsewhere on their support and stayed on their path. See slide_rivals.",
-                rivals.len()
-            ));
-            notes["slide_rivals"] = json!(rivals);
-        }
-        if !warnings.is_empty() {
-            notes["warnings"] = json!(warnings);
-        }
+        report_slides(&mut notes, (rivals, folds, beyond));
         motion.finish(mesh, notes, contour)
     }
 
@@ -321,10 +307,10 @@ impl Connections {
         slides: Vec<(u64, &crate::anchors::Sample, Option<&str>, f32)>,
         (mesh, base, lookup): (&Mesh, &Mesh, &Rows),
         resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
-    ) -> Result<(Vec<Value>, Vec<Value>), String> {
-        let (mut rivals, mut folds) = (Vec::new(), Vec::new());
+    ) -> Result<Slid, String> {
+        let (mut rivals, mut folds, mut beyond) = (Vec::new(), Vec::new(), Vec::new());
         if slides.is_empty() {
-            return Ok((rivals, folds));
+            return Ok((rivals, folds, beyond));
         }
         let free = motion.clone().finish(mesh, json!({}), Contour::default())?.0;
         let mut surfaces = Surfaces::default();
@@ -342,9 +328,12 @@ impl Connections {
             if let Some((from, to)) = landing.fold {
                 folds.push(json!({"point_id": id, "from_face": from, "to_face": to}));
             }
+            if landing.beyond {
+                beyond.push(json!(id));
+            }
             motion.add_fixed(id, (target - start) * share)?;
         }
-        Ok((rivals, folds))
+        Ok((rivals, folds, beyond))
     }
 
     // The static motion at its rest share, plus, in a morph channel, how far the morph moves the
@@ -491,4 +480,32 @@ fn with_morph(mesh: &Mesh, name: &str) -> Mesh {
             .into();
     }
     morphed
+}
+
+fn report_slides(notes: &mut Value, (rivals, folds, beyond): Slid) {
+    let mut warnings = Vec::new();
+    if !folds.is_empty() {
+        warnings.push(format!(
+            "{} sliding points walked over a fold of their support. See slide_folds.",
+            folds.len()
+        ));
+        notes["slide_folds"] = json!(folds);
+    }
+    if !beyond.is_empty() {
+        warnings.push(format!(
+            "{} sliding points are past the edge of their support and kept to its plane. See slide_beyond.",
+            beyond.len()
+        ));
+        notes["slide_beyond"] = json!(beyond);
+    }
+    if !rivals.is_empty() {
+        warnings.push(format!(
+            "{} sliding points have a nearer surface elsewhere on their support and stayed on their path. See slide_rivals.",
+            rivals.len()
+        ));
+        notes["slide_rivals"] = json!(rivals);
+    }
+    if !warnings.is_empty() {
+        notes["warnings"] = json!(warnings);
+    }
 }

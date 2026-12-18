@@ -27,6 +27,8 @@ pub struct Landing {
     pub normal: Vec3,
     pub face: u32,
     pub fold: Option<(u32, u32)>,
+    /// The path ran off the support's boundary and went on in the plane of its last face.
+    pub beyond: bool,
     pub rival: Option<(u32, f32)>,
 }
 
@@ -116,7 +118,9 @@ impl<'a> Surface<'a> {
     }
 
     /// Walks `step` along the surface from the foot at `bary` on `face`.
-    fn trace(&self, mut face: u32, bary: [f32; 3], step: DVec3) -> (u32, DVec3, Option<(u32, u32)>) {
+    /// Past a boundary the path goes on in the last face's plane, so an in-plane move of the
+    /// support never drags a sliding point along.
+    fn trace(&self, mut face: u32, bary: [f32; 3], step: DVec3) -> (u32, DVec3, Option<(u32, u32)>, bool) {
         let mut at = self.point(face, bary.map(f64::from));
         let mut rest = step - self.normal(face) * step.dot(self.normal(face));
         let mut fold = None;
@@ -145,7 +149,9 @@ impl<'a> Surface<'a> {
                 || self.across(face, ids[(side + 1) % 3], ids[(side + 2) % 3]),
                 |k| self.around(face, ids[3 - k - side], at, rest),
             );
-            let Some(next) = next else { break };
+            let Some(next) = next else {
+                return (face, at + rest, fold, true);
+            };
             let turn = DQuat::from_rotation_arc(self.normal(face), self.normal(next));
             if self.normal(face).dot(self.normal(next)) < FOLD.cos() {
                 fold = Some((face, next));
@@ -153,11 +159,11 @@ impl<'a> Surface<'a> {
             rest = turn * rest;
             face = next;
         }
-        (face, at, fold)
+        (face, at, fold, false)
     }
 
     fn land(&self, face: u32, bary: [f32; 3], step: DVec3, free: Vec3) -> Landing {
-        let (face, foot, fold) = self.trace(face, bary, step);
+        let (face, foot, fold, beyond) = self.trace(face, bary, step);
         let own = {
             let corners = self.corners(face).map(DVec3::as_vec3);
             let w = triangle_weights(corners, free);
@@ -176,6 +182,7 @@ impl<'a> Surface<'a> {
             normal: self.normal(face).as_vec3(),
             face,
             fold,
+            beyond,
             rival,
         }
     }

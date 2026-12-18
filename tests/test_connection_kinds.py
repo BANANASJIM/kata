@@ -152,3 +152,12 @@ def test_a_slide_follows_its_share(policy: str) -> None:
     change = {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide", "weight": 0.25}
     c = follow(kata.edit_connection(flat, "end", change).value, policy)
     np.testing.assert_allclose(lift(c, [0, 0, 0.01]).part("end").positions[0, 2], 0.003 + 0.0025, atol=1e-6)
+
+
+def test_a_slide_stays_put_when_its_support_moves_in_plane_even_past_its_edge() -> None:
+    c = connect(assembly(), "slide", None, "joint")
+    moved = kata.deform(c, field(["base"], move=[0.01, 0, 0]))
+    np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions, atol=1e-6)
+    beyond = moved.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_beyond"]
+    ids = c.part("end").point_ids
+    assert sorted(beyond) == sorted(ids[c.part("end").positions[:, 0] < -0.03].tolist())
