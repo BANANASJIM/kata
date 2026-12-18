@@ -1,4 +1,4 @@
-use super::{Capture, Connections, Group, Patch, Pin, Rows, Site, Source, State, Transfer};
+use super::{Amount, Capture, Connections, Group, Inherit, Patch, Pin, Rows, Site, Source, State, Transfer};
 use crate::follow::selected_rows;
 use glam::Vec3;
 use kata_kernel::{field::referenced, surface};
@@ -27,7 +27,34 @@ enum Change {
         id: String,
         restore: bool,
     },
+    Tune(Shares),
     Bind(Target),
+}
+
+/// How much of the support's motion to follow, at rest and per inherited morph.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shares {
+    #[serde(default)]
+    id: String,
+    weight: Option<Value>,
+    morphs: Option<Value>,
+}
+
+impl Shares {
+    fn apply(self, group: &mut Group) -> Result<(), String> {
+        let ids = &group.point_ids;
+        if let Some(weight) = self.weight {
+            group.weight = Some(Amount::parse(&weight, ids)?).filter(|w| *w != Amount::One(1.));
+        }
+        if let Some(morphs) = self.morphs {
+            group.morphs = match morphs {
+                Value::Bool(false) => None,
+                value => Some(Inherit::parse(&value, ids)?),
+            };
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -41,6 +68,8 @@ struct Target {
     positions_m: Option<Vec<[f32; 3]>>,
     #[serde(default)]
     keep_offset: bool,
+    weight: Option<Value>,
+    morphs: Option<Value>,
 }
 
 impl Target {
@@ -117,7 +146,7 @@ impl Connections {
             return Err("omit unused connection fields instead of supplying null".into());
         }
         let edit = Change::deserialize(change).map_err(|_| {
-            "unknown or conflicting connection fields. Supply id and one of split, paused, restore, support or detach. Use detach alone to disconnect all"
+            "unknown or conflicting connection fields. Supply id and one of split, paused, restore, support, weight, morphs or detach. Use detach alone to disconnect all"
         })?;
         let retain = match &edit {
             Change::Detach { .. } => true,
@@ -153,6 +182,13 @@ impl Connections {
                 Ok(())
             }
             Change::Restore { id, restore: true } => self.restore(&id),
+            Change::Tune(shares) => {
+                if shares.weight.is_none() && shares.morphs.is_none() {
+                    return Err("give weight or morphs to change how much a connection follows".into());
+                }
+                let i = self.group(&shares.id)?;
+                shares.apply(&mut self.groups[i])
+            }
             Change::Detach { .. } | Change::Restore { .. } => Err("use detach: true or restore: true".into()),
             Change::Bind(target) => {
                 let support = resolve(&target.support)?;
@@ -185,6 +221,7 @@ impl Connections {
         if split.trim().is_empty() || self.groups.iter().any(|g| g.id == split && g.state != State::Detached) {
             return Err("give the split a new, nonempty connection id".into());
         }
+        self.name_free(&split, false)?;
         let i = self.group(id)?;
         let group = &mut self.groups[i];
         let selected = selection(&point_ids)?;
@@ -195,11 +232,13 @@ impl Connections {
             return Err(format!("split a proper subset of connected point IDs in {id}"));
         }
         group.point_ids.retain(|p| !selected.contains(p));
-        let new = Group {
+        let mut new = Group {
             id: split,
             point_ids,
             ..group.clone()
         };
+        group.keep();
+        new.keep();
         self.groups.retain(|g| g.id != new.id);
         self.groups.push(new);
         Ok(())
@@ -284,6 +323,7 @@ impl Connections {
         if target.id.trim().is_empty() {
             return Err("give a nonempty connection id".into());
         }
+        self.name_free(&target.id, false)?;
         let index = self.groups.iter().position(|g| g.id == target.id);
         let point_ids = target
             .point_ids
@@ -366,15 +406,28 @@ impl Connections {
                 self.sites.insert(id, Site::new(capture));
             }
         }
-        let group = Group {
-            id: target.id,
-            support: patch.support,
-            point_ids: patch.point_ids,
-            source: if explicit { Source::Explicit } else { Source::Nearest },
-            state: State::Active,
+        let source = if explicit { Source::Explicit } else { Source::Nearest };
+        let mut group = Group::new(target.id, patch.support, patch.point_ids, source);
+        let shares = Shares {
+            weight: target.weight,
+            morphs: target.morphs,
+            ..Shares::default()
         };
+        self.carry(index, &mut group, shares)?;
         self.replace(index, group, &selected);
         Ok(())
+    }
+
+    /// A rebind of the same points, in any order, keeps how the connection followed unless the change says otherwise.
+    fn carry(&self, index: Option<usize>, group: &mut Group, shares: Shares) -> Result<(), String> {
+        if let Some(old) = index
+            .map(|i| &self.groups[i])
+            .filter(|g| same_points(&g.point_ids, &group.point_ids))
+        {
+            group.weight.clone_from(&old.weight);
+            group.morphs.clone_from(&old.morphs);
+        }
+        shares.apply(group)
     }
 
     fn replace(&mut self, index: Option<usize>, group: Group, selected: &HashSet<u64>) {
@@ -390,4 +443,9 @@ impl Connections {
         }
         self.groups.retain(|g| !g.point_ids.is_empty());
     }
+}
+
+fn same_points(a: &[u64], b: &[u64]) -> bool {
+    let set: HashSet<_> = a.iter().collect();
+    a.len() == b.len() && b.iter().all(|id| set.contains(id))
 }

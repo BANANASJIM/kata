@@ -125,12 +125,13 @@ fn point(mesh: &Mesh, i: usize) -> DVec3 {
 
 pub(super) fn coverage(source: &Mesh, target: &Mesh, ids: &BTreeSet<u64>) -> End {
     let keys = source.point_keys();
+    let rows: Vec<usize> = (0..source.positions.len())
+        .filter(|&i| ids.contains(&keys[i]))
+        .collect();
     End {
         name: super::COVER.into(),
-        pairs: (0..source.positions.len())
-            .filter(|&i| ids.contains(&keys[i]))
-            .map(|i| (point(source, i), point(target, i)))
-            .collect(),
+        ids: rows.iter().map(|&i| keys[i]).collect(),
+        pairs: rows.iter().map(|&i| (point(source, i), point(target, i))).collect(),
     }
 }
 
@@ -196,18 +197,59 @@ pub fn constrain(
         polar_rotation(covariance)
     };
     let delta = |x: DVec3| shift + (rotation - DMat3::IDENTITY) * (x - a);
+    let inherited = inherited(source, &ran.mesh);
     ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
+    add_morphs(&mut ran.mesh, inherited);
+    let mut placed = json!({});
+    for end in &ends {
+        placed[&end.name] = json!(
+            end.pairs
+                .iter()
+                .map(|&(x, y)| (x + delta(x)).distance(y))
+                .fold(0., f64::max)
+        );
+    }
+    ran.notes["placed_miss_m"] = placed;
+    Ok(())
+}
+
+/// Measures how far the part as it finally stands, after its meets, misses each connection's
+/// targets under a rigid or translating follow, and warns where it misses.
+/// `target` is the follow's result before the rigid fit, which a cover alone aims at.
+pub fn measure(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (step, rule): (&Step, &Replay),
+    ran: &mut Ran,
+    target: &Mesh,
+    extra: Option<End>,
+) -> Result<(), Error> {
+    let source = &tree.parts[path];
+    let Some(settings) = source.step(SPEC.name) else {
+        return Ok(());
+    };
+    let policy: Policy = typed("follow", &settings.params)?;
+    if policy.mode == Response::Soft || ran.notes.get("placed_miss_m").is_none() {
+        return Ok(());
+    }
+    let mut ends = ends(tree, path, target, step, rule)?;
+    ends.extend(extra);
+    ends.retain(|e| !e.pairs.is_empty());
+    let rows = edit::rows_by_id(&ran.mesh);
+    let at = |id: u64| rows.get(&id).and_then(|r| r.first()).map(|&i| point(&ran.mesh, i));
     let mut readings: crate::receipt::Readings = if let Some(value) = ran.notes.get("readings") {
         typed("binding readings", value)?
     } else {
         crate::receipt::Readings::default()
     };
     let mut errors = json!({});
+    let mut warnings = Vec::new();
     for end in ends {
         let miss = end
-            .pairs
+            .ids
             .iter()
-            .map(|&(x, y)| (x + delta(x)).distance(y))
+            .zip(&end.pairs)
+            .filter_map(|(&id, &(_, y))| Some(at(id)?.distance(y)))
             .fold(0., f64::max);
         // Triangle projection and fitting both round coordinates to f32.
         let size = end
@@ -225,20 +267,62 @@ pub fn constrain(
             "m",
         );
         if miss > tolerance {
-            let message = format!(
+            warnings.push(json!(format!(
                 "{} misses its target by up to {miss} m under {} follow",
                 end.name, settings.params["mode"]
-            );
-            let warnings = ran
-                .notes
-                .as_object_mut()
-                .expect("binding notes")
-                .entry("warnings")
-                .or_insert_with(|| json!([]));
-            warnings.as_array_mut().expect("warnings").push(json!(message));
+            )));
         }
+    }
+    if !warnings.is_empty() {
+        let list = ran
+            .notes
+            .as_object_mut()
+            .expect("binding notes")
+            .entry("warnings")
+            .or_insert_with(|| json!([]));
+        list.as_array_mut().expect("warnings").extend(warnings);
     }
     ran.notes["readings"] = json!(readings);
     ran.notes["miss_m"] = errors;
     Ok(())
+}
+
+type Deltas = Vec<(String, Vec<glam::Vec3>)>;
+
+// What the follow added to each morph beyond the morph the part brought in. The rigid motion
+// turns the brought-in morphs itself; the added part was already computed on the moved supports.
+fn inherited(source: &Mesh, followed: &Mesh) -> Deltas {
+    followed
+        .morphs
+        .iter()
+        .map(|(name, morph)| {
+            let brought = source.morphs.iter().find(|(n, _)| n == name);
+            let deltas = morph
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| glam::Vec3::from(d) - brought.map_or(glam::Vec3::ZERO, |(_, b)| b.positions[i].into()))
+                .collect();
+            (name.clone(), deltas)
+        })
+        .filter(|(name, deltas): &(String, Vec<glam::Vec3>)| {
+            !source.morphs.iter().any(|(n, _)| n == name) || deltas.iter().any(|d| *d != glam::Vec3::ZERO)
+        })
+        .collect()
+}
+
+fn add_morphs(mesh: &mut Mesh, extra: Deltas) {
+    for (name, deltas) in extra {
+        let k = mesh.morphs.iter().position(|(n, _)| *n == name);
+        let total = deltas
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (*d + k.map_or(glam::Vec3::ZERO, |k| mesh.morphs[k].1.positions[i].into())).to_array())
+            .collect();
+        let morph = kata_kernel::field::morph_target(mesh, total);
+        match k {
+            Some(k) => mesh.morphs[k].1 = morph,
+            None => mesh.morphs.push((name, morph)),
+        }
+    }
 }

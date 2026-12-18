@@ -275,3 +275,143 @@ fn releasing_a_point_measures_the_contour_in_the_surviving_supports_current_fram
     }
     Ok(())
 }
+
+#[test]
+fn a_weight_passes_on_that_share_of_the_support_motion() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let rest = tile(1., 0.);
+    let lifted = tile(1., 0.1);
+    for (weight, rise) in [(0., 0.), (0.25, 0.025), (1., 0.1)] {
+        let mut saved = Connections::default();
+        let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"weight":weight});
+        edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+        let (moved, _) = saved.follow(&input, &rows(&input), |_| Ok(&lifted))?;
+        for (a, b) in moved.positions.iter().zip(input.positions.iter()) {
+            assert!((a[2] - b[2] - rise).abs() < 1e-6, "{weight}: {a:?} from {b:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inherited_morph_follows_the_support_morph_by_its_own_weight() -> Result<(), String> {
+    let input = tile(0.5, 0.25);
+    let mut rest = tile(1., 0.);
+    rest.morphs.push((
+        "blink".into(),
+        kata_model::Morph {
+            positions: vec![[0., 0., 0.2]; 3].into(),
+            normals: None,
+        },
+    ));
+    let mut saved = Connections::default();
+    let change = json!({"id":"edge","support":"base","point_ids":[10,20,30],"morphs":{"blink":0.5}});
+    edit(&mut saved, &input, &input, &change, |_| Ok(&rest))?;
+    let lookup = rows(&input);
+    let (mut out, _) = saved.follow(&input, &lookup, |_| Ok(&rest))?;
+    assert_eq!(
+        saved.inherit_morphs(&input, &lookup, |_| Ok(&rest), &mut out)?,
+        ["blink"]
+    );
+    let [(name, morph)] = out.morphs.as_slice() else {
+        return Err("expected one morph".into());
+    };
+    assert_eq!(name, "blink");
+    for d in morph.positions.iter() {
+        assert!((d[2] - 0.1).abs() < 1e-6, "{d:?}");
+    }
+    let tune = json!({"id":"edge","morphs":false});
+    edit(&mut saved, &input, &input, &tune, |_| Ok(&rest))?;
+    assert_eq!(saved.inherited(|_| Ok(&rest))?, []);
+    Ok(())
+}
+
+/// Three rows of `n` points, a at y=0, b at y=1 and a free row at y=2, joined by triangles.
+fn ladder(n: u32) -> (Mesh, Vec<u64>, Vec<u64>) {
+    let mut positions = Vec::new();
+    for y in [0., 1., 2.] {
+        for x in 0..n {
+            positions.push([f32::from(u16::try_from(x).expect("small ladder")), y, 0.]);
+        }
+    }
+    let mut indices = Vec::new();
+    for y in 0..2 {
+        for x in 0..n - 1 {
+            let (p, q) = (y * n + x, (y + 1) * n + x);
+            indices.push([p, p + 1, q + 1]);
+            indices.push([p, q + 1, q]);
+        }
+    }
+    let ids: Vec<u64> = (0..3 * u64::from(n)).map(|i| 100 + i).collect();
+    let mesh = Mesh {
+        positions: positions.into(),
+        indices: indices.into(),
+        point_ids: Some(ids.clone().into()),
+        ..Mesh::default()
+    };
+    let a = ids[..n as usize].to_vec();
+    let b = ids[n as usize..2 * n as usize].to_vec();
+    (mesh, a, b)
+}
+
+fn meet(a: &[u64], b: &[u64], at: f32, gap_m: f32, fade_m: f32) -> crate::meet::Meet {
+    serde_json::from_value(json!({"id":"zip","a":a,"b":b,"at":at,"gap_m":gap_m,"fade_m":fade_m})).expect("meet")
+}
+
+fn closed(mesh: &Mesh) -> Vec<Vec3> {
+    mesh.positions.iter().copied().map(Vec3::from).collect()
+}
+
+#[test]
+fn two_lines_meet_where_they_stand_now_and_keep_the_gap() -> Result<(), String> {
+    let (mut mesh, a, b) = ladder(4);
+    let relation = meet(&a, &b, 0.5, 0.1, 0.);
+    for lift in [0., 0.3] {
+        let mut p: Vec<[f32; 3]> = mesh.positions.to_vec();
+        for row in &mut p[4..8] {
+            row[1] = 1. + lift;
+        }
+        mesh.positions = p.into();
+        let solved = relation
+            .solve(&mesh, &rows(&mesh), &closed(&mesh))
+            .map_err(|l| l.reason)?;
+        for x in 0..4 {
+            let lo = Vec3::from(mesh.positions[x]) + solved.shifts[x];
+            let hi = Vec3::from(mesh.positions[4 + x]) + solved.shifts[4 + x];
+            let middle = f32::midpoint(1., lift);
+            assert!(
+                (lo.y - (middle - 0.05)).abs() < 1e-5 && (hi.y - (middle + 0.05)).abs() < 1e-5,
+                "{lo} {hi}"
+            );
+        }
+        assert!(solved.notes["gap_error_m"].as_f64().unwrap_or(1.) < 1e-5);
+        assert!(solved.shifts[8..].iter().all(|s| *s == Vec3::ZERO));
+    }
+    Ok(())
+}
+
+#[test]
+fn lines_with_different_counts_pair_by_arc_length_and_fade_around() -> Result<(), String> {
+    let (mesh, a, b) = ladder(5);
+    let short = [b[0], b[2], b[4]];
+    let solved = meet(&a, &short, 0., 0., 1.5)
+        .solve(&mesh, &rows(&mesh), &closed(&mesh))
+        .map_err(|l| l.reason)?;
+    for x in [0, 2, 4] {
+        assert!((Vec3::from(mesh.positions[5 + x]) + solved.shifts[5 + x]).y.abs() < 1e-5);
+    }
+    assert!(solved.shifts[..5].iter().all(|s| *s == Vec3::ZERO));
+    let free = solved.shifts[12];
+    assert!(free.y < 0. && free.y > -1., "{free}");
+    Ok(())
+}
+
+#[test]
+fn a_lost_or_collapsed_line_stops_instead_of_snapping() {
+    let (mesh, a, b) = ladder(3);
+    let missing = meet(&a, &[b[0], 999], 0.5, 0., 0.).solve(&mesh, &rows(&mesh), &closed(&mesh));
+    assert!(matches!(missing, Err(l) if l.missing == [999]));
+    let flat = vec![Vec3::ZERO; mesh.positions.len()];
+    let collapsed = meet(&a, &b, 0.5, 0., 0.).solve(&mesh, &rows(&mesh), &flat);
+    assert!(matches!(collapsed, Err(l) if l.reason.contains("collapsed")));
+}

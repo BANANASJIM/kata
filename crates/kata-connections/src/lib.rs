@@ -1,14 +1,17 @@
 //! Editable connections between named patches of a mesh and other surfaces.
+mod amount;
 mod anchors;
 mod change;
 mod contour;
 mod field;
 mod follow;
+pub mod meet;
 mod pin;
 mod replay;
 pub use replay::End;
 mod shells;
 
+pub use amount::{Amount, Channel, Inherit};
 use anchors::Sample;
 pub use contour::Contour;
 pub use field::Field;
@@ -74,6 +77,51 @@ struct Group {
     point_ids: Vec<u64>,
     source: Source,
     state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weight: Option<Amount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    morphs: Option<Inherit>,
+}
+
+impl Group {
+    const fn new(id: String, support: String, point_ids: Vec<u64>, source: Source) -> Self {
+        Self {
+            id,
+            support,
+            point_ids,
+            source,
+            state: State::Active,
+            weight: None,
+            morphs: None,
+        }
+    }
+
+    fn inherits(&self, name: &str) -> bool {
+        self.morphs
+            .as_ref()
+            .zip(self.point_ids.first())
+            .is_some_and(|(m, &id)| m.share(name, id).is_some())
+    }
+
+    /// The share of its support's motion that point `id` follows at rest.
+    fn rest_share(&self, id: u64) -> f32 {
+        self.weight.as_ref().map_or(1., |w| w.at(id))
+    }
+
+    /// The share of the named support morph that point `id` inherits, if it inherits it.
+    fn morph_share(&self, name: &str, id: u64) -> Option<f32> {
+        self.morphs.as_ref().and_then(|m| m.share(name, id))
+    }
+
+    fn keep(&mut self) {
+        let ids = self.point_ids.clone();
+        if let Some(w) = &mut self.weight {
+            w.keep(&ids);
+        }
+        if let Some(m) = &mut self.morphs {
+            m.keep(&ids);
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -89,6 +137,11 @@ pub struct Connections {
     local_offsets: bool,
     groups: Vec<Group>,
     sites: BTreeMap<u64, Site>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    meets: Vec<meet::Meet>,
+    /// The expression binds Kata added for inherited morphs, as (expression, morph). Others are the author's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    generated: Vec<(String, String)>,
 }
 
 impl Site {
@@ -173,13 +226,12 @@ impl Connections {
                 return Err(format!("repeated point ID {key}"));
             }
         }
-        self.groups.push(Group {
+        self.groups.push(Group::new(
             id,
-            support: patch.support.clone(),
-            point_ids: patch.point_ids.clone(),
-            source: Source::Template,
-            state: State::Active,
-        });
+            patch.support.clone(),
+            patch.point_ids.clone(),
+            Source::Template,
+        ));
         self.template.push(patch);
         Ok(())
     }
@@ -206,6 +258,54 @@ impl Connections {
                     Some((g.id.as_str(), g.support.as_str(), id, point))
                 })
             })
+    }
+
+    /// The lines this part closes after it follows its supports, in the order they apply.
+    #[must_use]
+    pub fn meets(&self) -> &[meet::Meet] {
+        &self.meets
+    }
+
+    /// Refuses `id` for a new connection, or for a meet when `meet`, if the other kind already uses it.
+    pub(crate) fn name_free(&self, id: &str, meet: bool) -> Result<(), String> {
+        let taken = if meet {
+            self.groups.iter().any(|g| g.id == id && g.state != State::Detached)
+        } else {
+            self.meets.iter().any(|m| m.id == id)
+        };
+        if taken {
+            let other = if meet { "connection" } else { "meet" };
+            return Err(format!("{id} already names a {other}. Give it another id"));
+        }
+        Ok(())
+    }
+
+    /// Adds a meet, or replaces the one with its id.
+    pub fn set_meet(&mut self, meet: meet::Meet) -> Result<(), String> {
+        meet.validate()?;
+        self.name_free(&meet.id, true)?;
+        match self.meets.iter_mut().find(|m| m.id == meet.id) {
+            Some(old) => *old = meet,
+            None => self.meets.push(meet),
+        }
+        Ok(())
+    }
+
+    /// The expression binds Kata added for inherited morphs, as (expression, morph).
+    #[must_use]
+    pub fn generated(&self) -> &[(String, String)] {
+        &self.generated
+    }
+
+    pub fn set_generated(&mut self, binds: Vec<(String, String)>) {
+        self.generated = binds;
+    }
+
+    /// Removes the named meet and reports whether there was one.
+    pub fn remove_meet(&mut self, id: &str) -> bool {
+        let count = self.meets.len();
+        self.meets.retain(|m| m.id != id);
+        self.meets.len() != count
     }
 
     #[must_use]
@@ -253,10 +353,16 @@ impl Connections {
                     }
                     None => Cow::Borrowed(g.point_ids.as_slice()),
                 };
-                let row = json!({
+                let mut row = json!({
                     "id": g.id, "support": g.support, "count": ids.len(),
                     "source": g.source, "paused": g.state == State::Paused
                 });
+                if let Some(weight) = &g.weight {
+                    row["weight"] = json!(weight);
+                }
+                if let Some(morphs) = &g.morphs {
+                    row["morphs"] = json!(morphs);
+                }
                 Some((row, ids))
             })
     }

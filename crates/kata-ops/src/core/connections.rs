@@ -11,10 +11,12 @@ use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+pub mod expressions;
 mod frozen;
 mod placement;
 pub use placement::{Measurements, measure, origin, run_link};
 pub mod follow;
+pub mod meet;
 pub mod paused;
 mod query;
 mod trace;
@@ -61,11 +63,19 @@ pub const EDIT: OpSpec = op(
              later edits) to leave a gap. The offset rotates with the support. {id, split: new_id, point_ids} splits \
              off a subset without moving it. {id, paused: true} stops following until paused: false. \
              {id, detach: true} releases one, {detach: true} releases all. For template selections use \
-             {id, restore: true} to restore the original binding. For a cover, {cover: support path, paused: bool} holds or resumes its sites, or {cover: old path, support: new path} reuses the captured triangles on a verified replacement.",
+             {id, restore: true} to restore the original binding. For a cover, {cover: support path, paused: bool} holds or resumes its sites, or {cover: old path, support: new path} reuses the captured triangles on a verified replacement. \
+             weight (0 to 1, one number or one per point) follows that share of the support's motion. \
+             morphs: true, a list of support morph names, or names with weights rebuilds those support morphs on \
+             the driven part and binds them to the support's expressions; false stops. {id, weight, morphs} changes \
+             either on an existing connection. {id, meet: {a, b, at, gap_m, fade_m, morph}} makes two lines of \
+             stable IDs on this part meet at fraction at (default 0.5) between a and b, pairing points by arc-length \
+             fraction, leaving gap_m along a to b and fading over fade_m of surface. It recomputes on every replay \
+             from the part as its connections leave it, in the rest shape or in the named morph. \
+             {id, detach: true} removes a meet.",
         ).of(Ty::Object("ConnectionEdit")),
         PREVIEW,
     ],
-    &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
+    &["{path}/positions", "{path}/normals", "{path}/morphs/*", "{path}/recipe", "mapping/expressions", "<dependent layers>/*"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -103,6 +113,13 @@ pub fn binding(mesh: &Mesh) -> Option<(usize, &Step, Adapter)> {
 
 fn store(step: &mut Step, saved: &Connections) {
     step.params["connections"] = Value::Array(saved.list(false));
+    if let Some(params) = step.params.as_object_mut() {
+        if saved.meets().is_empty() {
+            params.remove("meets");
+        } else {
+            params.insert("meets".into(), json!(saved.meets()));
+        }
+    }
     step.stash = json!(saved);
 }
 
@@ -220,19 +237,57 @@ pub fn resolved(step: &Step) -> Result<Option<Connections>, Error> {
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if step.params.as_object().is_none_or(|p| p.len() != 1) {
+    let saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
+    let expected = if saved.meets().is_empty() { 1 } else { 2 };
+    if step.params.as_object().is_none_or(|p| p.len() != expected)
+        || (expected == 2 && step.params["meets"] != json!(saved.meets()))
+    {
         return Err(input("Use kata.edit_connection to change the saved connections"));
     }
-    let saved = resolved(step)?.ok_or_else(|| input("missing connection captures"))?;
     let source = &tree.parts[path];
-    let (mesh, notes) = saved
-        .follow(source, &rows_by_id(source), |s| support(tree, path, s))
-        .map_err(input)?;
+    let rows = rows_by_id(source);
+    let resolve = |s: &str| support(tree, path, s);
+    let (mut mesh, mut notes) = saved.follow(source, &rows, resolve).map_err(input)?;
+    let morphs = saved.inherit_morphs(source, &rows, resolve, &mut mesh).map_err(input)?;
+    if !morphs.is_empty() {
+        notes["morphs"] = json!(morphs);
+    }
     Ok(Ran {
         mesh,
         notes,
         params: None,
     })
+}
+
+/// Closes the meets of an `edit_connection` step on the part as its supports, covers and
+/// placement have left it, so nothing later in the same placement undoes them.
+pub fn relate(link: &Step, ran: &mut Ran) -> Result<(), Error> {
+    if link.op != EDIT.name {
+        return Ok(());
+    }
+    let Some(saved) = resolved(link)? else {
+        return Ok(());
+    };
+    if saved.meets().is_empty() {
+        return Ok(());
+    }
+    let mut warnings = Vec::new();
+    let (met, report) = meet::apply(&saved, std::mem::take(&mut ran.mesh), &mut warnings)?;
+    ran.mesh = met;
+    if !ran.notes.is_object() {
+        ran.notes = json!({});
+    }
+    ran.notes["meets"] = report;
+    if !warnings.is_empty() {
+        let list = ran
+            .notes
+            .as_object_mut()
+            .expect("notes")
+            .entry("warnings")
+            .or_insert_with(|| json!([]));
+        list.as_array_mut().expect("warnings").extend(warnings);
+    }
+    Ok(())
 }
 
 fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartTree, Receipt), Error> {
@@ -276,17 +331,29 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     let release = |saved: &mut Connections| {
         (adapter.release)(saved, &step.params, &rest, &current, &rows, &resolve).map_err(input)
     };
-    if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
-        release(&mut saved)?;
+    let own = ["meet", "weight", "morphs", "kind"];
+    if step.op != EDIT.name && own.iter().any(|key| change.get(key).is_some()) {
+        return Err(input(format!(
+            "{path}:{} keeps its own binding, which does not take {}. Use them on an edit_connection step",
+            step.name(index),
+            own.join(", ")
+        )));
     }
-    let retain = saved
-        .change(change, &rest, &current, &rows, visible, resolve)
-        .map_err(input)?;
-    if retain {
-        release(&mut saved)?;
-    }
+    let meeting = meet::change(&mut saved, change)?;
+    let retain = !meeting && {
+        if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
+            release(&mut saved)?;
+        }
+        let retain = saved
+            .change(change, &rest, &current, &rows, visible, resolve)
+            .map_err(input)?;
+        if retain {
+            release(&mut saved)?;
+        }
+        retain
+    };
     store(&mut step, &saved);
-    if existing.is_none() && step.params["connections"] == json!([]) {
+    if existing.is_none() && step.params["connections"] == json!([]) && saved.meets().is_empty() {
         let mut receipt = Receipt::new(EDIT.name, tree, tree)
             .with("was", &was)
             .with("now", was)
@@ -314,8 +381,27 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         value.parts.get_mut(path).expect("part").recipe = updated;
         replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]), None)?;
     }
+    let changed = change.get("meet").and_then(|_| change["id"].as_str());
+    finish(tree, value, path, index, &report, (&saved, was, changed))
+}
+
+/// Refuses a meet that could not apply, binds inherited morphs and writes the receipt.
+fn finish(
+    tree: &PartTree,
+    value: PartTree,
+    path: &SemanticPath,
+    index: usize,
+    report: &Replayed,
+    (saved, was, meeting): (&Connections, Vec<Value>, Option<&str>),
+) -> Result<(PartTree, Receipt), Error> {
+    let label = format!("{path}:{}", value.parts[path].recipe[index].name(index));
+    if let Some(lost) = meeting.and_then(|id| meet::lost(report.notes.get(&label)?, id)) {
+        return Err(input(lost));
+    }
     let step = &value.parts[path].recipe[index];
+    let meets = step.params.get("meets").cloned().unwrap_or_else(|| json!([]));
     let mut receipt = Receipt::new(EDIT.name, tree, &value)
+        .with("meets", meets)
         .with("step", step.name(index))
         .with("was", was)
         .with("now", &step.params["connections"])
@@ -335,11 +421,23 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     if let Some(target) = change["support"].as_str() {
         part(tree, target)?;
     }
-    let (value, mut receipt) = if change.get("cover").is_some() {
+    let (mut value, mut receipt) = if change.get("cover").is_some() {
         cover::update(tree, &key, &change)?
     } else {
         update(tree, &key, &change)?
     };
+    let added = expressions::reconcile(&mut value);
+    let before = expressions::conflicts(tree);
+    let new: Vec<String> = expressions::conflicts(&value)
+        .difference(&before)
+        .map(ToString::to_string)
+        .collect();
+    if !new.is_empty() {
+        return Err(input(new.join("; ")));
+    }
+    if !added.is_empty() {
+        receipt.extras.insert("expressions".into(), json!(added));
+    }
     receipt.repeat_with(json!({"path":path,"change":change,"dry_run":dry_run}));
     if preview {
         receipt.mode = Mode::Exact;
