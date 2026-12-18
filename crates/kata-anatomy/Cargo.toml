@@ -10,11 +10,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-lbfgs.workspace = true
 kata-model.workspace = true
 kata-lib.workspace = true
 kata-kernel.workspace = true
 kata-connections.workspace = true
+kata-stark.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true

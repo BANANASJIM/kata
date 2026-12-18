@@ -1,0 +1,129 @@
+//! Finding, starting and watching the helper program.
+use crate::{COMMIT, Error};
+use std::{
+    env, fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const TAIL_LINES: usize = 20;
+
+pub struct Run {
+    helper: PathBuf,
+    pub codegen: PathBuf,
+    pub output: PathBuf,
+    _scratch: tempfile::TempDir,
+}
+
+impl Run {
+    pub fn prepare() -> Result<Self, Error> {
+        let helper = env::var_os("KATA_STARK").map_or_else(|| PathBuf::from(env!("KATA_STARK_HELPER")), PathBuf::from);
+        if !helper.is_file() {
+            return Err(Error::Unavailable(format!(
+                "the Stark helper {} is missing; rebuild Kata (pixi run develop) or set KATA_STARK to a built kata-stark",
+                helper.display()
+            )));
+        }
+        compiler()?;
+        let cache = cache_home()?.join("kata").join("stark").join(COMMIT);
+        let codegen = cache.join("codegen");
+        fs::create_dir_all(&codegen)
+            .map_err(|e| Error::Unavailable(format!("cannot create {}: {e}", codegen.display())))?;
+        let scratch = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(&cache)
+            .map_err(|e| Error::Unavailable(format!("cannot create a run folder in {}: {e}", cache.display())))?;
+        Ok(Self {
+            helper,
+            codegen,
+            output: scratch.path().to_path_buf(),
+            _scratch: scratch,
+        })
+    }
+
+    pub fn execute(&self, request: &[u8], timeout_s: f64) -> Result<Vec<u8>, Error> {
+        let mut child = Command::new(&self.helper)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Error::Unavailable(format!("cannot start {}: {e}", self.helper.display())))?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let request = request.to_vec();
+        // A helper that exits early closes its stdin; its exit status says why.
+        let writer = thread::spawn(move || stdin.write_all(&request));
+        let stdout = drain(child.stdout.take().expect("stdout is piped"));
+        let stderr = drain(child.stderr.take().expect("stderr is piped"));
+        let finished = wait(&mut child, Duration::from_secs_f64(timeout_s));
+        let _ = writer.join();
+        let stdout = stdout.join().unwrap_or_default();
+        let log = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+        let status = finished.ok_or_else(|| {
+            Error::Failed(format!(
+                "Stark ran longer than {timeout_s} s and was stopped. Last output:\n{}",
+                tail(&log)
+            ))
+        })?;
+        if !status.success() {
+            return Err(Error::Failed(format!(
+                "Stark stopped ({status}). Last output:\n{}",
+                tail(&log)
+            )));
+        }
+        Ok(stdout)
+    }
+}
+
+fn drain(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = vec![];
+        let _ = stream.read_to_end(&mut bytes);
+        bytes
+    })
+}
+
+fn wait(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let begin = Instant::now();
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        if begin.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn tail(log: &str) -> String {
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
+fn cache_home() -> Result<PathBuf, Error> {
+    env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
+        .ok_or_else(|| Error::Unavailable("set XDG_CACHE_HOME or HOME for Stark's compiled energy cache".into()))
+}
+
+// SymX, inside Stark, compiles its energy code with this compiler on first use and caches the result.
+fn compiler() -> Result<(), Error> {
+    let named = env::var_os("CXX").into_iter().map(PathBuf::from);
+    let usual = ["g++", "clang++", "c++"].into_iter().map(PathBuf::from);
+    let path: Vec<PathBuf> = env::var_os("PATH").map_or_else(Vec::new, |p| env::split_paths(&p).collect());
+    let found = |c: &Path| c.is_file() || path.iter().any(|dir| dir.join(c).is_file());
+    if named.chain(usual).any(|c| found(&c)) {
+        return Ok(());
+    }
+    Err(Error::Unavailable(
+        "no C++ compiler found: Stark compiles its energy code on first use (cached per Stark version). \
+         Install g++ or set CXX"
+            .into(),
+    ))
+}

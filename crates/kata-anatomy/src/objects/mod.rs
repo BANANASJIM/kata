@@ -1,11 +1,14 @@
-//! Coupled quasi-static equilibrium for separate, nonconforming surfaces.
-mod contact;
+//! Coupled quasi-static equilibrium for separate, nonconforming surfaces, solved by Stark.
+//!
+//! Kata reads the request, builds the simulation meshes, checks the start and audits the result;
+//! the energies' minimization, Newton's method and the contact are Stark's.
+mod audit;
 mod material;
-mod minimize;
 mod prepare;
 mod rest;
-mod shell;
+mod start;
 mod volume;
+mod weld;
 
 use glam::DVec3;
 use kata_model::Mesh;
@@ -13,19 +16,32 @@ pub use material::Material;
 pub use rest::{Measures, Turned, hold_rest, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ops::Range};
-use volume::{Fiber, Tet};
+use std::{collections::BTreeMap, sync::OnceLock};
+
+/// Bumped whenever Kata changes how it builds a Stark request from the same settings.
+const ADAPTER: u32 = 1;
+const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    weld_m: f64,
+    stark: kata_stark::Config,
+}
+
+fn config() -> &'static Config {
+    static PARSED: OnceLock<Config> = OnceLock::new();
+    PARSED.get_or_init(|| serde_json::from_str(CONFIG).expect("assets/soft_solve.json is valid"))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     pub bodies: BTreeMap<String, Body>,
-    contacts: Vec<contact::Pair>,
-    iterations: usize,
-    history: usize,
-    armijo: f64,
+    #[serde(default)]
+    contacts: Vec<[String; 2]>,
+    iterations: u32,
     tolerance_n: f64,
-    barrier: f64,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +55,8 @@ pub struct Body {
     guide_n_m: f64,
     #[serde(default)]
     loads_n: BTreeMap<u64, [f64; 3]>,
+    #[serde(default)]
+    thickness_m: f64,
     volume: Option<Volume>,
 }
 
@@ -46,159 +64,139 @@ pub struct Body {
 #[serde(deny_unknown_fields)]
 struct Volume {
     cells: Vec<[usize; 4]>,
-    fiber: Fiber,
+    fiber: volume::Fiber,
     stretch: f64,
     #[serde(default)]
     interior: Vec<[[f64; 3]; 2]>,
 }
 
+/// A body as Kata sees it: the part's surface points first, then any interior nodes.
 struct Object {
-    surface: Range<usize>,
-    interior: Range<usize>,
-    cells: Range<usize>,
     mesh: Mesh,
-}
-
-#[derive(Default)]
-struct Scene {
-    bodies: BTreeMap<String, Object>,
-    pairs: Vec<contact::Pair>,
+    surface: usize,
     start: Vec<DVec3>,
-    scale: Vec<f64>,
     fixed: Vec<bool>,
-    guide: Vec<f64>,
-    loads: Vec<DVec3>,
-    tets: Vec<Tet>,
-    triangles: Vec<([usize; 3], f64, f64)>,
-    springs: Vec<([usize; 2], f64, f64)>,
+    cells: Vec<volume::Cell>,
 }
 
-struct Evaluation {
-    energy: f64,
-    gradient: Vec<DVec3>,
-    residual: f64,
-    contacts: Vec<Value>,
+impl Object {
+    fn pinned(&self) -> bool {
+        self.fixed.iter().all(|f| *f)
+    }
 }
 
-impl Scene {
-    fn evaluate(&self, x: &[DVec3], barrier: f64) -> Result<Evaluation, String> {
-        let mut g = vec![DVec3::ZERO; x.len()];
-        let mut energy = 0.;
-        for tet in &self.tets {
-            energy += tet.energy(x, &mut g, barrier);
-        }
-        for &(ids, area, k) in &self.triangles {
-            energy += shell::membrane(x, &mut g, ids, area, k);
-        }
-        for &(ids, len, k) in &self.springs {
-            energy += shell::spring(x, &mut g, ids, len, k);
-        }
-        let mut contacts = vec![];
-        let mut targets = BTreeMap::new();
-        for pair in &self.pairs {
-            let name = &pair.surface;
-            if !targets.contains_key(name) {
-                targets.insert(name, self.bodies[name].projector(x)?);
-            }
-            let (value, report) = pair.energy(self, &targets[name], x, &mut g)?;
-            energy += value;
-            contacts.push(report);
-        }
-        let mut residual = 0_f64;
-        for (i, grad) in g.iter_mut().enumerate() {
-            if self.fixed[i] {
-                *grad = DVec3::ZERO;
-                continue;
-            }
-            let d = x[i] - self.start[i];
-            energy += (0.5 * self.guide[i]).mul_add(d.length_squared(), -d.dot(self.loads[i]));
-            *grad += d * self.guide[i] - self.loads[i];
-            residual = residual.max(grad.length());
-        }
-        Ok(Evaluation {
-            energy,
-            gradient: g,
-            residual,
-            contacts,
-        })
-    }
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Input(String),
+    #[error(transparent)]
+    Solver(#[from] kata_stark::Error),
+}
 
-    fn safe(&self, x: &[DVec3], trial: &[DVec3]) -> bool {
-        trial.iter().all(|p| p.as_vec3().is_finite())
-            && self
-                .tets
-                .iter()
-                .all(|tet| tet.elastic(trial).determinant() > 0. && tet.positive_path(x, trial))
-    }
-
-    fn scale(&self, values: &[DVec3], inverse: bool) -> Vec<f64> {
-        values
-            .iter()
-            .zip(&self.scale)
-            .flat_map(|(&v, &s)| {
-                if inverse {
-                    (v / s).to_array()
-                } else {
-                    (v * s).to_array()
-                }
-            })
-            .collect()
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::Input(message)
     }
 }
 
 impl Settings {
-    pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, String> {
+    pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, Error> {
         if self.bodies.is_empty() {
-            return Err("bodies cannot be empty".into());
+            return Err(Error::Input("bodies cannot be empty".into()));
         }
         if self.iterations == 0 {
-            return Err("iterations must be positive".into());
+            return Err(Error::Input("iterations must be positive".into()));
         }
-        if self.history == 0 {
-            return Err("history must be positive".into());
+        if self.tolerance_n.is_nan() || self.tolerance_n <= 0. {
+            return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n).into());
         }
-        if self.tolerance_n <= 0. {
-            return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n));
-        }
-        if !(0. ..1.).contains(&self.armijo) {
-            return Err(format!("armijo must be in [0,1), got {}", self.armijo));
-        }
-        if !(0. ..=1.).contains(&self.barrier) {
-            return Err(format!("barrier must be in [0,1], got {}", self.barrier));
-        }
-        let mut scene = Scene::default();
-        for (name, body) in &self.bodies {
+        let names: Vec<&String> = self.bodies.keys().collect();
+        let pairs = self.pairs(&names)?;
+        let weld = config().weld_m;
+        let mut objects = vec![];
+        let mut bodies = vec![];
+        let mut warnings = vec![];
+        for (index, (name, body)) in self.bodies.iter().enumerate() {
             let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
-            scene.add(name, mesh, body).map_err(|e| format!("{name}: {e}"))?;
+            let touches = pairs.iter().flatten().any(|&i| i as usize == index);
+            let (object, solver, note) =
+                prepare::body(mesh, body, touches, weld).map_err(|e| format!("{name}: {e}"))?;
+            warnings.extend(note.map(|n| format!("{name}: {n}")));
+            objects.push(object);
+            bodies.push(solver);
         }
-        for pair in &self.contacts {
-            pair.validate(&scene)?;
+        if objects.iter().all(Object::pinned) {
+            return Err(Error::Input("select at least one free point on a soft body".into()));
         }
-        scene.pairs.clone_from(&self.contacts);
-        if scene.fixed.iter().all(|v| *v) {
-            return Err("select at least one free point on a soft body".into());
+        start::check(&names, &objects, &pairs, weld)?;
+        let request = kata_stark::Request {
+            tolerance_n: self.tolerance_n,
+            iterations: self.iterations,
+            bodies,
+            pairs: pairs.clone(),
+        };
+        let reply = kata_stark::solve(&request, &config().stark)?;
+        let x: Vec<Vec<DVec3>> = reply
+            .positions
+            .iter()
+            .zip(&objects)
+            .map(|(solved, object)| {
+                if object.pinned() {
+                    object.start.clone()
+                } else {
+                    solved.iter().map(|p| DVec3::from(*p)).collect()
+                }
+            })
+            .collect();
+        let geometry = audit::geometry(&names, &objects, &pairs, &x)?;
+        let drift = audit::fixed_drift(&objects, &x);
+        if drift > config().stark.pin_tolerance_m {
+            warnings.push(format!("fixed points moved up to {drift} m"));
         }
-        let (x, progress) = minimize::run(&scene, scene.start.clone(), self)?;
-        let geometry = scene.audit(&x)?;
-        let mut parts = BTreeMap::new();
-        for (name, o) in &scene.bodies {
-            let peak = o
-                .surface
-                .clone()
-                .map(|i| x[i].distance(scene.start[i]))
-                .fold(0., f64::max);
-            let cells = &scene.tets[o.cells.clone()];
-            let volume: f64 = cells.iter().map(|c| c.volume).sum();
-            let ratio = (!cells.is_empty()).then(|| {
-                cells
-                    .iter()
-                    .map(|c| c.volume * c.elastic(&x).determinant())
-                    .sum::<f64>()
-                    / volume
-            });
-            let xyz = |range: Range<usize>| x[range].iter().map(DVec3::to_array).collect::<Vec<_>>();
-            parts.insert(name,json!({"positions_m":xyz(o.surface.clone()),"interior_m":xyz(o.interior.clone()),"volume_ratio":ratio,"peak_m":peak}));
+        if !reply.converged {
+            warnings.push(format!(
+                "not converged: force residual {} N after {} Newton iterations; positions are where it stopped",
+                reply.residual_n, reply.newton_iterations
+            ));
         }
-        Ok(json!({"bodies":parts,"progress":progress,"geometry":geometry}))
+        let parts: BTreeMap<_, _> = names
+            .iter()
+            .zip(objects.iter().zip(&x))
+            .map(|(name, (object, x))| (*name, audit::body(object, x)))
+            .collect();
+        Ok(json!({
+            "bodies": parts,
+            "progress": {
+                "converged": reply.converged,
+                "residual_n": reply.residual_n,
+                "newton_iterations": reply.newton_iterations,
+                "retries": reply.retries,
+                "seconds": reply.seconds,
+                "fixed_drift_m": drift,
+            },
+            "geometry": geometry,
+            "solver": {"name": "stark", "commit": kata_stark::COMMIT, "adapter": ADAPTER},
+            "warnings": warnings,
+        }))
+    }
+
+    fn pairs(&self, names: &[&String]) -> Result<Vec<[u32; 2]>, Error> {
+        let index = |name: &String| {
+            names
+                .iter()
+                .position(|n| *n == name)
+                .map(|i| u32::try_from(i).expect("bodies are few"))
+                .ok_or_else(|| format!("contact part {name} is missing from bodies"))
+        };
+        let mut pairs = vec![];
+        for [a, b] in &self.contacts {
+            let mut pair = [index(a)?, index(b)?];
+            pair.sort_unstable();
+            if pairs.contains(&pair) {
+                return Err(format!("contact {a} and {b} is listed twice").into());
+            }
+            pairs.push(pair);
+        }
+        Ok(pairs)
     }
 }

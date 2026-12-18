@@ -58,6 +58,14 @@ pub const ERRORS: &[(&str, &str)] = &[
     ("io", "a file could not be read or written"),
     ("gltf", "a file is not valid glTF"),
     (
+        "solver_unavailable",
+        "the soft-body solver cannot run here: its helper program or a C++ compiler is missing",
+    ),
+    (
+        "solver_failed",
+        "the soft-body solver stopped; the message carries its last output",
+    ),
+    (
         "render",
         "rendering failed: no usable Vulkan adapter, or image encoding",
     ),

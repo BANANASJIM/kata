@@ -5,10 +5,13 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 ## Build
 
 ```
+git submodule update --init   # third_party/stark, the soft-body solver
 pixi run develop   # build the extension into the pixi environment
 pixi run check     # every gate: format, lints, types, stubs, tests
 pixi run wheel     # the Python wheel
 ```
+
+`soft_solve` runs Stark as a separate program built with the extension. Stark compiles its energy code with a C++ compiler on first use (cached under `~/.cache/kata/stark`); the pixi environment has one.
 
 ## Quick start
 

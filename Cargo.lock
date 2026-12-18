@@ -159,6 +159,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -716,7 +725,7 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "lbfgs",
+ "kata-stark",
  "serde",
  "serde_json",
  "thiserror",
@@ -870,6 +879,7 @@ dependencies = [
  "kata-lib",
  "kata-model",
  "kata-rig",
+ "kata-stark",
  "kata-view",
  "serde",
  "serde_json",
@@ -917,6 +927,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-stark"
+version = "0.1.0"
+dependencies = [
+ "cmake",
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-view"
 version = "0.1.0"
 dependencies = [
@@ -942,15 +962,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
-name = "lbfgs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fc0f9b082f5ec7327d5092d6617680d0edc657fc7630ec69de3798b7a23b96b"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "libc"

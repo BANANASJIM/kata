@@ -1,3 +1,4 @@
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -9,27 +10,35 @@ import kata
 BULK = {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 2400.0}
 SHEET = {"kind": "membrane", "tension_n_m": 2.0, "area_n_m": 5.0}
 CORNERS = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [0, 0, 0.1]], dtype=np.float32)
+FILM_Z = 0.106
+LIFT = 0.005
 
 
 def specimen() -> kata.Character:
     mesh = kata.Part(CORNERS, [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]], point_ids=[21, 22, 23, 24])
-    top = kata.Part([[-0.3, -0.3, 0.08], [0.6, -0.3, 0.08], [-0.3, 0.6, 0.08]], [[0, 1, 2]], point_ids=[5, 7, 9])
+    top = kata.Part([[-0.3, -0.3, FILM_Z], [0.6, -0.3, FILM_Z], [-0.3, 0.6, FILM_Z]], [[0, 1, 2]], point_ids=[5, 7, 9])
     return kata.Character().with_part("pad", mesh).with_part("film", top)
 
 
 def solve_settings() -> dict[str, Any]:
     return {
         "bodies": {
-            "pad": {"fixed": [21, 22, 23], "volume": {"cells": [[0, 1, 2, 3]], "fiber": [0, 0, 1], "stretch": 1.0}},
-            "film": {},
+            "pad": {
+                "fixed": [21, 22, 23],
+                "thickness_m": 0.001,
+                "volume": {"cells": [[0, 1, 2, 3]], "fiber": [0, 0, 1], "stretch": 1.0},
+            },
+            "film": {"thickness_m": 0.001},
         },
-        "contacts": [{"points": "pad", "surface": "film", "inside": True, "gap_m": 0.002, "stiffness_n_m": 1200.0}],
-        "history": 6,
-        "iterations": 80,
+        "contacts": [["pad", "film"]],
+        "iterations": 100,
         "tolerance_n": 1.0e-6,
-        "armijo": 0.0001,
-        "barrier": 0.25,
     }
+
+
+def apex(result: dict[str, Any]) -> list[float]:
+    point: list[float] = result["bodies"]["pad"]["positions_m"][3]
+    return point
 
 
 def test_change_stiffness_across_native_save(tmp_path: Path) -> None:
@@ -68,47 +77,55 @@ def test_revise_material() -> None:
 def test_pressure_is_shared_and_skin_slides() -> None:
     body = kata.soft_body(specimen(), "pad", BULK).value
     settings = solve_settings()
+    settings["bodies"]["pad"]["loads_n"] = {"24": [0.0, 0.0, 1.0]}
+    free = kata.soft_solve(body, settings | {"contacts": []})
+    assert free["progress"]["converged"]
+    assert apex(free)[2] > FILM_Z
     rigid = kata.soft_solve(body, settings)
+    assert rigid["progress"]["converged"]
     assert rigid["geometry"]["crossing_free"]
     assert rigid["bodies"]["pad"]["fixed_ids"] == [21, 22, 23]
     assert rigid["bodies"]["pad"]["attachment_ids"] == []
-    pressed = rigid["bodies"]["pad"]["positions_m"][3][2]
-    assert 0.075 < pressed < 0.08
+    assert rigid["solver"]["name"] == "stark"
+    pressed = apex(rigid)[2]
+    assert 0.1 < pressed < FILM_Z - 0.001
+    assert rigid["geometry"]["distances"][0]["minimum_m"] > 0.001
     np.testing.assert_allclose(rigid["bodies"]["film"]["positions_m"], body.part("film").positions)
     flexible = kata.soft_body(body, "film", SHEET).value
-    settings["bodies"]["film"] = {"guide_n_m": 30.0}
+    settings["bodies"]["film"] |= {"guide_n_m": 30.0}
     shared = kata.soft_solve(flexible, settings)
-    assert shared["progress"]["energy_j"] < shared["progress"]["initial_j"]
-    assert pressed < shared["bodies"]["pad"]["positions_m"][3][2] < 0.1
-    assert min(p[2] for p in shared["bodies"]["film"]["positions_m"]) > 0.08
+    assert shared["progress"]["converged"]
+    assert pressed < apex(shared)[2] < apex(free)[2]
+    assert min(p[2] for p in shared["bodies"]["film"]["positions_m"]) > FILM_Z
     settings["bodies"]["film"]["loads_n"] = {str(i): [0.3, 0.0, 0.0] for i in (5, 7, 9)}
     sliding = kata.soft_solve(flexible, settings)
     assert sliding["geometry"]["crossing_free"]
     assert sliding["bodies"]["film"]["positions_m"][0][0] > -0.295
-    assert abs(sliding["bodies"]["pad"]["positions_m"][3][0]) < 0.002
+    assert abs(apex(sliding)[0]) < 0.002
     np.testing.assert_allclose(flexible.part("pad").positions, CORNERS)
 
 
-def test_fibre_activation_and_load() -> None:
+def test_fibre_contracts_along_its_direction_and_loads_bend() -> None:
     c = kata.soft_body(specimen(), "pad", BULK).value
-    request = solve_settings()
-    request["contacts"] = []
-    volume = request["bodies"]["pad"]
-    volume["fixed"] = [21]
-    volume["volume"]["stretch"] = 0.8
-    active = kata.soft_solve(c, request)
-    assert active["progress"]["converged"]
-    np.testing.assert_allclose(active["bodies"]["pad"]["volume_ratio"], 1.0, atol=1.0e-5)
-    np.testing.assert_allclose(active["bodies"]["pad"]["positions_m"][3][2], 0.08, atol=1.0e-5)
-    volume["fixed"] = [21, 22, 23]
-    volume["volume"]["stretch"] = 1.0
-    volume["loads_n"] = {"24": [0.0, 0.0, -0.1]}
+    request = solve_settings() | {"contacts": []}
+    volume = request["bodies"]["pad"]["volume"]
+    volume["stretch"] = 0.8
+    along = kata.soft_solve(c, request)
+    assert along["progress"]["converged"]
+    assert 0.08 < apex(along)[2] < 0.1
+    assert along["bodies"]["pad"]["volume_ratio"] < 1
+    volume["fiber"] = [1, 0, 0]
+    across = kata.soft_solve(c, request)
+    assert apex(across)[2] > 0.1
+    volume["stretch"] = 1.0
+    request["bodies"]["pad"]["loads_n"] = {"24": [0.0, 0.0, -0.1]}
     soft = kata.soft_solve(c, request)
     hard = kata.soft_solve(kata.soft_body(c, "pad", BULK | {"mu_pa": 8000.0}).value, request)
-    assert soft["bodies"]["pad"]["positions_m"][3][2] < hard["bodies"]["pad"]["positions_m"][3][2] < 0.1
+    assert apex(soft)[2] < apex(hard)[2] < 0.1
+    assert soft["geometry"]["inverted_cells"] == {"pad": []}
 
 
-def test_bad_inputs_and_unresolved_contact() -> None:
+def test_bad_inputs_and_starts() -> None:
     with pytest.raises(kata.KataError, match="positive"):
         kata.soft_body(specimen(), "film", SHEET | {"tension_n_m": 0.0})
     body = kata.soft_body(specimen(), "pad", BULK).value
@@ -116,14 +133,61 @@ def test_bad_inputs_and_unresolved_contact() -> None:
     request["bodies"]["pad"]["fixed"] = [99]
     with pytest.raises(kata.KataError, match="99"):
         kata.soft_solve(body, request)
-    request["bodies"]["pad"]["fixed"] = [21, 22, 23]
-    request["contacts"][0]["stiffness_n_m"] = 0.1
-    result = kata.soft_solve(body, request)
-    assert result["progress"]["contacts"][0]["shortfall_m"] > 0.01
-    assert not result["geometry"]["crossing_free"]
+    request = solve_settings()
+    del request["bodies"]["film"]["thickness_m"]
+    with pytest.raises(kata.KataError, match="thickness_m"):
+        kata.soft_solve(body, request)
+    for contacts, message in [([["pad", "film"], ["film", "pad"]], "twice"), ([["pad", "cap"]], "cap")]:
+        with pytest.raises(kata.KataError, match=message):
+            kata.soft_solve(body, solve_settings() | {"contacts": contacts})
+    film = body.part("film")
+    low = body.with_part("film", film.replace(positions=film.positions - np.array([0, 0, 0.03])))
+    with pytest.raises(kata.KataError, match="crosses at the start"):
+        kata.soft_solve(low, solve_settings())
+    pad = body.part("pad")
+    flipped = body.with_part("pad", pad.replace(positions=pad.positions * np.array([1, 1, -1])))
+    with pytest.raises(kata.KataError, match="smaller steps"):
+        kata.soft_solve(flipped, solve_settings() | {"contacts": []})
+    request = solve_settings() | {"contacts": []}
+    request["bodies"]["pad"]["fixed"] = [21, 22, 23, 24]
+    request["bodies"]["film"] = {}
+    with pytest.raises(kata.KataError, match="release a corner"):
+        kata.soft_solve(kata.soft_body(flipped, "film", SHEET).value, request)
+    request = solve_settings()
     request["bodies"]["pad"]["volume"]["cells"] = [[1, 0, 2, 3]]
     with pytest.raises(kata.KataError, match="positive reference"):
         kata.soft_solve(body, request)
+
+
+def fake_solver(tmp_path: Path, script: str) -> str:
+    path = tmp_path / "kata-stark"
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
+
+
+def test_missing_or_failing_solver_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    body = kata.soft_body(specimen(), "pad", BULK).value
+    monkeypatch.setenv("KATA_STARK", str(tmp_path / "absent"))
+    with pytest.raises(kata.KataError, match="helper") as missing:
+        kata.soft_solve(body, solve_settings())
+    assert missing.value.code == "solver_unavailable"
+    monkeypatch.setenv("KATA_STARK", fake_solver(tmp_path, "cat > /dev/null\necho 'stark error: boom' >&2\nexit 255\n"))
+    with pytest.raises(kata.KataError, match="boom") as failed:
+        kata.soft_solve(body, solve_settings())
+    assert failed.value.code == "solver_failed"
+    monkeypatch.setenv("KATA_STARK", fake_solver(tmp_path, "kill -9 $$\n"))
+    with pytest.raises(kata.KataError) as killed:
+        kata.soft_solve(body, solve_settings())
+    assert killed.value.code == "solver_failed"
+    monkeypatch.delenv("KATA_STARK")
+    monkeypatch.delenv("CXX", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(kata.KataError, match="compiler") as compiler:
+        kata.soft_solve(body, solve_settings())
+    assert compiler.value.code == "solver_unavailable"
+    monkeypatch.undo()
+    assert kata.soft_solve(body, solve_settings())["progress"]["converged"]
 
 
 def supported() -> kata.Character:
@@ -149,12 +213,12 @@ def supported() -> kata.Character:
 def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> None:
     c = supported()
     settings = solve_settings()
-    settings["bodies"]["film"] = {"guide_n_m": 30}
+    settings["bodies"]["film"] |= {"guide_n_m": 30}
     volume = settings["bodies"]["pad"]
     del volume["fixed"]
     volume["attachments"] = True
     before = kata.soft_solve(c, settings)
-    moved = kata.joint_pose(c, transforms={"carriage": {"move": [0, 0, 0.01]}}, objects={"carriage": ["support"]})
+    moved = kata.joint_pose(c, transforms={"carriage": {"move": [0, 0, LIFT]}}, objects={"carriage": ["support"]})
     np.testing.assert_allclose(moved.part("pad").attributes["soft_rest_m"], CORNERS)
     np.testing.assert_array_equal(moved.part("film").positions, c.part("film").positions)
     path = tmp_path / "moved.kata"
@@ -163,7 +227,7 @@ def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> Non
     assert solved["geometry"]["crossing_free"]
     assert solved["bodies"]["pad"]["attachment_ids"] == solved["bodies"]["pad"]["fixed_ids"] == [21, 22, 23]
     pad = np.array(solved["bodies"]["pad"]["positions_m"])
-    np.testing.assert_allclose(pad[:3, 2], 0.01, atol=1e-6)
+    np.testing.assert_allclose(pad[:3, 2], LIFT, atol=1e-6)
     assert pad[3, 2] > before["bodies"]["pad"]["positions_m"][3][2]
     target = np.array(solved["bodies"]["film"]["positions_m"])
     assert np.min(target[:, 2]) > min(v[2] for v in before["bodies"]["film"]["positions_m"])
@@ -175,7 +239,7 @@ def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> Non
     assert p.joints is not None
     assert p.weights is not None
     drive = np.sum(p.weights * (p.joints == 1), axis=1)
-    replay = p.positions + p.morphs["lift"].positions + drive[:, None] * np.array([0, 0, 0.01])
+    replay = p.positions + p.morphs["lift"].positions + drive[:, None] * np.array([0, 0, LIFT])
     np.testing.assert_allclose(replay, target, atol=1e-6)
     with pytest.raises(kata.KataError, match="missing matrix"):
         kata.skin_correctives(c, "film", [sample | {"matrices": {}}])
@@ -186,7 +250,7 @@ def test_joint_lifts_connected_volume_then_film_and_bakes(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(
     ("key", "bad"),
-    [("iterations", 0), ("history", 0), ("tolerance_n", 0), ("barrier", 2), ("armijo", 1), ("bodies", {})],
+    [("iterations", 0), ("tolerance_n", 0), ("history", 6), ("bodies", {})],
 )
 def test_solver_names_bad_setting(key: str, bad: object) -> None:
     with pytest.raises(kata.KataError, match=key):
@@ -194,9 +258,9 @@ def test_solver_names_bad_setting(key: str, bad: object) -> None:
 
 
 def lift_sample(bind: kata.Character) -> tuple[kata.Character, dict[str, Any], dict[str, Any]]:
-    moved = kata.joint_pose(bind, transforms={"carriage": {"move": [0, 0, 0.01]}}, objects={"carriage": ["support"]})
+    moved = kata.joint_pose(bind, transforms={"carriage": {"move": [0, 0, LIFT]}}, objects={"carriage": ["support"]})
     settings = solve_settings()
-    settings["bodies"]["film"] = {"guide_n_m": 30}
+    settings["bodies"]["film"] |= {"guide_n_m": 30}
     pad = settings["bodies"]["pad"]
     del pad["fixed"]
     pad["attachments"] = True
@@ -221,7 +285,7 @@ def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path
     preview = kata.revise(saved, "pad", pad, change, dry_run="exact")
     rev = kata.revise(saved, "pad", pad, change)
     fresh = kata.soft_solve(rev, settings)["bodies"]["film"]["positions_m"]
-    assert np.max(np.abs(np.asarray(fresh) - sample["positions"])) > 0.01
+    assert np.max(np.abs(np.asarray(fresh) - sample["positions"])) > 1.0e-6
     stale = rev.receipt["stale_samples"]
     assert preview.receipt["stale_samples"] == stale
     assert {r["op"] for r in stale.values()} == {"skin_fit", "skin_correctives"}
@@ -243,8 +307,12 @@ def test_material_revision_invalidates_both_bakes_until_resampled(tmp_path: Path
     refreshed = kata.revise(refit, "film", correct, update)
     assert "stale_samples" not in refreshed.receipt
     assert "stale_samples" not in kata.recipe(refreshed)
-    assert not np.array_equal(
-        refreshed.part("film").morphs["lift"].positions, saved.part("film").morphs["lift"].positions
+    new, old = refreshed.part("film"), saved.part("film")
+    assert new.weights is not None
+    assert old.weights is not None
+    assert not (
+        np.array_equal(new.morphs["lift"].positions, old.morphs["lift"].positions)
+        and np.array_equal(new.weights, old.weights)
     )
 
 
@@ -253,7 +321,7 @@ def test_resubmitting_identical_samples_acknowledges_only_that_step() -> None:
     baked, settings, sample = lift_sample(supported().with_part("far", far))
     edited = baked.with_part("far", far.replace(positions=far.positions + 0.1))
     target = kata.soft_solve(edited, settings)["bodies"]["film"]["positions_m"]
-    np.testing.assert_array_equal(target, sample["positions"])
+    np.testing.assert_allclose(target, sample["positions"], rtol=0, atol=1.0e-12)
     fit, correct = kata.recipe(edited, "film")["steps"][-2:]
     assert len(kata.recipe(edited)["stale_samples"]) == 2
 
@@ -286,7 +354,7 @@ def test_baked_rotation_replays_in_kata(tmp_path: Path) -> None:
     bind = supported()
     moved = kata.joint_pose(bind, transforms={"carriage": {"rotation": [3, 0, 0]}}, objects={"carriage": ["support"]})
     settings = solve_settings()
-    settings["bodies"]["film"] = {"guide_n_m": 30}
+    settings["bodies"]["film"] |= {"guide_n_m": 30}
     target = kata.soft_solve(moved, settings)["bodies"]["film"]["positions_m"]
     sample = {"pose": {"name": "tip"}, "positions": target, "matrices": moved.receipt["solution"]["matrices"]}
     fit = kata.skin_fit(bind, "film", [sample], ["base", "carriage"], 0)

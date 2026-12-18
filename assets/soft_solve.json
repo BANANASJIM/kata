@@ -1,0 +1,10 @@
+{
+  "weld_m": 1e-5,
+  "stark": {
+    "threads": 4,
+    "attempts": 30,
+    "timeout_s": 1800,
+    "pin_stiffness_n_m": 1e6,
+    "pin_tolerance_m": 1e-6
+  }
+}

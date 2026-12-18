@@ -1,0 +1,3 @@
+[submodule "third_party/stark"]
+	path = third_party/stark
+	url = https://github.com/InteractiveComputerGraphics/stark.git
