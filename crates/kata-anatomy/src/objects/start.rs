@@ -40,15 +40,13 @@ pub(super) fn check(
         if object.pinned() || !touching(i) {
             continue;
         }
-        let close = weld::close_pairs(&object.start[..object.surface], near_m);
-        if let Some(&[a, b]) = close.first() {
+        let (count, first) = weld::close_pairs(&object.start[..object.surface], near_m);
+        if let Some([a, b]) = first {
             let keys = object.mesh.point_keys();
             return Err(Error::Input(format!(
                 "{name}: {} pairs of surface points lie within {near_m} m of each other (first point IDs {} and {}); \
                  Stark's contact cannot separate them, weld or move them",
-                close.len(),
-                keys[a],
-                keys[b]
+                count, keys[a], keys[b]
             )));
         }
     }

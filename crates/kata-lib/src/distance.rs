@@ -41,6 +41,12 @@ fn widen(radius: f64) -> f32 {
     wide
 }
 
+/// The area of a triangle; zero exactly when its corners are collinear or coincide.
+#[must_use]
+pub fn triangle_area(a: DVec3, b: DVec3, c: DVec3) -> f64 {
+    Triangle::new(a, b, c).area()
+}
+
 /// The smallest distance between two surfaces, over every pair of triangles, so edge-to-edge closest points
 /// count. `None` when either surface has no triangles or they are too far apart to search.
 #[must_use]

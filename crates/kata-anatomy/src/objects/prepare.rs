@@ -108,7 +108,11 @@ fn pinned_body(
 ) -> Result<(kata_stark::Body, Option<String>, Vec<usize>), String> {
     let welded = weld::seams(surface, &mesh.indices);
     if touches && welded.faces.is_empty() {
-        return Err("no face is left for contact once coincident points are merged: every face is degenerate".into());
+        return Err(
+            "this part has no face with area left for contact once coincident points are merged; \
+             fix its degenerate faces or leave it out of contacts"
+                .into(),
+        );
     }
     let n = u32_index(welded.points.len());
     let merged = surface.len() - welded.points.len();
