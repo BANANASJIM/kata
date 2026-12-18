@@ -212,7 +212,11 @@ def test_the_cache_stands_for_every_input_and_gives_the_same_steps(
     asset = register(tmp_path, monkeypatch, raw)
     ch = kata.asset(raw, "head.face", asset, 1, source_path="head.face", replace=True).value
     face = ch.part("head.face")
-    ch = ch.with_part("head.face", face.replace(uvs=face.uvs * 0.5))
+    assert face.uvs is not None
+    halved = face.uvs * 0.5
+    ch = ch.with_part("head.face", face.replace(uvs=halved))
+    skeleton = ch.skeleton
+    assert skeleton is not None
     file = tmp_path / "head.json"
     ch.save(file)
     cached, report = kata.load(file)
@@ -224,8 +228,9 @@ def test_the_cache_stands_for_every_input_and_gives_the_same_steps(
     for opened in (cached, rebuilt):
         assert [s["step"] for s in kata.recipe(opened, "head.face")["steps"]] == ["asset#0", "fields#1"]
         again = kata.revise(opened, "head.face", "asset#0", {}).value
-        np.testing.assert_array_equal(again.part("head.face").uvs, face.uvs * 0.5)
-        np.testing.assert_array_equal(again.skeleton.translations, ch.skeleton.translations)
+        np.testing.assert_array_equal(again.part("head.face").uvs, halved)
+        assert again.skeleton is not None
+        np.testing.assert_array_equal(again.skeleton.translations, skeleton.translations)
     body = json.loads(file.read_text())
     body["parts"]["head.face"]["layer"] = 7
     body["skeleton"]["translations"][0][1] = 2.5
@@ -234,6 +239,7 @@ def test_the_cache_stands_for_every_input_and_gives_the_same_steps(
     assert "parts/head.face" in report.warnings[0]
     assert "skeleton" in report.warnings[0]
     assert edited.part("head.face").layer == 7
+    assert edited.skeleton is not None
     assert edited.skeleton.translations[0][1] == 2.5
     body["skeleton"]["parents"] = body["skeleton"]["parents"][:-1]
     file.write_text("\n" + json.dumps(body))
