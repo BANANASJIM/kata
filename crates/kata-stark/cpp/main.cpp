@@ -50,12 +50,15 @@ namespace
 				energies.add_membrane(set, body.triangles, body.mu, body.kappa);
 			}
 
-			// Targets are the positions at the time of adding, i.e. the start positions.
+			// Pins start where the points start and are pulled to their targets.
+			auto aim = [&](stark::EnergyPrescribedPositions::Handler pins, const std::vector<int>& points) {
+				for (int j = 0; j < (int)points.size(); j++) { pins.set_target_position(j, body.target[points[j]]); }
+			};
 			if (!body.fixed.empty()) {
 				stark::EnergyPrescribedPositions::Params pin;
 				pin.stiffness = r.pin_stiffness;
 				pin.tolerance = r.pin_tolerance;
-				deformables.prescribed_positions->add(set, body.fixed, pin);
+				aim(deformables.prescribed_positions->add(set, body.fixed, pin), body.fixed);
 			}
 			if (body.guide > 0.0) {
 				std::vector<bool> fixed(body.start.size(), false);
@@ -64,7 +67,7 @@ namespace
 				for (int i = 0; i < (int)fixed.size(); i++) { if (!fixed[i]) { free.push_back(i); } }
 				stark::EnergyPrescribedPositions::Params guide;
 				guide.stiffness = body.guide;
-				deformables.prescribed_positions->add(set, free, guide);
+				aim(deformables.prescribed_positions->add(set, free, guide), free);
 			}
 			for (const auto& [i, f] : body.loads) { set.set_force(i, f); }
 

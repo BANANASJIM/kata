@@ -11,8 +11,8 @@ pub(super) fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],
-    near_m: f64,
-    min_gap_m: f64,
+    (near_m, min_gap_m): (f64, f64),
+    given: bool,
 ) -> Result<(), Error> {
     for (name, object) in names.iter().zip(objects) {
         let inverted = audit::inverted_cells(object, &object.start);
@@ -24,7 +24,9 @@ pub(super) fn check(
             .filter(|&&c| object.cells[c].ids.iter().all(|&i| object.fixed[i]))
             .take(LISTED)
             .collect();
-        let advice = if pinned.is_empty() {
+        let advice = if given {
+            "step from an earlier accepted result".to_owned()
+        } else if pinned.is_empty() {
             "pose in smaller steps".to_owned()
         } else {
             format!("cells {pinned:?} have all four corners fixed, so no solve can restore them: release a corner")
@@ -35,6 +37,7 @@ pub(super) fn check(
             &inverted[..inverted.len().min(LISTED)]
         )));
     }
+    pinned_flips(names, objects)?;
     let touching = |i: usize| pairs.iter().flatten().any(|&p| p as usize == i);
     for (i, (name, object)) in names.iter().zip(objects).enumerate() {
         if object.pinned() || !touching(i) {
@@ -52,12 +55,13 @@ pub(super) fn check(
     }
     for &[a, b] in pairs {
         let (a, b) = (a as usize, b as usize);
-        let sa = audit::surface(&objects[a], &objects[a].start).map_err(|e| format!("{}: {e}", names[a]))?;
+        let no_face = |i: usize| format!("{}: no contact face", names[i]);
+        let sa = audit::surface(&objects[a], &objects[a].start).ok_or_else(|| no_face(a))?;
         let crossing = if a == b {
-            self_intersecting_faces(&sa, 0.).crossing
+            audit::original_faces(&objects[a], &objects[a], &self_intersecting_faces(&sa, 0.).crossing)
         } else {
-            let sb = audit::surface(&objects[b], &objects[b].start).map_err(|e| format!("{}: {e}", names[b]))?;
-            intersecting_faces(&sa, &sb, 0.).crossing
+            let sb = audit::surface(&objects[b], &objects[b].start).ok_or_else(|| no_face(b))?;
+            audit::original_faces(&objects[a], &objects[b], &intersecting_faces(&sa, &sb, 0.).crossing)
         };
         if !crossing.is_empty() {
             return Err(Error::Input(format!(
@@ -71,7 +75,8 @@ pub(super) fn check(
         }
         if a == b {
             let o = &objects[a];
-            if let Some((faces, gap)) = distance::self_touching(&o.start[..o.surface], &o.mesh.indices, min_gap_m) {
+            if let Some((pair, gap)) = distance::self_touching(&o.start[..o.surface], &o.faces, min_gap_m) {
+                let faces = pair.map(|f| o.face_ids[f as usize]);
                 return Err(Error::Input(format!(
                     "{}: faces {faces:?} touch at the start ({gap} m apart) under self contact; contact forces are \
                      undefined at zero distance: separate them by at least {min_gap_m} m",
@@ -87,6 +92,35 @@ pub(super) fn check(
                     names[a], names[b]
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Cells with all four corners fixed that are inverted at their targets: no solve can reach that.
+fn pinned_flips(names: &[&String], objects: &[Object]) -> Result<(), Error> {
+    for (name, object) in names.iter().zip(objects) {
+        let flipped: Vec<usize> = audit::inverted_cells(object, &object.target)
+            .into_iter()
+            .filter(|&c| object.cells[c].ids.iter().all(|&i| object.fixed[i]))
+            .collect();
+        if let Some(&first) = flipped.first() {
+            let keys = object.mesh.point_keys();
+            let corners: Vec<String> = object.cells[first]
+                .ids
+                .iter()
+                .map(|&i| {
+                    keys.get(i)
+                        .map_or_else(|| format!("interior {}", i - object.surface), u64::to_string)
+                })
+                .collect();
+            return Err(Error::Input(format!(
+                "{name}: {} cells have all four corners fixed and are inverted at their targets (first {:?}, corners {}); \
+                 no solve can reach that: release a corner",
+                flipped.len(),
+                &flipped[..flipped.len().min(LISTED)],
+                corners.join(", ")
+            )));
         }
     }
     Ok(())

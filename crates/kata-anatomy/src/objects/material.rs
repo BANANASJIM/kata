@@ -1,10 +1,13 @@
 use glam::DVec3;
 use kata_model::{Attribute, Level, Mesh};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt::Write;
 
 pub(super) const REST: &str = "soft_rest_m";
 const BULK: &str = "soft_moduli_pa";
 const SHEET: &str = "soft_moduli_n_m";
+const DIGEST_BYTES: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -20,6 +23,23 @@ fn column<'a>(mesh: &'a Mesh, key: &str, level: Level, width: usize) -> Result<&
         .filter(|a| a.level == level && a.width == width)
         .and_then(Attribute::as_floats)
         .ok_or_else(|| format!("expected {key} on {level:?} of width {width}, set the material with soft_body"))
+}
+
+/// A short fingerprint of the stored rest shape, so a later step can tell that it changed.
+pub(super) fn rest_digest(mesh: &Mesh) -> Option<String> {
+    let rows = column(mesh, REST, Level::Point, 3).ok()?;
+    let mut hash = Sha256::new();
+    for v in rows {
+        hash.update(v.to_le_bytes());
+    }
+    Some(
+        hash.finalize()[..DIGEST_BYTES]
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                let _ = write!(hex, "{b:02x}");
+                hex
+            }),
+    )
 }
 
 pub(super) fn rest(mesh: &Mesh) -> Result<Vec<DVec3>, String> {

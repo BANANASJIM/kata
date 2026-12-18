@@ -13,6 +13,8 @@ use std::{
 };
 
 const TAIL_LINES: usize = 20;
+/// The helper never writes back, so a failed solve leaves the caller's start as it was.
+const UNCHANGED: &str = "The start is unchanged: retry from the same start with a smaller step.";
 
 pub struct Run {
     helper: PathBuf,
@@ -72,7 +74,7 @@ impl Run {
         let log = String::from_utf8_lossy(&stderr.finish(grace)).into_owned();
         let status = finished.ok_or_else(|| {
             Error::Failed(format!(
-                "Stark ran longer than {} s and was stopped. Last output:\n{}",
+                "Stark ran longer than {} s and was stopped. {UNCHANGED} Last output:\n{}",
                 config.timeout_s,
                 tail(&log)
             ))
@@ -80,7 +82,10 @@ impl Run {
         if !status.success() {
             let first =
                 known_cause(&log).map_or_else(|| format!("Stark stopped ({status})."), |c| format!("{c} ({status})."));
-            return Err(Error::Failed(format!("{first} Last output:\n{}", tail(&log))));
+            return Err(Error::Failed(format!(
+                "{first} {UNCHANGED} Last output:\n{}",
+                tail(&log)
+            )));
         }
         Ok(stdout)
     }

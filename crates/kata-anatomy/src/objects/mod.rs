@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 1;
+const ADAPTER: u32 = 3;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -44,6 +44,41 @@ pub struct Settings {
     contacts: Vec<[String; 2]>,
     iterations: u32,
     tolerance_n: f64,
+    /// Where to start: the `bodies` a previous solve returned. Without it the solve starts from the stored
+    /// positions, which are always the targets of fixed points.
+    #[serde(default)]
+    start: Option<BTreeMap<String, Start>>,
+    /// Stark's thread count. One thread gives the same result on every run; more are faster but differ by
+    /// round-off between runs.
+    threads: Option<u32>,
+}
+
+/// One body of a previous result; its other fields are ignored.
+#[derive(Deserialize)]
+pub(crate) struct Start {
+    positions_m: Vec<[f64; 3]>,
+    #[serde(default)]
+    interior_m: Vec<[f64; 3]>,
+    rest_digest: Option<String>,
+}
+
+impl Start {
+    fn positions(&self, surface: usize, total: usize) -> Result<Vec<DVec3>, String> {
+        if self.positions_m.len() != surface || surface + self.interior_m.len() != total {
+            return Err(format!(
+                "start has {} surface and {} interior points; this part has {surface} and {}",
+                self.positions_m.len(),
+                self.interior_m.len(),
+                total - surface
+            ));
+        }
+        Ok(self
+            .positions_m
+            .iter()
+            .chain(&self.interior_m)
+            .map(|p| DVec3::from(*p))
+            .collect())
+    }
 }
 
 #[derive(Deserialize)]
@@ -72,17 +107,28 @@ struct Volume {
     interior: Vec<[[f64; 3]; 2]>,
 }
 
+/// Bodies as Kata audits them, as Stark solves them, and notes for the receipt.
+type Prepared = (Vec<Object>, Vec<kata_stark::Body>, Vec<String>);
+
 /// A body as Kata sees it: the part's surface points first, then any interior nodes.
 struct Object {
     mesh: Mesh,
     surface: usize,
     start: Vec<DVec3>,
+    /// Where fixed points are pulled: the stored, posed positions.
+    target: Vec<DVec3>,
     fixed: Vec<bool>,
     cells: Vec<volume::Cell>,
     /// For each point, its point in the body Stark solves (pinned parts are welded), and where that solver point
     /// started.
-    solver_points: Vec<usize>,
-    solver_start: Vec<DVec3>,
+    solver_points: Vec<Option<usize>>,
+    /// For a fully fixed part, the welded points' targets.
+    pinned_target: Option<Vec<DVec3>>,
+    /// The faces that take part in contact, the start checks and the receipt, in the part's point indices, and
+    /// each one's index among the part's triangles.
+    faces: Vec<[u32; 3]>,
+    face_ids: Vec<u32>,
+    rest_digest: Option<String>,
 }
 
 impl Object {
@@ -118,18 +164,14 @@ impl Settings {
         }
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = self.pairs(&names)?;
-        let mut objects = vec![];
-        let mut bodies = vec![];
-        let mut warnings = vec![];
-        for (index, (name, body)) in self.bodies.iter().enumerate() {
-            let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
-            let touches = pairs.iter().flatten().any(|&i| i as usize == index);
-            let (object, solver, note) = prepare::body(mesh, body, touches).map_err(|e| format!("{name}: {e}"))?;
-            warnings.extend(note.map(|n| format!("{name}: {n}")));
-            objects.push(object);
-            bodies.push(solver);
-        }
-        start::check(&names, &objects, &pairs, config().near_m, config().min_gap_m)?;
+        let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs)?;
+        start::check(
+            &names,
+            &objects,
+            &pairs,
+            (config().near_m, config().min_gap_m),
+            self.start.is_some(),
+        )?;
         if objects.iter().all(Object::pinned) {
             return Err(Error::Input("select at least one free point on a soft body".into()));
         }
@@ -139,27 +181,44 @@ impl Settings {
             bodies,
             pairs: pairs.clone(),
         };
-        let reply = kata_stark::solve(&request, &config().stark)?;
+        let threads = self.threads.unwrap_or_else(|| config().stark.threads);
+        if threads == 0 {
+            return Err(Error::Input("threads must be at least 1".into()));
+        }
+        let reply = kata_stark::solve(
+            &request,
+            &kata_stark::Config {
+                threads,
+                ..config().stark.clone()
+            },
+        )?;
         let x: Vec<Vec<DVec3>> = reply
             .positions
             .iter()
             .zip(&objects)
             .map(|(solved, object)| {
-                // Pins are stiff springs, so fixed points end slightly off. Report Stark's displacement of each
-                // point, so a welded point keeps its own position.
+                // Pins are stiff springs, so fixed points end slightly off. A fully fixed part is reported at its
+                // targets plus how far Stark left each welded point from its own, so welded copies keep their own
+                // positions and points no contact face uses sit at their targets.
                 (0..object.start.len())
-                    .map(|i| {
-                        object.solver_points.get(i).map_or(object.start[i], |&s| {
-                            object.start[i] + DVec3::from(solved[s]) - object.solver_start[s]
-                        })
+                    .map(|i| match (&object.pinned_target, object.solver_points[i]) {
+                        (Some(welded), Some(s)) => object.target[i] + DVec3::from(solved[s]) - welded[s],
+                        (Some(_), None) => object.target[i],
+                        (None, s) => s.map_or(object.start[i], |s| DVec3::from(solved[s])),
                     })
                     .collect()
             })
             .collect();
         let geometry = audit::geometry(&names, &objects, &pairs, &x)?;
-        let drift = audit::fixed_drift(&objects, &x);
-        if drift > config().stark.pin_tolerance_m {
-            warnings.push(format!("fixed points moved up to {drift} m"));
+        let reached = audit::reached(&objects, &x);
+        for (name, miss) in names.iter().zip(&reached) {
+            if let Some((d, id)) = miss
+                && *d > config().stark.pin_tolerance_m
+            {
+                warnings.push(format!(
+                    "{name}: fixed points end up to {d} m from their targets (point ID {id})"
+                ));
+            }
         }
         if !reply.converged {
             warnings.push(format!(
@@ -180,12 +239,55 @@ impl Settings {
                 "newton_steps": reply.newton_steps,
                 "retries": reply.retries,
                 "seconds": reply.seconds,
-                "fixed_drift_m": drift,
+                "start": if self.start.is_some() { "given" } else { "stored" },
+                "reached": names
+                    .iter()
+                    .zip(&reached)
+                    .filter_map(|(name, miss)| miss.map(|(d, id)| (*name, json!({"max_m": d, "point_id": id}))))
+                    .collect::<BTreeMap<_, _>>(),
             },
             "geometry": geometry,
-            "solver": {"name": "stark", "commit": kata_stark::COMMIT, "adapter": ADAPTER},
+            "solver": {"name": "stark", "commit": kata_stark::COMMIT, "adapter": ADAPTER, "threads": threads},
             "warnings": warnings,
         }))
+    }
+
+    /// Each body as Kata audits it and as Stark solves it, with notes for the receipt.
+    fn prepare(
+        &self,
+        meshes: &BTreeMap<String, &Mesh>,
+        names: &[&String],
+        pairs: &[[u32; 2]],
+    ) -> Result<Prepared, Error> {
+        if let Some(given) = &self.start
+            && let Some(name) = given.keys().find(|n| !names.contains(n))
+        {
+            return Err(format!("start has part {name}, which is not in bodies").into());
+        }
+        let mut objects = vec![];
+        let mut bodies = vec![];
+        let mut warnings = vec![];
+        for (index, (name, body)) in self.bodies.iter().enumerate() {
+            let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
+            let touches = pairs.iter().flatten().any(|&i| i as usize == index);
+            let given = match &self.start {
+                Some(all) => Some(all.get(name).ok_or_else(|| format!("start has no part {name}"))?),
+                None => None,
+            };
+            let (object, solver, note) =
+                prepare::body(mesh, body, touches, given).map_err(|e| format!("{name}: {e}"))?;
+            warnings.extend(note.map(|n| format!("{name}: {n}")));
+            if let Some(old) = given.and_then(|g| g.rest_digest.as_ref())
+                && object.rest_digest.as_ref() != Some(old)
+            {
+                warnings.push(format!(
+                    "{name}: the rest shape changed since the start was solved; this reshapes the part, it is not a pose"
+                ));
+            }
+            objects.push(object);
+            bodies.push(solver);
+        }
+        Ok((objects, bodies, warnings))
     }
 
     fn pairs(&self, names: &[&String]) -> Result<Vec<[u32; 2]>, Error> {

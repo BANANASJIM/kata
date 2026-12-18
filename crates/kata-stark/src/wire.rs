@@ -3,7 +3,7 @@ use crate::{COMMIT, Config, Error, Kind, Reply, Request};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 struct Writer(Vec<u8>);
 
@@ -62,6 +62,7 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
         w.len(b.rest.len());
         w.points(&b.rest);
         w.points(&b.start);
+        w.points(&b.target);
         w.indices(&b.triangles);
         w.u32(b.surface_points);
         w.f64(b.thickness_m);
@@ -197,6 +198,7 @@ mod tests {
             kind: Kind::Membrane,
             rest: vec![[0.; 3]],
             start: vec![[0.; 3]],
+            target: vec![[0.; 3]],
             triangles: vec![],
             surface_points: 1,
             thickness_m: 0.,
