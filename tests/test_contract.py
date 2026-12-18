@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tools import stubs
+from tools.dev import stubs
 
 import kata
 from tests.synthetic import head_design

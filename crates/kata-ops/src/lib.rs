@@ -1,3 +1,4 @@
+//! Every op: shared contract, call, receipt and recipe machinery in `core`, one directory per domain in `domain`.
 mod core;
 pub mod domain;
 

@@ -1,3 +1,4 @@
+//! Lossy export of a character to a target format, with a manifest of what was lost.
 mod driver;
 mod mtoon;
 mod profile;

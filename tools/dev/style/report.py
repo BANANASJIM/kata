@@ -1,4 +1,4 @@
-"""Non-blocking code-style report: prints warnings, always exits 0. Thresholds live in tools/style/*.toml and below."""
+"""Non-blocking code-style report: prints warnings, always exits 0. Thresholds live in tools/dev/style/*.toml and below."""
 
 import json
 import os
@@ -8,8 +8,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-STYLE = ROOT / "tools" / "style"
+ROOT = Path(__file__).resolve().parents[3]
+STYLE = ROOT / "tools" / "dev" / "style"
 MAX_FILE_LINES = 700
 MAX_COMMENT_SHARE = 0.15
 MIN_LINES_FOR_SHARE = 100

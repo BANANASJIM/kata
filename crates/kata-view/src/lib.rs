@@ -1,3 +1,4 @@
+//! Headless rendering: color, depth, normal and ID readback through any camera, with agent-written shading.
 mod bind;
 mod camera;
 mod canvas;

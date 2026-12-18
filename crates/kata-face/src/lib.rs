@@ -1,3 +1,4 @@
+//! Face readback from landmarks and regions, and rest-space ink baked to UVs.
 pub mod paint;
 
 use std::collections::BTreeMap;

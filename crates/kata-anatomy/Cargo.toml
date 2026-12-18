@@ -1,6 +1,6 @@
 [package]
 name = "kata-anatomy"
-description = "Kata L2: anime anatomy read from any annotated character: landmarks, curves, sections and metrics on the scale of the face"
+description = "Kata L3: body structure and soft tissue: skeleton and muscles under a skin, Stark soft-body equilibrium, muscle shaping, fat covers and proportions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

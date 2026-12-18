@@ -1,4 +1,4 @@
-extend = "../../pyproject.toml"
+extend = "../../../pyproject.toml"
 
 [lint]
 select = ["ERA", "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004"]

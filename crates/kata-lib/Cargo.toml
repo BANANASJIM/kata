@@ -1,6 +1,6 @@
 [package]
 name = "kata-lib"
-description = "Kata L1: facades over mature libraries: glTF IO, triangle intersection and mesh topology"
+description = "Kata L1: facades over mature libraries (glTF, FBX, VRM, intersection, topology), plus PMX import, subdivision, panels, lofts and GPU projection written here"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
