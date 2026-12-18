@@ -1,5 +1,4 @@
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -8,9 +7,9 @@ import pytest
 
 import kata
 from tests.conftest import sample
-from tests.helpers import META, data, validate
+from tests.helpers import META, local_data, validate
 
-EXPECTED = data("annotate-expected")
+EXPECTED: dict[str, Any] = local_data("annotate-expected") or {}
 
 
 def within(path: str, role: str) -> bool:
@@ -28,7 +27,7 @@ def landmark(character: kata.Character, path: str, name: str) -> np.ndarray[Any,
 
 def test_annotate_names_parts_and_joints_in_the_standard_and_says_how_it_knows() -> None:
     annotated, report = kata.annotate(sample())
-    assert annotated.standard == kata.default_standard()["version"] == report["standard"]
+    assert annotated.standard == kata.data("standard")["version"] == report["standard"]
     assert annotated.parts() == ["body.skin", "hair.front", "hair.tail"]
     parts = {part["from"]: part for part in report["parts"]}
     assert (parts["body"]["status"], parts["body"]["path"]) == ("inferred", "body.skin")
@@ -86,13 +85,7 @@ def test_with_mapping_takes_kata_names_and_checks_joints_and_morphs() -> None:
 def test_unknown_source_lists_the_source_maps() -> None:
     with pytest.raises(ValueError, match="source maps: generic, vroid, mmd, mixamo"):
         kata.annotate(sample(), "blender")
-    assert {"generic", "vroid", "mmd", "mixamo", "vrm0", "vrm1"} <= set(kata.sources())
-
-
-def test_cli_annotates_and_prints_the_report(sample_glb: Path, cli_json: Callable[..., Any]) -> None:
-    out = sample_glb.with_name("out.glb")
-    assert cli_json("model", "annotate", sample_glb, out, "--rest=false")["parts"][0]["path"] == "body.skin"
-    assert cli_json("model", "mapping", out)["bones"]["pelvis"] == "hips"
+    assert {"generic", "vroid", "mmd", "mixamo", "vrm0", "vrm1"} <= set(kata.data("sources"))
 
 
 ASSETS = sorted(EXPECTED)
@@ -138,7 +131,7 @@ def test_local_assets_get_landmarks_on_the_right_sides_and_the_standard_rest(nam
     assert skeleton is not None
     worlds = kata.world_matrices(annotated)
     bones = annotated.mapping["bones"]
-    standard = kata.default_standard()
+    standard = kata.data("standard")
     for aim in standard["rest"]["aims"]:
         if aim["joint"] in report["rest"]["missing"]:
             continue
@@ -156,6 +149,8 @@ def test_local_assets_get_landmarks_on_the_right_sides_and_the_standard_rest(nam
 
 @pytest.mark.local_resource
 def test_local_vrm_keeps_authored_humanoid_and_expressions_and_exports_again(tmp_path: Path) -> None:
+    if "shino" not in EXPECTED:
+        pytest.skip("list annotate-expected as test_data in the KATA_LOCAL_INDEX file")
     character = loaded("shino")
     annotated, report = kata.annotate(character)
     authored = {item["name"] for item in report["joints"] if item["status"] == "authored"}

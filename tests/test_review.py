@@ -1,6 +1,5 @@
 import json
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -73,17 +72,6 @@ def test_two_renders_must_share_a_camera_and_layers_pair_what_belongs_together()
     assert data["views"][0]["depth"]["paired_pixels"] > 0
     with pytest.raises(ValueError, match="layers: invalid type"):
         kata.review(fit, reference, views=[VIEW], size=(64, 64), layers={"skin": "head.face"})
-
-
-def test_the_cli_reviews_two_files(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    reference, fit = tmp_path / "reference.glb", tmp_path / "fit.glb"
-    head(0.0, 0.0).save(reference)
-    head(0.0005, 0.0).save(fit)
-    view = json.dumps(VIEW)
-    sheet = tmp_path / "sheet.png"
-    data = cli_json("review", "run", fit, sheet, f"--reference={reference}", f"--views=[{view}]", "--size=[128,128]")
-    assert data["views"][0]["features"]["face"]["status"] == "known"
-    assert sheet.read_bytes().startswith(PNG_MAGIC)
 
 
 HEAD_GLB = os.environ.get("KATA_HEAD_GLB")

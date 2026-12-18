@@ -160,7 +160,7 @@ def draw_ink(head: kata.Character, style: Style) -> kata.Character:
 
 def design(style: Style) -> dict[str, Any]:
     """The preset's design with this example's own changes."""
-    design: dict[str, Any] = kata.eye_presets()[style["preset"]]["design"] | style["design"]
+    design: dict[str, Any] = kata.data("eye_presets")[style["preset"]]["design"] | style["design"]
     return design
 
 

@@ -1,8 +1,6 @@
 import copy
 import json
 import os
-from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -10,11 +8,11 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import data
+from tests.helpers import local_data
 
-STANDARD: dict[str, Any] = kata.anatomy_standard()
+STANDARD: dict[str, Any] = kata.data("standard")["anatomy"]
 HEAD: dict[str, Any] = STANDARD["targets"]["head"]
-ASTRA: dict[str, Any] = data("anatomy-astra")
+ASTRA: dict[str, Any] = local_data("anatomy-astra") or {"bases": {}}
 TOLERANCE = 1e-5
 
 SCALE, ORIGIN = 0.08, np.array([0.0, 1.4, 0.02])
@@ -240,7 +238,7 @@ def test_bad_inputs_say_what_is_valid() -> None:
 
 
 def test_standard_names_resolve_and_bands_cover_the_head_metrics() -> None:
-    standard = kata.default_standard()
+    standard = kata.data("standard")
     assert standard["anatomy"] == STANDARD
     controls = standard["expressions"]["controls"]
     assert set(HEAD["openings"]["closing_expressions"]) <= set(controls["eye"])
@@ -269,18 +267,6 @@ def check(report: dict[str, Any], expect: dict[str, Any]) -> None:
     for name, value in expect["metrics"].items():
         metric = report["metrics"][name]
         assert metric["value"] == pytest.approx(value, abs=ASTRA["tolerance"][metric["unit"]]), name
-
-
-def test_cli_reads_like_python(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    character = face()
-    character.save(tmp_path / "face.glb")
-    run = partial(cli_json, "anatomy", cwd=tmp_path)
-
-    report = run("extract", "face.glb", '--parts=["head.face"]')
-    assert report == kata.anatomy(character, standard=kata.default_standard())
-    (tmp_path / "standard.json").write_text(json.dumps(kata.default_standard()))
-    assert run("extract", "face.glb", "--standard=standard.json") == report
-    assert run("standard") == STANDARD
 
 
 MATURE = Path(os.environ["KATA_MATURE_DIR"]) if "KATA_MATURE_DIR" in os.environ else None
@@ -370,6 +356,8 @@ def test_reversed_vroid_needs_a_turn(name: str) -> None:
 @pytest.mark.local_resource
 @pytest.mark.parametrize("degrees", [-10, 10])
 def test_belle_moved_and_pitched(degrees: int) -> None:
+    if not ASTRA["bases"]:
+        pytest.skip("list anatomy-astra as test_data in the KATA_LOCAL_INDEX file")
     assert MATURE
     character = annotated(MATURE / "belle.glb")
     raw = character.part("head.face")

@@ -1,8 +1,4 @@
-import json
-from collections.abc import Callable
-from functools import partial
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -25,7 +21,6 @@ def test_joint_names_are_free_strings_kept_through_save(tmp_path: Path) -> None:
     again, report = kata.load(tmp_path / "out.glb")
     assert skeleton(again).names == ["hips", "HairJoint-6f5e8bc3 (Instance)", "toe1-1.L"]
     assert (report.defaults, report.losses) == ([], [])
-    assert kata.part_path("02 Hair | Low tail.L") == "02_Hair_Low_tail.L"
     assert "unique within the skeleton" in kata.spec()["convention"]["joint_names"]
     with pytest.raises(ValueError, match="joint name hips appears twice"):
         kata.rename_joints(character, {"spine": "hips"})
@@ -91,31 +86,6 @@ def test_geometry_helpers_take_and_return_arrays() -> None:
     assert [loop.tolist() for loop in kata.boundary_loops(part.positions, part.indices)] == [[0, 1, 3, 2]]
     with pytest.raises(ValueError, match="faces reference vertex 9"):
         kata.vertex_normals(part.positions, [[0, 1, 9]])
-    joints, weights = kata.pack_weights([[0, 2, 0, 6, 1]], limit=2)
-    assert (joints.tolist(), weights.tolist()) == ([[3, 1, 0, 0]], [[0.75, 0.25, 0, 0]])
-    skin = kata.blend_weights([[1, 1, 2, 0]], [[0.25, 0.25, 0.25, 0.25]])
-    assert (skin["joints"].tolist(), skin["weights"].tolist()) == ([[1, 0, 2, 0]], [[0.5, 0.25, 0.25, 0]])
-    with pytest.raises(ValueError, match="one column per joint"):
-        kata.pack_weights([1.0, 0.0])
-
-
-def test_cli_edits_the_skeleton(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    run = partial(cli_json, cwd=tmp_path)
-
-    joints = run("skeleton", "get", str(sample_glb))
-    assert [(joint["name"], joint["parent"]) for joint in joints] == [
-        ("hips", None),
-        ("spine", "hips"),
-        ("head", "spine"),
-    ]
-    (tmp_path / "keep.json").write_text(json.dumps(["hips", "spine"]))
-    assert run("skeleton", "prune", str(sample_glb), "pruned.glb", "--keep=keep.json")["moves"] == {"head": "spine"}
-    (tmp_path / "names.json").write_text(json.dumps({"spine": "Spine-1"}))
-    renamed = run("skeleton", "rename", "pruned.glb", "renamed.glb", "--names=names.json")
-    assert renamed["diff"]["changed"] == ["skeleton/names"]
-    retargeted = run("skeleton", "retarget", str(sample_glb), "retargeted.glb", "--skeleton=pruned.glb")
-    assert retargeted["moves"]["head"] == "spine"
-    assert skeleton(kata.load(tmp_path / "retargeted.glb")[0]).names == ["hips", "spine"]
 
 
 def test_export_sums_a_joint_named_in_two_slots(tmp_path: Path) -> None:

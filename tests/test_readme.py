@@ -1,9 +1,6 @@
 import contextlib
 import io
-import os
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -25,24 +22,3 @@ def test_python_example_prints_what_it_says(sample_glb: Path, monkeypatch: pytes
         exec(code, {})  # noqa: S102
     expected = [line.split("# ")[1] for line in code.splitlines() if line.startswith("print(")]
     assert printed.getvalue().splitlines() == expected
-
-
-def test_shell_example_runs(sample_glb: Path, binary: Path) -> None:
-    path = f"{binary.parent}{os.pathsep}{os.environ['PATH']}"
-    bash = shutil.which("bash", path=path)
-    assert bash
-    sample_glb.with_name("out.glb").write_bytes(sample_glb.read_bytes())
-    outputs = [
-        subprocess.run(  # noqa: S603
-            [bash, "-o", "pipefail", "-c", line],
-            cwd=sample_glb.parent,
-            env={**os.environ, "PATH": path},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        for line in block("sh").splitlines()
-    ]
-    assert [(o.returncode, o.stderr) for o in outputs] == [(0, "")] * len(outputs)
-    assert outputs[0].stdout.split() == ["path", "body", "hair.bangs", "hair.tail"]
-    assert outputs[1].stdout.splitlines()[0] == "0.0,1.5,0.0"

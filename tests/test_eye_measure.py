@@ -19,7 +19,7 @@ def test_measure_skips_absent_features_only_for_the_bundled_rig() -> None:
     assert "iris_width" not in report["eyes"]["L"]
     assert report["expressions"]["neutral"]["spans"]["eye_gap"] > 0
     with pytest.raises(kata.KataError, match=r"nose|brow"):
-        kata.face_measure(head_only, rig=kata.face_rig())
+        kata.face_measure(head_only, rig=kata.data("face_rig"))
 
 
 def test_read_imported_iris_without_center_marks_and_measure_upper_cover() -> None:

@@ -71,7 +71,7 @@ pub struct Request<'a> {
 
 pub const SET_PARAM: Param = param(
     "control_set",
-    "the control set: {folds, gap, tolerance, controls, measures}, a JSON file in the CLI; None is deform_controls",
+    "the control set: {folds, gap, tolerance, controls, measures}; None is data('deform_controls')",
 )
 .of(Ty::Object("ControlSet"))
 .optional();
@@ -93,7 +93,8 @@ fn spec(request: &Request, set: &ControlSet) -> Result<(FieldSpec, Vec<String>),
     let Some(values) = request.controls else {
         return Ok((spec, Vec::new()));
     };
-    let (more, hints) = controls(&set.controls, values).map_err(|e| input(e).suggest("kata.deform_controls()"))?;
+    let (more, hints) =
+        controls(&set.controls, values).map_err(|e| input(e).suggest("kata.data('deform_controls')"))?;
     spec.terms.extend(more.terms);
     spec.changes.extend(more.changes);
     spec.joints = spec.joints.or(more.joints);

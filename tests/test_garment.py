@@ -1,5 +1,3 @@
-import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -184,25 +182,17 @@ def test_fast_step_cannot_skip_a_frozen_sheet() -> None:
     assert free.part("dress").positions[4:, 2].max() < -0.01
 
 
-def test_cli_drapes_and_edits_like_python_and_contact_clears_a_crossing(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
+def test_contact_clears_a_crossing(sample_glb: Path, tmp_path: Path) -> None:
     tilted = {
         "rest": [0.1, 0.16],
         "rows": [[[x, y, z] for x in [0.01, 0.09]] for y, z in [(1.62, 0.03), (1.48, -0.04)]],
     }
     pattern = {"body": "body", "panels": {"front": tilted}, "solve": {"steps": 0}}
     patch = {"patch": {"layer": 4}}
-    for name, data in [("pattern", pattern), ("edit", patch)]:
-        (tmp_path / name).write_text(json.dumps(data))
-    first = tmp_path / "dress.glb"
     second = tmp_path / "changed.glb"
-    cli_json("garment", "drape", sample_glb, first, "--path=dress", f"--pattern={tmp_path}/pattern")
-    cli_json("garment", "edit", first, second, "--path=dress", f"--edit={tmp_path}/edit")
+    kata.garment_edit(kata.garment_drape(kata.load(sample_glb)[0], "dress", pattern), "dress", patch).value.save(second)
     saved = kata.load(second)[0]
     assert saved.part("dress").layer == 4
-    python = kata.garment_drape(kata.load(sample_glb)[0], "dress", pattern)
-    assert unchanged(kata.diff(kata.garment_edit(python, "dress", patch), saved))
     assert ("rest", "body", "dress") in crossings(saved)
     contacts = [{"part": "body", "side": "normal"}]
     refit = kata.garment_edit(

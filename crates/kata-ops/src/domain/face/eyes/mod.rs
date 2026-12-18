@@ -54,7 +54,7 @@ const FACE: kata_model::Param = param("face", "The head face part. None uses the
     .keyword();
 const DESIGN: kata_model::Param = param(
     "design",
-    "A new eye names its construction: pass a preset's design from eye_presets(), anatomy for a generated \
+    "A new eye names its construction: pass a preset's design from data('eye_presets'), anatomy for a generated \
     white (null for the moving white), or support {parts, pivot} for parts of your own that the lids close over. \
     support.pivot is [out, up, forward] in opening widths about the opening center on the rim plane, \"joint\" \
     to keep the mapped eye joints, or omitted for the center of the sphere that best fits the support. Support parts turn with \
@@ -127,22 +127,11 @@ pub(super) const SPEC: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part", "bundled_data"])
 .examples(&[
-    "start = kata.eye_presets()['eyes/start']['design']\nedit = kata.eye_layers(character, design=start)",
+    "start = kata.data('eye_presets')['eyes/start']['design']\nedit = kata.eye_layers(character, design=start)",
     "edit = kata.eye_layers(character, groups=['optics'], design={'iris_width': 0.6})",
 ]);
 
-pub(super) const PRESETS: OpSpec = op(
-    "eye_presets",
-    "The bundled eye presets by name, each {description, design}. A preset is data: pass its design, \
-     edited or whole, to eye_rig, eye_layers or eye_fit",
-    &[],
-    &[],
-)
-.returns(kata_model::JSON_TY)
-.errors(&["bundled_data"])
-.examples(&["design = kata.eye_presets()['eyes/start']['design']"]);
-
-pub(super) fn run_presets(_: &Args<'_>) -> Result<Out, Error> {
+pub(super) fn presets() -> Result<Out, Error> {
     Ok(Out::json(&json!(data::presets()?)))
 }
 

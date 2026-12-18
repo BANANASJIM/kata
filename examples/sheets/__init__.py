@@ -73,14 +73,14 @@ class Frame:
 
 
 def _standard(profile: str) -> dict[str, Any]:
-    geometry = kata.default_standard()["geometry"]
+    geometry = kata.data("standard")["geometry"]
     return dict(geometry["profiles"][profile]["items"])
 
 
 def targets(profile: str = "female", **overrides: float) -> dict[str, float]:
     """Start with the standard's measured targets. Extra ratios are construction choices."""
     values = {"arm_angle": 40.0, "leg_spread": 3.0, "ankle_height": 0.055, "shoulder_drop": 0.038}
-    metrics = kata.default_standard()["geometry"]["metrics"]
+    metrics = kata.data("standard")["geometry"]["metrics"]
     values.update(
         {
             k: float(v["target"])

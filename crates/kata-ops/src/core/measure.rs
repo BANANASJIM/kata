@@ -13,7 +13,7 @@ struct Bundle {
     anatomy: Value,
 }
 
-pub fn bundled_anatomy() -> Result<Value, Error> {
+fn bundled_anatomy() -> Result<Value, Error> {
     Ok(crate::bundled::<Bundle>("bundled standard", crate::STANDARD)?.anatomy)
 }
 

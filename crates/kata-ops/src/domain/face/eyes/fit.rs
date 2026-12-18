@@ -51,8 +51,8 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
         .keyword(),
         param(
             "prior",
-            "A design to fill with the measurements, such as a preset's design from eye_presets(). None returns \
-             only the trace.",
+            "A design to fill with the measurements, such as a preset's design from data('eye_presets'). None \
+             returns only the trace.",
         )
         .of(Ty::Object("EyeDesign"))
         .optional()
@@ -63,7 +63,7 @@ pub(in crate::domain::face) const FIT: OpSpec = op(
 .returns(JSON_TY)
 .errors(&["invalid_input", "bundled_data"])
 .examples(&[
-    "start = kata.eye_presets()['eyes/start']['design']\nfit = kata.eye_fit(upper, lower, iris=iris_box, prior=start)\n\
+    "start = kata.data('eye_presets')['eyes/start']['design']\nfit = kata.eye_fit(upper, lower, iris=iris_box, prior=start)\n\
      edit = kata.eye_layers(character, design=fit['design'])",
 ]);
 

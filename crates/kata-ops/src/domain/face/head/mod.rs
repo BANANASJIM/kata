@@ -12,18 +12,8 @@ use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, recipe};
 use design::{Design, Head};
 use kata_lib::loft::step;
-use kata_model::{EDIT_TY, JSON_TY, MM_PER_M, OpSpec, Ty};
+use kata_model::{EDIT_TY, MM_PER_M, OpSpec, Ty};
 use serde_json::json;
-
-pub(super) const SPEC: OpSpec = op(
-    "head_surface_spec",
-    "Read the head version, control defaults, skull sections, volume centers and spreads [u,v,sigma_u,sigma_v], \
-     aperture counts, radial spline grids and cage layout in design mm. Use relief and ears.relief with surface_relief.",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
 
 pub(super) const SHAPE: OpSpec = op(
     "head_surface",
@@ -45,7 +35,7 @@ pub(super) const SHAPE: OpSpec = op(
         .or("False"),
         param(
             "design",
-            "Optional {version, controls, layers, ears}. Set ears={} for welded pinnae or ears={crown: true} for upright ears. See head_surface_spec. Controls and layers are sparse maps. \
+            "Optional {version, controls, layers, ears}. Set ears={} for welded pinnae or ears={crown: true} for upright ears. See data('head_surface'). Controls and layers are sparse maps. \
              Last writer wins, controls has writer index zero. The recipe stores the resolved controls.",
         )
         .of(Ty::Object("HeadDesign"))
@@ -62,7 +52,7 @@ pub(super) const SHAPE: OpSpec = op(
              skin, info = kata.subd_evaluate(head.part('head.face'), 2)",
 ]);
 
-pub(super) fn run_spec(_: &Args<'_>) -> Result<Out, Error> {
+pub(super) fn spec() -> Result<Out, Error> {
     let mut spec = skull::specification(None)?;
     let head: Head = serde_json::from_value(spec.clone()).expect("bundled head");
     spec["ears"] = pinna::specification()?;

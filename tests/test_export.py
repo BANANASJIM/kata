@@ -1,5 +1,4 @@
 import json
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -167,23 +166,6 @@ def test_profile_is_data(tmp_path: Path) -> None:
     custom.write_text(json.dumps(profile))
     with pytest.raises(ValueError, match=r"missing required vrm1 humanoid bones: chest \(chest\)"):
         kata.export(humanoid(), str(custom), {"bones": BONES}, META)
-
-
-def test_cli_exports_and_prints_the_manifest(
-    tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]]
-) -> None:
-    glb, out = tmp_path / "in.glb", tmp_path / "out.vrm"
-    humanoid().save(glb)
-    (tmp_path / "mapping.json").write_text(json.dumps({"bones": BONES}))
-    (tmp_path / "meta.json").write_text(json.dumps(META))
-    command = ["model", "export", glb, out, "--profile=vrm1", f"--mapping={tmp_path / 'mapping.json'}"]
-    result = cli(*command, f"--meta={tmp_path / 'meta.json'}", "--format=jsonl")
-    assert result.returncode == 0, result.stderr
-    assert {json.loads(line)["subject"] for line in result.stdout.splitlines()} >= {"not written", "skeleton"}
-    validate(out)
-    failed = cli(*command)
-    assert failed.returncode == 2
-    assert "meta needs name, authors" in json.loads(failed.stderr)["message"]
 
 
 def with_skeleton_change(character: kata.Character, **changes: object) -> kata.Character:

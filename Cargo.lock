@@ -738,16 +738,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kata-cli"
-version = "0.1.0"
-dependencies = [
- "kata-model",
- "kata-ops",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "kata-connections"
 version = "0.1.0"
 dependencies = [

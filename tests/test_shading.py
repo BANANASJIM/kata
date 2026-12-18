@@ -98,7 +98,7 @@ def test_lighting_is_chosen_by_name_or_value_and_a_missing_head_falls_back() -> 
     assert "lighting: studio (bundled)" in studio.summary["defaults"]
     named = kata.render(character, [0, 0], lighting="character", size=(32, 32), channels=["linear"])
     assert named.channels["linear"].tobytes() != studio.channels["linear"].tobytes()
-    value = kata.default_recipe()["options"]["lighting"]["character"]
+    value = kata.data("render")["options"]["lighting"]["character"]
     value["lights"][0]["frame"] = "body"
     body = kata.render(kata.Character().with_part("body", QUAD), [0, 0], lighting=value, size=(8, 8))
     assert body.summary["lighting"]["lights"][0]["frame"] == "camera"
@@ -119,7 +119,7 @@ def test_an_agent_program_from_a_file_runs_on_the_same_abi_as_the_built_ins() ->
     assert drawn.summary["program"]["name"] == "studio.rim"
     assert toon.summary["program"]["name"] == "hybrid"
     assert drawn.channels["linear"].tobytes() != toon.channels["linear"].tobytes()
-    shading = kata.default_shading()
+    shading = kata.data("shading")
     assert (shading["abi"], shading["default"], sorted(shading["programs"])) == (
         "kata.shading/1",
         "hybrid",
@@ -196,19 +196,6 @@ def test_coverage_lists_what_the_program_leaves_unread_and_the_defaults_it_takes
     assert [loss["semantic"] for loss in skin["losses"]] == ["shadow_bias", "ramp"]
     with pytest.raises(ValueError, match="no shading program missing; built-in: clay, flat, toon"):
         kata.render(character, [0, 0], shading="missing", size=(16, 16))
-
-
-def test_the_cli_checks_a_program_and_renders_with_it(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    checked = cli_json("view", "shading-check", EXAMPLES / "rim.json")
-    assert checked["manifest"]["name"] == "studio.rim"
-    assert cli_json("view", "shading")["default"] == "hybrid"
-    out = tmp_path / "rim.png"
-    summary = cli_json("view", "render", sample_glb, out, f"--shading={EXAMPLES / 'rim.json'}", "--size=[16,16]")
-    assert summary["program"]["name"] == "studio.rim"
-    clay = cli_json("view", "render", sample_glb, out, "--shading=clay", "--size=[16,16]")
-    assert clay["program"]["name"] == "clay"
 
 
 def test_flat_render_preserves_a_gltf_texture_without_a_base_factor(tmp_path: Path) -> None:

@@ -1,10 +1,6 @@
 import struct
-import subprocess
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
-import numpy as np
 import pytest
 
 import kata
@@ -54,16 +50,3 @@ def test_load_takes_the_pmx_unit_and_reports_it(model: Path) -> None:
     larger, report = kata.load(model, mmd_unit_meters=0.1)
     assert height(larger) == pytest.approx(HEIGHT_UNITS * 0.1)
     assert any("1 MMD unit = 0.1 m" in note for note in report.defaults)
-
-
-def test_every_file_reading_cli_verb_takes_the_unit(
-    model: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
-) -> None:
-    out = tmp_path / "out.glb"
-    cli_json("model", "convert", model, out, "--mmd_unit_meters=0.1")
-    assert height(kata.load(out)[0]) == pytest.approx(HEIGHT_UNITS * 0.1)
-    listed = cli_json("part", "get", model, "--path=skin", "--field=positions", "--mmd_unit_meters=0.2")
-    assert np.isclose(listed[2][1], HEIGHT_UNITS * 0.2)
-    assert "material" in cli_json("part", "get", model, "--path=skin")
-    refused = cli("surface", "profile", "--mmd_unit_meters=0.1")
-    assert refused.returncode == 2

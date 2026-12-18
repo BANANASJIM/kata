@@ -21,6 +21,15 @@ def data(name: str) -> Any:  # noqa: ANN401
     return json.loads((Path(__file__).parent / "data" / f"{name}.json").read_text())
 
 
+def local_data(name: str) -> Any:  # noqa: ANN401
+    """Values measured on named characters, kept out of the repo: a test_data entry of the KATA_LOCAL_INDEX file."""
+    if "KATA_LOCAL_INDEX" not in os.environ:
+        return None
+    listed = kata.resources()["resources"]
+    found = [entry for entry in listed if (entry["kind"], entry["name"], entry["exists"]) == ("test_data", name, True)]
+    return json.loads(Path(found[0]["path"]).read_text()) if found else None
+
+
 def gltf_json(file: Path) -> dict[str, Any]:
     raw = file.read_bytes()
     (length,) = struct.unpack_from("<I", raw, 12)
@@ -36,7 +45,7 @@ def resolved(character: kata.Character, mapping: dict[str, Any] | None = None) -
     known = mapping or character.mapping
     return [
         pose
-        for pose in kata.default_poses()["poses"]
+        for pose in kata.data("poses")["poses"]
         if pose.get("bones", {}).keys() <= known.get("bones", {}).keys()
         and pose.get("expressions", {}).keys() <= known.get("expressions", {}).keys()
     ]

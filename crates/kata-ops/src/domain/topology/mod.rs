@@ -324,4 +324,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(LAYER, run_layer),
         crate::Op::new(CREASE, run_crease),
     ],
+    data: &[],
 };

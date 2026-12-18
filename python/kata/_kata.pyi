@@ -20,11 +20,9 @@ __all__ = [
     "Skeleton",
     "address",
     "anatomy",
-    "anatomy_standard",
     "annotate",
     "append_chains",
     "bake_rest_pose",
-    "blend_weights",
     "body_cover",
     "body_proportion",
     "boundary_loops",
@@ -39,12 +37,8 @@ __all__ = [
     "curve_bind",
     "curve_fit",
     "curve_sample",
-    "default_poses",
-    "default_recipe",
-    "default_shading",
-    "default_standard",
+    "data",
     "deform",
-    "deform_controls",
     "deform_displace",
     "densify",
     "diff",
@@ -57,10 +51,8 @@ __all__ = [
     "eye_fit",
     "eye_gaze",
     "eye_layers",
-    "eye_presets",
     "eye_rig",
     "face_measure",
-    "face_rig",
     "face_threshold",
     "feature_recipe",
     "frame",
@@ -74,7 +66,6 @@ __all__ = [
     "hair_layout",
     "hair_review",
     "head_surface",
-    "head_surface_spec",
     "intersecting_faces",
     "joint_frames",
     "joint_pose",
@@ -87,8 +78,6 @@ __all__ = [
     "muscle_shape",
     "note",
     "outline_normals",
-    "pack_weights",
-    "part_path",
     "patch_replace",
     "pick",
     "pole_move",
@@ -125,9 +114,7 @@ __all__ = [
     "soft_body",
     "soft_select",
     "soft_solve",
-    "sources",
     "spec",
-    "strip",
     "structure_align",
     "subd_adapt",
     "subd_cage",
@@ -449,6 +436,7 @@ def _call(name: str, args: Mapping[str, Any], /) -> Any: ...  # noqa: ANN401
 
 def spec(name: str | None = None) -> dict[str, Any]: ...
 def resources(kind: str | None = None, *, index: str | PathLike[str] | None = None) -> dict[str, Any]: ...
+def data(name: str | None = None) -> dict[str, Any]: ...
 def load(file: str | PathLike[str], *, mmd_unit_meters: float | None = None) -> tuple[Character, Report]: ...
 def note(
     text: str,
@@ -467,20 +455,15 @@ def connections(
 def edit_connection(
     character: Character, path: str, change: Mapping[str, Any], *, dry_run: bool | str = False
 ) -> Edit: ...
-def default_standard() -> dict[str, Any]: ...
 def annotate(character: Character, source: str | None = None, rest: bool = True) -> Edit: ...
-def sources() -> dict[str, Any]: ...
-def part_path(name: str) -> str: ...
 def export(
     character: Character, profile: str, mapping: Mapping[str, Any] | None = None, meta: Mapping[str, Any] | None = None
 ) -> tuple[bytes, Receipt]: ...
-def default_poses() -> dict[str, Any]: ...
 def pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def bake_rest_pose(character: Character, pose: Mapping[str, Any], mapping: Mapping[str, Any] | None = None) -> Edit: ...
 def evaluate(character: Character) -> dict[str, NDArray[np.float32]]: ...
 def world_matrices(character: Character) -> NDArray[np.float32]: ...
 def diff(old: Character, new: Character) -> Diff: ...
-def anatomy_standard() -> dict[str, Any]: ...
 def anatomy(
     character: Character,
     target: str = "head",
@@ -526,12 +509,10 @@ def deform_displace(
     control_set: Mapping[str, Any] | None = None,
     mapping: Mapping[str, Any] | None = None,
 ) -> NDArray[np.float32]: ...
-def deform_controls() -> dict[str, Any]: ...
 def expression_bind(character: Character, path: str, profile: Mapping[str, Any] | None = None) -> Edit: ...
 def expression_check(
     character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
 ) -> dict[str, Any]: ...
-def head_surface_spec() -> dict[str, Any]: ...
 def head_surface(
     character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any] | None = None
 ) -> Edit: ...
@@ -545,7 +526,6 @@ def eye_fit(
     profile: Mapping[str, Any] | None = None,
     prior: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]: ...
-def eye_presets() -> dict[str, Any]: ...
 def eye_rig(character: Character, *, face: str | None = None, design: Mapping[str, Any] | None = None) -> Edit: ...
 def eye_gaze(
     character: Character,
@@ -566,7 +546,6 @@ def eye_layers(
     materials: Mapping[str, str] | None = None,
 ) -> Edit: ...
 def feature_recipe(character: Character, recipe: Mapping[str, Any]) -> Edit: ...
-def face_rig() -> dict[str, Any]: ...
 def face_measure(
     character: Character,
     expressions: Mapping[str, Mapping[str, float]] | None = None,
@@ -687,7 +666,6 @@ def sculpt(
     enabled: bool | None = None,
     remove: bool = False,
 ) -> Edit: ...
-def default_shading() -> dict[str, Any]: ...
 def load_shading(manifest: str | PathLike[str] | Mapping[str, Any], source: str | None = None) -> dict[str, Any]: ...
 def face_threshold(character: Character, path: str, *, settings: Mapping[str, Any] | None = None) -> Edit: ...
 def outline_normals(character: Character, path: str, *, widths: Mapping[str, float] | None = None) -> Edit: ...
@@ -715,17 +693,12 @@ def skin_fit(
 def skin_correctives(
     character: Character, path: str, samples: Sequence[Mapping[str, Any]], mask: Sequence[float] | None = None
 ) -> Edit: ...
-def blend_weights(
-    joints: ArrayLike, weights: ArrayLike, limit: int = 4
-) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
 def closest_points(
     character: Character | ArrayLike, path: str | ArrayLike, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[Any]]: ...
 def transfer_weights(
     character: Character, path: str, points: ArrayLike, region: str | None = None
 ) -> dict[str, NDArray[np.uint16] | NDArray[np.float32]]: ...
-def pack_weights(dense: ArrayLike, limit: int = 4) -> tuple[NDArray[np.uint16], NDArray[np.float32]]: ...
-def strip(rows: ArrayLike, v: ArrayLike) -> Part: ...
 def curve_sample(
     curve: Mapping[str, Any],
     *,
@@ -899,4 +872,3 @@ def video(
     fps: int | None = None,
     channel: str | None = None,
 ) -> dict[str, Any]: ...
-def default_recipe() -> dict[str, Any]: ...

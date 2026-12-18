@@ -25,4 +25,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(muscle::ATTACH, muscle::run_attach),
         crate::Op::new(cover::SPEC, cover::run_cover),
     ],
+    data: &[],
 };

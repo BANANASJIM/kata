@@ -5,11 +5,11 @@ mod paint;
 mod report;
 mod samples;
 use crate::recipe::replay::{Replay, call};
-use kata_kernel::weights::{self, Weights, transfer};
+use kata_kernel::weights::{Weights, transfer};
 use kata_model::{CHARACTER_TY, FACES_TY, OpSpec, POINTS_TY, Param, PartTree, Ty};
 
-use crate::spec::{CHARACTER, LIMIT, PATH, op, param};
-use crate::{Error, Skin, input, part};
+use crate::spec::{CHARACTER, PATH, op, param};
+use crate::{Error, input, part};
 
 fn faces(mesh: &kata_model::Mesh, region: Option<&str>) -> Result<Vec<usize>, Error> {
     let Some(name) = region else {
@@ -20,29 +20,6 @@ fn faces(mesh: &kata_model::Mesh, region: Option<&str>) -> Result<Vec<usize>, Er
         .get(name)
         .ok_or_else(|| input(format!("unknown region {name}")))?;
     Ok(ids.iter().map(|&i| i as usize).collect())
-}
-
-pub const PACK_WEIGHTS: OpSpec = op(
-    "pack_weights",
-    "Dense weights (N, joints) to (N, 4) runtime joints and weights, merged, limited and normalized as blend_weights does",
-    &[
-        param("dense", "one column per joint, (N, J)")
-            .of(Ty::Array("float32", &["N", "J"]))
-            .unit("weight"),
-        LIMIT,
-    ],
-    &[],
-)
-.returns(Ty::Tuple(&[
-    Ty::Array("uint16", &["N", "4"]),
-    Ty::Array("float32", &["N", "4"]),
-]))
-.errors(&["invalid_input"]);
-
-fn run_blend(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let joints: Vec<Vec<u16>> = args.json("joints")?;
-    let weights: Vec<Vec<f32>> = args.json("weights")?;
-    blend_weights(&joints, &weights, args.json("limit")?).map(|rows| crate::args::weight_columns(&rows))
 }
 
 fn run_closest(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
@@ -89,22 +66,7 @@ fn run_transfer(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     .map(|rows| crate::args::weight_columns(&rows))
 }
 
-fn run_pack(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let dense = args.f32("dense")?;
-    let width = match dense.shape.as_slice() {
-        [_, width] if *width > 0 => *width,
-        _ => {
-            return Err(Error::Input(
-                "dense needs shape (N, J) with J >= 1, one column per joint".to_owned(),
-            ));
-        }
-    };
-    pack_weights(&dense.values, width, args.json("limit")?).map(|skin| crate::args::skin(&skin))
-}
-
-const POINTS: Param = param("points", "query points (N, 3), a JSON file in the CLI")
-    .of(POINTS_TY)
-    .unit("m");
+const POINTS: Param = param("points", "query points (N, 3)").of(POINTS_TY).unit("m");
 const REGION: Param = param("region", "optional named face region in path; None uses all triangles")
     .of(Ty::Str)
     .optional();
@@ -143,23 +105,6 @@ pub const TRANSFER: OpSpec = op(
 .returns(SKIN)
 .errors(&["invalid_input", "unknown_part"]);
 
-pub const BLEND: OpSpec = op(
-    "blend_weights",
-    "Merge, limit and normalize arbitrary-length rows. Return joints and weights (N, 4) and dropped mass (N,). \
-     Unweighted rows report 1.",
-    &[
-        param("joints", "joint indices per vertex")
-            .of(Ty::Array("uint16", &["N", "K"]))
-            .unit("joint index"),
-        param("weights", "weights in matching rows")
-            .of(Ty::Array("float32", &["N", "K"]))
-            .unit("weight"),
-        LIMIT,
-    ],
-    &[],
-)
-.returns(SKIN)
-.errors(&["invalid_input"]);
 pub fn transfer_weights(
     tree: &PartTree,
     path: &str,
@@ -176,36 +121,6 @@ pub fn transfer_weights(
         })
         .collect()
 }
-pub fn blend_weights(joints: &[Vec<u16>], weights: &[Vec<f32>], limit: usize) -> Result<Vec<Weights>, Error> {
-    matching_rows(joints.len(), weights.len())?;
-    joints
-        .iter()
-        .zip(weights)
-        .enumerate()
-        .map(|(i, (j, w))| {
-            if j.len() != w.len() {
-                return Err(Error::Input(format!(
-                    "row {i}: {} joints but {} weights",
-                    j.len(),
-                    w.len()
-                )));
-            }
-            weights::pack_row(j.iter().copied().zip(w.iter().copied()), limit).map_err(input)
-        })
-        .collect()
-}
-
-fn matching_rows(joints: usize, weights: usize) -> Result<(), Error> {
-    if joints != weights {
-        return Err(Error::Input(format!(
-            "joints has {joints} rows and weights {weights}; they need the same"
-        )));
-    }
-    Ok(())
-}
-pub fn pack_weights(dense: &[f32], joints: usize, limit: usize) -> Result<Skin, Error> {
-    weights::pack(dense, joints, limit).map_err(input)
-}
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "skin",
     summary: "skin weights, sampled fitting, pose correctives and deformation checks",
@@ -221,9 +136,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(paint::SPEC, paint::run_paint),
         crate::Op::new(samples::FIT, samples::run_fit),
         crate::Op::new(samples::CORRECT, samples::run_correctives),
-        crate::Op::new(BLEND, run_blend),
         crate::Op::new(CLOSEST, run_closest),
         crate::Op::new(TRANSFER, run_transfer),
-        crate::Op::new(PACK_WEIGHTS, run_pack),
     ],
+    data: &[],
 };

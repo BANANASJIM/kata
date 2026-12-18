@@ -1,6 +1,3 @@
-import json
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -12,7 +9,7 @@ from tests.synthetic import triangle
 from tests.test_rig import bound, skeleton
 
 
-def test_refit_resolves_together_and_keeps_child_and_skin(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_refit_resolves_together_and_keeps_child_and_skin() -> None:
     tree = bound(sample()).with_mapping({"bones": {"clavicle.L": "spine"}})
     anchors: dict[str, dict[str, Any]] = {"hips": {"point": [1, 2, 3]}, "clavicle.L": {"joint": "hips"}}
     result = kata.rig_refit(tree, anchors)
@@ -22,11 +19,6 @@ def test_refit_resolves_together_and_keeps_child_and_skin(tmp_path: Path, cli_js
     )
     np.testing.assert_allclose(kata.evaluate(result)["body"], kata.evaluate(tree)["body"], atol=2e-7)
     np.testing.assert_array_equal(skeleton(result).rotations, skeleton(tree).rotations)
-    tree.save(tmp_path / "in.glb")
-    (tmp_path / "anchors.json").write_text(json.dumps(anchors))
-    receipt = cli_json("skeleton", "refit", "in.glb", "out.glb", "--anchors=anchors.json", cwd=tmp_path)
-    assert receipt["joints"] == result.receipt["joints"]
-    np.testing.assert_array_equal(kata.world_matrices(kata.load(tmp_path / "out.glb")[0]), kata.world_matrices(result))
     with pytest.raises(kata.KataError, match="only one anchor"):
         kata.rig_refit(tree, anchors | {"spine": anchors["hips"]})
     with pytest.raises(kata.KataError, match="no bone or joint"):

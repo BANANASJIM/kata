@@ -14,7 +14,7 @@ pub const HAIR: OpSpec = OpSpec::new(
         PATH,
         param(
             "group",
-            "JSON object (file in CLI): {material: optional material name, head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
+            "JSON object: {material: optional material name, head: JOINT or null (unskinned), guides: {NAME: {points: [[x,y,z],...], \
              width, thickness, twist, across (perpendicular fallback), sides for thick sections, section: optional OPEN array of [across, depth] in half-width and half-thickness units overriding sides}}, chains: {NAME: \
              {guides: [driver,...], joints: [root,...]}}, surface: {part: PATH, region} (optional)}. Profiles are \
              numbers or one value per point. Each chain follows its first guide in equal arc intervals. Unlisted \

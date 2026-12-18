@@ -247,4 +247,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(EDIT, run_edit),
         crate::Op::new(review::SPEC, run_review),
     ],
+    data: &[],
 };

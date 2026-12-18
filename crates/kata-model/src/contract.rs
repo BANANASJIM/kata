@@ -3,7 +3,7 @@ use std::fmt;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value, json};
 
-/// The type of a parameter or result, as every front end (Python, CLI, MCP) presents it.
+/// The type of a parameter or result, as the Python API presents it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ty {
     /// Not declared yet; the contract test refuses it on a published op.

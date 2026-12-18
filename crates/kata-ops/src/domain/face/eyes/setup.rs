@@ -157,7 +157,7 @@ pub(super) fn install(
         if mesh.recipe.iter().any(|step| step.op == RIG.name) {
             input(
                 "the eye rig on this face was recorded by an earlier eye_rig and no longer runs. Pass a complete \
-                 design, such as kata.eye_presets()['eyes/start']['design'], to install a new one",
+                 design, such as kata.data('eye_presets')['eyes/start']['design'], to install a new one",
             )
         } else {
             error

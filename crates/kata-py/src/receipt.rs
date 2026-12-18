@@ -73,7 +73,7 @@ impl Receipt {
         self.0.summary()
     }
 
-    /// Every field as one dict, extras at the top level, as the CLI prints it.
+    /// Every field as one dict, extras at the top level.
     fn to_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         to_python(py, &self.0)
     }

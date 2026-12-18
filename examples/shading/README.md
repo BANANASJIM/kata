@@ -30,7 +30,7 @@ drawn = {"lighting": "character", "msaa": True, "outline": {"unit": "screen_rati
 for view in (kata.frame(c, part="eye.L.iris"), face):
     looks = [kata.render(x, view, recipe=drawn, size=(512, 512)).color[..., :3] for x in (ref, c, alt)]
     strip = np.hstack([*looks, np.abs(looks[1].astype(int) - looks[0]).astype(np.uint8)])
-light = kata.default_recipe()["options"]["lighting"]["character"]
+light = kata.data("render")["options"]["lighting"]["character"]
 for yaw in range(-90, 91, 30):
     light["lights"][0]["direction"] = {"yaw": yaw, "pitch": 0}
     lit = kata.render(c, face, lighting=light)
@@ -44,10 +44,10 @@ Keep one camera for everything you compare. `strip` is an ordinary array with th
 
 ## Author and bind
 
-The registry at `kata.default_standard()["materials"]` lists all names, choices, defaults and texture encodings. Set `toon.class` for a starting point, then override individual `toon.channels`. A class is explicit. Imported mesh names do not choose a style. Source images and samplers stay on the character.
+The registry at `kata.data('standard')["materials"]` lists all names, choices, defaults and texture encodings. Set `toon.class` for a starting point, then override individual `toon.channels`. A class is explicit. Imported mesh names do not choose a style. Source images and samplers stay on the character.
 
 - **Regions**. Bind a linear `class_id` texture with channel `scale=255` for byte IDs. The sampler uses nearest. Set `toon.ramp.rows["7"]` to a row with its own `stops` and `interpolation` (`linear`, `smooth` or `step`). Missing IDs use the top-level row. Each stop has `at`, a channel name in `color`, and an optional `cool` channel. Rig `cool` mixes the two. Use `base`, `shade`, `mid` for sampled colours and other named channels for constants or base tints. `shadow_bias` shifts the lookup.
-- **Face**. The generator projects a separate chart into a free UV set (0 or 1), driven by the nose landmark or a relative height. Edit `kata.default_shading()["face"]` and pass it as `settings`. Rebuild after major shape changes. To paint both sides, bind `face.threshold` and `face.opposite`, choose `face.layout="full"` and store absolute yaw divided by 180 as linear texels. The default mirrors about `face.mirror`. Set both `face.softness` and `face.penumbra` to zero for a hard cut.
+- **Face**. The generator projects a separate chart into a free UV set (0 or 1), driven by the nose landmark or a relative height. Edit `kata.data('shading')["face"]` and pass it as `settings`. Rebuild after major shape changes. To paint both sides, bind `face.threshold` and `face.opposite`, choose `face.layout="full"` and store absolute yaw divided by 180 as linear texels. The default mirrors about `face.mirror`. Set both `face.softness` and `face.penumbra` to zero for a hard cut.
 - **Outline**. Set `toon.outline` to `{"mode":"hull","unit":"screen_ratio","width":2/1080}` for two pixels at 1080p, or use `world_mm`. Set mode to `none` to disable. Smooth normals weld coincident vertices within each part. Bake them with `kata.outline_normals(c, path, widths={"tips":0.25})` for named regions. Attribute overrides are `_KATA_OUTLINE_NORMAL`, `_KATA_OUTLINE_WIDTH` and `_KATA_OUTLINE_Z`. Maps use `outline.width` and `outline.z_offset`.
 - **Hair**. Class `hair` selects `specular="hair_band"`. Locks share a crown frame estimated from the hair parts. `_HAIR_FLOW` gives UV direction and `_HAIR_HIGHLIGHT` supplies the transverse direction in bind space. `hair_level`, `hair_width`, `hair_shift`, `hair_breakup` and `spec_mask` tune the band. Use `hair.gloss` to round the highlight independently of `hair.volume`. Without a flow field, variation follows the head meridians. At high viewing angles the band fades into a highlight around the half vector. Use `_KATA_SHADING_NORMAL` for art-directed shading normals independent of picking.
 - **Eyes**. Bind ordinary meshes as `eye.layer` values `sclera`, `iris`, `highlight`, `lid_shadow`, `lashes` and `overlay`. Add independent highlight parts as needed. Use skin weights for bone motion and `kata.layer_bind` for driver anchors and expression morphs. An overlay needs explicit `eye.visible=true` in hybrid. Use geometry or a morph for visibility that must survive export. Use `alphaMode="BLEND"` for a translucent layer, with `eye.opacity`, `eye.blend` (alpha, multiply, add), `eye.lid_color` and `order.queue_offset`.
@@ -126,7 +126,7 @@ for mode in ("hybrid", "debug.ramp", "debug.cast", "debug.scatter", "debug.fiber
 ## Inspect and deliver
 
 ```python
-bundle = kata.default_shading()
+bundle = kata.data("shading")
 program = bundle["programs"]["hybrid"]
 program["manifest"]["params"]["rim"]["default"] = False
 custom = kata.load_shading(program["manifest"], program["source"])

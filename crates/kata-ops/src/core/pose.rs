@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::recipe::replay::articulation::motion;
 use kata_kernel::Pose;
-use kata_model::{Column, EDIT_TY, Footprint, JSON_TY, Mapping, OpSpec, POINTS_TY, Param, PartTree, SemanticPath, Ty};
+use kata_model::{Column, EDIT_TY, Footprint, Mapping, OpSpec, POINTS_TY, Param, PartTree, SemanticPath, Ty};
 use serde::{Deserialize, Serialize};
 
 use crate::spec::{CHARACTER, MAPPING, op, param};
@@ -11,8 +11,8 @@ use crate::{Args, Edit, Error, OWN_MAPPING, Out, Receipt, input};
 const POSE: Param = param(
     "pose",
     "Only name is required (a string). {name, bones: {Kata joint: TURN}, joints: {joint: TURN}, \
-     expressions: {name: weight}, morphs: [{part, morph, weight}]}. Use a JSON file in the CLI. Bundled poses work \
-     as they are. Standard bones and expressions resolve through mapping. TURN is {axis: [x, y, z], degrees} \
+     expressions: {name: weight}, morphs: [{part, morph, weight}]}. Bundled poses work as \
+     they are. Standard bones and expressions resolve through mapping. TURN is {axis: [x, y, z], degrees} \
      about a model axis through the joint on top of the rest pose. Ancestor turns carry the axis from its rest frame",
 )
 .of(Ty::Object("Pose"));
@@ -32,15 +32,6 @@ const fn poses_schema() -> u32 {
     POSES_SCHEMA
 }
 
-pub const DEFAULT_POSES: OpSpec = op(
-    "default_poses",
-    "The bundled pose set {schema, poses: [POSE as in pose]}; it names Kata standard joints and expressions",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
-
 pub const POSE_OP: OpSpec = op(
     "pose",
     "Turn the live skeleton and apply morphs to positions. Use joint_pose for editable body transforms and connections.",
@@ -51,7 +42,7 @@ pub const POSE_OP: OpSpec = op(
 .errors(&["invalid_input"])
 .examples(&[
     "nod = kata.pose(character, {'name': 'nod', 'joints': {'spine': {'axis': [1, 0, 0], 'degrees': 30}}})",
-    "raised = kata.pose(character, kata.default_poses()[\"poses\"][2]).value",
+    "raised = kata.pose(character, kata.data('poses')[\"poses\"][2]).value",
 ]);
 
 pub const BAKE_REST_POSE: OpSpec = op(
@@ -165,7 +156,7 @@ pub(super) fn run_pose(args: &Args<'_>) -> Result<Out, Error> {
         args.character("character")?,
         &args
             .json("pose")
-            .map_err(|e| e.suggest("kata.default_poses()['poses']"))?,
+            .map_err(|e| e.suggest("kata.data('poses')['poses']"))?,
         mapping.as_ref(),
     )
     .map(Out::edit)

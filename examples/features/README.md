@@ -20,19 +20,13 @@ diamond = kata.feature_recipe(styled, {"paint": {"eye.iris": iris}})
 print(diamond.receipt.diff)
 ```
 
-The CLI takes the same JSON.
-
-```sh
-kata feature recipe annotated.glb styled.glb --recipe=examples/features/ink.json
-```
-
 ## How to edit
 
 All sections are optional. To compare variants change one number, run the full recipe on the **same input** and render with a fixed camera. Shape deltas accumulate if you apply them to a previously styled character. To touch only one part, pass only that path and section with its complete replacement value.
 
 | Section in execution order | What to change |
 | --- | --- |
-| `controls`, `field` | Use `deform_controls()` for names and units. A `deform` field can move individual corners or add depth. |
+| `controls`, `field` | Use `kata.data('deform_controls')` for names and units. A `deform` field can move individual corners or add depth. |
 | `sculpts[path]` | Give `iterations` and a `target` in the format of a single `expression_bind` control. Shape a lid with curve offsets or scale a brow region. The solver runs on the input mesh. Its rest displacements join the controls and field in one guarded `deform`. |
 | `expressions[path]` | Pass an `expression_bind` profile with controls and mixes. |
 | `layers[path]` | Pass a `layer_bind` definition. Bind an existing surface or give rows to grow strips. Drivers are built first. Taper a strip with per-mark offsets or add a pose response. |

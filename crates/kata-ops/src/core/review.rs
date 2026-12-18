@@ -33,13 +33,13 @@ pub(crate) struct Bundle {
 
 pub(crate) const REFERENCE: Param = param(
     "reference",
-    "the character to compare with; [yaw, pitch] frames it, and what it lacks is reported unknown. A file in the CLI",
+    "the character to compare with; [yaw, pitch] frames it, and what it lacks is reported unknown",
 )
 .of(CHARACTER_TY);
 pub(crate) const VIEWS: Param = param(
     "views",
     "cameras as for render, one row each; None frames the head from the front, 45 and 135 degrees to both sides and \
-     behind. Inline JSON in the CLI",
+     behind",
 )
 .of(Ty::List(&CAMERA_TY))
 .unit("degrees")
@@ -57,7 +57,7 @@ pub(crate) const BACKEND: Param = param("backend", "auto or cpu, as for render; 
 pub(crate) const LAYERS: Param = param(
     "layers",
     "{layer: [part path or prefix patterns]}; pixels pair only within one layer, and a part outside every layer is \
-     its own. None pairs by part path. Inline JSON in the CLI",
+     its own. None pairs by part path",
 )
 .of(Ty::Map(&Ty::List(&Ty::Str)))
 .keyword()
@@ -65,7 +65,7 @@ pub(crate) const LAYERS: Param = param(
 pub(crate) const FEATURES: Param = param(
     "features",
     "{feature: [part or region name patterns]}, patterns with * as in render's hide; None is the bundled features \
-     (face, brow.L/R, iris.L/R, sclera.L/R, lashes.L/R, mouth). Inline JSON in the CLI",
+     (face, brow.L/R, iris.L/R, sclera.L/R, lashes.L/R, mouth)",
 )
 .of(Ty::Map(&Ty::List(&Ty::Str)))
 .keyword()

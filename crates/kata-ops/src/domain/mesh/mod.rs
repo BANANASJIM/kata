@@ -160,4 +160,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(INTERSECTING_FACES, run_intersecting_faces),
         crate::Op::new(rays::SPEC, rays::run),
     ],
+    data: &[],
 };

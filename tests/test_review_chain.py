@@ -1,7 +1,5 @@
 import json
 import struct
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -145,47 +143,3 @@ def test_error_to_live_control_replay_and_preview() -> None:
 def test_plan_errors(options: dict[str, Any]) -> None:
     with pytest.raises(kata.KataError):
         kata.compare(patch(), patch(), plan=PLAN | options)
-
-
-def test_cli_reuses_the_python_plan_and_sample(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-    patch().save(tmp_path / "ref.glb")
-    patch().without_part("back").save(tmp_path / "new.glb")
-    new = kata.load(tmp_path / "new.glb")[0]
-    ref = kata.load(tmp_path / "ref.glb")[0]
-    png, study = kata.review(new, ref, baseline=ref, plan=PLAN, panels=["ids"])
-    data = cli_json(
-        "review",
-        "run",
-        "new.glb",
-        "sheet.png",
-        "--reference=ref.glb",
-        "--baseline=ref.glb",
-        f"--plan={json.dumps(PLAN)}",
-        '--panels=["ids"]',
-        "--rows=[0]",
-        cwd=tmp_path,
-    )
-    assert data == study
-    assert (tmp_path / "sheet.png").read_bytes() == png
-    plan = data["plan"]
-    (tmp_path / "plan.json").write_text(json.dumps(plan))
-    gap = cli_json("review", "compare", "new.glb", "ref.glb", "--baseline=ref.glb", "--plan=plan.json", cwd=tmp_path)
-    assert gap == kata.compare(new, ref, baseline=ref, plan=plan)
-    address = gap["surface"]["all"]["candidate"]["from_reference"]["worst"]["reference"]
-    anchor = address["anchor"]
-    sample = cli_json("view", "address", "ref.glb", "--path=back", f"--anchor={json.dumps(anchor)}", cwd=tmp_path)
-    assert sample == kata.address(ref, "back", anchor)
-    assert sample == {k: address[k] for k in sample}
-    info = cli_json(
-        "review",
-        "frame",
-        "ref.glb",
-        "frame.png",
-        "--plan=plan.json",
-        "--view=0",
-        "--role=reference",
-        f"--sample={json.dumps(address)}",
-        cwd=tmp_path,
-    )
-    frame = kata.review_frame(ref, 0, plan=plan, role="reference")
-    assert info["explain"] == kata.explain(frame, sample=address)

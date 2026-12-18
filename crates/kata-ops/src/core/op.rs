@@ -14,9 +14,18 @@ pub struct Domain {
     /// How the domain's recorded steps run again.
     pub replays: &'static [crate::recipe::replay::Replay],
     pub ops: &'static [Op],
+    /// The bundled data the domain's ops read, which `data` returns by name.
+    pub data: &'static [Data],
 }
 
 pub type Run = fn(&Args<'_>) -> Result<Out, Error>;
+
+/// One piece of bundled data, as `data` lists and returns it.
+pub struct Data {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub read: fn() -> Result<Out, Error>,
+}
 
 /// An op's contract and, when a front end can call it by name, its handler.
 #[derive(Clone, Copy)]

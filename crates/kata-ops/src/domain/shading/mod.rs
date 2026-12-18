@@ -3,26 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kata_model::{
-    Attribute, ChannelValue, EDIT_TY, Image, JSON_TY, OpSpec, Param, PartTree, Sampler, TextureRef, Ty, Wrap,
-};
+use kata_model::{Attribute, ChannelValue, EDIT_TY, Image, OpSpec, Param, PartTree, Sampler, TextureRef, Ty, Wrap};
 use kata_view::{ABI, ABI_SOURCE, LIGHTS, Program, threshold};
 use serde_json::{Map, Value, json};
 
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Edit, Error, RECIPE, Receipt, bundled, input, part, with_image, with_material, with_part};
-
-pub const DEFAULT_SHADING: OpSpec = op(
-    "default_shading",
-    "Returns debug effect names, face chart defaults, plus the shading ABI and programs {abi, abi_source: the WGSL declarations every \
-     program sees (LIGHTS is the light count, lights), lights, default: the program render uses, programs: {name: \
-     {manifest, source}}}. A program defines fn shade(g: Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult; \
-     the built-ins are examples on the same ABI, to copy and change",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
 
 const MANIFEST: Param = param(
     "manifest",
@@ -105,7 +91,7 @@ pub const FACE_THRESHOLD: OpSpec = op(
         PATH,
         param(
             "settings",
-            "Override default_shading()['face']. contours are [absolute yaw degrees, shadow edge in half widths \
+            "Override data('shading')['face']. contours are [absolute yaw degrees, shadow edge in half widths \
              from the nose]. nose is a landmark name, nose_height its fallback fraction from the bottom. \
              nose_radius, nose_shadow and cheek shape the boundary. detail controls lip and nose accents. \
              resolution is the PNG side in pixels. targets replaces contours with increasing [yaw degrees, image name] \
@@ -295,10 +281,6 @@ pub fn outline_normals(tree: &PartTree, path: &str, widths: Option<BTreeMap<Stri
     Ok(Receipt::new(OUTLINE_NORMALS.name, tree, &after).into_edit(after))
 }
 
-fn run_default_shading(_: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    Ok(crate::Out::json(&default_shading()?))
-}
-
 fn run_load_shading(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     let program = if let Some(path) = args.file_opt("manifest").ok().flatten() {
         load_file(path)?
@@ -335,9 +317,17 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     summary: "toon shading programs and the maps and normals they use",
     replays: &[],
     ops: &[
-        crate::Op::new(DEFAULT_SHADING, run_default_shading),
         crate::Op::new(LOAD_SHADING, run_load_shading),
         crate::Op::new(FACE_THRESHOLD, run_face_threshold),
         crate::Op::new(OUTLINE_NORMALS, run_outline_normals),
     ],
+    data: &[crate::Data {
+        name: "shading",
+        summary: "Debug effect names, face chart defaults, plus the shading ABI and programs {abi, abi_source: the \
+                  WGSL declarations every program sees (LIGHTS is the light count, lights), lights, default: the \
+                  program render uses, programs: {name: {manifest, source}}}. A program defines fn shade(g: \
+                  Geometry, s: Surface, ctx: ShadingContext) -> ShadeResult; the built-ins are examples on the same \
+                  ABI, to copy and change",
+        read: || Ok(crate::Out::json(&default_shading()?)),
+    }],
 };

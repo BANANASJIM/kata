@@ -1,7 +1,6 @@
 import json
 import os
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -57,26 +56,3 @@ def cargo_metadata() -> dict[str, Any]:
     ).stdout
     metadata: dict[str, Any] = json.loads(output)
     return metadata
-
-
-@pytest.fixture(scope="session")
-def binary(cargo_metadata: dict[str, Any]) -> Path:
-    return Path(cargo_metadata["target_directory"]) / "debug" / "kata"
-
-
-@pytest.fixture
-def cli(binary: Path) -> Callable[..., subprocess.CompletedProcess[str]]:
-    def call(*args: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([binary, *map(str, args)], capture_output=True, text=True, check=False, cwd=cwd)  # noqa: S603
-
-    return call
-
-
-@pytest.fixture
-def cli_json(cli: Callable[..., subprocess.CompletedProcess[str]]) -> Callable[..., Any]:
-    def call(*args: object, cwd: Path | None = None) -> Any:  # noqa: ANN401
-        done = cli(*args, cwd=cwd)
-        assert done.returncode == 0, done.stderr
-        return json.loads(done.stdout)
-
-    return call

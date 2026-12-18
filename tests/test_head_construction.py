@@ -6,7 +6,7 @@ from tests.test_head_surface import FACE
 
 
 def test_profile_and_volume_rows_predict_nose_revision() -> None:
-    spec = kata.head_surface_spec()
+    spec = kata.data("head_surface")
     base = kata.head_surface(kata.Character(), FACE, derivatives=True)
     basis = base.receipt["basis"]
     uv = [[abs(u), v] for u, v in basis["uv"]]
@@ -54,7 +54,7 @@ def test_ear_sections_rebuild_the_welded_sleeve(*, crown: bool) -> None:
 
 
 def test_ridge_field_controls_the_ear_cup() -> None:
-    spec = kata.head_surface_spec()["ears"]
+    spec = kata.data("head_surface")["ears"]
     head = kata.head_surface(kata.Character(), FACE, design={"ears": {}})
     control = "tragus"
     patch = head.receipt["ears"]["ear.L"]

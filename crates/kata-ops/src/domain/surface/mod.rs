@@ -5,7 +5,6 @@ mod offset;
 mod panels;
 mod patch;
 mod relief;
-mod strip;
 mod subd;
 
 pub use clearance::clearance;
@@ -264,15 +263,6 @@ fn run_settle(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
     surface_settle(args.character("character")?, args.str("path")?, &settings).map(crate::Out::edit)
 }
 
-fn run_strip(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let rows: Vec<Vec<[f32; 3]>> = args.json("rows")?;
-    let v = args.f32("v")?;
-    if v.shape.len() != 1 {
-        return Err(Error::Input(format!("v needs shape (N); got {:?}", v.shape)));
-    }
-    crate::geometry::strip(&rows, &v.values).map(|part| crate::Out::Part(Box::new(part)))
-}
-
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "surface",
     summary: "build, slice, settle and measure surface sheets, and keep parts clear of surfaces",
@@ -292,7 +282,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         },
     ],
     ops: &[
-        crate::Op::new(strip::STRIP, run_strip),
         crate::Op::new(curve::SAMPLE, curve::run_sample),
         crate::Op::new(curve::FIT, curve::run_fit),
         crate::Op::new(loft::BASIS, loft::run_basis),
@@ -311,4 +300,5 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(subd::MEASURE, subd::run_measure),
         crate::Op::new(clearance::CLEARANCE, clearance::run_clearance),
     ],
+    data: &[],
 };

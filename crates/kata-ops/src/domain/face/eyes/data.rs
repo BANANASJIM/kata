@@ -371,7 +371,7 @@ impl Data {
         if !named {
             return Err(input(
                 "a new eye needs a design that names its construction. Pass a preset's design, such as \
-                 kata.eye_presets()['eyes/start']['design'], or support={'parts': [...]} for parts of your own",
+                 kata.data('eye_presets')['eyes/start']['design'], or support={'parts': [...]} for parts of your own",
             ));
         }
         self.resolve(given)

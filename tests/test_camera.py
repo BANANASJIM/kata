@@ -1,7 +1,6 @@
 """Cameras set by values and by matrices, checked against rays cast in numpy."""
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -454,23 +453,3 @@ def test_a_bone_is_framed_by_the_vertices_that_follow_it(sample_glb: Path) -> No
     assert (camera.look_at or [0, 0])[1] > 1.4
     with pytest.raises(ValueError, match="no joint tail for bone tail"):
         kata.frame(character, bone="tail")
-
-
-def test_the_command_line_prints_cameras_and_takes_them_back(
-    sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]
-) -> None:
-    character, _ = kata.load(sample_glb)
-    framed = cli_json("view", "frame", sample_glb, "--direction=[30,-20]", "--part=hair.tail", "--fov=25")
-    camera = kata.frame(character, [30, -20], part="hair.tail", fov=25)
-    assert {key: framed[key] for key in framed if key != "derived"} == json.loads(json.dumps(camera.to_dict()))
-    assert framed["derived"]["fov"] == pytest.approx(25)
-    (tmp_path / "camera.json").write_text(json.dumps(framed | {"fov": 12}))
-    out = tmp_path / "view.png"
-    render = ("view", "render", sample_glb, out, "--size=[32,32]")
-    drawn = cli_json(*render, f"--camera={tmp_path}/camera.json")
-    assert drawn["camera"]["projection"] == camera.replace(fov=12).projection.tolist()
-    again = cli_json(*render, f"--camera={json.dumps(drawn['camera'])}")
-    assert again["camera"] == drawn["camera"]
-    made = cli_json("view", "camera", "--position=[0,1,3]", "--look_at=[0,1,0]", "--height=2")
-    assert made["view"] == kata.camera(position=[0, 1, 3], look_at=[0, 1, 0]).view.tolist()
-    assert made["derived"]["height"] == 2

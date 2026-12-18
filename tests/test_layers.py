@@ -20,7 +20,6 @@ LAYERS = {
     "kata-record": 3,
     "kata-ops": 4,
     "kata-py": 5,
-    "kata-cli": 5,
 }
 
 

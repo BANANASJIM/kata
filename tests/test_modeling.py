@@ -1,6 +1,3 @@
-import json
-import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -139,36 +136,6 @@ def test_bad_profiles_and_unknown_references_point_back_to_inputs() -> None:
         kata.surface_panels(sample(), "dress", {**PANEL, "region": "waist"})
 
 
-def test_cli_and_python_agree(
-    sample_glb: Path, tmp_path: Path, cli: Callable[..., subprocess.CompletedProcess[str]], cli_json: Callable[..., Any]
-) -> None:
-    args = ["hair", "cards", sample_glb, tmp_path / "hair.glb", "--path=hair.new"]
-    missing = cli(*args)
-    assert missing.returncode == 2
-    assert not missing.stdout
-    assert json.loads(missing.stderr)["code"] == "usage"
-    for flag, value in [("group", GROUP), ("points", [[0, 1.6, 0.2]])]:
-        (tmp_path / f"{flag}.json").write_text(json.dumps(value))
-    receipt = cli_json(*args, f"--group={tmp_path}/group.json")
-    assert receipt == kata.hair_cards(kata.load(sample_glb)[0], "hair.new", GROUP).receipt.to_dict()
-    assert "hair.new/recipe" in receipt["diff"]["created"]
-    assert [line for line in receipt["defaults"] if line.startswith("group.guides.outer.")] == [
-        "group.guides.outer.thickness: 0.0",
-        "group.guides.outer.twist: 0.0",
-        "group.guides.outer.across: [1.0,0.0,0.0]",
-        "group.guides.outer.sides: 8",
-        "group.guides.outer.section: null",
-    ]
-    assert not [line for line in receipt["defaults"] if line.startswith("group.guides.inner.sides")]
-    expected = kata.load(sample_glb)[0]
-    for words, query in [(["surface", "closest"], kata.closest_points), (["skin", "transfer"], kata.transfer_weights)]:
-        (record,) = cli_json(*words, sample_glb, "--path=body", f"--points={tmp_path}/points.json")
-        columns = query(expected, "body", [[0, 1.6, 0.2]])
-        assert record.keys() == columns.keys()
-        for name, value in record.items():
-            np.testing.assert_allclose(columns[name][0], np.nan if value is None else value)
-
-
 def test_numpy_guides_can_use_independent_chains() -> None:
     points = np.array(LOCK["points"], dtype=np.float32)
     guides = {
@@ -202,23 +169,15 @@ def test_welded_topology_keeps_original_corner_bindings() -> None:
     np.testing.assert_allclose(skin["weights"], [[0.5, 0.25, 0.25, 0]] * 2)
 
 
-def test_unweighted_source_is_a_reported_loss(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_unweighted_source_is_a_reported_loss() -> None:
     ch = sample()
     ch = ch.with_part("body", ch.part("body").replace(weights=np.zeros((4, 4))))
-    part = kata.surface_panels(ch, "panel", PANEL).part("panel")
+    edit = kata.surface_panels(ch, "panel", PANEL)
+    receipt = edit.receipt
+    part = edit.part("panel")
     assert part.weights is not None
     np.testing.assert_array_equal(part.weights, np.zeros((4, 4)))
     np.testing.assert_array_equal(part.attributes["_DROPPED_WEIGHT"], np.ones((4, 1)))
-    ch.save(tmp_path / "input.glb")
-    (tmp_path / "pattern.json").write_text(json.dumps(PANEL))
-    receipt = cli_json(
-        "surface",
-        "panels",
-        tmp_path / "input.glb",
-        tmp_path / "out.glb",
-        "--path=panel",
-        f"--pattern={tmp_path}/pattern.json",
-    )
     assert receipt["skin"] == {"unweighted": 4, "dropped": 4.0}
     assert receipt["losses"] == [
         "panel: 4 vertices found no weight on the body",
@@ -248,16 +207,7 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
         kata.surface_panels(ch, "panel", {**params, "blend": {"target": "missing", "amount": 1}})
 
 
-def test_building_blocks_and_provenance() -> None:
-    rows = np.array([[[0, y, 1], [1, y, 0], [0, y, -1], [-1, y, 0], [0, y, 1]] for y in [1, 0]])
-    part = kata.strip(rows, [0, 1])
-    assert part.normals is not None
-    np.testing.assert_array_equal(part.normals[[0, 5]], part.normals[[4, 9]])
-    with pytest.raises(ValueError, match="row 1"):
-        kata.strip([rows[0], rows[1, :2]], [0, 1])
-    skin = kata.blend_weights(np.array([[4, 5, 3, 4, 2, 1]]), np.array([[0.125, 0.125, 0.25, 0.125, 0.125, 0.25]]))
-    np.testing.assert_array_equal(skin["joints"], [[1, 3, 4, 2]])
-    np.testing.assert_allclose(skin["dropped"], [0.125])
+def test_joint_names_and_provenance() -> None:
     ch = kata.append_chains(sample(), "head", [[("hair root / 1", [0, 1, 0])]])
     new = kata.hair_cards(
         ch,
@@ -275,27 +225,6 @@ def test_building_blocks_and_provenance() -> None:
     assert [(step["op"], step.get("id")) for step in moved] == [("hair_cards", None), ("edit", "edit#1")]
     assert new.with_part("copy", original).part("copy").recipe == agent
     assert original.recipe[-1]["op"] == "hair_cards"
-
-
-def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
-
-    def inputs(**data: object) -> list[str]:
-        for name, value in data.items():
-            (tmp_path / name).write_text(json.dumps(value))
-        return [f"--{name}={tmp_path / name}" for name in data]
-
-    rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
-    strip = cli_json("surface", "strip", *inputs(rows=rows, v=[0, 1]))
-    assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
-    assert strip["recipe"][-1]["op"] == "strip"
-    flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
-    assert cli_json("skin", "blend", *flags, "--limit=1")[0]["dropped"] == 0.25
-    dest = tmp_path / "joints.glb"
-    chains = [[["new joint", [0, 1, 0]]]]
-    cli_json("skeleton", "append", str(sample_glb), str(dest), "--parent=head", *inputs(chains=chains))
-    skeleton = kata.load(dest)[0].skeleton
-    assert skeleton is not None
-    assert skeleton.names[-1] == "new joint"
 
 
 def swap(character: kata.Character, path: str, **changes: Any) -> kata.Character:  # noqa: ANN401

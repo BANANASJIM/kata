@@ -1,23 +1,13 @@
 use kata_annotate::Annotation;
-use kata_model::{EDIT_TY, Footprint, JSON_TY, OpSpec, PartTree, Ty};
+use kata_model::{EDIT_TY, Footprint, OpSpec, PartTree, Ty};
 use serde_json::{Value, json};
 
 use crate::spec::{CHARACTER, op, param};
 use crate::{Args, Edit, Error, Out, Receipt};
 
-pub const DEFAULT_STANDARD: OpSpec = op(
-    "default_standard",
-    "The bundled Kata standard with joints, part rules, expression controls, inference rules, geometry measured on \
-     game models by body type, and anatomical measures",
-    &[],
-    &[],
-)
-.returns(JSON_TY)
-.errors(&["bundled_data"]);
-
 pub const ANNOTATE: OpSpec = op(
     "annotate",
-    "Describe a character in the Kata standard (default_standard()). Maps its joints to Kata joint names (the \
+    "Describe a character in the Kata standard (data('standard')). Maps its joints to Kata joint names (the \
      humanoid by the source's names, every other joint into a namespace like spring.hair or extra), names each \
      part by role (body.skin, head.face, eye.L.iris, hair.front, cloth.skirt...) with regions and landmarks, \
      finds expression controls and composes the compound expressions, turns a character that faces -Z to face \
@@ -29,7 +19,7 @@ pub const ANNOTATE: OpSpec = op(
         CHARACTER,
         param(
             "source",
-            "the source map whose names to read (sources()): generic, vroid, mmd, mixamo; None picks the one \
+            "the source map whose names to read (data('sources')): generic, vroid, mmd, mixamo; None picks the one \
              whose joint names match best",
         )
         .of(Ty::Choice(&["generic", "vroid", "mmd", "mixamo"]))
@@ -64,7 +54,7 @@ pub const ANNOTATE: OpSpec = op(
 
 fn annotated(tree: &PartTree, source: Option<&str>, rest: bool) -> Result<(PartTree, Annotation), Error> {
     kata_annotate::annotate(tree, source, rest).map_err(|error| match error {
-        kata_annotate::Error::Input(message) => Error::Input(message).suggest("kata.sources()"),
+        kata_annotate::Error::Input(message) => Error::Input(message).suggest("kata.data('sources')"),
         kata_annotate::Error::Data(message) => Error::Input(message),
     })
 }
