@@ -210,7 +210,9 @@ def test_the_cache_stands_for_every_input_and_gives_the_same_steps(
 ) -> None:
     raw = humanoid()
     asset = register(tmp_path, monkeypatch, raw)
-    ch = kata.asset(raw, "head.face", asset, 1, source_path="head.face", replace=True).value
+    installed = kata.asset(raw, "head.face", asset, 1, source_path="head.face", replace=True)
+    assert any("material skin" in loss for loss in installed.receipt["losses"])
+    ch = installed.value
     face = ch.part("head.face")
     assert face.uvs is not None
     halved = face.uvs * 0.5

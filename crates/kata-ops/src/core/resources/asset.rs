@@ -21,7 +21,8 @@ pub const SPEC: OpSpec = op(
      and images). The step records asset_id, version, source_path and the file's sha256; replay reads the file \
      again and refuses other content. A process parses each content once and reuses it by digest. Revising the \
      version or asset_id takes the new entry's sha256; the receipt shows both under was and now. Point and face \
-     IDs are the file's (row numbers where it has none). Weights map to this character's joints by name. With \
+     IDs are the file's (row numbers where it has none). Weights map to this character's joints by name. The part \
+     comes without the file's material and images; the receipt's losses name them. With \
      replace=True the asset becomes the first step of the existing part at path, under its later steps, when \
      every column equals what that first step made; reads of the old first step follow it.",
     &[
@@ -259,7 +260,8 @@ fn pinned_version(asset_id: &str, digest: &str) -> Option<u32> {
 }
 
 /// The object as the asset holds it, after checking the file has the pinned content.
-fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<Mesh, Error> {
+/// Also what the part had in the file that it does not bring: its material and the images that material uses.
+fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<(Mesh, Vec<String>), Error> {
     let name = format!("{}@{}", wanted.asset_id, wanted.version);
     let (file, listed) = locate(&wanted.asset_id, wanted.version)?;
     if listed != wanted.sha256 {
@@ -300,14 +302,31 @@ fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<Mesh, Error> {
             )
         })?
         .bare();
-    mesh.material = None;
+    let mut losses = Vec::new();
+    if let Some(material) = mesh.material.take() {
+        let images: Vec<_> = tree
+            .materials
+            .get(&material)
+            .into_iter()
+            .flat_map(kata_model::Material::textures)
+            .map(|texture| texture.image.as_str())
+            .collect();
+        let used = if images.is_empty() {
+            String::new()
+        } else {
+            format!(" and its images {}", images.join(", "))
+        };
+        losses.push(format!(
+            "asset {name}: material {material}{used} not installed; set the part's material with with_material"
+        ));
+    }
     remap(&mut mesh, tree.skeleton.as_ref(), skeleton).map_err(|e| input(format!("asset {name}: {e}")))?;
-    Ok(mesh)
+    Ok((mesh, losses))
 }
 
 fn run(tree: &PartTree, _: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let wanted: Wanted = crate::typed("asset step", &step.params)?;
-    Ok(fetch(&wanted, tree.skeleton.as_ref())?.into())
+    Ok(fetch(&wanted, tree.skeleton.as_ref())?.0.into())
 }
 
 /// Reads of one step of `path` and binding records that name it follow it to its new name.
@@ -348,7 +367,7 @@ pub fn run_asset(args: &Args<'_>) -> Result<Out, Error> {
         "asset_id": asset_id, "version": version, "source_path": args.str_opt("source_path")?, "sha256": digest,
     });
     let wanted: Wanted = crate::typed("asset", &params)?;
-    let mesh = fetch(&wanted, tree.skeleton.as_ref())?;
+    let (mesh, losses) = fetch(&wanted, tree.skeleton.as_ref())?;
     let mut step = Step::new(SPEC.name, params);
     let value = if args.json::<bool>("replace")? {
         let old = crate::part(tree, key.as_str())?;
@@ -385,5 +404,7 @@ pub fn run_asset(args: &Args<'_>) -> Result<Out, Error> {
         mesh.recipe = vec![Arc::new(step)];
         insert_part(tree.clone(), key, mesh)?
     };
-    Ok(Out::edit(Receipt::new(SPEC.name, tree, &value).into_edit(value)))
+    let mut receipt = Receipt::new(SPEC.name, tree, &value);
+    receipt.losses.extend(losses);
+    Ok(Out::edit(receipt.into_edit(value)))
 }
