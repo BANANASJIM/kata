@@ -62,11 +62,17 @@ pub(super) fn body(
     let triangles: Vec<[u32; 3]> = mesh.indices.to_vec();
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     // A part with every point fixed only takes part in contact, whatever its material.
-    let mut solver_points: Vec<usize> = (0..start.len()).collect();
+    let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
     let mut solver_start = start.clone();
+    let mut faces = mesh.indices.to_vec();
+    let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
     let (solver, note) = if fixed.iter().all(|f| *f) {
-        let (pinned, note, map) = pinned_body(mesh, &start[..surface], body, touches)?;
-        solver_points = map;
+        let (pinned, note, welded) = pinned_body(mesh, &start[..surface], body, touches)?;
+        solver_points = (0..start.len())
+            .map(|i| welded.renumber.get(i).copied().flatten().map(|k| k as usize))
+            .collect();
+        faces = welded.face_ids.iter().map(|&f| mesh.indices[f as usize]).collect();
+        face_ids = welded.face_ids;
         solver_start = pinned.start.iter().map(|p| DVec3::from(*p)).collect();
         (pinned, note)
     } else {
@@ -95,17 +101,20 @@ pub(super) fn body(
         cells,
         solver_points,
         solver_start,
+        faces,
+        face_ids,
     };
     Ok((object, solver, note))
 }
 
-/// A fully fixed part as Stark sees it: seam copies merged, every point pinned.
+/// A fully fixed part as Stark sees it: seam copies merged, faces without area and the points only they use left
+/// out, every point pinned.
 fn pinned_body(
     mesh: &Mesh,
     surface: &[DVec3],
     body: &Body,
     touches: bool,
-) -> Result<(kata_stark::Body, Option<String>, Vec<usize>), String> {
+) -> Result<(kata_stark::Body, Option<String>, weld::Welded), String> {
     let welded = weld::seams(surface, &mesh.indices);
     if touches && welded.faces.is_empty() {
         return Err(
@@ -115,14 +124,16 @@ fn pinned_body(
         );
     }
     let n = u32_index(welded.points.len());
+    let dropped = mesh.indices.len() - welded.faces.len();
     let merged = surface.len() - welded.points.len();
-    let note = (merged > 0).then(|| format!("{merged} seam copies merged for contact"));
+    let note = (merged > 0 || dropped > 0)
+        .then(|| format!("{merged} points merged or left out and {dropped} faces without area left out for contact"));
     let points: Vec<[f64; 3]> = welded.points.iter().map(DVec3::to_array).collect();
     let pinned = kata_stark::Body {
         kind: Kind::Pinned,
         rest: points.clone(),
         start: points,
-        triangles: welded.faces,
+        triangles: welded.faces.clone(),
         surface_points: n,
         thickness_m: body.thickness_m,
         moduli: [0., 0.],
@@ -133,7 +144,7 @@ fn pinned_body(
         guide_n_m: 0.,
         loads: vec![],
     };
-    Ok((pinned, note, welded.renumber.iter().map(|&i| i as usize).collect()))
+    Ok((pinned, note, welded))
 }
 
 type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);

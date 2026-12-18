@@ -8,8 +8,16 @@ use kata_lib::{
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-pub(super) fn surface(object: &Object, x: &[DVec3]) -> Result<Surface, String> {
-    triangles(&points(object, x), &object.mesh.indices).ok_or_else(|| "cannot build its surface".into())
+/// The contact faces at `x`; `None` for a part that has none (a fixed part outside contacts can lose them all).
+pub(super) fn surface(object: &Object, x: &[DVec3]) -> Option<Surface> {
+    triangles(&points(object, x), &object.faces)
+}
+
+/// Face index pairs from a contact surface, as the parts' own triangle indices.
+pub(super) fn original_faces(a: &Object, b: &Object, hits: &[[u32; 2]]) -> Vec<[u32; 2]> {
+    hits.iter()
+        .map(|&[i, j]| [a.face_ids[i as usize], b.face_ids[j as usize]])
+        .collect()
 }
 
 fn points(object: &Object, x: &[DVec3]) -> Vec<[f32; 3]> {
@@ -22,23 +30,24 @@ pub(super) fn geometry(
     pairs: &[[u32; 2]],
     x: &[Vec<DVec3>],
 ) -> Result<Value, String> {
-    let surfaces = objects
-        .iter()
-        .zip(x)
-        .zip(names)
-        .map(|((o, x), name)| surface(o, x).map_err(|e| format!("{name}: {e}")))
-        .collect::<Result<Vec<_>, _>>()?;
+    let surfaces: Vec<Option<Surface>> = objects.iter().zip(x).map(|(o, x)| surface(o, x)).collect();
     let mut issues = vec![];
     for (i, s) in surfaces.iter().enumerate() {
-        let hits = self_intersecting_faces(s, 0.).crossing;
+        let hits = s
+            .as_ref()
+            .map_or_else(Vec::new, |s| self_intersecting_faces(s, 0.).crossing);
         if !hits.is_empty() {
-            issues.push(json!({"parts": [names[i], names[i]], "crossing": hits}));
+            let faces = original_faces(&objects[i], &objects[i], &hits);
+            issues.push(json!({"parts": [names[i], names[i]], "crossing": faces}));
         }
     }
     let mut distances = vec![];
     for &[a, b] in pairs.iter().filter(|[a, b]| a != b) {
         let (a, b) = (a as usize, b as usize);
-        let hits = intersecting_faces(&surfaces[a], &surfaces[b], 0.).crossing;
+        let (Some(sa), Some(sb)) = (&surfaces[a], &surfaces[b]) else {
+            return Err(format!("{} or {} has no contact face", names[a], names[b]));
+        };
+        let hits = original_faces(&objects[a], &objects[b], &intersecting_faces(sa, sb, 0.).crossing);
         let gap = if hits.is_empty() {
             gap(&objects[a], &x[a], &objects[b], &x[b])?
         } else {
@@ -71,7 +80,7 @@ pub(super) fn inverted_cells(object: &Object, x: &[DVec3]) -> Vec<usize> {
 
 /// The smallest distance between two surfaces, triangle against triangle in f64.
 pub(super) fn gap(a: &Object, xa: &[DVec3], b: &Object, xb: &[DVec3]) -> Result<f64, String> {
-    distance::gap(&xa[..a.surface], &a.mesh.indices, &xb[..b.surface], &b.mesh.indices)
+    distance::gap(&xa[..a.surface], &a.faces, &xb[..b.surface], &b.faces)
         .ok_or_else(|| "cannot measure the distance between these parts".into())
 }
 

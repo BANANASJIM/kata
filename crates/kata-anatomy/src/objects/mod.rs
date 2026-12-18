@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 /// Bumped whenever Kata changes how it builds a Stark request from the same settings.
-const ADAPTER: u32 = 1;
+const ADAPTER: u32 = 2;
 const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 
 #[derive(Deserialize)]
@@ -81,8 +81,12 @@ struct Object {
     cells: Vec<volume::Cell>,
     /// For each point, its point in the body Stark solves (pinned parts are welded), and where that solver point
     /// started.
-    solver_points: Vec<usize>,
+    solver_points: Vec<Option<usize>>,
     solver_start: Vec<DVec3>,
+    /// The faces that take part in contact, the start checks and the receipt, in the part's point indices, and
+    /// each one's index among the part's triangles.
+    faces: Vec<[u32; 3]>,
+    face_ids: Vec<u32>,
 }
 
 impl Object {
@@ -149,7 +153,7 @@ impl Settings {
                 // point, so a welded point keeps its own position.
                 (0..object.start.len())
                     .map(|i| {
-                        object.solver_points.get(i).map_or(object.start[i], |&s| {
+                        object.solver_points[i].map_or(object.start[i], |s| {
                             object.start[i] + DVec3::from(solved[s]) - object.solver_start[s]
                         })
                     })

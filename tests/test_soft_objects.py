@@ -582,3 +582,18 @@ def test_seam_copies_written_with_negative_zero_merge_like_shared_corners() -> N
     np.testing.assert_allclose(
         split["bodies"]["a"]["positions_m"], shared["bodies"]["a"]["positions_m"], rtol=0, atol=1.0e-12
     )
+
+
+@pytest.mark.parametrize("middle", [[0.0, 0.0, 0.0], [0.1, -0.05, 0.0]], ids=["under-the-film", "beside-it"])
+def test_points_of_dropped_faces_take_no_part_in_contact(middle: list[float]) -> None:
+    far = [[0.2, -0.1, 0.0], [0.4, -0.1, 0.0], [0.3, 0.1, 0.0]]
+    c, settings = film_over(PLANE, load=(0.0, 0.0, -0.06))
+    clean = kata.soft_solve(c.with_part("b", kata.Part(far, [[0, 1, 2]])), settings)
+    mixed_part = kata.Part([*far, middle, [-0.2, 0.1, 0.0]], [[0, 1, 2], [0, 3, 4]])
+    mixed = kata.soft_solve(c.with_part("b", mixed_part), settings)
+    np.testing.assert_allclose(
+        mixed["bodies"]["a"]["positions_m"], clean["bodies"]["a"]["positions_m"], rtol=0, atol=1.0e-9
+    )
+    gaps = [r["geometry"]["distances"][0]["minimum_m"] for r in (clean, mixed)]
+    assert gaps[1] == pytest.approx(gaps[0], abs=1.0e-9)
+    assert mixed["solver"]["adapter"] == 2

@@ -52,12 +52,13 @@ pub(super) fn check(
     }
     for &[a, b] in pairs {
         let (a, b) = (a as usize, b as usize);
-        let sa = audit::surface(&objects[a], &objects[a].start).map_err(|e| format!("{}: {e}", names[a]))?;
+        let no_face = |i: usize| format!("{}: no contact face", names[i]);
+        let sa = audit::surface(&objects[a], &objects[a].start).ok_or_else(|| no_face(a))?;
         let crossing = if a == b {
-            self_intersecting_faces(&sa, 0.).crossing
+            audit::original_faces(&objects[a], &objects[a], &self_intersecting_faces(&sa, 0.).crossing)
         } else {
-            let sb = audit::surface(&objects[b], &objects[b].start).map_err(|e| format!("{}: {e}", names[b]))?;
-            intersecting_faces(&sa, &sb, 0.).crossing
+            let sb = audit::surface(&objects[b], &objects[b].start).ok_or_else(|| no_face(b))?;
+            audit::original_faces(&objects[a], &objects[b], &intersecting_faces(&sa, &sb, 0.).crossing)
         };
         if !crossing.is_empty() {
             return Err(Error::Input(format!(
@@ -71,7 +72,8 @@ pub(super) fn check(
         }
         if a == b {
             let o = &objects[a];
-            if let Some((faces, gap)) = distance::self_touching(&o.start[..o.surface], &o.mesh.indices, min_gap_m) {
+            if let Some((pair, gap)) = distance::self_touching(&o.start[..o.surface], &o.faces, min_gap_m) {
+                let faces = pair.map(|f| o.face_ids[f as usize]);
                 return Err(Error::Input(format!(
                     "{}: faces {faces:?} touch at the start ({gap} m apart) under self contact; contact forces are \
                      undefined at zero distance: separate them by at least {min_gap_m} m",
