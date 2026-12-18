@@ -32,74 +32,82 @@ def lift(ch: kata.Character, path: str, mm: float) -> kata.Character:
 
 
 def rows(values: Any) -> Any:  # noqa: ANN401
-    return None if values is None else np.round(np.asarray(values, dtype=float), 6).tolist()
+    if values is None:
+        return None
+    array = np.asarray(values)
+    return (np.round(array.astype(float), 6) if np.issubdtype(array.dtype, np.floating) else array).tolist()
 
 
 def columns(part: kata.Part) -> dict[str, Any]:
-    return {
-        "positions": rows(part.positions),
-        "indices": part.indices.tolist(),
-        "point_ids": part.point_ids.tolist(),
-        "uvs": rows(part.uvs),
-        "joints": None if part.joints is None else part.joints.tolist(),
-        "weights": rows(part.weights),
-        "morphs": {name: rows(morph.positions) for name, morph in sorted(part.morphs.items())},
-    }
+    named = ("positions", "normals", "uvs", "joints", "weights", "indices", "face_ids", "point_ids")
+    found = {name: rows(getattr(part, name)) for name in named}
+    found["morphs"] = {name: rows(morph.positions) for name, morph in sorted(part.morphs.items())}
+    return found
 
 
 def snapshot(ch: kata.Character) -> dict[str, Any]:
-    """Each part's columns and what each of its steps handed on, the mapping, and the requests."""
+    """Each part's columns, what each of its steps found and handed on, the mapping, and the requests with
+    what changed for them."""
     parts = {}
     for path in sorted(ch.parts()):
-        steps = {}
-        for step in kata.recipe(ch, path)["steps"]:
-            try:
-                steps[step["step"]] = rows(kata.stage(ch, path, step["step"], when="after").positions)
-            except kata.KataError as error:
-                steps[step["step"]] = str(error)
+        steps: dict[str, Any] = {}
+        for i, step in enumerate(kata.recipe(ch, path)["steps"]):
+            for when in ["before", "after"] if i else ["after"]:
+                try:
+                    steps[f"{step['step']} {when}"] = columns(kata.stage(ch, path, step["step"], when=when))
+                except kata.KataError as error:
+                    steps[f"{step['step']} {when}"] = str(error)
         parts[path] = {"columns": columns(ch.part(path)), "steps": steps}
-    requests = sorted((job["path"], job["step"]) for job in kata.recipe(ch)["requests"])
-    return {"parts": parts, "mapping": ch.mapping, "requests": requests}
+    requests = sorted(
+        [job["path"], job["step"], json.dumps(job.get("changed"), sort_keys=True)]
+        for job in kata.recipe(ch)["requests"]
+    )
+    found: dict[str, Any] = json.loads(json.dumps({"parts": parts, "mapping": ch.mapping, "requests": requests}))
+    return found
 
 
-def unchanged_by_noop_revises(ch: kata.Character) -> None:
+def noop_revises(ch: kata.Character) -> list[str]:
+    """The steps whose no-op revise changed the character."""
     expected = snapshot(ch)
-    for path in sorted(ch.parts()):
-        for step in kata.recipe(ch, path)["steps"]:
-            again = kata.revise(ch, path, step["step"]).value
-            assert snapshot(again) == expected, f"a no-op revise of {path}:{step['step']} changed the character"
+    return [
+        f"{path}:{step['step']}"
+        for path in sorted(ch.parts())
+        for step in kata.recipe(ch, path)["steps"]
+        if snapshot(kata.revise(ch, path, step["step"]).value) != expected
+    ]
 
 
 READ = """
 import json, sys
-from tests.test_agent_step_invariants import snapshot
+from tests.test_agent_step_invariants import noop_revises, snapshot
 import kata
-print(json.dumps(snapshot(kata.load(sys.argv[1])[0])))
+ch = kata.load(sys.argv[1])[0]
+print(json.dumps({"snapshot": snapshot(ch), "revised": noop_revises(ch)}))
 """
 
 
 def reopened_the_same(ch: kata.Character, tmp_path: Path) -> None:
-    """Saved as GLB and as JSON with and without its cache, then read by a new process that has no code."""
-    expected = json.loads(json.dumps(snapshot(ch)))
+    """Saved as GLB and as JSON with and without its cache, then read by a new process that has no code, where a
+    no-op revise of each step changes nothing either."""
+    expected = snapshot(ch)
     ch.save(tmp_path / "c.glb")
     ch.save(tmp_path / "c.json")
     bare = tmp_path / "bare"
     bare.mkdir()
     shutil.copy(tmp_path / "c.json", bare / "c.json")
     for file in [tmp_path / "c.glb", tmp_path / "c.json", bare / "c.json"]:
-        assert _read(file) == expected, f"{file.relative_to(tmp_path)} reopened differently"
-
-
-def _read(file: Path) -> Any:  # noqa: ANN401
-    done = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", READ, str(file)], capture_output=True, text=True, check=False, cwd=ROOT
-    )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+        done = subprocess.run(  # noqa: S603
+            [sys.executable, "-c", READ, str(file)], capture_output=True, text=True, check=False, cwd=ROOT
+        )
+        assert done.returncode == 0, done.stderr
+        read = json.loads(done.stdout)
+        name = file.relative_to(tmp_path)
+        assert read["snapshot"] == expected, f"{name} reopened differently"
+        assert read["revised"] == [], f"after reopening {name}, a no-op revise changed {read['revised']}"
 
 
 def checked(ch: kata.Character, tmp_path: Path) -> None:
-    unchanged_by_noop_revises(ch)
+    assert noop_revises(ch) == []
     reopened_the_same(ch, tmp_path)
 
 
@@ -202,4 +210,125 @@ def test_bindings_follow_the_finished_part(tmp_path: Path) -> None:
     out = kata.freeform(ch, "a", plate(12)).value
     assert calls
     assert "wave" not in out.mapping.get("expressions", {})
+    checked(out, tmp_path)
+
+
+def first_of(part: str) -> dict[str, str]:
+    return {"part": part, "step": "freeform#0"}
+
+
+@pytest.mark.parametrize("via", ["hand", "deform"])
+def test_a_reader_in_two_segments_runs_them_in_order(via: str, tmp_path: Path) -> None:
+    tag = f"segments-{via}-"
+    calls: list[tuple[Any, ...]] = []
+
+    def reader(name: str, made: Any) -> None:  # noqa: ANN401
+        def run(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+            inputs = [height(next(iter(reads.values())))]
+            if part is not None:
+                inputs.insert(0, height(part))
+            calls.append((name, *inputs))
+            return plate(made(*inputs))
+
+        kata.register_algorithm(tag + name, 1, run)
+
+    ch = kata.freeform(kata.Character(), "outer", plate(10)).value
+    ch = kata.freeform(ch, "a", plate(10), source={"name": tag + "copy", "version": 1, "reads": ["outer"]}).value
+    ch = kata.freeform(ch, "b", plate(20), source={"name": tag + "twice", "version": 1, "reads": ["a"]}).value
+    ch = kata.freeform(ch, "c", plate(30), source={"name": tag + "plus", "version": 1, "reads": [first_of("b")]}).value
+    source = {"name": tag + "sum", "version": 1, "reads": ["c"], "writes": ["positions"]}
+    ch = kata.freeform(ch, "b", plate(50), step="sum", source=source).value
+    if via == "hand":
+        ch = kata.freeform(ch, "outer", plate(15)).value
+    else:
+        reader("copy", lambda mm: mm)
+    reader("twice", lambda mm: 2 * mm)
+    reader("plus", lambda mm: mm + 10)
+    reader("sum", lambda mine, mm: mine + mm)
+    out = kata.freeform(ch, "a", plate(15)).value if via == "hand" else lift(ch, "outer", 5)
+    expected = [("twice", 15), ("plus", 30), ("sum", 30, 40)]
+    assert calls == ([] if via == "hand" else [("copy", 15)]) + expected
+    assert [height(out.part(p)) for p in "abc"] == [15, 70, 40]
+    assert kata.recipe(out)["requests"] == []
+    checked(out, tmp_path)
+
+
+@pytest.mark.parametrize("case", ["fails", "unchanged"])
+def test_a_whole_part_reader_sees_only_the_finished_part(case: str, tmp_path: Path) -> None:
+    tag = f"whole-{case}-"
+    ch = kata.freeform(kata.Character(), "outer", plate(10)).value
+    ch = kata.freeform(ch, "a", plate(10), source={"name": tag + "copy", "version": 1, "reads": ["outer"]}).value
+    ch = kata.freeform(ch, "b", plate(20), source={"name": tag + "twice", "version": 1, "reads": [first_of("a")]}).value
+    source = {"name": tag + "sum", "version": 1, "reads": ["b"], "writes": ["positions"]}
+    ch = kata.freeform(ch, "a", plate(30), step="sum", source=source).value
+    ch = kata.freeform(ch, "d", plate(31), source={"name": tag + "watch", "version": 1, "reads": ["a"]}).value
+    ch = kata.freeform(ch, "outer", plate(15)).value
+    seen: list[float] = []
+
+    def watch(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(reads["a"]))
+        if seen[-1] > 40:
+            message = "too large"
+            raise RuntimeError(message)
+        return plate(seen[-1] + 1)
+
+    def total(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        return plate(30 if case == "unchanged" else height(part) + height(reads["b"]))
+
+    kata.register_algorithm(tag + "twice", 1, lambda _p, reads, _v: plate(2 * height(reads["a:freeform#0"])))
+    kata.register_algorithm(tag + "sum", 1, total)
+    kata.register_algorithm(tag + "watch", 1, watch)
+    out = kata.freeform(ch, "a", plate(15)).value
+    jobs = [(job["path"], job["step"]) for job in kata.recipe(out)["requests"]]
+    if case == "fails":
+        assert (seen, height(out.part("a")), height(out.part("d")), jobs) == ([45], 45, 31, [("d", "freeform#0")])
+    else:
+        assert (seen, height(out.part("a")), height(out.part("d")), jobs) == ([], 30, 31, [])
+    checked(out, tmp_path)
+
+
+@pytest.mark.parametrize("mode", ["registered", "unregistered", "frozen"])
+def test_a_step_after_a_connection_runs_on_what_the_connection_hands_on(mode: str, tmp_path: Path) -> None:
+    name = f"uv-after-link-{mode}"
+    seen: list[float] = []
+
+    def mark(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        seen.append(height(part))
+        return part.replace(uvs=[[height(part) / 1000, 0.2]] * 3)
+
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    ch = lift(ch, "b", 3)
+    ch = kata.freeform(
+        ch, "b", mark(ch.part("b"), {}, {}), step="uv", source={"name": name, "version": 1, "writes": ["uvs"]}
+    ).value
+    if mode == "frozen":
+        ch = kata.revise(ch, "b", "uv", freeze=True).value
+    seen.clear()
+    if mode == "registered":
+        kata.register_algorithm(name, 1, mark)
+    out = lift(ch, "a", 5)
+    part = out.part("b")
+    assert part.uvs is not None
+    u = round(float(part.uvs[0, 0]) * 1000, 4)
+    jobs = [(job["path"], job["step"]) for job in kata.recipe(out)["requests"]]
+    expected = {
+        "registered": ([28], 28, 28, []),
+        "unregistered": ([], 28, 23, [("b", "uv")]),
+        "frozen": ([], 23, 23, []),
+    }[mode]
+    assert (seen, height(part), u, jobs) == expected
+    checked(out, tmp_path)
+
+
+def test_a_morph_unbound_on_the_support_stays_unbound_on_the_connected_part(tmp_path: Path) -> None:
+    ch = kata.freeform(kata.Character(), "a", wave(10)).value.with_mapping({})
+    ch = kata.freeform(ch, "other", wave(30)).value
+    ch = kata.freeform(ch, "b", plate(20)).value
+    out = kata.edit_connection(ch, "b", {"id": "link", "point_ids": [1, 2, 3], "support": "a", "morphs": True}).value
+    assert all(bind["part"] != "b" for binds in out.mapping["expressions"].values() for bind in binds)
+    posed = kata.pose(out, {"name": "pose", "expressions": {"wave": 1}}).value
+    assert (height(posed.part("a")), height(posed.part("b"))) == (10, 20)
     checked(out, tmp_path)

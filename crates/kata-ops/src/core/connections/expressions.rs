@@ -3,7 +3,7 @@
 //! morphs a support gained, drops them when a connection stops inheriting, pauses or detaches, and
 //! never touches binds the author made.
 use super::{EDIT, binding, resolved, store, support};
-use kata_model::{Mesh, MorphBind, PartTree, SemanticPath};
+use kata_model::{MorphBind, PartTree, SemanticPath};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -26,14 +26,32 @@ pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
     added
 }
 
-fn morphs(mesh: &Mesh) -> Vec<String> {
-    mesh.morphs.iter().map(|(name, _)| name.clone()).collect()
+/// The morphs of `path` a caller's step may own: those not inherited through a connection, whose binds the
+/// connection keeps.
+fn own_morphs(tree: &PartTree, path: &SemanticPath) -> Vec<String> {
+    let Some(mesh) = tree.parts.get(path) else {
+        return Vec::new();
+    };
+    let inherited: BTreeSet<String> = binding(mesh)
+        .filter(|(_, step, _)| step.op == EDIT.name)
+        .and_then(|(_, step, _)| resolved(step).ok().flatten())
+        .and_then(|saved| saved.inherited(|s| support(tree, path, s)).ok())
+        .into_iter()
+        .flatten()
+        .map(|(_, morph)| morph)
+        .collect();
+    mesh.morphs
+        .iter()
+        .map(|(name, _)| name.clone())
+        .filter(|name| !inherited.contains(name))
+        .collect()
 }
 
 /// After an op, the expressions of each part with a caller's step follow its morphs from the character the op
 /// was given to the one it returns: a morph that is gone loses its bindings, and a new one that nothing binds
-/// binds to the like-named expression. Custom bindings and explicit unbinds of morphs still there stay, and
-/// running it again changes nothing. Returns whether the mapping changed.
+/// binds to the like-named expression. Morphs a connection inherits keep the connection's binds. Custom bindings
+/// and explicit unbinds of morphs still there stay, and running it again changes nothing. Returns whether the
+/// mapping changed.
 pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
     let paths: Vec<SemanticPath> = after
         .parts
@@ -43,8 +61,8 @@ pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
         .collect();
     let was_mapping = after.mapping.expressions.clone();
     for path in paths {
-        let now = morphs(&after.parts[&path]);
-        let was = before.parts.get(&path).map_or_default(morphs);
+        let now = own_morphs(after, &path);
+        let was = own_morphs(before, &path);
         if now == was {
             continue;
         }

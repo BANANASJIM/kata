@@ -414,65 +414,117 @@ impl Placements {
     pub fn advance_from(
         &mut self,
         before: &PartTree,
-        mut tree: PartTree,
+        tree: PartTree,
         changed: supports::Changed,
         report: &mut Replayed,
         group: Option<&super::Members>,
     ) -> Result<PartTree, Error> {
+        let source = tree.clone();
+        self.propagate(before, tree, &source, changed, &BTreeMap::new(), report, group)
+    }
+
+    /// After the changed parts ran their own steps as far as `ran` says, every affected segment in order, each
+    /// when what it reads is complete: the rest of each changed part, and the readers. A built-in follower whose
+    /// placement an ordered edit fixes follows by that placement; any other reader runs its segments again on
+    /// its real input. `source` holds the full recipe of each part in `ran`; `before` is the character before
+    /// the change.
+    #[expect(clippy::too_many_arguments, reason = "the replay state and the plan")]
+    pub fn propagate(
+        &mut self,
+        before: &PartTree,
+        mut tree: PartTree,
+        source: &PartTree,
+        changed: supports::Changed,
+        ran: &BTreeMap<SemanticPath, usize>,
+        report: &mut Replayed,
+        group: Option<&super::Members>,
+    ) -> Result<PartTree, Error> {
+        let mut planned = tree.clone();
+        for path in ran.keys() {
+            if let (Some(mesh), Some(full)) = (planned.parts.get_mut(path), source.parts.get(path)) {
+                mesh.recipe.clone_from(&full.recipe);
+            }
+        }
         let mut previous = std::mem::take(&mut self.0);
-        for (path, index) in supports::motion(&tree, changed, group)? {
-            let mesh = &before.parts[&path];
-            let index = if crate::core::connections::is_link(&mesh.recipe[index]) {
-                crate::core::connections::origin(&mesh.recipe, index)
-            } else {
-                index
-            };
-            let steps = &mesh.recipe[index..];
-            let (head, peers) = placement(steps);
-            // A caller's step computes its result from what it reads: run it and the edits after it again on the
-            // new input, as recorded, rather than carry a placement offset onto the part.
-            let computed = steps
-                .iter()
-                .any(|s| s.op == crate::recipe::FREEFORM && !s.params["reads"].as_array().is_none_or(Vec::is_empty));
-            if computed || (head.len() == steps.len() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s))) {
-                tree = rebuild(&tree, &path, index, steps, report)?;
+        let mut started = BTreeSet::new();
+        let mut carried = BTreeSet::new();
+        for (path, from, until) in supports::following(&planned, changed, ran, group)? {
+            if carried.contains(&path) {
                 continue;
             }
-            let mut scratch = Replayed::scratch();
-            let mut start = rewind(before, &path, index, &mut scratch)?;
-            // Earlier layout parameters are already reflected in both shapes.
-            start.recipe.retain(|s| !members::is_layout(s));
-            let mut prefix = head.to_vec();
-            for (i, later) in peers {
-                let mut peer = later.clone();
-                Arc::make_mut(&mut peer).id = Some(later.name(index + i));
-                prefix.push(peer);
-            }
-            let placement = |state: &PartTree, notes: &mut Replayed| {
-                let mut work = state.clone();
-                work.parts.insert(path.clone(), start.clone());
-                extend(work, &path, &prefix, notes)
-            };
-            let key = (path.clone(), index);
-            let a = if let Some(last) = previous.remove(&key) {
-                last
-            } else {
-                placement(before, &mut scratch)?.parts[&path].bare()
-            };
-            let new = placement(&tree, report)?;
-            let b = &new.parts[&path];
-            if a.point_keys() != b.point_keys() || b.point_keys() != mesh.point_keys() {
-                // A generator resampled. Let the recipe transfer local edits by ID.
-                tree = rebuild(&tree, &path, index, steps, report)?;
+            let steps = &planned.parts[&path].recipe;
+            if !ran.contains_key(&path)
+                && started.insert(path.clone())
+                && let Some(moved) = self.carry_one(before, &tree, &path, from, &mut previous, report)?
+            {
+                tree = moved;
+                carried.insert(path);
                 continue;
             }
-            self.0.insert(key, b.bare());
-            let mut moved = carry(mesh, &a, b)?.unwrap_or_else(|| tree.parts[&path].clone());
-            let ran = &b.recipe[b.recipe.len() - prefix.len()..][..head.len()];
-            keep_requests(&mut moved, index, ran);
-            tree.parts.insert(path, moved);
+            tree = rebuild(&tree, &path, from, &steps[from..until], report)?;
         }
         Ok(tree)
+    }
+
+    /// The reader moved by the change of its placement on both sides of this change, when an ordered edit or a
+    /// layout fixes that placement; None when it runs its steps again instead.
+    fn carry_one(
+        &mut self,
+        before: &PartTree,
+        tree: &PartTree,
+        path: &SemanticPath,
+        index: usize,
+        previous: &mut BTreeMap<(SemanticPath, usize), Mesh>,
+        report: &mut Replayed,
+    ) -> Result<Option<PartTree>, Error> {
+        let mesh = &before.parts[path];
+        let index = if crate::core::connections::is_link(&mesh.recipe[index]) {
+            crate::core::connections::origin(&mesh.recipe, index)
+        } else {
+            index
+        };
+        let steps = &mesh.recipe[index..];
+        let (head, peers) = placement(steps);
+        // A caller's step computes its result from its input: run it and the edits after it again on the new
+        // input, as recorded, rather than carry a placement offset onto the part.
+        let computed = steps.iter().any(|s| s.op == crate::recipe::FREEFORM);
+        if computed || (head.len() == steps.len() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s))) {
+            return Ok(None);
+        }
+        let mut scratch = Replayed::scratch();
+        let mut start = rewind(before, path, index, &mut scratch)?;
+        // Earlier layout parameters are already reflected in both shapes.
+        start.recipe.retain(|s| !members::is_layout(s));
+        let mut prefix = head.to_vec();
+        for (i, later) in peers {
+            let mut peer = later.clone();
+            Arc::make_mut(&mut peer).id = Some(later.name(index + i));
+            prefix.push(peer);
+        }
+        let placement = |state: &PartTree, notes: &mut Replayed| {
+            let mut work = state.clone();
+            work.parts.insert(path.clone(), start.clone());
+            extend(work, path, &prefix, notes)
+        };
+        let key = (path.clone(), index);
+        let a = if let Some(last) = previous.remove(&key) {
+            last
+        } else {
+            placement(before, &mut scratch)?.parts[path].bare()
+        };
+        let new = placement(tree, report)?;
+        let b = &new.parts[path];
+        if a.point_keys() != b.point_keys() || b.point_keys() != mesh.point_keys() {
+            // A generator resampled. Let the recipe transfer local edits by ID.
+            return Ok(None);
+        }
+        self.0.insert(key, b.bare());
+        let mut moved = carry(mesh, &a, b)?.unwrap_or_else(|| tree.parts[path].clone());
+        let ran = &b.recipe[b.recipe.len() - prefix.len()..][..head.len()];
+        keep_requests(&mut moved, index, ran);
+        let mut tree = tree.clone();
+        tree.parts.insert(path.clone(), moved);
+        Ok(Some(tree))
     }
 }
 

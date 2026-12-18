@@ -187,6 +187,16 @@ pub(super) fn motion(
     .map(firsts)
 }
 
+/// As `motion`, every segment in order: the readers' segments and, past how far `ran` says, the changed parts'.
+pub(super) fn following(
+    tree: &PartTree,
+    changed: Changed,
+    ran: &BTreeMap<SemanticPath, usize>,
+    group: Option<&Members>,
+) -> Result<Vec<Segment>, Error> {
+    plan(tree, changed, ran, group, |s| !super::members::is_layout(s))
+}
+
 fn firsts(segments: Vec<Segment>) -> Vec<(SemanticPath, usize)> {
     let mut seen = BTreeSet::new();
     segments
