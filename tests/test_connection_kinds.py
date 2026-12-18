@@ -499,3 +499,36 @@ def test_a_slide_exactly_on_the_outer_edge_is_not_beyond_it(policy: str) -> None
     )
     moved = kata.deform(c, field(["base"], move=[0, 0, 0.00390625]))
     assert not moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_beyond")
+
+
+def two_plates() -> kata.Character:
+    return flat_pair().with_part("pin", strip([(-0.1, 0), (0.1, 0)]))
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_after_a_switch_another_connection_moving_back_is_reported(policy: str) -> None:
+    c = connect(connect(two_plates(), "stick", [0], "joint"), "stick", [1], "goal")
+    c = follow(kata.edit_connection(c, "end", {"id": "goal", "support": "pin"}).value, policy)
+    raised = kata.deform(kata.deform(c, field(["base"], move=[0, 0, 0.01])), field(["pin"], move=[0, 0, 0.01]))
+    switched = kata.edit_connection(raised, "end", {"id": "joint", "kind": "slide"}).value
+    back = kata.deform(switched, field(["pin"], move=[0, 0, -0.01]))
+    alone = kata.set_follow(switched, ["end"], policy, primary="goal").value
+    wanted = kata.deform(alone, field(["pin"], move=[0, 0, -0.01])).part("end").positions[0, 2]
+    removed = back.part("end").positions[0, 2] - wanted
+    [row] = back.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    np.testing.assert_allclose(row["max_m"], abs(removed), atol=1e-6)
+    assert row["from_other_connections"]
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_a_slide_left_out_of_the_fit_removes_nothing(policy: str) -> None:
+    c = connect(two_plates(), "slide", [0], "held")
+    ids = c.part("end").point_ids
+    c = kata.edit_connection(
+        c, "end", {"id": "passenger", "support": "pin", "point_ids": ids[[1]].tolist(), "kind": "slide"}
+    ).value
+    c = kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids[[2]].tolist()}).value
+    c = kata.set_follow(c, ["end"], policy, primary="held").value
+    moved = kata.deform(c, field(["pin"], move=[0, 0, 0.01]))
+    rows = moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_cancelled", [])
+    assert all(row["connection"] != "passenger" for row in rows)

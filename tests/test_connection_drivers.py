@@ -181,3 +181,19 @@ def test_a_slide_names_only_the_steps_that_moved_its_own_points() -> None:
     notes = revised.receipt["replay"]["notes"]
     [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
     assert row["earlier_steps"] == [first]
+
+
+def test_a_slide_does_not_name_a_step_that_moves_its_point_only_along_the_support() -> None:
+    def offset(x: float, z: float) -> dict[str, list[list[float]]]:
+        return {"end": [[x, z, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]}
+
+    c = kata.deform(assembly(), displacements=offset(0, 0.01)).value
+    c = kata.deform(c, displacements=offset(0.0002, 0)).value
+    ids = c.part("end").point_ids[:1].tolist()
+    c = kata.edit_connection(c, "end", {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide"}).value
+    first = next(s["step"] for s in kata.recipe(c, "end")["steps"] if s["step"].startswith("deform"))
+    for height, named in [(0.0, []), (0.02, [first])]:
+        revised = kata.revise(c, "end", first, {"displacements": offset(0, height)})
+        notes = revised.receipt["replay"]["notes"]
+        [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
+        assert row.get("earlier_steps", []) == named

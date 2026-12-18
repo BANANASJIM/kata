@@ -25,6 +25,7 @@ struct Slid {
 struct Cancelled {
     support: String,
     point_ids: Vec<u64>,
+    normals: Vec<[f64; 3]>,
     count: usize,
     max_m: f64,
     earlier: bool,
@@ -435,8 +436,10 @@ impl Connections {
                 let along = |d: glam::DVec3| d.dot(landing.normal).abs();
                 // Only normal motion that earlier steps or the other connections gave counts; the
                 // support's own motion is the slide's to follow.
-                let (earlier, _) = crate::slide::free_motion(sample, start, start);
-                let others = without(end, k) - end.pairs[k].0;
+                // Both since the reference: a switch to slide records where the other connections
+                // had put the point, so their motion back from there counts too.
+                let unslid = without(end, k) + self.baseline(id).as_dvec3();
+                let (earlier, others) = crate::slide::free_motion(sample, start, unslid.as_vec3());
                 let given = along(earlier) + along(others);
                 let removed = along(without(end, k) - moved).min(given);
                 if removed <= CANCELLED_M {
@@ -448,6 +451,7 @@ impl Connections {
                 });
                 entry.count += 1;
                 entry.point_ids.push(id);
+                entry.normals.push(landing.normal.to_array());
                 entry.max_m = entry.max_m.max(removed);
                 entry.earlier |= along(earlier) > CANCELLED_M;
                 entry.others |= along(others) > CANCELLED_M;
@@ -496,6 +500,7 @@ impl Connections {
                 });
                 entry.count += 1;
                 entry.point_ids.push(id);
+                entry.normals.push(landing.normal.to_array());
                 entry.max_m = entry.max_m.max(removed);
                 entry.earlier |= along(earlier) > CANCELLED_M;
                 entry.others |= along(others) > CANCELLED_M;
@@ -705,7 +710,7 @@ fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<Str
         .into_iter()
         .filter(|(_, c)| c.earlier || c.others)
         .map(|(id, c)| {
-            json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids,
+            json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids, "normals": c.normals,
                 "max_m": c.max_m, "from_earlier_steps": c.earlier, "from_other_connections": c.others})
         })
         .collect();

@@ -218,9 +218,10 @@ pub fn constrain(
     let alone = saved
         .fit_rigid(&others, policy.mode == Response::Translate, resolve)
         .map_err(input)?;
+    // Only the slides the fit used removed anything; the others' misses are reported above.
     saved
         .report_cancellations(
-            &all,
+            &chosen,
             (
                 |end: &End, k: usize| end.pairs[k].0 + rigid.delta(end.pairs[k].0),
                 |end: &End, k: usize| end.pairs[k].0 + alone.delta(end.pairs[k].0),
