@@ -34,8 +34,12 @@ fn io(file: &Path) -> impl FnOnce(std::io::Error) -> Error {
 /// The character a recipe file describes, rebuilt from its assets, with what the rebuild had to say.
 fn built(file: File) -> Result<(PartTree, Report), Error> {
     let mut replayed = Replayed::scratch();
-    let tree = check::rebuild(&format::decode(file)?, &mut replayed)?;
     let mut report = Report::default();
+    let recipe = format::decode(file)?;
+    if let Err(dangling) = check::dangling(&recipe) {
+        report.warnings.push(dangling.to_string());
+    }
+    let tree = check::rebuild(&recipe, &mut replayed)?;
     for (step, notes) in &replayed.notes {
         if let Some(reason) = notes["blocked"].as_str() {
             report.warnings.push(format!("{step}: {reason}"));
@@ -76,6 +80,7 @@ pub fn is_recipe_file(value: &Value) -> bool {
 /// The character of a recipe file: from its cache while every input matches, else rebuilt from the assets.
 pub fn load(value: &Value, file: &Path) -> Result<(PartTree, Report), Error> {
     let recipe: File = crate::typed("recipe file", value)?;
+    format::check_version(&recipe)?;
     let _session = Session::begin();
     let inputs = format::inputs(&recipe)?;
     let mut stale = None;

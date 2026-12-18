@@ -331,3 +331,84 @@ def test_a_downstream_deform_keeps_a_pending_request() -> None:
     local = kata.deform(band, displacements={"accessory.band": [[0, 0, 0.005]] * 3}).value
     moved = kata.deform(local, displacements={"hair.cap": [[0, 0, 0.006]] * 3}).value
     assert [r["path"] for r in kata.recipe(moved)["requests"]] == ["accessory.band"]
+
+
+def test_revising_the_version_takes_the_new_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = triangles(tmp_path, monkeypatch)
+    other = tmp_path / "other.glb"
+    kata.Character().with_part("skin", kata.Part(ABOVE * 1.5, [[0, 1, 2]], point_ids=[10, 11, 12])).save(other)
+    index(tmp_path, monkeypatch, entry(tmp_path / "parts.glb"), entry(other, version=2))
+    upgraded = kata.revise(ch, "skin", "asset#0", {"version": 2})
+    assert upgraded.part("skin").positions[0, 2] == pytest.approx(0.015)
+    was, now = upgraded.receipt["was"], upgraded.receipt["now"]
+    assert (was["version"], now["version"]) == (1, 2)
+    assert now["sha256"] == entry(other)["sha256"] != was["sha256"]
+    file = tmp_path / "up.json"
+    same(reopened(upgraded.value, file), upgraded.value)
+    body = json.loads(file.read_text())
+    body["parts"]["skin"]["recipe"][0]["params"]["version"] = 1
+    file.write_text(json.dumps(body))
+    file.with_suffix(".cache.glb").unlink(missing_ok=True)
+    with pytest.raises(kata.KataError, match="names version 1 but its pinned hash is for version 2"):
+        kata.load(file)
+
+
+def test_an_asset_must_hold_all_its_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "points.bin").write_bytes(
+        np.asarray(ABOVE, dtype=np.float32).tobytes() + bytes([0, 0, 1, 0, 2, 0, 0, 0])
+    )
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "skin", "mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "buffers": [{"byteLength": 44, "uri": "points.bin"}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 6}],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 3,
+                "type": "VEC3",
+                "min": [0, 0, 0.01],
+                "max": [0.01, 0.01, 0.01],
+            },
+            {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"},
+        ],
+    }
+    file = tmp_path / "split.gltf"
+    file.write_text(json.dumps(gltf))
+    index(tmp_path, monkeypatch, entry(file, "test/split"))
+    with pytest.raises(kata.KataError, match="on its own"):
+        kata.asset(kata.Character(), "skin", "test/split", 1)
+
+
+def test_replace_keeps_reads_of_the_first_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    a = lift(kata.Character(), "a", 10, [])
+    b = lift(a, "b", 13, [{"part": "a", "step": "freeform#0"}])
+    raw = kata.Character().with_part("a", a.part("a"))
+    asset = register(tmp_path, monkeypatch, raw)
+    after = kata.asset(b, "a", asset, 1, source_path="a", replace=True).value
+    assert kata.recipe(after, "b")["steps"][0]["params"]["reads"] == [{"part": "a", "step": "asset#0"}]
+    after.save(tmp_path / "after.json")
+    broken = json.loads((tmp_path / "after.json").read_text())
+    broken["parts"]["b"]["recipe"][0]["params"]["reads"][0]["step"] = "freeform#0"
+    (tmp_path / "broken.json").write_text(json.dumps(broken))
+    opened, _ = kata.load(tmp_path / "broken.json")
+    with pytest.raises(kata.KataError, match="reads step freeform#0 of a, which a does not have"):
+        opened.save(tmp_path / "again.json")
+
+
+def test_the_format_version_is_checked_before_the_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = triangles(tmp_path, monkeypatch)
+    face = ch.part("skin")
+    ch = ch.with_part("skin", face.replace(uvs=[[0, 0], [1, 0], [0, 1]]))
+    file = tmp_path / "body.json"
+    ch.save(file)
+    body = json.loads(file.read_text())
+    assert any(row["step"] == "fields#1" and row["bytes"] > 0 for row in body["kept"])
+    body["version"] = 999
+    file.write_text(json.dumps(body))
+    with pytest.raises(kata.KataError, match="version 999"):
+        kata.load(file)

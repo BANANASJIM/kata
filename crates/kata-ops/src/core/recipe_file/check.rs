@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kata_model::{Mesh, PartTree, SemanticPath, Step};
 use serde_json::Value;
 
-use crate::recipe::replay::{Replayed, available, bound, passes, timeline};
+use crate::recipe::replay::{self, Replayed, available, bound, passes, timeline};
 use crate::recipe::{AGENT, FREEFORM, edit, fields};
 use crate::{Error, input};
 
@@ -38,6 +38,28 @@ fn raw_starts(tree: &PartTree) -> Result<(), Error> {
         raw.len(),
         raw.iter().take(8).copied().collect::<Vec<_>>().join(", ")
     )))
+}
+
+/// Every read of one step names a step its part has.
+pub fn dangling(tree: &PartTree) -> Result<(), Error> {
+    for (path, mesh) in &tree.parts {
+        for (i, step) in mesh.recipe.iter().enumerate() {
+            for (part, name) in replay::pinned(step) {
+                if tree
+                    .parts
+                    .get(&part)
+                    .is_none_or(|read| replay::find(read, part.as_str(), &name).is_err())
+                {
+                    return Err(input(format!(
+                        "{path}:{} reads step {name} of {part}, which {part} does not have. Point the read at one \
+                         of its steps with revise",
+                        step.name(i)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The character without its geometry, kept inputs or the outputs its steps compute.
@@ -130,6 +152,7 @@ fn refuse(what: &str, wrong: &[String]) -> Error {
 /// with an explicit step for the local columns a rebuild does not make. Refuses other differences.
 pub fn recipe(tree: &PartTree) -> Result<(PartTree, Reasons), Error> {
     raw_starts(tree)?;
+    dangling(tree)?;
     let kept_inputs = bare(tree);
     let dropped = regenerated(&kept_inputs)?;
     let mut stripped = without(&kept_inputs, &dropped);
@@ -144,6 +167,9 @@ pub fn recipe(tree: &PartTree) -> Result<(PartTree, Reasons), Error> {
             }
             if needs_output(step) && step.output.is_some() {
                 why.push("output");
+            }
+            if step.op == fields::FIELDS {
+                why.push("columns set outside the recipe");
             }
             if !why.is_empty() {
                 reasons.insert((path.clone(), step.name(i)), why);

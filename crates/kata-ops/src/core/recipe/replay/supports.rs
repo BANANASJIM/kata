@@ -38,7 +38,9 @@ fn edges(tree: &PartTree, step: &Step) -> Vec<(SemanticPath, usize)> {
         .into_iter()
         .filter_map(|(part, name)| {
             let mesh = tree.parts.get(&part)?;
-            let at = super::find(mesh, part.as_str(), &name).unwrap_or(mesh.recipe.len());
+            // A step the part lacks, still to come in a later stage or named wrongly, waits for the whole part.
+            let last = mesh.recipe.len().saturating_sub(1);
+            let at = super::find(mesh, part.as_str(), &name).map_or(last, |at| at.min(last));
             Some((part, at))
         })
         .collect()

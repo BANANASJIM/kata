@@ -17,19 +17,27 @@ use crate::{Args, Error, Out, Receipt, input, insert_part, parse};
 pub const SPEC: OpSpec = op(
     "asset",
     "Install one object of a versioned asset file from the local index (the file KATA_LOCAL_INDEX names) as a part. \
-     The file's SHA-256 must equal the entry's. The step records only asset_id, version and source_path; replay reads and checks \
-     the file again. Point and face IDs are the file's (row numbers where it has none). Weights map to this \
-     character's joints by name. With replace=True the asset becomes the first step of the existing part at path, \
-     under its later steps, when it equals what that first step made.",
+     The file's SHA-256 must equal the entry's, and the file must hold all its data (one GLB with embedded buffers \
+     and images). The step records asset_id, version, source_path and the file's sha256; replay reads the file \
+     again and refuses other content. A process parses each content once and reuses it by digest. Revising the \
+     version or asset_id takes the new entry's sha256; the receipt shows both under was and now. Point and face \
+     IDs are the file's (row numbers where it has none). Weights map to this character's joints by name. With \
+     replace=True the asset becomes the first step of the existing part at path, under its later steps, when \
+     every column equals what that first step made; reads of the old first step follow it.",
     &[
         CHARACTER,
         PATH,
         param("asset_id", "asset id in the index").of(Ty::Str),
-        param("version", "asset version in the index").of(Ty::Int).unit("version number"),
-        param("source_path", "part path inside the asset file; None when the file holds one part")
-            .of(Ty::Str)
-            .keyword()
-            .optional(),
+        param("version", "asset version in the index")
+            .of(Ty::Int)
+            .unit("version number"),
+        param(
+            "source_path",
+            "part path inside the asset file; None when the file holds one part",
+        )
+        .of(Ty::Str)
+        .keyword()
+        .optional(),
         param(
             "replace",
             "put the asset in place of the first step of the existing part, keeping its later steps",
@@ -44,7 +52,23 @@ pub const SPEC: OpSpec = op(
 .errors(&["invalid_input", "unknown_name", "io"])
 .examples(&["ch = kata.asset(kata.Character(), 'bone.femur_l', 'z-anatomy/femur-left', 1).value"]);
 
-pub const REPLAY: Replay = Replay::new(SPEC.name, run).start();
+pub const REPLAY: Replay = Replay {
+    revised: Some(upgrade),
+    ..Replay::new(SPEC.name, run).start()
+};
+
+/// Revising an asset step's id or version is an upgrade: the step takes the content the index gives for it.
+/// The revision's receipt shows both versions and digests under was and now.
+fn upgrade(prior: &Step, step: &mut Step, _: Option<&kata_model::Freeze>) -> Result<(), Error> {
+    let moved = ["asset_id", "version"]
+        .iter()
+        .any(|key| prior.params[*key] != step.params[*key]);
+    if moved && prior.params["sha256"] == step.params["sha256"] {
+        let wanted: Wanted = crate::typed("asset step", &step.params)?;
+        step.params["sha256"] = json!(locate(&wanted.asset_id, wanted.version)?.1);
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -128,7 +152,20 @@ fn read(file: &PathBuf, expected: &str) -> Result<Arc<PartTree>, Error> {
     let tree = if let Some(tree) = known {
         tree
     } else {
-        let tree = Arc::new(kata_lib::import::read(&bytes, file.parent(), crate::ImportOptions::default())?.0);
+        // Nothing beside the file is read: its digest must cover all the content.
+        let alone = |reason: String| {
+            input(format!(
+                "{} cannot be read on its own; it needs buffers or images beside it ({reason}). Store the asset as one \
+                 GLB with embedded data",
+                file.display()
+            ))
+        };
+        let (tree, report) = kata_lib::import::read(&bytes, None, crate::ImportOptions::default())
+            .map_err(|error| alone(error.to_string()))?;
+        if !report.losses.is_empty() {
+            return Err(alone(report.losses.join("; ")));
+        }
+        let tree = Arc::new(tree);
         parsed
             .lock()
             .expect("parsed assets")
@@ -208,11 +245,31 @@ fn locate(asset_id: &str, version: u32) -> Result<(PathBuf, String), Error> {
     Ok((file, digest.to_ascii_lowercase()))
 }
 
+/// The version of this asset the index gives this digest, if any.
+fn pinned_version(asset_id: &str, digest: &str) -> Option<u32> {
+    let (_, entries) = super::read(None).ok()?;
+    entries
+        .resources
+        .iter()
+        .find(|e| {
+            e.id.as_deref() == Some(asset_id)
+                && e.sha256.as_deref().map(str::to_ascii_lowercase).as_deref() == Some(digest)
+        })
+        .and_then(|e| e.version)
+}
+
 /// The object as the asset holds it, after checking the file has the pinned content.
 fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<Mesh, Error> {
     let name = format!("{}@{}", wanted.asset_id, wanted.version);
     let (file, listed) = locate(&wanted.asset_id, wanted.version)?;
     if listed != wanted.sha256 {
+        if let Some(other) = pinned_version(&wanted.asset_id, &wanted.sha256) {
+            return Err(input(format!(
+                "asset {}: the step names version {} but its pinned hash is for version {other}; \
+                 revise the version through Kata or update sha256",
+                wanted.asset_id, wanted.version
+            )));
+        }
         return Err(input(format!(
             "asset {name}: the index now gives SHA-256 {listed}, but this step was made on {}. \
              Register the new content as another version, or restore the entry",
@@ -253,6 +310,35 @@ fn run(tree: &PartTree, _: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     Ok(fetch(&wanted, tree.skeleton.as_ref())?.into())
 }
 
+/// Reads of one step of `path` and binding records that name it follow it to its new name.
+fn rename(tree: &mut PartTree, path: &SemanticPath, old: &str, new: &str) {
+    let label = |name: &str| format!("{path}:{name}");
+    for mesh in tree.parts.values_mut() {
+        for step in &mut mesh.recipe {
+            let reads = step.params["reads"].as_array().is_some_and(|reads| {
+                reads
+                    .iter()
+                    .any(|read| read["part"] == path.as_str() && read["step"] == old)
+            });
+            let bound = step.bound["earlier"].get(label(old)).is_some();
+            if !reads && !bound {
+                continue;
+            }
+            let step = Arc::make_mut(step);
+            for read in step.params["reads"].as_array_mut().into_iter().flatten() {
+                if read["part"] == path.as_str() && read["step"] == old {
+                    read["step"] = json!(new);
+                }
+            }
+            if let Some(earlier) = step.bound["earlier"].as_object_mut()
+                && let Some(params) = earlier.shift_remove(&label(old))
+            {
+                earlier.insert(label(new), params);
+            }
+        }
+    }
+}
+
 pub fn run_asset(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let key = parse(args.str("path")?)?;
@@ -281,6 +367,9 @@ pub fn run_asset(args: &Args<'_>) -> Result<Out, Error> {
         }
         step.order = old.recipe.first().and_then(|s| s.order);
         let mut value = tree.clone();
+        if let Some(first) = old.recipe.first() {
+            rename(&mut value, &key, &first.name(0), &step.name(0));
+        }
         let part = value.parts.get_mut(&key).expect("part");
         part.recipe = std::iter::once(Arc::new(step))
             .chain(old.recipe.iter().skip(1).cloned())

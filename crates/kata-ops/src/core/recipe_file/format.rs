@@ -202,11 +202,21 @@ pub fn encode(
     })
 }
 
+/// Whether this Kata reads the file's format version.
+pub fn check_version(file: &File) -> Result<(), Error> {
+    if file.version == VERSION {
+        Ok(())
+    } else {
+        Err(input(format!(
+            "recipe file version {} is not {VERSION}, the one this Kata reads",
+            file.version
+        )))
+    }
+}
+
 /// The character the file describes, before its steps run: each part holds its steps and settings, no geometry.
 pub fn decode(file: File) -> Result<PartTree, Error> {
-    if file.version != VERSION {
-        return Err(input(format!("recipe file version {} is not {VERSION}", file.version)));
-    }
+    check_version(&file)?;
     let skeleton = file.skeleton.map(|j| Skeleton {
         names: j.names.into(),
         parents: j.parents.into(),
