@@ -55,7 +55,10 @@ def test_sculpt_moves_rest_shape_and_removing_the_layer_restores_it(tmp_path: Pa
 
 def test_deform_field_moves_rest_shape() -> None:
     c = soft()
-    field = {"terms": [{"at": {"point": [0, 1, 0]}, "extent": 3.0, "falloff": [0.7, 1], "move": [0.1, 0, 0]}], "parts": ["muscle"]}
+    field = {
+        "terms": [{"at": {"point": [0, 1, 0]}, "extent": 3.0, "falloff": [0.7, 1], "move": [0.1, 0, 0]}],
+        "parts": ["muscle"],
+    }
     moved = kata.deform(c, field)
     np.testing.assert_array_equal(rest(moved.value), moved.part("muscle").positions)
     assert not np.array_equal(rest(moved.value), rest(c))
