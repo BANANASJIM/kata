@@ -46,6 +46,7 @@ impl Drop for Scope {
 /// scope of the op that called the code.
 pub struct Isolated {
     rewinding: usize,
+    editing: usize,
     given: Vec<BTreeSet<SemanticPath>>,
 }
 
@@ -54,6 +55,7 @@ impl Isolated {
     pub fn new() -> Self {
         Self {
             rewinding: REWINDING.with(|n| n.replace(0)),
+            editing: CALLER_EDIT.with(|n| n.replace(0)),
             given: GIVEN.with(|g| std::mem::take(&mut *g.borrow_mut())),
         }
     }
@@ -68,6 +70,7 @@ impl Default for Isolated {
 impl Drop for Isolated {
     fn drop(&mut self) {
         REWINDING.with(|n| n.set(self.rewinding));
+        CALLER_EDIT.with(|n| n.set(self.editing));
         GIVEN.with(|g| *g.borrow_mut() = std::mem::take(&mut self.given));
     }
 }
@@ -314,9 +317,98 @@ fn follows(step: &Step) -> bool {
 pub fn read_signatures(tree: &PartTree, step: &Step) -> Value {
     let reads: serde_json::Map<String, Value> = replay::reads(step)
         .into_iter()
-        .filter_map(|read| Some((read.to_string(), json!(part_signature(tree.parts.get(&read)?)))))
+        .filter_map(|read| {
+            Some((
+                read.to_string(),
+                json!(followed_signature(step, tree.parts.get(&read)?)),
+            ))
+        })
         .collect();
     json!({"reads": reads})
+}
+
+/// Whether some part of `value` asks to inherit morphs: a `morphs` entry that is not false or null.
+fn asks_morphs(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, v)| (key == "morphs" && !matches!(v, Value::Null | Value::Bool(false))) || asks_morphs(v)),
+        Value::Array(items) => items.iter().any(asks_morphs),
+        _ => false,
+    }
+}
+
+/// The signature of what a built-in step takes from a part it reads. A connection follows the support's
+/// points and their frame, and its morphs where it inherits them; a layer binding the driver's points, the morphs
+/// it inherits and, unless it keeps its own, the driver's skin. Any other step takes the whole part.
+#[must_use]
+pub fn followed_signature(step: &Step, mesh: &kata_model::Mesh) -> String {
+    let (morphs, skin) = if crate::core::connections::is_link(step) {
+        (asks_morphs(&step.params), false)
+    } else if step.op == super::LAYER_BIND {
+        let layer = &step.params["layer"];
+        let morphs = layer["morphs"].as_array().is_none_or(|names| !names.is_empty());
+        (morphs, layer["keep_skin"] != true)
+    } else {
+        return part_signature(mesh);
+    };
+    crate::core::diff::signature_of(mesh, |name| {
+        matches!(
+            name,
+            "positions" | "indices" | "polygon_sizes" | "point_ids" | "face_ids" | "normals"
+        ) || (morphs && name.starts_with("morphs."))
+            || (skin && matches!(name, "joints" | "weights"))
+    })
+}
+
+thread_local! {
+    static CALLER_EDIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// While it exists, a caller's step is being installed or answered: a connection or layer binding that finds
+/// what it follows unchanged stays as it is.
+pub struct CallerEdit(());
+
+impl CallerEdit {
+    #[must_use]
+    pub fn new() -> Self {
+        CALLER_EDIT.with(|n| n.set(n.get() + 1));
+        Self(())
+    }
+}
+
+impl Default for CallerEdit {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for CallerEdit {
+    fn drop(&mut self) {
+        CALLER_EDIT.with(|n| n.set(n.get() - 1));
+    }
+}
+
+/// During a caller's edit, a connection or layer binding whose recorded reads still match what it follows: an
+/// edit that left those columns as they were, such as a step writing only UVs, does not move it.
+#[must_use]
+pub fn follows_unchanged(tree: &PartTree, step: &Step) -> bool {
+    if CALLER_EDIT.with(std::cell::Cell::get) == 0
+        || !(crate::core::connections::is_link(step) || step.op == super::LAYER_BIND)
+    {
+        return false;
+    }
+    let Some(was) = step.inputs["reads"].as_object() else {
+        return false;
+    };
+    let reads = replay::reads(step);
+    !reads.is_empty()
+        && reads.iter().all(|read| {
+            tree.parts
+                .get(read)
+                .zip(was.get(read.as_str()))
+                .is_some_and(|(mesh, signature)| signature.as_str() == Some(followed_signature(step, mesh).as_str()))
+        })
 }
 
 /// Records what each built-in step that has no record yet reads as the tree holds it now. The op that made

@@ -155,7 +155,8 @@ pub fn steps_after(
 ) -> Result<Vec<Segment>, Error> {
     let roots: BTreeSet<_> = changed.keys().cloned().collect();
     plan(tree, changed, ran, members, |s| {
-        !super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver))
+        (!super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver)))
+            && !unmoved(tree, &roots, s)
     })
 }
 
@@ -194,7 +195,16 @@ pub(super) fn following(
     ran: &BTreeMap<SemanticPath, usize>,
     group: Option<&Members>,
 ) -> Result<Vec<Segment>, Error> {
-    plan(tree, changed, ran, group, |s| !super::members::is_layout(s))
+    let roots: BTreeSet<_> = changed.keys().cloned().collect();
+    plan(tree, changed, ran, group, |s| {
+        !super::members::is_layout(s) && !unmoved(tree, &roots, s)
+    })
+}
+
+/// A connection or layer binding that follows only changed parts, which have already run, and finds what it
+/// follows as it was. Parts still to run may yet change, so a step that reads one counts as moved.
+fn unmoved(tree: &PartTree, roots: &BTreeSet<SemanticPath>, step: &Step) -> bool {
+    super::reads(step).iter().all(|read| roots.contains(read)) && crate::recipe::pending::follows_unchanged(tree, step)
 }
 
 fn firsts(segments: Vec<Segment>) -> Vec<(SemanticPath, usize)> {

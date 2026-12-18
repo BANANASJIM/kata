@@ -19,7 +19,7 @@ fn binds(step: &Step) -> bool {
 
 /// A step's output the recipe needs: what it cannot compute, a freeze, or a caller's sample.
 fn needs_output(step: &Step) -> bool {
-    passes(step) || !step.freeze.is_off() || step.op == FREEFORM || step.op == crate::recipe::LAYER_BIND
+    passes(step) || !step.freeze.is_off() || step.op == FREEFORM
 }
 
 fn raw_starts(tree: &PartTree) -> Result<(), Error> {

@@ -86,16 +86,19 @@ print(json.dumps({"snapshot": snapshot(ch), "revised": noop_revises(ch)}))
 """
 
 
-def reopened_the_same(ch: kata.Character, tmp_path: Path) -> None:
+def reopened_the_same(ch: kata.Character, tmp_path: Path, *, recipe: bool = True) -> None:
     """Saved as GLB and as JSON with and without its cache, then read by a new process that has no code, where a
     no-op revise of each step changes nothing either."""
     expected = snapshot(ch)
     ch.save(tmp_path / "c.glb")
-    ch.save(tmp_path / "c.json")
-    bare = tmp_path / "bare"
-    bare.mkdir()
-    shutil.copy(tmp_path / "c.json", bare / "c.json")
-    for file in [tmp_path / "c.glb", tmp_path / "c.json", bare / "c.json"]:
+    files = [tmp_path / "c.glb"]
+    if recipe:
+        ch.save(tmp_path / "c.json")
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        shutil.copy(tmp_path / "c.json", bare / "c.json")
+        files += [tmp_path / "c.json", bare / "c.json"]
+    for file in files:
         done = subprocess.run(  # noqa: S603
             [sys.executable, "-c", READ, str(file)], capture_output=True, text=True, check=False, cwd=ROOT
         )
@@ -106,9 +109,11 @@ def reopened_the_same(ch: kata.Character, tmp_path: Path) -> None:
         assert read["revised"] == [], f"after reopening {name}, a no-op revise changed {read['revised']}"
 
 
-def checked(ch: kata.Character, tmp_path: Path) -> None:
+def checked(ch: kata.Character, tmp_path: Path, *, recipe: bool = True) -> None:
+    """`recipe=False` reopens only from GLB: a layer binding cannot be saved as a recipe file yet (it rebuilds
+    without valid driver anchors, also on main)."""
     assert noop_revises(ch) == []
-    reopened_the_same(ch, tmp_path)
+    reopened_the_same(ch, tmp_path, recipe=recipe)
 
 
 def doubled(name: str, read: str = "a", uvs: bool = False) -> None:  # noqa: FBT001, FBT002
@@ -813,7 +818,7 @@ def test_a_column_step_on_a_support_leaves_its_follower_in_place(operation: str,
 
 
 @pytest.mark.parametrize("freeze", [False, True])
-def test_a_layer_binding_hands_a_later_step_its_own_columns(freeze: bool) -> None:  # noqa: FBT001
+def test_a_layer_binding_hands_a_later_step_its_own_columns(freeze: bool, tmp_path: Path) -> None:  # noqa: FBT001
     ch = kata.freeform(kata.Character(), "a", plate(10)).value
     ch = kata.freeform(ch, "b", plate(20, uvs=[[0.01, 0.2]] * 3)).value
     ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
@@ -829,6 +834,7 @@ def test_a_layer_binding_hands_a_later_step_its_own_columns(freeze: bool) -> Non
     out = kata.revise(ch, "a", "freeform#0").value
     assert (rows(kata.stage(out, "b", "paint").uvs), rows(out.part("b").uvs)) == shown
     assert waits(out) == []
+    checked(out, tmp_path, recipe=False)
 
 
 def test_saving_refuses_a_request_that_would_read_back_differently(tmp_path: Path) -> None:
@@ -844,3 +850,59 @@ def test_saving_refuses_a_request_that_would_read_back_differently(tmp_path: Pat
     kata.register_algorithm("save-request", 1, fail)
     with pytest.raises(kata.KataError, match="request"):
         ch.save(tmp_path / "differs.json")
+
+
+@pytest.mark.parametrize("motion", ["turn", "scale"])
+def test_a_column_step_on_a_support_leaves_a_follower_with_a_reader_step_in_place(motion: str, tmp_path: Path) -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
+    moves = [[0, 0, 0], [-0.1, 0.1, 0], [-0.1, -0.1, 0]] if motion == "turn" else [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]]
+    ch = kata.deform(ch, displacements={"a": np.array(moves)}).value
+    carried = rows(ch.part("b").positions)
+    source = {"name": f"reader-paint-{motion}", "version": 1, "reads": ["a"], "writes": ["uvs"]}
+    painted = ch.part("b").replace(uvs=[[0.01, 0.2]] * 3)
+    # B shows where its own timed edit was carried when A moved; running its steps again would not give that.
+    with pytest.raises(kata.KataError, match="detach that connection"):
+        kata.freeform(ch, "b", painted, step="paint", source=source)
+    ch = kata.edit_connection(ch, "b", {"id": "link", "detach": True}).value
+    assert rows(ch.part("b").positions) == carried
+    ch = kata.freeform(ch, "b", painted, step="paint", source=source).value
+    color = {"name": f"support-color-{motion}", "version": 1, "writes": ["uvs"]}
+    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.5, 0.5]] * 3), step="color", source=color).value
+    assert rows(out.part("b").positions) == carried
+    assert [(p, s) for p, s, _ in waits(out)] == [("b", "paint")]
+    answered = kata.freeform(out, "b", kata.stage(out, "b", "paint").replace(uvs=[[0.02, 0.2]] * 3), step="paint").value
+    assert rows(answered.part("b").positions) == carried
+    assert waits(answered) == []
+    checked(answered, tmp_path)
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_layer_binding_follows_the_driver_skin(keep: bool, tmp_path: Path) -> None:  # noqa: FBT001
+    ch = kata.freeform(rig(), "a", plate(10), joint="base").value
+    ch = kata.freeform(ch, "b", plate(20), joint="base").value
+    ch = kata.layer_bind(ch, "b", {"driver": "a", "keep_skin": keep}).value
+    out = kata.freeform(ch, "a", plate(10), joint="tip").value
+    assert joint(out.part("b")) == (0 if keep else 1)
+    again = kata.revise(out, "a", "freeform#0").value
+    assert joint(again.part("b")) == joint(out.part("b"))
+    checked(out, tmp_path, recipe=False)
+
+
+@pytest.mark.parametrize("kind", ["edit", "layer"])
+def test_a_column_step_on_a_support_asks_nothing_of_a_follower_whose_input_is_unchanged(
+    kind: str, tmp_path: Path
+) -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    if kind == "edit":
+        ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    else:
+        ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
+    source = {"name": f"self-paint-{kind}", "version": 1, "writes": ["uvs"]}
+    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
+    ink = {"name": f"support-ink-{kind}", "version": 1, "writes": ["uvs"]}
+    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.02, 0.2]] * 3), step="ink", source=ink).value
+    assert waits(out) == []
+    assert rows(out.part("b").positions) == rows(ch.part("b").positions)
+    checked(out, tmp_path, recipe=kind == "edit")

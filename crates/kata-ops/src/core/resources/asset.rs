@@ -294,6 +294,12 @@ fn pinned_version(asset_id: &str, digest: &str) -> Option<u32> {
 
 /// The object as the asset holds it, after checking the file has the pinned content.
 /// Also what the part had in the file that it does not bring: its material and the images that material uses.
+/// The part an `asset` step's parameters name, read and checked again.
+pub fn fetched(params: &serde_json::Value, skeleton: Option<&Skeleton>) -> Result<Mesh, Error> {
+    let wanted: Wanted = crate::typed("asset", params)?;
+    fetch(&wanted, skeleton).map(|(mesh, _)| mesh)
+}
+
 fn fetch(wanted: &Wanted, skeleton: Option<&Skeleton>) -> Result<(Mesh, Vec<String>), Error> {
     let name = format!("{}@{}", wanted.asset_id, wanted.version);
     let (file, listed) = locate(&wanted.asset_id, wanted.version)?;

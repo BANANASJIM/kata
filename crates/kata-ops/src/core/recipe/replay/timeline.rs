@@ -528,13 +528,18 @@ impl Placements {
         }
         // A carried offset moves points; a placement that also changed other columns, such as the morphs a
         // connection inherits, runs the steps again so they reach the part.
-        if (&a.uvs, &a.joints, &a.weights, &a.attributes, &a.morphs)
-            != (&b.uvs, &b.joints, &b.weights, &b.attributes, &b.morphs)
-        {
+        let columns = (&a.uvs, &a.joints, &a.weights, &a.attributes, &a.morphs)
+            != (&b.uvs, &b.joints, &b.weights, &b.attributes, &b.morphs);
+        // Moved and changed at once, the part runs again. Only other columns changed (a morph the connection
+        // inherits, say): the part keeps where it is and takes them, where no later step wrote them.
+        if columns && a.positions != b.positions {
             return Ok(None);
         }
         self.0.insert(key, b.bare());
         let mut moved = carry(mesh, &a, b)?.unwrap_or_else(|| tree.parts[path].clone());
+        if columns {
+            take_columns(&mut moved, &a, b);
+        }
         let ran = &b.recipe[b.recipe.len() - prefix.len()..][..head.len()];
         keep_requests(&mut moved, index, ran);
         // What the steps after the changed one found is no longer what they would find: a query runs them again
@@ -571,6 +576,22 @@ fn keep_requests(mesh: &mut Mesh, index: usize, ran: &[Arc<Step>]) {
             }
         }
     }
+}
+
+/// The columns other than positions that changed from `from` to `to`, where `mesh` still holds them as `from`
+/// did: later steps left them alone. A morph moves with the points, so it is carried over by name.
+fn take_columns(mesh: &mut Mesh, from: &Mesh, to: &Mesh) {
+    if mesh.point_keys() != to.point_keys() || mesh.indices != to.indices {
+        return;
+    }
+    macro_rules! take {
+        ($($column:ident),*) => {$(
+            if from.$column != to.$column && mesh.$column == from.$column {
+                mesh.$column.clone_from(&to.$column);
+            }
+        )*};
+    }
+    take!(uvs, joints, weights, attributes, morphs);
 }
 
 /// The two placements describe a change of frame. Carry the visible

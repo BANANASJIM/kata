@@ -839,8 +839,7 @@ fn keep_output(step: &mut Step, mesh: &Mesh, keeps: Option<bool>) {
             step.sample.clone_from(&step.output);
         }
     }
-    // A layer binding keeps what it made: run again, it starts from that rather than from the finished part.
-    if step.output.is_some() || step.op == super::LAYER_BIND {
+    if step.output.is_some() {
         step.output = Some(Arc::new(mesh.bare()));
     }
 }
@@ -1173,6 +1172,34 @@ pub(crate) fn follow(
         report,
         None,
     )
+}
+
+/// Where step `index` of `path` finds a placement that an ordered edit carried when a support moved after it,
+/// which running the part's steps again from its connection would not give: that timed step's name.
+pub(crate) fn carried(tree: &PartTree, path: &SemanticPath, index: usize) -> Result<Option<String>, Error> {
+    let mesh = &tree.parts[path];
+    let index = index.min(mesh.recipe.len());
+    let Some(link) = mesh.recipe[..index]
+        .iter()
+        .position(|s| crate::core::connections::is_link(s) || s.op == super::LAYER_BIND)
+    else {
+        return Ok(None);
+    };
+    let Some(timed) = (link + 1..index).find(|&i| {
+        let step = &mesh.recipe[i];
+        timeline::order(step).is_some() && timeline::is_transform(step) && step.freeze.is_off()
+    }) else {
+        return Ok(None);
+    };
+    let found = rewind(tree, path, index, &mut Replayed::scratch())?;
+    let again = rebuild(tree, path, link, &mesh.recipe[link..index], &mut Replayed::scratch())?;
+    let moved = found.positions.len() != again.parts[path].positions.len()
+        || found
+            .positions
+            .iter()
+            .zip(again.parts[path].positions.iter())
+            .any(|(a, b)| glam::Vec3::from(*a).distance(glam::Vec3::from(*b)) > 1e-6);
+    Ok(moved.then(|| mesh.recipe[timed].name(timed)))
 }
 
 /// Frozen steps hide what came before them from what comes after.

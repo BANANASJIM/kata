@@ -9,13 +9,11 @@ use std::collections::{BTreeMap, HashMap};
 use kata_model::{PartTree, SemanticPath};
 
 use super::{FREEFORM, replay};
-use crate::core::diff::part_signature;
 
 pub struct Stale {
     /// Parts a preview knows its revision changes, from which step on.
     forced: BTreeMap<SemanticPath, usize>,
     steps: RefCell<HashMap<(SemanticPath, usize), bool>>,
-    signatures: RefCell<HashMap<SemanticPath, String>>,
 }
 
 impl Stale {
@@ -24,7 +22,6 @@ impl Stale {
         Self {
             forced,
             steps: RefCell::default(),
-            signatures: RefCell::default(),
         }
     }
 
@@ -66,15 +63,7 @@ impl Stale {
                 return true;
             };
             self.through(tree, read, mesh.recipe.len())
-                || Some(self.signature(tree, read).as_str()) != signature.as_str()
+                || Some(crate::recipe::pending::followed_signature(step, mesh).as_str()) != signature.as_str()
         })
-    }
-
-    fn signature(&self, tree: &PartTree, path: &SemanticPath) -> String {
-        self.signatures
-            .borrow_mut()
-            .entry(path.clone())
-            .or_insert_with(|| part_signature(&tree.parts[path]))
-            .clone()
     }
 }

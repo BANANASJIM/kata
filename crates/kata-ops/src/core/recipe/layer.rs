@@ -263,11 +263,6 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     }
     mesh.validate().map_err(input)?;
     stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
-    // The binding keeps what it made, so running it again starts from that, not from later steps' columns.
-    let made = Arc::new(mesh.bare());
-    if let Some(step) = mesh.recipe.last_mut() {
-        Arc::make_mut(step).output = Some(made);
-    }
     tree.parts.insert(path.clone(), mesh);
     Ok(())
 }
@@ -281,6 +276,51 @@ fn sewn(mesh: &Mesh) -> Option<(&Step, &'static Replay, Seams)> {
 }
 
 // A surface rebind keeps the rest UVs and their editable paint alongside the material.
+/// Where a layer binding keeps the columns it carries from the part it replaces.
+const CARRIED: &str = "carried";
+
+/// The columns a binding carries from `old`: a reference to the asset it came from, read again on rebuild, or
+/// else the columns themselves.
+fn carried_of(old: &Mesh) -> Value {
+    if let Some(first) = old
+        .recipe
+        .first()
+        .filter(|s| s.op == crate::core::resources::asset::SPEC.name)
+    {
+        return json!({"asset": first.params});
+    }
+    json!({
+        "uvs": old.uvs.as_ref().map(|uvs| uvs.to_vec()),
+        "attributes": old.attributes,
+        "regions": old.regions.iter().map(|(name, rows)| (name.clone(), rows.to_vec())).collect::<BTreeMap<_, _>>(),
+        "landmarks": old.landmarks,
+    })
+}
+
+/// Puts the carried columns on `mesh`, where they fit its points.
+fn carry(tree: &PartTree, mesh: &mut Mesh, carried: &Value) -> Result<(), Error> {
+    let source = if let Some(asset) = carried.get("asset") {
+        crate::core::resources::asset::fetched(asset, tree.skeleton.as_ref())?
+    } else {
+        let uvs: Option<Vec<[f32; 2]>> = crate::typed("carried uvs", &carried["uvs"])?;
+        let regions: BTreeMap<String, Vec<u32>> = crate::typed("carried regions", &carried["regions"])?;
+        Mesh {
+            uvs: uvs.map(Into::into),
+            attributes: crate::typed("carried attributes", &carried["attributes"])?,
+            regions: regions.into_iter().map(|(name, rows)| (name, rows.into())).collect(),
+            landmarks: crate::typed("carried landmarks", &carried["landmarks"])?,
+            ..Mesh::default()
+        }
+    };
+    if source.uvs.as_ref().is_none_or(|uvs| uvs.len() == mesh.positions.len()) {
+        mesh.uvs = source.uvs;
+    }
+    mesh.attributes = source.attributes;
+    mesh.regions = source.regions;
+    mesh.landmarks = source.landmarks;
+    Ok(())
+}
+
 fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
     let design = layer
         .rows
@@ -302,10 +342,17 @@ fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: 
             }
         }
     }
-    mesh.recipe = design
-        .into_iter()
-        .chain([Arc::new(Step::new(super::LAYER_BIND, params))])
-        .collect();
+    let mut step = Step::new(super::LAYER_BIND, params);
+    // The columns the binding carries from the part it replaces: its own record when it binds again.
+    let carried = old
+        .and_then(Mesh::top)
+        .filter(|s| s.op == super::LAYER_BIND)
+        .and_then(|s| s.stash.get(CARRIED).cloned())
+        .or_else(|| old.map(carried_of));
+    if let Some(carried) = carried {
+        step.stash = json!({CARRIED: carried});
+    }
+    mesh.recipe = design.into_iter().chain([Arc::new(step)]).collect();
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {
@@ -419,11 +466,11 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
 pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let layer = Layer::deserialize(&step.params["layer"]).map_err(input)?;
     let mut work = tree.clone();
-    // Run again, the binding starts from the part as it left it last time: the columns later steps wrote are
-    // theirs, not its input.
-    if let (Some(kept), Some(current)) = (step.output.as_deref(), tree.parts.get(path)) {
-        let mut base = kept.clone();
-        base.recipe.clone_from(&current.recipe);
+    // Run again, the binding starts from the columns it carried from the part it replaced, not from what
+    // later steps wrote.
+    if let (Some(carried), Some(current)) = (step.stash.get(CARRIED), tree.parts.get(path)) {
+        let mut base = current.clone();
+        carry(tree, &mut base, carried)?;
         work.parts.insert(path.clone(), base);
     }
     bake(&mut work, path, layer)?;
