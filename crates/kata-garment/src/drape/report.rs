@@ -19,6 +19,12 @@ struct PanelReport {
     area_m2: f32,
     fabric: super::fabric::Fabric,
     mass_kg: f32,
+    fabric_source: String,
+    bend_scale: f32,
+    guide: f32,
+    pinned_samples: usize,
+    displacement_p95_m: f64,
+    elastic_p05_p95: [f64; 2],
     placement: fit::Strain,
     strain: fit::Strain,
     worst: Option<Site>,
@@ -110,6 +116,11 @@ impl Labels<'_> {
             ..self.mesh.clone()
         };
         let mut panels = Named::new();
+        let solve = &self.draft.solve;
+        let mut pinned = vec![false; a.rest.len()];
+        for (&leader, &pin) in a.leader.iter().zip(&a.pinned) {
+            pinned[leader] |= pin;
+        }
         for id in a.layout.keys() {
             let faces = || self.mesh.regions[id.as_str()].iter().map(|&i| i as usize);
             let strain = fit::strain(&flat, self.mesh, faces());
@@ -120,7 +131,21 @@ impl Labels<'_> {
                     (q - p).perp_dot(r - p).abs() * 0.5
                 })
                 .sum();
-            let fabric = self.draft.panels[id].material(self.draft).expect("validated fabric");
+            let cut = &self.draft.panels[id];
+            let fabric = cut.material(self.draft).expect("validated fabric");
+            let fabric_source = match &cut.fabric {
+                Some(super::fabric::Material::Preset(name)) => format!("fabrics.{name}"),
+                Some(super::fabric::Material::Custom(_)) => "panel.fabric".into(),
+                None => "solve".into(),
+            };
+            let guide = cut.guide.unwrap_or(solve.guide);
+            let c = &a.layout[id];
+            let samples = c.start..c.start + c.rows * c.columns;
+            let pinned_samples = samples.clone().filter(|&i| pinned[a.leader[i]]).count();
+            let displacement: Vec<_> = samples
+                .map(|i| f64::from(Vec3::from(a.strip.positions[i]).distance(self.mesh.positions[i].into())))
+                .collect();
+            let (worst_edge, elastic_p05_p95) = metric.edges(id);
             let worst = strain.face.map(|i| self.site(i));
             panels.insert(
                 id.clone(),
@@ -132,7 +157,13 @@ impl Labels<'_> {
                     placement,
                     strain,
                     worst,
-                    worst_edge: metric.worst(id),
+                    worst_edge,
+                    elastic_p05_p95,
+                    fabric_source,
+                    bend_scale: cut.bend_scale.unwrap_or(1.),
+                    guide,
+                    pinned_samples,
+                    displacement_p95_m: kata_model::interpolated_percentile(&displacement, 95.),
                 },
             );
         }

@@ -66,6 +66,7 @@ pub struct Draft {
 pub struct Cut {
     rest: Rest,
     fabric: Option<fabric::Material>,
+    bend_scale: Option<f32>,
     pleat: Option<pleat::Pleat>,
     #[serde(default)]
     grain: f32,

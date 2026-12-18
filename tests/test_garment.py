@@ -509,3 +509,31 @@ def test_ruffle_heading_merges_small_gathers_without_moving_the_stitch_line() ->
     assert np.linalg.norm(np.diff(strip[-1], axis=0), axis=1).sum() == pytest.approx(0.34)
     with pytest.raises(ValueError, match="heading"):
         kata.garment_edit(c, "dress", {"patch": {"panels": {"p": {"pleat": {"heading": -0.1}}}}})
+
+
+def test_bend_scale_resolves_after_fabric_and_replays(tmp_path: Path) -> None:
+    pattern = {
+        "panels": {"strip": {**panel(), "fabric": "cotton", "guide": 0, "bend_scale": 2}},
+        "interfaces": {"clamp": edge("strip", "top")},
+        "pins": ["clamp"],
+        "solve": {"guide": 400, "steps": 12, "gravity": [0, 0, -9.81], "bend": 101, "backend": "cpu"},
+    }
+    first = kata.garment_drape(sample(), "strip", pattern)
+    stats = first.receipt["fit"]["panels"]["strip"]
+    fabric = kata.spec("garment_drape")["input_schema"]["properties"]["pattern"]["defaults"]["fabrics"]["cotton"]
+    assert stats["fabric_source"] == "fabrics.cotton"
+    assert stats["fabric"]["bend"] == pytest.approx([2 * k for k in fabric["bend"]])
+    assert stats["pinned_samples"] == 21
+    assert stats["guide"] == 0
+    assert stats["displacement_p95_m"] > 0
+    low, high = stats["elastic_p05_p95"]
+    assert low <= high
+    path = tmp_path / "strip.kata"
+    first.save(path)
+    loaded = kata.load(path)[0]
+    edit = kata.garment_edit(loaded, "strip", {"patch": {"panels": {"strip": {"bend_scale": 0.1}}}})
+    assert edit.part("strip").positions[-1, 2] < first.part("strip").positions[-1, 2]
+    restored = kata.garment_edit(edit, "strip", {"patch": {"panels": {"strip": {"bend_scale": 2}}}})
+    np.testing.assert_array_equal(restored.part("strip").positions, first.part("strip").positions)
+    with pytest.raises(ValueError, match="bend_scale"):
+        kata.garment_edit(first, "strip", {"patch": {"panels": {"strip": {"bend_scale": -1}}}})

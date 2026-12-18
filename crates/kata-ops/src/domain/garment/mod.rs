@@ -30,7 +30,7 @@ pub const DRAPE: OpSpec = op(
         param(
             "pattern",
             "{panels: {ID: {rest: [width,height] or XY grid or {outline:[[x,y],...]}, rows: XYZ placement grid, resolution: [rows,columns], pins: \
-             [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric, shape_rest, pleat, pulls}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance, machine}}, \
+             [[u,v]], uv: [u0,v0,u1,v1], guide, grain, fabric, bend_scale, shape_rest, pleat, pulls}}, fabrics, interfaces: {ID: {edges: [{panel,edge,range}], gather, allowance, machine}}, \
              seams: {ID: [interface,interface]}, pins: [interface], folds: {ID: {panel,line: \
              [[u,v],...],width,depth,angle,skew,taper,post}}, solve, contacts as surface_settle, body, region, blend, \
              material, thickness, layer as surface_panels}. Grids sample independently at resolution (default rows \
@@ -45,13 +45,13 @@ pub const DRAPE: OpSpec = op(
              Panel UV runs [0,1] left to right and top to bottom regardless of texture. Fold width is UV radius, skew \
              (-1,1) broadens the positive side of the directed line, signed depth before and post after solve, taper \
              fades each end over 0..0.5 of line length, angle biases signed material tangent turn. fabric is a key in fabrics or a record \
-             {warp,weft,shear,bend:[warp,weft],density,friction,thickness}. grain rotates warp from material +Y. \
+             {warp,weft,shear,bend:[warp,weft],density,friction,thickness}. grain rotates warp from material +Y. Panel fabric replaces solve material settings. bend_scale (>=0, default 1) multiplies both resolved bend coefficients. \
              shape_rest: [top,bottom] blends squared rest edge lengths from flat (0) to placed (1). \
              Panel pleat: {kind (knife, box, accordion, gather, ruffle), count, spacing (return layer gap, defaults to fabric thickness), \
              heading (ruffle transition length in m), stitch (sewn length down from top), reverse, memory (0..1), intervals (optional interval counts per repeat), press (signed dihedral spring coefficient in N m per radian, default 0), release: [start,end] (m down a pressed crease to fade its angle during relaxation)}. Cut extra row length, specify intervals or divide them evenly. \
              Fabric thickness adds contact radii, independent of mesh thickness. solve: {backend (auto, cpu or gpu), steps (0 for \
              placement), iterations, dt, damping (velocity retained), gravity, density, stretch, shear, bend, guide \
-             (placement spring), relaxation, contact (offset stiffness), stitch (tack stiffness), smooth (post passes on simulated displacement), \
+             (placement spring, overridden by panel guide), relaxation, contact (offset stiffness), stitch (tack stiffness), smooth (post passes on simulated displacement), \
              search (DAT proximity), self_gap (null disables self contact)}. Start separated, inspect residuals after \
              post and lining. body binds skin, contacts select frozen obstacles. Use layer_bind with seam to attach trim.",
         )

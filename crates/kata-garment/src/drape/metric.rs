@@ -54,10 +54,12 @@ impl<'a> Metrics<'a> {
         Vec3::from(self.mesh.positions[i]).distance(self.mesh.positions[j].into())
     }
 
-    pub(super) fn worst(&self, id: &Id) -> Option<EdgeStrain> {
+    pub(super) fn edges(&self, id: &Id) -> (Option<EdgeStrain>, [f64; 2]) {
         let a = self.a;
         let cut = &self.draft.panels[id];
-        self.mesh.regions[id.as_str()]
+        let mut seen = std::collections::HashSet::new();
+        let mut strains = Vec::new();
+        let worst = self.mesh.regions[id.as_str()]
             .iter()
             .flat_map(|&k| {
                 let [i, j, l] = self.mesh.indices[k as usize].map(|v| v as usize);
@@ -78,7 +80,17 @@ impl<'a> Metrics<'a> {
                     elastic: actual_m / rest_m - 1.,
                 })
             })
-            .max_by(|a, b| a.elastic.abs().total_cmp(&b.elastic.abs()))
+            .inspect(|edge| {
+                let [a, b] = edge.ends;
+                if seen.insert(edge_key(a, b)) {
+                    strains.push(f64::from(edge.elastic));
+                }
+            })
+            .max_by(|a, b| a.elastic.abs().total_cmp(&b.elastic.abs()));
+        (
+            worst,
+            [5., 95.].map(|p| kata_model::interpolated_percentile(&strains, p)),
+        )
     }
 
     pub(super) fn stack(&self, id: &Id, thickness: f32) -> Option<Stack> {
