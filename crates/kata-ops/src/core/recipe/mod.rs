@@ -13,7 +13,7 @@ pub mod stations;
 
 use std::sync::Arc;
 
-use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Source, Step};
+use kata_model::{Attachment, Mesh, OpSpec, PartTree, SemanticPath, Step};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -67,19 +67,14 @@ pub fn generated(
     insert_part(tree, path, mesh)
 }
 
-/// Starts the recipe over with this step, and the steps nested under `params.on` as old files keep them.
+/// Starts the recipe over with this step.
 pub fn stamp(mesh: &mut Mesh, op: &str, params: Value) {
-    mesh.recipe = kata_model::recipe::flatten(&Source { op: op.into(), params });
+    mesh.recipe = vec![Arc::new(Step::new(op, params))];
 }
 
 /// Adds a step over the part's earlier ones.
 pub fn append(mesh: &mut Mesh, op: &str, params: Value) {
-    let step = if mesh.recipe.is_empty() {
-        Step::new(op, params)
-    } else {
-        Step::linked(op, params)
-    };
-    mesh.recipe.push(Arc::new(step));
+    mesh.recipe.push(Arc::new(Step::new(op, params)));
 }
 
 pub fn mark_edited(mesh: &mut Mesh) {
@@ -106,7 +101,7 @@ pub fn invalidate(old: &Mesh, mesh: &mut Mesh) {
     let changed: Vec<_> = owned.iter().filter(|(_, same)| !same).map(|(name, _)| *name).collect();
     if changed.is_empty()
         || mesh.recipe != old.recipe
-        || old.top().is_none_or(|step| step.op == AGENT && step.is_legacy())
+        || old.top().is_none_or(|step| step.op == AGENT && step.output.is_none())
     {
         return;
     }

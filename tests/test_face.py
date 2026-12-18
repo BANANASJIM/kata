@@ -221,16 +221,9 @@ def test_a_bare_head_lists_the_expressions_and_irises_it_lacks() -> None:
     assert report["missing_irises"] == ["eye.L.iris", "eye.R.iris"]
 
 
-def test_a_rig_saved_with_the_old_drawing_settings_still_reads(base: kata.Character) -> None:
-    old = {
-        "occlusion": 0.001,
-        "framing": ["eye.L", "eye.R"],
-        "markers": {"render": [0, 170, 60, 255], "reference": [220, 40, 40, 255], "size": 3},
-        "sheet": {"rows": ["neutral"], "views": [[0, 0]], "size": [320, 320]},
-    }
-    assert kata.face_measure(base, rig=RIG | old) == kata.face_measure(base, rig=RIG)
-    with pytest.raises(kata.KataError, match="unknown field `sheets`"):
-        kata.face_measure(base, rig=RIG | {"sheets": {}})
+def test_a_rig_with_an_unknown_setting_names_it(base: kata.Character) -> None:
+    with pytest.raises(kata.KataError, match="unknown field `occlusion`"):
+        kata.face_measure(base, rig=RIG | {"occlusion": 0.001})
 
 
 def test_cli_edits_and_measures_the_face(

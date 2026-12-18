@@ -116,13 +116,10 @@ fn coupled(tree: &PartTree, edited: &PartTree, paths: &[SemanticPath], request: 
 
 #[must_use]
 pub fn recover(step: &Step) -> String {
-    let why = step.stash["blocked"].as_str().map_or_else(
-        || "the legacy record lacks complete inputs (only counts for displacements)".to_owned(),
-        |scope| format!("a single-part recipe cannot update {scope}"),
-    );
+    let scope = step.stash["blocked"].as_str().unwrap_or_default();
     let state = retention(step);
     format!(
-        "deform {state}: {why}. Run kata.deform(original, **inputs) on the pre-deform character with the original field, controls and any displacement arrays."
+        "deform {state}: a single-part recipe cannot update {scope}. Run kata.deform(original, **inputs) on the pre-deform character with the original field, controls and any displacement arrays."
     )
 }
 

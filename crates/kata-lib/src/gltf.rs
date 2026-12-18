@@ -19,7 +19,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry, within,
+    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1329,9 +1329,7 @@ struct Stored<'a> {
 impl Stored<'_> {
     fn apply(&self, part: &mut Mesh, path: &SemanticPath, kata: &KataExtras, report: &mut Report) -> Result<(), Error> {
         part.layer = kata.layer;
-        part.smooth_grazing = kata
-            .smooth_grazing
-            .or_else(|| implied_smooth_grazing(kata).then_some(true));
+        part.smooth_grazing = kata.smooth_grazing;
         part.regions.clone_from(&kata.regions);
         part.landmarks.clone_from(&kata.landmarks);
         part.polygon_sizes.clone_from(&kata.polygon_sizes);
@@ -1374,14 +1372,6 @@ impl Stored<'_> {
         }
         Ok(part)
     }
-}
-
-/// Before schema 2 the renderer took the setting from these names, so the file could not state it.
-fn implied_smooth_grazing(kata: &KataExtras) -> bool {
-    kata.schema < 2
-        && ["head.face", "head.scalp"]
-            .iter()
-            .any(|root| within(kata.path.as_str(), root))
 }
 
 fn apply_attributes(
@@ -1454,20 +1444,17 @@ pub fn vertex_attribute(name: &str, attribute: &Attribute) -> bool {
 type Keep<'a> = dyn FnMut(&mut Out, &Mesh) -> Result<usize, Error> + 'a;
 
 fn node_extras(path: &SemanticPath, mesh: &Mesh, out: &mut Out, keep: &mut Keep<'_>) -> Result<Value, Error> {
-    let (source, recipe) = match recipe::nest(&mesh.recipe) {
-        Some(source) => (Some(source), None),
-        None if mesh.recipe.is_empty() => (None, None),
-        None => {
-            let steps = mesh
-                .recipe
+    let recipe = if mesh.recipe.is_empty() {
+        None
+    } else {
+        Some(
+            mesh.recipe
                 .iter()
                 .map(|step| Ok(step.file(step.output.as_deref().map(|kept| keep(out, kept)).transpose()?)))
-                .collect::<Result<_, Error>>()?;
-            (None, Some(steps))
-        }
+                .collect::<Result<_, Error>>()?,
+        )
     };
     let mut kata = kata_extras_of(path, mesh, out);
-    kata.source = source;
     kata.recipe = recipe;
     Ok(serde_json::to_value(Extras { kata: Some(kata) })?)
 }

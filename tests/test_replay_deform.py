@@ -83,7 +83,7 @@ def test_coupled_displacements_keep_one_array_per_part_and_repeat_together(tmp_p
         np.testing.assert_array_equal(loaded.part(path).positions, repeated.part(path).positions)
 
 
-def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -> None:
+def test_coupled_deforms_name_the_step_and_recovery(tmp_path: Path) -> None:
     base = sheet()
     both = base.with_part("lining", base.part("sheet"))
     moved = kata.deform(both, lift(0.001) | {"parts": None})
@@ -107,13 +107,27 @@ def test_coupled_and_legacy_deforms_name_the_step_and_recovery(tmp_path: Path) -
     np.testing.assert_array_equal(kept.part("sheet").positions, moved.part("sheet").positions)
     with pytest.raises(kata.KataError, match="multiple parts"):
         kata.revise(loaded, "sheet", DEFORM, {"field": lift(0.002)})
-    legacy = {"op": "deform", "params": {"displacements": {"sheet": 9}}}
-    old = base.with_part("sheet", base.part("sheet").replace(recipe=legacy))
-    [row] = kata.recipe(old, "sheet")["steps"]
+
+
+def test_a_deform_of_an_earlier_version_keeps_its_result_and_says_why(tmp_path: Path) -> None:
+    moved = kata.deform(sheet(), lift(0.002)).value
+    file = tmp_path / "old.glb"
+    moved.save(file)
+    file.write_bytes(file.read_bytes().replace(b'"version":3', b'"version":2'))
+    old = kata.load(file)[0]
+    row = kata.recipe(old, "sheet")["steps"][1]
+    assert row["op"] == "deform@2"
     assert not row["replayable"]
-    assert "only counts" in row["blocked"]
-    with pytest.raises(kata.KataError, match=r"deform#0.*kata\.deform"):
-        kata.revise(old, "sheet", "deform#0")
+    assert "An earlier version of this op recorded it" in row["blocked"]
+    assert "cannot be revised at or before this step" in row["blocked"]
+    np.testing.assert_array_equal(old.part("sheet").positions, moved.part("sheet").positions)
+    assert kata.render(old, size=[32, 32]).channels
+    assert kata.export(old, "gltf")[0]
+    p = old.part("sheet")
+    nudged = old.with_part("sheet", p.replace(positions=p.positions + np.array([0, 0, 0.001])))
+    assert [row["op"] for row in kata.recipe(nudged, "sheet")["steps"]][-1] == "edit@1"
+    with pytest.raises(kata.KataError, match=r"deform#1.*call the op again"):
+        kata.revise(old, "sheet", DEFORM, {})
 
 
 def test_deform_reads_another_parts_landmark_after_reload(tmp_path: Path) -> None:

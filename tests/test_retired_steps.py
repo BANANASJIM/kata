@@ -34,7 +34,7 @@ def load_retired_deform(file: Path) -> kata.Character:
 def saved(op: str, file: Path) -> None:
     """Retired step under a deform, with a second part bound to the skin."""
     character = triangle(SKIN)
-    skin = character.part(SKIN).replace(recipe={"op": op, "params": {"width": 0.5}})
+    skin = character.part(SKIN).replace(recipe=[{"op": op, "params": {"width": 0.5}}])
     character = character.with_part(SKIN, skin).with_part("mark", skin.replace(recipe=None))
     character = kata.layer_bind(character, "mark", {"driver": SKIN}).value
     kata.deform(character, displacements={SKIN: [[0, 0, 0.25]] * 3}).value.save(file)

@@ -112,7 +112,8 @@ def fit(c: kata.Character, path: str, frame: Frame, targets: dict[str, float]) -
         y *= factors.get("topR" if y >= 0 else "lowest", 1.0)
         return list(frame.origin + np.array([x, y, z]) * frame.unit)
 
-    source = c.part(path).recipe
+    steps = c.part(path).recipe
+    source = steps[-1] if steps else None
     if not source or source["op"] != "hair_layout":
         msg = "Fit an editable hair_layout before baking"
         raise ValueError(msg)

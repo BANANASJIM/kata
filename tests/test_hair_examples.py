@@ -62,8 +62,7 @@ def test_draw_and_replay_on_mapped_bases(tmp_path: Path) -> None:
         edit = {"id": "fringe.cross", "delta": {"tip": [0.001, 0, 0]}}
         new = kata.hair_edit(loaded, PATH, {"edits": [edit]})
         assert new.receipt["rebuilt"] == ["fringe.cross"]
-        src = new.part(PATH).recipe
-        assert src
+        src = new.part(PATH).recipe[-1]
         replay = kata.hair_layout(new, PATH, src["params"]["style"])
         assert not kata.diff(new, replay).changed
 

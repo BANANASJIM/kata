@@ -15,7 +15,7 @@ pub struct Step {
     pub order: Option<u64>,
     /// A group keeps only the membership needed to recognize a returning part.
     pub departed: BTreeMap<SemanticPath, Value>,
-    /// The name the step answers to; legacy steps have none and answer to `op#index`.
+    /// The name the step answers to; without one it answers to `op#index`.
     pub id: Option<String>,
     pub op: String,
     pub version: u32,
@@ -27,8 +27,6 @@ pub struct Step {
     /// The part as this step left it, kept when the step cannot run again or is frozen.
     pub output: Option<Arc<Mesh>>,
     pub freeze: Freeze,
-    /// Where a legacy `on` link sat among the parameters.
-    pub link: Option<usize>,
     /// The part as this step found it, kept in memory only.
     pub before: Option<Arc<Mesh>>,
 }
@@ -46,7 +44,7 @@ impl PartialEq for Step {
                     &other.reads,
                     &other.stash,
                 )
-            && (self.output.as_deref(), &self.freeze, self.link) == (other.output.as_deref(), &other.freeze, other.link)
+            && (self.output.as_deref(), &self.freeze) == (other.output.as_deref(), &other.freeze)
     }
 }
 
@@ -72,7 +70,7 @@ impl Freeze {
     }
 }
 
-/// The op and parameters of a step as old files nest them, each one's predecessor under `params.on`.
+/// A recipe as files before the step list kept it: each step's predecessor nested under `params.on`. Read only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -129,25 +127,11 @@ impl Step {
             stash: Value::Null,
             output: None,
             freeze: Freeze::default(),
-            link: None,
             before: None,
         }
     }
 
-    /// What old files could hold: an op and its parameters, nothing kept beside them.
-    #[must_use]
-    pub fn is_legacy(&self) -> bool {
-        self.departed.is_empty()
-            && self.order.is_none()
-            && self.id.is_none()
-            && self.version == 1
-            && self.reads.is_empty()
-            && self.stash.is_null()
-            && self.output.is_none()
-            && self.freeze.is_off()
-    }
-
-    /// The step's name: its id, or `op#index` for a legacy step.
+    /// The step's name: its id, or `op#index`.
     #[must_use]
     pub fn name(&self, index: usize) -> String {
         self.id.clone().unwrap_or_else(|| format!("{}#{index}", self.op))
@@ -169,15 +153,6 @@ impl Step {
         }
     }
 
-    /// A step appended the way old ops did, its predecessor nested last among the parameters.
-    #[must_use]
-    pub fn linked(op: &str, params: Value) -> Self {
-        Self {
-            link: Some(usize::MAX),
-            ..Self::new(op, params)
-        }
-    }
-
     #[must_use]
     pub fn from_file(file: StepFile, output: Option<Arc<Mesh>>) -> Self {
         Self {
@@ -191,7 +166,6 @@ impl Step {
             stash: file.stash,
             output,
             freeze: file.freeze,
-            link: None,
             before: None,
         }
     }
@@ -203,85 +177,49 @@ pub fn flatten(source: &Source) -> Recipe {
     let mut steps = Vec::new();
     let mut next = Some(source.clone());
     while let Some(Source { op, mut params }) = next.take() {
-        let mut step = Step::new(&op, Value::Null);
         if let Value::Object(map) = &mut params
-            && let Some(index) = map.keys().position(|key| key == LINK)
-            && let Ok(inner) = Source::deserialize(&map[LINK])
+            && let Some(inner) = map.get(LINK).and_then(|inner| Source::deserialize(inner).ok())
         {
             map.shift_remove(LINK);
-            step.link = Some(index);
             next = Some(inner);
         }
-        step.params = params;
-        steps.push(Arc::new(step));
+        steps.push(Arc::new(Step::new(&op, params)));
     }
     steps.reverse();
     steps
 }
 
-/// The nested source of steps that old files can hold, or None when some step needs the newer form.
-#[must_use]
-pub fn nest(steps: &[Arc<Step>]) -> Option<Source> {
-    let mut nested: Option<Source> = None;
-    for step in steps {
-        if !step.is_legacy() || step.link.is_some() != nested.is_some() {
-            return None;
-        }
-        let mut params = step.params.clone();
-        if let (Some(index), Some(inner)) = (step.link, nested.take()) {
-            let Value::Object(map) = &mut params else { return None };
-            let inner = serde_json::to_value(inner).expect("sources serialize");
-            map.shift_insert(index.min(map.len()), LINK.to_owned(), inner);
-        }
-        nested = Some(Source {
-            op: step.op.clone(),
-            params,
-        });
-    }
-    nested
-}
-
-/// The steps as JSON for a reader: legacy ones nested as old files hold them, otherwise a list.
+/// The steps as JSON for a reader. A kept output shows as `true`.
 #[must_use]
 pub fn describe(steps: &[Arc<Step>]) -> Value {
-    if steps.is_empty() {
-        return Value::Null;
-    }
-    nest(steps).map_or_else(
-        || {
-            steps
-                .iter()
-                .map(|step| {
-                    let mut file = serde_json::to_value(step.file(None)).expect("steps serialize");
-                    if step.output.is_some() {
-                        file["output"] = Value::Bool(true);
-                    }
-                    file
-                })
-                .collect()
-        },
-        |source| serde_json::to_value(source).expect("sources serialize"),
-    )
+    steps
+        .iter()
+        .map(|step| {
+            let mut file = serde_json::to_value(step.file(None)).expect("steps serialize");
+            if step.output.is_some() {
+                file["output"] = Value::Bool(true);
+            }
+            file
+        })
+        .collect()
 }
 
 /// Steps from the JSON `describe` gives; an `output` flag cannot carry its mesh and is dropped.
 pub fn parse(value: &Value) -> Result<Recipe, serde_json::Error> {
-    match value {
-        Value::Null => Ok(Vec::new()),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| {
-                let mut item = item.clone();
-                if let Value::Object(map) = &mut item
-                    && map.get("output").is_some_and(Value::is_boolean)
-                {
-                    map.remove("output");
-                }
-                Ok(Arc::new(Step::from_file(StepFile::deserialize(item)?, None)))
-            })
-            .collect(),
-        other => Ok(flatten(&Source::deserialize(other)?)),
+    if value.is_null() {
+        return Ok(Vec::new());
     }
+    Vec::<Value>::deserialize(value)?
+        .into_iter()
+        .map(|mut item| {
+            if let Value::Object(map) = &mut item
+                && map.get("output").is_some_and(Value::is_boolean)
+            {
+                map.remove("output");
+            }
+            Ok(Arc::new(Step::from_file(StepFile::deserialize(item)?, None)))
+        })
+        .collect()
 }
 
 impl Mesh {

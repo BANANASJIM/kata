@@ -392,11 +392,11 @@ def design(c: kata.Character, *, rose: bool) -> kata.Edit:
 
 def longer(bob: kata.Character, waves: kata.Character) -> kata.Edit:
     """Try the other design's sweep and back on the same head. The frozen fringe stays put."""
-    source = waves.part(PATH).recipe
-    if source is None:
+    steps = waves.part(PATH).recipe
+    if not steps:
         message = "Use the editable waves before baking"
         raise ValueError(message)
-    locks = source["params"]["style"]["locks"]
+    locks = steps[-1]["params"]["style"]["locks"]
     proposal = {k: v for k, v in locks.items() if k == "sweep" or k.startswith(("fall.", "silk."))}
     return kata.hair_edit(bob, PATH, {"relayout": {"locks": proposal}})
 

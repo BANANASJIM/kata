@@ -87,9 +87,7 @@ def test_paint_and_layer_sources_survive_reshaping() -> None:
     )
     assert unchanged(kata.diff(tuned, kata.layer_bind(tuned, "mark")))
     assert tuned.images == edit.images
-    layer = tuned.part("mark").recipe
-    assert layer is not None
-    assert layer["params"]["paint"]["strokes"][0]["name"] == "dot"
+    assert tuned.part("mark").recipe[-1]["params"]["paint"]["strokes"][0]["name"] == "dot"
     np.testing.assert_allclose(tuned.part("mark").positions, tuned.part(SKIN).positions, atol=1e-7)
 
 

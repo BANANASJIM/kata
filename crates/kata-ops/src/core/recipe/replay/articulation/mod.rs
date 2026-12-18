@@ -27,17 +27,9 @@ pub fn solve(params: &Value, previous: &Value) -> Result<Value, Error> {
 }
 
 fn turn(solution: &Value, name: &str) -> Result<DQuat, Error> {
-    if let Some(v) = solution["rotations"].get(name) {
-        return Ok(DQuat::from_array(typed("turn", v)?));
-    }
-    // Poses saved before rotation was stored separately from stretch.
-    if let Some(v) = solution["matrices"].get(name) {
-        let m = kata_kernel::matrix(&typed("matrix", v)?).as_dmat4();
-        return Ok(DQuat::from_mat3(&kata_kernel::field::polar_rotation(
-            glam::DMat3::from_mat4(m),
-        )));
-    }
-    Ok(DQuat::IDENTITY)
+    solution["rotations"]
+        .get(name)
+        .map_or(Ok(DQuat::IDENTITY), |v| Ok(DQuat::from_array(typed("turn", v)?)))
 }
 
 pub fn current(tree: &PartTree) -> Result<Joints, Error> {

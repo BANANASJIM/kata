@@ -39,7 +39,7 @@ def test_annotate_names_parts_and_joints_in_the_standard_and_says_how_it_knows()
     assert {item["status"] for item in report["joints"]} == {"inferred", "missing"}
     assert all(set(item) >= {"name", "status", "confidence", "evidence"} for item in report["landmarks"])
     assert report["facing"]["turned"] is False
-    assert annotated.part("body.skin").recipe == {"op": "annotate", "params": {"from": "body", "source": "generic"}}
+    assert annotated.part("body.skin").recipe == [{"op": "annotate", "params": {"from": "body", "source": "generic"}}]
 
 
 def test_semantics_survive_an_edit_and_a_save(tmp_path: Path) -> None:

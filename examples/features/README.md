@@ -14,7 +14,7 @@ styled, receipt = kata.feature_recipe(base, recipe)
 print(receipt["steps"])
 
 # Change a single pupil parameter on the result, even after native GLB reload.
-iris = styled.part("eye.iris").recipe["params"]["paint"]
+iris = styled.part("eye.iris").recipe[-1]["params"]["paint"]
 iris["irises"][0]["power"] = 1
 diamond = kata.feature_recipe(styled, {"paint": {"eye.iris": iris}})
 print(diamond.receipt.diff)

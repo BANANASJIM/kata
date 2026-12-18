@@ -71,7 +71,6 @@ def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(
     pattern = joined()
     edit = kata.surface_panels(c, "vest", pattern)
     vest = edit.part("vest")
-    assert vest.recipe is not None
     assert vest.uvs is not None
     assert vest.layer == 1
     assert edit.receipt["charts"]["b"] == {"start": 6, "rows": 3, "columns": 2}
@@ -81,7 +80,7 @@ def test_seam_survives_transfer_and_anchors_hold_it_on_the_body(
     assert vest.uvs[1, 0] == 1
     assert vest.uvs[6, 0] == 0
     np.testing.assert_allclose(vest.positions[[1, 6]], [[0.05, 1.6, 0.01]] * 2)
-    assert unchanged(kata.diff(edit, kata.surface_panels(c, "vest", vest.recipe["params"]["pattern"])))
+    assert unchanged(kata.diff(edit, kata.surface_panels(c, "vest", vest.recipe[-1]["params"]["pattern"])))
     (tmp_path / "pattern").write_text(json.dumps(pattern))
     dest = tmp_path / "vest.glb"
     cli_json("surface", "panels", sample_glb, dest, "--path=vest", f"--pattern={tmp_path}/pattern")

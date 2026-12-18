@@ -153,7 +153,7 @@ impl Stages {
         Self::split(tree, start, &BTreeSet::new(), &mut Replayed::scratch())
     }
     /// Editing a layer may need to run older steps to recover its input
-    /// after loading. Their upgrades and warnings belong in the receipt.
+    /// after loading. Their warnings belong in the receipt.
     pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
         let mut earlier = Replayed::scratch();
         let result = Self::split(tree, start, &BTreeSet::new(), &mut earlier)?;

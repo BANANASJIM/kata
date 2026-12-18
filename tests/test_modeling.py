@@ -85,19 +85,20 @@ def test_panel_skin_and_writable_provenance(tmp_path: Path) -> None:
     part = first.part("dress")
     check_strip(part, 4, 2)
     assert part.layer == 2
-    assert part.recipe is not None
-    assert part.recipe["params"]["pattern"]["region"] == "panel"
+    assert part.recipe[-1]["params"]["pattern"]["region"] == "panel"
     assert part.joints is not None
     assert part.weights is not None
     assert part.attributes["_DROPPED_WEIGHT"].sum() == 0
-    assert part.replace(recipe=None).recipe is None
+    assert part.replace(recipe=None).recipe == []
 
     assert unchanged(kata.diff(first, first.with_part("dress", part)))
     edited = first.with_part("dress", part.replace(layer=-2))
     assert kata.diff(first, edited).changed == ["dress/layer"]
     assert edited.part("dress").recipe == part.recipe
-    custom = {"op": "tailor", "params": {"fold": 2}}
+    custom = [{"op": "tailor", "params": {"fold": 2}}]
     assert first.with_part("dress", part.replace(recipe=custom)).part("dress").recipe == custom
+    with pytest.raises(kata.KataError, match="sequence"):
+        part.replace(recipe=custom[0])  # type: ignore[arg-type]
     for name, character in [("first", first), ("second", second)]:
         kata.hair_cards(character, "hair.new", GROUP).save(tmp_path / f"{name}.glb")
     assert (tmp_path / "first.glb").read_bytes() == (tmp_path / "second.glb").read_bytes()
@@ -233,12 +234,11 @@ def test_joint_blend_across_a_span_and_writable_samples() -> None:
     params = {**PANEL, "blend": blend}
     result = kata.surface_panels(ch, "panel", params)
     part = result.part("panel")
-    assert part.recipe is not None
     assert part.weights is not None
     assert part.joints is not None
     np.testing.assert_array_equal(part.joints[:, 0], [2, 2, 0, 1])
     np.testing.assert_allclose(part.weights[:, 0], [1, 1, 0.5, 0.75])
-    resolved = part.recipe["params"]["pattern"]
+    resolved = part.recipe[-1]["params"]["pattern"]
     assert unchanged(kata.diff(result, kata.surface_panels(ch, "panel", resolved)))
     resolved["blend"]["amount"] = [1, 0, 1, 0]
     sample_part = kata.surface_panels(ch, "panel", resolved).part("panel")
@@ -267,15 +267,14 @@ def test_building_blocks_and_provenance() -> None:
     assert new.skeleton is not None
     assert new.skeleton.parents.tolist()[-2:] == [2, 3]
     original = new.part("locks")
-    assert original.recipe is not None
-    guide = original.recipe["params"]["group"]["guides"]["s"]
+    guide = original.recipe[-1]["params"]["group"]["guides"]["s"]
     defaults = kata.spec("hair_cards")["input_schema"]["properties"]["group"]["defaults"]["guides"]["*"]
     assert defaults.items() <= guide.items()
-    agent = {"op": "agent", "params": {}}
+    agent = [{"op": "agent", "params": {}}]
     moved = original.replace(positions=original.positions + 1).recipe
     assert [(step["op"], step.get("id")) for step in moved] == [("hair_cards", None), ("edit", "edit#1")]
     assert new.with_part("copy", original).part("copy").recipe == agent
-    assert original.recipe["op"] == "hair_cards"
+    assert original.recipe[-1]["op"] == "hair_cards"
 
 
 def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable[..., Any]) -> None:
@@ -288,7 +287,7 @@ def test_primitive_commands(sample_glb: Path, tmp_path: Path, cli_json: Callable
     rows = [[[0, y, 0], [1, y, 0]] for y in [1, 0]]
     strip = cli_json("surface", "strip", *inputs(rows=rows, v=[0, 1]))
     assert strip["indices"] == [[0, 2, 1], [1, 2, 3]]
-    assert strip["recipe"]["op"] == "strip"
+    assert strip["recipe"][-1]["op"] == "strip"
     flags = inputs(joints=[[2, 1, 2, 0]], weights=[[0.25, 0.25, 0.5, 0]])
     assert cli_json("skin", "blend", *flags, "--limit=1")[0]["dropped"] == 0.25
     dest = tmp_path / "joints.glb"
@@ -309,6 +308,6 @@ def test_sources_survive_appearance_edits_and_geometry_edits_record_why() -> Non
     for path, op in [("hair.new", "hair_cards"), ("dress", "surface_panels")]:
         part = character.part(path)
         for edit in ({"material": "m"}, {"material": "m", "recipe": part.recipe}, {"layer": 3}):
-            assert (swap(character, path, **edit).part(path).recipe or {}).get("op") == op
+            assert swap(character, path, **edit).part(path).recipe[-1]["op"] == op
         moved = swap(character, path, positions=part.positions + 1).part(path).recipe
         assert [step["op"] for step in moved] == [op, "edit"]

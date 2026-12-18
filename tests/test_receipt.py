@@ -87,14 +87,11 @@ def test_an_edit_names_the_earlier_steps_it_had_to_run_again(tmp_path: Path) -> 
     for number, (character, op, args) in enumerate(edits):
         file = tmp_path / f"{number}.glb"
         character.save(file)
-        file.write_bytes(file.read_bytes().replace(b'"version":3', b'"version":2'))
         old = kata.load(file)[0]
-        assert kata.recipe(old, "skin")["steps"][1]["op"] == "deform@2"
         where = {} if op == "deform" else {"path": "skin"}
         receipt = getattr(kata, op)(old, **where, **args).receipt
         assert receipt["replay"]["notes"]["skin:deform#1"]["folds"]["inverted"] == 1
         assert receipt["scope"]["rebuilt"].count("skin:deform#1") == 1
-        assert "ran on newer op versions: skin:deform#1" in receipt.warnings
         assert any(note.startswith("skin:deform#1: 1 inverted") for note in receipt.warnings)
 
 

@@ -41,9 +41,7 @@ def test_liner_compiles_skin_morphs_and_responses_then_rebinds_after_shape_edits
     assert not kata.diff(loaded, ch).changed
     for edit in [loaded, kata.deform(loaded, controls={"eye_size": 0.1})]:
         assert edit.part(INK).material == "ink"
-        source = edit.part(INK).recipe
-        assert source is not None
-        assert source["op"] == "layer_bind"
+        assert edit.part(INK).recipe[-1]["op"] == "layer_bind"
         assert not kata.diff(edit, kata.layer_bind(edit, INK)).changed
         for weight in (0, 0.5, 1):
             pose = kata.pose(edit, {"name": "mix", "expressions": {"eye.blink": weight, "spark": 0.5}})
@@ -55,9 +53,7 @@ def test_surface_binding_follows_the_driver_and_detects_cycles() -> None:
     glint = kata.Part([[0.1, 0.1, 0.1], [0.4, 0.1, 0.1], [0.1, 0.4, 0.1]], [[0, 1, 2]])
     ch = triangle(DRIVER).with_part("glint", glint)
     bound = kata.layer_bind(ch, "glint", {"driver": DRIVER})
-    source = bound.part("glint").recipe
-    assert source is not None
-    assert len(source["params"]["layer"]["anchors"]) == 3
+    assert len(bound.part("glint").recipe[-1]["params"]["layer"]["anchors"]) == 3
     edit = kata.deform(bound, displacements={DRIVER: [[0, 0, 0.01]] * 3})
     np.testing.assert_allclose(edit.part("glint").positions, ch.part("glint").positions + np.array([0, 0, 0.01]))
     with pytest.raises(kata.KataError, match="cycle"):

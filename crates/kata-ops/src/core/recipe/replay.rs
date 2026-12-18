@@ -99,9 +99,8 @@ pub enum RowIds {
 #[derive(Clone, Copy)]
 pub struct Replay {
     pub op: &'static str,
+    /// Steps recorded at another version keep their saved output and do not run.
     pub version: u32,
-    /// The earliest recorded version this op still runs. Older steps keep their saved output.
-    pub oldest: u32,
     pub run: Run,
     /// Compute geometry while postponing expensive measurements.
     pub(crate) unmeasured: Option<Run>,
@@ -144,7 +143,6 @@ impl Replay {
         Self {
             op,
             version: 1,
-            oldest: 1,
             run,
             unmeasured: None,
             apply: None,
@@ -334,8 +332,6 @@ pub struct Replayed {
     pub rebuilt: Vec<String>,
     /// Steps that passed their kept output on instead, because they are frozen or cannot run.
     pub kept: Vec<String>,
-    /// Steps whose op moved to a newer major version since they were recorded.
-    pub upgraded: Vec<String>,
     /// Per step, what it reported, such as an edit layer's applied, transported and orphaned points or where a
     /// sculpt stack could not carry morphs.
     pub notes: BTreeMap<String, Value>,
@@ -372,7 +368,6 @@ impl Replayed {
         for (list, more) in [
             (&mut self.rebuilt, earlier.rebuilt),
             (&mut self.kept, earlier.kept),
-            (&mut self.upgraded, earlier.upgraded),
             (&mut self.warnings, earlier.warnings),
             (&mut self.losses, earlier.losses),
         ] {
@@ -410,11 +405,6 @@ impl Replayed {
             receipt
                 .warnings
                 .push(format!("{frozen} ({state}) hides {}", hidden.join(", ")));
-        }
-        if !self.upgraded.is_empty() {
-            receipt
-                .warnings
-                .push(format!("ran on newer op versions: {}", self.upgraded.join(", ")));
         }
         self.report_constraints(receipt);
         receipt.extras.insert("constraints".into(), json!(self.constraints));
@@ -632,10 +622,6 @@ fn run(
                 output.as_ref().clone()
             }
             (_, Some(replay)) => {
-                if step.version < replay.version {
-                    report.upgraded.push(name.clone());
-                    step.version = replay.version;
-                }
                 // The first snapshot restores state that mesh rewind does not cover.
                 if let Some(capture) = replay.recapture
                     && !step.stash.is_null()

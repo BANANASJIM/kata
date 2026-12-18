@@ -127,7 +127,7 @@ def test_a_name_the_step_does_not_take_is_refused(*, dry_run: bool | str) -> Non
 def test_a_saved_step_with_an_unknown_name_stays_editable(tmp_path: Path) -> None:
     ch = kata.layer_bind(face(), INK, liner(3)).value
     params = kata.recipe(ch, INK)["steps"][0]["params"] | {"nonsense": 1}
-    stray = ch.part(INK).replace(recipe={"op": "layer_bind", "params": params})
+    stray = ch.part(INK).replace(recipe=[{"op": "layer_bind", "params": params}])
     ch.with_part(INK, stray).save(tmp_path / "stray.glb")
     loaded, _ = kata.load(tmp_path / "stray.glb")
     fewer = kata.revise(loaded, INK, "layer_bind#0", {"layer": {"rows": liner(2)["rows"]}, "nonsense": None})
