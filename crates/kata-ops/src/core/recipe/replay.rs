@@ -839,7 +839,8 @@ fn keep_output(step: &mut Step, mesh: &Mesh, keeps: Option<bool>) {
             step.sample.clone_from(&step.output);
         }
     }
-    if step.output.is_some() {
+    // A layer binding keeps what it made: run again, it starts from that rather than from the finished part.
+    if step.output.is_some() || step.op == super::LAYER_BIND {
         step.output = Some(Arc::new(mesh.bare()));
     }
 }

@@ -762,3 +762,85 @@ def test_freezing_a_step_after_a_connection_holds_what_it_showed(tmp_path: Path)
     moved = lift(held, "a", 5)
     assert columns(moved.part("b")) == shown
     checked(moved, tmp_path)
+
+
+@pytest.mark.parametrize("side", ["follower", "support"])
+def test_the_edit_that_connects_a_part_runs_none_of_its_waiting_code(side: str, tmp_path: Path) -> None:
+    seen: list[float] = []
+
+    def paint(part: kata.Part | None, _reads: Mapping[str, kata.Part], params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        seen.append(height(part))
+        return part.replace(uvs=[[params["u"] / 1000, 0.2]] * 3)
+
+    name = f"connect-{side}"
+    ch = kata.freeform(kata.freeform(kata.Character(), "b", plate(20)).value, "other", plate(5)).value
+    ch = lift(ch, "b", 3)
+    source = {"name": name, "version": 1, "writes": ["uvs"], "params": {"u": 20}}
+    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.02, 0.2]] * 3), step="paint", source=source).value
+    ch = kata.revise(ch, "b", "paint", {"params": {"u": 25}}).value
+    assert [(p, s) for p, s, _ in waits(ch)] == [("b", "paint")]
+    kata.register_algorithm(name, 1, paint)
+    follower, support = ("b", "other") if side == "follower" else ("other", "b")
+    out = kata.edit_connection(ch, follower, {"support": support, "id": "link", "point_ids": [1, 2, 3]}).value
+    after = kata.stage(out, "b", "paint", when="after")
+    assert seen == []
+    shown = out.part("b").uvs
+    assert after.uvs is not None
+    assert shown is not None
+    assert round(float(after.uvs[0, 0]) * 1000, 4) == round(float(shown[0, 0]) * 1000, 4) == 20
+    assert waits(out) == [("b", "paint", UNSUPPORTED)]
+    checked(out, tmp_path)
+
+
+@pytest.mark.parametrize("operation", ["install", "hand"])
+def test_a_column_step_on_a_support_leaves_its_follower_in_place(operation: str, tmp_path: Path) -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
+    source = {"name": f"support-uv-{operation}", "version": 1, "writes": ["uvs"], "params": {"k": 0}}
+    if operation == "hand":
+        ch = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.01, 0.2]] * 3), step="uv", source=source).value
+    ch = kata.deform(ch, displacements={"a": np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]])}).value
+    before = rows(ch.part("b").positions)
+    if operation == "install":
+        out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.015, 0.2]] * 3), step="uv", source=source).value
+    else:
+        out = kata.freeform(ch, "a", kata.stage(ch, "a", "uv").replace(uvs=[[0.015, 0.2]] * 3), step="uv").value
+    assert rows(out.part("a").positions) == rows(ch.part("a").positions)
+    assert rows(out.part("b").positions) == before
+    checked(out, tmp_path)
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+def test_a_layer_binding_hands_a_later_step_its_own_columns(freeze: bool) -> None:  # noqa: FBT001
+    ch = kata.freeform(kata.Character(), "a", plate(10)).value
+    ch = kata.freeform(ch, "b", plate(20, uvs=[[0.01, 0.2]] * 3)).value
+    ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
+    found = kata.stage(ch, "b", "layer_bind#0", when="after").uvs
+    assert found is not None
+    painted = ch.part("b").replace(uvs=[[float(found[0, 0]) + 0.005, 0.2]] * 3)
+    ch = kata.freeform(
+        ch, "b", painted, step="paint", source={"name": "layer-paint", "version": 1, "writes": ["uvs"]}
+    ).value
+    if freeze:
+        ch = kata.revise(ch, "b", "paint", freeze=True).value
+    shown = (rows(kata.stage(ch, "b", "paint").uvs), rows(ch.part("b").uvs))
+    out = kata.revise(ch, "a", "freeform#0").value
+    assert (rows(kata.stage(out, "b", "paint").uvs), rows(out.part("b").uvs)) == shown
+    assert waits(out) == []
+
+
+def test_saving_refuses_a_request_that_would_read_back_differently(tmp_path: Path) -> None:
+    ch = kata.freeform(kata.Character(), "a", plate(10)).value
+    ch = kata.freeform(ch, "b", plate(20), source={"name": "save-request", "version": 1, "reads": ["a"]}).value
+    ch = lift(ch, "a", 5)
+    assert "save-request" in waits(ch)[0][2]
+
+    def fail(_part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        message = "different reason"
+        raise RuntimeError(message)
+
+    kata.register_algorithm("save-request", 1, fail)
+    with pytest.raises(kata.KataError, match="request"):
+        ch.save(tmp_path / "differs.json")

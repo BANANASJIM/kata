@@ -551,7 +551,8 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let tail = prior.recipe[index + usize::from(existing.is_some())..].to_vec();
     let at = mesh.recipe.len() - 1;
     let value = insert_part(tree.clone(), path.clone(), mesh)?;
-    let value = replay::run_from(value, path, at, &tail, &mut report)?;
+    let mut value = replay::run_from(value, path, at, &tail, &mut report)?;
+    keep_followers(tree, &mut value, path);
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     note_boundary(&value, path, at, &mut receipt);
@@ -621,7 +622,8 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     } else {
         replay::run_from(value, &path, 0, &tail, &mut report)?
     };
-    let value = stages.replay(value, &mut report)?;
+    let mut value = stages.replay(value, &mut report)?;
+    keep_followers(tree, &mut value, &path);
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     if refreshed {
@@ -658,6 +660,62 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     note_boundary(&value, &path, 0, &mut receipt);
     check_asset(&path, &value, &mut receipt);
     Ok(Out::edit(receipt.into_edit(value)))
+}
+
+/// A built-in follower follows the positions and morphs of what it is tied to. Where this edit left those as
+/// they were (a step that writes only other columns, say), the follower stays exactly as it was, unless one of
+/// its own other steps reads a part the edit changed.
+fn keep_followers(before: &PartTree, after: &mut PartTree, edited: &SemanticPath) {
+    use crate::recipe::pending::built_in_link;
+    loop {
+        let changed = |p: &SemanticPath| before.parts.get(p) != after.parts.get(p);
+        let moved = |p: &SemanticPath| match (before.parts.get(p), after.parts.get(p)) {
+            (Some(a), Some(b)) => {
+                a.positions != b.positions
+                    || a.morphs != b.morphs
+                    || a.indices != b.indices
+                    || a.point_keys() != b.point_keys()
+            }
+            _ => true,
+        };
+        let keep: Vec<SemanticPath> = after
+            .parts
+            .iter()
+            .filter(|(path, mesh)| {
+                if *path == edited {
+                    return false;
+                }
+                let Some(old) = before.parts.get(*path).filter(|old| *old != *mesh) else {
+                    return false;
+                };
+                let same_steps = old.recipe.len() == mesh.recipe.len()
+                    && old
+                        .recipe
+                        .iter()
+                        .zip(&mesh.recipe)
+                        .all(|(a, b)| a.op == b.op && a.params == b.params);
+                // Only connections and layer bindings: a field or layout member depends on more than it reads.
+                let follows = |s: &Step| crate::core::connections::is_link(s) || s.op == crate::recipe::LAYER_BIND;
+                let mut links = mesh.recipe.iter().filter(|s| follows(s)).peekable();
+                same_steps
+                    && !mesh.recipe.iter().any(|s| built_in_link(s) && !follows(s))
+                    && links.peek().is_some()
+                    && links.all(|s| replay::reads(s).iter().chain(&s.reads).all(|read| !moved(read)))
+                    && mesh
+                        .recipe
+                        .iter()
+                        .filter(|s| !follows(s))
+                        .all(|s| replay::reads(s).iter().all(|read| !changed(read)))
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        if keep.is_empty() {
+            return;
+        }
+        for path in keep {
+            after.parts.insert(path.clone(), before.parts[&path].clone());
+        }
+    }
 }
 
 /// Says so when Kata will not rerun the step at `index` itself, though the session may register its code.

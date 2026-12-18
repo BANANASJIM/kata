@@ -65,7 +65,7 @@ pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
     let mut recipe = format::encode(&stripped, &reasons, settings.packed_at)?;
     let written = serde_json::to_vec(&recipe).map_err(input)?;
     let (read, _) = built(serde_json::from_slice(&written).map_err(input)?)?;
-    check::compare(&read, tree)?;
+    check::compare(&read, tree, &stripped)?;
     let cache = file.with_extension(CACHE);
     let glb = gltf::write(&read)?;
     std::fs::write(&cache, &glb).map_err(io(&cache))?;

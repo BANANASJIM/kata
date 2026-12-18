@@ -365,6 +365,11 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         retain
     };
     store(&mut step, &saved);
+    // The part and its supports are connected from this edit on, also for the caller steps it replays.
+    let mut linked: std::collections::BTreeSet<SemanticPath> = replay::reads(&step).into_iter().collect();
+    linked.extend(step.reads.iter().cloned());
+    linked.insert(path.clone());
+    let _scope = crate::recipe::pending::Scope::of(linked);
     if existing.is_none() && step.params["connections"] == json!([]) && saved.meets().is_empty() {
         let mut receipt = Receipt::new(EDIT.name, tree, tree)
             .with("was", &was)

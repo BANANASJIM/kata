@@ -19,7 +19,7 @@ fn binds(step: &Step) -> bool {
 
 /// A step's output the recipe needs: what it cannot compute, a freeze, or a caller's sample.
 fn needs_output(step: &Step) -> bool {
-    passes(step) || !step.freeze.is_off() || step.op == FREEFORM
+    passes(step) || !step.freeze.is_off() || step.op == FREEFORM || step.op == crate::recipe::LAYER_BIND
 }
 
 fn raw_starts(tree: &PartTree) -> Result<(), Error> {
@@ -217,8 +217,9 @@ pub fn recipe(tree: &PartTree) -> Result<(PartTree, Reasons), Error> {
 }
 
 /// Where the character read back from the file differs from the one saved: every column of every part,
-/// the part settings and the character-level data.
-pub fn compare(read: &PartTree, saved: &PartTree) -> Result<(), Error> {
+/// the part settings and the character-level data, and against `written`, the recipe as the file holds it, the
+/// steps and each caller's step.
+pub fn compare(read: &PartTree, saved: &PartTree, written: &PartTree) -> Result<(), Error> {
     let mut wrong = Vec::new();
     let paths = |t: &PartTree| t.parts.keys().cloned().collect::<Vec<_>>();
     if paths(read) != paths(saved) {
@@ -239,14 +240,27 @@ pub fn compare(read: &PartTree, saved: &PartTree) -> Result<(), Error> {
         if !differ.is_empty() {
             wrong.push(format!("{path}: {}", differ.join(", ")));
         }
-        // A caller's step keeps what it handed on, its parameters and whether it waits: the file must too.
+        // The same steps; a caller's step keeps what it handed on, its parameters and its whole request.
+        let Some(mesh) = written.parts.get(path) else { continue };
+        let names = |m: &Mesh| {
+            m.recipe
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.op.clone(), s.name(i)))
+                .collect::<Vec<_>>()
+        };
+        if names(made) != names(mesh) {
+            wrong.push(format!("{path}: the steps"));
+            continue;
+        }
         for (i, (made, kept)) in made.recipe.iter().zip(&mesh.recipe).enumerate() {
             if kept.op != FREEFORM {
                 continue;
             }
+            let asked = |s: &Step| ["pending", "changed", "why"].map(|key| s.stash.get(key).cloned());
             let same = made.params == kept.params
                 && made.output.as_deref() == kept.output.as_deref()
-                && made.stash.get("pending") == kept.stash.get("pending");
+                && asked(made) == asked(kept);
             if !same {
                 wrong.push(format!("{path}:{} (output, parameters or request)", kept.name(i)));
             }

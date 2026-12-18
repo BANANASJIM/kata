@@ -263,6 +263,11 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
     }
     mesh.validate().map_err(input)?;
     stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
+    // The binding keeps what it made, so running it again starts from that, not from later steps' columns.
+    let made = Arc::new(mesh.bare());
+    if let Some(step) = mesh.recipe.last_mut() {
+        Arc::make_mut(step).output = Some(made);
+    }
     tree.parts.insert(path.clone(), mesh);
     Ok(())
 }
@@ -414,6 +419,13 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
 pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let layer = Layer::deserialize(&step.params["layer"]).map_err(input)?;
     let mut work = tree.clone();
+    // Run again, the binding starts from the part as it left it last time: the columns later steps wrote are
+    // theirs, not its input.
+    if let (Some(kept), Some(current)) = (step.output.as_deref(), tree.parts.get(path)) {
+        let mut base = kept.clone();
+        base.recipe.clone_from(&current.recipe);
+        work.parts.insert(path.clone(), base);
+    }
     bake(&mut work, path, layer)?;
     let mesh = work.parts.remove(path).expect("baked layer");
     let mut params = step.params.clone();

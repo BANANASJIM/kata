@@ -25,7 +25,13 @@ pub struct Scope(());
 impl Scope {
     #[must_use]
     pub fn enter(given: &PartTree) -> Self {
-        GIVEN.with(|g| g.borrow_mut().push(linked(given)));
+        Self::of(linked(given))
+    }
+
+    /// The op connects these parts itself.
+    #[must_use]
+    pub fn of(parts: BTreeSet<SemanticPath>) -> Self {
+        GIVEN.with(|g| g.borrow_mut().push(parts));
         Self(())
     }
 }
@@ -91,7 +97,7 @@ impl Drop for Rewinding {
 }
 
 /// A step that ties a part to another by a built-in rule: a connection, a layer binding or a layout.
-fn built_in_link(step: &Step) -> bool {
+pub fn built_in_link(step: &Step) -> bool {
     crate::core::connections::is_link(step)
         || step.op == super::LAYER_BIND
         || replay::members::is_layout(step)
