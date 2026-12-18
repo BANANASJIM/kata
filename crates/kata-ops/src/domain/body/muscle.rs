@@ -52,7 +52,7 @@ pub const SPEC: OpSpec = op(
 pub const PROFILE: OpSpec = op(
     "muscle_profile",
     "Shape one rest mesh locally without attaching it to bones. Each connected shell tapers independently. \
-     On a preset, find muscle_profile@1 with kata.recipe(character, path) and revise its step with \
+     On a preset, find muscle_profile@2 with kata.recipe(character, path) and revise its step with \
      {'profile': {'width_scale': scale}}. Use dry_run='exact' to preview. receipt.profile and replay notes \
      give the resolved axes and controls, fixed IDs, movable and moved point counts, peak_move_m, components \
      and a representative ID per inactive shell. Inspect collisions separately.",
@@ -69,17 +69,42 @@ pub const PROFILE: OpSpec = op(
              multipliers of local offsets, not overall extents (both default 1). guide_m moves the middle by XYZ metres (default zero). \
              For sections, at goes from the lowest to the highest projection on long_axis within each shell.")
         ).of(Ty::Object("MuscleProfile")).defaults(Shape::defaults),
+        crate::core::rest::KEEP,
     ],
-    &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
+    &["{path}/positions", "{path}/normals", "{path}/attributes/soft_rest_m", "{path}/recipe", "<dependent layers>/*"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
 .examples(&["edited = kata.muscle_profile(ch, path, {'long_axis': [0, 1, 0], 'width_axis': [1, 0, 0], 'fixed': []})\nstep = kata.recipe(edited, path)['steps'][-1]['step']\nkata.revise(edited, path, step, {'profile': {'width_scale': scale}}, dry_run='exact')"]);
 
-pub const PROFILE_REPLAY: Replay = Replay::new(PROFILE.name, rebuild_profile);
+/// Version 2 moves a soft part's rest shape with the profile.
+const PROFILE_VERSION: u32 = 2;
+
+pub const PROFILE_REPLAY: Replay = Replay {
+    version: PROFILE_VERSION,
+    ..Replay::new(PROFILE.name, rebuild_profile)
+}
+.keeps(solvable)
+.reshapes_rest();
+
+// Continuous controls of the profile: its scales, roll angles and guide offsets.
+fn solvable(pointer: &str) -> bool {
+    let tokens: Vec<&str> = pointer.split('/').skip(1).collect();
+    matches!(
+        tokens.as_slice(),
+        ["profile", "width_scale" | "depth_scale"]
+            | ["profile", "guide_m", "0" | "1" | "2"]
+            | ["profile", "sections", _, "width_scale" | "depth_scale" | "roll_deg"]
+            | ["profile", "sections", _, "guide_m", "0" | "1" | "2"]
+    )
+}
 
 fn rebuild_profile(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step.params.as_object().and_then(|p| p.keys().find(|k| *k != "profile")) {
+    if let Some(name) = step
+        .params
+        .as_object()
+        .and_then(|p| p.keys().find(|k| *k != "profile" && *k != "keep"))
+    {
         return Err(input(format!(
             "unknown muscle_profile parameter {name}. Revise controls under profile"
         )));
@@ -171,7 +196,14 @@ pub fn run_profile(args: &Args<'_>) -> Result<Out, Error> {
     let path = args.str("path")?;
     unshaped(tree, path)?;
     let profile: Value = args.json("profile")?;
-    let step = Step::new(PROFILE.name, json!({"profile":profile}));
+    let mut params = json!({"profile":profile});
+    if let Some(keep) = args.json_opt::<Value>("keep")? {
+        params["keep"] = keep;
+    }
+    let step = Step {
+        version: PROFILE_VERSION,
+        ..Step::new(PROFILE.name, params)
+    };
     crate::recipe::append_reported(tree, &parse(path)?, PROFILE.name, step, "profile")
 }
 

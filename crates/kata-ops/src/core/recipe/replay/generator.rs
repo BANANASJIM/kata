@@ -26,7 +26,7 @@ pub fn local_edits<'a>(mesh: &'a Mesh, generator: &str) -> &'a [Arc<Step>] {
         .map_or(&[], |(_, edits)| edits)
 }
 
-pub(super) fn hold(mesh: &mut Mesh, output: &Mesh, step: &Step) -> Result<Value, Error> {
+pub fn hold(mesh: &mut Mesh, output: &Mesh, step: &Step) -> Result<Value, Error> {
     let edit::Frozen { ids, all, joins } = edit::frozen(output, step)?;
     let mut seam = edit::hold(mesh, output, &ids, step)?;
     if all && seam["held"] != ids.len() {

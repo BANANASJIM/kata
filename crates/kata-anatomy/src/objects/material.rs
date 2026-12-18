@@ -2,7 +2,7 @@ use glam::DVec3;
 use kata_model::{Attribute, Level, Mesh};
 use serde::{Deserialize, Serialize};
 
-const REST: &str = "soft_rest_m";
+pub(super) const REST: &str = "soft_rest_m";
 const BULK: &str = "soft_moduli_pa";
 const SHEET: &str = "soft_moduli_n_m";
 

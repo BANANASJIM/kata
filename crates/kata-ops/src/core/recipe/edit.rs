@@ -512,6 +512,7 @@ pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>, step: &Step)
     let mut positions = mesh.positions.to_vec();
     let mut normals = mesh.normals.as_deref().map(<[_]>::to_vec);
     let mut held = 0;
+    let mut pairs = Vec::new();
     for id in frozen {
         let (Some(from), Some(to)) = (kept.get(id), rows.get(id)) else {
             continue;
@@ -521,9 +522,11 @@ pub fn hold(mesh: &mut Mesh, output: &Mesh, frozen: &BTreeSet<u64>, step: &Step)
             if let (Some(normals), Some(source)) = (&mut normals, &output.normals) {
                 normals[row] = source[from[0]];
             }
+            pairs.push((row, from[0]));
         }
         held += 1;
     }
+    kata_anatomy::objects::hold_rest(mesh, output, &pairs);
     let keys = mesh.point_keys().into_owned();
     let mut seam = 0.0_f32;
     for triangle in mesh.indices.iter() {

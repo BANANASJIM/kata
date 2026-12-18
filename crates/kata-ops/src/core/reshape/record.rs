@@ -12,9 +12,10 @@ use crate::recipe::{DEFORM, edit, expression, fields, layer};
 use crate::{Error, input, typed};
 
 pub const REPLAY: Replay = Replay {
-    version: 3,
+    // Version 4 moves a soft part's rest shape with the surface.
+    version: 4,
     revised: Some(super::group::revised),
-    ..Replay::new(DEFORM, run).reads(reads)
+    ..Replay::new(DEFORM, run).reads(reads).reshapes_rest()
 };
 
 #[derive(Deserialize)]
@@ -207,11 +208,28 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
             "deform on {path} would also write other parts or joints. Run kata.deform on the pre-deform character to apply all changes together."
         )));
     }
+    // The replay warns about unsure rows from the step's notes.
+    result
+        .receipt
+        .warnings
+        .retain(|w| !w.ends_with(crate::core::rest::UNSURE));
     let mut ran = Ran::from(result.value.parts.remove(path).expect("deformed mesh"));
     expression::refresh_mesh(&mut ran.mesh)?;
     ran.notes = result.receipt.replay_notes(json!({
         "folds": result.receipt.extras["folds"],
         "transport": result.receipt.extras.get("transport"),
     }));
+    // The write turned the rest shape back already, so the replay loop cannot see it.
+    if result.receipt.extras.contains_key("rest_turned_from_pose") {
+        ran.notes["rest_turned_from_pose"] = json!(true);
+    }
+    if let Some(rows) = result
+        .receipt
+        .extras
+        .get("rest_unsure_rows")
+        .and_then(|r| r.get(path.as_str()))
+    {
+        ran.notes["rest_unsure_rows"] = rows.clone();
+    }
     Ok(ran)
 }

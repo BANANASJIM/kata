@@ -7,6 +7,7 @@ mod status;
 mod supports;
 pub(crate) use supports::{ordered, schedule};
 pub(crate) mod timeline;
+pub(crate) use generator::hold as generator_hold;
 pub use generator::{live, local_edits, reapply};
 pub use status::lineage;
 pub(crate) use status::{Origin, available, origin, reason, restart, retention};
@@ -135,6 +136,18 @@ pub struct Replay {
     pub surface: Option<&'static str>,
     /// What a revision can change, where the step records other parameters than its op's contract.
     pub takes: Option<&'static [&'static str]>,
+    pub rest: Rest,
+    /// The parameters a keep request may solve, as JSON pointers into the step's parameters.
+    pub keeps: Option<fn(&str) -> bool>,
+}
+
+/// What a step does to a soft part's rest shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Posing, following and other steps leave it.
+    Kept,
+    /// A shape edit moves it with the surface.
+    Moves,
 }
 
 impl Replay {
@@ -168,6 +181,32 @@ impl Replay {
             reads: None,
             surface: None,
             takes: None,
+            rest: Rest::Kept,
+            keeps: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn keeps(self, solvable: fn(&str) -> bool) -> Self {
+        Self {
+            keeps: Some(solvable),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn handles_freeze(self) -> Self {
+        Self {
+            handles_freeze: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub const fn reshapes_rest(self) -> Self {
+        Self {
+            rest: Rest::Moves,
+            ..self
         }
     }
 
@@ -363,6 +402,25 @@ impl Replayed {
         ran.mesh
     }
 
+    /// Notes how a step's output was completed, and warns when a keep request missed its volume.
+    fn completed(&mut self, name: &str, (turned, seam): (Option<kata_anatomy::objects::Turned>, Option<Value>)) {
+        if let Some(turned) = turned {
+            crate::core::rest::note(self.notes.entry(name.to_owned()).or_insert_with(|| json!({})), &turned);
+        }
+        if let Some(seam) = seam {
+            self.notes.entry(name.to_owned()).or_insert_with(|| json!({}))["frozen"] = seam;
+        }
+        if let Some(keep) = self.notes.get(name).and_then(|n| n.get("keep"))
+            && keep["reached"] == json!(false)
+        {
+            let warning = format!(
+                "{name}: keep stopped {} m^3 from its target volume. Narrow the range or check the shape",
+                keep["error_m3"]
+            );
+            self.warnings.push(warning);
+        }
+    }
+
     /// Adds the steps that ran to rebuild an input. Their constraints are of a shape that later steps changed.
     fn absorb(&mut self, earlier: Self) {
         for (list, more) in [
@@ -384,6 +442,7 @@ impl Replayed {
 
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
+        crate::core::rest::turned(receipt, self.notes.iter().map(|(name, n)| (name.clone(), n)));
         receipt.warnings.extend_from_slice(&self.warnings);
         receipt.losses.extend_from_slice(&self.losses);
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
@@ -598,6 +657,27 @@ fn at_step(name: &str, mut error: Error) -> Error {
     error
 }
 
+/// Completes a step's output as every replay does: a shape step moves the rest shape, and frozen points
+/// go back to the kept output in both coordinate sets. Returns whether the rest shape turned back from
+/// a pose, and the freeze seam.
+fn complete(
+    state: &Mesh,
+    mesh: &mut Mesh,
+    step: &Step,
+    replay: &Replay,
+) -> Result<(Option<kata_anatomy::objects::Turned>, Option<Value>), Error> {
+    let turned = (replay.rest == Rest::Moves)
+        .then(|| kata_anatomy::objects::reshape_rest(state, mesh))
+        .flatten();
+    let seam = step
+        .output
+        .as_ref()
+        .filter(|_| !step.freeze.is_off() && !replay.handles_freeze)
+        .map(|output| generator::hold(mesh, output, step))
+        .transpose()?;
+    Ok((turned, seam))
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
@@ -652,18 +732,18 @@ fn run(
                 };
                 let ran = if crate::core::connections::is_link(&step) {
                     crate::core::connections::run_link(&view, path, &step, replay, context, report)
-                } else {
+                } else if step.params["keep"].is_null() {
                     (replay.run)(&view, path, &step)
+                } else if let Some(solvable) = replay.keeps {
+                    let finish = |m: &mut Mesh| complete(&state, m, &step, replay).map(|_| ());
+                    crate::core::rest::solve(&view, path, &step, replay.run, solvable, &finish)
+                } else {
+                    Err(input(format!("{} takes no keep request", step.op)))
                 }
                 .map_err(|error| at_step(&name, error))?;
                 let mut mesh = report.record(&name, &mut step, ran);
-                if let Some(output) = &step.output
-                    && !step.freeze.is_off()
-                    && !replay.handles_freeze
-                {
-                    let seam = generator::hold(&mut mesh, output, &step).map_err(|e| input(format!("{name}: {e}")))?;
-                    report.notes.entry(name.clone()).or_insert_with(|| json!({}))["frozen"] = seam;
-                }
+                let done = complete(&state, &mut mesh, &step, replay).map_err(|e| input(format!("{name}: {e}")))?;
+                report.completed(&name, done);
                 mesh
             }
             (_, None) => {

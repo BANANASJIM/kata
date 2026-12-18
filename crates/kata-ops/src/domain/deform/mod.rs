@@ -85,6 +85,7 @@ pub const DEFORM: OpSpec = OpSpec::new(
     changes: &[
         "<covered parts>/positions",
         "<covered parts>/normals",
+        "<covered parts>/attributes/soft_rest_m",
         "<covered parts>/morphs",
         "<covered parts>/recipe",
         "<bound layers>/*",
@@ -106,6 +107,8 @@ pub const DEFORM: OpSpec = OpSpec::new(
          gives face and barycentric). Bind again after clearance",
         "displacements move only their parts: joints, rigid groups and attached parts are not carried and are listed \
          under transport",
+        "a soft part's rest shape (soft_rest_m) moves with its surface. Rebuild interior nodes of solids and check \
+         their tetrahedra before soft_solve",
     ],
     side_effects: &[
         "rigid groups can carry vertices beyond the falloff. Authored normals turn with the surface",

@@ -207,7 +207,7 @@ def test_deform_is_deterministic_and_local(character: kata.Character, tmp_path: 
     assert changed == set(receipt["moved"]) | {"skeleton"}
     body, was = edited.part(SKIN), character.part(SKIN)
     step = kata.recipe(reloaded, SKIN)["steps"][-1]
-    assert step["op"] == "deform@3"
+    assert step["op"] == "deform@4"
     assert step["params"]["controls"] == controls
     assert step["kept"]
     assert not step["replayable"]

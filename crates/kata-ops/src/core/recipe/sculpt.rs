@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kata_kernel::field::sculpt::{Layer, offsets};
 use kata_lib::mesh::position_remap;
-use kata_model::{Column, Field, Mesh, PartTree, SemanticPath, Step};
+use kata_model::{Attribute, Column, Field, Level, Mesh, PartTree, SemanticPath, Step, Values};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,8 +22,10 @@ fn rest(before: &Mesh, after: &Mesh) -> Rest {
         .into_iter()
         .zip(after.fields())
         .filter_map(|((key, old), (_, new))| {
-            let (Field::Points(a), Field::Points(b)) = (old, new) else {
-                return None;
+            let (a, b) = match (old, new) {
+                (Field::Points(a), Field::Points(b)) => (a, b),
+                (Field::Attribute(a), Field::Attribute(b)) => (points(a)?, points(b)?),
+                _ => return None,
             };
             let rows: Vec<_> = a
                 .iter()
@@ -34,6 +36,12 @@ fn rest(before: &Mesh, after: &Mesh) -> Rest {
             (!rows.is_empty()).then_some((key, rows))
         })
         .collect()
+}
+
+// Point attributes of three floats move with the surface, like a soft part's rest shape.
+fn points(attribute: &Attribute) -> Option<&[[f32; 3]]> {
+    let values = attribute.as_floats()?;
+    (attribute.level == Level::Point && attribute.width == 3).then_some(values.as_chunks::<3>().0)
 }
 
 fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
@@ -56,6 +64,19 @@ fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
         put(&format!("morphs.{name}.positions"), &mut target.positions)?;
         if let Some(n) = &mut target.normals {
             put(&format!("morphs.{name}.normals"), n)?;
+        }
+    }
+    for (name, attribute) in &mut mesh.attributes {
+        if let Some(patch) = rest.remove(&format!("attributes.{name}"))
+            && let Values::F32(values) = &mut attribute.values
+        {
+            let values = Arc::make_mut(values);
+            for (v, p) in patch {
+                values
+                    .get_mut(3 * v..3 * v + 3)
+                    .ok_or_else(|| input(format!("sculpt: missing {name} vertex {v}")))?
+                    .copy_from_slice(&p);
+            }
         }
     }
     if !rest.is_empty() {
@@ -88,16 +109,22 @@ pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
     Ok(all)
 }
 
+/// A sculpt stack this version can run again. Older stacks keep their output like any other step.
+#[must_use]
+pub fn current(step: &Step) -> bool {
+    step.op == super::SCULPT && step.version == super::SCULPT_VERSION
+}
+
 /// Where the detail steps at the top of a part begin: a sculpt stack and the edit layers over it.
 fn details(mesh: &Mesh) -> usize {
     let steps = &mesh.recipe;
     let top = steps
         .iter()
-        .rposition(|step| !matches!(step.op.as_str(), super::SCULPT | super::edit::EDIT))
+        .rposition(|step| !current(step) && step.op != super::edit::EDIT)
         .map_or(0, |below| below + 1);
     steps[top..]
         .iter()
-        .rposition(|step| step.op == super::SCULPT)
+        .rposition(|step| current(step))
         .map_or(steps.len(), |first| top + first)
 }
 
@@ -158,10 +185,18 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     } else {
         Value::Null
     };
-    let mesh = work.parts.remove(path).expect("existing part");
+    let mut mesh = work.parts.remove(path).expect("existing part");
+    // Finish the rows here, rest shape and frozen points included, so the undo rows match what is written.
+    let mut notes = json!({"transport": transport});
+    if let Some(turned) = kata_anatomy::objects::reshape_rest(original, &mut mesh) {
+        crate::core::rest::note(&mut notes, &turned);
+    }
+    if let Some(output) = step.output.as_ref().filter(|_| !step.freeze.is_off()) {
+        notes["frozen"] = super::replay::generator_hold(&mut mesh, output, step)?;
+    }
     let params = json!({"layers": stack, "rest": rest(original, &mesh)});
     Ok(Ran {
-        notes: json!({"transport": transport}),
+        notes,
         params: Some(params),
         mesh,
     })
@@ -200,7 +235,7 @@ pub(crate) fn replay_edit(
     report: &mut Replayed,
     reshaped: bool,
 ) -> Result<Value, Error> {
-    let transport = replay(edited, stacks, reshaped)?;
+    let transport = replay(edited, stacks, reshaped, report)?;
     // Bound layers are already refreshed. Include their writes among the roots
     // so downstream replay does not rebuild the layers a second time.
     let changed = edited
@@ -226,7 +261,7 @@ pub(crate) fn replay_edit(
 }
 
 /// Puts each part's detail steps back on, drivers before the layers bound to them.
-fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool) -> Result<Value, Error> {
+fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool, outer: &mut Replayed) -> Result<Value, Error> {
     let mut by_depth = BTreeMap::new();
     for path in stacks.keys() {
         by_depth
@@ -250,9 +285,14 @@ fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool) -> Result<Value,
                 }
             }
             *tree = super::replay::extend(std::mem::take(tree), path, &stack, &mut report)?;
-            for notes in report.notes.values() {
+            for (name, notes) in &report.notes {
                 if !notes["transport"].is_null() {
                     transport[path.as_str()] = notes["transport"].clone();
+                }
+                for key in ["rest_turned_from_pose", "rest_unsure_rows"] {
+                    if let Some(value) = notes.get(key) {
+                        outer.notes.entry(name.clone()).or_insert_with(|| json!({}))[key] = value.clone();
+                    }
                 }
             }
         }
