@@ -3,13 +3,11 @@ mod boundary;
 mod fit;
 mod motion;
 mod saved;
-mod shell;
 
 use kata_garment::drape::{Cut, Draft, Fold, Interface, Local, Region};
 use kata_model::{EDIT_TY, OpSpec, PartTree, Ty};
 use serde::Deserialize;
 use serde_json::{Value, json};
-pub use shell::garment_shell;
 
 use crate::recipe::{attached, defaults, edit::Frozen, generated, generation_receipt, replay};
 use crate::spec::{CHARACTER, PATH, op, param};
@@ -278,13 +276,8 @@ pub const DOMAIN: crate::Domain = crate::Domain {
                         .collect()
                 })
         },
-        replay::Replay::new(shell::GARMENT.name, replay::call)
-            .start()
-            .takes(&["shell"])
-            .attaches("/shell/body"),
     ],
     ops: &[
-        crate::Op::new(shell::GARMENT, shell::run_shell),
         crate::Op::new(fit::SPEC, fit::run_fit),
         crate::Op::new(DRAPE, run_drape),
         crate::Op::new(EDIT, run_edit),

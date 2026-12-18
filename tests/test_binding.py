@@ -152,9 +152,6 @@ def test_bind_measure_and_repose_annotated_bases(base: dict[str, Any], tmp_path:
     assert report["moved_m"]["lift"]["brow"] == pytest.approx(0.001, abs=1e-7)
     assert not kata.face_measure(loaded)["unclosed"]
     assert not kata.diff(loaded, kata.expression_bind(loaded, "brow")).changed
-    measures = kata.range_guide(loaded, {"profile": "female"})["items"]
-    assert measures["face.eye.L.width"]["value"] > 0
-    assert measures["body.heads_tall"]["value"] > 0
 
 
 def test_corrective_uses_transported_native_delta_and_replay_preserves_mixes() -> None:

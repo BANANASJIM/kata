@@ -1,20 +1,13 @@
-mod bending;
 mod clearance;
-mod contours;
 mod curve;
 mod loft;
-mod nearest;
 mod offset;
 mod panels;
 mod patch;
-mod probes;
 mod rays;
 mod relief;
-mod response;
-mod spans;
 mod strip;
 mod subd;
-mod visibility;
 
 pub use clearance::clearance;
 
@@ -71,8 +64,11 @@ pub const PANELS: OpSpec = op(
              two {panel, edge: left|right|top|bottom, range: optional inclusive [start,end]} with equal \
              counts. Reverse indices to flip. Joined positions average, UVs stay split. Positive thickness \
              adds inward lining and boundary rim. hair writes _HAIR_FLOW along columns in UV space. Optional \
-             body transfers weights and anchors. Optional blend as garment_shell, per exterior \
-             vertex in sorted panel order, first coincident sample wins.",
+             body transfers weights and anchors. Optional blend {target, amount} mixes closest skin toward a \
+             joint name, or {from, to, amount} of two targets. Each amount is a number, one value per exterior \
+             vertex in sorted panel order (first coincident sample wins), or {ramps: [{axis: x|y|z, start, end}, \
+             ...]}; ramps multiply, each rising from 0 to 1 over the fitted position interval in meters. Amounts \
+             clamp to [0,1].",
         )
         .of(Ty::Object("Pattern"))
         .defaults(pattern_defaults)
@@ -287,8 +283,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         offset::layer(offset::OFFSET.name),
         offset::layer(offset::SHELL.name),
         patch::generator(patch::SWEEP.name),
-        patch::generator(patch::COONS.name),
-        patch::generator(patch::BLEND.name),
         crate::recipe::replay::Replay {
             describe: Some(panels::describe),
             row_ids: crate::recipe::replay::RowIds::Topology,
@@ -308,18 +302,9 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(offset::OFFSET, offset::run_offset),
         crate::Op::new(offset::SHELL, offset::run_shell),
         crate::Op::new(patch::SWEEP, patch::run_sweep),
-        crate::Op::new(patch::COONS, patch::run_coons),
-        crate::Op::new(patch::BLEND, patch::run_blend),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
         crate::Op::new(rays::SPEC, rays::run_rays),
-        crate::Op::new(nearest::SPEC, nearest::run_nearest),
-        crate::Op::new(visibility::SPEC, visibility::run_visibility),
-        crate::Op::new(response::SPEC, response::run_response),
-        crate::Op::new(bending::SPEC, bending::run_bending),
-        crate::Op::new(probes::SPEC, probes::run_probes),
-        crate::Op::new(spans::SPEC, spans::run_spans),
-        crate::Op::new(contours::SPEC, contours::run_contours),
         crate::Op::new(SETTLE, run_settle),
         crate::Op::new(subd::CAGE_ROWS, subd::run_cage),
         crate::Op::new(subd::EVALUATE, subd::run_evaluate),

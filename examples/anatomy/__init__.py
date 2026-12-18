@@ -1,1 +1,1 @@
-"""Offline shoulder experiment."""
+"""Offline anatomy atlas import."""

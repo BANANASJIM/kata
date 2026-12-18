@@ -113,13 +113,8 @@ def test_duplicate_in_later_set_is_merged_before_ranking() -> None:
 def test_subdivision_and_garment_keep_full_source_influences() -> None:
     c = source()
     subd, _ = kata.subd_evaluate(c.part(PATH), 1)
-    panel = {
-        "body": PATH,
-        "open": True,
-        "layer": 1,
-        "rows": [{"points": [[x, y, 0.005] for x in [0.101, 0.108]], "clearance": 0.003} for y in [0.002, 0.01]],
-    }
-    shell = kata.garment_shell(c, "sheet", panel)
+    rows = [[[x, y, 0.008] for x in [0.101, 0.108]] for y in [0.002, 0.01]]
+    shell = kata.surface_panels(c, "sheet", {"body": PATH, "layer": 1, "panels": {"sheet": {"rows": rows}}})
     for part in (subd, shell.part("sheet")):
         assert part.weights is not None
         assert part.weights.shape[1] == 5

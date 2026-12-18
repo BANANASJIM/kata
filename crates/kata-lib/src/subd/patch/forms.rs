@@ -27,20 +27,7 @@ impl Form {
                     .chain(guides.keys().map(|name| (name.as_str(), v)))
                     .collect()
             }
-            Self::Coons {
-                bottom,
-                top,
-                left,
-                right,
-            } => vec![(bottom, u), (top, u), (left, v), (right, v)],
             Self::Sweep { rail, profile, .. } => vec![(rail, v), (profile, u)],
-            Self::Blend {
-                before,
-                start,
-                end,
-                after,
-                ..
-            } => vec![(before, u), (start, u), (end, u), (after, u)],
         }
     }
 
@@ -75,29 +62,6 @@ impl Form {
                 }
                 [ring, false]
             }
-            Self::Coons {
-                bottom,
-                top,
-                left,
-                right,
-            } => {
-                if same(&[bottom, top, left, right])? {
-                    return Err("Coons boundaries must be open".into());
-                }
-                [false, false]
-            }
-            Self::Blend {
-                start,
-                end,
-                before,
-                after,
-                scales,
-            } => {
-                if scales.iter().any(|&x| x <= 0.) {
-                    return Err("give two positive tangent scales".into());
-                }
-                [same(&[start, end, before, after])?, false]
-            }
             Self::Sweep { rail, profile, .. } => [closed(profile)?, closed(rail)?],
         })
     }
@@ -109,51 +73,6 @@ impl Form {
                 guides,
                 ruled,
             } => network(w, sections, guides, [u, v], *ruled, report),
-            Self::Coons {
-                bottom,
-                top,
-                left,
-                right,
-            } => {
-                let sections = Stations::from([(bottom.clone(), 0.), (top.clone(), 1.)]);
-                let guides = Stations::from([(left.clone(), 0.), (right.clone(), 1.)]);
-                check_axis(&ordered(&sections).0, false)?;
-                check_axis(&ordered(&guides).0, false)?;
-                network(w, &sections, &guides, [u, v], false, report)
-            }
-            Self::Blend {
-                start,
-                end,
-                before,
-                after,
-                scales,
-            } => {
-                let mut points = Vec::new();
-                for &x in u {
-                    let a = w[start].at(x);
-                    let b = w[end].at(x);
-                    let width = a.distance(b);
-                    let tangent = |d: DVec3, scale: f64| {
-                        d.try_normalize()
-                            .map(|n| n * width * scale)
-                            .ok_or_else(|| format!("missing support direction at u={x}"))
-                    };
-                    let m = tangent(a - w[before].at(x), scales[0])?;
-                    let n = tangent(w[after].at(x) - b, scales[1])?;
-                    if width == 0. {
-                        return Err(format!("zero transition width at u={x}"));
-                    }
-                    points.push((a, b, m, n));
-                }
-                Ok(v.iter()
-                    .flat_map(|&y| {
-                        let s = 1. - y;
-                        points.iter().map(move |&(a, b, m, n)| {
-                            a.lerp(b, y * y * 2.0f64.mul_add(s, 1.)) + s * y * (s * m - y * n)
-                        })
-                    })
-                    .collect())
-            }
             Self::Sweep {
                 rail,
                 profile,

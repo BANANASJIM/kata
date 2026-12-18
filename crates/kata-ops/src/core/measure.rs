@@ -1,4 +1,4 @@
-//! Measurements of a character that ranges and several domains share, with the bundled data they read.
+//! Measurements of a character that several domains share, with the bundled data they read.
 use kata_anatomy::{Hints, Report, Standard};
 use kata_face::Rig;
 use kata_model::{PartTree, SemanticPath};

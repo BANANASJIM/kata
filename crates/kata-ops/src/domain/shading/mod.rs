@@ -1,7 +1,5 @@
 //! Shading programs: the ABI, the built-in programs, and checking an agent's own.
 
-mod normals;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -76,7 +74,6 @@ pub fn default_shading() -> Result<Value, Error> {
         "abi_source": ABI_SOURCE,
         "debug":kata_view::DEBUG,
         "face":settings(threshold::FACE,None)?,
-        "normals":normals::defaults()?,
         "lights": LIGHTS,
         "default": bundle["options"]["shading"]["program"],
         "programs": programs,
@@ -336,14 +333,11 @@ fn run_outline_normals(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "shading",
     summary: "toon shading programs and the maps and normals they use",
-    replays: &[
-        crate::recipe::replay::Replay::new(normals::SPEC.name, crate::recipe::replay::call).reads(normals::reads),
-    ],
+    replays: &[],
     ops: &[
         crate::Op::new(DEFAULT_SHADING, run_default_shading),
         crate::Op::new(LOAD_SHADING, run_load_shading),
         crate::Op::new(FACE_THRESHOLD, run_face_threshold),
         crate::Op::new(OUTLINE_NORMALS, run_outline_normals),
-        crate::Op::new(normals::SPEC, normals::run),
     ],
 };

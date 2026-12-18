@@ -75,7 +75,7 @@ pub(super) const REVIEW: OpSpec = op(
      camera leaves out.",
     &[
         CHARACTER, REFERENCE.optional(), VIEWS, RECIPE, SIZE, BACKEND, LAYERS, FEATURES, SCALE, HIDE,
-        crate::ranges::GUIDE.keyword(), PLAN.optional(), BASELINE, PANELS, ROWS,
+        PLAN.optional(), BASELINE, PANELS, ROWS,
     ],
     &[],
 )
@@ -193,10 +193,9 @@ pub(super) fn run_review(args: &Args<'_>) -> Result<Out, Error> {
     if !["plan", "baseline", "panels", "rows"].into_iter().any(given) {
         return review::default_review(args);
     }
-    if ["features", "hide", "recipe", "guide"].into_iter().any(given) {
+    if ["features", "hide", "recipe"].into_iter().any(given) {
         return Err(input(
-            "with plan, baseline, panels or rows use plan.regions, plan.parts, plan.lighting and plan.shading, and call range_guide \
-             separately",
+            "with plan, baseline, panels or rows use plan.regions, plan.parts, plan.lighting and plan.shading",
         ));
     }
     let defaults = crate::bundled("bundled review", review::REVIEW)?;

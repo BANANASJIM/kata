@@ -16,18 +16,11 @@ SKIN = "head.face"
 IRIS = "eye.iris"
 
 
-def test_recipe_measures_the_applied_edit_and_keeps_the_pieces_live(tmp_path: Path) -> None:
+def test_recipe_applies_the_edit_and_keeps_the_pieces_live(tmp_path: Path) -> None:
     base = face()
-    key = "face.eye.L.opening"
-    guide = {"bands": {key: {"best": [0, 0.001], "unit": "m", "source": "synthetic"}}}
     recipe = json.loads(INK.read_text())
-    styled, receipt = kata.feature_recipe(base, recipe, guide=guide)
+    styled, receipt = kata.feature_recipe(base, recipe)
     assert receipt.op == "feature_recipe"
-    assert receipt["ranges"] == kata.range_guide(styled, guide)
-    assert key in receipt["ranges"]["outside"]
-    before, after = receipt.measures[key]
-    assert before == kata.range_guide(base)["items"][key]["value"]
-    assert after > before
     assert receipt["steps"][0]["folds"]["faces"] == {}
     assert receipt["steps"][0]["solver_residual_m"][SKIN] < 1e-7
     assert not base.images
@@ -100,13 +93,11 @@ def test_paint_and_layer_sources_survive_reshaping() -> None:
     np.testing.assert_allclose(tuned.part("mark").positions, tuned.part(SKIN).positions, atol=1e-7)
 
 
-def test_cli_uses_the_same_recipe_and_guide(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
+def test_cli_uses_the_same_recipe(tmp_path: Path, cli_json: Callable[..., Any]) -> None:
     base = face()
     base.save(tmp_path / "base.glb")
-    result = cli_json(
-        "feature", "recipe", "base.glb", "styled.glb", f"--recipe={INK}", '--guide={"name":"sample"}', cwd=tmp_path
-    )
-    edit = kata.feature_recipe(base, json.loads(INK.read_text()), guide={"name": "sample"})
+    result = cli_json("feature", "recipe", "base.glb", "styled.glb", f"--recipe={INK}", cwd=tmp_path)
+    edit = kata.feature_recipe(base, json.loads(INK.read_text()))
     assert result == edit.receipt.to_dict()
     assert unchanged(kata.diff(kata.load(tmp_path / "styled.glb")[0], edit))
 

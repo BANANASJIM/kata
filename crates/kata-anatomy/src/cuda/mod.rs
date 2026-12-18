@@ -13,13 +13,6 @@ pub fn ids(out: &mut impl Write, values: impl IntoIterator<Item = usize>) -> io:
     Ok(())
 }
 
-pub fn write_singles<'a>(out: &mut impl Write, values: impl IntoIterator<Item = &'a f32>) -> io::Result<()> {
-    for value in values {
-        out.write_all(&value.to_le_bytes())?;
-    }
-    out.flush()
-}
-
 pub fn floats(out: &mut impl Write, values: impl IntoIterator<Item = f64>) -> io::Result<()> {
     for x in values {
         out.write_all(&x.to_le_bytes())?;
@@ -32,7 +25,7 @@ fn unpack() -> io::Result<tempfile::TempPath> {
     let mut worker = tempfile::Builder::new()
         .suffix(std::env::consts::EXE_SUFFIX)
         .tempfile()?;
-    worker.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/tissue-cuda")))?;
+    worker.write_all(include_bytes!(concat!(env!("OUT_DIR"), "/anatomy-cuda")))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -60,7 +53,7 @@ pub fn run(job: &str, write: impl FnOnce(&mut BufWriter<ChildStdin>) -> io::Resu
         spawn(Path::new(&path), job).map_err(|e| format!("KATA_TISSUE_CUDA: {e}"))?
     } else {
         #[cfg(not(bundled_cuda))]
-        return Err("build the CUDA worker and set KATA_TISSUE_CUDA (see examples/anatomy/static)".into());
+        return Err("build the CUDA worker and set KATA_TISSUE_CUDA (see crates/kata-anatomy/vendor/README.md)".into());
         #[cfg(bundled_cuda)]
         {
             worker = unpack().map_err(|e| format!("unpack CUDA worker: {e}"))?;
@@ -84,28 +77,4 @@ pub fn response(result: &[u8]) -> Result<(String, &[u8]), String> {
     let mut rows = result.splitn(2, |b| *b == b'\n');
     let device = String::from_utf8_lossy(rows.next().expect("first split")).into_owned();
     Ok((device, rows.next().ok_or("missing CUDA response")?))
-}
-
-pub fn doubles(data: &[u8], count: usize) -> Result<Vec<f64>, String> {
-    let (values, rest) = data.as_chunks::<8>();
-    if !rest.is_empty() || values.len() != count {
-        return Err("invalid CUDA anatomy response size".into());
-    }
-    let rows: Vec<_> = values.iter().copied().map(f64::from_le_bytes).collect();
-    if rows.iter().any(|x| !x.is_finite()) {
-        return Err("nonfinite anatomy solution".into());
-    }
-    Ok(rows)
-}
-
-pub fn singles(data: &[u8], count: usize) -> Result<Vec<f32>, String> {
-    let (values, rest) = data.as_chunks::<4>();
-    if !rest.is_empty() || values.len() != count {
-        return Err("invalid CUDA float32 response size".into());
-    }
-    let rows: Vec<_> = values.iter().copied().map(f32::from_le_bytes).collect();
-    if rows.iter().any(|x| !x.is_finite()) {
-        return Err("nonfinite CUDA float32 response".into());
-    }
-    Ok(rows)
 }

@@ -1,5 +1,4 @@
 use super::super::{Cage, Surface};
-use super::Wire;
 use glam::DVec3;
 use kata_model::MM_PER_M;
 use serde_json::{Value, json};
@@ -110,40 +109,6 @@ pub(super) fn audit(actual: &[DVec3], target: &[DVec3], u: &[f64], v: &[f64], cl
         }
     }
     report["limit"]["boundary_mm"] = boundaries;
-}
-
-pub(super) fn join(
-    points: &[DVec3],
-    target: &[DVec3],
-    u: &[f64],
-    v: &[f64],
-    closed: bool,
-    supports: [&Wire<'_>; 2],
-) -> Value {
-    let mut result = json!({});
-    for (side, support) in supports.into_iter().enumerate() {
-        let mut angles = Vec::new();
-        let mut gaps = Vec::new();
-        let row = side * (v.len() - 1);
-        let inner = if side == 0 { 1 } else { row - 1 };
-        for (i, &x) in u.iter().enumerate() {
-            let at = row * u.len() + i;
-            let p = points[at];
-            let [a, b] =
-                neighbors(i, u.len(), closed).unwrap_or_else(|| [i.saturating_sub(1), (i + 1).min(u.len() - 1)]);
-            let along = points[row * u.len() + b] - points[row * u.len() + a];
-            let desired = target[row * u.len() + b] - target[row * u.len() + a];
-            let from = desired.cross(target[at] - support.at(x));
-            let to = along.cross(points[inner * u.len() + i] - p);
-            if from.length_squared() > 0. && to.length_squared() > 0. {
-                angles.push((at, from.cross(to).length().atan2(from.dot(to)).to_degrees()));
-            }
-            gaps.push((at, p.distance(target[at]) * f64::from(MM_PER_M)));
-        }
-        result[["start", "end"][side]] = json!({"normal_angle_deg":summary(&angles,u,v),"undefined":u.len()-angles.len(),
-            "gap_mm":summary(&gaps,u,v)});
-    }
-    result
 }
 
 pub(super) fn budget(report: &mut Value, max_error_m: f64) {

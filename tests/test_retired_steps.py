@@ -9,7 +9,19 @@ import kata
 from tests.synthetic import triangle
 
 SKIN = "body.skin"
-RETIRED = ("param_generate", "param_fit", "param_tune", "eyes.build", "attach", "follow", "body", "body_surface")
+RETIRED = (
+    "param_generate",
+    "param_fit",
+    "param_tune",
+    "eyes.build",
+    "attach",
+    "follow",
+    "body",
+    "body_surface",
+    "anatomy_register",
+    "tissue_solve",
+    "chest_profile",
+)
 
 
 def load_retired_deform(file: Path) -> kata.Character:

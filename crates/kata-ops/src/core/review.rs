@@ -105,15 +105,9 @@ impl Region {
 
 pub type Groups = BTreeMap<String, Vec<String>>;
 
-/// The bundled review settings: the overlay colours and widening other review tools share.
-pub(crate) fn settings() -> Result<ReviewSettings, Error> {
-    Ok(bundled::<Bundle>("bundled review", REVIEW)?.settings)
-}
-
 #[derive(Default)]
 pub struct Request<'a> {
     pub reference: Option<&'a PartTree>,
-    pub guide: Option<&'a crate::ranges::Guide>,
     pub views: Option<&'a [View]>,
     pub size: Option<[u32; 2]>,
     pub backend: Option<Backend>,
@@ -156,7 +150,6 @@ impl Arguments {
     #[must_use]
     pub fn request<'a>(&'a self, reference: Option<&'a PartTree>) -> Request<'a> {
         Request {
-            guide: None,
             reference,
             views: self.views.as_deref(),
             recipe: self.recipe.clone(),
@@ -375,18 +368,11 @@ pub fn review(tree: &PartTree, request: &Request) -> Result<(Vec<u8>, Value), Er
             report["reference_pending"] = json!(names);
         }
     }
-    if let Some(guide) = request.guide {
-        report["ranges"] = crate::ranges::ranges(tree, guide)?;
-    }
     Ok((kata_view::sheet(&tiles, columns, 0)?, report))
 }
 
 pub(crate) fn default_review(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
-    let guide = args.json_opt("guide")?;
     let review = crate::review::Arguments::read(args)?;
-    let request = crate::review::Request {
-        guide: guide.as_ref(),
-        ..review.request(args.character_opt("reference")?)
-    };
+    let request = review.request(args.character_opt("reference")?);
     crate::review::review(args.character("character")?, &request).map(crate::Out::picture)
 }

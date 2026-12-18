@@ -13,7 +13,6 @@ mod note;
 pub mod op;
 pub mod patch;
 pub mod pose;
-pub mod ranges;
 pub mod receipt;
 pub mod recipe;
 pub mod render;
@@ -47,7 +46,6 @@ pub const CORE: Domain = Domain {
     ops: &[
         Op::contract(spec::SPEC),
         Op::new(resources::RESOURCES, resources::run_resources),
-        Op::new(ranges::RANGES, ranges::run_range_guide),
         Op::new(LOAD, character::run_load),
         Op::contract(SAVE),
         Op::contract(note::NOTE),

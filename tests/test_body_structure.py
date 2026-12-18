@@ -49,7 +49,6 @@ FIT = {
 }
 SOURCE = {"hip": [0.0, 1.0, 0.0], "knee": [0.0, 0.5, 0.0], "ankle": [0.0, 0.0, 0.0]}
 JOINTS = {"hip": [0.0, 1.0, 0.0], "knee": [0.0, 0.25, 0.0], "ankle": [0.0, -0.5, 0.0]}
-LIMITS = {"depth_m": 1e-3, "adjacent_m": 1e-3}
 MUSCLE = "muscle_front.belly"
 
 
@@ -98,9 +97,6 @@ def test_sliding_an_attachment_moves_the_muscle_and_keeps_it_on_the_bone() -> No
     edit = kata.structure_align(BODY, slide, JOINTS, SKIN)
     assert (edit.value.part(MUSCLE).positions[:, 1] != still[:, 1]).any()
     assert edit.receipt.extras["clamped"] == {MUSCLE: {"bone_upper": {"requested_m": 0.05, "applied_m": 0.03}}}
-    belly = kata.structure_check(edit.value, BODY, slide, JOINTS, LIMITS, SKIN)["muscles"][MUSCLE]
-    assert belly["drift_m"]["bone_upper"][2] < 2e-3
-    assert belly["inside_bone"] == 0
 
 
 def test_moves_address_an_end_by_bone_whatever_the_segment_order() -> None:
@@ -118,14 +114,6 @@ def test_moves_must_name_an_end() -> None:
         kata.structure_align(BODY, lone, JOINTS, SKIN)
 
 
-def test_check_reports_volume_and_ends_against_the_segment_scales() -> None:
-    aligned = kata.structure_align(BODY, layout(), JOINTS, SKIN).value
-    belly = kata.structure_check(aligned, BODY, layout(), JOINTS, LIMITS, SKIN)["muscles"][MUSCLE]
-    assert 0.5 < belly["volume_ratio"] < 1.5
-    assert belly["outside_skin"] == 0
-    assert not belly["same_bone"]
-
-
 def test_bones_out_of_the_skin_are_reported() -> None:
     body = BODY.with_part(SKIN, box([-0.5, -0.2, -0.5], [0.5, 1.5, 0.5]))
     edit = kata.structure_align(body, layout(), JOINTS, SKIN)
@@ -134,7 +122,6 @@ def test_bones_out_of_the_skin_are_reported() -> None:
     assert bones["bone_upper"]["clearance_m"] > 0
     assert bones["bone_lower"]["outside"] > 0
     np.testing.assert_allclose(bones["bone_lower"]["clearance_m"], -0.3, atol=1e-6)
-    assert kata.structure_check(edit.value, body, layout(), JOINTS, LIMITS, SKIN)["bones"] == bones
 
 
 def test_joints_report_the_gap_between_bones_of_different_segments() -> None:
@@ -184,12 +171,7 @@ def test_a_rigid_segment_wider_than_the_skin_shrinks_uniformly_inside_it() -> No
     assert edit.receipt.extras["offsets_m"]["hip_l"] > 0.005
 
 
-def test_a_muscle_touching_one_bone_reports_the_same_bone_at_both_ends() -> None:
-    lone = layout(("thigh",))
-    aligned = kata.structure_align(BODY, lone, JOINTS, SKIN).value
-    belly = kata.structure_check(aligned, BODY, lone, JOINTS, LIMITS, SKIN)["muscles"][MUSCLE]
-    assert belly["same_bone"]
-    assert belly["ends"] == ["bone_upper", "bone_upper"]
+def test_belly_scale_needs_two_attachment_bones() -> None:
     with pytest.raises(ValueError, match="belly_scale needs two attachment bones"):
         kata.structure_align(BODY, layout(("thigh",), belly_scale=0.8), JOINTS, SKIN)
 
@@ -230,15 +212,6 @@ def test_belly_scale_keeps_the_attachments_and_the_length() -> None:
 def test_attachment_parameters_reject_invalid_values(muscle: dict[str, Any], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         kata.structure_align(BODY, layout(**muscle), JOINTS, SKIN)
-
-
-def test_named_attachments_follow_their_segments_through_a_bend() -> None:
-    joints = {**SOURCE, "ankle": [0.5, 0.5, 0.0]}
-    spec = layout(attachment_bones=["bone_upper", "bone_lower"], belly_scale=0.85)
-    edit = kata.structure_align(BODY, spec, joints, SKIN)
-    report = kata.structure_check(edit.value, BODY, spec, joints, LIMITS, SKIN)["muscles"][MUSCLE]
-    for bone in ("bone_upper", "bone_lower"):
-        assert report["drift_m"][bone][2] < 1e-6
 
 
 def test_belly_scale_follows_the_attachment_line_across_a_wide_belly() -> None:

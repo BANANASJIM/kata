@@ -3,7 +3,14 @@ import pytest
 from examples.contacts import contacts
 
 import kata
-from tests.test_chest import box
+
+CORNERS = np.array([[x, y, z] for z in (0, 1) for y in (0, 1) for x in (0, 1)], float)
+BOX_FACES = [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+             [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]  # fmt: skip
+
+
+def box(low: list[float], high: list[float]) -> kata.Part:
+    return kata.Part(np.array(low) + CORNERS * (np.array(high) - low), BOX_FACES)
 
 
 def test_untouched_shell_hit_by_a_moving_neighbor_and_restore() -> None:

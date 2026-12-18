@@ -1,6 +1,5 @@
 //! Reading op arguments and shaping op results, shared by every handler.
 
-use kata_view::Backend;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -9,12 +8,6 @@ use crate::{Args, Error, Out, Recipe, View};
 /// An error the front end reports as data, whatever its kind.
 pub fn as_problem(error: &Error) -> Error {
     Error::Problem(Box::new(error.problem()))
-}
-
-pub fn backend(args: &Args<'_>) -> Result<Option<Backend>, Error> {
-    args.str_opt("backend")?
-        .map(|name| from_name("backend", name))
-        .transpose()
 }
 
 /// How an op is asked to draw.

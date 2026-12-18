@@ -11,8 +11,7 @@ from tests.synthetic import face
 base = face()
 recipe = json.loads(Path("examples/features/ink.json").read_text())
 styled, receipt = kata.feature_recipe(base, recipe)
-print(receipt.measures["face.eye.L.opening"])
-print(receipt["ranges"]["items"]["face.eye.L.tilt"])
+print(receipt["steps"])
 
 # Change a single pupil parameter on the result, even after native GLB reload.
 iris = styled.part("eye.iris").recipe["params"]["paint"]
@@ -21,7 +20,7 @@ diamond = kata.feature_recipe(styled, {"paint": {"eye.iris": iris}})
 print(diamond.receipt.diff)
 ```
 
-The CLI takes the same JSON. Supply `--guide=guide.json` to use custom bands.
+The CLI takes the same JSON.
 
 ```sh
 kata feature recipe annotated.glb styled.glb --recipe=examples/features/ink.json
@@ -48,4 +47,4 @@ All sections are optional. To compare variants change one number, run the full r
 
 ### Readback
 
-`receipt.measures` pairs old and new measurements. `receipt["steps"]` carries the individual edit reports including the solver residual in meters and the applied deformation factor. Pass a `range_guide` profile as `guide=` for preferred intervals on the final geometry. `outside` is advisory. Mesh measurements cannot describe painted edges. Check the rendered face at rest, turned and blinking. Use `face_measure`, `intersecting_faces` on posed parts and `expression_check` for closure, intersections and motion.
+`receipt["steps"]` carries the individual edit reports including the solver residual in meters and the applied deformation factor. Mesh measurements cannot describe painted edges. Check the rendered face at rest, turned and blinking. Use `face_measure`, `intersecting_faces` on posed parts and `expression_check` for closure, intersections and motion.

@@ -85,12 +85,6 @@ const VERBS: &[Verb] = &[
         flags: &["path", "group"],
     },
     Verb {
-        words: "garment shell",
-        ops: &["garment_shell", "load", "save"],
-        positional: &["file", "out"],
-        flags: &["path", "shell"],
-    },
-    Verb {
         words: "surface closest",
         ops: &["closest_points", "load"],
         positional: &["file"],
@@ -136,7 +130,7 @@ const VERBS: &[Verb] = &[
         words: "feature recipe",
         ops: &["feature_recipe", "load", "save"],
         positional: &["file", "out"],
-        flags: &["recipe", "guide"],
+        flags: &["recipe"],
     },
     Verb {
         words: "face rig",
@@ -236,12 +230,6 @@ const VERBS: &[Verb] = &[
         ],
     },
     Verb {
-        words: "review ranges",
-        ops: &["range_guide", "load"],
-        positional: &["file"],
-        flags: &["guide"],
-    },
-    Verb {
         words: "review compare",
         ops: &["compare", "load"],
         positional: &["file", "reference"],
@@ -273,14 +261,7 @@ const VERBS: &[Verb] = &[
             "features",
             "scale",
             "hide",
-            "guide",
         ],
-    },
-    Verb {
-        words: "review turnaround",
-        ops: &["review_turnaround", "load"],
-        positional: &["file", "turnaround", "png"],
-        flags: &["views", "cameras", "backend", "top", "background", "part_map", "part"],
     },
     Verb {
         words: "parts list",
@@ -783,7 +764,6 @@ const MODELING: &[&str] = &[
     "hair layout",
     "hair edit",
     "hair cards",
-    "garment shell",
     "surface closest",
     "skin transfer",
 ];
@@ -821,8 +801,7 @@ fn sculpt(
 fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, String>) -> Result<Value, Failure> {
     if verb == "feature recipe" {
         let recipe = needed(flags, "recipe", verb)?;
-        let guide = json_flag(flags, "guide")?.unwrap_or_default();
-        return written(files[1], &domain::face::features::apply(tree, &recipe, &guide)?);
+        return written(files[1], &domain::face::features::apply(tree, &recipe)?);
     }
     let path = flags
         .get("path")
@@ -875,7 +854,6 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
         "hair layout" => "style",
         "hair edit" => "batch",
         "hair cards" => "group",
-        "garment shell" => "shell",
         _ => {
             let points: Vec<[f32; 3]> = needed(flags, "points", verb)?;
             let region = flags.get("region").map(String::as_str);
@@ -890,8 +868,7 @@ fn modeling(verb: &str, tree: &PartTree, files: &[&str], flags: &BTreeMap<&str, 
     let edit = match flag {
         "style" => domain::hair::layout(tree, path, &raw)?,
         "batch" => domain::hair::edit(tree, path, &raw)?,
-        "group" => domain::hair::hair_cards(tree, path, &raw)?,
-        _ => domain::garment::garment_shell(tree, path, &raw)?,
+        _ => domain::hair::hair_cards(tree, path, &raw)?,
     };
     written(files[1], &edit)
 }

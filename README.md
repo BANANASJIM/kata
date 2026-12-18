@@ -456,31 +456,7 @@ The shared step stores one field. Revision replays later operations in order. Fo
 
 To restore an original part, keep `saved = ch.part(path)` before removal and use `ch = ch.with_part(path, saved)` on the edited character. Surviving groups remember where that exact part belonged. Check `kata.connections(ch, path)["groups"]` and resume the paused connections separately. A different mesh or a group with no survivors needs a new selection or layout. Keep the original character if you need to recover all the previous settings.
 
-### Editing chest shape at a given volume
-
-On a rest skin with a saved `chest_profile`, inspect each side's named shapes and change just the controls you need. This example starts from a neutral profile with a `width` shape. Preview the left side halfway toward that shape while keeping its original volume.
-
-```python
-path = "skin"
-step = next(s for s in kata.recipe(body, path)["steps"] if s["op"] == "chest_profile@1")
-left = step["params"]["profile"]["left"]
-print(list(left.get("basis_m", {})), left.get("weights", {}), left.get("volume_scale", 1))
-patch = {"profile": {"left": {"weights": {"width": 0.5}, "volume_scale": 1}}}
-trial = kata.revise(body, path, step["step"], patch, dry_run="exact")
-print(trial.receipt["replay"]["notes"][f"{path}:{step['step']}"]["left"])
-wider = kata.revise(body, path, step["step"], patch)
-reset = kata.revise(wider, path, step["step"], {"profile": {"left": {"weights": None, "volume_scale": None}}})
-```
-
-To author a profile, call `kata.chest_profile(body, path, profile)` once after any `body_cover` step. Supply `left`, `right` or both. Each side contains distinct stable `point_ids` and matching `offset_m` XYZ vectors from a fitted wall to the input skin. Give each optional `basis_m` entry a name and a list of XYZ displacements from that skin in the same ID order. Use metres, fade the vectors toward the boundary and leave a row of untouched points between sides. The recipe stores these arrays. Upstream muscle and cover edits move the wall with the skin while the vectors retain their rest axes.
-
-Each weight multiplies one displacement field. The fields add and omitted weights default to zero on creation. Sparse revisions retain earlier weights. When switching shapes, set unused weights to zero. Setting `weights` to `None` resets the whole side's weight map.
-
-Each side scales the combined offsets to target the input skin's signed volume times `volume_scale` (default 1, zero returns to the wall). Volume measures the space swept by outward-facing triangles from the recovered wall. The solver follows the increasing branch up to the first maximum. If the sweep starts inward or stays flat, it leaves the blend unscaled for inspection. Compare `base_ml`, `target_ml`, `actual_ml` and `met` in `receipt["chest"]` or replay notes. Measurements include frozen neighbors. Inspect `conflicts` for point IDs blocked by a partial freeze or on triangles turning through 90 degrees. Check self-intersections, clearance and the shape in several views separately.
-
-## Anatomy registration and soft tissue
-
-Register an atlas with `kata.anatomy_register` and set up [CUDA equilibrium](examples/anatomy/static/README.md). Run `edit = kata.tissue_solve(character, "body.skin", system, load)` on the reference cage in metres. Inspect `edit.receipt["equilibrium"]` for force convergence, cell strains, interface gaps and the next starting state. Check both `progress.converged` and `geometry.valid`. Include pinned bone triangles in `system.rigid_faces` to audit the skin against them. The [one-sided shoulder experiment](examples/anatomy/README.md) couples a continuous skin to tetrahedra and prescribed rigid boundaries.
+## Baking poses
 
 [Bake solved poses](examples/rig/README.md) with `rig_pose`, `skin_fit`, `skin_paint` and `skin_correctives`. Measure four-slot packing with `skin_compress` and compare held-out skin samples with `skin_report`.
 
@@ -615,9 +591,8 @@ inside = kata.address(solid, "band", site | {"lining": True}, level=2)
 ```
 
 - Use increasing normalized `columns` (u) and `rows` (v), including 0 and 1. Omit 1 on each closed axis. U tangent cross V tangent faces out. Optional `alignment` maps a curve name to `{"marks": {"bend": [0.4, 0.5]}, "reverse": True, "phase": 0.25}`. Interior mark pairs map increasing patch to curve parameters before reversal and closed seam shift in turns. Marks are independent of the sample grid.
-- `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. Set `ruled=True` to interpolate linearly between each adjacent pair of named sections, including unevenly spaced sections. `surface_coons` takes four open curve names with `bottom` and `top` running along u, `left` and `right` along v. Incompatible corners fail before a mesh is built.
+- `surface_loft` takes `sections` mapping names to v, including both ends. Open sections can have `guides` mapping names to u. Each guide must meet every section. The network interpolates with cubic Hermite segments, one-sided end secants and zero correction at unguided borders. Two sections interpolate linearly. Set `ruled=True` to interpolate linearly between each adjacent pair of named sections, including unevenly spaced sections.
 - `surface_sweep` transports a local profile along the rail with double reflection. The initial frame uses `across` projected perpendicular to the tangent, tangent cross across, and tangent. Optional `law` rows give v, X scale, Y scale and twist in degrees. A closed rail distributes residual roll by length and requires matching scales and twist modulo a turn.
-- `surface_blend` uses four section names in order, `before`, `start`, `end`, `after`. Two positive `scales` multiply the local gap for the Hermite tangent lengths. The support curves specify the incoming and outgoing directions. Check `join` for gaps, estimated normal angles from the first half strip and undefined samples.
 - Default `space="cage"` places controls on the design. Use `"limit"` to solve for a cage interpolating the design at the given stations. The patch receipt separates those errors from the full level-one grid including half steps, with boundary distances in mm, section curvature in inverse mm and cage crossings. Replay notes describe the rebuilt step. Retain edited row and column coordinates when resampling to keep their IDs.
 - For smoother highlights on a curve-built patch, try `{"fairness": {"strength": 4, "max_error_m": 0.0005, "keep": ["bottom"]}}` in the design. Both numbers must be positive. Omit `fairness` for the original construction. Larger strength penalizes changes in bending more heavily along both directions of the cage. A sweep translates each profile as a unit. Optional `keep` locks the pre-fairing support of listed open borders (`left`, `right`, `bottom`, `top`). Locking a longitudinal sweep side locks every profile.
 - Fairing can move even interpolated stations. The maximum applies to the level-one limit samples against the curve design, including half steps. A step that cannot meet this budget without reversing faces fails. Compare `patch.fairness.before` with `patch.limit`, especially `all_mm` and `section_curvature` in both directions. `variation_per_mm2` measures changes in the oriented section curvature per mm of chord. After hand edits judge silhouettes, zebra and curvature on finer subdivisions.
@@ -742,15 +717,13 @@ group = {
 haired = kata.hair_cards(ch, "hair.locks", group)
 
 angles = [math.tau * i / 48 for i in range(48)]
-shell = {
-    "body": "body",
-    "layer": 1,
-    "rows": [
-        {"points": [[rx * math.sin(a), y, rz * math.cos(a)] for a in angles], "clearance": gap}
-        for y, rx, rz, gap in [(1.15, 0.10, 0.08, 0.005), (1.0, 0.16, 0.12, 0.01), (0.74, 0.22, 0.18, 0.02)]
-    ],
-}
-dressed = kata.garment_shell(haired, "dress.skirt", shell)
+rings = [
+    [[rx * math.sin(a), y, rz * math.cos(a)] for a in angles]
+    for y, rx, rz in [(1.15, 0.105, 0.085), (1.0, 0.17, 0.13), (0.74, 0.24, 0.2)]
+]
+seam = [{"panel": "skirt", "edge": "left"}, {"panel": "skirt", "edge": "right"}]
+pattern = {"body": "body", "layer": 1, "panels": {"skirt": {"rows": [r + r[:1] for r in rings]}}, "seams": [seam]}
+dressed = kata.surface_panels(haired, "dress.skirt", pattern)
 print(kata.diff(ch, dressed))
 print(dressed.part("hair.locks").regions["fringe"])
 print(dressed.part("dress.skirt").recipe["op"])
@@ -758,7 +731,7 @@ print(dressed.part("dress.skirt").recipe["op"])
 
 - Width, thickness, twist and clearance accept a number or one value per point. Lengths are meters and angles are degrees. Each card starts across +X projected onto the guide's normal plane. Set `across` to choose another direction. A guide with `section` sweeps an open profile in half-width and half-thickness units. Without a profile, nonzero thickness sweeps an ellipse with `sides` segments. Cards carry the root-to-tip UV direction in `_HAIR_FLOW`. See the group defaults in `kata.spec()` or `kata hair cards --help`.
 - The first guide in each chain places the joints at equal arc intervals. The example creates `hair.locks.tail.root` and `hair.locks.tail.bend`. Both listed guides share the chain, and `fringe` follows the head. Give a chain one guide for independent control. Omit head and chains for unskinned cards.
-- Loft rows have matching columns. U runs across a row and V runs down the rows. Ends stay open. The seam repeats at U=1 unless you pass `open=True`. Set `region` to restrict fitting and skin transfer to named faces of the body. Larger layer numbers denote outer layers.
+- Panel rows have matching columns. U runs across a row and V runs down the rows. The seam joins the first and last columns of the ring. Set `region` to restrict skin transfer to named faces of the body. Larger layer numbers denote outer layers.
 - Clearance moves close vertices away from the nearest surface and preserves loose spans. Closed, outward-wound bodies supply a sign. On open regions, place the rows on the desired side. At contact the row direction crossed with the column direction gives the offset direction. Check the result for face crossings and deformation in poses.
 - The generated part's `recipe` holds the operation and resolved parameters, including defaults. Reuse `part.recipe["params"]["shell"]` to change a loft. New arrays get `{"op": "agent", "params": {}}`; moving points of generated data adds an edit layer over the generator (see Recipes). You can also supply your own recipe.
 
@@ -830,7 +803,6 @@ last.save("last.glb")
 Each panel is a 3D grid in meters. The cross product of the down-row and across-column directions points out. This example assumes a left thigh joint named `Thigh.L` and splits the skirt above into two charts. One seam ends early to leave a slit. Use the same construction with `hair=True` for locks that meet at the roots and split at their tips.
 
 ```python
-rings = [row["points"] for row in shell["rows"]]
 pattern = {
     "body": "body",
     "panels": {
@@ -916,7 +888,7 @@ print(skirt.receipt["backend"], skirt.receipt["fit"]["panels"]["strip"])
 - For darts or armholes, give `rest={"outline": xy}` with a simple polygon in meters, sampling curved edges at the desired notches. Closure is implicit. `rows` places the bounding box, and `resolution` controls interior sampling. Join directed spans with interfaces such as `{"perimeter": {"panel": "bib", "range": [3, 2]}}`. Each endpoint is an outline vertex index. The vertex after the last wraps to zero. See the [dart and pleat tests](tests/test_garment.py).
 - Choose a [fabric](assets/fabrics.json) per panel or supply its full record. These are tunable starting values. Warp starts along material +Y. `grain` rotates it in degrees. Stretch and bend vary with grain. Density is in kg/m², friction is dimensionless and contact thickness is in meters. Render material and mesh thickness are independent. Inspect the resolved values and mass in `fit.panels`.
 - `auto` uses Vulkan compute when a hardware adapter is available, with CPU fallback. `cpu` forces host execution. `gpu` requires Vulkan and also accepts a software adapter for testing. Read the backend in the receipt. Vulkan uploads topology and inputs once per solve. BVH refits, vertex–face and edge–edge searches, contact planes, dihedral presses, colored sweeps, relative friction and displacement filtering run on the device. Only the result and status return to the host. Start with separated folds and check for intersections after editing and posing.
-- For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Render the side and back and compare the silhouette with `review_turnaround`.
+- For a badge facing +Z, call `kata.layer_bind(ch, "badge", {"driver": "skirt", "seat": {"axis": [0, 0, 1], "clearance": 0.0002}})`. The whole piece translates along the axis to first projected contact. Limit the driver with `region` when other surfaces overlap. Replay the bind after refitting. On existing trim, pass `"keep_skin": True` to keep a continuous authored weight field across nearby folds while the seam anchors and morphs still follow the driver. Render the side and back and compare the silhouette with the reference.
 
 #### Preview a seam under tension
 
@@ -1031,21 +1003,21 @@ lower_front = {
         {"axis": "z", "start": -0.078, "end": 0.072},
     ]
 }
-shell["blend"] = {
+pattern["blend"] = {
     "target": {"from": "Hips", "to": legs, "amount": lower_front},
     "amount": {"ramps": [{"axis": "y", "start": 1.145, "end": 1.12}]},
 }
-dressed = kata.garment_shell(haired, "dress.skirt", shell)
+dressed = kata.surface_panels(haired, "dress.skirt", pattern)
 ```
 
-Each `amount` takes a number, a flat list of values in row order (omit duplicate seams), or a product of linear ramps. Each ramp goes from 0 at `start` to 1 at `end` in fitted coordinates, in meters. Amounts and ramps clamp to [0, 1]. The outer amount mixes the transferred weights toward the target. A target can be one joint or a blend of two targets.
+Each `amount` takes a number, a flat list of values per exterior vertex in sorted panel order, or a product of linear ramps. Each ramp goes from 0 at `start` to 1 at `end` in fitted coordinates, in meters. Amounts and ramps clamp to [0, 1]. The outer amount mixes the transferred weights toward the target. A target can be one joint or a blend of two targets.
 
 ### Lower-level calls
 
 - A skinned `Part` has matching `joints` and `weights` arrays of shape `(N, K)` for any positive K. Use zero weight for unused slots. Native GLB stores as many `JOINTS_n` and `WEIGHTS_n` sets as needed. Posing evaluates the full rows.
 - `kata.skin_compress(ch, "body", poses)` makes a four-slot copy for a runtime. The [receipt](examples/rig/README.md#measuring-four-slot-compression) gives the discarded weight and the displacement in every supplied pose by point ID.
 - `kata.closest_points(ch, "body", points)` and `kata.closest_points(positions, faces, points)` return NumPy columns keyed by `face`, `barycentric`, `point`, `distance` and `signed_distance`. A closed outward-wound surface gives negative distances inside, including across duplicated seam vertices. Unknown signs use NaN in Python and null in JSON.
-- `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Garment shells and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
+- `kata.transfer_weights(ch, "body", points)` and `kata.blend_weights(joints, weights)` return NumPy columns keyed by `joints`, `weights` and `dropped`. Repeated joints sum before ranking. The strongest four are normalized. The discarded mass is recorded per vertex, with a loss of 1 for a row left unweighted. Panels with a body and bound layers keep the full interpolated skin. Their `attributes["_DROPPED_WEIGHT"]` marks unweighted rows.
 - `kata.pack_weights` takes dense weights, one column per joint.
 - `kata.strip(rows, v)` builds a Part from rows of points and one V coordinate per row. Repeat the first point at the end of each row to close a strip. `kata.append_chains(ch, parent, chains)` takes a list of chains, each a sequence of (name, bind position) pairs. On replay the points follow their parent's bind frame. A chain without a parent stays in model space.
 
@@ -1319,23 +1291,6 @@ print(kata.expression_check(edited)["reversed"].get("shut"))
 - `min_area_ratio` optionally projects signed triangle area constraints during the solve. The projected area along a linear blend from rest is quadratic. `reversed` reports each nonpositive minimum as `[face, weight]`, including intermediate collapses. Inspect these candidates visually. Intentional compression and large rotations can trigger them. A low pin residual alone does not guarantee closure or separation.
 - Native GLB saves the editable recipes. Call either bind op with its recipe omitted to replay. Deform edits refresh the expression drivers and their dependents. An explicit `deform` targeting the bound part detaches it and records the prior recipe under `params.on`. A named `sculpt` layer reapplies after the binding. VRM carries baked skin and morph binds. Check the export manifest and read back the result.
 - Review selects visible triangles by part or region. For example, `eye.L.iris` can live on `eye.iris` and `brow.L` on `brow`. Check an open eye and a wink from the same camera. Pass a reference to `review` for silhouettes and signed depth.
-
-### Preferred measurement ranges
-
-Pass a guide to `kata.range_guide(base, guide)` or `kata.review(base, guide=guide)` for the same report under `ranges`. The CLI accepts a JSON file with `kata review ranges in.glb --guide=guide.json`. Discover local profiles with `kata.resources("range_guide")`. Without a guide the report uses pooled head anatomy and leaves uncalibrated measures unrated.
-
-`kata.review_turnaround(character, "sheet/", views=None)` (`kata review turnaround in.glb sheet/ out.png`) compares a character with a 2D turnaround: the unlabelled front, side and back PNGs and `registration.json`. It renders each view orthographically at the drawing's size, with the height between the registered sole and top rows, or through your own camera from `cameras={"side": camera}`, and returns one sheet (drawing, render, overlay in `review`'s feature colours) and data: silhouette IoU, signed boundary offsets in mm (positive is the character past the drawing) per band between the registered height lines and as the largest hotspots with the parts under them, mean colour per part, and where the sheet's own views disagree. When a view of `registration.json` gives `part_masks` (sheet part name to a mask PNG, white or opaque where the part is) or `part_labels` (`{file, legend: {part: [r,g,b]}, tolerance}`, a flat-colour image; the drawing itself when `file` is left out), each part is also reviewed on its own: per view its IoU, areas, the farthest it sticks out and falls short in mm with height above the sole and lateral position, and mean colour against the drawing, and across views `parts.ranked`, worst first. Sheet parts map to character parts by glob patterns, from `body.part_map` or the `part_map` argument (default: the part path of that name and what lies under it); `part="hair"` draws only that part in the overlay tile. The background threshold, mask level, colour tolerance and the cameras are in `assets/turnaround.json`.
-
-```python
-guide = {
-    "measures": {"iris": {"extent": {"part": "eye.iris", "region": "eye.L.iris", "axis": [1, 0, 0]}}},
-    "bands": {"extra.iris": {"unit": "m", "best": [0.009, 0.011], "source": "synthetic example"}},
-}
-report = kata.range_guide(base, guide)
-print(report["items"]["extra.iris"], report["outside"], report["unknown"], report["unrated"])
-```
-
-Use `style` for a head distribution, `rig` for a custom face rig and `measures` for extra deform measures. Band IDs start with `head.`, `face.`, `deform.` or `extra.`. A band can record a P10, P50, P90 triple in `sample` and its count in `n`. Keep the artistic choice in `best` with a `source`. Position runs from 0 to 1 and continues past the endpoints. Signed `drift` is zero inside. Missing evidence is `unknown`, missing guidance is `unrated`. A single nose tip locates the nose but has no measurable extent. Use `head.nose_projection` and `deform.nose.reach`. Review these intervals in neutral, separately from expression travel.
 
 ## Review, compare and explain
 
