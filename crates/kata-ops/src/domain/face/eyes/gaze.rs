@@ -101,6 +101,23 @@ fn ensure_joints(tree: &mut PartTree, data: &Data, centers: [DVec3; 2]) -> Resul
     Ok(ids)
 }
 
+fn uniform_scale(parent: DMat4) -> Option<DVec3> {
+    let axes = DMat3::from_mat4(parent);
+    let gram = axes.transpose() * axes;
+    let squared = gram.x_axis.x;
+    let tolerance = squared * f64::from(f32::EPSILON) * 8.;
+    if !gram.abs_diff_eq(DMat3::IDENTITY * squared, tolerance) {
+        return None;
+    }
+    let factor = squared.sqrt();
+    // Match glam's TRS convention for a reflection without remeasuring the rounded eye axes.
+    if axes.determinant() > 0. {
+        Some(DVec3::splat(factor))
+    } else {
+        Some(DVec3::new(-factor, factor, factor))
+    }
+}
+
 pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 2]) -> Result<(), Error> {
     let ids = ensure_joints(tree, data, frames.map(|(center, _)| center))?;
     let rig = tree.skeleton.as_mut().expect("eye joints");
@@ -112,15 +129,11 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 
             .map(|(&m, bind)| (m * matrix(bind).as_dmat4()).to_cols_array_2d())
             .collect()
     });
-    let rigid = |m| {
-        let axes = DMat3::from_mat4(m);
-        (axes.transpose() * axes).abs_diff_eq(DMat3::IDENTITY, f64::from(f32::EPSILON) * 8.)
-    };
     for (index, (center, pole)) in ids.into_iter().zip(frames) {
         // Decomposing a rounded rotation feeds a small scale error back into each replay.
         let parent = usize::try_from(rig.parents[index]).ok();
-        let scale = if parent.is_none_or(|p| rigid(world[p])) {
-            DVec3::from(rig.scales[index].map(f64::from))
+        let scale = if let Some(factor) = parent.map_or(Some(DVec3::ONE), |p| uniform_scale(world[p])) {
+            DVec3::from(rig.scales[index].map(f64::from)) * factor
         } else {
             world[index].to_scale_rotation_translation().0
         };
@@ -148,7 +161,7 @@ pub(super) fn pivots(tree: &mut PartTree, data: &Data, frames: [(DVec3, DVec3); 
                 rig.names[index]
             )));
         }
-        if !ids.contains(&index) || parent.is_some_and(|p| !rigid(world[p])) {
+        if !ids.contains(&index) || parent.is_some_and(|p| uniform_scale(world[p]).is_none()) {
             Arc::make_mut(&mut rig.scales)[index] = scale.as_vec3().to_array();
         }
         Arc::make_mut(&mut rig.rotations)[index] = rotation.as_quat().to_array();

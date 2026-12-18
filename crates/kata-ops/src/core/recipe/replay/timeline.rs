@@ -247,6 +247,12 @@ impl Stages {
         Ok((base, stages))
     }
 
+    pub(super) fn revise_material(&mut self, path: &SemanticPath, prior: &Step, next: &Step) {
+        if super::material_changed(prior, next) {
+            self.paint_overrides.remove(path);
+        }
+    }
+
     /// Recover just the simultaneous write at this cut, excluding later local edits.
     pub fn first_write(mut self, tree: &PartTree, at: u64) -> Result<PartTree, Error> {
         self.steps.retain(|&order, _| order == at);
@@ -316,7 +322,9 @@ impl Stages {
         }
         // Paint must refresh its image even when a later material override hides it.
         for (path, material) in self.paint_overrides {
-            tree.parts.get_mut(&path).expect("replayed part").material = material;
+            if let Some(part) = tree.parts.get_mut(&path) {
+                part.material = material;
+            }
         }
         Ok(tree)
     }
@@ -332,10 +340,12 @@ pub fn revise(
 ) -> Result<PartTree, Error> {
     let mut original = tree.clone();
     original.parts.get_mut(path).expect("selected").recipe[index] = Arc::new(next);
-    let (mut base, stages) = Stages::take(&original, start)?;
+    let (mut base, mut stages) = Stages::take(&original, start)?;
     let prior = &tree.parts[path].recipe[index];
+    let revised = &original.parts[path].recipe[index];
+    stages.revise_material(path, prior, revised);
     if members::is_layout(prior) && prior.reads.is_empty() {
-        articulation::layout::revise(&mut base, prior, &original.parts[path].recipe[index])?;
+        articulation::layout::revise(&mut base, prior, revised)?;
     }
     stages.replay(base, report)
 }
