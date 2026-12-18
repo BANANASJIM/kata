@@ -207,3 +207,32 @@ def test_a_read_of_a_later_step_waits_for_it_in_a_replay(tmp_path: Path, monkeyp
     opened = reopened(made, tmp_path / "body.json")
     assert requests(opened) == []
     same(opened, made)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_sample_is_decided_on_the_final_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    before = when == "before"
+    moved = kata.deform(start(tmp_path, monkeypatch), displacements={CAP: [[0, 0, 0.002]] * 3}).value
+    if before:
+        moved = band(moved, 0.001)
+    cap = moved.part(CAP)
+    edited = moved.with_part(CAP, cap.replace(positions=cap.positions + 0.001))
+    made = edited if before else band(edited, 0.001)
+    expected = [(BAND, {"algorithm": False, "reads": [CAP]})] if before else []
+    assert changes(made) == expected
+    same_params = kata.revise(made, BAND, "freeform#0", {"params": {"height": 0.001}}).value
+    made.save(tmp_path / "final.json")
+    (tmp_path / "final.cache.glb").unlink()
+    assert changes(same_params) == changes(kata.load(tmp_path / "final.json")[0]) == expected
+
+
+def test_a_read_of_a_step_the_part_lost_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = start(tmp_path, monkeypatch)
+    moved = kata.deform(ch, displacements={CAP: [[0, 0, 0.002]] * 3}).value
+    step = kata.recipe(moved, CAP)["steps"][-1]["step"]
+    made = band(moved, 0.001, reads=[{"part": CAP, "step": step}])
+    lost = made.with_part(CAP, ch.part(CAP))
+    assert changes(lost) == [(BAND, {"algorithm": False, "reads": [f"{CAP}:{step}"]})]
+    lost.save(tmp_path / "lost.glb")
+    _, report = kata.load(tmp_path / "lost.glb")
+    assert any(f"reads step {step} of {CAP}" in warning for warning in report.warnings)

@@ -150,16 +150,29 @@ impl Receipt {
         if !rest.is_empty() {
             receipt.extras.insert("rest_shape".into(), Value::Object(rest));
         }
+        receipt.pending(after, after);
+        receipt
+    }
+
+    /// States the samples that wait for the caller in `after`, in place of what `before` said.
+    pub fn pending(&mut self, before: &PartTree, after: &PartTree) {
+        let mut said = crate::recipe::pending::warnings(&crate::recipe::pending::paths(before));
+        said.extend(crate::recipe::pending::dangling(before));
+        self.warnings.retain(|warning| !said.contains(warning));
+        self.extras.shift_remove("pending");
+        let listed = self.extras.shift_remove("requests").is_some();
         let pending = crate::recipe::pending::paths(after);
         if !pending.is_empty() {
-            receipt.warnings.extend(crate::recipe::pending::warnings(&pending));
-            receipt.extras.insert("pending".into(), json!(pending));
-            receipt.extras.insert(
+            self.warnings.extend(crate::recipe::pending::warnings(&pending));
+            self.warnings.extend(crate::recipe::pending::dangling(after));
+            self.extras.insert("pending".into(), json!(pending));
+        }
+        if listed || !pending.is_empty() {
+            self.extras.insert(
                 "requests".into(),
                 json!(crate::recipe::pending::requests(after, &pending)),
             );
         }
-        receipt
     }
 
     pub fn refresh(&mut self, before: &PartTree, after: &PartTree) {

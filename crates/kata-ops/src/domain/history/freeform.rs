@@ -114,7 +114,7 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     source.bind(tree, &mut mesh)?;
     let mut ran = Ran::from(mesh);
     if let Some(mut job) = crate::recipe::pending::request(path, step) {
-        let changed = crate::recipe::inputs::changed(tree, step, &BTreeMap::new())?;
+        let changed = crate::recipe::inputs::changed(tree, step, &BTreeMap::new(), false)?;
         if !changed.is_null() {
             job["changed"] = changed;
             ran.notes =
@@ -294,7 +294,7 @@ fn new_step(tree: &PartTree, source: &Source, sample: &Mesh, unverified: bool) -
     if source.name.is_some() {
         step.inputs = crate::recipe::inputs::signatures(tree, &step)?;
         // A read that still waits for its own sample will change once answered, as a replay would say.
-        let changed = crate::recipe::inputs::changed(tree, &step, &BTreeMap::new())?;
+        let changed = crate::recipe::inputs::changed(tree, &step, &BTreeMap::new(), true)?;
         crate::recipe::pending::settle(&mut step, &changed);
     }
     Ok(step)

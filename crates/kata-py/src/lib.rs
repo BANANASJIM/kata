@@ -1578,7 +1578,7 @@ fn call<'py>(py: Python<'py>, name: &str, args: &Bound<'py, PyDict>) -> PyResult
     let recorded = (takes_character || makes_character)
         .then(|| record::began(name, converted.entries()))
         .flatten();
-    let out = py.detach(|| op.call(&converted));
+    let out = py.detach(|| op.call(&converted).and_then(kata_ops::Out::finished));
     if let Some(recorded) = recorded {
         recorded.ended(record::outcome(&out));
     }

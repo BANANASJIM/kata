@@ -285,8 +285,10 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         && super::recipe_file::is_recipe_file(&value)
     {
         let mut loaded = super::recipe_file::load(&value, file)?;
+        crate::recipe::pending::recheck(&mut loaded.0)?;
         let pending = crate::recipe::pending::paths(&loaded.0);
         loaded.1.warnings.extend(crate::recipe::pending::warnings(&pending));
+        loaded.1.warnings.extend(crate::recipe::pending::dangling(&loaded.0));
         return Ok(loaded);
     }
     let mut loaded = import::read(&bytes, file.parent(), options)?;
@@ -303,6 +305,7 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         .extend(crate::recipe::pending::warnings(&crate::recipe::pending::paths(
             &loaded.0,
         )));
+    loaded.1.warnings.extend(crate::recipe::pending::dangling(&loaded.0));
     for (path, mesh) in &loaded.0.parts {
         if let Some(reason) = super::connections::freeform_conflict(mesh.recipe.iter()) {
             loaded.1.warnings.push(format!("{path}: {reason}"));

@@ -61,21 +61,31 @@ pub fn signatures(tree: &PartTree, step: &Step) -> Result<Value, Error> {
     Ok(json!({ALGORITHM: value_signature(&algorithm), READS: now}))
 }
 
-/// What differs for a caller's step: `{algorithm, reads}`, or null when its output still holds.
-/// A read differs when its data changed or a step it sees still waits for the caller. `moved` names parts
-/// whose output this edit changes from a step on, for a preview that does not recompute them.
-pub fn changed(tree: &PartTree, step: &Step, moved: &BTreeMap<SemanticPath, usize>) -> Result<Value, Error> {
+/// What differs for a caller's step: `{algorithm, reads}`, or null when its output still holds. A read differs
+/// when its data changed, a step it sees still waits for the caller, or the part does not have the step it
+/// names. `moved` names parts whose output this edit changes from a step on, for a preview that does not
+/// recompute them. Midway through a replay (`complete` false) a read part may not have reached the step yet,
+/// so the step keeps its state until the character is complete.
+pub fn changed(
+    tree: &PartTree,
+    step: &Step,
+    moved: &BTreeMap<SemanticPath, usize>,
+    complete: bool,
+) -> Result<Value, Error> {
     let (algorithm, reads) = source(step);
     let algorithm = step.inputs[ALGORITHM] != json!(value_signature(&algorithm));
     let mut differ = Vec::new();
     for read in &reads {
         let Some(end) = seen(tree, read)? else {
-            // Midway through a replay the read part may not have reached that step yet. Decide once it has.
-            return Ok(if waiting(step) {
-                step.stash["changed"].clone()
-            } else {
-                Value::Null
-            });
+            if !complete {
+                return Ok(if waiting(step) {
+                    step.stash["changed"].clone()
+                } else {
+                    Value::Null
+                });
+            }
+            differ.push(read.key());
+            continue;
         };
         let steps = &tree.parts[read.part()].recipe[..end];
         let differs = moved.get(read.part()).is_some_and(|&from| from < end)
@@ -90,4 +100,20 @@ pub fn changed(tree: &PartTree, step: &Step, moved: &BTreeMap<SemanticPath, usiz
     } else {
         Value::Null
     })
+}
+
+/// The reads of one step whose part does not have that step, as `(part, step)`.
+pub fn missing(tree: &PartTree, step: &Step) -> Vec<(SemanticPath, String)> {
+    source(step)
+        .1
+        .into_iter()
+        .filter_map(|read| match read {
+            Read::Step { part, step } => tree
+                .parts
+                .get(&part)
+                .is_none_or(|mesh| find(mesh, part.as_str(), &step).is_err())
+                .then_some((part, step)),
+            Read::Part(_) => None,
+        })
+        .collect()
 }

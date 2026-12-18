@@ -103,12 +103,55 @@ pub fn check(
     index: usize,
     moved: &BTreeMap<SemanticPath, usize>,
 ) -> Result<(), crate::Error> {
-    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], moved)?;
+    let changed = super::inputs::changed(tree, &tree.parts[path].recipe[index], moved, true)?;
     settle(
         Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]),
         &changed,
     );
     Ok(())
+}
+
+/// Decides every caller's step on the finished character, each after the parts it reads. A replay decides on
+/// the character as it stands midway; this is the decision that holds.
+pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
+    let callers: BTreeSet<SemanticPath> = tree
+        .parts
+        .iter()
+        .filter(|(_, mesh)| mesh.recipe.iter().any(|s| asks(s) || waiting(s)))
+        .map(|(path, _)| path.clone())
+        .collect();
+    if callers.is_empty() {
+        return Ok(());
+    }
+    let none = BTreeMap::new();
+    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())? {
+        if callers.contains(&path) {
+            for index in 0..tree.parts[&path].recipe.len() {
+                if asks(&tree.parts[&path].recipe[index]) {
+                    check(tree, &path, index, &none)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Warnings for caller's steps that read a step their read part does not have.
+pub fn dangling(tree: &PartTree) -> Vec<String> {
+    let mut said = Vec::new();
+    for (path, mesh) in &tree.parts {
+        for (index, step) in mesh.recipe.iter().enumerate().filter(|(_, s)| waiting(s)) {
+            for (part, name) in super::inputs::missing(tree, step) {
+                said.push(crate::core::recipe_file::check::missing_read(
+                    path,
+                    &step.name(index),
+                    part.as_str(),
+                    &name,
+                ));
+            }
+        }
+    }
+    said
 }
 
 /// The step from which a part that reads changed parts at `index` changes its own output, if it does.

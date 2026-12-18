@@ -40,6 +40,13 @@ fn raw_starts(tree: &PartTree) -> Result<(), Error> {
     )))
 }
 
+/// A read of one step that its part does not have, and how to fix it.
+pub fn missing_read(path: &SemanticPath, step: &str, part: &str, name: &str) -> String {
+    format!(
+        "{path}:{step} reads step {name} of {part}, which {part} does not have. Point the read at one of its steps with revise"
+    )
+}
+
 /// Every read of one step names a step its part has.
 pub fn dangling(tree: &PartTree) -> Result<(), Error> {
     for (path, mesh) in &tree.parts {
@@ -50,11 +57,7 @@ pub fn dangling(tree: &PartTree) -> Result<(), Error> {
                     .get(&part)
                     .is_none_or(|read| replay::find(read, part.as_str(), &name).is_err())
                 {
-                    return Err(input(format!(
-                        "{path}:{} reads step {name} of {part}, which {part} does not have. Point the read at one \
-                         of its steps with revise",
-                        step.name(i)
-                    )));
+                    return Err(input(missing_read(path, &step.name(i), part.as_str(), &name)));
                 }
             }
         }
