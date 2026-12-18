@@ -2,11 +2,12 @@
 //! query: a bound layer, anchors recorded on an attached surface, rigid attachments to a joint,
 //! and the joint poses that move it directly. A layer and a connection or cover on one part both
 //! move its points and the motions add; Kata keeps that and says so.
+use crate::recipe::replay::Replayed;
 use crate::recipe::{JOINT_POSE, LAYER_BIND};
 use kata_connections::rewrite_cancelled;
 use kata_model::{Mesh, PartTree, SemanticPath};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Each row names its system. `path` is the part it concerns and `driver` the part it reads:
 /// the layer's driver or the attached surface. Joint rows name the joint and the part hosting the
@@ -196,64 +197,87 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
     warnings
 }
 
-/// A slide's warning that it removes motion along its support's normal names the part's earlier
-/// steps only generically. Here the earlier steps of the part that ran again in this replay
-/// (`rebuilt`, as `path:step`) and moved that row's sliding points (`point_ids`) are named in each
-/// row that has motion from earlier steps: `earlier_steps` by step, `earlier_drivers` as described
-/// (a layer by its driver).
-/// With none, the generic wording stays. The warnings are written again from the rows.
-pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, rebuilt: &[String]) {
+/// A slide's row (`slide_cancelled`) says how far it holds its points off where the part's other
+/// drivers would put them; this adds which earlier steps may be involved. The earlier steps that
+/// ran again in this replay and move the row's points (`point_ids`) along the support's normal
+/// there (`normals`) are its `earlier_candidates`. A step is named, in `earlier_steps` and
+/// `earlier_drivers`, only when this edit revised it (`revised`) and what it does to those points
+/// along the normal changed: its effect now against its effect before the edit, which the
+/// revision keeps (`revised_effect`). The warnings are written again from the rows.
+pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, report: &Replayed) {
     let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
         return;
     };
     // While replaying, the part's recipe holds only the steps before the connection step.
     let bound = super::binding(mesh).map_or(mesh.recipe.len(), |(i, _, _)| i);
     let recipe = &mesh.recipe[..bound];
-    for row in rows.iter_mut().filter(|r| r["from_earlier_steps"] == true) {
-        let ids: BTreeSet<u64> = row["point_ids"]
+    for row in rows.iter_mut() {
+        let normals: BTreeMap<u64, glam::DVec3> = row["point_ids"]
             .as_array()
-            .map_or_else(BTreeSet::new, |ids| ids.iter().filter_map(Value::as_u64).collect());
-        let (mut steps, mut drivers) = (Vec::new(), Vec::new());
+            .into_iter()
+            .flatten()
+            .zip(row["normals"].as_array().into_iter().flatten())
+            .filter_map(|(id, n)| {
+                Some((
+                    id.as_u64()?,
+                    glam::DVec3::from(serde_json::from_value::<[f64; 3]>(n.clone()).ok()?),
+                ))
+            })
+            .collect();
+        let (mut candidates, mut steps) = (Vec::new(), Vec::new());
         for (i, step) in recipe.iter().enumerate() {
             let name = step.name(i);
-            // Its input against the next step's input (the part as it stands, for the last).
-            let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
-            if !rebuilt.contains(&format!("{path}:{name}"))
-                || !step
-                    .before
-                    .as_deref()
-                    .zip(after)
-                    .is_some_and(|(a, b)| moves(a, b, &ids))
-            {
+            let key = format!("{path}:{name}");
+            if !report.rebuilt.contains(&key) {
                 continue;
             }
-            drivers.push(match step.params["layer"]["driver"].as_str() {
-                Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
-                _ => name.clone(),
+            // What the step does to the points: its input against the next step's input (the
+            // part as it stands, for the last).
+            let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
+            let Some(now) = step.before.as_deref().zip(after).map(|(a, b)| effect(a, b, &normals)) else {
+                continue;
+            };
+            if now.values().any(|d| d.abs() > 1e-6) {
+                candidates.push(name.clone());
+            }
+            if report.revised.as_deref() != Some(key.as_str()) {
+                continue;
+            }
+            // What the same step did to the points before this edit, as the revision kept it.
+            let changed = report.revised_effect.as_ref().is_some_and(|was| {
+                now.iter().any(|(id, d)| {
+                    was.get(id)
+                        .is_some_and(|w| (d - glam::Vec3::from(*w).as_dvec3().dot(normals[id])).abs() > 1e-6)
+                })
             });
-            steps.push(name);
+            if changed {
+                steps.push(name);
+            }
+        }
+        if !candidates.is_empty() {
+            row["earlier_candidates"] = json!(candidates);
         }
         if !steps.is_empty() {
             row["earlier_steps"] = json!(steps);
-            row["earlier_drivers"] = json!(drivers);
+            row["earlier_drivers"] = json!(steps);
         }
     }
     rewrite_cancelled(notes);
 }
 
-// Whether any of the points moved between two states of a part.
-fn moves(before: &Mesh, after: &Mesh, ids: &BTreeSet<u64>) -> bool {
-    let at = |mesh: &Mesh| -> std::collections::BTreeMap<u64, [f32; 3]> {
+// What one step does to each of the points along its normal, between two states of a part.
+fn effect(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>) -> BTreeMap<u64, f64> {
+    let at = |mesh: &Mesh| -> BTreeMap<u64, glam::DVec3> {
         mesh.point_keys()
             .iter()
             .zip(mesh.positions.iter())
-            .filter(|(id, _)| ids.contains(id))
-            .map(|(&id, &p)| (id, p))
+            .filter(|(id, _)| normals.contains_key(id))
+            .map(|(&id, &p)| (id, glam::Vec3::from(p).as_dvec3()))
             .collect()
     };
     let (a, b) = (at(before), at(after));
-    ids.iter().any(|id| match (a.get(id), b.get(id)) {
-        (Some(p), Some(q)) => glam::Vec3::from(*p).distance(glam::Vec3::from(*q)) > 1e-9,
-        _ => true,
-    })
+    normals
+        .iter()
+        .filter_map(|(id, n)| Some((*id, (*b.get(id)? - *a.get(id)?).dot(*n))))
+        .collect()
 }

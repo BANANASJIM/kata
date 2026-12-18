@@ -20,7 +20,7 @@ pub use follow::{Link, Patch, bind_patches, follow_patches, selected_rows};
 use kata_model::{Anchor, Mesh};
 pub use kinds::{End, Kind, Rigid, Stop, fit};
 pub use pin::{Pin, Placement};
-pub use replay::{EARLIER_STEPS, rewrite_cancelled};
+pub use replay::rewrite_cancelled;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub use shells::{components, labels};

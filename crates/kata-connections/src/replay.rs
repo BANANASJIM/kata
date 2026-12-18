@@ -16,25 +16,44 @@ struct Slid {
     folds: Vec<Value>,
     beyond: Vec<Value>,
     untraced: std::collections::BTreeMap<String, String>,
-    cancelled: std::collections::BTreeMap<String, Cancelled>,
+    /// Each sliding point's landing in this placement, by ID: face, foot, normal and where it was
+    /// placed, so later measures keep its sheet.
+    landings: serde_json::Map<String, Value>,
 }
 
-/// Motion along a support's normal that a sliding connection removed from its points: how many,
-/// the most, and whether it came from earlier steps of the part or its other connections.
+/// How far a sliding connection holds its points, along its support's normal, from where the
+/// part's other connections and earlier steps alone would put them now: which points, the normal
+/// at each, and the most.
 #[derive(Default)]
 struct Cancelled {
     support: String,
     point_ids: Vec<u64>,
+    normals: Vec<[f64; 3]>,
     count: usize,
     max_m: f64,
-    earlier: bool,
-    others: bool,
 }
 
-/// Removed normal motion below this is rounding, not another driver's work.
+/// A gap below this is rounding, not a held point.
 const CANCELLED_M: f64 = 1e-6;
 
+impl Cancelled {
+    fn hold(&mut self, id: u64, normal: glam::DVec3, gap: f64) {
+        self.count += 1;
+        self.point_ids.push(id);
+        self.normals.push(normal.to_array());
+        self.max_m = self.max_m.max(gap);
+    }
+}
+
 impl Slid {
+    fn landed(&mut self, id: u64, landing: &crate::slide::Landing, point: glam::DVec3) {
+        self.landings.insert(
+            id.to_string(),
+            json!({"face": landing.face, "foot": landing.foot.to_array(), "normal": landing.normal.to_array(),
+                "point": point.to_array()}),
+        );
+    }
+
     fn add(&mut self, id: u64, landing: &crate::slide::Landing) {
         if let Some((face, distance)) = landing.rival {
             self.rivals.push(json!({"point_id": id, "face": landing.face,
@@ -399,7 +418,10 @@ impl Connections {
                 let start = end.pairs[k].0.as_vec3() + self.baseline(id);
                 let moved = place(end, k);
                 match surfaces.settle(resolve(&end.support)?, sample, start, moved) {
-                    Ok(landing) => report.add(id, &landing),
+                    Ok(landing) => {
+                        report.add(id, &landing);
+                        report.landed(id, &landing, moved);
+                    }
                     Err(reason) => {
                         report.untraced.insert(end.support.clone(), reason);
                     }
@@ -410,51 +432,100 @@ impl Connections {
         Ok(())
     }
 
-    /// Reports, in `notes`, the motion along their supports' normals that sliding points lost in
-    /// a rigid fit: between where the fit put them (`place`) and where the part's other
-    /// connections alone would have (`without`), replacing what an earlier placement reported.
-    pub fn report_cancellations<'a>(
+    /// The active sliding connections, by ID.
+    #[must_use]
+    pub fn slide_connections(&self) -> Vec<String> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active && g.kind == Kind::Slide)
+            .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// The same connections without one of them: it no longer drives its points, which the
+    /// others and earlier steps place as if it had never been bound. Nothing else changes.
+    pub fn without(&self, id: &str) -> Result<Self, String> {
+        let mut copy = Self::load(&serde_json::to_value(self).map_err(|e| e.to_string())?)?;
+        for g in copy.groups.iter_mut().filter(|g| g.id == id) {
+            g.state = State::Detached;
+        }
+        Ok(copy)
+    }
+
+    /// How far sliding connection `id` holds its points, along its support's normal, from where
+    /// the same part without it puts them (`unslid`): its row for `slide_cancelled`, or None when
+    /// no point is held off. `actual` is the part as placed, `source` its input.
+    pub fn held<'a>(
         &self,
-        ends: &[&End],
-        (place, without): (impl Fn(&End, usize) -> glam::DVec3, impl Fn(&End, usize) -> glam::DVec3),
+        id: &str,
+        (source, actual, unslid): (&Mesh, &Mesh, &Mesh),
+        (lookup, landings): (&Rows, &Value),
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
-        notes: &mut Value,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Value>, String> {
+        let Some(group) = self.groups.iter().find(|g| g.id == id) else {
+            return Ok(None);
+        };
+        let other = actual.point_keys();
+        let place: HashMap<u64, usize> = other.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let free_keys = unslid.point_keys();
+        let free: HashMap<u64, usize> = free_keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
         let mut surfaces = Surfaces::default();
-        let mut cancelled = std::collections::BTreeMap::<String, Cancelled>::new();
-        for end in ends.iter().filter(|e| e.kind == Kind::Slide) {
-            for (k, &id) in end.ids.iter().enumerate() {
-                let Capture::Sample(sample) = &self.sites[&id].capture else {
-                    continue;
-                };
-                let start = end.pairs[k].0.as_vec3() + self.baseline(id);
-                let moved = place(end, k);
-                let Ok(landing) = surfaces.settle(resolve(&end.support)?, sample, start, moved) else {
-                    continue;
-                };
-                let along = |d: glam::DVec3| d.dot(landing.normal).abs();
-                // Only normal motion that earlier steps or the other connections gave counts; the
-                // support's own motion is the slide's to follow.
-                let (earlier, _) = crate::slide::free_motion(sample, start, start);
-                let others = without(end, k) - end.pairs[k].0;
-                let given = along(earlier) + along(others);
-                let removed = along(without(end, k) - moved).min(given);
-                if removed <= CANCELLED_M {
-                    continue;
+        let mut row = Cancelled {
+            support: group.support.clone(),
+            ..Cancelled::default()
+        };
+        let vector = |v: &Value| {
+            serde_json::from_value::<[f64; 3]>(v.clone())
+                .ok()
+                .map(glam::DVec3::from)
+        };
+        for &point in &group.point_ids {
+            let (Some(&a), Some(&b), Some(&r)) = (
+                place.get(&point),
+                free.get(&point),
+                lookup.get(&point).and_then(|r| r.first()),
+            ) else {
+                continue;
+            };
+            let Capture::Sample(sample) = &self.sites[&point].capture else {
+                continue;
+            };
+            let start = Vec3::from(source.positions[r]) + self.baseline(point);
+            let at = Vec3::from(actual.positions[a]).as_dvec3();
+            // The normal where it landed in this placement; from that face again if a relation of
+            // the step moved it since.
+            let landed = &landings[point.to_string()];
+            let normal = match (
+                landed["face"].as_u64(),
+                vector(&landed["foot"]),
+                vector(&landed["normal"]),
+                vector(&landed["point"]),
+            ) {
+                (_, _, Some(normal), Some(placed)) if placed.distance(at) <= 1e-6 => Some(normal),
+                (Some(face), Some(foot), _, _) => {
+                    let face = u32::try_from(face).map_err(|e| e.to_string())?;
+                    surfaces
+                        .settle_from(resolve(&group.support)?, sample, (start, at), (face, foot))
+                        .ok()
+                        .map(|l| l.normal)
                 }
-                let entry = cancelled.entry(end.name.clone()).or_insert_with(|| Cancelled {
-                    support: end.support.clone(),
-                    ..Cancelled::default()
-                });
-                entry.count += 1;
-                entry.point_ids.push(id);
-                entry.max_m = entry.max_m.max(removed);
-                entry.earlier |= along(earlier) > CANCELLED_M;
-                entry.others |= along(others) > CANCELLED_M;
+                _ => surfaces
+                    .settle(resolve(&group.support)?, sample, start, at)
+                    .ok()
+                    .map(|l| l.normal),
+            };
+            let Some(normal) = normal else {
+                continue;
+            };
+            let gap = (Vec3::from(unslid.positions[b]).as_dvec3() - at).dot(normal).abs();
+            if gap > CANCELLED_M {
+                row.hold(point, normal, gap);
             }
         }
-        report_cancelled(notes, cancelled);
-        Ok(())
+        Ok((row.count > 0).then(|| {
+            json!({"connection": id, "support": row.support, "count": row.count, "point_ids": row.point_ids,
+                "normals": row.normals, "max_m": row.max_m})
+        }))
     }
 
     // Each sliding point lands from where the rest of its part places it, then pins there:
@@ -471,7 +542,7 @@ impl Connections {
         }
         let free = motion.clone().finish(mesh, json!({}), Contour::default())?.0;
         let mut surfaces = Surfaces::default();
-        for (id, sample, (group, name), share) in slides {
+        for (id, sample, (_, name), share) in slides {
             let row = lookup[&id][0];
             let start = Vec3::from(base.positions[row]);
             let here = Vec3::from(free.positions[row]);
@@ -485,22 +556,8 @@ impl Connections {
                 }
             };
             report.add(id, &landing);
-            // Free motion along the support's normal is replaced by the support's, at the share.
-            let (earlier, others) = crate::slide::free_motion(sample, start, here);
-            let along = |d: glam::DVec3| d.dot(landing.normal).abs() * f64::from(share);
-            let removed = along(earlier + others);
-            if removed > CANCELLED_M {
-                let entry = report.cancelled.entry(group.to_owned()).or_insert_with(|| Cancelled {
-                    support: name.to_owned(),
-                    ..Cancelled::default()
-                });
-                entry.count += 1;
-                entry.point_ids.push(id);
-                entry.max_m = entry.max_m.max(removed);
-                entry.earlier |= along(earlier) > CANCELLED_M;
-                entry.others |= along(others) > CANCELLED_M;
-            }
             let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
+            report.landed(id, &landing, target);
             motion.add_fixed(id, target.as_vec3() - start)?;
         }
         Ok(report)
@@ -694,29 +751,10 @@ fn with_morph(mesh: &Mesh, name: &str) -> Mesh {
     morphed
 }
 
-/// How a slide's cancelled-motion warning names motion from the part's earlier steps, so a caller
-/// that knows those steps (a layer, say) can name them in its place.
-pub const EARLIER_STEPS: &str = "earlier steps of the part";
-
-// A sliding connection keeps its points' distance to its support, so it removes the motion other
-// drivers give them along the support's normal; say so, naming both.
-fn report_cancelled(notes: &mut Value, cancelled: std::collections::BTreeMap<String, Cancelled>) {
-    let rows: Vec<Value> = cancelled
-        .into_iter()
-        .filter(|(_, c)| c.earlier || c.others)
-        .map(|(id, c)| {
-            json!({"connection": id, "support": c.support, "count": c.count, "point_ids": c.point_ids,
-                "max_m": c.max_m, "from_earlier_steps": c.earlier, "from_other_connections": c.others})
-        })
-        .collect();
-    notes["slide_cancelled"] = json!(rows);
-    rewrite_cancelled(notes);
-}
-
 /// Writes the warnings for the rows in `slide_cancelled` again, replacing the ones there.
 ///
-/// Drops the rows and warnings when nothing was removed. A row's `earlier_drivers` (or else its
-/// `earlier_steps`), when a caller has filled it with the steps that moved the points, names them.
+/// Drops the rows and warnings when no point is held off. A row's `earlier_drivers`, when a
+/// caller has filled it with the steps an edit changed that moved the points, names them.
 pub fn rewrite_cancelled(notes: &mut Value) {
     let rows = notes
         .get("slide_cancelled")
@@ -741,26 +779,13 @@ pub fn rewrite_cancelled(notes: &mut Value) {
 }
 
 fn cancelled_warning(row: &Value) -> String {
-    let listed = |key: &str| -> Vec<&str> {
-        row[key]
-            .as_array()
-            .map_or_else(Vec::new, |steps| steps.iter().filter_map(Value::as_str).collect())
-    };
-    let described = listed("earlier_drivers");
-    let named = if described.is_empty() {
-        listed("earlier_steps")
+    let named: Vec<&str> = row["earlier_drivers"]
+        .as_array()
+        .map_or_else(Vec::new, |steps| steps.iter().filter_map(Value::as_str).collect());
+    let moved = if named.is_empty() {
+        String::new()
     } else {
-        described
-    };
-    let earlier = if named.is_empty() {
-        EARLIER_STEPS.to_owned()
-    } else {
-        format!("{EARLIER_STEPS} ({})", named.join(", "))
-    };
-    let source = match (row["from_earlier_steps"] == true, row["from_other_connections"] == true) {
-        (true, true) => format!("{earlier} and its other connections"),
-        (true, false) => earlier,
-        _ => "the part's other connections".to_owned(),
+        format!(" The change to {} moved them along it in this edit.", named.join(", "))
     };
     let count = row["count"].as_u64().unwrap_or(0);
     let points = if count == 1 {
@@ -768,10 +793,10 @@ fn cancelled_warning(row: &Value) -> String {
     } else {
         format!("{count} points")
     };
-    let support = row["support"].as_str().unwrap_or_default();
     format!(
-        "connection {} slides on {support}, so it keeps the distance of {points} to {support} and removes up to {:.3} mm of the motion {source} give them along its normal. See slide_cancelled.",
+        "connection {} slides on {} and holds {points} up to {:.3} mm along its normal from where the part's other connections and earlier steps alone would put them.{moved} See slide_cancelled.",
         row["connection"].as_str().unwrap_or_default(),
+        row["support"].as_str().unwrap_or_default(),
         row["max_m"].as_f64().unwrap_or(0.) * 1000.
     )
 }
@@ -786,9 +811,9 @@ fn report_slides(notes: &mut Value, slid: Slid) {
         folds,
         beyond,
         untraced,
-        cancelled,
+        landings,
     } = slid;
-    report_cancelled(notes, cancelled);
+    notes["slide_landings"] = Value::Object(landings);
     if let Some(map) = notes.as_object_mut() {
         for key in SLIDE_KEYS {
             map.remove(key);

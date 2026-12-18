@@ -252,7 +252,12 @@ impl<'a> Surface<'a> {
     /// measured straight from there. Nearest at the support's boundary, the foot stays in the
     /// last face's plane, beyond, unless the point is straight over the edge itself.
     fn settle(&self, r: &Reference, now: DVec3) -> Result<Landing, String> {
-        let mut landing = self.land(r, now)?;
+        let landing = self.land(r, now)?;
+        self.settle_from(r, now, landing)
+    }
+
+    // Settles a point at `now` from a landing it already has.
+    fn settle_from(&self, r: &Reference, now: DVec3, mut landing: Landing) -> Result<Landing, String> {
         let tiny = 1e-9 * self.size(r.face).max(1.);
         for _ in 0..SETTLE_ROUNDS {
             let step = Self::lateral(r, &landing, now);
@@ -520,6 +525,32 @@ impl<'a> Surfaces<'a> {
             .or_insert_with(|| Surface::new(support));
         surface.settle(&reference(sample, start), now)
     }
+
+    /// Where a sliding point now at `now` sits over its support, found from the face and foot it
+    /// landed on in this placement (so a relation that moved it afterwards does not lose its
+    /// sheet).
+    pub fn settle_from(
+        &mut self,
+        support: &'a Mesh,
+        sample: &Sample,
+        (start, now): (Vec3, DVec3),
+        (face, foot): (u32, DVec3),
+    ) -> Result<Landing, String> {
+        let surface = self
+            .0
+            .entry(std::ptr::from_ref(support))
+            .or_insert_with(|| Surface::new(support));
+        surface.traced.as_ref().map_err(Clone::clone)?;
+        let r = reference(sample, start);
+        let walk = Walk {
+            face,
+            foot,
+            fold: None,
+            beyond: false,
+        };
+        let landing = surface.landing(&r, now, walk);
+        surface.settle_from(&r, now, landing)
+    }
 }
 
 /// The reference the point was bound against, or its capture when none was recorded.
@@ -598,16 +629,6 @@ pub fn reference_free(sample: &Sample, start: Vec3) -> Vec3 {
 pub fn rest_place(sample: &Sample, start: Vec3) -> DVec3 {
     let r = reference(sample, start);
     DVec3::from(r.foot) + DVec3::from(r.offset) + start.as_dvec3() - r.input()
-}
-
-/// A sliding point's free motion since its reference, split into what earlier steps of its part
-/// moved its start and what the part's other connections add, each since the reference.
-#[must_use]
-pub fn free_motion(sample: &Sample, start: Vec3, free: Vec3) -> (DVec3, DVec3) {
-    let r = reference(sample, start);
-    let earlier = start.as_dvec3() - r.input();
-    let others = (free.as_dvec3() - start.as_dvec3()) - (DVec3::from(r.base) - r.input());
-    (earlier, others)
 }
 
 /// Where a sliding point is with only its free motion, as when its support cannot be traced.
