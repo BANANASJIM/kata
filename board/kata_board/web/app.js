@@ -54,10 +54,12 @@ function drawTasks() {
   for (const { state, tasks: list } of group(tasks)) {
     if (!list.length) continue;
     items.push({
-      key: state, create: () => make("h2", state),
+      key: state,
+      create: () => make("h2", state),
       fill: (element) => write(element, `${STATES[state]} ${list.length}`),
     });
-    for (const one of list) items.push({ key: one.id, create: () => card(one.id), fill: (element) => fillCard(element, one) });
+    for (const one of list)
+      items.push({ key: one.id, create: () => card(one.id), fill: (element) => fillCard(element, one) });
   }
   patch($("tasks"), items);
 }
@@ -133,7 +135,9 @@ function drawMade(image) {
 function drawCalls() {
   const details = make("details", "calls");
   const summary = make("summary");
-  summary.onclick = () => { unfolded = !details.open; };
+  summary.onclick = () => {
+    unfolded = !details.open;
+  };
   details.append(summary, make("ol"));
   return details;
 }
@@ -141,10 +145,17 @@ function drawCalls() {
 function fillCalls(details, calls, open) {
   details.open = unfolded ?? open;
   write(details.firstElementChild, `Kata 做了 ${calls.length} 次操作`);
-  patch(details.lastElementChild, calls.slice(-200).reverse().map((call) => ({
-    key: `${call.id} ${call.ended !== null}`, create: () => drawCall(call),
-    fill: (item) => write(item.querySelector("em"), took(call)),
-  })));
+  patch(
+    details.lastElementChild,
+    calls
+      .slice(-200)
+      .reverse()
+      .map((call) => ({
+        key: `${call.id} ${call.ended !== null}`,
+        create: () => drawCall(call),
+        fill: (item) => write(item.querySelector("em"), took(call)),
+      })),
+  );
 }
 
 function drawNow() {
@@ -153,7 +164,7 @@ function drawNow() {
   const live = step === null;
   const shown = live ? one.steps.at(-1) : one.steps[at()];
   const fresh = live && one.open.length > 0;
-  const calls = fresh ? one.open : shown?.calls ?? [];
+  const calls = fresh ? one.open : (shown?.calls ?? []);
   const image = pictured(one, live ? null : shown);
   const items = [];
   if (shown) items.push({ key: shown.id, create: () => drawSaid(shown) });
@@ -170,19 +181,27 @@ function drawSteps() {
   const list = $("steps");
   const steps = task()?.steps ?? [];
   const following = list.scrollLeft + list.clientWidth >= list.scrollWidth - 24;
-  patch(list, steps.map((each) => ({
-    key: each.id,
-    create: () => {
-      const item = make("li");
-      const button = make("button", each.asks ? "asks" : "");
-      button.type = "button";
-      button.append(make("time", "", clock(each.time)), make("span", "", each.text));
-      button.onclick = () => { stop(); go(each.id); };
-      item.append(button);
-      return item;
-    },
-    fill: (item) => { item.firstElementChild.ariaCurrent = String(each.id === step); },
-  })));
+  patch(
+    list,
+    steps.map((each) => ({
+      key: each.id,
+      create: () => {
+        const item = make("li");
+        const button = make("button", each.asks ? "asks" : "");
+        button.type = "button";
+        button.append(make("time", "", clock(each.time)), make("span", "", each.text));
+        button.onclick = () => {
+          stop();
+          go(each.id);
+        };
+        item.append(button);
+        return item;
+      },
+      fill: (item) => {
+        item.firstElementChild.ariaCurrent = String(each.id === step);
+      },
+    })),
+  );
   $("live").ariaPressed = String(step === null);
   write($("play"), player ? "停下" : "播放");
   $("play").disabled = steps.length < 2;
@@ -202,21 +221,27 @@ function drawLayers() {
   $("tools").hidden = false;
   through.checked = names.some((name) => viewer.layer(name) === "faint");
   clarity.disabled = !through.checked;
-  patch($("layers"), names.map((name) => ({
-    key: name,
-    create: () => {
-      const button = make("button", "", name);
-      button.type = "button";
-      button.onclick = () => { viewer.setLayer(name, LOOKS[viewer.layer(name)]); drawLayers(); };
-      return button;
-    },
-    fill: (button) => {
-      const look = viewer.layer(name);
-      button.className = look;
-      button.title = `${name}：${LOOK_NAMES[look]}，点一下换成${LOOK_NAMES[LOOKS[look]]}`;
-      button.ariaLabel = button.title;
-    },
-  })));
+  patch(
+    $("layers"),
+    names.map((name) => ({
+      key: name,
+      create: () => {
+        const button = make("button", "", name);
+        button.type = "button";
+        button.onclick = () => {
+          viewer.setLayer(name, LOOKS[viewer.layer(name)]);
+          drawLayers();
+        };
+        return button;
+      },
+      fill: (button) => {
+        const look = viewer.layer(name);
+        button.className = look;
+        button.title = `${name}：${LOOK_NAMES[look]}，点一下换成${LOOK_NAMES[LOOKS[look]]}`;
+        button.ariaLabel = button.title;
+      },
+    })),
+  );
 }
 
 let drawn = "";
@@ -305,18 +330,30 @@ $("play").onclick = () => {
   }, STEP_MS);
   go(step === null || next() === undefined ? task().steps[0].id : step);
 };
-$("live").onclick = () => { stop(); centred = ""; go(null); };
+$("live").onclick = () => {
+  stop();
+  centred = "";
+  go(null);
+};
 $("frame").onclick = () => viewer.reframe();
-const hold = (value) => () => { held = value; drawModel(); };
+const hold = (value) => () => {
+  held = value;
+  drawModel();
+};
 $("before").onpointerdown = hold(true);
 for (const end of ["onpointerup", "onpointerleave", "onblur"]) $("before")[end] = hold(false);
-$("before").onkeydown = (event) => { if (event.key === " ") hold(true)(); };
+$("before").onkeydown = (event) => {
+  if (event.key === " ") hold(true)();
+};
 $("before").onkeyup = hold(false);
 enabled.onchange = depth.oninput = () => {
   depth.disabled = !enabled.checked;
   viewer.setCut(enabled.checked ? Number(depth.value) : null);
 };
-through.onchange = () => { viewer.seeThrough(through.checked); drawLayers(); };
+through.onchange = () => {
+  viewer.seeThrough(through.checked);
+  drawLayers();
+};
 clarity.oninput = () => viewer.setGhost(0.65 - Number(clarity.value));
 $("picture").onclick = () => $("picture").close();
 document.onkeydown = (event) => {
@@ -350,4 +387,7 @@ stream.onerror = () => {
   offline = true;
   drawStatus();
 };
-setInterval(() => { drawTasks(); if (task()?.running.length) drawNow(); }, 15000);
+setInterval(() => {
+  drawTasks();
+  if (task()?.running.length) drawNow();
+}, 15000);

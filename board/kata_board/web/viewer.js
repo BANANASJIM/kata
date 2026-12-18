@@ -39,8 +39,12 @@ export function createViewer(canvas) {
   let ghost = 0.2;
   // Drawn just before a see-through layer, so only its nearest surface shows and its parts do not pile up.
   const mask = new THREE.MeshBasicMaterial({
-    colorWrite: false, transparent: true, side: THREE.DoubleSide,
-    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    colorWrite: false,
+    transparent: true,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
   });
   let current = null;
   let wanted = null;
@@ -52,7 +56,10 @@ export function createViewer(canvas) {
   const draw = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; renderer.render(scene, camera); });
+    requestAnimationFrame(() => {
+      queued = false;
+      renderer.render(scene, camera);
+    });
   };
   controls.addEventListener("change", draw);
   new ResizeObserver(() => {
@@ -82,8 +89,13 @@ export function createViewer(canvas) {
         if (!object.geometry.attributes.normal) object.geometry.computeVertexNormals();
       }
       const part = {
-        path, layer: layerOf(path), object, transparent: object.material.transparent,
-        glow: object.material.emissive?.clone(), ghost: { value: 1 }, mask: null,
+        path,
+        layer: layerOf(path),
+        object,
+        transparent: object.material.transparent,
+        glow: object.material.emissive?.clone(),
+        ghost: { value: 1 },
+        mask: null,
       };
       if (object.material.isMeshStandardMaterial) {
         object.material.onBeforeCompile = (shader) => {
@@ -104,7 +116,10 @@ export function createViewer(canvas) {
       if (!boxes.has(layer)) boxes.set(layer, new THREE.Box3());
       boxes.get(layer).expandByObject(object);
     }
-    const room = (layer) => { const { x, y, z } = boxes.get(layer).getSize(new THREE.Vector3()); return x * y * z; };
+    const room = (layer) => {
+      const { x, y, z } = boxes.get(layer).getSize(new THREE.Vector3());
+      return x * y * z;
+    };
     return [...boxes.keys()].sort((a, b) => depthOf(a) - depthOf(b) || room(a) - room(b));
   }
 
@@ -131,7 +146,9 @@ export function createViewer(canvas) {
       if (cache.size <= KEPT) break;
       if (old === url) continue;
       cache.delete(old);
-      other.then((unused) => { if (unused !== current) release(unused); });
+      other.then((unused) => {
+        if (unused !== current) release(unused);
+      });
     }
     return model;
   }
@@ -140,7 +157,7 @@ export function createViewer(canvas) {
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const reach = Math.max(size.y, size.x / Math.max(camera.aspect, 0.1), 0.05);
-    const distance = reach / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) * 1.12 + size.z / 2;
+    const distance = (reach / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * 1.12 + size.z / 2;
     camera.position.copy(center).add(new THREE.Vector3(0.28, 0.06, 1).normalize().multiplyScalar(distance));
     camera.near = distance / 200;
     camera.far = distance * 20;
@@ -151,7 +168,9 @@ export function createViewer(canvas) {
 
   // The same surface in the same pose, for the mask.
   function cover(object) {
-    const twin = object.isSkinnedMesh ? new THREE.SkinnedMesh(object.geometry, mask) : new THREE.Mesh(object.geometry, mask);
+    const twin = object.isSkinnedMesh
+      ? new THREE.SkinnedMesh(object.geometry, mask)
+      : new THREE.Mesh(object.geometry, mask);
     if (object.isSkinnedMesh) twin.bind(object.skeleton, object.bindMatrix);
     twin.morphTargetInfluences = object.morphTargetInfluences;
     twin.frustumCulled = false;
@@ -195,7 +214,11 @@ export function createViewer(canvas) {
     const started = performance.now();
     const step = (now) => {
       const left = Math.max(0, 1 - (now - started) / FLASH_MS);
-      for (const { object, glow } of lit) object.material.emissive.copy(BLUE).multiplyScalar(left * 0.9).add(glow);
+      for (const { object, glow } of lit)
+        object.material.emissive
+          .copy(BLUE)
+          .multiplyScalar(left * 0.9)
+          .add(glow);
       draw();
       if (left > 0) requestAnimationFrame(step);
     };
@@ -214,8 +237,9 @@ export function createViewer(canvas) {
         scene.add(model.root);
         if (last) {
           scene.remove(last.root);
-          Promise.all([...cache.values()].map((loading) => loading.catch(() => null)))
-            .then((kept) => { if (last !== current && !kept.includes(last)) release(last); });
+          Promise.all([...cache.values()].map((loading) => loading.catch(() => null))).then((kept) => {
+            if (last !== current && !kept.includes(last)) release(last);
+          });
         }
       }
       if (framedFor !== subject) {
@@ -235,7 +259,10 @@ export function createViewer(canvas) {
       draw();
     },
     subject: () => (current ? framedFor : null),
-    setLayer(layer, look) { layers.set(layer, look); dress(); },
+    setLayer(layer, look) {
+      layers.set(layer, look);
+      dress();
+    },
     // Makes whatever covers the rest see-through: what is worn, or else the skin.
     seeThrough(on) {
       if (!current) return;
@@ -250,8 +277,14 @@ export function createViewer(canvas) {
     },
     layer: (layer) => layers.get(layer) ?? "shown",
     // How much of a see-through layer is left, from 0 to 1.
-    setGhost(value) { ghost = value; dress(); },
-    setCut(value) { cut = value; dress(); },
+    setGhost(value) {
+      ghost = value;
+      dress();
+    },
+    setCut(value) {
+      cut = value;
+      dress();
+    },
     reframe() {
       if (!current) return;
       section = current.box;

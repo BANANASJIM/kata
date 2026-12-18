@@ -28,8 +28,16 @@ const matters = (call) => call.ended === null || Boolean(call.output || call.uns
 
 export function derive(id, writers) {
   const task = {
-    id, name: "", agent: null, updated: 0, state: "working",
-    steps: [], open: [], running: [], model: null, changed: [],
+    id,
+    name: "",
+    agent: null,
+    updated: 0,
+    state: "working",
+    steps: [],
+    open: [],
+    running: [],
+    model: null,
+    changed: [],
   };
   const calls = new Map();
   const saved = [];
@@ -41,7 +49,14 @@ export function derive(id, writers) {
       task.agent ??= data.agent ?? null;
       task.name ||= data.label ?? "";
     } else if (type === "op.started") {
-      const call = { id: event, op: data.op, args: data.args ?? {}, inputs: data.inputs ?? [], started: time, ended: null };
+      const call = {
+        id: event,
+        op: data.op,
+        args: data.args ?? {},
+        inputs: data.inputs ?? [],
+        started: time,
+        ended: null,
+      };
       calls.set(`${writer}/${data.call}`, call);
       task.open.push(call);
       unsaved.push(call);
@@ -49,8 +64,14 @@ export function derive(id, writers) {
       const call = calls.get(`${writer}/${data.call}`);
       if (!call) continue;
       Object.assign(call, {
-        ended: time, output: data.output ?? null, unseen: data.unseen ?? false, dry: data.dry ?? false,
-        changed: data.changed ?? [], warnings: data.warnings ?? [], image: data.image ?? null, error: data.error ?? null,
+        ended: time,
+        output: data.output ?? null,
+        unseen: data.unseen ?? false,
+        dry: data.dry ?? false,
+        changed: data.changed ?? [],
+        warnings: data.warnings ?? [],
+        image: data.image ?? null,
+        error: data.error ?? null,
       });
       if (call.output && call.op === "load") loaded = call.output;
       if (made(call)) {
@@ -62,14 +83,27 @@ export function derive(id, writers) {
       }
       if (data.model) {
         saved.push({
-          id: event, time, text: call.args.file ?? "", detail: "", images: [], model: data.model, asks: false, calls: unsaved,
+          id: event,
+          time,
+          text: call.args.file ?? "",
+          detail: "",
+          images: [],
+          model: data.model,
+          asks: false,
+          calls: unsaved,
         });
         unsaved = [];
       }
     } else if (type === "note") {
       task.steps.push({
-        id: event, time, text: data.text, detail: data.detail ?? "", images: data.images ?? [],
-        model: data.model ?? null, asks: data.state === "ask", calls: task.open,
+        id: event,
+        time,
+        text: data.text,
+        detail: data.detail ?? "",
+        images: data.images ?? [],
+        model: data.model ?? null,
+        asks: data.state === "ask",
+        calls: task.open,
       });
       task.open = [];
       task.state = { ask: "asking", done: "done" }[data.state] ?? "working";
@@ -114,8 +148,12 @@ function plain(value) {
 }
 
 function leaves(value) {
-  return Object.entries(value).filter(([, inner]) => inner !== false && inner !== null).map(([key, inner]) =>
-    inner && typeof inner === "object" && !Array.isArray(inner) ? leaves(inner) : `${key} ${plain(inner)}`).join("  ");
+  return Object.entries(value)
+    .filter(([, inner]) => inner !== false && inner !== null)
+    .map(([key, inner]) =>
+      inner && typeof inner === "object" && !Array.isArray(inner) ? leaves(inner) : `${key} ${plain(inner)}`,
+    )
+    .join("  ");
 }
 
 // Where a call worked and the values it was given, the part a person can read.

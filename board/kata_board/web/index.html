@@ -15,6 +15,7 @@
   <canvas id="view" aria-label="模型的 3D 预览"></canvas>
   <p id="status" role="status"></p>
   <div id="tools" hidden>
+    <!-- biome-ignore lint/a11y/useSemanticElements: a fieldset brings its own border, padding and minimum width -->
     <div id="layers" role="group" aria-label="图层"></div>
     <label id="through"><input type="checkbox">透视<input type="range" min="0.05" max="0.6" step="0.01" value="0.45" aria-label="透视程度" disabled></label>
     <label id="cut"><input type="checkbox">剖开<input type="range" min="0" max="1" step="0.005" value="0.5" aria-label="剖切位置" disabled></label>
@@ -25,6 +26,7 @@
 <aside id="now" aria-label="这一步"></aside>
 <footer>
   <button id="play" type="button">播放</button>
+  <!-- biome-ignore lint/a11y/noNoninteractiveTabindex: the timeline scrolls sideways, so keyboard users need to focus it -->
   <ol id="steps" tabindex="0" aria-label="时间线"></ol>
   <button id="live" type="button">最新</button>
 </footer>
