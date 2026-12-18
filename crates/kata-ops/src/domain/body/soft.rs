@@ -43,7 +43,7 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
     let material: Material = args.json("material")?;
     let reset: bool = args.json("reset")?;
     let mut mesh = source.clone();
-    let rest = material
+    let disposition = material
         .apply(&mut mesh, reset)
         .map_err(|e| input(format!("{path}: {e}")))?;
     let params = json!({"path":path,"material":material,"reset":reset});
@@ -52,8 +52,8 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
     let value = crate::insert_part(tree.clone(), parse(path)?, mesh)?;
     let mut receipt = Receipt::new(MATERIAL.name, tree, &value)
         .with("material", json!(material))
-        .with("rest", rest);
-    receipt.readings.effect("rest", json!({"reset":reset}), rest, "");
+        .with("rest", disposition);
+    receipt.readings.effect("rest", json!({"reset":reset}), disposition, "");
     receipt.repeat_with(params);
     Ok(Out::edit(receipt.into_edit(value)))
 }

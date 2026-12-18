@@ -4,7 +4,7 @@ use kata_model::{Field, PartTree, Step};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-pub(crate) fn inputs(tree: &PartTree) -> Value {
+pub fn inputs(tree: &PartTree) -> Value {
     let rig = PartTree {
         skeleton: tree.skeleton.clone(),
         ..PartTree::default()
@@ -35,7 +35,7 @@ pub(crate) fn inputs(tree: &PartTree) -> Value {
     inputs
 }
 
-pub(crate) fn frozen(step: &Step) -> Value {
+pub fn frozen(step: &Step) -> Value {
     let mut positions = vec![];
     let mut matrices = vec![];
     for sample in step.params["samples"].as_array().into_iter().flatten() {
@@ -48,7 +48,7 @@ pub(crate) fn frozen(step: &Step) -> Value {
     json!({"positions":positions,"matrices":matrices})
 }
 
-pub(crate) fn stale(tree: &PartTree) -> Map<String, Value> {
+pub fn stale(tree: &PartTree) -> Map<String, Value> {
     let mut now = None;
     let mut stale = Map::new();
     for (path, mesh) in &tree.parts {
@@ -79,7 +79,7 @@ pub(crate) fn stale(tree: &PartTree) -> Map<String, Value> {
 
 // Only an explicit replacement of samples can acknowledge a new input state. Updating
 // fit parameters or replaying the step as a consequence of another edit cannot do so.
-pub(crate) fn refresh(tree: &mut PartTree, path: &kata_model::SemanticPath, index: usize) {
+pub(super) fn refresh(tree: &mut PartTree, path: &kata_model::SemanticPath, index: usize) {
     let step = &tree.parts[path].recipe[index];
     if step.stash.get("sample_inputs").is_some() && step.freeze.is_off() {
         let fresh = inputs(tree);
