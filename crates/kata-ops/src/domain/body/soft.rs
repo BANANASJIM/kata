@@ -13,7 +13,7 @@ pub const MATERIAL: OpSpec = op(
     "soft_body",
     "Store elastic moduli on a part and the undeformed surface in soft_rest_m by point. \
      Posing changes positions independently. Changing material keeps the saved rest shape. \
-     Rigid removes both.",
+     Rigid removes both. The receipt reports rest as captured, kept, reset, removed or absent.",
     &[
         CHARACTER,
         PATH,
@@ -43,12 +43,17 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
     let material: Material = args.json("material")?;
     let reset: bool = args.json("reset")?;
     let mut mesh = source.clone();
-    material.apply(&mut mesh, reset).map_err(input)?;
+    let rest = material
+        .apply(&mut mesh, reset)
+        .map_err(|e| input(format!("{path}: {e}")))?;
     let params = json!({"path":path,"material":material,"reset":reset});
     checkpoint(&mut mesh.recipe, source);
     append(&mut mesh, MATERIAL.name, params.clone());
     let value = crate::insert_part(tree.clone(), parse(path)?, mesh)?;
-    let mut receipt = Receipt::new(MATERIAL.name, tree, &value).with("material", json!(material));
+    let mut receipt = Receipt::new(MATERIAL.name, tree, &value)
+        .with("material", json!(material))
+        .with("rest", rest);
+    receipt.readings.effect("rest", json!({"reset":reset}), rest, "");
     receipt.repeat_with(params);
     Ok(Out::edit(receipt.into_edit(value)))
 }
@@ -56,7 +61,7 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
 pub const SOLVE: OpSpec = op(
     "soft_solve",
     "Balance independent posed parts with frictionless sliding contact. Uses stored rest coordinates \
-     and material. Pure query. Returns bodies with positions_m and interior_m, progress including force \
+     and material. Reads stored positions, not live pose overrides. Pure query. Returns bodies with positions_m, interior_m, fixed_ids and attachment_ids, progress including force \
      residual and contact gaps, and geometry crossing pairs. Penalty contact can leave penetration.",
     &[
         CHARACTER,
@@ -80,6 +85,7 @@ pub const SOLVE: OpSpec = op(
 pub fn run_solve(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let mut settings: Settings = args.json("settings")?;
+    let mut pins = BTreeMap::new();
     for (name, body) in &mut settings.bodies {
         if !body.attachments {
             continue;
@@ -92,12 +98,19 @@ pub fn run_solve(args: &Args<'_>) -> Result<Out, Error> {
         if ids.is_empty() {
             return Err(input(format!("{name}: no active attachment points")));
         }
-        body.fixed.extend(ids);
+        body.fixed.extend(&ids);
+        pins.insert(name.clone(), ids);
     }
     let meshes = settings
         .bodies
         .keys()
         .map(|path| Ok((path.clone(), part(tree, path)?)))
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
-    settings.solve(&meshes).map_err(input).map(|v| Out::json(&v))
+    let mut result = settings.solve(&meshes).map_err(input)?;
+    for (name, body) in settings.bodies {
+        let output = &mut result["bodies"][&name];
+        output["attachment_ids"] = json!(pins.remove(&name).unwrap_or_default());
+        output["fixed_ids"] = json!(body.fixed.into_iter().collect::<std::collections::BTreeSet<_>>());
+    }
+    Ok(Out::json(&result))
 }

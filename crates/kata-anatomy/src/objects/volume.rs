@@ -1,7 +1,7 @@
 use super::Volume;
-use std::collections::BTreeMap;
 use glam::{DMat3, DVec3};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -13,9 +13,9 @@ pub(super) enum Fiber {
 pub(super) struct Tet {
     pub ids: [usize; 4],
     pub volume: f64,
-    pub(super) inverse: DMat3,
-    pub(super) mu: f64,
-    pub(super) kappa: f64,
+    inverse: DMat3,
+    mu: f64,
+    kappa: f64,
 }
 
 fn edges([a, b, c, d]: [DVec3; 4]) -> DMat3 {
@@ -78,37 +78,37 @@ impl Tet {
         edges(self.ids.map(|i| x[i])) * self.inverse
     }
 
-    pub(super) fn energy(&self, x: &[DVec3], g: &mut [DVec3], barrier: f64) -> f64 {
-        let f = self.elastic(x);
-        let (u, v, w) = (f.x_axis, f.y_axis, f.z_axis);
-        let cofactor = DMat3::from_cols(v.cross(w), w.cross(u), u.cross(v));
-        let j = u.dot(cofactor.x_axis);
-        if j <= 0. {
+    pub(super) fn energy(&self, positions: &[DVec3], gradient: &mut [DVec3], barrier: f64) -> f64 {
+        let deformation = self.elastic(positions);
+        let (axis_x, axis_y, axis_z) = (deformation.x_axis, deformation.y_axis, deformation.z_axis);
+        let cofactor = DMat3::from_cols(axis_y.cross(axis_z), axis_z.cross(axis_x), axis_x.cross(axis_y));
+        let det = axis_x.dot(cofactor.x_axis);
+        if det <= 0. {
             return f64::INFINITY;
         }
-        let dj = j - 1.;
+        let dj = det - 1.;
         let mut pressure = self.kappa.mul_add(dj, -self.mu);
         let mut density = (self.kappa * 0.5 * dj).mul_add(
             dj,
             self.mu.mul_add(
                 -dj,
-                self.mu * 0.5 * (u.length_squared() + v.length_squared() + w.length_squared() - 3.),
+                self.mu * 0.5 * (axis_x.length_squared() + axis_y.length_squared() + axis_z.length_squared() - 3.),
             ),
         );
         // A C2 continuation below the specified compression ratio keeps the elastic path orientation preserving.
-        if j < barrier {
-            let ratio = j / barrier;
+        if det < barrier {
+            let ratio = det / barrier;
             let t = ratio - 1.;
             let penalty = self.kappa * t.powi(3) / ratio.powi(2);
             density = (penalty * 0.5).mul_add(t, density);
             pressure += penalty * (1. + ratio.recip()) / barrier;
         }
-        let force = (f * self.mu + cofactor * pressure) * self.inverse.transpose() * self.volume;
+        let force = (deformation * self.mu + cofactor * pressure) * self.inverse.transpose() * self.volume;
         let [a, b, c, d] = self.ids;
-        g[b] += force.x_axis;
-        g[c] += force.y_axis;
-        g[d] += force.z_axis;
-        g[a] -= force.x_axis + force.y_axis + force.z_axis;
+        gradient[b] += force.x_axis;
+        gradient[c] += force.y_axis;
+        gradient[d] += force.z_axis;
+        gradient[a] -= force.x_axis + force.y_axis + force.z_axis;
         density * self.volume
     }
 }
@@ -135,8 +135,8 @@ pub(super) fn boundary(cells: impl Iterator<Item = [usize; 4]>) -> Result<Vec<Fa
     for cell in cells {
         let [a, b, c, d] = cell;
         for mut face in [[a, c, b], [a, b, d], [a, d, c], [b, c, d]] {
-            let [i, j, k] = face;
-            let winding = (i < j) ^ (j < k) ^ (k < i);
+            let [first, second, third] = face;
+            let winding = (first < second) ^ (second < third) ^ (third < first);
             face.sort_unstable();
             if let Some(previous) = sides.insert(face, Some(winding)) {
                 if previous != Some(!winding) {
@@ -148,7 +148,14 @@ pub(super) fn boundary(cells: impl Iterator<Item = [usize; 4]>) -> Result<Vec<Fa
     }
     Ok(sides
         .into_iter()
-        .filter_map(|([i, j, k], side)| side.map(|odd| if odd { [i, k, j] } else { [i, j, k] }))
+        .filter_map(|([first, second, third], side)| {
+            side.map(|odd| {
+                if odd {
+                    [first, third, second]
+                } else {
+                    [first, second, third]
+                }
+            })
+        })
         .collect())
 }
-

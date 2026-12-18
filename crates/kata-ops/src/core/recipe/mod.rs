@@ -7,6 +7,7 @@ pub mod paint;
 pub(crate) mod pending;
 pub mod picked;
 pub mod replay;
+pub(crate) mod samples;
 pub mod sculpt;
 mod seat;
 pub mod stations;

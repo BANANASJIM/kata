@@ -11,14 +11,24 @@ use crate::{Args, Error, Out};
 /// A fingerprint of every field of the character: FNV-1a over the names and bytes, as 16 hex digits.
 #[must_use]
 pub fn fingerprint(tree: &PartTree) -> String {
-    let hash = fields(tree)
-        .iter()
-        .flat_map(|(key, value)| [key.as_bytes(), &[0], value.as_ref(), &[0]])
-        .flatten()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-        });
+    digest(
+        fields(tree)
+            .iter()
+            .flat_map(|(key, value)| [key.as_bytes(), &[0], value.as_ref(), &[0]])
+            .flatten()
+            .copied(),
+    )
+}
+
+fn digest(bytes: impl Iterator<Item = u8>) -> String {
+    let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
     format!("{hash:016x}")
+}
+
+pub(super) fn field_signature(field: &Field<'_>) -> String {
+    digest(field_bytes(field).iter().copied())
 }
 
 #[must_use]

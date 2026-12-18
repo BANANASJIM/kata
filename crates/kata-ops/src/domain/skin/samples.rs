@@ -11,7 +11,8 @@ const SAMPLES: Param = param(
     "samples",
     "List of {pose,positions} with post-skin XYZ rows in mesh order. Use a unique pose.name per corrective. \
      To bake a solved joint state, give only pose.name and add matrices from joint_frames.solution, \
-     mapping every skeleton joint to its row-major bind-to-posed affine transform in metres.",
+     mapping every skeleton joint to its row-major bind-to-posed affine transform in metres. Positions and supplied matrices are \
+     fixed snapshots. Replace samples after changing their inputs. See frozen_samples and stale_samples.",
 )
 .of(Ty::List(&Ty::Object("SkinSample")))
 .unit("m");
@@ -138,17 +139,24 @@ pub(super) fn finish(
 ) -> Result<Out, Error> {
     recipe::edit::checkpoint(&mut mesh.recipe, part(tree, path)?);
     recipe::append(&mut mesh, op, params);
+    let mut frozen = None;
     if op == FIT.name || op == CORRECT.name {
         let layout = element_id(&mesh.point_keys());
         let step = mesh.recipe.last_mut().expect("appended step");
-        std::sync::Arc::make_mut(step).stash = json!(layout);
+        frozen = Some(recipe::samples::frozen(step));
+        std::sync::Arc::make_mut(step).stash = json!({"layout":layout, "sample_inputs":recipe::samples::inputs(tree)});
     }
     let value = insert_part(tree.clone(), parse(path)?, mesh)?;
-    Ok(Out::edit(notes(Receipt::new(op, tree, &value)).into_edit(value)))
+    let mut receipt = notes(Receipt::new(op, tree, &value));
+    if let Some(inputs) = frozen {
+        receipt = receipt.with("frozen_samples", inputs);
+    }
+    Ok(Out::edit(receipt.into_edit(value)))
 }
 
 pub(super) fn replay(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<recipe::replay::Ran, Error> {
-    if step.stash.as_u64() != Some(element_id(&part(tree, path.as_str())?.point_keys())) {
+    let layout = step.stash.get("layout").unwrap_or(&step.stash);
+    if layout.as_u64() != Some(element_id(&part(tree, path.as_str())?.point_keys())) {
         return Err(input("point order changed since sampling, supply new solve samples"));
     }
     recipe::replay::call(tree, path, step)

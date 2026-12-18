@@ -482,9 +482,9 @@ print(result["progress"], result["geometry"])
 points = result["bodies"]["film"]["positions_m"]
 ```
 
-Read `part.attributes["soft_rest_m"]` separately from `part.positions`. The per-part column is `soft_moduli_pa` (mu, kappa) or `soft_moduli_n_m` (tension, area). Change stiffness by calling the edit again, or revise its recipe. Set `reset=True` to accept the current positions as a new rest shape. Setting `kind="rigid"` clears the elastic columns. A part without them stays fixed.
+Read `part.attributes["soft_rest_m"]` separately from `part.positions`. The per-part column is `soft_moduli_pa` (mu, kappa) or `soft_moduli_n_m` (tension, area). Change stiffness by calling the edit again, or revise its recipe. Set `reset=True` to accept the current positions as a new rest shape. Setting `kind="rigid"` clears the elastic columns. A part without them stays fixed. Check `receipt["rest"]` for `captured`, `kept`, `reset`, `removed` or `absent`. Rebuild interior reference nodes after changing the rest surface, including when switching back from rigid.
 
-`soft_solve` is a CPU equilibrium query. Pass the current surfaces as a starting pose. Give each solid positive tetrahedral cells whose outer faces match its triangles. Indices address the part rows followed by optional interior nodes, each a pair of rest and posed XYZ coordinates. Use welded simulation surfaces. A fiber direction in rest space and a positive `stretch` change the natural length while preserving reference volume. A ratio below one contracts. Use `fixed` point IDs to hold attachments at the posed locations, `loads_n` for point forces and `guide_n_m` for springs to the pose. Supply constraints to remove unwanted rigid motion.
+`soft_solve` is a CPU equilibrium query. The starting pose comes from stored point positions. Apply a static edit such as `joint_pose` first. Live pose overrides affect `evaluate` only. Give each solid positive tetrahedral cells whose outer faces match its triangles. Indices address the part rows followed by optional interior nodes, each a pair of rest and posed XYZ coordinates. Use welded simulation surfaces. A fiber direction in rest space and a positive `stretch` change the natural length while preserving reference volume. A ratio below one contracts. Use `fixed` point IDs to hold attachments at the posed locations, `loads_n` for point forces and `guide_n_m` for springs to the pose. Supply constraints to remove unwanted rigid motion. Each output body reports `fixed_ids` for the union of requested pins and `attachment_ids` for those selected through active connections. Rigid surfaces stay fixed independently of pins.
 
 A contact samples one part's vertices against another's current triangles. The normal force acts on both. The nearest location can slide. For thin features, add the reverse sample direction where appropriate. Check orientation, especially for an open surface where `inside=True` means the back of its nearest face. Contact stiffness is per sampled point. The elastic solver checks positive volumes along steps. It does not provide continuous collision detection. Inspect the final residual, minimum gaps, shortfalls, volume ratios and triangle crossing pairs independently. Audits cover each selected surface and the declared pairs. A surface wholly inside another can violate the requested side without a crossing.
 
@@ -517,7 +517,21 @@ baked = kata.skin_correctives(fit, "film", [sample])
 
 Inspect the solve before using a sample. Check the actual posed attachment coordinates and connection status. Keep the undeformed volume mesh, interior positions and settings with the part and pose that produced them. Large changes can require smaller steps or a better initial volume. A solve can cover just a subset of parts. Keep point order when copying the output or applying separate edits to the target.
 
-With `matrices`, supply only a pose name. Use the actual row-major transform from bind to this pose for every skeleton joint, including helpers and translation in metres. For successive relative edits, compose their transforms first. Recompute targets from changed inputs before refitting. The recipe retains supplied targets as explicit data. Driver interpolation and export remain separate choices.
+With `matrices`, supply only a pose name. Use the actual row-major transform from bind to this pose for every skeleton joint, including helpers and translation in metres. For successive relative edits, compose their transforms first. Driver interpolation and export remain separate choices.
+
+#### When sampled inputs change
+
+Both bake receipts list the poses with fixed target positions and explicit joint matrices under `frozen_samples`. Replaying a bake uses the saved samples. Explicit matrices remain fixed even when a joint's bind changes. A pose supplied through joint turns instead resolves those turns again.
+
+After an edit, inspect `receipt.get("stale_samples", {})` or `kata.recipe(character).get("stale_samples", {})`. Each entry names the affected step, changed fields and poses to check. An exact `revise` preview or revision also lists them under `replay.notes`. The check survives a native save. Recompute the affected poses and equilibria with the original simulation settings, update the targets and matrices, then replace the full sample list on each affected step in bake order.
+
+```python
+for step in (fit_step, corrective_step):
+    character = kata.revise(character, "film", step, {"samples": fresh_samples}).value
+print(kata.recipe(character).get("stale_samples", {}))
+```
+
+The check compares the skeleton, stored surfaces, point order, elastic columns, attachments and static joint edits to their state at sampling. Plain arrays carry no source list, so a change to any existing potential collider can trigger a warning. The caller owns changes to external inputs such as solve settings, interior nodes and samples computed on a different character. An explicit replacement with changed samples records a new baseline for that step. Changing a fit option alone retains the warning.
 
 ## A head from sections
 

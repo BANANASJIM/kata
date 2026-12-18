@@ -1,7 +1,4 @@
-use super::{
-    shell::normal, volume::boundary,
-    Body, Material, Object, Scene, material,
-};
+use super::{Body, Material, Object, Scene, material, shell::normal, volume::boundary};
 use glam::{DVec3, Vec3};
 use kata_model::Mesh;
 use std::collections::BTreeMap;
@@ -10,8 +7,14 @@ impl Scene {
     pub(super) fn add(&mut self, name: &str, mesh: &Mesh, body: &Body) -> Result<(), String> {
         let mat = Material::read(mesh)?;
         let rigid = matches!(mat, Material::Rigid);
-        if body.guide_n_m < 0. || (rigid && (body.guide_n_m > 0. || !body.loads_n.is_empty())) {
-            return Err("use a nonnegative guide and apply forces only to soft objects".into());
+        if body.guide_n_m < 0. {
+            return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
+        }
+        if rigid && body.guide_n_m > 0. {
+            return Err("guide_n_m requires a soft object".into());
+        }
+        if rigid && !body.loads_n.is_empty() {
+            return Err("loads_n requires a soft object".into());
         }
         let start = self.start.len();
         self.start

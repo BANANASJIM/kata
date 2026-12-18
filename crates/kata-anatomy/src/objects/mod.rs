@@ -3,17 +3,16 @@ mod contact;
 mod material;
 mod minimize;
 mod prepare;
-
 mod shell;
 mod volume;
 
-use volume::{Fiber, Tet};
 use glam::DVec3;
 use kata_model::Mesh;
 pub use material::Material;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range};
+use volume::{Fiber, Tet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,18 +145,24 @@ impl Scene {
 }
 
 impl Settings {
-    pub fn solve(self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, String> {
-        if self.bodies.is_empty()
-            || self.iterations == 0
-            || self.history == 0
-            || self.tolerance_n <= 0.
-            || !(0. ..1.).contains(&self.armijo)
-            || !(0. ..=1.).contains(&self.barrier)
-        {
-            return Err(
-                "supply bodies, positive iterations, history and tolerance_n, armijo in [0,1) and barrier in [0,1]"
-                    .into(),
-            );
+    pub fn solve(&self, meshes: &BTreeMap<String, &Mesh>) -> Result<Value, String> {
+        if self.bodies.is_empty() {
+            return Err("bodies cannot be empty".into());
+        }
+        if self.iterations == 0 {
+            return Err("iterations must be positive".into());
+        }
+        if self.history == 0 {
+            return Err("history must be positive".into());
+        }
+        if self.tolerance_n <= 0. {
+            return Err(format!("tolerance_n must be positive, got {}", self.tolerance_n));
+        }
+        if !(0. ..1.).contains(&self.armijo) {
+            return Err(format!("armijo must be in [0,1), got {}", self.armijo));
+        }
+        if !(0. ..=1.).contains(&self.barrier) {
+            return Err(format!("barrier must be in [0,1], got {}", self.barrier));
         }
         let mut scene = Scene::default();
         for (name, body) in &self.bodies {
@@ -171,7 +176,7 @@ impl Settings {
         if scene.fixed.iter().all(|v| *v) {
             return Err("select at least one free point on a soft body".into());
         }
-        let (x, progress) = minimize::run(&scene, scene.start.clone(), &self)?;
+        let (x, progress) = minimize::run(&scene, scene.start.clone(), self)?;
         let geometry = scene.audit(&x)?;
         let mut parts = BTreeMap::new();
         for (name, o) in &scene.bodies {

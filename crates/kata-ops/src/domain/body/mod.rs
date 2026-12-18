@@ -6,7 +6,7 @@ mod structure;
 
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "body",
-    summary: "Skeleton and muscle alignment, and proportion, muscle and cover edits",
+    summary: "Soft objects and contact, skeleton and muscle alignment, proportion, muscle and cover edits",
     replays: &[
         crate::recipe::replay::Replay::new(soft::MATERIAL.name, crate::recipe::replay::call),
         proportion::REPLAY,

@@ -31,15 +31,27 @@ impl Object {
 
 impl Pair {
     pub(super) fn validate(&self, scene: &Scene) -> Result<(), String> {
-        if self.points == self.surface
-            || !scene.bodies.contains_key(&self.points)
-            || !scene.bodies.contains_key(&self.surface)
-            || self.gap_m < 0.
-            || self.stiffness_n_m <= 0.
-        {
+        if self.points == self.surface {
             return Err(format!(
-                "contact {} to {} needs distinct selected bodies, nonnegative gap_m and positive stiffness_n_m",
-                self.points, self.surface
+                "contact {} requires distinct points and surface parts",
+                self.points
+            ));
+        }
+        for name in [&self.points, &self.surface] {
+            if !scene.bodies.contains_key(name) {
+                return Err(format!("contact part {name} is missing from bodies"));
+            }
+        }
+        if self.gap_m < 0. {
+            return Err(format!(
+                "contact {} to {} needs nonnegative gap_m, got {}",
+                self.points, self.surface, self.gap_m
+            ));
+        }
+        if self.stiffness_n_m <= 0. {
+            return Err(format!(
+                "contact {} to {} needs positive stiffness_n_m, got {}",
+                self.points, self.surface, self.stiffness_n_m
             ));
         }
         Ok(())
@@ -49,32 +61,33 @@ impl Pair {
         &self,
         scene: &Scene,
         shape: &Projector,
-        x: &[DVec3],
-        g: &mut [DVec3],
+        positions: &[DVec3],
+        gradient: &mut [DVec3],
     ) -> Result<(f64, Value), String> {
-        let a = &scene.bodies[&self.points];
-        let b = &scene.bodies[&self.surface];
+        let source = &scene.bodies[&self.points];
+        let surface_body = &scene.bodies[&self.surface];
         let sign = if self.inside { -1. } else { 1. };
         let mut energy = 0.;
         let mut minimum = f64::INFINITY;
         let mut active = 0;
         let mut worst = None;
-        let ids = a.mesh.point_keys();
-        for i in a.surface.clone() {
-            let hit = shape.closest(x[i].as_vec3().to_array());
-            let tri = b.mesh.indices[hit.anchor.face as usize].map(|j| j as usize + b.surface.start);
-            let [p, q, r] = tri.map(|j| x[j]);
+        let ids = source.mesh.point_keys();
+        for point in source.surface.clone() {
+            let hit = shape.closest(positions[point].as_vec3().to_array());
+            let tri = surface_body.mesh.indices[hit.anchor.face as usize]
+                .map(|node| node as usize + surface_body.surface.start);
+            let [origin, q, r] = tri.map(|node| positions[node]);
             // Parry selects the feature in f32. Evaluate the gap and its derivative in
             // the local frame in f64 so small line search steps still change the energy.
             let [_, u, v] = hit.anchor.barycentric.map(f64::from);
             let weights = [1. - u - v, u, v];
-            let delta = (x[i] - p) - (q - p) * u - (r - p) * v;
+            let delta = (positions[point] - origin) - (q - origin) * u - (r - origin) * v;
             let behind = hit.signed_distance.map_or(hit.behind, |d| d < 0.);
             let side = if behind { -sign } else { sign };
             let gap = side * delta.length();
             if gap < minimum {
                 minimum = gap;
-                worst = Some(ids[i - a.surface.start]);
+                worst = Some(ids[point - source.surface.start]);
             }
             if gap >= self.gap_m {
                 continue;
@@ -83,13 +96,17 @@ impl Pair {
             let normal = if let Some(unit) = delta.try_normalize() {
                 unit * side
             } else {
-                (q - p).cross(r - p).try_normalize().ok_or("degenerate contact face")? * sign
+                (q - origin)
+                    .cross(r - origin)
+                    .try_normalize()
+                    .ok_or("degenerate contact face")?
+                    * sign
             };
             let depth = self.gap_m - gap;
             let force = normal * (self.stiffness_n_m * depth);
-            g[i] -= force;
-            for (j, w) in tri.into_iter().zip(weights) {
-                g[j] += w * force;
+            gradient[point] -= force;
+            for (node, weight) in tri.into_iter().zip(weights) {
+                gradient[node] += weight * force;
             }
             energy = (0.5 * self.stiffness_n_m * depth).mul_add(depth, energy);
         }

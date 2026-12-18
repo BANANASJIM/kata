@@ -41,10 +41,15 @@ impl Material {
     }
 
     fn check(self) -> Result<Self, String> {
-        if let Some((key, [a, b])) = self.pair()
-            && !(a > 0. && b > 0.)
-        {
-            return Err(format!("{key} needs two positive moduli"));
+        let moduli = match self {
+            Self::Solid { mu_pa, kappa_pa } => [("mu_pa", mu_pa), ("kappa_pa", kappa_pa)],
+            Self::Membrane { tension_n_m, area_n_m } => [("tension_n_m", tension_n_m), ("area_n_m", area_n_m)],
+            Self::Rigid => return Ok(self),
+        };
+        for (key, value) in moduli {
+            if value <= 0. || !value.is_finite() {
+                return Err(format!("{key} must be positive and finite, got {value}"));
+            }
         }
         Ok(self)
     }
@@ -73,12 +78,13 @@ impl Material {
         }
     }
 
-    pub fn apply(self, mesh: &mut Mesh, reset: bool) -> Result<(), String> {
+    pub fn apply(self, mesh: &mut Mesh, reset: bool) -> Result<&'static str, String> {
         self.check()?;
         mesh.attributes.remove(BULK);
         mesh.attributes.remove(SHEET);
+        let had_rest = mesh.attributes.contains_key(REST);
         if let Some((key, pair)) = self.pair() {
-            if reset || !mesh.attributes.contains_key(REST) {
+            if reset || !had_rest {
                 mesh.attributes.insert(
                     REST.into(),
                     Attribute::floats(3, mesh.positions.as_flattened().to_vec()),
@@ -88,9 +94,16 @@ impl Material {
             let mut property = Attribute::floats(2, pair.to_vec());
             property.level = Level::Part;
             mesh.attributes.insert(key.into(), property);
+            Ok(if !had_rest {
+                "captured"
+            } else if reset {
+                "reset"
+            } else {
+                "kept"
+            })
         } else {
             mesh.attributes.remove(REST);
+            Ok(if had_rest { "removed" } else { "absent" })
         }
-        Ok(())
     }
 }
