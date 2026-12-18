@@ -36,7 +36,7 @@ impl Panels<'_> {
             "normal" => channel(image, Channel::Normal, &self.palette),
             "zebra" => kata_view::zebra(image, settings),
             "curvature" => kata_view::curvature(image, settings),
-            "depth_delta" => self.study.difference(target, image)?.picture(scale, settings),
+            "depth_delta" => self.study.difference(target, image).picture(scale, settings),
             "overlay" => kata_view::overlay(&covered(target), &covered(image), image.size, settings.expand, settings),
             "error" => {
                 let surface = self.reference.as_ref().expect("error panel requests a surface");

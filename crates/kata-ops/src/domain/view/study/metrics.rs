@@ -111,7 +111,7 @@ pub(super) fn compare(study: &Study, receipt: &mut Value) -> Result<Vec<Render>,
         let reference = &images[0];
         let mut row = json!({"view":index,"camera":reference.camera});
         for ((role, _), image) in study.inputs[1..].iter().zip(&images[1..]) {
-            let difference = study.difference(reference, image)?;
+            let difference = study.difference(reference, image);
             for (name, region) in &study.plan.regions {
                 let data = metrics(reference, image, &difference, name, region);
                 rank(&mut worst[role.name()][name], &data, index, *role);

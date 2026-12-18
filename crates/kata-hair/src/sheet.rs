@@ -333,7 +333,7 @@ impl Style {
         for (id, lock) in &self.locks {
             let mut cached = None;
             if let Some((old, mesh)) = cache {
-                let prev = old.locks.get(id).ok_or("lock missing from chart cache")?;
+                let prev = &old.locks[id];
                 let end = start + prev.samples(old.steps, columns);
                 if prev.same_surface(lock) {
                     let positions = mesh

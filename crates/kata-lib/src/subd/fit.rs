@@ -284,9 +284,6 @@ struct Goal<'a> {
 impl<'a> Goal<'a> {
     fn new(cage: &'a Cage, target: &Mesh, settings: &'a Settings) -> Result<Self, String> {
         target.validate()?;
-        if target.positions.iter().flatten().any(|v| !v.is_finite()) {
-            return Err("target needs finite positions".into());
-        }
         let chains = settings.validate(cage)?;
         let free = settings.motion(cage)?;
         let mut fallback = "unmarked".to_owned();

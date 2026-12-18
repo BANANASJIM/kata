@@ -110,7 +110,7 @@ impl Connections {
                     }
                     (Capture::Pin(_), Pose::Pin(p)) => point + Vec3::from(p.delta).as_dvec3(),
                     (_, Pose::Point(p)) => Vec3::from(p).as_dvec3(),
-                    _ => return Err(format!("wrong pose for {id}")),
+                    _ => unreachable!("a capture poses as its own kind"),
                 };
                 let share = f64::from(g.rest_share(id));
                 if slides && let Capture::Sample(sample) = &self.sites[&id].capture {
