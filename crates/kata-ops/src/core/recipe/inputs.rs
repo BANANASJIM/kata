@@ -30,13 +30,14 @@ fn source(step: &Step) -> (Value, Vec<Read>) {
     (algorithm, serde_json::from_value(reads).unwrap_or_default())
 }
 
-/// How many steps of the read part a read sees: up to the named step, or all of them.
-fn seen(tree: &PartTree, read: &Read) -> Result<usize, Error> {
+/// How many steps of the read part a read sees: up to the named step, or all of them. None while the part
+/// does not have that step.
+fn seen(tree: &PartTree, read: &Read) -> Result<Option<usize>, Error> {
     let mesh = part(tree, read.part().as_str())?;
-    match read {
-        Read::Part(_) => Ok(mesh.recipe.len()),
-        Read::Step { part, step } => Ok(find(mesh, part.as_str(), step)? + 1),
-    }
+    Ok(match read {
+        Read::Part(_) => Some(mesh.recipe.len()),
+        Read::Step { part, step } => find(mesh, part.as_str(), step).ok().map(|i| i + 1),
+    })
 }
 
 fn read_signature(tree: &PartTree, read: &Read, end: usize) -> Result<String, Error> {
@@ -53,7 +54,9 @@ pub fn signatures(tree: &PartTree, step: &Step) -> Result<Value, Error> {
     let (algorithm, reads) = source(step);
     let mut now = Map::new();
     for read in &reads {
-        now.insert(read.key(), json!(read_signature(tree, read, seen(tree, read)?)?));
+        let end = seen(tree, read)?
+            .ok_or_else(|| crate::input(format!("{} has no step for read {}", read.part(), read.key())))?;
+        now.insert(read.key(), json!(read_signature(tree, read, end)?));
     }
     Ok(json!({ALGORITHM: value_signature(&algorithm), READS: now}))
 }
@@ -66,7 +69,14 @@ pub fn changed(tree: &PartTree, step: &Step, moved: &BTreeMap<SemanticPath, usiz
     let algorithm = step.inputs[ALGORITHM] != json!(value_signature(&algorithm));
     let mut differ = Vec::new();
     for read in &reads {
-        let end = seen(tree, read)?;
+        let Some(end) = seen(tree, read)? else {
+            // Midway through a replay the read part may not have reached that step yet. Decide once it has.
+            return Ok(if waiting(step) {
+                step.stash["changed"].clone()
+            } else {
+                Value::Null
+            });
+        };
         let steps = &tree.parts[read.part()].recipe[..end];
         let differs = moved.get(read.part()).is_some_and(|&from| from < end)
             || steps.iter().any(|s| waiting(s))

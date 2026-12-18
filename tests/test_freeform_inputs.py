@@ -87,7 +87,7 @@ def test_new_asset_data_asks_for_the_sample_after_loading(tmp_path: Path, monkey
     index["resources"].append(first)
     (folder / "index.json").write_text(json.dumps(index))
     body = json.loads(file.read_text())
-    body["parts"][CAP]["recipe"][0]["params"]["version"] = 2
+    body["parts"][CAP]["recipe"][0]["params"].update(version=2, sha256=index["resources"][0]["sha256"])
     file.write_text(json.dumps(body))
     opened, report = kata.load(file)
     assert any(BAND in warning and "pending" in warning for warning in report.warnings)
@@ -197,3 +197,13 @@ def test_a_frozen_reader_stops_the_change(tmp_path: Path, monkeypatch: pytest.Mo
 def test_removing_an_empty_field_changes_nothing(key: str) -> None:
     made = lift(kata.Character(), BAND, 13, [], {})
     assert requests(kata.revise(made, BAND, "freeform#0", {key: None}).value) == []
+
+
+def test_a_read_of_a_later_step_waits_for_it_in_a_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    moved = kata.deform(start(tmp_path, monkeypatch), displacements={CAP: [[0, 0, 0.002]] * 3}).value
+    step = kata.recipe(moved, CAP)["steps"][-1]["step"]
+    made = band(moved, 0.001, reads=[{"part": CAP, "step": step}])
+    assert requests(made) == []
+    opened = reopened(made, tmp_path / "body.json")
+    assert requests(opened) == []
+    same(opened, made)
