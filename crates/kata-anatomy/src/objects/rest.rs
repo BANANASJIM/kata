@@ -68,24 +68,10 @@ fn points(rows: &[f32]) -> Vec<DVec3> {
 }
 
 // Rotation of each material point's ring of edges from the rest shape to the pose. Rows split at a
-// seam share one rotation, so the two sides of the seam move alike. Copies of one material point agree
-// in both coordinate sets and in their stable ID; distinct points that only touch keep their own.
+// seam share one rotation, so the two sides of the seam move alike.
 fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
     let posed: Vec<_> = mesh.positions.iter().map(|p| Vec3::from(*p).as_dvec3()).collect();
-    let mut first = HashMap::new();
-    let twins: Vec<u32> = (0..posed.len())
-        .map(|row| {
-            let id = mesh.point_ids.as_ref().map(|ids| ids[row]);
-            let key = (
-                mesh.positions[row].map(f32::to_bits),
-                rest[row].to_array().map(f64::to_bits),
-                id,
-            );
-            *first
-                .entry(key)
-                .or_insert_with(|| u32::try_from(row).expect("rows fit u32"))
-        })
-        .collect();
+    let twins = seam_copies(mesh, rest);
     let mut sums = vec![DMat3::ZERO; posed.len()];
     for face in mesh.indices.iter() {
         for k in 0..3 {
@@ -107,6 +93,41 @@ fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
             }
         })
         .collect()
+}
+
+// One representative row per material point. Seam copies agree in both coordinate sets and in any
+// stable ID, and lie on an edge that is also split there. Points that only touch at a corner stay apart.
+fn seam_copies(mesh: &Mesh, rest: &[DVec3]) -> Vec<u32> {
+    let rows = u32::try_from(rest.len()).expect("rows fit u32");
+    let mut first = HashMap::new();
+    let welded: Vec<u32> = (0..rows)
+        .map(|row| {
+            let r = row as usize;
+            let id = mesh.point_ids.as_ref().map(|ids| ids[r]);
+            let key = (
+                mesh.positions[r].map(f32::to_bits),
+                rest[r].to_array().map(f64::to_bits),
+                id,
+            );
+            *first.entry(key).or_insert(row)
+        })
+        .collect();
+    let mut edges = HashMap::<[u32; 2], [u32; 2]>::new();
+    let mut copies: Vec<u32> = (0..rows).collect();
+    for face in mesh.indices.iter() {
+        for k in 0..3 {
+            let (mut a, mut b) = (face[k], face[(k + 1) % 3]);
+            if welded[a as usize] > welded[b as usize] {
+                (a, b) = (b, a);
+            }
+            let seen = *edges.entry([welded[a as usize], welded[b as usize]]).or_insert([a, b]);
+            for (x, y) in [(seen[0], a), (seen[1], b)] {
+                let (x, y) = (root(&mut copies, x), root(&mut copies, y));
+                copies[x as usize] = y;
+            }
+        }
+    }
+    (0..rows).map(|row| root(&mut copies, row)).collect()
 }
 
 /// Size of the shape a solve starts from: the rest shape of a soft part, else its positions.
@@ -363,5 +384,23 @@ mod tests {
             let expected = if row < 4 { Vec3::Y * 0.1 } else { Vec3::X * 0.1 };
             assert!(shift.abs_diff_eq(expected, 1e-5), "row {row}: {shift}");
         }
+    }
+
+    #[test]
+    fn corners_that_touch_in_both_shapes_turn_apart() {
+        let turn = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_3);
+        let rest = pair(0., true);
+        let posed = moved(&rest, |p| if p.min_element() < 0. { turn * p } else { p });
+        let mut edited = moved(&posed, |p| p + Vec3::Y * 0.1);
+        assert!(reshape_rest(&posed, &mut edited));
+        let now = rest_rows(&edited).expect("rest").as_chunks::<3>().0.to_vec();
+        let was = rest_rows(&rest).expect("rest").as_chunks::<3>().0.to_vec();
+        let shift = |row: usize| Vec3::from(now[row]) - Vec3::from(was[row]);
+        assert!(shift(0).abs_diff_eq(Vec3::Y * 0.1, 1e-5), "{}", shift(0));
+        assert!(
+            shift(4).abs_diff_eq(turn.inverse() * Vec3::Y * 0.1, 1e-5),
+            "{}",
+            shift(4)
+        );
     }
 }
