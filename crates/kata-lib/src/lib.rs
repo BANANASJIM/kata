@@ -10,6 +10,7 @@ pub mod panels;
 mod pmx;
 pub mod polyline;
 pub mod project;
+pub mod rays;
 pub mod section;
 pub mod strip;
 pub mod subd;

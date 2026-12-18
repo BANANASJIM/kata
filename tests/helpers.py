@@ -241,3 +241,14 @@ def fit(  # noqa: PLR0913
     away = np.linalg.norm(high - low) / 2 if fov is None else deep / 2 + tall / 2 / np.tan(np.radians(fov) / 2)
     middle = (low + high) / 2
     return kata.camera(position=middle + side.view[2, :3] * away, look_at=middle, up=side.up, aspect=aspect, **lens)
+
+
+def strips() -> kata.Character:
+    positions: list[list[int]] = []
+    triangles = []
+    for z, (left, right) in enumerate([(0, 2), (1, 3), (5, 7), (3, 4)]):
+        i = len(positions)
+        positions.extend([[left, -1, z], [right, -1, z], [right, 1, z], [left, 1, z]])
+        triangles.extend([[i, i + 1, i + 2], [i, i + 2, i + 3]])
+    part = kata.Part(positions, triangles, regions={"outer": [5, 4]}, face_ids=np.arange(8) + 10)
+    return kata.Character().with_part("skin", part)
