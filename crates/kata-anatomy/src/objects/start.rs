@@ -11,7 +11,7 @@ pub(super) fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],
-    weld_m: f64,
+    near_m: f64,
     min_gap_m: f64,
 ) -> Result<(), Error> {
     for (name, object) in names.iter().zip(objects) {
@@ -40,11 +40,11 @@ pub(super) fn check(
         if object.pinned() || !touching(i) {
             continue;
         }
-        let close = weld::close_pairs(&object.start[..object.surface], weld_m);
+        let close = weld::close_pairs(&object.start[..object.surface], near_m);
         if let Some(&[a, b]) = close.first() {
             let keys = object.mesh.point_keys();
             return Err(Error::Input(format!(
-                "{name}: {} pairs of surface points lie within {weld_m} m of each other (first point IDs {} and {}); \
+                "{name}: {} pairs of surface points lie within {near_m} m of each other (first point IDs {} and {}); \
                  Stark's contact cannot separate them, weld or move them",
                 close.len(),
                 keys[a],

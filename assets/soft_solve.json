@@ -1,6 +1,5 @@
 {
-  "weld_m": 1e-5,
-  "weld_share": 0.1,
+  "near_m": 1e-5,
   "min_gap_m": 1e-7,
   "stark": {
     "threads": 4,

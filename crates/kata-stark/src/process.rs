@@ -78,10 +78,9 @@ impl Run {
             ))
         })?;
         if !status.success() {
-            return Err(Error::Failed(format!(
-                "Stark stopped ({status}). Last output:\n{}",
-                tail(&log)
-            )));
+            let first =
+                known_cause(&log).map_or_else(|| format!("Stark stopped ({status})."), |c| format!("{c} ({status})."));
+            return Err(Error::Failed(format!("{first} Last output:\n{}", tail(&log))));
         }
         Ok(stdout)
     }
@@ -127,6 +126,20 @@ fn wait(child: &mut Child, group: Pid, limit: Duration) -> Option<std::process::
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Stark failures with a known cause and remedy, by what Stark prints before it exits.
+const CAUSES: &[(&str, &str)] = &[(
+    "max recursion reached in Octree",
+    "Stark's collision octree overflowed: the contact surfaces are too dense, or have duplicate points or \
+     near-zero-area faces. Simplify dense contact surfaces and clean duplicate or degenerate faces",
+)];
+
+fn known_cause(log: &str) -> Option<&'static str> {
+    CAUSES
+        .iter()
+        .find(|(seen, _)| log.contains(seen))
+        .map(|(_, cause)| *cause)
 }
 
 fn tail(log: &str) -> String {

@@ -25,9 +25,8 @@ const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
-    weld_m: f64,
-    /// Largest weld move, as a share of the part's contact thickness.
-    weld_share: f64,
+    /// Movable soft parts in contact with surface points this close are refused.
+    near_m: f64,
     min_gap_m: f64,
     stark: kata_stark::Config,
 }
@@ -119,20 +118,18 @@ impl Settings {
         }
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = self.pairs(&names)?;
-        let weld = config().weld_m;
         let mut objects = vec![];
         let mut bodies = vec![];
         let mut warnings = vec![];
         for (index, (name, body)) in self.bodies.iter().enumerate() {
             let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
             let touches = pairs.iter().flatten().any(|&i| i as usize == index);
-            let (object, solver, note) =
-                prepare::body(mesh, body, touches, weld, config().weld_share).map_err(|e| format!("{name}: {e}"))?;
+            let (object, solver, note) = prepare::body(mesh, body, touches).map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));
             objects.push(object);
             bodies.push(solver);
         }
-        start::check(&names, &objects, &pairs, weld, config().min_gap_m)?;
+        start::check(&names, &objects, &pairs, config().near_m, config().min_gap_m)?;
         if objects.iter().all(Object::pinned) {
             return Err(Error::Input("select at least one free point on a soft body".into()));
         }

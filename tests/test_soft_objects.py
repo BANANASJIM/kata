@@ -481,11 +481,12 @@ def walled_body(layers: int, depth: float, *, reverse: bool) -> tuple[list[list[
 def test_a_pinned_wall_of_hair_thin_rows_never_lets_the_film_in(reverse: bool) -> None:  # noqa: FBT001
     c, settings = film_over(PLANE, load=(0.0, 0.0, -0.06))
     points, faces = walled_body(300, 0.0024, reverse=reverse)
-    # Welding moves no point more than weld_m, so the top stays put; Stark's collision octree then gives up on
-    # 150 rows packed 16 micrometres apart, which is reported rather than solved wrongly.
+    # Only coincident points are merged, so the rows stay put; Stark's collision octree gives up on 300 rows
+    # packed 8 micrometres apart, which is reported with its cause rather than solved wrongly.
     with pytest.raises(kata.KataError) as stopped:
         kata.soft_solve(c.with_part("b", kata.Part(points, faces)), settings)
     assert stopped.value.code == "solver_failed"
+    assert str(stopped.value).startswith("Stark's collision octree overflowed")
     points, faces = walled_body(1, 0.0024, reverse=reverse)
     held = kata.soft_solve(c.with_part("b", kata.Part(points, faces)), settings)
     assert min(p[2] for p in held["bodies"]["a"]["positions_m"]) > 0
@@ -536,4 +537,28 @@ def test_faces_touching_under_self_contact_are_refused() -> None:
     }
     with pytest.raises(kata.KataError, match="touch at the start") as refused:
         kata.soft_solve(c.with_part("s", touching), settings)
+    assert refused.value.code == "invalid_input"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_thin_pinned_row_keeps_its_place_and_balances_forces(reverse: bool) -> None:  # noqa: FBT001
+    c, settings = film_over(PLANE, load=(0.0, 0.0, -0.06))
+    points, faces = walled_body(1, 8.0e-6, reverse=reverse)
+    result = kata.soft_solve(c.with_part("b", kata.Part(points, faces)), settings)
+    a, b = (np.asarray(result["bodies"][k]["positions_m"]) for k in ("a", "b"))
+    top = b[faces[0]]
+    normal = np.cross(top[1] - top[0], top[2] - top[0])
+    normal /= np.linalg.norm(normal)
+    gap = (a - top[0]) @ normal
+    contact = 1.0e6 * np.maximum(0.002 - gap, 0.0) ** 2 * normal[2]
+    mean = np.mean(contact - 0.06 - 10.0 * (a - c.part("a").positions)[:, 2])
+    assert result["progress"]["converged"]
+    assert gap.min() > 0
+    assert abs(mean) <= settings["tolerance_n"]
+
+
+def test_a_contact_part_with_no_face_left_is_refused() -> None:
+    c, settings = film_over([[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.0, 0.0]], load=(0.0, 0.0, -0.06))
+    with pytest.raises(kata.KataError, match="no face is left") as refused:
+        kata.soft_solve(c, settings)
     assert refused.value.code == "invalid_input"
