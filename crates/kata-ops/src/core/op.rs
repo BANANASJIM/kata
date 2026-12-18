@@ -66,12 +66,13 @@ impl Op {
         let run = self
             .run
             .ok_or_else(|| Error::Input(format!("{} is served by its front end, not by name", self.spec.name)))?;
-        let _scope = args
-            .character_opt("character")
-            .ok()
-            .flatten()
-            .map(crate::recipe::pending::Scope::enter);
-        run(args).map_err(|error| error.suggest(format!("kata.spec({:?})", self.spec.name)))
+        let given = args.character_opt("character").ok().flatten();
+        let _scope = given.map(crate::recipe::pending::Scope::enter);
+        let out = run(args).map_err(|error| error.suggest(format!("kata.spec({:?})", self.spec.name)))?;
+        if let Out::Edit(edit) = &out {
+            crate::recipe::pending::refuse_mixed(given, &edit.value)?;
+        }
+        Ok(out)
     }
 }
 

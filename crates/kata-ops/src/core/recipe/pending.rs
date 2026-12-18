@@ -46,7 +46,6 @@ impl Drop for Scope {
 /// scope of the op that called the code.
 pub struct Isolated {
     rewinding: usize,
-    editing: usize,
     given: Vec<BTreeSet<SemanticPath>>,
 }
 
@@ -55,7 +54,6 @@ impl Isolated {
     pub fn new() -> Self {
         Self {
             rewinding: REWINDING.with(|n| n.replace(0)),
-            editing: CALLER_EDIT.with(|n| n.replace(0)),
             given: GIVEN.with(|g| std::mem::take(&mut *g.borrow_mut())),
         }
     }
@@ -70,7 +68,6 @@ impl Default for Isolated {
 impl Drop for Isolated {
     fn drop(&mut self) {
         REWINDING.with(|n| n.set(self.rewinding));
-        CALLER_EDIT.with(|n| n.set(self.editing));
         GIVEN.with(|g| *g.borrow_mut() = std::mem::take(&mut self.given));
     }
 }
@@ -121,23 +118,81 @@ fn linked(tree: &PartTree) -> BTreeSet<SemanticPath> {
     parts
 }
 
-/// The one boundary of automatic reruns: why Kata does not rerun this caller's step of `path` itself. No
-/// caller's step on a part that takes part in a built-in connection anywhere in its recipe reruns, whatever it
-/// reads; nor a step that reads another part that does, or that reads another part while the replay rewinds
-/// timed edits. Parts are judged on the whole recipes of the character the op was given as well as on `tree`.
-/// None when Kata may rerun it.
+/// Whether `step`, at `index` of its recipe, names an algorithm or an asset: a caller's step Kata may run.
+pub fn names(step: &Step) -> bool {
+    step.op == FREEFORM && (step.params["name"].is_string() || step.params["asset"].is_string())
+}
+
+/// Whether a caller's step is of the kinds Kata added beside main's generators: a named or later step (`step=`,
+/// or any freeform step after the first) or an asset step. Main's generator, the unnamed first step that makes
+/// the part, keeps main's rules with connections.
+fn added(index: usize, step: &Step) -> bool {
+    names(step) && (index > 0 || step.id.is_some() || step.params["asset"].is_string())
+}
+
+/// The first caller's step of `mesh` of the added kinds.
+fn caller_step(mesh: &kata_model::Mesh) -> Option<String> {
+    mesh.recipe
+        .iter()
+        .enumerate()
+        .find(|(i, s)| added(*i, s))
+        .map(|(i, s)| s.name(i))
+}
+
+/// The parts of `tree` that hold a caller's step and take part in a built-in connection, with that step.
+fn mixed(tree: &PartTree) -> BTreeMap<SemanticPath, String> {
+    let linked = linked(tree);
+    tree.parts
+        .iter()
+        .filter(|(path, _)| linked.contains(*path))
+        .filter_map(|(path, mesh)| Some((path.clone(), caller_step(mesh)?)))
+        .collect()
+}
+
+/// Refuses an edit that puts a caller's step of the added kinds (`added`) and a built-in connection, cover,
+/// layer binding or layout on the same part, as follower or as support. A part that held both before the edit
+/// stays as it was. Main's generator, the unnamed first step, keeps main's rules.
+pub fn refuse_mixed(given: Option<&PartTree>, result: &PartTree) -> Result<(), crate::Error> {
+    let before = given.map_or_else(BTreeMap::new, mixed);
+    if let Some((path, step)) = mixed(result).into_iter().find(|(path, _)| !before.contains_key(path)) {
+        return Err(crate::input(format!(
+            "{path}: algorithm steps and built-in connections on the same part are not supported yet: {path}:{step} \
+             is a named or later algorithm step, and {path} takes part in a connection, cover, layer binding or \
+             layout. Hand the result in without source.name or source.asset, or keep the algorithm on a part \
+             without connections"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether `part` takes part in a built-in connection in the character the op was given.
+fn given(part: &SemanticPath) -> bool {
+    GIVEN.with(|g| g.borrow().iter().any(|given| given.contains(part)))
+}
+
+/// Whether `path` takes part in a built-in connection, cover, layer binding or layout, in `tree` or in the
+/// character the op was given. A caller's step there keeps main's path: Kata neither reruns nor recomputes it.
+#[must_use]
+pub fn connected(tree: &PartTree, path: &SemanticPath) -> bool {
+    linked(tree).contains(path) || given(path)
+}
+
+/// The one boundary of automatic reruns: why Kata does not rerun this caller's step itself. A named or later
+/// step never sits on a part that takes part in a built-in connection (`refuse_mixed`); main's generator there
+/// keeps main's path and waits, as does a step that reads such a part, or that reads another part while the
+/// replay rewinds timed edits. Parts are judged on the whole recipes
+/// of the character the op was given as well as on `tree`. None when Kata may rerun it.
 #[must_use]
 pub fn unsupported(tree: &PartTree, path: &SemanticPath, step: &Step) -> Option<&'static str> {
     if step.op != FREEFORM {
         return None;
     }
     let here = linked(tree);
-    let connected = |part: &SemanticPath| {
-        here.contains(part) || GIVEN.with(|g| g.borrow().iter().any(|given| given.contains(part)))
-    };
+    let connected = |part: &SemanticPath| here.contains(part) || given(part);
     let reads = replay::reads(step);
     let rewinding = REWINDING.with(std::cell::Cell::get) > 0;
-    let stops = connected(path) || (!reads.is_empty() && (rewinding || reads.iter().any(connected)));
+    // Main's generator on a part with a connection keeps main's path: Kata never runs it again itself.
+    let stops = (names(step) && connected(path)) || (!reads.is_empty() && (rewinding || reads.iter().any(connected)));
     stops.then_some(UNSUPPORTED)
 }
 
@@ -317,119 +372,9 @@ fn follows(step: &Step) -> bool {
 pub fn read_signatures(tree: &PartTree, step: &Step) -> Value {
     let reads: serde_json::Map<String, Value> = replay::reads(step)
         .into_iter()
-        .filter_map(|read| {
-            Some((
-                read.to_string(),
-                json!(followed_signature(step, tree.parts.get(&read)?)),
-            ))
-        })
+        .filter_map(|read| Some((read.to_string(), json!(part_signature(tree.parts.get(&read)?)))))
         .collect();
-    json!({"reads": reads, FOLLOWED: true})
-}
-
-/// Marks a record of reads made with `followed_signature`. A record without it, from an earlier file, holds
-/// whole-part signatures.
-const FOLLOWED: &str = "followed";
-
-/// Whether a built-in step's recorded signature of `read` still matches it. A record from an earlier file holds
-/// the whole part's signature, which still counts when the whole part is unchanged.
-#[must_use]
-pub fn read_unchanged(step: &Step, mesh: &kata_model::Mesh, recorded: &Value) -> bool {
-    let now = followed_signature(step, mesh);
-    recorded.as_str() == Some(now.as_str())
-        || (step.inputs[FOLLOWED] != true && recorded.as_str() == Some(part_signature(mesh).as_str()))
-}
-
-/// Whether some part of `value` asks to inherit morphs: a `morphs` entry that is not false or null.
-fn asks_morphs(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, v)| (key == "morphs" && !matches!(v, Value::Null | Value::Bool(false))) || asks_morphs(v)),
-        Value::Array(items) => items.iter().any(asks_morphs),
-        _ => false,
-    }
-}
-
-/// The signature of what a built-in step takes from a part it reads. A connection follows the support's
-/// points and their frame, and its morphs where it inherits them; a layer binding the driver's points, the morphs
-/// it inherits and, unless it keeps its own, the driver's skin. Any other step takes the whole part.
-#[must_use]
-pub fn followed_signature(step: &Step, mesh: &kata_model::Mesh) -> String {
-    let (morphs, skin, landmarks) = if crate::core::connections::is_link(step) {
-        (asks_morphs(&step.params), false, false)
-    } else if step.op == super::LAYER_BIND {
-        // A layer generated along landmark curves follows the driver's landmarks too.
-        let layer = &step.params["layer"];
-        let morphs = layer["morphs"].as_array().is_none_or(|names| !names.is_empty());
-        (morphs, layer["keep_skin"] != true, true)
-    } else {
-        return part_signature(mesh);
-    };
-    crate::core::diff::signature_of(mesh, |name| {
-        matches!(
-            name,
-            "positions" | "indices" | "polygon_sizes" | "point_ids" | "face_ids" | "normals"
-        ) || (morphs && name.starts_with("morphs."))
-            || (skin && matches!(name, "joints" | "weights"))
-            || (landmarks && name.starts_with("landmarks."))
-    })
-}
-
-thread_local! {
-    static CALLER_EDIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// While it exists, a caller's step is being installed or answered: a connection or layer binding that finds
-/// what it follows unchanged stays as it is.
-pub struct CallerEdit(());
-
-impl CallerEdit {
-    #[must_use]
-    pub fn new() -> Self {
-        CALLER_EDIT.with(|n| n.set(n.get() + 1));
-        Self(())
-    }
-}
-
-impl Default for CallerEdit {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for CallerEdit {
-    fn drop(&mut self) {
-        CALLER_EDIT.with(|n| n.set(n.get() - 1));
-    }
-}
-
-/// Whether a caller's step is being installed or answered on this thread.
-#[must_use]
-pub fn caller_editing() -> bool {
-    CALLER_EDIT.with(std::cell::Cell::get) > 0
-}
-
-/// During a caller's edit, a connection or layer binding whose recorded reads still match what it follows: an
-/// edit that left those columns as they were, such as a step writing only UVs, does not move it.
-#[must_use]
-pub fn follows_unchanged(tree: &PartTree, step: &Step) -> bool {
-    if CALLER_EDIT.with(std::cell::Cell::get) == 0
-        || !(crate::core::connections::is_link(step) || step.op == super::LAYER_BIND)
-    {
-        return false;
-    }
-    let Some(was) = step.inputs["reads"].as_object() else {
-        return false;
-    };
-    let reads = replay::reads(step);
-    !reads.is_empty()
-        && reads.iter().all(|read| {
-            tree.parts
-                .get(read)
-                .zip(was.get(read.as_str()))
-                .is_some_and(|(mesh, signature)| read_unchanged(step, mesh, signature))
-        })
+    json!({"reads": reads})
 }
 
 /// Records what each built-in step that has no record yet reads as the tree holds it now. The op that made

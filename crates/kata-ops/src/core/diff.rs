@@ -36,22 +36,15 @@ pub(super) fn field_signature(field: &Field<'_>) -> String {
 /// A signature of a part's data that an algorithm can read: every column, not its recipe or display settings.
 #[must_use]
 pub fn part_signature(mesh: &Mesh) -> String {
-    signature_of(mesh, |_| true)
-}
-
-/// As `part_signature`, over the columns whose names `keep` accepts.
-#[must_use]
-pub fn signature_of(mesh: &Mesh, keep: impl Fn(&str) -> bool) -> String {
     let fields = mesh.fields();
     digest(
         fields
             .iter()
-            .filter(|(name, field)| {
-                keep(name)
-                    && !matches!(
-                        field,
-                        Field::Recipe(_) | Field::Material(_) | Field::Layer(_) | Field::Flag(_)
-                    )
+            .filter(|(_, field)| {
+                !matches!(
+                    field,
+                    Field::Recipe(_) | Field::Material(_) | Field::Layer(_) | Field::Flag(_)
+                )
             })
             .flat_map(|(name, field)| {
                 let data = field_bytes(field);

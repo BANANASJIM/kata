@@ -262,7 +262,7 @@ fn bake(tree: &mut PartTree, path: &SemanticPath, mut layer: Layer) -> Result<()
         mesh.morphs.push((morph, morph_target(&mesh, offsets)));
     }
     mesh.validate().map_err(input)?;
-    stamp_layer(&mut mesh, tree.parts.get(path), path, &layer, tree.skeleton.as_ref());
+    stamp_layer(&mut mesh, tree.parts.get(path), path, &layer);
     tree.parts.insert(path.clone(), mesh);
     Ok(())
 }
@@ -276,107 +276,7 @@ fn sewn(mesh: &Mesh) -> Option<(&Step, &'static Replay, Seams)> {
 }
 
 // A surface rebind keeps the rest UVs and their editable paint alongside the material.
-/// Where a layer binding keeps the columns it carries from the part it replaces.
-const CARRIED: &str = "carried";
-
-/// One carried column of `mesh` as the step keeps it.
-fn column_value(mesh: &Mesh, name: &str) -> Value {
-    match name {
-        "uvs" => json!(mesh.uvs.as_ref().map(|uvs| uvs.to_vec())),
-        "attributes" => json!(mesh.attributes),
-        "regions" => json!(
-            mesh.regions
-                .iter()
-                .map(|(n, rows)| (n.clone(), rows.to_vec()))
-                .collect::<BTreeMap<_, _>>()
-        ),
-        "landmarks" => json!(mesh.landmarks),
-        "joints" => json!(mesh.joints.as_ref().map(|rows| rows.iter().collect::<Vec<_>>())),
-        "weights" => json!(mesh.weights.as_ref().map(|rows| rows.iter().collect::<Vec<_>>())),
-        _ => unreachable!("a carried column"),
-    }
-}
-
-/// The columns a binding carries from `old`, the part it replaces: UVs, attributes, regions and landmarks, and
-/// its skin when it keeps its own. Where `old` came from an asset, the step refers to the asset and keeps only
-/// the columns the caller changed or removed since; the others are read from the asset again on rebuild.
-fn carried_of(old: &Mesh, layer: &Layer, skeleton: Option<&kata_model::Skeleton>) -> Value {
-    let mut names = vec!["uvs", "attributes", "regions", "landmarks"];
-    if layer.keep_skin {
-        names.extend(["joints", "weights"]);
-    }
-    let asset = old
-        .recipe
-        .first()
-        .filter(|s| s.op == crate::core::resources::asset::SPEC.name)
-        .and_then(|first| {
-            let source = crate::core::resources::asset::fetched(&first.params, skeleton).ok()?;
-            Some((first.params.clone(), source))
-        });
-    let mut carried = serde_json::Map::new();
-    if let Some((params, _)) = &asset {
-        carried.insert("asset".into(), params.clone());
-    }
-    for name in names {
-        let value = column_value(old, name);
-        if asset
-            .as_ref()
-            .is_none_or(|(_, source)| column_value(source, name) != value)
-        {
-            carried.insert(name.into(), value);
-        }
-    }
-    Value::Object(carried)
-}
-
-/// Puts the carried columns on `mesh`, where they fit its points: those the step keeps, and the others from the
-/// asset it refers to.
-fn carry(tree: &PartTree, mesh: &mut Mesh, carried: &Value, keep_skin: bool) -> Result<(), Error> {
-    let source = carried
-        .get("asset")
-        .map(|asset| crate::core::resources::asset::fetched(asset, tree.skeleton.as_ref()))
-        .transpose()?;
-    let pick = |name: &str| -> Option<Value> {
-        carried
-            .get(name)
-            .cloned()
-            .or_else(|| source.as_ref().map(|s| column_value(s, name)))
-    };
-    let fits = |rows: usize| rows == mesh.positions.len();
-    if let Some(value) = pick("uvs") {
-        let uvs: Option<Vec<[f32; 2]>> = crate::typed("carried uvs", &value)?;
-        if uvs.as_ref().is_none_or(|uvs| fits(uvs.len())) {
-            mesh.uvs = uvs.map(Into::into);
-        }
-    }
-    if let Some(value) = pick("attributes") {
-        mesh.attributes = crate::typed("carried attributes", &value)?;
-    }
-    if let Some(value) = pick("regions") {
-        let regions: BTreeMap<String, Vec<u32>> = crate::typed("carried regions", &value)?;
-        mesh.regions = regions.into_iter().map(|(name, rows)| (name, rows.into())).collect();
-    }
-    if let Some(value) = pick("landmarks") {
-        mesh.landmarks = crate::typed("carried landmarks", &value)?;
-    }
-    if keep_skin && (carried.get("joints").is_some() || source.is_some()) {
-        let joints: Option<Vec<[u16; 4]>> = crate::typed("carried joints", &pick("joints").unwrap_or_default())?;
-        let weights: Option<Vec<[f32; 4]>> = crate::typed("carried weights", &pick("weights").unwrap_or_default())?;
-        if joints.as_ref().is_none_or(|rows| fits(rows.len())) && weights.as_ref().is_none_or(|rows| fits(rows.len())) {
-            mesh.joints = joints.map(Into::into);
-            mesh.weights = weights.map(Into::into);
-        }
-    }
-    Ok(())
-}
-
-fn stamp_layer(
-    mesh: &mut Mesh,
-    old: Option<&Mesh>,
-    path: &SemanticPath,
-    layer: &Layer,
-    skeleton: Option<&kata_model::Skeleton>,
-) {
+fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
     let design = layer
         .rows
         .is_empty()
@@ -397,17 +297,10 @@ fn stamp_layer(
             }
         }
     }
-    let mut step = Step::new(super::LAYER_BIND, params);
-    // The columns the binding carries from the part it replaces: its own record when it binds again.
-    let carried = old
-        .and_then(Mesh::top)
-        .filter(|s| s.op == super::LAYER_BIND)
-        .and_then(|s| s.stash.get(CARRIED).cloned())
-        .or_else(|| old.map(|old| carried_of(old, layer, skeleton)));
-    if let Some(carried) = carried {
-        step.stash = json!({CARRIED: carried});
-    }
-    mesh.recipe = design.into_iter().chain([Arc::new(step)]).collect();
+    mesh.recipe = design
+        .into_iter()
+        .chain([Arc::new(Step::new(super::LAYER_BIND, params))])
+        .collect();
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {
@@ -479,13 +372,7 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
     if !value.parts.contains_key(&key) && layer.rows.is_empty() {
         return Err(input(format!("give rows to generate {path}")));
     }
-    stamp_layer(
-        &mut placeholder,
-        tree.parts.get(&key),
-        &key,
-        &layer,
-        tree.skeleton.as_ref(),
-    );
+    stamp_layer(&mut placeholder, tree.parts.get(&key), &key, &layer);
     value.parts.insert(key.clone(), placeholder);
     // Install direct bindings once. Refreshing the geometry must respect
     // edited weights, empty mixes and expressions removed by the author.
@@ -527,13 +414,6 @@ pub fn bind(tree: &PartTree, path: &str, raw: Option<&Value>) -> Result<Edit, Er
 pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
     let layer = Layer::deserialize(&step.params["layer"]).map_err(input)?;
     let mut work = tree.clone();
-    // Run again, the binding starts from the columns it carried from the part it replaced, not from what
-    // later steps wrote.
-    if let (Some(carried), Some(current)) = (step.stash.get(CARRIED), tree.parts.get(path)) {
-        let mut base = current.clone();
-        carry(tree, &mut base, carried, layer.keep_skin)?;
-        work.parts.insert(path.clone(), base);
-    }
     bake(&mut work, path, layer)?;
     let mesh = work.parts.remove(path).expect("baked layer");
     let mut params = step.params.clone();

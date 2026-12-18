@@ -527,14 +527,6 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
         )));
     }
     source.select_joint(sample, joint, previous, false);
-    if let Some(timed) = replay::carried(tree, path, index)? {
-        return Err(input(format!(
-            "{path}:{name}: {path} shows the placement its timed edit {timed} kept when its support moved, which \
-             running its steps again would not give. A step after it is not supported yet: detach that connection \
-             first (edit_connection(character, path, {{'id': ..., 'detach': True}})), which keeps the part where it \
-             is"
-        )));
-    }
     let found = replay::rewind(tree, path, index, &mut Replayed::scratch())?;
     let mut mesh = source
         .merge(Some(&found), sample)
@@ -572,7 +564,6 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
 }
 
 pub fn run(args: &Args<'_>) -> Result<Out, Error> {
-    let _edit = crate::recipe::pending::CallerEdit::new();
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
     let prior = tree.parts.get(&path);

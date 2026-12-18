@@ -1,7 +1,6 @@
 """Standing checks for caller steps: after Kata reruns them, a no-op revise of any step changes nothing, and
 reopening the saved character in a fresh process without the code, with or without the cache, gives it back."""
 
-import hashlib
 import json
 import shutil
 import subprocess
@@ -303,42 +302,6 @@ def test_a_whole_part_reader_sees_only_the_finished_part(case: str, tmp_path: Pa
     checked(out, tmp_path)
 
 
-@pytest.mark.parametrize("mode", ["registered", "unregistered", "frozen"])
-def test_a_step_after_a_connection_waits_and_keeps_its_columns(mode: str, tmp_path: Path) -> None:
-    name = f"uv-after-link-{mode}"
-    seen: list[float] = []
-
-    def mark(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        assert part is not None
-        seen.append(height(part))
-        return part.replace(uvs=[[height(part) / 1000, 0.2]] * 3)
-
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    ch = lift(ch, "b", 3)
-    ch = kata.freeform(
-        ch, "b", mark(ch.part("b"), {}, {}), step="uv", source={"name": name, "version": 1, "writes": ["uvs"]}
-    ).value
-    if mode == "frozen":
-        ch = kata.revise(ch, "b", "uv", freeze=True).value
-    seen.clear()
-    if mode == "registered":
-        kata.register_algorithm(name, 1, mark)
-    out = lift(ch, "a", 5)
-    part = out.part("b")
-    assert part.uvs is not None
-    u = round(float(part.uvs[0, 0]) * 1000, 4)
-    jobs = [(job["path"], job["step"]) for job in kata.recipe(out)["requests"]]
-    # A caller's step on a connected part never reruns by itself: it keeps its columns and waits.
-    expected: tuple[list[float], float, float, list[tuple[str, str]]] = {
-        "registered": ([], 28, 23, [("b", "uv")]),
-        "unregistered": ([], 28, 23, [("b", "uv")]),
-        "frozen": ([], 23, 23, []),
-    }[mode]
-    assert (seen, height(part), u, jobs) == expected
-    checked(out, tmp_path)
-
-
 def test_a_morph_unbound_on_the_support_stays_unbound_on_the_connected_part(tmp_path: Path) -> None:
     ch = kata.freeform(kata.Character(), "a", wave(10)).value.with_mapping({})
     ch = kata.freeform(ch, "other", wave(30)).value
@@ -532,21 +495,6 @@ def morphed(mm: float, wave_mm: float) -> kata.Part:
     return plate(mm, morphs={"wave": kata.Morph(np.array([[0, 0, wave_mm / 1000]] * 3, dtype=np.float32))})
 
 
-def test_a_support_made_by_code_waits_and_a_hand_in_reaches_its_follower(tmp_path: Path) -> None:
-    kata.register_algorithm("support-code", 1, lambda _p, reads, _v: morphed(height(reads["outer"]), 1))
-    ch = kata.freeform(kata.Character(), "outer", plate(10)).value
-    ch = kata.freeform(ch, "a", morphed(10, 1), source={"name": "support-code", "version": 1, "reads": ["outer"]}).value
-    ch = kata.freeform(ch, "b", plate(20)).value
-    link = {"support": "a", "id": "link", "point_ids": [1, 2, 3], "morphs": True}
-    ch = lift(kata.edit_connection(ch, "b", link).value, "b", 3)
-    moved = lift(ch, "outer", 5)
-    assert (height(moved.part("a")), waits(moved)) == (10, [("a", "freeform#0", UNSUPPORTED)])
-    out = kata.freeform(moved, "a", morphed(15, 2)).value
-    played = kata.pose(out, {"name": "play", "expressions": {"wave": 1}}).value
-    assert (height(out.part("b")), height(played.part("b")), waits(out)) == (28, 30, [])
-    checked(out, tmp_path)
-
-
 def test_a_no_op_revise_through_two_timed_edits_calls_nothing(tmp_path: Path) -> None:
     seen: list[float] = []
 
@@ -562,24 +510,6 @@ def test_a_no_op_revise_through_two_timed_edits_calls_nothing(tmp_path: Path) ->
     out = kata.revise(ch, "a", "freeform#0").value
     assert (seen, height(out.part("b")), joint(out.part("b")), waits(out)) == ([], 18, 1, [])
     assert kata.recipe(out, "b")["steps"][0]["params"]["joint"] == "tip"
-    checked(out, tmp_path)
-
-
-def test_a_frozen_step_after_a_connection_lets_the_connection_follow(tmp_path: Path) -> None:
-    kata.register_algorithm("frozen-uv", 1, lambda part, _r, _v: part or plate(0))
-    kata.register_algorithm("frozen-make", 1, lambda _p, _r, params: plate(params["mm"]))
-    made = kata.freeform(
-        kata.Character(), "a", plate(10), source={"name": "frozen-make", "version": 1, "params": {"mm": 10}}
-    )
-    ch = kata.freeform(made.value, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    ch = lift(kata.freeform(ch, "other", plate(10)).value, "other", 2)
-    source = {"name": "frozen-uv", "version": 1, "reads": ["other"], "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", ch.part("b"), step="uv", source=source).value
-    ch = kata.revise(ch, "b", "uv", freeze=True).value
-    out = kata.freeform(ch, "a", plate(15), source={"name": "frozen-make", "version": 1, "params": {"mm": 15}}).value
-    states = [kata.stage(out, "b", "edit_connection#1", when="after"), kata.stage(out, "b", "uv"), out.part("b")]
-    assert [height(part) for part in states] == [25, 25, 20]
     checked(out, tmp_path)
 
 
@@ -601,50 +531,6 @@ def test_a_binding_whose_morph_is_gone_goes(tmp_path: Path) -> None:
     checked(out, tmp_path)
 
 
-def test_a_connection_after_the_step_keeps_it_from_rerunning(tmp_path: Path) -> None:
-    seen: list[float] = []
-
-    def mark(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        assert part is not None
-        seen.append(height(reads["a"]))
-        return part.replace(uvs=[[height(reads["a"]) / 1000, 0.2]] * 3)
-
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.freeform(ch, "other", plate(5)).value
-    source = {"name": "late-link", "version": 1, "reads": ["a"], "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", mark(ch.part("b"), {"a": ch.part("a")}, {}), step="uv", source=source).value
-    linked = kata.edit_connection(ch, "b", {"support": "other", "id": "link", "point_ids": [1, 2, 3]})
-    seen.clear()
-    kata.register_algorithm("late-link", 1, mark)
-    out = lift(linked.value, "a", 5)
-    part = out.part("b")
-    assert part.uvs is not None
-    assert (seen, round(float(part.uvs[0, 0]) * 1000, 4), waits(out)) == ([], 10, [("b", "uv", UNSUPPORTED)])
-    checked(out, tmp_path)
-
-
-def test_a_step_that_reads_its_own_part_keeps_its_joint_through_a_no_op_revise(tmp_path: Path) -> None:
-    seen: list[float] = []
-
-    def observe(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        assert part is not None
-        seen.append(height(part))
-        if height(part) < 23:
-            return plate(height(part), joints=[[0, 1]] * 3, weights=[[0.8, 0.2]] * 3)
-        return plate(height(part))
-
-    ch = kata.freeform(kata.freeform(rig(), "a", plate(10)).value, "b", plate(20)).value
-    ch = lift(kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value, "a", 3)
-    source = {"name": "self-joint", "version": 1, "writes": ["joints", "weights"]}
-    ch = kata.freeform(ch, "b", plate(23), step="observe", joint="tip", source=source).value
-    kata.register_algorithm("self-joint", 1, observe)
-    out = kata.revise(ch, "a", "freeform#0").value
-    assert (seen, joint(out.part("b")), kata.recipe(out, "b")["steps"][-1]["params"]["joint"]) == ([], 1, "tip")
-    ch.save(tmp_path / "saved.json")
-    assert seen == []
-    checked(out, tmp_path)
-
-
 def test_a_waiting_step_that_crosses_the_boundary_says_so_first() -> None:
     def fail(_part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
         message = "old reason"
@@ -662,28 +548,6 @@ def test_a_waiting_step_that_crosses_the_boundary_says_so_first() -> None:
     ((path, step, why),) = waits(out)
     assert (path, step) == ("b", "freeform#0")
     assert why.startswith(UNSUPPORTED)
-
-
-def test_a_save_of_a_waiting_step_on_a_connected_part_runs_no_code(tmp_path: Path) -> None:
-    seen: list[float] = []
-
-    def mark(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        assert part is not None
-        seen.append(height(reads["a"]))
-        return part.replace(uvs=[[height(reads["a"]) / 1000, 0.2]] * 3)
-
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.freeform(ch, "other", plate(5)).value
-    source = {"name": "saved-link", "version": 1, "reads": ["a"], "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", mark(ch.part("b"), {"a": ch.part("a")}, {}), step="uv", source=source).value
-    ch = kata.edit_connection(ch, "b", {"support": "other", "id": "link", "point_ids": [1, 2, 3]}).value
-    seen.clear()
-    kata.register_algorithm("saved-link", 1, mark)
-    out = kata.freeform(ch, "a", plate(15)).value
-    assert waits(out) == [("b", "uv", UNSUPPORTED)]
-    out.save(tmp_path / "waiting.json")
-    assert seen == []
-    checked(out, tmp_path)
 
 
 def test_a_reader_of_a_waiting_part_waits_too(tmp_path: Path) -> None:
@@ -708,136 +572,6 @@ def test_a_reader_of_a_waiting_part_waits_too(tmp_path: Path) -> None:
     checked(out, tmp_path)
 
 
-@pytest.mark.parametrize("names", [("b", "z"), ("z", "b")])
-def test_two_level_connections_wait_and_keep_the_joint(names: tuple[str, str], tmp_path: Path) -> None:
-    middle, last = names
-    tag = f"levels-{middle}-"
-    seen: list[str] = []
-
-    def shape(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        seen.append("shape")
-        return wave(height(part) if part else 0)
-
-    def bind(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        seen.append("bind")
-        return plate(height(part) if part else 0, joints=[[0, 1]] * 3, weights=[[0.8, 0.2]] * 3)
-
-    kata.register_algorithm(tag + "shape", 1, shape)
-    kata.register_algorithm(tag + "bind", 1, bind)
-    ch = kata.freeform(rig(), "a", plate(10)).value
-    ch = kata.freeform(kata.freeform(ch, middle, plate(20)).value, last, plate(30)).value
-    ch = kata.edit_connection(ch, middle, {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    source = {"name": tag + "shape", "version": 1, "writes": ["morphs"]}
-    ch = kata.freeform(ch, middle, wave(20), step="shape", source=source).value
-    link = {"support": middle, "id": "link", "point_ids": [1, 2, 3], "morphs": True}
-    ch = kata.edit_connection(ch, last, link).value
-    source = {"name": tag + "bind", "version": 1, "writes": ["joints", "weights"]}
-    ch = kata.freeform(ch, last, ch.part(last), step="bind", joint="tip", source=source).value
-    seen.clear()
-    out = lift(ch, "a", 3)
-    assert seen == []
-    assert (joint(out.part(last)), kata.recipe(out, last)["steps"][-1]["params"]["joint"]) == (1, "tip")
-    assert {path for path, _, why in waits(out) if why == UNSUPPORTED} == {middle, last}
-    checked(out, tmp_path)
-
-
-def test_a_no_op_revise_leaves_a_built_in_follower_as_it_was(tmp_path: Path) -> None:
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    source = {"name": "follower-mark", "version": 1, "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.1, 0.2]] * 3), step="mark", source=source).value
-    ch = kata.freeform(ch, "other", plate(30)).value
-    ch = kata.edit_connection(ch, "other", {"support": "b", "id": "link", "point_ids": [1, 2, 3]}).value
-    ch = kata.deform(ch, displacements={"other": [[0.003, 0, 0]] * 3}).value
-    scale = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]])
-    ch = kata.deform(ch, displacements={"a": scale}).value
-    before = rows(ch.part("other").positions)
-    out = kata.revise(ch, "a", "freeform#0").value
-    assert rows(out.part("other").positions) == before
-    checked(ch, tmp_path)
-
-
-def test_freezing_a_step_after_a_connection_holds_what_it_showed(tmp_path: Path) -> None:
-    ch = kata.freeform(kata.freeform(rig(), "a", plate(10)).value, "b", plate(20)).value
-    ch = lift(kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value, "a", 3)
-    source = {"name": "held-uv", "version": 1, "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.023, 0.2]] * 3), step="uv", source=source).value
-    shown = columns(ch.part("b"))
-    held = kata.revise(ch, "b", "uv", freeze=True).value
-    assert columns(held.part("b")) == columns(kata.stage(held, "b", "uv", when="after")) == shown
-    moved = lift(held, "a", 5)
-    assert columns(moved.part("b")) == shown
-    checked(moved, tmp_path)
-
-
-@pytest.mark.parametrize("side", ["follower", "support"])
-def test_the_edit_that_connects_a_part_runs_none_of_its_waiting_code(side: str, tmp_path: Path) -> None:
-    seen: list[float] = []
-
-    def paint(part: kata.Part | None, _reads: Mapping[str, kata.Part], params: Mapping[str, Any]) -> kata.Part:
-        assert part is not None
-        seen.append(height(part))
-        return part.replace(uvs=[[params["u"] / 1000, 0.2]] * 3)
-
-    name = f"connect-{side}"
-    ch = kata.freeform(kata.freeform(kata.Character(), "b", plate(20)).value, "other", plate(5)).value
-    ch = lift(ch, "b", 3)
-    source = {"name": name, "version": 1, "writes": ["uvs"], "params": {"u": 20}}
-    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.02, 0.2]] * 3), step="paint", source=source).value
-    ch = kata.revise(ch, "b", "paint", {"params": {"u": 25}}).value
-    assert [(p, s) for p, s, _ in waits(ch)] == [("b", "paint")]
-    kata.register_algorithm(name, 1, paint)
-    follower, support = ("b", "other") if side == "follower" else ("other", "b")
-    out = kata.edit_connection(ch, follower, {"support": support, "id": "link", "point_ids": [1, 2, 3]}).value
-    after = kata.stage(out, "b", "paint", when="after")
-    assert seen == []
-    shown = out.part("b").uvs
-    assert after.uvs is not None
-    assert shown is not None
-    assert round(float(after.uvs[0, 0]) * 1000, 4) == round(float(shown[0, 0]) * 1000, 4) == 20
-    assert waits(out) == [("b", "paint", UNSUPPORTED)]
-    checked(out, tmp_path)
-
-
-@pytest.mark.parametrize("operation", ["install", "hand"])
-def test_a_column_step_on_a_support_leaves_its_follower_in_place(operation: str, tmp_path: Path) -> None:
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
-    source = {"name": f"support-uv-{operation}", "version": 1, "writes": ["uvs"], "params": {"k": 0}}
-    if operation == "hand":
-        ch = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.01, 0.2]] * 3), step="uv", source=source).value
-    ch = kata.deform(ch, displacements={"a": np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]])}).value
-    before = rows(ch.part("b").positions)
-    if operation == "install":
-        out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.015, 0.2]] * 3), step="uv", source=source).value
-    else:
-        out = kata.freeform(ch, "a", kata.stage(ch, "a", "uv").replace(uvs=[[0.015, 0.2]] * 3), step="uv").value
-    assert rows(out.part("a").positions) == rows(ch.part("a").positions)
-    assert rows(out.part("b").positions) == before
-    checked(out, tmp_path)
-
-
-@pytest.mark.parametrize("freeze", [False, True])
-def test_a_layer_binding_hands_a_later_step_its_own_columns(freeze: bool, tmp_path: Path) -> None:  # noqa: FBT001
-    ch = kata.freeform(kata.Character(), "a", plate(10)).value
-    ch = kata.freeform(ch, "b", plate(20, uvs=[[0.01, 0.2]] * 3)).value
-    ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
-    found = kata.stage(ch, "b", "layer_bind#0", when="after").uvs
-    assert found is not None
-    painted = ch.part("b").replace(uvs=[[float(found[0, 0]) + 0.005, 0.2]] * 3)
-    ch = kata.freeform(
-        ch, "b", painted, step="paint", source={"name": "layer-paint", "version": 1, "writes": ["uvs"]}
-    ).value
-    if freeze:
-        ch = kata.revise(ch, "b", "paint", freeze=True).value
-    shown = (rows(kata.stage(ch, "b", "paint").uvs), rows(ch.part("b").uvs))
-    out = kata.revise(ch, "a", "freeform#0").value
-    assert (rows(kata.stage(out, "b", "paint").uvs), rows(out.part("b").uvs)) == shown
-    assert waits(out) == []
-    checked(out, tmp_path, recipe=False)
-
-
 def test_saving_refuses_a_request_that_would_read_back_differently(tmp_path: Path) -> None:
     ch = kata.freeform(kata.Character(), "a", plate(10)).value
     ch = kata.freeform(ch, "b", plate(20), source={"name": "save-request", "version": 1, "reads": ["a"]}).value
@@ -853,32 +587,6 @@ def test_saving_refuses_a_request_that_would_read_back_differently(tmp_path: Pat
         ch.save(tmp_path / "differs.json")
 
 
-@pytest.mark.parametrize("motion", ["turn", "scale"])
-def test_a_column_step_on_a_support_leaves_a_follower_with_a_reader_step_in_place(motion: str, tmp_path: Path) -> None:
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
-    moves = [[0, 0, 0], [-0.1, 0.1, 0], [-0.1, -0.1, 0]] if motion == "turn" else [[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0]]
-    ch = kata.deform(ch, displacements={"a": np.array(moves)}).value
-    carried = rows(ch.part("b").positions)
-    source = {"name": f"reader-paint-{motion}", "version": 1, "reads": ["a"], "writes": ["uvs"]}
-    painted = ch.part("b").replace(uvs=[[0.01, 0.2]] * 3)
-    # B shows where its own timed edit was carried when A moved; running its steps again would not give that.
-    with pytest.raises(kata.KataError, match="detach that connection"):
-        kata.freeform(ch, "b", painted, step="paint", source=source)
-    ch = kata.edit_connection(ch, "b", {"id": "link", "detach": True}).value
-    assert rows(ch.part("b").positions) == carried
-    ch = kata.freeform(ch, "b", painted, step="paint", source=source).value
-    color = {"name": f"support-color-{motion}", "version": 1, "writes": ["uvs"]}
-    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.5, 0.5]] * 3), step="color", source=color).value
-    assert rows(out.part("b").positions) == carried
-    assert [(p, s) for p, s, _ in waits(out)] == [("b", "paint")]
-    answered = kata.freeform(out, "b", kata.stage(out, "b", "paint").replace(uvs=[[0.02, 0.2]] * 3), step="paint").value
-    assert rows(answered.part("b").positions) == carried
-    assert waits(answered) == []
-    checked(answered, tmp_path)
-
-
 @pytest.mark.parametrize("keep", [False, True])
 def test_a_layer_binding_follows_the_driver_skin(keep: bool, tmp_path: Path) -> None:  # noqa: FBT001
     ch = kata.freeform(rig(), "a", plate(10), joint="base").value
@@ -888,93 +596,6 @@ def test_a_layer_binding_follows_the_driver_skin(keep: bool, tmp_path: Path) -> 
     assert joint(out.part("b")) == (0 if keep else 1)
     again = kata.revise(out, "a", "freeform#0").value
     assert joint(again.part("b")) == joint(out.part("b"))
-    checked(out, tmp_path, recipe=False)
-
-
-@pytest.mark.parametrize("kind", ["edit", "layer"])
-def test_a_column_step_on_a_support_asks_nothing_of_a_follower_whose_input_is_unchanged(
-    kind: str, tmp_path: Path
-) -> None:
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
-    if kind == "edit":
-        ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
-    else:
-        ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
-    source = {"name": f"self-paint-{kind}", "version": 1, "writes": ["uvs"]}
-    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
-    ink = {"name": f"support-ink-{kind}", "version": 1, "writes": ["uvs"]}
-    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.02, 0.2]] * 3), step="ink", source=ink).value
-    assert waits(out) == []
-    assert rows(out.part("b").positions) == rows(ch.part("b").positions)
-    checked(out, tmp_path, recipe=kind == "edit")
-
-
-def decorated(value: int) -> kata.Part:
-    tag = f"mark{value}"
-    return plate(
-        20,
-        uvs=[[value / 1000, 0.2]] * 3,
-        attributes={"shade": [[float(value)]] * 3},
-        regions={tag: [0]},
-        landmarks={tag: (0, (0.25, 0.25, 0.5))},
-    )
-
-
-def foil_index(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    file = folder / "foil.glb"
-    kata.Character().with_part("sheet", decorated(10)).save(file)
-    row = {"id": "foil", "name": "foil", "kind": "asset", "license": "test", "version": 1, "path": file.name}
-    row["sha256"] = hashlib.sha256(file.read_bytes()).hexdigest()
-    (folder / "index.json").write_text(json.dumps({"resources": [row]}))
-    monkeypatch.setenv("KATA_LOCAL_INDEX", str(folder / "index.json"))
-    return file
-
-
-def shade(part: kata.Part) -> float:
-    return float(part.attributes["shade"][0][0])
-
-
-@pytest.mark.parametrize("edited", [False, True])
-def test_a_layer_binding_refers_to_the_asset_its_part_came_from(
-    edited: bool,  # noqa: FBT001
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    folder = tmp_path / "assets"
-    folder.mkdir()
-    file = foil_index(folder, monkeypatch)
-    ch = kata.freeform(kata.Character(), "a", plate(10)).value
-    ch = kata.asset(ch, "b", "foil", 1, source_path="sheet").value
-    if edited:
-        p = decorated(15)
-        ch = ch.with_part("b", ch.part("b").replace(uvs=p.uvs, attributes=p.attributes, regions=p.regions))
-    ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
-    carried = ch.part("b").recipe[0]["stash"]["carried"]
-    assert carried["asset"]["asset_id"] == "foil"
-    # Only the columns changed since the asset are kept in the step; the rest are read from the asset again.
-    assert sorted(set(carried) - {"asset"}) == (["attributes", "regions", "uvs"] if edited else [])
-    value = 15 if edited else 10
-    out = kata.revise(ch, "a", "freeform#0").value
-    assert (shade(out.part("b")), sorted(out.part("b").regions)) == (value, [f"mark{value}"])
-    checked(out, tmp_path, recipe=False)
-    kata.Character().with_part("sheet", decorated(30)).save(file)
-    with pytest.raises(kata.KataError, match="foil"):
-        kata.revise(out, "a", "freeform#0")
-
-
-def test_a_layer_binding_that_keeps_its_skin_keeps_its_input(tmp_path: Path) -> None:
-    ch = kata.freeform(rig(), "a", plate(10), joint="tip").value
-    ch = kata.freeform(ch, "b", plate(20), joint="base").value
-    ch = kata.layer_bind(ch, "b", {"driver": "a", "keep_skin": True}).value
-    flipped = ch.part("b").replace(joints=[[1, 0, 0, 0]] * 3, weights=[[1, 0, 0, 0]] * 3)
-    ch = kata.freeform(
-        ch, "b", flipped, step="flip", source={"name": "flip", "version": 1, "writes": ["joints", "weights"]}
-    ).value
-    shown = (joint(kata.stage(ch, "b", "flip")), joint(ch.part("b")))
-    assert shown == (0, 1)
-    out = kata.revise(ch, "a", "freeform#0").value
-    assert (joint(kata.stage(out, "b", "flip")), joint(out.part("b"))) == shown
-    assert waits(out) == []
     checked(out, tmp_path, recipe=False)
 
 
@@ -989,17 +610,156 @@ def test_a_layer_along_landmark_curves_follows_the_driver_landmarks() -> None:
     assert rows(out.part("b").positions) == rows(fresh.part("b").positions)
 
 
-def test_a_column_step_on_one_of_two_supports_leaves_the_follower_in_place(tmp_path: Path) -> None:
-    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "d", plate(10)).value
-    ch = kata.freeform(ch, "b", plate(20)).value
-    ch = kata.edit_connection(ch, "b", {"id": "left", "support": "a", "point_ids": [1, 2]}).value
-    ch = kata.edit_connection(ch, "b", {"id": "right", "support": "d", "point_ids": [3]}).value
-    ch = kata.deform(ch, displacements={"b": [[0.003, 0, 0]] * 3}).value
-    turn = np.array([[0, 0, 0], [-0.1, 0.1, 0], [-0.1, -0.1, 0]])
-    ch = kata.deform(ch, displacements={"a": turn, "d": turn}).value
-    before = rows(ch.part("b").positions)
-    ink = {"name": "one-support-ink", "version": 1, "writes": ["uvs"]}
-    out = kata.freeform(ch, "a", ch.part("a").replace(uvs=[[0.02, 0.0]] * 3), step="ink", source=ink).value
-    assert rows(out.part("b").positions) == before
-    assert waits(out) == []
-    checked(out, tmp_path)
+MIXED = "algorithm steps and built-in connections on the same part are not supported yet"
+
+
+def linked_pair(kind: str = "edit") -> kata.Character:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    if kind == "edit":
+        return kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    return kata.layer_bind(ch, "b", {"driver": "a"}).value
+
+
+@pytest.mark.parametrize("kind", ["edit", "layer"])
+@pytest.mark.parametrize("side", ["follower", "support"])
+@pytest.mark.parametrize("reads", [False, True])
+def test_a_caller_step_on_a_connected_part_is_refused(kind: str, side: str, reads: bool) -> None:  # noqa: FBT001
+    ch = kata.freeform(linked_pair(kind), "other", plate(5)).value
+    path = "b" if side == "follower" else "a"
+    source: dict[str, Any] = {"name": f"mixed-{kind}-{side}-{reads}", "version": 1, "writes": ["uvs"]}
+    if reads:
+        source["reads"] = ["other"]
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.freeform(ch, path, ch.part(path).replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source)
+
+
+@pytest.mark.parametrize(("kind", "side"), [("edit", "follower"), ("edit", "support"), ("layer", "support")])
+def test_connecting_a_part_with_a_caller_step_is_refused(kind: str, side: str) -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    path = "b" if side == "follower" else "a"
+    source = {"name": f"before-link-{kind}-{side}", "version": 1, "writes": ["uvs"]}
+    ch = kata.freeform(ch, path, ch.part(path).replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
+
+    def connect() -> object:
+        if kind == "edit":
+            return kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]})
+        return kata.layer_bind(ch, "b", {"driver": "a"})
+
+    with pytest.raises(kata.KataError, match=MIXED):
+        connect()
+
+
+def test_binding_a_part_as_a_layer_replaces_its_caller_step() -> None:
+    """layer_bind gives the follower a recipe of its own, as on main, so no caller step stays beside it."""
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    source = {"name": "before-layer", "version": 1, "writes": ["uvs"]}
+    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
+    out = kata.layer_bind(ch, "b", {"driver": "a"}).value
+    assert [step["op"] for step in out.part("b").recipe] == ["layer_bind"]
+
+
+def test_a_result_handed_in_on_a_connected_part_still_works(tmp_path: Path) -> None:
+    ch = linked_pair()
+    out = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source={"writes": ["uvs"]})
+    assert out.part("b").uvs is not None
+    checked(out.value, tmp_path)
+
+
+def test_a_caller_step_reading_a_connected_part_waits() -> None:
+    seen: list[float] = []
+
+    def twice(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(reads["b"]))
+        return plate(2 * seen[-1])
+
+    kata.register_algorithm("reads-linked", 1, twice)
+    ch = kata.freeform(linked_pair(), "c", plate(40), source={"name": "reads-linked", "version": 1, "reads": ["b"]})
+    assert any(UNSUPPORTED in warning for warning in ch.receipt["warnings"])
+    out = lift(ch.value, "a", 5)
+    assert (seen, height(out.part("c")), waits(out)) == ([], 40, [("c", "freeform#0", UNSUPPORTED)])
+
+
+def test_a_second_binding_that_keeps_its_skin_cannot_take_a_caller_step() -> None:
+    ch = kata.freeform(rig(), "a", plate(10), joint="base").value
+    ch = kata.freeform(ch, "b", plate(20), joint="tip").value
+    ch = kata.layer_bind(ch, "b", {"driver": "a"}).value
+    ch = kata.layer_bind(ch, "b", {"driver": "a", "keep_skin": True}).value
+    flipped = ch.part("b").replace(joints=[[1, 0, 0, 0]] * 3, weights=[[1, 0, 0, 0]] * 3)
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.freeform(
+            ch, "b", flipped, step="skin", source={"name": "swap", "version": 1, "writes": ["joints", "weights"]}
+        )
+
+
+def test_supports_connected_to_each_other_cannot_take_a_caller_step() -> None:
+    ch = linked_pair()
+    ch = kata.freeform(ch, "c", plate(30)).value
+    ch = kata.edit_connection(ch, "c", {"support": "b", "id": "link", "point_ids": [1, 2, 3]}).value
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.freeform(
+            ch,
+            "b",
+            ch.part("b").replace(uvs=[[0.1, 0.2]] * 3),
+            step="ink",
+            source={"name": "ink", "version": 1, "writes": ["uvs"]},
+        )
+
+
+GROUP = {
+    "parts": ["a", "b"],
+    "joints": [],
+    "terms": [{"at": {"point": [0, 0, 0]}, "extent": 1, "falloff": [1, 2], "move": [0, 0.01, 0]}],
+}
+
+
+def test_moving_a_part_with_a_caller_step_in_a_group_is_refused() -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    source = {"name": "before-group", "version": 1, "writes": ["uvs"]}
+    ch = kata.freeform(ch, "b", ch.part("b").replace(uvs=[[0.01, 0.2]] * 3), step="paint", source=source).value
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.deform(ch, GROUP)
+
+
+def test_a_part_moved_in_a_group_cannot_take_a_caller_step() -> None:
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.deform(ch, GROUP).value
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.freeform(
+            ch,
+            "b",
+            ch.part("b").replace(uvs=[[0.1, 0.2]] * 3),
+            step="ink",
+            source={"name": "ink", "version": 1, "writes": ["uvs"]},
+        )
+
+
+def generator_scene(name: str, seen: list[float], reads: list[str]) -> kata.Character:
+    def above(_part: kata.Part | None, inputs: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(inputs["base"]) if inputs else 0)
+        return plate(seen[-1] + 5)
+
+    kata.register_algorithm(name, 1, above)
+    ch = kata.freeform(kata.Character(), "base", plate(1)).value
+    ch = kata.freeform(ch, "other", plate(30)).value
+    return kata.freeform(ch, "gen", plate(6), source={"name": name, "version": 1, "reads": reads}).value
+
+
+def test_a_generator_first_step_may_support_a_connection_and_waits_there() -> None:
+    """Main's generator, the unnamed first step, keeps main's path with connections: Kata never reruns it there."""
+    seen: list[float] = []
+    ch = generator_scene("generator-support", seen, ["base"])
+    ch = kata.edit_connection(ch, "other", {"support": "gen", "id": "link", "point_ids": [1, 2, 3]}).value
+    out = lift(ch, "base", 2)
+    assert seen == []
+    assert ("gen", "freeform#0", UNSUPPORTED) in waits(out)
+
+
+def test_a_generator_first_step_follows_a_surface_under_mains_rule() -> None:
+    seen: list[float] = []
+    reading = generator_scene("generator-reads", seen, ["base"])
+    with pytest.raises(kata.KataError, match="detach"):
+        kata.edit_connection(reading, "gen", {"support": "other", "id": "link", "point_ids": [1, 2, 3]})
+    ch = generator_scene("generator-alone", seen, [])
+    ch = kata.edit_connection(ch, "gen", {"support": "other", "id": "link", "point_ids": [1, 2, 3]}).value
+    out = lift(ch, "other", 2)
+    assert (seen, height(out.part("gen"))) == ([], 8)

@@ -154,14 +154,8 @@ pub fn steps_after(
     members: Option<&Members>,
 ) -> Result<Vec<Segment>, Error> {
     let roots: BTreeSet<_> = changed.keys().cloned().collect();
-    let settled = if crate::recipe::pending::caller_editing() {
-        settled(tree, &roots)
-    } else {
-        BTreeSet::new()
-    };
     plan(tree, changed, ran, members, |s| {
-        (!super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver)))
-            && !unmoved(tree, &settled, s)
+        !super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver))
     })
 }
 
@@ -200,51 +194,7 @@ pub(super) fn following(
     ran: &BTreeMap<SemanticPath, usize>,
     group: Option<&Members>,
 ) -> Result<Vec<Segment>, Error> {
-    let roots: BTreeSet<_> = changed.keys().cloned().collect();
-    let settled = if crate::recipe::pending::caller_editing() {
-        settled(tree, &roots)
-    } else {
-        BTreeSet::new()
-    };
-    plan(tree, changed, ran, group, |s| {
-        !super::members::is_layout(s) && !unmoved(tree, &settled, s)
-    })
-}
-
-/// The parts already as they will end: the changed ones, which have run, and every part that reads none of them,
-/// directly or through another part.
-fn settled(tree: &PartTree, roots: &BTreeSet<SemanticPath>) -> BTreeSet<SemanticPath> {
-    let mut moving = roots.clone();
-    loop {
-        let more: Vec<SemanticPath> = tree
-            .parts
-            .iter()
-            .filter(|(path, mesh)| {
-                !moving.contains(*path)
-                    && mesh
-                        .recipe
-                        .iter()
-                        .any(|s| super::reads(s).iter().any(|read| moving.contains(read)))
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        if more.is_empty() {
-            break;
-        }
-        moving.extend(more);
-    }
-    tree.parts
-        .keys()
-        .filter(|path| roots.contains(*path) || !moving.contains(*path))
-        .cloned()
-        .collect()
-}
-
-/// A connection or layer binding that follows only settled parts and finds what it follows as it was. A part
-/// still to run may yet change, so a step that reads one counts as moved.
-fn unmoved(tree: &PartTree, settled: &BTreeSet<SemanticPath>, step: &Step) -> bool {
-    super::reads(step).iter().all(|read| settled.contains(read))
-        && crate::recipe::pending::follows_unchanged(tree, step)
+    plan(tree, changed, ran, group, |s| !super::members::is_layout(s))
 }
 
 fn firsts(segments: Vec<Segment>) -> Vec<(SemanticPath, usize)> {
