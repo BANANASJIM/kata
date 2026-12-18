@@ -208,6 +208,11 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
             "deform on {path} would also write other parts or joints. Run kata.deform on the pre-deform character to apply all changes together."
         )));
     }
+    // The replay warns about unsure rows from the step's notes.
+    result
+        .receipt
+        .warnings
+        .retain(|w| !w.ends_with(crate::core::rest::UNSURE));
     let mut ran = Ran::from(result.value.parts.remove(path).expect("deformed mesh"));
     expression::refresh_mesh(&mut ran.mesh)?;
     ran.notes = result.receipt.replay_notes(json!({

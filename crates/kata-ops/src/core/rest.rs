@@ -74,13 +74,15 @@ pub fn written(receipt: &mut crate::Receipt, turned: &[(String, Turned)]) {
     }
 }
 
+/// How the warning for rows that only point IDs could join or keep apart ends.
+pub const UNSURE: &str = "Give point_ids to make this unambiguous";
+
 /// The warning for rows that only point IDs could join or keep apart.
 #[must_use]
 pub fn unsure(name: &str, rows: &Value) -> String {
     format!(
         "{name}: rows {rows} coincide with other rows in both shapes, and without point_ids the mesh cannot say \
-         whether they are one material point. They turned back from the pose on their own. Give point_ids to \
-         make this unambiguous"
+         whether they are one material point. They turned back from the pose on their own. {UNSURE}"
     )
 }
 

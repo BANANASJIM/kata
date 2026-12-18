@@ -210,4 +210,8 @@ def test_touching_pieces_without_point_ids_are_named(ids: str) -> None:
     moved = kata.deform(q, displacements={"muscle": np.tile([0.01, 0, 0], (8, 1))})
     assert moved.receipt["rest_turned_from_pose"] == ["muscle"]
     named = [w for w in moved.receipt["warnings"] if "Give point_ids to make this unambiguous" in w]
-    assert bool(named) == (ids == "derived")
+    assert len(named) == (ids == "derived")
+    step = kata.recipe(moved, "muscle")["steps"][-1]["step"]
+    again = kata.revise(moved, "muscle", step, {"displacements": {"muscle": np.tile([0.02, 0, 0], (8, 1)).tolist()}})
+    named = [w for w in again.receipt["warnings"] if "Give point_ids to make this unambiguous" in w]
+    assert len(named) == (ids == "derived")
