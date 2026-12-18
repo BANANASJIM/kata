@@ -2,13 +2,13 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import face
+from tests.synthetic import face, head_design
 
 FACE = "head.face"
 
 
 def test_measure_skips_absent_features_only_for_the_bundled_rig() -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     skin = head.part(FACE)
     marks = skin.landmarks
     del marks["nose.tip"]
@@ -50,7 +50,7 @@ def test_read_imported_iris_without_center_marks_and_measure_upper_cover() -> No
 
 
 def test_generated_eyes_measure_projected_apertures_and_actual_edited_geometry() -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     design = {"anatomy": None, "corner_recess": 0.11, "ball_depth": 0.49}
     built = kata.eye_layers(head, design=design)
     report = kata.face_measure(built)

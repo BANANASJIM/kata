@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import head_design
 
 PATH = "accessory.head"
 DRIVER = "head.face"
@@ -110,7 +111,7 @@ def test_ring_seams_keep_an_edit_aligned_across_densities() -> None:
 
 
 def test_external_steps_replay_in_order_after_a_builtin() -> None:
-    ch = kata.head_surface(kata.Character(), DRIVER)
+    ch = kata.head_surface(kata.Character(), DRIVER, design=head_design())
     made = kata.freeform(ch, PATH, fold(2), source=SOURCE)
     other = "hair.cap"
     child = kata.freeform(made, other, fold(3), source={**SOURCE, "reads": [PATH]})

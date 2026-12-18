@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import eye_design
+from tests.synthetic import eye_design, head_design
 from tests.test_camera import boxes
 
 type Review = Callable[..., tuple[object, dict[str, Any]]]
@@ -38,7 +38,9 @@ DRAWS: dict[str, Callable[..., bytes]] = {
 
 @pytest.fixture(scope="module")
 def head() -> kata.Character:
-    character = kata.eye_layers(kata.head_surface(kata.Character(), "head.face"), design=eye_design()).value
+    character = kata.eye_layers(
+        kata.head_surface(kata.Character(), "head.face", design=head_design()), design=eye_design()
+    ).value
     return character.with_part("veil", boxes(veil=([-0.02, 1.4, 0.2], [0.02, 1.6, 0.21])).part("veil"))
 
 

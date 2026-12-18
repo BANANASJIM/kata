@@ -1,0 +1,4 @@
+{
+  "description": "The shared starting head: the whole-head construction kata.head@2 at its default controls, without ears. Add controls, layers or ears to shape it; data('head_surface') lists the controls and their defaults.",
+  "design": {"version": "kata.head@2"}
+}

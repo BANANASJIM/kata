@@ -320,14 +320,21 @@ def figure() -> kata.Character:
     return character.with_mapping({"bones": {name: name for name in joints}, "expressions": {}})
 
 
+def merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """base with extra merged into it, nested mappings key by key."""
+    out = dict(base)
+    for key, value in extra.items():
+        out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
+    return out
+
+
 def eye_design(patch: dict[str, Any] | None = None) -> dict[str, Any]:
     """The bundled start eye's design with a sparse patch merged into it."""
-
-    def merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
-        out = dict(base)
-        for key, value in extra.items():
-            out[key] = merge(out[key], value) if isinstance(value, dict) and isinstance(out.get(key), dict) else value
-        return out
-
     start: dict[str, Any] = kata.data("eye_presets")["eyes/start"]["design"]
+    return merge(start, patch or {})
+
+
+def head_design(patch: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The bundled start head's design with a sparse patch merged into it."""
+    start: dict[str, Any] = kata.data("head_presets")["heads/start"]["design"]
     return merge(start, patch or {})

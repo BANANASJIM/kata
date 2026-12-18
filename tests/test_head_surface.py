@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import head_design
 
 FACE = "head.face"
 
@@ -35,14 +36,16 @@ def test_head_limit_stations_and_radial_basis() -> None:
         col = basis["names"].index(name)
         w = np.array([sum(x for i, x in row if i == col) for row in basis["rows"]])
         assert np.any(w)
-        updated = kata.head_surface(kata.Character(), FACE, design={"controls": controls | {name: 1}})
+        updated = kata.head_surface(kata.Character(), FACE, design=head_design({"controls": controls | {name: 1}}))
         view, _ = kata.subd_evaluate(updated.part(FACE), 1)
         expected = w[:, None] * np.asarray(basis["rays"]) * controls["scale"] / 1000
         np.testing.assert_allclose((view.positions - skin.positions)[: len(w)], expected, atol=4e-8)
 
 
 def test_head_recipe_preserves_fine_controls_and_last_edit(tmp_path: Path) -> None:
-    base = kata.head_surface(kata.Character(), FACE, design={"controls": {"eye.width": 41, "eye.v.1": 0.4}})
+    base = kata.head_surface(
+        kata.Character(), FACE, design=head_design({"controls": {"eye.width": 41, "eye.v.1": 0.4}})
+    )
     part = base.part(FACE)
     xyz = part.positions.copy()
     i = base.receipt["rings"]["eye.L"][-1][0]
@@ -53,7 +56,9 @@ def test_head_recipe_preserves_fine_controls_and_last_edit(tmp_path: Path) -> No
     loaded, _ = kata.load(file)
     revised = kata.revise(loaded, FACE, "head_surface#0", {"design": {"controls": {"eye.width": 43}}})
     assert revised.receipt["orphans"] == 0
-    clean = kata.head_surface(kata.Character(), FACE, design={"controls": {"eye.width": 43, "eye.v.1": 0.4}})
+    clean = kata.head_surface(
+        kata.Character(), FACE, design=head_design({"controls": {"eye.width": 43, "eye.v.1": 0.4}})
+    )
     delta = revised.part(FACE).positions - clean.part(FACE).positions
     assert np.linalg.norm(delta[i]) == pytest.approx(0.0003, abs=1e-8)
     assert not np.delete(delta, i, axis=0).any()
@@ -62,11 +67,24 @@ def test_head_recipe_preserves_fine_controls_and_last_edit(tmp_path: Path) -> No
 @pytest.mark.parametrize("bad", [{"version": "old"}, {"controls": {"unknown": 1}}, {"controls": {"scale": 0}}])
 def test_invalid_design(bad: dict[str, object]) -> None:
     with pytest.raises(kata.KataError):
-        kata.head_surface(kata.Character(), FACE, design=bad)
+        kata.head_surface(kata.Character(), FACE, design=head_design(bad))
+
+
+def test_a_head_names_its_version_and_the_start_head_is_data() -> None:
+    with pytest.raises(TypeError, match="design"):
+        kata.head_surface(kata.Character(), FACE)  # type: ignore[call-arg]
+    for given in (None, {}, {"controls": {"nose.tip": 1}}):
+        with pytest.raises(kata.KataError, match="head_presets") as caught:
+            kata.head_surface(kata.Character(), FACE, design=given)  # type: ignore[arg-type]
+        assert caught.value.suggestion == "kata.data('head_presets')['heads/start']['design']"
+    start = kata.data("head_presets")["heads/start"]
+    assert start["design"]["version"] == kata.data("head_surface")["version"]
+    head = kata.head_surface(kata.Character(), FACE, design=start["design"])
+    assert head.receipt["design"]["controls"] == kata.data("head_surface")["controls"]
 
 
 def test_head_chains_feed_the_face_rig() -> None:
-    head = kata.head_surface(kata.Character(), FACE, design={"controls": {"eye.tilt": 2}})
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"controls": {"eye.tilt": 2}}))
     rig = kata.data("face_rig")
     rig["features"] = {k: v for k, v in rig["features"].items() if not k.startswith("brow")}
     rig["measured"] = list(rig["features"])
@@ -81,8 +99,8 @@ def test_head_chains_feed_the_face_rig() -> None:
 @pytest.mark.parametrize("crown", [True, False])
 def test_welded_ears_preserve_openings_and_ids(tmp_path: Path, *, crown: bool) -> None:
     controls = {"height": 130} if crown else {"point": 36, "rise": 9, "sweep": 15}
-    design = {"ears": {"crown": crown, "controls": controls}}
-    base = kata.head_surface(kata.Character(), FACE)
+    design = head_design({"ears": {"crown": crown, "controls": controls}})
+    base = kata.head_surface(kata.Character(), FACE, design=head_design())
     head = kata.head_surface(kata.Character(), FACE, design=design)
     cage = head.part(FACE)
     src = head.receipt["source_indices"]
@@ -116,18 +134,18 @@ def test_skull_contact_and_legacy_design() -> None:
     spec = kata.data("head_surface")
     assert spec["skull"]["shifts"].keys().isdisjoint(spec["volumes"])
     assert "temple.arc" not in old.receipt["design"]["controls"]
-    design = {"controls": {"parietal.lateral": -35}}
+    design = head_design({"controls": {"parietal.lateral": -35}})
     head = kata.head_surface(kata.Character(), FACE, design=design, derivatives=True)
     assert head.receipt["vault_contacts"]
     for i in head.receipt["vault_contacts"]:
         assert not head.receipt["basis"]["rows"][i]
     for bad in ({"detail": [[0, 0, 0]]}, {"controls": {"width": 0}}, {"controls": {"abc": 4}}):
         with pytest.raises(kata.KataError):
-            kata.head_surface(kata.Character(), FACE, design={"ears": bad})
+            kata.head_surface(kata.Character(), FACE, design=head_design({"ears": bad}))
 
 
 def test_the_head_moves_alone_and_keeps_its_smooth_grazing(tmp_path: Path) -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     skin, _ = kata.subd_evaluate(head.part(FACE), 1)
     for part in (head.part(FACE), skin):
         moved = kata.Character().with_skeleton(None, parts={"skull": part}).with_material("skin", {})

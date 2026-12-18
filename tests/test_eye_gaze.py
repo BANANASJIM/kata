@@ -2,12 +2,12 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import eye_design, face, skeleton
+from tests.synthetic import eye_design, face, head_design, skeleton
 
 
 @pytest.mark.parametrize("head_only", [False, True])
 def test_unrigged_head_and_existing_head_acquire_mapped_eye_joints(*, head_only: bool) -> None:
-    base = kata.head_surface(kata.Character(), "head.face").value
+    base = kata.head_surface(kata.Character(), "head.face", design=head_design()).value
     if head_only:
         base = base.with_skeleton(skeleton({"skull": (None, [0.0, 1.35, -0.02])})).with_mapping(
             {"bones": {"head": "skull"}}
@@ -105,7 +105,7 @@ def test_nonuniform_parent_scale_cannot_silently_shear_the_rest_skin() -> None:
 
 @pytest.mark.parametrize("yaw", [-15.0, 15.0])
 def test_flatten_changes_iris_tilt_without_moving_the_gaze_pole(yaw: float) -> None:
-    head = kata.head_surface(kata.Character(), "head.face")
+    head = kata.head_surface(kata.Character(), "head.face", design=head_design())
     flat = 0.7
     built = kata.eye_layers(head, design={"anatomy": None, "ball_flatten": flat})
     spherical = kata.revise(built, "head.face", "eye_rig#1", {"design": {"ball_flatten": 1.0}})

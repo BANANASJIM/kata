@@ -2,12 +2,13 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import head_design
 from tests.test_head_surface import FACE
 
 
 def test_profile_and_volume_rows_predict_nose_revision() -> None:
     spec = kata.data("head_surface")
-    base = kata.head_surface(kata.Character(), FACE, derivatives=True)
+    base = kata.head_surface(kata.Character(), FACE, derivatives=True, design=head_design())
     basis = base.receipt["basis"]
     uv = [[abs(u), v] for u, v in basis["uv"]]
     grid = spec["fields"]["profile"]
@@ -33,7 +34,7 @@ def test_profile_and_volume_rows_predict_nose_revision() -> None:
 
 @pytest.mark.parametrize("crown", [False, True])
 def test_ear_sections_rebuild_the_welded_sleeve(*, crown: bool) -> None:
-    head = kata.head_surface(kata.Character(), FACE, design={"ears": {"crown": crown}}, derivatives=True)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {"crown": crown}}), derivatives=True)
     cage = head.part(FACE)
     skin = kata.subd_evaluate(cage, 1)[0]
     for side, data in head.receipt["construction"].items():
@@ -55,7 +56,7 @@ def test_ear_sections_rebuild_the_welded_sleeve(*, crown: bool) -> None:
 
 def test_ridge_field_controls_the_ear_cup() -> None:
     spec = kata.data("head_surface")["ears"]
-    head = kata.head_surface(kata.Character(), FACE, design={"ears": {}})
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {}}))
     control = "tragus"
     patch = head.receipt["ears"]["ear.L"]
     weights = kata.surface_relief(spec["relief"], patch["uv"])[control]

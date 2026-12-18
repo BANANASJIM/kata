@@ -8,7 +8,7 @@ import pytest
 
 import kata
 from tests.helpers import REST, VRM_FILES, crossings, drifts
-from tests.synthetic import eye_design, face
+from tests.synthetic import eye_design, face, head_design
 
 RIG: dict[str, Any] = kata.data("face_rig")
 SET: dict[str, Any] = kata.data("deform_controls")
@@ -185,7 +185,7 @@ def test_values_outside_the_range_are_hinted_and_unknown_controls_refused(base: 
 
 
 def test_a_blink_is_measured_before_brows_are_built() -> None:
-    base = kata.head_surface(kata.Character(), RIG["part"])
+    base = kata.head_surface(kata.Character(), RIG["part"], design=head_design())
     eyes = kata.eye_layers(base, groups=["socket", "optics", "ink"], design=eye_design())
     report = kata.face_measure(eyes)
     assert report["missing_features"] == ["brow.L", "brow.R"]
@@ -213,7 +213,7 @@ def test_only_features_and_spans_dependent_on_a_missing_landmark_chain_are_left_
 
 
 def test_a_bare_head_lists_the_expressions_and_irises_it_lacks() -> None:
-    report = kata.face_measure(kata.head_surface(kata.Character(), RIG["part"]))
+    report = kata.face_measure(kata.head_surface(kata.Character(), RIG["part"], design=head_design()))
     assert set(report["missing"]) == RIG["expressions"].keys() - {"neutral"}
     assert report["missing_irises"] == ["eye.L.iris", "eye.R.iris"]
 

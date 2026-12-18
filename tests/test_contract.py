@@ -8,6 +8,7 @@ import pytest
 from tools import stubs
 
 import kata
+from tests.synthetic import head_design
 
 CATALOG = kata.spec()
 OPS = [kata.spec(name) for name in CATALOG["ops"]]
@@ -133,7 +134,7 @@ def test_errors_point_to_the_relevant_input_and_inspection_call() -> None:
         kata.Character().part("hair/blue")
     assert caught.value.suggestion == "did you mean hair_blue?"
     with pytest.raises(kata.KataError) as caught:
-        kata.head_surface(kata.Character(), "head.face", design={"controls": {"nose.tpi": 0.5}})
+        kata.head_surface(kata.Character(), "head.face", design=head_design({"controls": {"nose.tpi": 0.5}}))
     assert caught.value.suggestion == "kata.data('head_surface')"
     with pytest.raises(kata.KataError) as caught:
         kata.surface_loft(kata.Character(), "sheet", {"u": [0, 1]})
@@ -160,6 +161,7 @@ def test_data_lists_its_names_and_refuses_an_unknown_one() -> None:
         "poses",
         "deform_controls",
         "head_surface",
+        "head_presets",
         "eye_presets",
         "face_rig",
         "shading",
