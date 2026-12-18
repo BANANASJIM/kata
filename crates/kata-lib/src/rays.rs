@@ -4,7 +4,9 @@ use parry3d::bounding_volume::Aabb;
 use parry3d::math::Vector;
 use parry3d::partitioning::{Bvh, BvhBuildStrategy, BvhNode};
 use rayon::prelude::*;
-use robust::{Coord3D, orient3d};
+use robust::Coord3D;
+
+use crate::intersect::{Sides, sides};
 
 /// Where a ray meets one triangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,19 +106,16 @@ impl<'a> Rays<'a> {
             y: f64::from(p[1]),
             z: f64::from(p[2]),
         });
-        let (from, to) = (coord(origin), coord(target));
-        // Signed volumes against each edge: their signs are exact, so neighbouring faces agree on a shared edge.
-        let weights = [
-            orient3d(from, to, b, c),
-            orient3d(from, to, c, a),
-            orient3d(from, to, a, b),
-        ];
+        // The signs are exact, so neighbouring faces agree on a shared edge.
+        let Sides {
+            edges: weights,
+            ends: [start, end],
+        } = sides(coord(origin), coord(target), [a, b, c]);
         let inside = weights.iter().all(|&w| w >= 0.) || weights.iter().all(|&w| w <= 0.);
         let sum: f64 = weights.iter().sum();
         if !inside || sum == 0. {
             return None;
         }
-        let (start, end) = (orient3d(a, b, c, from), orient3d(a, b, c, to));
         let along = if start == 0. { 0. } else { start / (start - end) };
         if along < 0. || !along.is_finite() {
             return None;

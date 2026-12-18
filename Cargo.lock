@@ -718,7 +718,6 @@ dependencies = [
  "kata-model",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
 ]
 

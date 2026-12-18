@@ -1,10 +1,8 @@
 pub mod cover;
-mod cuda;
 mod frame;
 pub mod muscle;
 mod openings;
 pub mod proportion;
-pub mod rays;
 pub mod structure;
 mod surface;
 

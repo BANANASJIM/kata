@@ -86,16 +86,29 @@ fn edges([a, b, c]: [Point; 3]) -> impl Iterator<Item = [Point; 2]> {
     [[a, b], [b, c], [c, a]].into_iter()
 }
 
-fn crosses([from, to]: [Point; 2], [a, b, c]: [Point; 3]) -> bool {
-    if orient3d(a, b, c, from) * orient3d(a, b, c, to) >= 0.0 {
-        return false;
+fn crosses([from, to]: [Point; 2], triangle: [Point; 3]) -> bool {
+    let Sides { edges, ends } = sides(from, to, triangle);
+    ends[0] * ends[1] < 0.0 && (edges.iter().all(|&side| side > 0.0) || edges.iter().all(|&side| side < 0.0))
+}
+
+/// Exact orientations of the line through `from` and `to` against a triangle.
+pub(crate) struct Sides {
+    /// Signed volumes against the edges opposite each corner: all of one sign when the line passes inside the
+    /// triangle, and in proportion to the corners' barycentric weights.
+    pub edges: [f64; 3],
+    /// Signed volumes of `from` and `to` against the triangle's plane.
+    pub ends: [f64; 2],
+}
+
+pub(crate) fn sides<T: Into<f64> + Copy>(from: Coord3D<T>, to: Coord3D<T>, [a, b, c]: [Coord3D<T>; 3]) -> Sides {
+    Sides {
+        edges: [
+            orient3d(from, to, b, c),
+            orient3d(from, to, c, a),
+            orient3d(from, to, a, b),
+        ],
+        ends: [orient3d(a, b, c, from), orient3d(a, b, c, to)],
     }
-    let sides = [
-        orient3d(from, to, a, b),
-        orient3d(from, to, b, c),
-        orient3d(from, to, c, a),
-    ];
-    sides.iter().all(|&side| side > 0.0) || sides.iter().all(|&side| side < 0.0)
 }
 
 impl Surface {

@@ -30,7 +30,7 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Single responsibility**: one job per file and per function. Split a file when it grows several jobs.
 - **No hardcoding**: thresholds, sizes, colors, paths, prompts and defaults come from one source (`assets/*.json`, config or data). Shared CPU/GPU constants are defined once.
 - **DRY**: reuse the existing helper. If two copies exist, merge them into one home.
-- **Don't reinvent**: use mature libraries, datasets and existing ops first. GPU work goes through mature libraries, Rust (cudarc, cubecl) or C++ (CCCL/Thrust, cuBQL, cuSOLVER via the existing worker); don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
+- **Don't reinvent**: use mature libraries, datasets and existing ops first. GPU work goes through mature libraries such as wgpu; don't hand-write what they already provide. Python-only models (e.g. Anny) are offline data sources, not library dependencies. If you write your own, say why the existing ones don't fit.
 - **No character-specific code in the library.** Per-character scripts and data belong in the local data directory, never in this repo. Game assets and anything derived from them are never committed.
 
 ## Layout and layering

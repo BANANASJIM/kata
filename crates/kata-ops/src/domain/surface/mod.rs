@@ -4,7 +4,6 @@ mod loft;
 mod offset;
 mod panels;
 mod patch;
-mod rays;
 mod relief;
 mod strip;
 mod subd;
@@ -304,7 +303,6 @@ pub const DOMAIN: crate::Domain = crate::Domain {
         crate::Op::new(patch::SWEEP, patch::run_sweep),
         crate::Op::new(PANELS, run_panels),
         crate::Op::new(SECTION, run_section),
-        crate::Op::new(rays::SPEC, rays::run_rays),
         crate::Op::new(SETTLE, run_settle),
         crate::Op::new(subd::CAGE_ROWS, subd::run_cage),
         crate::Op::new(subd::EVALUATE, subd::run_evaluate),
