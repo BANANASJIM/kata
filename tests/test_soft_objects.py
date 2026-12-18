@@ -557,8 +557,28 @@ def test_a_thin_pinned_row_keeps_its_place_and_balances_forces(reverse: bool) ->
     assert abs(mean) <= settings["tolerance_n"]
 
 
-def test_a_contact_part_with_no_face_left_is_refused() -> None:
-    c, settings = film_over([[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.0, 0.0]], load=(0.0, 0.0, -0.06))
-    with pytest.raises(kata.KataError, match="no face is left") as refused:
+@pytest.mark.parametrize(
+    "corners",
+    [
+        [[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.0, 0.0]],
+        [[-0.1, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.0, -0.0]],
+        [[-0.1, 0.0, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, 0.0]],
+    ],
+    ids=["same-corner", "negative-zero", "collinear"],
+)
+def test_a_contact_part_with_no_face_left_is_refused(corners: list[list[float]]) -> None:
+    c, settings = film_over(corners, load=(0.0, 0.0, -0.06))
+    with pytest.raises(kata.KataError, match="b: this part has no face with area") as refused:
         kata.soft_solve(c, settings)
     assert refused.value.code == "invalid_input"
+
+
+def test_seam_copies_written_with_negative_zero_merge_like_shared_corners() -> None:
+    square = [[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.1, 0.1, 0.0], [-0.1, 0.1, 0.0]]
+    copies = [*square[:3], [-0.1, -0.1, -0.0], [0.1, 0.1, -0.0], square[3]]
+    c, settings = film_over(PLANE, load=(0.0, 0.0, -0.06))
+    shared = kata.soft_solve(c.with_part("b", kata.Part(square, [[0, 1, 2], [0, 2, 3]])), settings)
+    split = kata.soft_solve(c.with_part("b", kata.Part(copies, [[0, 1, 2], [3, 4, 5]])), settings)
+    np.testing.assert_allclose(
+        split["bodies"]["a"]["positions_m"], shared["bodies"]["a"]["positions_m"], rtol=0, atol=1.0e-12
+    )
