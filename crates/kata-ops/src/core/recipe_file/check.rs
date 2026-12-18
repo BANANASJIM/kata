@@ -239,6 +239,18 @@ pub fn compare(read: &PartTree, saved: &PartTree) -> Result<(), Error> {
         if !differ.is_empty() {
             wrong.push(format!("{path}: {}", differ.join(", ")));
         }
+        // A caller's step keeps what it handed on, its parameters and whether it waits: the file must too.
+        for (i, (made, kept)) in made.recipe.iter().zip(&mesh.recipe).enumerate() {
+            if kept.op != FREEFORM {
+                continue;
+            }
+            let same = made.params == kept.params
+                && made.output.as_deref() == kept.output.as_deref()
+                && made.stash.get("pending") == kept.stash.get("pending");
+            if !same {
+                wrong.push(format!("{path}:{} (output, parameters or request)", kept.name(i)));
+            }
+        }
     }
     for (name, same) in [
         ("skeleton", read.skeleton == saved.skeleton),

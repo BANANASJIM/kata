@@ -333,19 +333,7 @@ impl Stages {
                 part.material = material;
             }
         }
-        // Steps that waited for the rewind run once, on their final input, when the outermost one ends.
-        let waited = rewinding.as_ref().and_then(|_| crate::recipe::pending::finishing());
         drop(rewinding);
-        for (path, index) in waited.into_iter().flatten() {
-            if let Some(steps) = tree
-                .parts
-                .get(&path)
-                .and_then(|mesh| mesh.recipe.get(index..))
-                .map(<[_]>::to_vec)
-            {
-                tree = super::replay(&tree, &path, index, &steps, report)?;
-            }
-        }
         Ok(tree)
     }
 }
@@ -679,6 +667,8 @@ pub fn bindings(tree: &PartTree, affected: &BTreeSet<SemanticPath>, report: &mut
 
 /// Every part from its first step, in the order continuous editing installed them. The tree's geometry is not read.
 pub fn from_empty(tree: &PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
+    // A rebuild from the recipe file judges caller steps on the whole recipes, as the op that made them did.
+    let _scope = crate::recipe::pending::Scope::enter(tree);
     let start = first(tree).unwrap_or_else(|| next(tree));
     let (base, stages) = Stages::split(tree, start, &BTreeSet::new(), true, report)?;
     stages.replay(base, report)

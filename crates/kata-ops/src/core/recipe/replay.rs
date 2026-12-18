@@ -1291,9 +1291,11 @@ fn revise_steps(
         }
         let (mut base, mut stages) = timeline::Stages::take(tree, start)?;
         stages.revise_material(&key, prior, &step);
-        // A freeze holds the visible output at the time of the request.
-        if !step.freeze.is_off() && prior.output.is_none() {
-            Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;
+        // A freeze holds the visible output at the time of the request, not what the rewound part would make.
+        if !step.freeze.is_off() {
+            Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index])
+                .output
+                .clone_from(&step.output);
         }
         let (value, mut earlier, was) = revise_steps(&base, path, name, changes, freeze)?;
         let value = stages.replay(value, &mut earlier)?;

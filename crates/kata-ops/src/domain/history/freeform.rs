@@ -276,11 +276,11 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
                 .map_err(|e| format!("the result cannot go in the character: {e}"))?;
             Ok((made, weighted))
         };
-        if crate::recipe::pending::defers(tree, path, step) {
-            crate::recipe::pending::defer(path, index);
-        }
-        let run = crate::recipe::pending::unsupported(tree, path, step)
-            .map_or_else(|| source.rerun(tree, found), |why| Err(why.to_owned()));
+        // Kata runs the code only within the boundary, and only on inputs that do not wait themselves.
+        let withheld = crate::recipe::pending::unsupported(tree, path, step)
+            .map(str::to_owned)
+            .or_else(|| crate::recipe::inputs::awaited(tree, path, index, step));
+        let run = withheld.map_or_else(|| source.rerun(tree, found), Err);
         match run.and_then(accepted) {
             Ok((made, weighted)) => {
                 mesh = made;

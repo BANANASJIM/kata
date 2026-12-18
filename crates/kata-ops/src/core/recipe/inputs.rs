@@ -57,6 +57,28 @@ fn awaits(steps: &[std::sync::Arc<Step>]) -> bool {
     false
 }
 
+/// What a caller's step at `index` of `path` waits for before Kata may run it: a read, or the part before it,
+/// that passes on a caller's sample still waiting for its own. None when nothing it reads waits.
+#[must_use]
+pub fn awaited(tree: &PartTree, path: &SemanticPath, index: usize, step: &Step) -> Option<String> {
+    let (_, reads) = source(step);
+    reads
+        .iter()
+        .find(|read| seen(tree, read).is_some_and(|end| awaits(&tree.parts[read.part()].recipe[..end])))
+        .map(|read| {
+            format!(
+                "it reads {}, which waits for its own new sample; answer that first",
+                read.key()
+            )
+        })
+        .or_else(|| {
+            tree.parts
+                .get(path)
+                .filter(|mesh| awaits(&mesh.recipe[..index.min(mesh.recipe.len())]))
+                .map(|_| "a step before it waits for its own new sample; answer that first".to_owned())
+        })
+}
+
 /// How many steps of the read part a read sees: up to the named step, or all of them. None while the
 /// character does not have the part, or the part does not have that step.
 fn seen(tree: &PartTree, read: &Read) -> Option<usize> {
