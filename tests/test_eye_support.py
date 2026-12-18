@@ -6,14 +6,14 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import eye_design
+from tests.synthetic import eye_design, head_design
 
 FACE = "head.face"
 SIDES = (("L", 1.0), ("R", -1.0))
 
 
 def head() -> kata.Character:
-    return kata.head_surface(kata.Character(), FACE).value
+    return kata.head_surface(kata.Character(), FACE, design=head_design()).value
 
 
 def rims(c: kata.Character) -> dict[str, np.ndarray]:

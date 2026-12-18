@@ -11,6 +11,9 @@ mod skull;
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Out, Receipt, input, parse, recipe};
 use design::{Design, Head};
+
+const NEEDS_DESIGN: &str = "head_surface needs a design that names its head version. Pass a preset's design, such as \
+     kata.data('head_presets')['heads/start']['design'], edited or whole";
 use kata_lib::loft::step;
 use kata_model::{EDIT_TY, MM_PER_M, OpSpec, Ty};
 use serde_json::json;
@@ -35,12 +38,13 @@ pub(super) const SHAPE: OpSpec = op(
         .or("False"),
         param(
             "design",
-            "Optional {version, controls, layers, ears}. Set ears={} for welded pinnae or ears={crown: true} for upright ears. See data('head_surface'). Controls and layers are sparse maps. \
+            "{version, controls, layers, ears}. version names the head construction; start from a preset's design, \
+             such as kata.data('head_presets')['heads/start']['design'], edited or whole. Set ears={} for welded pinnae \
+             or ears={crown: true} for upright ears. See data('head_surface'). Controls and layers are sparse maps. \
              Last writer wins, controls has writer index zero. The recipe stores the resolved controls.",
         )
         .of(Ty::Object("HeadDesign"))
         .keyword()
-        .optional()
         .unit("design mm, scale in mm/design mm"),
     ],
     &["<path>/*"],
@@ -48,7 +52,8 @@ pub(super) const SHAPE: OpSpec = op(
 .returns(EDIT_TY)
 .errors(&["invalid_input", "bundled_data"])
 .examples(&[
-    "head = kata.head_surface(kata.Character(), 'head.face', design={'controls':{'nose.tip': 1}})\n\
+    "start = kata.data('head_presets')['heads/start']['design']\n\
+             head = kata.head_surface(kata.Character(), 'head.face', design=start | {'controls':{'nose.tip': 1}})\n\
              skin, info = kata.subd_evaluate(head.part('head.face'), 2)",
 ]);
 
@@ -63,10 +68,17 @@ pub(super) fn spec() -> Result<Out, Error> {
     Ok(Out::json(&spec))
 }
 
+pub(super) fn presets() -> Result<Out, Error> {
+    Ok(Out::json(&json!(design::presets()?)))
+}
+
 pub(super) fn run_surface(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
     let path = parse(args.str("path")?)?;
-    let mut design: Design = args.json_opt("design")?.unwrap_or_default();
+    let mut design: Design = args
+        .json_opt("design")?
+        .filter(|d: &Design| d.version.is_some())
+        .ok_or_else(|| input(NEEDS_DESIGN).suggest("kata.data('head_presets')['heads/start']['design']"))?;
     let head: Head = serde_json::from_value(skull::specification(design.version.as_deref())?).expect("bundled head");
     let mut ears = design.ears.take();
     if ears.is_some() && head.skull.is_none() {

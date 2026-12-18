@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import kata
+from tests.synthetic import head_design
 from tests.test_polygons import cage
 from tests.test_review_chain import PLAN
 from tests.test_subd import grid
@@ -136,7 +137,7 @@ def test_loft_pole_probe_replays_through_preview() -> None:
 
 def test_eyelid_rim_tracks_a_head_dimension_through_the_limit_surface() -> None:
     path = "head.face"
-    head = kata.head_surface(kata.Character(), path)
+    head = kata.head_surface(kata.Character(), path, design=head_design())
     vertex = head.receipt["rings"]["eye.L"][-1][0]
     mesh, _ = kata.subd_evaluate(head.part(path), 1)
     face, corner = np.argwhere(mesh.indices == vertex)[0]

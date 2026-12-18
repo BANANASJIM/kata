@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 import kata
-from tests.synthetic import eye_design, face
+from tests.synthetic import eye_design, face, head_design
 
 FACE = "head.face"
 OPTICS = ("cornea", "iris", "pupil", "highlight", "sclera")
@@ -31,7 +31,9 @@ def test_optics_and_lids_share_bindings_with_their_drivers() -> None:
 
 
 def test_both_irises_share_one_front_image() -> None:
-    iris = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design()).part("eye.iris")
+    iris = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design()).part(
+        "eye.iris"
+    )
     assert iris.uvs is not None
     for xyz, uv in zip(np.split(iris.positions, 2), np.split(iris.uvs, 2), strict=True):
         xy = xyz[:, :2]
@@ -41,7 +43,7 @@ def test_both_irises_share_one_front_image() -> None:
 
 
 def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
-    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design={"anatomy": None})
+    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design={"anatomy": None})
     sclera = built.part("eye.sclera")
     assert sclera.joints is not None
     assert sclera.weights is not None
@@ -63,7 +65,7 @@ def test_limbus_seals_iris_cornea_and_sclera_even_in_a_side_glance() -> None:
 
 
 def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     built = kata.eye_layers(head, design={"anatomy": None})
     assert kata.face_measure(built)["unclosed"] == []
     assert kata.face_measure(built)["eyes"]["L"]["sclera_band_down"] == 0
@@ -91,7 +93,7 @@ def test_revise_shared_rig_updates_pose_pivots_and_depth_once() -> None:
 def test_bound_structure_rim_drives_density_without_moving_pins_or_losing_lid_edits(
     anatomy: dict[str, object] | None,
 ) -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     ring = head.receipt["rings"]["eye.L"][-1]
     mesh = head.part(FACE)
     points = kata.subd_evaluate(mesh, 1)[0].positions[ring].tolist()
@@ -144,7 +146,7 @@ def test_a_group_leaves_the_other_layers_alone() -> None:
 def test_regenerating_layers_keeps_offsets_once_and_names_replaced_materials() -> None:
     path = "eye.iris"
     name = "eyes.iris"
-    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design()).value
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design()).value
     iris = base.part(path)
     points = iris.positions.copy()
     points[0, 2] += 0.0001
@@ -164,7 +166,7 @@ def test_regenerating_layers_keeps_offsets_once_and_names_replaced_materials() -
 
 
 def test_requested_material_is_not_a_loss() -> None:
-    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design()).value
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design()).value
     paint = base.materials["eyes.iris"]
     paint["pbrMetallicRoughness"]["baseColorFactor"] = [1.0, 0.0, 0.0, 1.0]
     result = kata.eye_layers(base.with_material("red", paint), materials={"iris": "red"})
@@ -173,7 +175,7 @@ def test_requested_material_is_not_a_loss() -> None:
 
 
 def test_only_an_edited_highlight_reports_removed_edits() -> None:
-    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design()).value
+    base = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design()).value
     highlight = base.part("eye.highlight")
     hand = base.with_part("eye.highlight", highlight.replace(positions=highlight.positions + 0.0001))
     for model, edited in ((base, False), (hand, True)):
@@ -202,7 +204,7 @@ def test_half_closure_replaces_the_previous_face_binding() -> None:
 
 
 def test_new_head_bone_moves_the_skin_and_lids_together() -> None:
-    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design())
+    built = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design())
     posed = kata.pose(built, {"name": "turn", "bones": {"head": {"axis": [0, 1, 0], "degrees": 35}}})
     xyz = kata.evaluate(posed)
     assert not np.allclose(xyz[FACE], built.part(FACE).positions)
@@ -214,7 +216,7 @@ def test_new_head_bone_moves_the_skin_and_lids_together() -> None:
 
 
 def test_invalid_optical_frame_names_the_dimension() -> None:
-    head = kata.head_surface(kata.Character(), FACE)
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
     for name, invalid in [
         ("toe_out", 90),
         ("ball_depth", 0.01),
@@ -227,9 +229,9 @@ def test_invalid_optical_frame_names_the_dimension() -> None:
 
 
 def test_installing_a_rig_on_a_replacement_head_moves_the_existing_layers_once() -> None:
-    old = kata.eye_layers(kata.head_surface(kata.Character(), FACE), design=eye_design()).value
+    old = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design()).value
     design = kata.eye_rig(old).receipt["design"]
-    new = kata.head_surface(old.without_part(FACE), FACE, design={"controls": {"eye.width": 44}})
+    new = kata.head_surface(old.without_part(FACE), FACE, design=head_design({"controls": {"eye.width": 44}}))
     first = kata.eye_rig(new, design=design)
     again = kata.eye_rig(first, design={})
     for path in ("eye.iris", "eye.lid", "brow"):

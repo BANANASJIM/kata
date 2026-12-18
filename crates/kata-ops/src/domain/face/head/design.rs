@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
 
 use kata_lib::loft::Grid;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Error, input};
+use crate::{Error, bundled, input};
 
 pub(super) const DATA: &str = include_str!("../../../../../../assets/head.json");
+const PRESETS: &[(&str, &str)] = &[(
+    "heads/start",
+    include_str!("../../../../../../assets/presets/heads/start.json"),
+)];
 pub(super) type Controls = BTreeMap<String, f64>;
 
 #[derive(Deserialize)]
@@ -63,7 +67,22 @@ pub(super) struct Layout {
     pub tip: [f64; 2],
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preset {
+    pub description: String,
+    pub design: Value,
+}
+
+/// The bundled head presets by name. Each is data a caller passes as a design.
+pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
+    PRESETS
+        .iter()
+        .map(|&(name, text)| Ok((name, bundled("bundled head preset", text)?)))
+        .collect()
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Design {
     pub ears: Option<super::pinna::Ears>,

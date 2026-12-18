@@ -80,7 +80,8 @@ def test_a_dry_run_and_an_unchanged_result_make_no_new_version(root: Path) -> No
     run(
         root,
         """
-cage = kata.head_surface(kata.Character(), "head.face").value
+start = kata.data("head_presets")["heads/start"]["design"]
+cage = kata.head_surface(kata.Character(), "head.face", design=start).value
 change = ("head.face", "head_surface#0", {"design": {"controls": {"nose.tip": 1}}})
 kata.note("cage")
 kata.revise(cage, *change, dry_run="exact")

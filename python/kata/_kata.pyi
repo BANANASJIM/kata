@@ -513,9 +513,7 @@ def expression_bind(character: Character, path: str, profile: Mapping[str, Any] 
 def expression_check(
     character: Character, expressions: Mapping[str, Mapping[str, float]] | None = None
 ) -> dict[str, Any]: ...
-def head_surface(
-    character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any] | None = None
-) -> Edit: ...
+def head_surface(character: Character, path: str, *, derivatives: bool = False, design: Mapping[str, Any]) -> Edit: ...
 def eye_fit(
     upper: Sequence[Sequence[float]],
     lower: Sequence[Sequence[float]],

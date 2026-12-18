@@ -33,7 +33,8 @@ face = kata.render(ch, cam)
 hit = kata.pick(face, [(512, 300)])["hits"][0]  # what that pixel shows
 sheet, report = kata.review(edited, ch)  # the candidate beside the original, from the same cameras
 
-head = kata.head_surface(kata.Character(), "head.face")
+start = kata.data("head_presets")["heads/start"]["design"]  # a preset is data: pass it, edited or whole
+head = kata.head_surface(kata.Character(), "head.face", design=start)
 steps = kata.recipe(head, "head.face")["steps"]  # the steps that made the part, with their parameters
 change = {"design": {"controls": {"nose.tip": 2}}}
 plan = kata.revise(head, "head.face", "head_surface#0", change, dry_run=True)

@@ -140,6 +140,12 @@ pub const DOMAIN: crate::Domain = crate::Domain {
             read: head::spec,
         },
         crate::Data {
+            name: "head_presets",
+            summary: "Head presets by name, each {description, design}. A preset is data: pass its design, edited or \
+                      whole, to head_surface",
+            read: head::presets,
+        },
+        crate::Data {
             name: "eye_presets",
             summary: "Eye presets by name, each {description, design}. A preset is data: pass its design, edited or \
                       whole, to eye_rig, eye_layers or eye_fit",

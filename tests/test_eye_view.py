@@ -6,11 +6,11 @@ import pytest
 from examples import eyes
 
 import kata
-from tests.synthetic import eye_design
+from tests.synthetic import eye_design, head_design
 
 
 def test_eye_shade_is_explicit_for_new_optics_only() -> None:
-    head = kata.head_surface(kata.Character(), "head.face")
+    head = kata.head_surface(kata.Character(), "head.face", design=head_design())
     built = kata.eye_layers(head, design=eye_design())
     example = eyes.build(json.loads(Path(eyes.__file__).with_suffix(".json").read_text()))
     neutral = json.loads(Path("assets/eyes.json").read_text())["optic_shade"]
@@ -30,7 +30,7 @@ def test_eye_shade_is_explicit_for_new_optics_only() -> None:
 
 @pytest.mark.parametrize("moving", [False, True])
 def test_face_measure_reads_iris_travel_from_the_posed_landmarks(*, moving: bool) -> None:
-    head = kata.head_surface(kata.Character(), "head.face")
+    head = kata.head_surface(kata.Character(), "head.face", design=head_design())
     built = kata.eye_layers(head, design={"anatomy": None} if moving else eye_design())
     assert "iris_travel" not in kata.face_measure(head)["eyes"]["L"]
     report = kata.face_measure(built)["eyes"]
@@ -58,7 +58,7 @@ def test_face_measure_reads_iris_travel_from_the_posed_landmarks(*, moving: bool
     ],
 )
 def test_clear_iris_can_enter_the_white_when_the_pivot_moves_forward(patch: dict[str, object]) -> None:
-    head = kata.head_surface(kata.Character(), "head.face")
+    head = kata.head_surface(kata.Character(), "head.face", design=head_design())
     base = kata.eye_layers(head, design=eye_design())
     short = kata.eye_rig(base, design=patch)
     for model in (short, kata.eye_layers(head, design=eye_design(patch))):
