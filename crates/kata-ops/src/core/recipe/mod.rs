@@ -170,6 +170,11 @@ pub fn append_reported(
     let label = format!("{path}:{}", steps[i].name(i));
     let mut receipt = Receipt::new(op, tree, &value).with(field, &report.notes[&label]);
     report.annotate(&mut receipt);
+    if crate::core::connections::is_link(&steps[i]) {
+        receipt
+            .warnings
+            .extend(crate::core::connections::drivers::stacked(&value, path, None));
+    }
     Ok(crate::Out::edit(receipt.into_edit(value)))
 }
 

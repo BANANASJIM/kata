@@ -19,7 +19,7 @@ pub const QUERY: OpSpec = op(
      frozen_count counts points blocked on this route by a freeze or a kept output when the support moves. \
      frozen_by names the steps. Another connection can still move the point. \
      Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy. \
-     relations lists the meets on path, which apply after it follows its supports.",
+     relations lists the meets on path, which apply after it follows its supports. others lists the other systems that touch path or read it: a bound layer (driver), anchors recorded on an attached surface (recorded: true; deforming the surface does not move path), rigid attachments to a joint, and every joint pose that moves path directly (joint or skin, host step, latest). warnings says when path's active connections or cover and a layer both move it.",
     &[
         CHARACTER,
         PATH,
@@ -126,29 +126,12 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         }
     }
     let mut result = json!({"connections":connections,"detached":detached});
-    if let Some(meets) = binding(source).and_then(|(_, step, _)| step.params.get("meets")) {
-        let rows: Vec<Value> = meets
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|m| {
-                let mut row = m.clone();
-                row["kind"] = json!("meet");
-                row
-            })
-            .filter(|row| {
-                selection.as_ref().is_none_or(|ids| {
-                    ["a", "b"]
-                        .iter()
-                        .flat_map(|k| row[k].as_array().into_iter().flatten())
-                        .any(|id| id.as_u64().is_some_and(|id| ids.contains(&id)))
-                })
-            })
-            .collect();
-        if !rows.is_empty() {
-            result["relations"] = json!(rows);
-        }
+    let meets = relations(source, selection.as_ref());
+    if !meets.is_empty() {
+        result["relations"] = json!(meets);
     }
+    let picked = selection.as_ref().map(BTreeSet::len);
+    let chosen = selection.clone();
     if let Some(mut ids) = selection {
         let captured = connections
             .iter()
@@ -163,6 +146,22 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
     if !coverage.is_empty() {
         result["coverage"] = json!(coverage);
     }
+    let mut others = super::drivers::rows(tree, &key);
+    if let Some(picked) = picked {
+        for row in others
+            .iter_mut()
+            .filter(|r| r["path"] == path && r.get("count").is_some())
+        {
+            row["count"] = json!(picked);
+        }
+    }
+    if !others.is_empty() {
+        result["others"] = json!(others);
+    }
+    let stacked = super::drivers::stacked(tree, &key, chosen.as_ref());
+    if !stacked.is_empty() {
+        result["warnings"] = json!(stacked);
+    }
     let groups = groups(tree, path);
     if !groups.is_empty() {
         result["groups"] = json!(groups);
@@ -174,4 +173,29 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         result["suspended"] = steps.clone();
     }
     Ok(Out::json(&result))
+}
+
+/// The meets on the part, or those that use one of the selected points.
+fn relations(source: &kata_model::Mesh, selection: Option<&BTreeSet<u64>>) -> Vec<Value> {
+    let Some(meets) = binding(source).and_then(|(_, step, _)| step.params.get("meets")) else {
+        return Vec::new();
+    };
+    meets
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| {
+            let mut row = m.clone();
+            row["kind"] = json!("meet");
+            row
+        })
+        .filter(|row| {
+            selection.is_none_or(|ids| {
+                ["a", "b"]
+                    .iter()
+                    .flat_map(|k| row[k].as_array().into_iter().flatten())
+                    .any(|id| id.as_u64().is_some_and(|id| ids.contains(&id)))
+            })
+        })
+        .collect()
 }

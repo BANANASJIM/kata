@@ -582,6 +582,47 @@ impl Connections {
         self.baseline.get(&id).copied().unwrap_or_default().into()
     }
 
+    /// What each active connection whose support is present adds to its points' motion: the
+    /// points that follow some share of the support at rest, and per inherited support morph the
+    /// points that inherit it. A sliding connection only holds its points' distance to the
+    /// surface and inherits no morph, so it adds nothing to a motion they already have.
+    pub fn contributions<'a>(&self, resolve: impl Fn(&str) -> Result<&'a Mesh, String>) -> Vec<crate::Contribution> {
+        self.groups
+            .iter()
+            .filter(|g| g.state == State::Active && g.kind != Kind::Slide)
+            .filter_map(|g| {
+                let support = resolve(&g.support).ok()?;
+                let rest = g
+                    .point_ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| g.rest_share(id) > 0.)
+                    .collect();
+                let morphs = g.morphs.as_ref().map_or_else(Vec::new, |inherit| {
+                    inherit
+                        .names(support.morphs.iter().map(|(n, _)| n.as_str()))
+                        .into_iter()
+                        .filter(|name| support.morphs.iter().any(|(n, _)| n == name))
+                        .map(|name| {
+                            let ids = g
+                                .point_ids
+                                .iter()
+                                .copied()
+                                .filter(|&id| g.morph_share(name, id).is_some_and(|w| w > 0.));
+                            (name.to_owned(), ids.collect())
+                        })
+                        .collect()
+                });
+                Some(crate::Contribution {
+                    id: g.id.clone(),
+                    support: g.support.clone(),
+                    rest,
+                    morphs,
+                })
+            })
+            .collect()
+    }
+
     /// The support morphs that active connections inherit, as (support, morph) in first-seen order.
     pub fn inherited<'a>(
         &self,
