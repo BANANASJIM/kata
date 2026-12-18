@@ -2,6 +2,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 import kata
 from tests.synthetic import head_design
@@ -106,6 +107,49 @@ def test_start_mouth_layers_follow_the_edited_head_and_open_independently(tmp_pa
             assert not motion.any()
         else:
             assert motion[:, 1].min() < -0.005
+
+
+@pytest.mark.parametrize("scale", [0.8, 1.0, 1.25])
+@pytest.mark.parametrize(("amount", "smile"), [(0, 0), (0, 1), (0.5, 0), (1, 0), (1, 1)])
+def test_start_mouth_clears_the_skin_and_shows_teeth_from_below(scale: float, amount: float, smile: float) -> None:
+    start = kata.data("head_presets")["heads/start"]
+    face = kata.head_surface(kata.Character(), FACE, design=head_design({"controls": {"scale": scale}})).value
+    u = np.linspace(-1, 1, 27)
+
+    def rise(height: NDArray[np.float64]) -> dict[str, list[list[float]]]:
+        return {"offsets": (np.outer(height, [0, scale * 0.001, 0])).tolist()}
+
+    opening = np.cos(u * np.pi / 2)
+    controls = {
+        "open": {"curves": {"mouth.upper": rise(3.65 * opening), "mouth.lower": rise(-7.5 * opening)}},
+        "smile": {"curves": {lip: rise(1.7 * u**2) for lip in ("mouth.upper", "mouth.lower")}},
+    }
+    face = kata.expression_bind(face, FACE, {"iterations": 24, "controls": controls}).value
+    for path, layer in start["mouth"].items():
+        face = kata.layer_bind(face, path, layer).value
+    camera = kata.frame(face, [0, -25], at=[0, 0.030 * scale, 0.018 * scale], radius=0.018 * scale, margin=0)
+    teeth = face.parts().index("mouth.teeth")
+    skin = face.parts().index(FACE)
+    pose = {"name": "mouth", "expressions": {"open": amount, "smile": smile}}
+    # The lining returns inside the lower lip before dropping towards the tongue.
+    posed = kata.evaluate(kata.pose(face, pose))
+    surface = face.part(FACE).indices
+    lining = "mouth.lining"
+    triangles = np.vstack([surface, face.part(lining).indices + len(posed[FACE])])
+    points = np.vstack([posed[FACE], posed[lining]])
+    crossings = kata.intersecting_faces(points, triangles, touch=0)["crossing"]
+    assert crossings.size == 0
+
+    image = kata.render(face, camera, size=[256, 256], pose=pose, channels=["id"])
+    ids = image.id[..., 0]
+    if not amount:
+        assert not (ids == teeth).any()
+        return
+    # Every visible column of teeth must begin at the lip, without a strip of lining above it.
+    columns = np.flatnonzero((ids == teeth).any(axis=0))
+    assert len(columns) > 0
+    top = (ids[:, columns] == teeth).argmax(axis=0)
+    assert (ids[top - 1, columns] == skin).all()
 
 
 def test_head_chains_feed_the_face_rig() -> None:
