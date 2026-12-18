@@ -183,7 +183,7 @@ class Part:
         material: str | None = None,
         layer: int | None = None,
         smooth_grazing: bool | None = None,
-        recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
+        recipe: Sequence[Mapping[str, Any]] | None = None,
     ) -> Self: ...
     def replace(
         self,
@@ -204,7 +204,7 @@ class Part:
         material: str | None = ...,
         layer: int | None = ...,
         smooth_grazing: bool | None = ...,
-        recipe: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = ...,
+        recipe: Sequence[Mapping[str, Any]] | None = ...,
     ) -> Part: ...
     @property
     def positions(self) -> _Floats: ...
@@ -243,7 +243,7 @@ class Part:
     @property
     def smooth_grazing(self) -> bool | None: ...
     @property
-    def recipe(self) -> Any: ...  # noqa: ANN401
+    def recipe(self) -> list[dict[str, Any]]: ...
 
 @final
 class Skeleton:

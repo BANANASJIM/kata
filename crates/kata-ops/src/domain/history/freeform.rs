@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::core::connections;
-use crate::recipe::edit;
 use crate::recipe::picked::Picked;
 use crate::recipe::replay::{self, Ran, Replay, Replayed};
 use crate::recipe::stations::{self, Charts};
@@ -218,7 +217,6 @@ fn refresh(
     path: &SemanticPath,
     source: &Source,
     old: &Mesh,
-    previous: &Step,
 ) -> Result<(Vec<Arc<Step>>, bool, bool), Error> {
     // The caller builds a fresh sample from the visible inputs. It already
     // includes any field shared with those inputs. Release just those memberships.
@@ -235,9 +233,6 @@ fn refresh(
     }
     let mut tail = old.recipe[1..].to_vec();
     tail.retain(|s| !absorbed(s));
-    for step in &mut tail {
-        edit::learn_stations(Arc::make_mut(step), previous)?;
-    }
     let replaced_placement = !source.reads.is_empty() && connections::clear_detached_placement(&mut tail)?;
     Ok((tail, refreshed, replaced_placement))
 }
@@ -318,9 +313,9 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let (tail, refreshed, replaced_placement) = if replace {
         let steps = replace::prepare(&mut work, &path, &mut mesh, &mut step, ids, &mut report)?;
         (steps, false, false)
-    } else if let Some(previous) = previous {
+    } else if previous.is_some() {
         let old = work.parts[&path].clone();
-        refresh(&mut work, &path, &source, &old, previous)?
+        refresh(&mut work, &path, &source, &old)?
     } else {
         (Vec::new(), false, false)
     };

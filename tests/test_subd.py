@@ -62,7 +62,7 @@ def test_fit_keeps_cage_constraints_without_the_external_target_or_guides(tmp_pa
     part = grid().replace(regions={"eye.L.lid": [10, 11]})
     p = part.positions.copy()
     p[:, 2] = p[:, 0] / 4
-    target = part.replace(positions=p, recipe={"op": "private", "params": {}})
+    target = part.replace(positions=p, recipe=[{"op": "private", "params": {}}])
     settings = {
         "fixed": [0, 5],
         "slides": [{"vertices": [24], "direction": [0, 0, 1]}, {"vertices": [12], "normal": [1, 0, 0]}],
@@ -80,7 +80,7 @@ def test_fit_keeps_cage_constraints_without_the_external_target_or_guides(tmp_pa
     assert new.positions[24, 2] > 0.001
     assert np.array_equal(new.face_ids, part.face_ids)
     assert np.array_equal(new.point_ids, part.point_ids)
-    assert new.recipe[:-1] == [part.recipe]
+    assert new.recipe[:-1] == part.recipe
     step = new.recipe[-1]
     assert step["op"] == "subd_fit"
     assert step["params"] == {"level": 3}

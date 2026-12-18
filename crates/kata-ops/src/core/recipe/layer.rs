@@ -1,5 +1,6 @@
 //! A bound layer is ordinary geometry. Compile its anchors to skin and morph targets.
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use glam::Vec3;
 use kata_kernel::{
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::replay::{Ran, Replay, Seams};
-use super::{attached, generation_receipt, stamp};
+use super::{attached, generation_receipt};
 use crate::geometry::{closest_points, strip};
 use crate::{Edit, Error, input, parse, part};
 
@@ -276,16 +277,19 @@ fn sewn(mesh: &Mesh) -> Option<(&Step, &'static Replay, Seams)> {
 
 // A surface rebind keeps the rest UVs and their editable paint alongside the material.
 fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: &Layer) {
+    let design = layer
+        .rows
+        .is_empty()
+        .then(|| sewn(mesh))
+        .flatten()
+        .map(|(step, replay, _)| {
+            let mut design = json!({"path":path});
+            for &name in replay.takes.unwrap_or_default() {
+                design[name] = step.params[name].clone();
+            }
+            Arc::new(Step::new(&step.op, design))
+        });
     let mut params = json!({"path":path,"layer":layer});
-    if layer.rows.is_empty()
-        && let Some((step, replay, _)) = sewn(mesh)
-    {
-        let mut design = json!({"path":path});
-        for &name in replay.takes.unwrap_or_default() {
-            design[name] = step.params[name].clone();
-        }
-        params["on"] = json!({"op":step.op,"params":design});
-    }
     if let Some(top) = old.and_then(Mesh::top) {
         for key in ["paint", "paint_slot"] {
             if let Some(value) = top.params.get(key) {
@@ -293,7 +297,10 @@ fn stamp_layer(mesh: &mut Mesh, old: Option<&Mesh>, path: &SemanticPath, layer: 
             }
         }
     }
-    stamp(mesh, super::LAYER_BIND, params);
+    mesh.recipe = design
+        .into_iter()
+        .chain([Arc::new(Step::new(super::LAYER_BIND, params))])
+        .collect();
 }
 
 fn saved(mesh: &Mesh) -> Option<&Value> {

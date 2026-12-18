@@ -6,7 +6,6 @@ use glam::{Mat3, Vec3};
 use kata_kernel::field::{Axes, FieldError, mean};
 use kata_kernel::spec::mark_points;
 use kata_model::{Column, Mesh, PartTree, SemanticPath, UP};
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 pub type Positions = BTreeMap<SemanticPath, Column<[f32; 3]>>;
@@ -37,15 +36,6 @@ pub struct Rig {
     pub closures: BTreeMap<String, Vec<String>>,
     pub closure: f32,
     pub iterations: usize,
-    // Drawing settings no function reads now. Rigs saved with them still load.
-    #[serde(default, skip_serializing, rename = "occlusion")]
-    _occlusion: IgnoredAny,
-    #[serde(default, skip_serializing, rename = "framing")]
-    _framing: IgnoredAny,
-    #[serde(default, skip_serializing, rename = "markers")]
-    _markers: IgnoredAny,
-    #[serde(default, skip_serializing, rename = "sheet")]
-    _sheet: IgnoredAny,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -33,8 +33,7 @@ def pair() -> dict[str, Any]:
 
 
 def style(c: kata.Character) -> dict[str, Any]:
-    src = c.part(PATH).recipe
-    assert src
+    src = c.part(PATH).recipe[-1]
     assert src["op"] == "hair_layout"
     result: dict[str, Any] = src["params"]["style"]
     return result

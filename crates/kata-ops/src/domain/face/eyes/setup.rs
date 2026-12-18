@@ -106,7 +106,6 @@ fn supports(step: &Step) -> Vec<SemanticPath> {
 
 pub(in crate::domain::face) const RIG_REPLAY: Replay = Replay {
     version: 3,
-    oldest: 3,
     after_revision: Some(after_revision),
     reads: Some(supports),
     ..Replay::new(RIG.name, rebuild).apply(sync)

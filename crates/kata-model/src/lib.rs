@@ -263,9 +263,9 @@ pub struct KataExtras {
     pub layer: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smooth_grazing: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The recipe of files saved before the step list. Read only.
+    #[serde(default, skip_serializing)]
     pub source: Option<Source>,
-    /// Steps old files cannot nest in `source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Vec<StepFile>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

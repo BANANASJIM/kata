@@ -623,7 +623,6 @@ fn sync_layer(tree: &mut PartTree, path: &SemanticPath, step: &Step) -> Result<O
 
 pub(super) const REPLAY: Replay = Replay {
     version: 2,
-    oldest: 2,
     row_ids: replay::RowIds::Topology,
     validate_patch: Some(|patch| local::validate(&patch["design"])),
     ..Replay::new(SPEC.name, replay_layer)

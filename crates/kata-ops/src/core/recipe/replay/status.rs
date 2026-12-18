@@ -8,11 +8,10 @@ use super::{Replay, Undo, of, passes, reads};
 use crate::recipe::{AGENT, DEFORM, edit};
 
 pub fn available(step: &Step) -> Option<&'static Replay> {
-    // Version 1 kept only the counts of displacements.
-    if step.op == DEFORM && (step.version == 1 || step.stash.get("blocked").is_some()) {
+    if step.op == DEFORM && step.stash.get("blocked").is_some() {
         return None;
     }
-    of(&step.op).filter(|replay| step.version >= replay.oldest)
+    of(&step.op).filter(|replay| step.version == replay.version)
 }
 
 pub const fn retention(step: &Step) -> &'static str {
@@ -24,17 +23,19 @@ pub const fn retention(step: &Step) -> &'static str {
 }
 
 pub fn reason(step: &Step) -> String {
-    if let Some(recover) = crate::spec::domains()
-        .flat_map(|domain| domain.ops)
-        .find(|op| op.spec.name == step.op)
-        .and_then(|op| op.recovery)
+    let outdated = of(&step.op).is_some_and(|replay| step.version != replay.version);
+    if !outdated
+        && let Some(recover) = crate::spec::domains()
+            .flat_map(|domain| domain.ops)
+            .find(|op| op.spec.name == step.op)
+            .and_then(|op| op.recovery)
     {
         return recover(step);
     }
     if step.op == AGENT && step.output.is_some() {
         return edit::kept_reason(step);
     }
-    let next = if of(&step.op).is_some_and(|replay| step.version < replay.oldest) {
+    let next = if outdated {
         if step.output.is_some() {
             "An earlier version of this op recorded it, and the current one reads different parameters. \
              Later edits can use the saved output. To change it, call the op again."

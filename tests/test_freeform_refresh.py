@@ -1,7 +1,5 @@
 """Regressions at the boundary between external samples and the rest of a recipe."""
 
-import json
-import struct
 from collections.abc import Callable
 from pathlib import Path
 
@@ -9,7 +7,6 @@ import numpy as np
 import pytest
 
 import kata
-from tests.helpers import gltf_json
 
 BASE = "head.face"
 PART = "accessory.head"
@@ -284,21 +281,6 @@ def stroke(sample: kata.Part) -> kata.Character:
     base = kata.freeform(kata.Character(), PART, sample)
     part = base.part(PART)
     return base.with_part(PART, part.replace(positions=part.positions + np.array([0, 0.005, 0])))
-
-
-def test_a_stroke_saved_without_stations_learns_them(tmp_path: Path) -> None:
-    file = tmp_path / "old.glb"
-    stroke(tile(4)).save(file)
-    document, raw = gltf_json(file), file.read_bytes()
-    rest = raw[20 + struct.unpack_from("<I", raw, 12)[0] :]
-    (node,) = (node for node in document["nodes"] if "recipe" in node.get("extras", {}).get("kata", {}))
-    del node["extras"]["kata"]["recipe"][1]["stash"]["transfer"]
-    text = json.dumps(document).encode()
-    text += b" " * (-len(text) % 4)
-    file.write_bytes(struct.pack("<4s4I", b"glTF", 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A) + text + rest)
-    old, _ = kata.load(file)
-    refined = kata.freeform(old, PART, tile(8))
-    np.testing.assert_allclose(refined.part(PART).positions, stroke(tile(8)).part(PART).positions, atol=1e-6)
 
 
 def test_a_stroke_that_cannot_be_filled_says_so() -> None:

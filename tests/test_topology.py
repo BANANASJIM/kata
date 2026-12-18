@@ -173,7 +173,7 @@ def test_fractional_crease_changes_limit_and_jacobian_consistently() -> None:
     three, _ = kata.subd_evaluate(full, 3)
     np.testing.assert_allclose(one.positions, three.positions[: len(one.positions)], atol=1e-9)
     np.testing.assert_allclose(one.positions, one.morphs["test"].positions, atol=1e-8)
-    assert one.recipe is None
+    assert one.recipe == []
     assert "crease" not in one.attributes
     assert "jacobian" in j
 
@@ -236,7 +236,7 @@ def test_adaptive_fit_tests_layer_coverage_and_release() -> None:
     assert len(best.positions) == 18
     assert r["trials"]["layer"]["gain"] > 0
     assert r["trials"]["layer"]["after"]["coverage"]["p99_m"] < 1e-7
-    assert best.recipe is not None
+    assert best.recipe
     assert "target" not in str(best.recipe)
     lifted = p.replace(positions=p.positions + np.array([0, 0, 0.001]))
     best, r = kata.subd_adapt(p, lifted, settings, {"release": {"release": list(range(9))}})

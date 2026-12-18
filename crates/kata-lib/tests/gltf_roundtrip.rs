@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use kata_lib::gltf;
 use kata_model::{
     AllowedContact, Anchor, Attachment, Attribute, Carry, Image, Level, Mapping, Material, Mesh, MinFilter, Morph,
-    MorphBind, PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Values, Wrap,
+    MorphBind, PartTree, Relations, RigidAttachment, Sampler, SemanticPath, Skeleton, Step, Values, Wrap,
 };
 use serde_json::json;
 
@@ -479,23 +479,25 @@ fn required_material_extensions_load_with_diffuse_kept_as_base_colour() {
 }
 
 #[test]
-fn files_that_implied_smooth_grazing_by_name_get_it_on_the_part_alone() {
+fn recipes_save_as_a_step_list_and_nested_sources_of_old_files_read_as_steps() {
     let mut tree = skinned_character();
-    let hair = tree.parts[&path("hair.bangs.L")].clone();
-    tree.parts.insert(path("head.scalp.ear"), hair);
+    let face = path("head.face");
+    tree.parts.get_mut(&face).expect("face").recipe = vec![
+        Step::new("agent", json!({})).into(),
+        Step::new("sculpt", json!({"layers": []})).into(),
+    ];
     let mut built = gltf::build(&tree).expect("build");
-    for node in built.root["nodes"].as_array_mut().expect("nodes") {
-        if node.get("mesh").is_some() {
-            node["extras"]["kata"]["schema"] = json!(1);
-        }
-    }
+    let node = built.root["nodes"]
+        .as_array_mut()
+        .expect("nodes")
+        .iter_mut()
+        .find(|node| node["extras"]["kata"]["path"] == "head.face")
+        .expect("face node");
+    let kata = &mut node["extras"]["kata"];
+    assert!(kata.get("source").is_none());
+    assert_eq!(kata["recipe"].as_array().map(Vec::len), Some(2));
+    kata.as_object_mut().expect("extras").remove("recipe");
+    kata["source"] = json!({"op": "sculpt", "params": {"layers": [], "on": {"op": "agent", "params": {}}}});
     let (back, _) = gltf::read(&built.to_glb().expect("GLB"), None).expect("read");
-    // All three parts share a material, which stays shared.
-    for name in ["head.face", "head.scalp.ear"] {
-        tree.parts.get_mut(&path(name)).expect(name).smooth_grazing = Some(true);
-    }
-    assert_eq!(format!("{tree:?}"), format!("{back:?}"));
-    tree.parts.get_mut(&path("head.face")).expect("face").smooth_grazing = Some(false);
-    let (again, _) = gltf::read(&gltf::write(&tree).expect("write"), None).expect("read");
-    assert_eq!(format!("{tree:?}"), format!("{again:?}"));
+    assert_eq!(back.parts[&face].recipe, tree.parts[&face].recipe);
 }

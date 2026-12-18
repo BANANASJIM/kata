@@ -56,15 +56,14 @@ pub struct Change {
 }
 
 /// Writes the stack into its step, adding the step over the others when there is none and dropping it when empty.
-fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer], first: bool) {
+fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer]) {
     let params = json!({"layers": stack});
     match at {
         Some(at) if stack.is_empty() => {
             steps.remove(at);
         }
         Some(at) => Arc::make_mut(&mut steps[at]).params = params,
-        None if first && steps.is_empty() => steps.push(Arc::new(Step::new(crate::recipe::SCULPT, params))),
-        None => steps.push(Arc::new(Step::linked(crate::recipe::SCULPT, params))),
+        None => steps.push(Arc::new(Step::new(crate::recipe::SCULPT, params))),
     }
 }
 
@@ -150,7 +149,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
             stack.push(layer);
         }
     }
-    put(steps, at, &stack, base.parts[&key].recipe.is_empty());
+    put(steps, at, &stack);
     if at.is_none() {
         Arc::make_mut(&mut steps[0]).order = Some(timeline::next(&earlier));
     }

@@ -104,21 +104,6 @@ pub(super) fn remember_identity(step: &mut Step, state: &Mesh) {
     }
 }
 
-/// Layers saved before their generator recorded stations learn them from the sample they were made on.
-pub fn learn_stations(step: &mut Step, source: &Step) -> Result<(), Error> {
-    let Some(sample) = source.output.as_deref().filter(|_| step.op == EDIT) else {
-        return Ok(());
-    };
-    let layer = Layer::deserialize(&step.stash).map_err(input)?;
-    if layer.transfer.is_null() && layer.identity.is_some_and(|identity| identity.same(sample)) {
-        let transfer = super::stations::basis(source, &layer.ids);
-        if !transfer.is_null() {
-            step.stash["transfer"] = transfer;
-        }
-    }
-    Ok(())
-}
-
 type Frame = [DVec3; 3];
 
 impl Layer {
