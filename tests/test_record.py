@@ -54,7 +54,8 @@ def of(root: Path, kind: str) -> list[dict[str, Any]]:
 def models(root: Path) -> dict[str, dict[str, Any]]:
     found = {path.stem: json.loads(path.read_text()) for path in root.glob("v1/*/models/*.gltf")}
     for manifest in found.values():
-        for buffer in manifest["buffers"]:
+        # A model with no geometry has no buffers; the writer records one when it reaches the empty first input in time.
+        for buffer in manifest.get("buffers", []):
             (file,) = root.glob(f"v1/*/data/{Path(buffer['uri']).name}")
             assert file.stat().st_size == buffer["byteLength"]
     return found
