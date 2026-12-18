@@ -93,16 +93,15 @@ pub const WORLD_MATRICES: OpSpec = op(
 .errors(&[]);
 
 pub fn pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
-    kata_kernel::pose(tree, pose, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)
+    Ok(kata_kernel::pose(tree, pose, Some(mapping.unwrap_or(&tree.mapping)))?)
 }
 
 pub fn bake_rest_pose(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>) -> Result<PartTree, Error> {
-    Ok(kata_kernel::bake(&self::pose(tree, pose, mapping)?))
+    Ok(kata_kernel::bake(&self::pose(tree, pose, mapping)?)?)
 }
 
-#[must_use]
-pub fn evaluate(tree: &PartTree) -> BTreeMap<SemanticPath, Column<[f32; 3]>> {
-    kata_kernel::evaluate(tree)
+pub fn evaluate(tree: &PartTree) -> Result<BTreeMap<SemanticPath, Column<[f32; 3]>>, Error> {
+    Ok(kata_kernel::evaluate(tree)?)
 }
 
 #[must_use]
@@ -136,10 +135,10 @@ pub fn bake_rest_pose_edit(tree: &PartTree, pose: &Pose, mapping: Option<&Mappin
 
 fn recorded(tree: &PartTree, pose: &Pose, mapping: Option<&Mapping>, op: &'static str) -> Result<Edit, Error> {
     let resolved = kata_kernel::resolve(pose, Some(mapping.unwrap_or(&tree.mapping))).map_err(input)?;
-    let turned = kata_kernel::pose(tree, &resolved, None).map_err(input)?;
+    let turned = kata_kernel::pose(tree, &resolved, None)?;
     let params = serde_json::json!({"pose":resolved});
     let after = if op == motion::BAKE {
-        let mut baked = kata_kernel::bake(&turned);
+        let mut baked = kata_kernel::bake(&turned)?;
         motion::install(tree, &mut baked, op, params, Some(&turned))?;
         baked
     } else {
@@ -168,7 +167,7 @@ pub(super) fn run_bake_rest_pose(args: &Args<'_>) -> Result<Out, Error> {
 }
 
 pub(super) fn run_evaluate(args: &Args<'_>) -> Result<Out, Error> {
-    let positions = evaluate(args.character("character")?);
+    let positions = evaluate(args.character("character")?)?;
     Ok(Out::Map(
         positions
             .iter()
@@ -219,7 +218,7 @@ pub fn expression_pose(tree: &PartTree, name: &str, weights: &kata_face::Express
 pub fn posed(tree: &PartTree, pose: Option<&Pose>) -> Result<PartTree, Error> {
     let Some(pose) = pose else { return Ok(tree.clone()) };
     let mut posed = self::pose(tree, pose, None)?;
-    for (key, positions) in evaluate(&posed) {
+    for (key, positions) in evaluate(&posed)? {
         posed.parts.get_mut(&key).expect("evaluated part").positions = positions;
     }
     Ok(posed)

@@ -6,6 +6,7 @@ import pytest
 
 LAYERS = {
     "kata-model": 0,
+    "kata-gpu": 0,
     "kata-lib": 1,
     "kata-kernel": 1,
     "kata-view": 1,

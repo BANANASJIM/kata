@@ -74,11 +74,16 @@ fn transform(
         .collect()
 }
 
-pub fn skinned(mesh: &Mesh, values: &[[f32; 3]], matrices: &[Mat4], w: f32) -> Column<[f32; 3]> {
+pub fn skinned(
+    mesh: &Mesh,
+    values: &[[f32; 3]],
+    matrices: &[Mat4],
+    w: f32,
+) -> Result<Column<[f32; 3]>, kata_gpu::Error> {
     if mesh.joints.is_none() || mesh.weights.is_none() {
-        return values.into();
+        return Ok(values.into());
     }
-    transform(mesh, values, matrices, w, None).expect("GPU skinning")
+    transform(mesh, values, matrices, w, None).map_err(kata_gpu::Error)
 }
 
 pub fn pull(mesh: &Mesh, matrices: &[Mat4], goals: &[[f32; 4]], relative: bool) -> Result<Column<[f32; 3]>, String> {

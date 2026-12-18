@@ -1,0 +1,18 @@
+[package]
+name = "kata-gpu"
+description = "Kata L0: the one Vulkan device every Kata crate computes and renders on"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+pollster.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

@@ -17,33 +17,11 @@ pub struct Context {
 }
 
 fn init() -> Result<Context, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
-    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
-        return Err("Vulkan skinning requires a hardware GPU".into());
-    }
-    let limits = adapter.limits();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits {
-            max_storage_buffers_per_shader_stage: limits.max_storage_buffers_per_shader_stage,
-            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
-            max_buffer_size: limits.max_buffer_size,
-            ..Default::default()
-        },
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
+    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
     Ok(Context {
-        name: adapter.get_info().name,
-        device,
-        queue,
+        name: gpu.adapter.name.clone(),
+        device: gpu.device.clone(),
+        queue: gpu.queue.clone(),
     })
 }
 

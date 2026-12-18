@@ -16,6 +16,7 @@ bytemuck.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true
+kata-gpu.workspace = true
 serde.workspace = true
 kata-kernel.workspace = true
 kata-lib.workspace = true

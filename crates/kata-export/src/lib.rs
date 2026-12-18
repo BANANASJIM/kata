@@ -25,6 +25,8 @@ pub enum Error {
     Input(String),
     #[error(transparent)]
     Gltf(#[from] gltf::Error),
+    #[error("{0}")]
+    Gpu(#[from] kata_gpu::Error),
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -184,7 +186,7 @@ pub fn export(
         ),
     );
     let backward = faces_backward(tree, profile, &humanoid, &mut manifest)?;
-    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest);
+    let tree = &rest(tree, profile, &humanoid, backward, &mut manifest)?;
     for (name, material) in &tree.materials {
         let defaulted = material.defaulted();
         if !defaulted.is_empty() {
@@ -303,9 +305,9 @@ fn rest(
     humanoid: &BTreeMap<String, usize>,
     backward: bool,
     manifest: &mut Manifest,
-) -> PartTree {
+) -> Result<PartTree, kata_gpu::Error> {
     if tree.skeleton.is_none() {
-        return tree.clone();
+        return Ok(tree.clone());
     }
     let rest = &profile.rest;
     let (aims, unmapped): (Vec<&Aim>, Vec<&Aim>) = rest
@@ -322,7 +324,7 @@ fn rest(
             )
         })
         .collect();
-    let rested = rest_to(tree, &targets, rest.tolerance);
+    let rested = rest_to(tree, &targets, rest.tolerance)?;
     let results = &rested.results;
     let turned: Vec<String> = aims
         .iter()
@@ -370,7 +372,7 @@ fn rest(
         entry(manifest, kind, "rest pose", notes.join("; "));
     }
     plane_notes(&rested.tree, profile, humanoid, backward, manifest);
-    rested.tree
+    Ok(rested.tree)
 }
 
 const fn mirrored([x, y, z]: [f32; 3], backward: bool) -> [f32; 3] {

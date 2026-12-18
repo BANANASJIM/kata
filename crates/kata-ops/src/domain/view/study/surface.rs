@@ -17,7 +17,7 @@ struct Surface<'a> {
 
 impl<'a> Surface<'a> {
     fn new(tree: &'a PartTree, role: Role, plan: &'a Plan, region: Option<&Region>) -> Result<Self, Error> {
-        let evaluated = plan.registration[&role].positions(tree);
+        let evaluated = plan.registration[&role].positions(tree)?;
         let mut positions = Vec::new();
         let mut indices = Vec::new();
         let mut source = Vec::new();

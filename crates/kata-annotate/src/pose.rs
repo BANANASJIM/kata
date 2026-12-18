@@ -158,7 +158,11 @@ fn turned(tree: &PartTree, skeleton: &Skeleton, rotation: Quat) -> PartTree {
     }
 }
 
-pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standard) -> (PartTree, Rest) {
+pub fn rest(
+    tree: &PartTree,
+    bones: &BTreeMap<String, String>,
+    standard: &Standard,
+) -> Result<(PartTree, Rest), kata_gpu::Error> {
     let rule = &standard.rest;
     let mut report = Rest {
         name: rule.name.clone(),
@@ -166,7 +170,7 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
     };
     let Some(skeleton) = &tree.skeleton else {
         report.missing = rule.aims.iter().map(|aim| aim.joint.clone()).collect();
-        return (tree.clone(), report);
+        return Ok((tree.clone(), report));
     };
     let at = |name: &str| skeleton.index(bones.get(name)?);
     let mut targets = Vec::new();
@@ -194,7 +198,7 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
         targets.push(([joint, toward], direction));
         aimed_names.push(aim.joint.clone());
     }
-    let rested = rest_to(tree, &targets, rule.tolerance);
+    let rested = rest_to(tree, &targets, rule.tolerance)?;
     for (name, result) in aimed_names.iter().zip(&rested.results) {
         match result {
             Aimed::Turned(degrees) => {
@@ -207,5 +211,5 @@ pub fn rest(tree: &PartTree, bones: &BTreeMap<String, String>, standard: &Standa
     report.done = !targets.is_empty();
     report.carried = rested.carried.iter().map(ToString::to_string).collect();
     report.left = rested.left.iter().map(ToString::to_string).collect();
-    (rested.tree, report)
+    Ok((rested.tree, report))
 }

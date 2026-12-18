@@ -69,7 +69,30 @@ pub const ERRORS: &[(&str, &str)] = &[
         "render",
         "rendering failed: no usable Vulkan adapter, or image encoding",
     ),
+    (
+        "gpu",
+        "the GPU work behind the call could not run: Kata needs a hardware Vulkan GPU; the message says what failed",
+    ),
 ];
+
+impl From<kata_gpu::Error> for Error {
+    fn from(error: kata_gpu::Error) -> Self {
+        Self::Problem(Box::new(Problem {
+            code: "gpu",
+            message: error.0,
+            ..Problem::default()
+        }))
+    }
+}
+
+impl From<kata_kernel::PoseError> for Error {
+    fn from(error: kata_kernel::PoseError) -> Self {
+        match error {
+            kata_kernel::PoseError::Gpu(error) => error.into(),
+            other => Self::Input(other.to_string()),
+        }
+    }
+}
 
 impl Error {
     /// A name that is not there, with the names that are.
@@ -159,6 +182,7 @@ impl From<kata_export::Error> for Error {
         match error {
             kata_export::Error::Input(message) => Self::Input(message),
             kata_export::Error::Gltf(error) => Self::Gltf(error),
+            kata_export::Error::Gpu(error) => error.into(),
         }
     }
 }

@@ -12,6 +12,7 @@ categories.workspace = true
 [dependencies]
 kata-model.workspace = true
 kata-kernel.workspace = true
+kata-gpu.workspace = true
 kata-lib.workspace = true
 glam.workspace = true
 regex.workspace = true

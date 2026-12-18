@@ -41,17 +41,8 @@ fn source() -> String {
 }
 
 fn init() -> Result<Context, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| e.to_string())?;
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).map_err(|e| e.to_string())?;
+    let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
+    let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("cloth VBD"),
         source: wgpu::ShaderSource::Wgsl(source().into()),
@@ -91,7 +82,7 @@ fn init() -> Result<Context, String> {
         device,
         queue,
         kernels,
-        adapter: adapter.get_info(),
+        adapter: gpu.adapter.clone(),
     })
 }
 
@@ -384,9 +375,6 @@ impl Scene<'_> {
             Err(_) if backend == Backend::Auto => return Ok(None),
             Err(e) => return Err(e.clone()),
         };
-        if backend == Backend::Auto && context.adapter.device_type == wgpu::DeviceType::Cpu {
-            return Ok(None);
-        }
         self.record(context, x).map(Some)
     }
 

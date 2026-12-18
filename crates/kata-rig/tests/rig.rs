@@ -73,7 +73,7 @@ fn body(tree: &PartTree) -> &Mesh {
 }
 
 fn rest_unchanged(before: &PartTree, after: &PartTree) -> bool {
-    let (before, after) = (evaluate(before), evaluate(after));
+    let (before, after) = (evaluate(before).expect("GPU"), evaluate(after).expect("GPU"));
     before.iter().all(|(path, points)| {
         points
             .iter()

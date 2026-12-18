@@ -79,7 +79,7 @@ fn bend(degrees: f32) -> Pose {
 fn rest_evaluates_to_bind_positions() {
     let tree = arm();
     assert!(near(
-        &evaluate(&tree)[&path("arm")],
+        &evaluate(&tree).expect("GPU")[&path("arm")],
         &tree.parts[&path("arm")].positions
     ));
 }
@@ -88,7 +88,7 @@ fn rest_evaluates_to_bind_positions() {
 fn turns_about_model_axes_at_the_joint_whatever_its_local_frame() {
     let posed = pose(&arm(), &bend(90.0), None).expect("joints exist");
     let expected = [[0.0, 1.0, 1.0], [0.0, 0.0, 1.0], [0.1, 0.0, 1.0]];
-    assert!(near(&evaluate(&posed)[&path("arm")], &expected));
+    assert!(near(&evaluate(&posed).expect("GPU")[&path("arm")], &expected));
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn morphs_apply_before_skinning() {
     };
     let posed = pose(&arm(), &stretched, None).expect("names exist");
     let expected = [[0.0, 1.0, 1.0], [0.0, -0.5, 1.0], [0.1, -0.5, 1.0]];
-    assert!(near(&evaluate(&posed)[&path("arm")], &expected));
+    assert!(near(&evaluate(&posed).expect("GPU")[&path("arm")], &expected));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn carry_follows_a_joint_rigidly() {
     let posed = pose(&rest, &bend(90.0), None).expect("joints exist");
     let [from, to] = [&rest, &posed].map(|tree| world_matrices(tree.skeleton.as_ref().expect("skeleton"))[1]);
     let carried = carry(&rest.parts[&path("arm")].positions, &from, &to);
-    assert!(near(&carried, &evaluate(&posed)[&path("arm")]));
+    assert!(near(&carried, &evaluate(&posed).expect("GPU")[&path("arm")]));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn bones_and_expressions_resolve_through_the_mapping() {
         ..bend(90.0)
     };
     let [a, b] = [pose(&arm(), &named, Some(&mapping)), pose(&arm(), &by_joint, None)]
-        .map(|posed| evaluate(&posed.expect("resolves"))[&path("arm")].clone());
+        .map(|posed| evaluate(&posed.expect("resolves")).expect("GPU")[&path("arm")].clone());
     assert_eq!(a, b);
     assert_eq!(
         pose(&arm(), &named, None).expect_err("no mapping"),
@@ -207,9 +207,9 @@ fn bake_makes_the_posed_state_the_rest_and_carries_morphs_along() {
         ..bend(90.0)
     };
     let posed = pose(&arm(), &half, None).expect("names exist");
-    let baked = bake(&posed);
-    let at_rest = evaluate(&baked)[&path("arm")].clone();
-    assert!(near(&at_rest, &evaluate(&posed)[&path("arm")]));
+    let baked = bake(&posed).expect("GPU");
+    let at_rest = evaluate(&baked).expect("GPU")[&path("arm")].clone();
+    assert!(near(&at_rest, &evaluate(&posed).expect("GPU")[&path("arm")]));
     assert!(near(&at_rest, &baked.parts[&path("arm")].positions));
     let further = Pose {
         morphs: vec![stretch(0.5)],
@@ -220,8 +220,8 @@ fn bake_makes_the_posed_state_the_rest_and_carries_morphs_along() {
         ..bend(90.0)
     };
     assert!(near(
-        &evaluate(&pose(&baked, &further, None).expect("names exist"))[&path("arm")],
-        &evaluate(&pose(&arm(), &full, None).expect("names exist"))[&path("arm")]
+        &evaluate(&pose(&baked, &further, None).expect("names exist")).expect("GPU")[&path("arm")],
+        &evaluate(&pose(&arm(), &full, None).expect("names exist")).expect("GPU")[&path("arm")]
     ));
 }
 
@@ -242,7 +242,7 @@ fn aim_turns_a_joint_until_its_child_lies_along_a_direction() {
 #[test]
 fn baked_inverse_binds_keep_an_exact_affine_last_row() {
     let posed = pose(&arm(), &bend(37.0), None).expect("joints exist");
-    let skeleton = bake(&posed).skeleton.expect("skeleton");
+    let skeleton = bake(&posed).expect("GPU").skeleton.expect("skeleton");
     let last = [0.0_f32, 0.0, 0.0, 1.0].map(f32::to_bits);
     assert!(
         skeleton
@@ -283,6 +283,6 @@ fn normals_follow_the_inverse_transpose_of_a_stretched_joint() {
         skeleton: Some(skeleton),
         ..PartTree::default()
     };
-    let [x, y, _] = evaluate_normals(&tree)[&path("plane")][0];
+    let [x, y, _] = evaluate_normals(&tree).expect("GPU")[&path("plane")][0];
     assert!((y / x - 2.0).abs() < 1e-5, "{x} {y}");
 }

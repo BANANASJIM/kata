@@ -100,7 +100,7 @@ fn skins_merge_into_one_skeleton_keeping_each_meshes_binds() {
     // Only the first two slots carry weight. The second skin's joint 0 maps to 2, its padding stays 0.
     assert_eq!(shoe.joints.as_ref().expect("joints")[0], [2, 3, 0, 0]);
     assert_eq!(shoe.weights.as_ref().expect("weights")[0], [0.5, 0.5, 0.0, 0.0]);
-    let rest = kata_ops::evaluate(&tree);
+    let rest = kata_ops::evaluate(&tree).expect("GPU");
     for (path, part) in &tree.parts {
         let moved = rest[path]
             .iter()
