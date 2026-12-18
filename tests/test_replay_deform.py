@@ -113,10 +113,10 @@ def test_a_deform_of_an_earlier_version_keeps_its_result_and_says_why(tmp_path: 
     moved = kata.deform(sheet(), lift(0.002)).value
     file = tmp_path / "old.glb"
     moved.save(file)
-    file.write_bytes(file.read_bytes().replace(b'"version":3', b'"version":2'))
+    file.write_bytes(file.read_bytes().replace(b'"version":4', b'"version":3'))
     old = kata.load(file)[0]
     row = kata.recipe(old, "sheet")["steps"][1]
-    assert row["op"] == "deform@2"
+    assert row["op"] == "deform@3"
     assert not row["replayable"]
     assert "An earlier version of this op recorded it" in row["blocked"]
     assert "cannot be revised at or before this step" in row["blocked"]

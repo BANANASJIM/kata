@@ -345,7 +345,7 @@ def test_two_sculpts_separated_by_an_edit_elsewhere(tmp_path: Path) -> None:
     expected = kata.sculpt(fresh, "tip", "out", {"grab": [0, 0, 0.003]}, {})
     loaded = reopen(second.value, tmp_path)
     steps = kata.recipe(loaded, "tip")["steps"]
-    assert [s["replayable"] for s in steps if s["op"] == "sculpt@1"] == [True, True]
+    assert [s["replayable"] for s in steps if s["op"] == "sculpt@2"] == [True, True]
     same(kata.sculpt(loaded, "tip", "lift", scale=0.5).value, expected.value)
 
 

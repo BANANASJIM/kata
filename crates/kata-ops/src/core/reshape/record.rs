@@ -12,7 +12,8 @@ use crate::recipe::{DEFORM, edit, expression, fields, layer};
 use crate::{Error, input, typed};
 
 pub const REPLAY: Replay = Replay {
-    version: 3,
+    // Version 4 moves a soft part's rest shape with the surface.
+    version: 4,
     revised: Some(super::group::revised),
     ..Replay::new(DEFORM, run).reads(reads).reshapes_rest()
 };

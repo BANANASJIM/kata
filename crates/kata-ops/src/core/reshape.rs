@@ -182,7 +182,7 @@ fn apply(
         .map(|arrays| displace_parts(&mut edited, arrays, request.transport.unwrap_or_default()))
         .transpose()?;
     detach_sculpts(base, &mut edited, request, &field);
-    crate::core::rest::carry_tree(base, &mut edited);
+    let turned = crate::core::rest::carry_tree(base, &mut edited);
     if let Some((stacks, replayed)) = &mut detail {
         let order = replay::timeline::next(base);
         if !group::stamp(base, &mut edited, request, set, order)? {
@@ -246,6 +246,7 @@ fn apply(
         .with("unreachable", info.unreachable)
         .with("joint_skin_mismatch", info.joint_skin_mismatch)
         .with("hints", hints);
+    crate::core::rest::turned(&mut receipt, turned);
     if let Some(transport) = transport {
         receipt = receipt.with("transport", transport);
     }

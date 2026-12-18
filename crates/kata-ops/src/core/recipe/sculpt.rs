@@ -109,16 +109,22 @@ pub fn read(mesh: &Mesh) -> Result<Vec<Layer>, Error> {
     Ok(all)
 }
 
+/// A sculpt stack this version can run again. Older stacks keep their output like any other step.
+#[must_use]
+pub fn current(step: &Step) -> bool {
+    step.op == super::SCULPT && step.version == super::SCULPT_VERSION
+}
+
 /// Where the detail steps at the top of a part begin: a sculpt stack and the edit layers over it.
 fn details(mesh: &Mesh) -> usize {
     let steps = &mesh.recipe;
     let top = steps
         .iter()
-        .rposition(|step| !matches!(step.op.as_str(), super::SCULPT | super::edit::EDIT))
+        .rposition(|step| !current(step) && step.op != super::edit::EDIT)
         .map_or(0, |below| below + 1);
     steps[top..]
         .iter()
-        .rposition(|step| step.op == super::SCULPT)
+        .rposition(|step| current(step))
         .map_or(steps.len(), |first| top + first)
 }
 
@@ -180,11 +186,17 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
         Value::Null
     };
     let mut mesh = work.parts.remove(path).expect("existing part");
-    // Move the rest shape here so the stack's undo rows restore it as well.
-    kata_anatomy::objects::reshape_rest(original, &mut mesh);
+    // Finish the rows here, rest shape and frozen points included, so the undo rows match what is written.
+    let mut notes = json!({"transport": transport});
+    if kata_anatomy::objects::reshape_rest(original, &mut mesh) {
+        notes["rest_turned_from_pose"] = json!(true);
+    }
+    if let Some(output) = step.output.as_ref().filter(|_| !step.freeze.is_off()) {
+        notes["frozen"] = super::replay::generator_hold(&mut mesh, output, step)?;
+    }
     let params = json!({"layers": stack, "rest": rest(original, &mesh)});
     Ok(Ran {
-        notes: json!({"transport": transport}),
+        notes,
         params: Some(params),
         mesh,
     })
@@ -223,7 +235,7 @@ pub(crate) fn replay_edit(
     report: &mut Replayed,
     reshaped: bool,
 ) -> Result<Value, Error> {
-    let transport = replay(edited, stacks, reshaped)?;
+    let transport = replay(edited, stacks, reshaped, report)?;
     // Bound layers are already refreshed. Include their writes among the roots
     // so downstream replay does not rebuild the layers a second time.
     let changed = edited
@@ -249,7 +261,7 @@ pub(crate) fn replay_edit(
 }
 
 /// Puts each part's detail steps back on, drivers before the layers bound to them.
-fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool) -> Result<Value, Error> {
+fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool, outer: &mut Replayed) -> Result<Value, Error> {
     let mut by_depth = BTreeMap::new();
     for path in stacks.keys() {
         by_depth
@@ -273,9 +285,12 @@ fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool) -> Result<Value,
                 }
             }
             *tree = super::replay::extend(std::mem::take(tree), path, &stack, &mut report)?;
-            for notes in report.notes.values() {
+            for (name, notes) in &report.notes {
                 if !notes["transport"].is_null() {
                     transport[path.as_str()] = notes["transport"].clone();
+                }
+                if notes.get("rest_turned_from_pose").is_some() {
+                    outer.notes.entry(name.clone()).or_insert_with(|| json!({}))["rest_turned_from_pose"] = json!(true);
                 }
             }
         }

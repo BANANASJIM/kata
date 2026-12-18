@@ -63,7 +63,10 @@ fn put(steps: &mut Vec<Arc<Step>>, at: Option<usize>, stack: &[Layer]) {
             steps.remove(at);
         }
         Some(at) => Arc::make_mut(&mut steps[at]).params = params,
-        None => steps.push(Arc::new(Step::new(crate::recipe::SCULPT, params))),
+        None => steps.push(Arc::new(Step {
+            version: crate::recipe::SCULPT_VERSION,
+            ..Step::new(crate::recipe::SCULPT, params)
+        })),
     }
 }
 
@@ -92,6 +95,19 @@ fn input_for_layer(
 pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result<Edit, Error> {
     let mesh = part(tree, path)?;
     let key = parse(path)?;
+    if let Some(old) = mesh.recipe.iter().find(|s| {
+        s.op == crate::recipe::SCULPT
+            && !crate::recipe::sculpt::current(s)
+            && s.params["layers"]
+                .as_array()
+                .is_some_and(|ls| ls.iter().any(|l| l["name"] == name))
+    }) {
+        return Err(input(format!(
+            "{path}: layer {name} belongs to a sculpt stack recorded by version {} and kept as output. \
+             It cannot be revised. Add a layer under another name",
+            old.version
+        )));
+    }
     let mut replayed = Replayed::default();
     let (earlier, stages) = input_for_layer(tree, mesh, name, &mut replayed)?;
     let new_stack = !bound(mesh)
@@ -105,7 +121,7 @@ pub fn sculpt(tree: &PartTree, path: &str, name: &str, change: Change) -> Result
         peel(&earlier, &mut replayed, |p| all || p == &key)?
     };
     let steps = stacks.entry(key.clone()).or_default();
-    let at = steps.iter().rposition(|step| step.op == crate::recipe::SCULPT);
+    let at = steps.iter().rposition(|step| crate::recipe::sculpt::current(step));
     let mut stack = at.map_or_else(|| Ok(Vec::new()), |at| read_step(&steps[at], mesh))?;
     let slot = stack.iter().position(|l| l.name == name);
     let previous = slot.map(|i| &stack[i]);
@@ -211,12 +227,14 @@ fn run_sculpt(args: &crate::Args<'_>) -> Result<crate::Out, Error> {
 pub const DOMAIN: crate::Domain = crate::Domain {
     name: "sculpt",
     summary: "named detail layers over soft selections",
-    replays: &[
-        crate::recipe::replay::Replay::new(crate::recipe::SCULPT, crate::recipe::sculpt::run)
-            .takes(&["layers"])
-            .reshapes_rest()
-            .undo(crate::recipe::sculpt::undo),
-    ],
+    replays: &[crate::recipe::replay::Replay {
+        version: crate::recipe::SCULPT_VERSION,
+        ..crate::recipe::replay::Replay::new(crate::recipe::SCULPT, crate::recipe::sculpt::run)
+    }
+    .takes(&["layers"])
+    .handles_freeze()
+    .reshapes_rest()
+    .undo(crate::recipe::sculpt::undo)],
     ops: &[
         crate::Op::new(SELECT, run_select),
         crate::Op::new(LAYERS, run_layers),

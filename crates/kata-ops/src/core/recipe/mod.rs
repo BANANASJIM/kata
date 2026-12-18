@@ -25,6 +25,8 @@ use crate::{Error, insert_part, part};
 pub const JOINT_POSE: &str = "joint_pose";
 pub const DEFORM: &str = "deform";
 pub const SCULPT: &str = "sculpt";
+/// Version 2 moves a soft part's rest shape with its layers.
+pub const SCULPT_VERSION: u32 = 2;
 pub const LAYER_BIND: &str = "layer_bind";
 pub const EXPRESSION_BIND: &str = "expression_bind";
 pub const SHEETS: &str = "sheets";
