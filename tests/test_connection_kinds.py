@@ -669,3 +669,49 @@ def test_a_slide_is_compared_after_the_meets_of_its_step(policy: str, primary: s
         return kata.deform(c, field(["base"], move=[0, 0, 0.01]))
 
     check_row(make(slide=True), make(slide=False), "A", [0, 1])
+
+
+def floor_and_wall(top: float) -> kata.Part:
+    # A floor at z = 0 up to x = 40 mm, then a wall rising to (top, 60) mm.
+    corners = np.array([[x, y, z] for x, z in [(0, 0), (40, 0), (top, 60)] for y in [-50, 50]], float) * 0.001
+    return kata.Part(corners, [[0, 2, 3], [0, 3, 1], [2, 4, 5], [2, 5, 3]])
+
+
+def onto_wall(top: float, travel: float, *, slide: bool, nudge: float = 0.0) -> kata.Edit:
+    tip = kata.Part(np.array([[20, -3, 3], [22, 0, 3], [20, 3, 3]], float) * 0.001, [[0, 1, 2]])
+    c = kata.Character().with_part("base", floor_and_wall(top)).with_part("end", tip)
+    if nudge:
+        c = kata.deform(c, displacements={"end": np.array([[0, 0, nudge], [0, 0, 0], [0, 0, 0]])}).value
+    if slide:
+        c = link(c, "joint", 0, "base", "slide")
+    c = kata.set_follow(c, ["end"], "soft").value
+    return kata.deform(c, displacements={"base": [[-travel, 0, 0]] * 6})
+
+
+@pytest.mark.parametrize("top", [40.0, 46.0, 60.0, 100.0])
+@pytest.mark.parametrize("travel", [0.03, 0.035])
+def test_a_slide_onto_a_wall_is_measured_along_the_wall(top: float, travel: float) -> None:
+    actual, free = onto_wall(top, travel, slide=True), onto_wall(top, travel, slide=False)
+    along = np.array([top - 40, 0, 60]) / np.hypot(top - 40, 60)
+    normal = np.array([-along[2], 0, along[0]])
+    gap = abs((free.part("end").positions[0] - actual.part("end").positions[0]) @ normal)
+    [row] = actual.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    np.testing.assert_allclose(row["normals"][0], normal, atol=1e-6)
+    np.testing.assert_allclose(row["max_m"], gap, atol=1e-6)
+
+
+@pytest.mark.parametrize(("dx", "dz", "named"), [(0.0, 0.004, False), (0.004, 0.0, True), (0.0, 0.0068, False)])
+def test_on_a_wall_only_a_change_across_the_wall_names_a_step(dx: float, dz: float, *, named: bool) -> None:
+    def make(*, slide: bool) -> kata.Edit:
+        edit = onto_wall(40.0, 0.03, slide=slide, nudge=0.0002)
+        step = next(s["step"] for s in kata.recipe(edit.value, "end")["steps"] if s["step"].startswith("deform"))
+        change = {"displacements": {"end": [[dx, 0, 0.0002 + dz], [0, 0, 0], [0, 0, 0]]}}
+        return kata.revise(edit.value, "end", step, change)
+
+    actual, free = make(slide=True), make(slide=False)
+    gap = abs(free.part("end").positions[0, 0] - actual.part("end").positions[0, 0])
+    notes = actual.receipt["replay"]["notes"]
+    [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
+    np.testing.assert_allclose(row["normals"][0], [-1, 0, 0], atol=1e-6)
+    np.testing.assert_allclose(row["max_m"], gap, atol=1e-6)
+    assert ("earlier_steps" in row) == named

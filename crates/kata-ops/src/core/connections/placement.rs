@@ -82,6 +82,8 @@ fn held(
 ) -> Result<(), Error> {
     let mesh = &tree.parts[path];
     let i = mesh.recipe.len();
+    // Where each sliding point landed in this placement, for this measure only.
+    let own = ran.notes.as_object_mut().and_then(|n| n.remove("slide_landings"));
     if mesh.recipe.iter().any(|s| is_link(s) && !replay::passes(s)) {
         return Ok(());
     }
@@ -106,6 +108,16 @@ fn held(
     let slides = follow::used_slides(mesh, saved.slide_connections())?;
     let lookup = edit::rows_by_id(mesh);
     let resolve = |s: &str| super::support(tree, path, s);
+    let landings = if step.op == COVER {
+        report
+            .notes
+            .get_mut(&format!("{path}:{}", link.name(at)))
+            .and_then(|n| n.as_object_mut())
+            .and_then(|n| n.remove("slide_landings"))
+    } else {
+        own
+    }
+    .unwrap_or_else(|| json!({}));
     let mut rows = Vec::new();
     for id in slides {
         let mut twin = link.clone();
@@ -119,7 +131,7 @@ fn held(
         let this = if step.op == COVER { step } else { twin.as_ref() };
         let unslid = place_link(view, path, this, rule, &steps, &mut scratch)?;
         if let Some(row) = saved
-            .held(&id, (mesh, &ran.mesh, &unslid.mesh), &lookup, resolve)
+            .held(&id, (mesh, &ran.mesh, &unslid.mesh), (&lookup, &landings), resolve)
             .map_err(input)?
         {
             rows.push(row);

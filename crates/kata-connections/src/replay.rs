@@ -16,6 +16,9 @@ struct Slid {
     folds: Vec<Value>,
     beyond: Vec<Value>,
     untraced: std::collections::BTreeMap<String, String>,
+    /// Each sliding point's landing in this placement, by ID: face, foot, normal and where it was
+    /// placed, so later measures keep its sheet.
+    landings: serde_json::Map<String, Value>,
 }
 
 /// How far a sliding connection holds its points, along its support's normal, from where the
@@ -43,6 +46,14 @@ impl Cancelled {
 }
 
 impl Slid {
+    fn landed(&mut self, id: u64, landing: &crate::slide::Landing, point: glam::DVec3) {
+        self.landings.insert(
+            id.to_string(),
+            json!({"face": landing.face, "foot": landing.foot.to_array(), "normal": landing.normal.to_array(),
+                "point": point.to_array()}),
+        );
+    }
+
     fn add(&mut self, id: u64, landing: &crate::slide::Landing) {
         if let Some((face, distance)) = landing.rival {
             self.rivals.push(json!({"point_id": id, "face": landing.face,
@@ -407,7 +418,10 @@ impl Connections {
                 let start = end.pairs[k].0.as_vec3() + self.baseline(id);
                 let moved = place(end, k);
                 match surfaces.settle(resolve(&end.support)?, sample, start, moved) {
-                    Ok(landing) => report.add(id, &landing),
+                    Ok(landing) => {
+                        report.add(id, &landing);
+                        report.landed(id, &landing, moved);
+                    }
                     Err(reason) => {
                         report.untraced.insert(end.support.clone(), reason);
                     }
@@ -445,7 +459,7 @@ impl Connections {
         &self,
         id: &str,
         (source, actual, unslid): (&Mesh, &Mesh, &Mesh),
-        lookup: &Rows,
+        (lookup, landings): (&Rows, &Value),
         resolve: impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<Option<Value>, String> {
         let Some(group) = self.groups.iter().find(|g| g.id == id) else {
@@ -460,6 +474,11 @@ impl Connections {
             support: group.support.clone(),
             ..Cancelled::default()
         };
+        let vector = |v: &Value| {
+            serde_json::from_value::<[f64; 3]>(v.clone())
+                .ok()
+                .map(glam::DVec3::from)
+        };
         for &point in &group.point_ids {
             let (Some(&a), Some(&b), Some(&r)) = (
                 place.get(&point),
@@ -473,14 +492,34 @@ impl Connections {
             };
             let start = Vec3::from(source.positions[r]) + self.baseline(point);
             let at = Vec3::from(actual.positions[a]).as_dvec3();
-            let Ok(landing) = surfaces.settle(resolve(&group.support)?, sample, start, at) else {
+            // The normal where it landed in this placement; from that face again if a relation of
+            // the step moved it since.
+            let landed = &landings[point.to_string()];
+            let normal = match (
+                landed["face"].as_u64(),
+                vector(&landed["foot"]),
+                vector(&landed["normal"]),
+                vector(&landed["point"]),
+            ) {
+                (_, _, Some(normal), Some(placed)) if placed.distance(at) <= 1e-6 => Some(normal),
+                (Some(face), Some(foot), _, _) => {
+                    let face = u32::try_from(face).map_err(|e| e.to_string())?;
+                    surfaces
+                        .settle_from(resolve(&group.support)?, sample, (start, at), (face, foot))
+                        .ok()
+                        .map(|l| l.normal)
+                }
+                _ => surfaces
+                    .settle(resolve(&group.support)?, sample, start, at)
+                    .ok()
+                    .map(|l| l.normal),
+            };
+            let Some(normal) = normal else {
                 continue;
             };
-            let gap = (Vec3::from(unslid.positions[b]).as_dvec3() - at)
-                .dot(landing.normal)
-                .abs();
+            let gap = (Vec3::from(unslid.positions[b]).as_dvec3() - at).dot(normal).abs();
             if gap > CANCELLED_M {
-                row.hold(point, landing.normal, gap);
+                row.hold(point, normal, gap);
             }
         }
         Ok((row.count > 0).then(|| {
@@ -518,6 +557,7 @@ impl Connections {
             };
             report.add(id, &landing);
             let target = landing.placed + (landing.target - landing.placed) * f64::from(share);
+            report.landed(id, &landing, target);
             motion.add_fixed(id, target.as_vec3() - start)?;
         }
         Ok(report)
@@ -771,7 +811,9 @@ fn report_slides(notes: &mut Value, slid: Slid) {
         folds,
         beyond,
         untraced,
+        landings,
     } = slid;
+    notes["slide_landings"] = Value::Object(landings);
     if let Some(map) = notes.as_object_mut() {
         for key in SLIDE_KEYS {
             map.remove(key);
