@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 
@@ -61,15 +61,16 @@ pub(super) fn context(backend: Backend) -> Result<Context, Error> {
     })
 }
 
-pub(super) static CONTEXTS: Mutex<BTreeMap<Backend, Context>> = Mutex::new(BTreeMap::new());
+pub(super) static CONTEXTS: Mutex<BTreeMap<Backend, Arc<Context>>> = Mutex::new(BTreeMap::new());
 
+/// The lock covers only finding or making the context; renders on other threads run alongside.
 pub(super) fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Result<T, Error>) -> Result<T, Error> {
-    let mut contexts = CONTEXTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let context = match contexts.entry(backend) {
-        Entry::Occupied(entry) => entry.into_mut(),
-        Entry::Vacant(entry) => entry.insert(context(backend)?),
+    let context = {
+        let mut contexts = CONTEXTS.lock().unwrap_or_else(PoisonError::into_inner);
+        match contexts.entry(backend) {
+            Entry::Occupied(entry) => Arc::clone(entry.get()),
+            Entry::Vacant(entry) => Arc::clone(entry.insert(Arc::new(context(backend)?))),
+        }
     };
-    let result = run(context);
-    drop(contexts);
-    result
+    run(&context)
 }
