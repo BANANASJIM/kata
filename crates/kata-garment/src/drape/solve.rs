@@ -33,7 +33,7 @@ pub struct Cloth {
     pub(super) stretch: f32,
     pub(super) shear: f32,
     pub(super) bend: f32,
-    guide: f32,
+    pub(super) guide: f32,
     pub(super) self_gap: Option<f32>,
     pub(super) search: f32,
     contact: f32,

@@ -33,7 +33,7 @@ pub(super) enum Material {
 impl Cut {
     pub(super) fn material(&self, draft: &Draft) -> Result<Fabric, String> {
         let s = &draft.solve;
-        let f = match &self.fabric {
+        let mut f = match &self.fabric {
             Some(Material::Preset(name)) => *draft
                 .fabrics
                 .get(name)
@@ -49,8 +49,16 @@ impl Cut {
                 thickness: 0.,
             },
         };
+        let scale = self.bend_scale.unwrap_or(1.);
+        if scale < 0. || f.bend.into_iter().any(|k| k < 0.) {
+            return Err("bend and bend_scale must be nonnegative".into());
+        }
+        f.bend = f.bend.map(|k| k * scale);
+        if !f.bend.into_iter().all(f32::is_finite) {
+            return Err("bend_scale must be nonnegative and give finite bending stiffness".into());
+        }
         if f.density <= 0.
-            || [f.warp, f.weft, f.shear, f.bend[0], f.bend[1], f.friction, f.thickness]
+            || [f.warp, f.weft, f.shear, f.friction, f.thickness]
                 .iter()
                 .any(|&k| k < 0.)
         {
