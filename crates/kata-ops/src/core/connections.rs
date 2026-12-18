@@ -7,10 +7,11 @@ use crate::recipe::{
 use crate::spec::{CHARACTER, PATH, op, param};
 use crate::{Args, Error, Mode, Out, Receipt, input, parse, part};
 use kata_connections::{Connections, Resolve, Rows};
-use kata_model::{EDIT_TY, Mesh, MorphBind, OpSpec, PartTree, SemanticPath, Step, Ty};
+use kata_model::{EDIT_TY, Mesh, OpSpec, PartTree, SemanticPath, Step, Ty};
 use serde_json::{Value, json};
 
 pub mod cover;
+pub mod expressions;
 mod frozen;
 mod placement;
 pub use placement::{Measurements, measure, origin, run_link};
@@ -74,7 +75,7 @@ pub const EDIT: OpSpec = op(
         ).of(Ty::Object("ConnectionEdit")),
         PREVIEW,
     ],
-    &["{path}/positions", "{path}/normals", "{path}/recipe", "<dependent layers>/*"],
+    &["{path}/positions", "{path}/normals", "{path}/morphs/*", "{path}/recipe", "mapping/expressions", "<dependent layers>/*"],
 )
 .returns(EDIT_TY)
 .errors(&["invalid_input", "unknown_part"])
@@ -251,20 +252,42 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     if !morphs.is_empty() {
         notes["morphs"] = json!(morphs);
     }
-    if !saved.meets().is_empty() {
-        let mut warnings = Vec::new();
-        let (met, report) = meet::apply(&saved, mesh, &mut warnings)?;
-        mesh = met;
-        notes["meets"] = report;
-        if !warnings.is_empty() {
-            notes["warnings"] = json!(warnings);
-        }
-    }
     Ok(Ran {
         mesh,
         notes,
         params: None,
     })
+}
+
+/// Closes the meets of an `edit_connection` step on the part as its supports, covers and
+/// placement have left it, so nothing later in the same placement undoes them.
+pub fn relate(link: &Step, ran: &mut Ran) -> Result<(), Error> {
+    if link.op != EDIT.name {
+        return Ok(());
+    }
+    let Some(saved) = resolved(link)? else {
+        return Ok(());
+    };
+    if saved.meets().is_empty() {
+        return Ok(());
+    }
+    let mut warnings = Vec::new();
+    let (met, report) = meet::apply(&saved, std::mem::take(&mut ran.mesh), &mut warnings)?;
+    ran.mesh = met;
+    if !ran.notes.is_object() {
+        ran.notes = json!({});
+    }
+    ran.notes["meets"] = report;
+    if !warnings.is_empty() {
+        let list = ran
+            .notes
+            .as_object_mut()
+            .expect("notes")
+            .entry("warnings")
+            .or_insert_with(|| json!([]));
+        list.as_array_mut().expect("warnings").extend(warnings);
+    }
+    Ok(())
 }
 
 fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartTree, Receipt), Error> {
@@ -308,13 +331,15 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
     let release = |saved: &mut Connections| {
         (adapter.release)(saved, &step.params, &rest, &current, &rows, &resolve).map_err(input)
     };
-    let meeting = meet::change(&mut saved, change)?;
-    if meeting && step.op != EDIT.name {
+    let own = ["meet", "weight", "morphs", "kind"];
+    if step.op != EDIT.name && own.iter().any(|key| change.get(key).is_some()) {
         return Err(input(format!(
-            "{path}:{} keeps its own binding. Add meets with an edit_connection step on a part without one",
-            step.name(index)
+            "{path}:{} keeps its own binding, which does not take {}. Use them on an edit_connection step",
+            step.name(index),
+            own.join(", ")
         )));
     }
+    let meeting = meet::change(&mut saved, change)?;
     let retain = !meeting && {
         if saved.prepare_rebind(change, &rest, &rows).map_err(input)? {
             release(&mut saved)?;
@@ -356,66 +381,33 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         value.parts.get_mut(path).expect("part").recipe = updated;
         replay::timeline::release(&mut value, &std::collections::BTreeSet::from([path.clone()]), None)?;
     }
-    finish(tree, value, path, index, &report, (&saved, &view, was, meeting))
+    let changed = change.get("meet").and_then(|_| change["id"].as_str());
+    finish(tree, value, path, index, &report, (&saved, was, changed))
 }
 
 /// Refuses a meet that could not apply, binds inherited morphs and writes the receipt.
 fn finish(
     tree: &PartTree,
-    mut value: PartTree,
+    value: PartTree,
     path: &SemanticPath,
     index: usize,
     report: &Replayed,
-    (saved, view, was, meeting): (&Connections, &PartTree, Vec<Value>, bool),
+    (saved, was, meeting): (&Connections, Vec<Value>, Option<&str>),
 ) -> Result<(PartTree, Receipt), Error> {
-    if let Some(notes) = report
-        .notes
-        .get(&format!("{path}:{}", value.parts[path].recipe[index].name(index)))
-    {
-        let lost = meet::lost(notes);
-        if meeting && !lost.is_empty() {
-            return Err(input(lost.join("; ")));
-        }
+    let label = format!("{path}:{}", value.parts[path].recipe[index].name(index));
+    if let Some(lost) = meeting.and_then(|id| meet::lost(report.notes.get(&label)?, id)) {
+        return Err(input(lost));
     }
-    let bound = bind_expressions(&mut value, path, saved, view)?;
     let step = &value.parts[path].recipe[index];
     let meets = step.params.get("meets").cloned().unwrap_or_else(|| json!([]));
     let mut receipt = Receipt::new(EDIT.name, tree, &value)
         .with("meets", meets)
-        .with("expressions", bound)
         .with("step", step.name(index))
         .with("was", was)
         .with("now", &step.params["connections"])
         .with("detached", saved.detached());
     report.annotate(&mut receipt);
     Ok((value, receipt))
-}
-
-/// An inherited morph plays with the expressions that play the support's morph, at the same weight.
-/// Binds the author already set on the driven part stay. Returns the expressions that gained a bind.
-fn bind_expressions(
-    value: &mut PartTree,
-    path: &SemanticPath,
-    saved: &Connections,
-    view: &PartTree,
-) -> Result<Vec<String>, Error> {
-    let mut added = Vec::new();
-    for (owner, morph) in saved.inherited(|s| support(view, path, s)).map_err(input)? {
-        for (expression, binds) in &mut value.mapping.expressions {
-            if binds.iter().any(|b| b.part == *path && b.morph == morph) {
-                continue;
-            }
-            if let Some(b) = binds.iter().find(|b| b.part.as_str() == owner && b.morph == morph) {
-                let bind = MorphBind {
-                    part: path.clone(),
-                    ..b.clone()
-                };
-                binds.push(bind);
-                added.push(expression.clone());
-            }
-        }
-    }
-    Ok(added)
 }
 
 pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {

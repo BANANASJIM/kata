@@ -103,13 +103,14 @@ impl Group {
             .is_some_and(|(m, &id)| m.share(name, id).is_some())
     }
 
-    /// The share of its support's motion that point `id` follows in this channel.
-    fn amount(&self, channel: Channel<'_>, id: u64) -> f32 {
-        let inherited = match channel {
-            Channel::Morph(name) => self.morphs.as_ref().and_then(|m| m.share(name, id)),
-            Channel::Rest => None,
-        };
-        inherited.unwrap_or_else(|| self.weight.as_ref().map_or(1., |w| w.at(id)))
+    /// The share of its support's motion that point `id` follows at rest.
+    fn rest_share(&self, id: u64) -> f32 {
+        self.weight.as_ref().map_or(1., |w| w.at(id))
+    }
+
+    /// The share of the named support morph that point `id` inherits, if it inherits it.
+    fn morph_share(&self, name: &str, id: u64) -> Option<f32> {
+        self.morphs.as_ref().and_then(|m| m.share(name, id))
     }
 
     fn keep(&mut self) {
@@ -138,6 +139,9 @@ pub struct Connections {
     sites: BTreeMap<u64, Site>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     meets: Vec<meet::Meet>,
+    /// The expression binds Kata added for inherited morphs, as (expression, morph). Others are the author's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    generated: Vec<(String, String)>,
 }
 
 impl Site {
@@ -262,21 +266,39 @@ impl Connections {
         &self.meets
     }
 
+    /// Refuses `id` for a new connection, or for a meet when `meet`, if the other kind already uses it.
+    pub(crate) fn name_free(&self, id: &str, meet: bool) -> Result<(), String> {
+        let taken = if meet {
+            self.groups.iter().any(|g| g.id == id && g.state != State::Detached)
+        } else {
+            self.meets.iter().any(|m| m.id == id)
+        };
+        if taken {
+            let other = if meet { "connection" } else { "meet" };
+            return Err(format!("{id} already names a {other}. Give it another id"));
+        }
+        Ok(())
+    }
+
     /// Adds a meet, or replaces the one with its id.
     pub fn set_meet(&mut self, meet: meet::Meet) -> Result<(), String> {
         meet.validate()?;
-        if self
-            .groups
-            .iter()
-            .any(|g| g.id == meet.id && g.state != State::Detached)
-        {
-            return Err(format!("{} names a connection. Give the meet its own id", meet.id));
-        }
+        self.name_free(&meet.id, true)?;
         match self.meets.iter_mut().find(|m| m.id == meet.id) {
             Some(old) => *old = meet,
             None => self.meets.push(meet),
         }
         Ok(())
+    }
+
+    /// The expression binds Kata added for inherited morphs, as (expression, morph).
+    #[must_use]
+    pub fn generated(&self) -> &[(String, String)] {
+        &self.generated
+    }
+
+    pub fn set_generated(&mut self, binds: Vec<(String, String)>) {
+        self.generated = binds;
     }
 
     /// Removes the named meet and reports whether there was one.

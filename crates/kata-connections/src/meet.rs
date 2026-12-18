@@ -2,11 +2,12 @@
 //! to a target between them, recomputed from the lines as they stand rather than from old offsets.
 use crate::{Rows, labels};
 use glam::Vec3;
-use kata_kernel::field::{geodesic, radial_kernel, referenced};
+use kata_kernel::field::{radial_kernel, referenced};
 use kata_model::Mesh;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -54,19 +55,15 @@ struct Line {
     fractions: Vec<f32>,
 }
 
+fn absent(ids: &[u64], used: &[bool], lookup: &Rows) -> Vec<u64> {
+    ids.iter()
+        .copied()
+        .filter(|id| !lookup.get(id).is_some_and(|rows| rows.iter().any(|&r| used[r])))
+        .collect()
+}
+
 impl Line {
     fn new(ids: &[u64], used: &[bool], lookup: &Rows, open: &[Vec3], closed: &[Vec3]) -> Result<Self, Lost> {
-        let missing: Vec<_> = ids
-            .iter()
-            .copied()
-            .filter(|id| !lookup.get(id).is_some_and(|rows| rows.iter().any(|&r| used[r])))
-            .collect();
-        if !missing.is_empty() {
-            return Err(Lost {
-                missing,
-                reason: "line points are no longer on the part".into(),
-            });
-        }
         let rows: Vec<_> = ids
             .iter()
             .map(|id| lookup[id].iter().copied().find(|&r| used[r]).expect("used row"))
@@ -91,7 +88,7 @@ impl Line {
         })
     }
 
-    fn sample(&self, points: &[Vec3], t: f32) -> Vec3 {
+    fn at(&self, points: &[Vec3], t: f32) -> Vec3 {
         let k = self.fractions.partition_point(|&f| f < t).clamp(1, points.len() - 1);
         let (f0, f1) = (self.fractions[k - 1], self.fractions[k]);
         let u = if f1 > f0 {
@@ -123,6 +120,16 @@ impl Meet {
     /// target. The gap direction comes from the rest positions, where the lines are apart.
     pub fn solve(&self, mesh: &Mesh, lookup: &Rows, closed: &[Vec3]) -> Result<Solved, Lost> {
         let used = referenced(mesh);
+        let missing: Vec<u64> = [&self.a, &self.b]
+            .into_iter()
+            .flat_map(|ids| absent(ids, &used, lookup))
+            .collect();
+        if !missing.is_empty() {
+            return Err(Lost {
+                missing,
+                reason: "line points are no longer on the part".into(),
+            });
+        }
         let (twins, _) = labels(&[], mesh, lookup).map_err(|reason| Lost {
             missing: Vec::new(),
             reason,
@@ -130,46 +137,24 @@ impl Meet {
         let open: Vec<Vec3> = mesh.positions.iter().copied().map(Vec3::from).collect();
         let a = Line::new(&self.a, &used, lookup, &open, closed)?;
         let b = Line::new(&self.b, &used, lookup, &open, closed)?;
-        let ids: HashMap<usize, u64> = a
-            .rows
-            .iter()
-            .zip(&self.a)
-            .chain(b.rows.iter().zip(&self.b))
-            .map(|(&r, &id)| (r, id))
-            .collect();
-        let mut moves = HashMap::<usize, (Vec3, f32)>::new();
-        // A point on both lines, such as a shared corner, goes to the meeting point itself.
-        for (line, other, side) in [(&a, &b, -0.5_f32), (&b, &a, 0.5)] {
-            for (k, (&row, &t)) in line.rows.iter().zip(&line.fractions).enumerate() {
-                let (here, there) = (line.closed[k], other.sample(&other.closed, t));
-                let meeting = if side < 0. {
-                    here.lerp(there, self.at)
-                } else {
-                    there.lerp(here, self.at)
-                };
-                let gap = if self.gap_m == 0. || other.rows.contains(&row) {
-                    Vec3::ZERO
-                } else {
-                    let across = (line.open[k] - other.sample(&other.open, t)) * side.signum();
-                    let direction = across.try_normalize().ok_or_else(|| Lost {
-                        missing: vec![ids[&row]],
-                        reason: "the lines touch at rest, so the gap has no direction".into(),
-                    })?;
-                    direction * (side * self.gap_m)
-                };
-                let entry = moves.entry(row).or_default();
-                entry.0 += meeting + gap - here;
-                entry.1 += 1.;
-            }
-        }
-        let curve: Vec<(usize, Vec3)> = moves.into_iter().map(|(r, (sum, n))| (r, sum / n)).collect();
+        let curve = self.moves(&a, &b)?;
         let mut shifts = vec![Vec3::ZERO; mesh.positions.len()];
-        for &(r, shift) in &curve {
+        for (&r, &shift) in &curve {
             shifts[r] = shift;
         }
-        let faded = self.fade(mesh, &twins, &used, &open, &curve, &mut shifts);
+        let faded = self.fade(mesh, &twins, &open, &curve, &mut shifts);
         for row in 0..shifts.len() {
             shifts[row] = shifts[twins[row] as usize];
+        }
+        if let Some(row) = shifts.iter().position(|s| !s.is_finite()) {
+            return Err(Lost {
+                missing: lookup
+                    .iter()
+                    .filter(|(_, r)| r.contains(&row))
+                    .map(|(&id, _)| id)
+                    .collect(),
+                reason: "the meeting point is not finite".into(),
+            });
         }
         let mut peak = 0_f32;
         let mut count = 0;
@@ -179,6 +164,47 @@ impl Meet {
                 peak = peak.max(shift.length());
             }
         }
+        Ok(Solved {
+            notes: json!({"state":"recomputed", "pairs": a.rows.len().max(b.rows.len()),
+                "gap_error_m": self.gap_error(&a, &b, &shifts), "peak_move_m": peak, "moved": count, "faded": faded}),
+            shifts,
+        })
+    }
+
+    // Each point on a line goes to the meeting point at its fraction, less half the gap. A point
+    // on both lines, such as a shared corner, goes to the meeting point itself. Rows stay sorted
+    // so the result does not depend on iteration order.
+    fn moves(&self, a: &Line, b: &Line) -> Result<BTreeMap<usize, Vec3>, Lost> {
+        let mut moves = BTreeMap::<usize, (Vec3, f32)>::new();
+        for (line, other, side) in [(a, b, -0.5_f32), (b, a, 0.5)] {
+            let ids = if side < 0. { &self.a } else { &self.b };
+            for (k, (&row, &t)) in line.rows.iter().zip(&line.fractions).enumerate() {
+                let (here, there) = (line.closed[k], other.at(&other.closed, t));
+                let meeting = if side < 0. {
+                    here.lerp(there, self.at)
+                } else {
+                    there.lerp(here, self.at)
+                };
+                let gap = if self.gap_m == 0. || other.rows.contains(&row) {
+                    Vec3::ZERO
+                } else {
+                    let across = (line.open[k] - other.at(&other.open, t)) * side.signum();
+                    let direction = across.try_normalize().ok_or_else(|| Lost {
+                        missing: vec![ids[k]],
+                        reason: "the lines touch at rest, so the gap has no direction".into(),
+                    })?;
+                    direction * (side * self.gap_m)
+                };
+                let entry = moves.entry(row).or_default();
+                entry.0 += meeting + gap - here;
+                entry.1 += 1.;
+            }
+        }
+        Ok(moves.into_iter().map(|(r, (sum, n))| (r, sum / n)).collect())
+    }
+
+    // Measured at every sample of both lines, against the other line at the same fraction.
+    fn gap_error(&self, a: &Line, b: &Line, shifts: &[Vec3]) -> f32 {
         let after = |line: &Line| -> Vec<Vec3> {
             line.rows
                 .iter()
@@ -186,54 +212,70 @@ impl Meet {
                 .map(|(&r, &p)| p + shifts[r])
                 .collect()
         };
-        let (a_after, b_after) = (after(&a), after(&b));
-        let gap_error = a
-            .fractions
-            .iter()
-            .zip(&a_after)
-            .zip(&a.rows)
-            .filter(|(_, row)| !b.rows.contains(*row))
-            .map(|((&t, &p), _)| (b.sample(&b_after, t).distance(p) - self.gap_m.abs()).abs())
-            .fold(0_f32, f32::max);
-        Ok(Solved {
-            shifts,
-            notes: json!({"state":"recomputed", "pairs": a.rows.len().max(b.rows.len()),
-                "gap_error_m": gap_error, "peak_move_m": peak, "moved": count, "faded": faded}),
-        })
+        let (a_after, b_after) = (after(a), after(b));
+        let miss = |line: &Line, points: &[Vec3], other: &Line, others: &[Vec3]| {
+            line.fractions
+                .iter()
+                .zip(points)
+                .zip(&line.rows)
+                .filter(|(_, row)| !other.rows.contains(*row))
+                .map(|((&t, &p), _)| (other.at(others, t).distance(p) - self.gap_m.abs()).abs())
+                .fold(0_f32, f32::max)
+        };
+        miss(a, &a_after, b, &b_after).max(miss(b, &b_after, a, &a_after))
     }
 
-    // Points near the lines take the inverse-distance blend of the line moves, fading with
-    // surface distance so the lines do not crease the surface.
+    // Each point near the lines takes the move of the line point it is nearest to across the
+    // surface, faded with that distance. Points on other sheets, even coincident ones, are not reached.
     fn fade(
         &self,
         mesh: &Mesh,
         twins: &[u32],
-        used: &[bool],
         open: &[Vec3],
-        curve: &[(usize, Vec3)],
+        curve: &BTreeMap<usize, Vec3>,
         shifts: &mut [Vec3],
     ) -> usize {
         if self.fade_m == 0. {
             return 0;
         }
-        let distance = geodesic::distances(mesh, twins, curve.iter().map(|&(r, _)| (r, 0.)));
-        let on_line: std::collections::HashSet<_> = curve.iter().map(|&(r, _)| twins[r]).collect();
-        let mut faded = 0;
-        for (row, shift) in shifts.iter_mut().enumerate() {
-            let d = distance[twins[row] as usize];
-            if !used[row] || on_line.contains(&twins[row]) || d >= self.fade_m {
+        let mut neighbors = vec![Vec::new(); twins.len()];
+        for face in mesh.indices.iter() {
+            let [p, q, r] = face.map(|v| twins[v as usize] as usize);
+            for (u, v) in [(p, q), (q, r), (r, p)] {
+                neighbors[u].push(v);
+                neighbors[v].push(u);
+            }
+        }
+        let mut nearest: Vec<Option<(f32, usize)>> = vec![None; twins.len()];
+        let mut queue = BinaryHeap::new();
+        for &row in curve.keys() {
+            let v = twins[row] as usize;
+            nearest[v] = Some((0., row));
+            queue.push(Reverse((0_u32, v)));
+        }
+        while let Some(Reverse((bits, v))) = queue.pop() {
+            let (distance, source) = nearest[v].expect("queued");
+            if bits != distance.to_bits() {
                 continue;
             }
-            let (mut sum, mut weight) = (Vec3::ZERO, 0.);
-            for &(r, s) in curve {
-                let w = open[row].distance_squared(open[r]).max(f32::MIN_POSITIVE).powi(-2);
-                sum += s * w;
-                weight += w;
+            for &next in &neighbors[v] {
+                let d = distance + open[v].distance(open[next]);
+                if d < self.fade_m && nearest[next].is_none_or(|(old, _)| d < old) {
+                    nearest[next] = Some((d, source));
+                    queue.push(Reverse((d.to_bits(), next)));
+                }
             }
-            let k = radial_kernel(f64::from(d / self.fade_m).powi(2), true);
+        }
+        let mut faded = 0;
+        for (v, found) in nearest.iter().enumerate() {
+            let Some((distance, source)) = *found else { continue };
+            if curve.contains_key(&v) || twins[v] as usize != v {
+                continue;
+            }
+            let k = radial_kernel(f64::from(distance / self.fade_m).powi(2), true);
             #[allow(clippy::cast_possible_truncation)]
             let k = k as f32;
-            *shift = sum / weight * k;
+            shifts[v] = curve[&source] * k;
             faded += 1;
         }
         faded

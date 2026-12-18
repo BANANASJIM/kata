@@ -196,9 +196,9 @@ pub fn constrain(
         polar_rotation(covariance)
     };
     let delta = |x: DVec3| shift + (rotation - DMat3::IDENTITY) * (x - a);
-    let morphs = std::mem::take(&mut ran.mesh.morphs);
+    let inherited = inherited(source, &ran.mesh);
     ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
-    ran.mesh.morphs = morphs;
+    add_morphs(&mut ran.mesh, inherited);
     let mut readings: crate::receipt::Readings = if let Some(value) = ran.notes.get("readings") {
         typed("binding readings", value)?
     } else {
@@ -243,4 +243,42 @@ pub fn constrain(
     ran.notes["readings"] = json!(readings);
     ran.notes["miss_m"] = errors;
     Ok(())
+}
+
+type Deltas = Vec<(String, Vec<glam::Vec3>)>;
+
+// What the follow added to each morph beyond the morph the part brought in. The rigid motion
+// turns the brought-in morphs itself; the added part was already computed on the moved supports.
+fn inherited(source: &Mesh, followed: &Mesh) -> Deltas {
+    followed
+        .morphs
+        .iter()
+        .map(|(name, morph)| {
+            let brought = source.morphs.iter().find(|(n, _)| n == name);
+            let deltas = morph
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| glam::Vec3::from(d) - brought.map_or(glam::Vec3::ZERO, |(_, b)| b.positions[i].into()))
+                .collect();
+            (name.clone(), deltas)
+        })
+        .filter(|(_, deltas): &(String, Vec<glam::Vec3>)| deltas.iter().any(|d| *d != glam::Vec3::ZERO))
+        .collect()
+}
+
+fn add_morphs(mesh: &mut Mesh, extra: Deltas) {
+    for (name, deltas) in extra {
+        let k = mesh.morphs.iter().position(|(n, _)| *n == name);
+        let total = deltas
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (*d + k.map_or(glam::Vec3::ZERO, |k| mesh.morphs[k].1.positions[i].into())).to_array())
+            .collect();
+        let morph = kata_kernel::field::morph_target(mesh, total);
+        match k {
+            Some(k) => mesh.morphs[k].1 = morph,
+            None => mesh.morphs.push((name, morph)),
+        }
+    }
 }

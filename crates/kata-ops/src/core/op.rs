@@ -357,7 +357,13 @@ pub enum Out {
 
 impl Out {
     #[must_use]
-    pub fn edit(edit: Edit) -> Self {
+    pub fn edit(mut edit: Edit) -> Self {
+        let added = crate::core::connections::expressions::reconcile(&mut edit.value);
+        if !added.is_empty() {
+            edit.receipt
+                .extras
+                .insert("expressions".into(), serde_json::json!(added));
+        }
         Self::Edit(Box::new(edit))
     }
 

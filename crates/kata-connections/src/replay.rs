@@ -49,7 +49,7 @@ impl Connections {
                     (Capture::Pin(_), Pose::Pin(p)) => point + Vec3::from(p.delta).as_dvec3(),
                     _ => return Err(format!("wrong pose for {id}")),
                 };
-                let share = f64::from(g.amount(Channel::Rest, id));
+                let share = f64::from(g.rest_share(id));
                 pairs.push((start, start.lerp(goal, share)));
             }
             result.push(End {
@@ -151,7 +151,11 @@ impl Connections {
             })
         };
         let mut motion = Motion::new(rest.as_ref().unwrap_or(mesh), lookup, fixed)?;
-        let mut poses = self.poses(resolve, channel)?;
+        let mut poses = self.poses(&resolve, Channel::Rest)?;
+        let mut morphed = match channel {
+            Channel::Morph(_) => self.poses(&resolve, channel)?,
+            Channel::Rest => HashMap::new(),
+        };
         let mut supports = HashMap::<u64, &Group>::new();
         let mut patches = Vec::new();
         let mut bound = 0;
@@ -191,11 +195,34 @@ impl Connections {
                 let (Capture::Sample(sample), Pose::Triangle(now)) = (&self.sites[&id].capture, pose) else {
                     return Err(format!("expected a triangle at driven point {id}"));
                 };
-                let share = connection.map_or(1., |g| g.amount(channel, id));
-                motion.add_sample(id, sample, now, (active, share), shared)?;
+                let corners = Self::corners(id, sample, now, connection.copied(), channel, morphed.remove(&id));
+                motion.add_sample(id, sample, corners, active, shared)?;
             }
         }
         motion.finish(mesh, json!({"bound":bound, "fixed":fixed,"patches":patches}), contour)
+    }
+
+    // The static motion at its rest share, plus, in a morph channel, how far the morph moves the
+    // triangle from its current static place, at the morph's own share.
+    fn corners(
+        id: u64,
+        sample: &crate::anchors::Sample,
+        now: [[f32; 3]; 3],
+        connection: Option<&Group>,
+        channel: Channel<'_>,
+        morphed: Option<Pose>,
+    ) -> [(Vec3, Vec3); 3] {
+        let rest = connection.map_or(1., |g| g.rest_share(id));
+        let mut corners = sample.shifts(now).map(|(p, d)| (p, d * rest));
+        if let (Channel::Morph(name), Some(g), Some(Pose::Triangle(moved))) = (channel, connection, morphed)
+            && let Some(share) = g.morph_share(name, id)
+        {
+            let extra = sample.shifts(moved);
+            for (c, (static_, morph)) in corners.iter_mut().zip(sample.shifts(now).iter().zip(extra)) {
+                c.1 += (morph.1 - static_.1) * share;
+            }
+        }
+        corners
     }
 
     pub fn release<'a>(

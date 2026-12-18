@@ -221,6 +221,7 @@ impl Connections {
         if split.trim().is_empty() || self.groups.iter().any(|g| g.id == split && g.state != State::Detached) {
             return Err("give the split a new, nonempty connection id".into());
         }
+        self.name_free(&split, false)?;
         let i = self.group(id)?;
         let group = &mut self.groups[i];
         let selected = selection(&point_ids)?;
@@ -322,6 +323,7 @@ impl Connections {
         if target.id.trim().is_empty() {
             return Err("give a nonempty connection id".into());
         }
+        self.name_free(&target.id, false)?;
         let index = self.groups.iter().position(|g| g.id == target.id);
         let point_ids = target
             .point_ids
@@ -406,21 +408,26 @@ impl Connections {
         }
         let source = if explicit { Source::Explicit } else { Source::Nearest };
         let mut group = Group::new(target.id, patch.support, patch.point_ids, source);
+        let shares = Shares {
+            weight: target.weight,
+            morphs: target.morphs,
+            ..Shares::default()
+        };
+        self.carry(index, &mut group, shares)?;
+        self.replace(index, group, &selected);
+        Ok(())
+    }
+
+    /// A rebind of the same points, in any order, keeps how the connection followed unless the change says otherwise.
+    fn carry(&self, index: Option<usize>, group: &mut Group, shares: Shares) -> Result<(), String> {
         if let Some(old) = index
             .map(|i| &self.groups[i])
-            .filter(|g| g.point_ids == group.point_ids)
+            .filter(|g| same_points(&g.point_ids, &group.point_ids))
         {
             group.weight.clone_from(&old.weight);
             group.morphs.clone_from(&old.morphs);
         }
-        Shares {
-            weight: target.weight,
-            morphs: target.morphs,
-            ..Shares::default()
-        }
-        .apply(&mut group)?;
-        self.replace(index, group, &selected);
-        Ok(())
+        shares.apply(group)
     }
 
     fn replace(&mut self, index: Option<usize>, group: Group, selected: &HashSet<u64>) {
@@ -436,4 +443,9 @@ impl Connections {
         }
         self.groups.retain(|g| !g.point_ids.is_empty());
     }
+}
+
+fn same_points(a: &[u64], b: &[u64]) -> bool {
+    let set: HashSet<_> = a.iter().collect();
+    a.len() == b.len() && b.iter().all(|id| set.contains(id))
 }

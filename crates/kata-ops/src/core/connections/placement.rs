@@ -79,6 +79,7 @@ pub fn run_link(
         if !report.notes.contains_key(&format!("{path}:{}", step.name(i))) {
             let mut captured = (rule.run)(tree, path, step)?;
             captured.mesh = mesh.clone();
+            super::relate(step, &mut captured)?;
             return Ok(captured);
         }
         return Ok(Ran::from(mesh.clone()));
@@ -91,6 +92,7 @@ pub fn run_link(
     else {
         let mut ran = solve(rule)(tree, path, step)?;
         follow::constrain(tree, path, step, rule, &mut ran, None)?;
+        super::relate(step, &mut ran)?;
         return Ok(ran);
     };
     let peer_rule = replay::available(peer).ok_or_else(|| input("unavailable attachment"))?;
@@ -144,6 +146,7 @@ pub fn run_link(
             )));
         }
     }
+    super::relate(link, &mut attachment)?;
     let (own, other) = if step.op == COVER {
         (covered.notes, attachment.notes)
     } else {

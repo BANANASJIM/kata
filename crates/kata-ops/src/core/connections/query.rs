@@ -136,8 +136,18 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
                 row["kind"] = json!("meet");
                 row
             })
+            .filter(|row| {
+                selection.as_ref().is_none_or(|ids| {
+                    ["a", "b"]
+                        .iter()
+                        .flat_map(|k| row[k].as_array().into_iter().flatten())
+                        .any(|id| id.as_u64().is_some_and(|id| ids.contains(&id)))
+                })
+            })
             .collect();
-        result["relations"] = json!(rows);
+        if !rows.is_empty() {
+            result["relations"] = json!(rows);
+        }
     }
     if let Some(mut ids) = selection {
         let captured = connections

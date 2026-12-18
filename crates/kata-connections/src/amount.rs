@@ -3,12 +3,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// One share for every point, or one per stable point ID.
+/// One share for every point, or one per stable point ID as (ID, share) pairs sorted by ID.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Amount {
     One(f32),
-    Each(BTreeMap<u64, f32>),
+    Each(Vec<(u64, f32)>),
 }
 
 /// The support morphs a connection rebuilds on the driven part.
@@ -46,11 +46,12 @@ impl Amount {
             .as_array()
             .filter(|list| list.len() == ids.len())
             .ok_or("give one follow amount, or a list with one amount per point ID")?;
-        let each = ids
+        let mut each = ids
             .iter()
             .zip(list)
             .map(|(&id, w)| Ok((id, share(w.as_f64().ok_or("follow amounts are numbers")?)?)))
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<Vec<_>, String>>()?;
+        each.sort_unstable_by_key(|&(id, _)| id);
         Ok(Self::Each(each))
     }
 
@@ -58,13 +59,13 @@ impl Amount {
     pub fn at(&self, id: u64) -> f32 {
         match self {
             Self::One(w) => *w,
-            Self::Each(each) => each[&id],
+            Self::Each(each) => each[each.binary_search_by_key(&id, |&(i, _)| i).expect("a share per point")].1,
         }
     }
 
     pub(crate) fn keep(&mut self, ids: &[u64]) {
         if let Self::Each(each) = self {
-            each.retain(|id, _| ids.contains(id));
+            each.retain(|(id, _)| ids.contains(id));
         }
     }
 }

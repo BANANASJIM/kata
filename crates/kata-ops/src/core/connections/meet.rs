@@ -88,19 +88,12 @@ pub fn change(saved: &mut Connections, change: &Value) -> Result<bool, Error> {
     Ok(change["detach"] == true && fields == 2 && saved.remove_meet(id))
 }
 
-/// Meets whose lines were lost when the step ran, from its notes.
-pub fn lost(notes: &Value) -> Vec<String> {
-    notes["meets"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(_, n)| n["state"] == "needs_rebind")
-        .map(|(id, n)| {
-            format!(
-                "meet {id}: {} {}",
-                n["reason"].as_str().unwrap_or_default(),
-                n["missing"]
-            )
-        })
-        .collect()
+/// Why the named meet could not apply when the step ran, from its notes.
+pub fn lost(notes: &Value, id: &str) -> Option<String> {
+    let n = notes["meets"].get(id).filter(|n| n["state"] == "needs_rebind")?;
+    Some(format!(
+        "meet {id}: {} {}",
+        n["reason"].as_str().unwrap_or_default(),
+        n["missing"]
+    ))
 }
