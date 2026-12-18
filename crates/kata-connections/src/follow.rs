@@ -143,7 +143,7 @@ impl<'a> Motion<'a> {
         let keys = support.point_keys();
         let mut shared = HashMap::<u32, Vec<usize>>::new();
         for (&id, sample) in link.patch.point_ids.iter().zip(&link.samples) {
-            self.add_sample(id, sample, sample.position(support, &keys)?, true, &mut shared)?;
+            self.add_sample(id, sample, sample.position(support, &keys)?, (true, 1.), &mut shared)?;
         }
         Ok(())
     }
@@ -153,7 +153,7 @@ impl<'a> Motion<'a> {
         id: u64,
         sample: &Sample,
         position: [[f32; 3]; 3],
-        active: bool,
+        (active, share): (bool, f32),
         shared: &mut HashMap<u32, Vec<usize>>,
     ) -> Result<(), String> {
         let missing = || format!("missing or unused attached point ID {id}");
@@ -162,7 +162,7 @@ impl<'a> Motion<'a> {
         if self.pinned[i].is_some() {
             return Err(format!("repeated or overlapping point ID {id}"));
         }
-        let corners = sample.shifts(position);
+        let corners = sample.shifts(position).map(|(p, d)| (p, d * share));
         let (motion, gradient) = sample.pin(&corners, self.mesh.positions[i].into())?;
         self.pinned[i] = Some((motion.as_dvec3(), gradient));
         self.samples[shell].extend(corners);

@@ -196,7 +196,9 @@ pub fn constrain(
         polar_rotation(covariance)
     };
     let delta = |x: DVec3| shift + (rotation - DMat3::IDENTITY) * (x - a);
+    let morphs = std::mem::take(&mut ran.mesh.morphs);
     ran.mesh = displace_mesh(source, &|_, p| delta(p.as_dvec3()).as_vec3()).unwrap_or_else(|| source.clone());
+    ran.mesh.morphs = morphs;
     let mut readings: crate::receipt::Readings = if let Some(value) = ran.notes.get("readings") {
         typed("binding readings", value)?
     } else {

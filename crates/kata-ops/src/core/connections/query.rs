@@ -18,7 +18,8 @@ pub const QUERY: OpSpec = op(
      Check missing_support on paused rows. To undo a removal use the character from before removal. \
      frozen_count counts points blocked on this route by a freeze or a kept output when the support moves. \
      frozen_by names the steps. Another connection can still move the point. \
-     Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy.",
+     Pass path and id to edit_connection for explicit links. Released ids appear in detached. Optional coverage lists cover sites by support, groups lists layouts and follow gives the object policy. \
+     relations lists the meets on path, which apply after it follows its supports.",
     &[
         CHARACTER,
         PATH,
@@ -125,6 +126,19 @@ pub fn run_query(args: &Args<'_>) -> Result<Out, Error> {
         }
     }
     let mut result = json!({"connections":connections,"detached":detached});
+    if let Some(meets) = binding(source).and_then(|(_, step, _)| step.params.get("meets")) {
+        let rows: Vec<Value> = meets
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| {
+                let mut row = m.clone();
+                row["kind"] = json!("meet");
+                row
+            })
+            .collect();
+        result["relations"] = json!(rows);
+    }
     if let Some(mut ids) = selection {
         let captured = connections
             .iter()
