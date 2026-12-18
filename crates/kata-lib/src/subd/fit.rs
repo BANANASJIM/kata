@@ -491,6 +491,7 @@ impl Goal<'_> {
     fn optimize(
         &self,
         mut batch: Option<&Batch>,
+        gpu_error: Option<&str>,
         stage: &Stage,
         grid: &Grid,
         x: &mut Vec<DVec3>,
@@ -506,6 +507,7 @@ impl Goal<'_> {
         } else {
             Vec::new()
         };
+        let mut failed = gpu_error.map(str::to_owned);
         let mut trace = Vec::new();
         let mut stalled = false;
         let mut pos = grid.surface.positions(x);
@@ -514,8 +516,9 @@ impl Goal<'_> {
                 None => self.correspond(grid, &pos),
                 Some(b) => match self.gpu_hits(b, grid, &pos) {
                     Ok(h) => h,
-                    Err(_) if self.settings.backend == Backend::Auto => {
+                    Err(e) if self.settings.backend == Backend::Auto => {
                         batch = None;
+                        failed = Some(e);
                         self.correspond(grid, &pos)
                     }
                     Err(e) => return Err(e),
@@ -583,7 +586,7 @@ impl Goal<'_> {
             }
         }
         Ok(
-            json!({"projector":batch.map_or("cpu",Batch::name),"stage":stage,"max_steps_m":trace,"fold_stall":stalled,"result":self.report(grid,x,false)}),
+            json!({"projector":projector(batch, failed),"stage":stage,"max_steps_m":trace,"fold_stall":stalled,"result":self.report(grid,x,false)}),
         )
     }
 }
@@ -597,6 +600,14 @@ pub fn measure(mesh: &Mesh, target: &Mesh, settings: &Settings, level: u32) -> R
     Ok(report)
 }
 
+/// The projector a stage used: the GPU adapter, or the CPU with the reason the GPU failed under auto.
+fn projector(batch: Option<&Batch>, failed: Option<String>) -> String {
+    batch.map_or_else(
+        || failed.map_or_else(|| "cpu".to_owned(), |e| format!("cpu: {e}")),
+        |batch| batch.name().to_owned(),
+    )
+}
+
 pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Value), String> {
     let cage = Cage::new(mesh)?;
     let goal = Goal::new(&cage, target, settings)?;
@@ -606,11 +617,14 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
     let mut x = cage.positions.clone();
     let before = goal.audit(&final_grid, &x, target, false)?;
     let mut history = Vec::new();
-    let batch = match settings.backend {
-        Backend::Cpu => None,
-        Backend::Auto if final_grid.probes.len() < AUTO_GPU_PROBES => None,
-        Backend::Auto => Batch::new(target, &goal.targets).ok(),
-        Backend::Gpu => Some(Batch::new(target, &goal.targets)?),
+    let (batch, gpu_error) = match settings.backend {
+        Backend::Cpu => (None, None),
+        Backend::Auto if final_grid.probes.len() < AUTO_GPU_PROBES => (None, None),
+        Backend::Auto => match Batch::new(target, &goal.targets) {
+            Ok(batch) => (Some(batch), None),
+            Err(e) => (None, Some(e)),
+        },
+        Backend::Gpu => (Some(Batch::new(target, &goal.targets)?), None),
     };
     for stage in &settings.stages {
         let grid;
@@ -620,7 +634,7 @@ pub fn fit(mesh: &Mesh, target: &Mesh, settings: &Settings) -> Result<(Mesh, Val
             grid = goal.sample(stage.level)?;
             &grid
         };
-        history.push(goal.optimize(batch.as_ref(), stage, use_grid, &mut x)?);
+        history.push(goal.optimize(batch.as_ref(), gpu_error.as_deref(), stage, use_grid, &mut x)?);
     }
     let separation = goal.separate(mesh, &mut x)?;
     // Report the actual saved f32 control mesh, including quantization.

@@ -364,18 +364,19 @@ impl Scene<'_> {
         (terms, vertices)
     }
 
-    pub fn run(&self, x: &[Vec3]) -> Result<Option<Bake>, String> {
+    /// Without a GPU to run on, the inner error names the CPU backend instead: "cpu", with the reason under auto.
+    pub fn run(&self, x: &[Vec3]) -> Result<Result<Bake, String>, String> {
         static GPU: OnceLock<Context> = OnceLock::new();
         let backend = self.cloth.backend;
         if backend == Backend::Cpu {
-            return Ok(None);
+            return Ok(Err("cpu".into()));
         }
         let context = match kata_gpu::kept(&GPU, init) {
             Ok(context) => context,
-            Err(_) if backend == Backend::Auto => return Ok(None),
+            Err(e) if backend == Backend::Auto => return Ok(Err(format!("cpu: {e}"))),
             Err(e) => return Err(e),
         };
-        self.record(context, x).map(Some)
+        self.record(context, x).map(Ok)
     }
 
     fn buffers(&self, ctx: &Context, x: &[Vec3], data: &Data, leaves: usize) -> Result<[Buffer; 12], String> {

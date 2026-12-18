@@ -228,7 +228,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[
         replay::Replay {
             charts: Some(handles::CHARTS),
-            describe: Some(handles::describe),
+            describe: Some(|picked, step, out| Some(handles::describe(picked, step, out))),
             freezes: Some(handles::freezes),
             hand_skin: Some("skin_override"),
             ..replay::Replay::new(LAYOUT.name, replay::call).start().takes(&["style"])
