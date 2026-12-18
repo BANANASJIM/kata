@@ -146,6 +146,10 @@ impl Receipt {
         if !stale.is_empty() {
             receipt.extras.insert("stale_samples".into(), Value::Object(stale));
         }
+        let rest = crate::core::rest::report(before, after);
+        if !rest.is_empty() {
+            receipt.extras.insert("rest_shape".into(), Value::Object(rest));
+        }
         let pending = crate::recipe::pending::paths(after);
         if !pending.is_empty() {
             receipt.warnings.extend(crate::recipe::pending::warnings(&pending));

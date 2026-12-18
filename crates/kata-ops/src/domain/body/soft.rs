@@ -12,7 +12,9 @@ use std::collections::BTreeMap;
 pub const MATERIAL: OpSpec = op(
     "soft_body",
     "Store elastic moduli on a part and the undeformed surface in soft_rest_m by point. \
-     Posing changes positions independently. Changing material keeps the saved rest shape. \
+     Shape edits (deform, sculpt, muscle_profile) move the rest shape with the surface. On a posed part each \
+     displacement turns back through its point's pose rotation. Receipts give rest_shape: closed volume and extent \
+     before and after, and turned_from_pose. Posing and following a support change positions only. Changing material keeps the saved rest shape. \
      Rigid removes both. The receipt reports rest as captured, kept, reset, removed or absent.",
     &[
         CHARACTER,

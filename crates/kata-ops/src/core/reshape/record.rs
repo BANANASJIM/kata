@@ -14,7 +14,7 @@ use crate::{Error, input, typed};
 pub const REPLAY: Replay = Replay {
     version: 3,
     revised: Some(super::group::revised),
-    ..Replay::new(DEFORM, run).reads(reads)
+    ..Replay::new(DEFORM, run).reads(reads).reshapes_rest()
 };
 
 #[derive(Deserialize)]

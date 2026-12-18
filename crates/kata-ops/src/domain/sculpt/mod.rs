@@ -214,6 +214,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     replays: &[
         crate::recipe::replay::Replay::new(crate::recipe::SCULPT, crate::recipe::sculpt::run)
             .takes(&["layers"])
+            .reshapes_rest()
             .undo(crate::recipe::sculpt::undo),
     ],
     ops: &[

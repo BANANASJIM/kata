@@ -135,6 +135,16 @@ pub struct Replay {
     pub surface: Option<&'static str>,
     /// What a revision can change, where the step records other parameters than its op's contract.
     pub takes: Option<&'static [&'static str]>,
+    pub rest: Rest,
+}
+
+/// What a step does to a soft part's rest shape.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Posing, following and other steps leave it.
+    Kept,
+    /// A shape edit moves it with the surface.
+    Moves,
 }
 
 impl Replay {
@@ -168,6 +178,15 @@ impl Replay {
             reads: None,
             surface: None,
             takes: None,
+            rest: Rest::Kept,
+        }
+    }
+
+    #[must_use]
+    pub const fn reshapes_rest(self) -> Self {
+        Self {
+            rest: Rest::Moves,
+            ..self
         }
     }
 
@@ -652,11 +671,16 @@ fn run(
                 };
                 let ran = if crate::core::connections::is_link(&step) {
                     crate::core::connections::run_link(&view, path, &step, replay, context, report)
+                } else if replay.rest == Rest::Moves && !step.params["keep"].is_null() {
+                    crate::core::rest::solve(&view, path, &step, replay.run)
                 } else {
                     (replay.run)(&view, path, &step)
                 }
                 .map_err(|error| at_step(&name, error))?;
                 let mut mesh = report.record(&name, &mut step, ran);
+                if replay.rest == Rest::Moves {
+                    kata_anatomy::objects::reshape_rest(&state, &mut mesh);
+                }
                 if let Some(output) = &step.output
                     && !step.freeze.is_off()
                     && !replay.handles_freeze

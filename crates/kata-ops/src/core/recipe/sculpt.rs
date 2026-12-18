@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kata_kernel::field::sculpt::{Layer, offsets};
 use kata_lib::mesh::position_remap;
-use kata_model::{Column, Field, Mesh, PartTree, SemanticPath, Step};
+use kata_model::{Attribute, Column, Field, Level, Mesh, PartTree, SemanticPath, Step, Values};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -22,8 +22,10 @@ fn rest(before: &Mesh, after: &Mesh) -> Rest {
         .into_iter()
         .zip(after.fields())
         .filter_map(|((key, old), (_, new))| {
-            let (Field::Points(a), Field::Points(b)) = (old, new) else {
-                return None;
+            let (a, b) = match (old, new) {
+                (Field::Points(a), Field::Points(b)) => (&a[..], &b[..]),
+                (Field::Attribute(a), Field::Attribute(b)) => (points(a)?, points(b)?),
+                _ => return None,
             };
             let rows: Vec<_> = a
                 .iter()
@@ -34,6 +36,12 @@ fn rest(before: &Mesh, after: &Mesh) -> Rest {
             (!rows.is_empty()).then_some((key, rows))
         })
         .collect()
+}
+
+// Point attributes of three floats move with the surface, like a soft part's rest shape.
+fn points(attribute: &Attribute) -> Option<&[[f32; 3]]> {
+    let values = attribute.as_floats()?;
+    (attribute.level == Level::Point && attribute.width == 3).then_some(values.as_chunks::<3>().0)
 }
 
 fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
@@ -56,6 +64,19 @@ fn restore(mesh: &mut Mesh, mut rest: Rest) -> Result<(), Error> {
         put(&format!("morphs.{name}.positions"), &mut target.positions)?;
         if let Some(n) = &mut target.normals {
             put(&format!("morphs.{name}.normals"), n)?;
+        }
+    }
+    for (name, attribute) in &mut mesh.attributes {
+        if let Some(patch) = rest.remove(&format!("attributes.{name}"))
+            && let Values::F32(values) = &mut attribute.values
+        {
+            let values = Arc::make_mut(values);
+            for (v, p) in patch {
+                values
+                    .get_mut(3 * v..3 * v + 3)
+                    .ok_or_else(|| input(format!("sculpt: missing {name} vertex {v}")))?
+                    .copy_from_slice(&p);
+            }
         }
     }
     if !rest.is_empty() {
@@ -158,7 +179,9 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     } else {
         Value::Null
     };
-    let mesh = work.parts.remove(path).expect("existing part");
+    let mut mesh = work.parts.remove(path).expect("existing part");
+    // Move the rest shape here so the stack's undo rows restore it as well.
+    kata_anatomy::objects::reshape_rest(original, &mut mesh);
     let params = json!({"layers": stack, "rest": rest(original, &mesh)});
     Ok(Ran {
         notes: json!({"transport": transport}),

@@ -3,12 +3,14 @@ mod contact;
 mod material;
 mod minimize;
 mod prepare;
+mod rest;
 mod shell;
 mod volume;
 
 use glam::DVec3;
 use kata_model::Mesh;
 pub use material::Material;
+pub use rest::{Measures, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range};

@@ -19,6 +19,7 @@ pub mod recipe;
 pub mod render;
 pub mod reshape;
 pub mod resources;
+pub mod rest;
 pub mod review;
 pub mod spec;
 pub mod structure;
