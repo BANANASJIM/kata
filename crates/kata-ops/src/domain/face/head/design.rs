@@ -72,9 +72,10 @@ pub(super) struct Layout {
 pub(super) struct Preset {
     pub description: String,
     pub design: Value,
+    pub mouth: BTreeMap<String, Value>,
 }
 
-/// The bundled head presets by name. Each is data a caller passes as a design.
+/// The bundled head presets by name. The design and each mouth layer can be edited independently.
 pub(super) fn presets() -> Result<BTreeMap<&'static str, Preset>, Error> {
     PRESETS
         .iter()

@@ -83,6 +83,31 @@ def test_a_head_names_its_version_and_the_start_head_is_data() -> None:
     assert head.receipt["design"]["controls"] == kata.data("head_surface")["controls"]
 
 
+def test_start_mouth_layers_follow_the_edited_head_and_open_independently(tmp_path: Path) -> None:
+    start = kata.data("head_presets")["heads/start"]
+    head = kata.head_surface(kata.Character(), FACE, design=start["design"])
+    opening = {"curves": {"mouth.lower": {"offsets": [[0, 0, 0], [0, -0.006, 0], [0, 0, 0]]}}}
+    face = kata.expression_bind(head, FACE, {"iterations": 8, "controls": {"open": opening}}).value
+    for path, layer in start["mouth"].items():
+        face = kata.layer_bind(face, path, layer).value
+    file = tmp_path / "head.json"
+    face.save(file)
+    file.with_suffix(".cache.glb").unlink()
+    rebuilt, _ = kata.load(file)
+    patch = {"design": {"controls": {"mouth.width": 28}}}
+    wider = kata.revise(rebuilt, FACE, "head_surface#0", patch).value
+    opened = kata.pose(wider, {"name": "open", "expressions": {"open": 1}})
+    for path in ("mouth.lining", "mouth.teeth", "mouth.tongue"):
+        neutral = wider.part(path).positions
+        np.testing.assert_array_equal(rebuilt.part(path).positions, face.part(path).positions)
+        assert np.ptp(neutral[:, 0]) > np.ptp(face.part(path).positions[:, 0])
+        motion = opened.part(path).positions - neutral
+        if path == "mouth.teeth":
+            assert not motion.any()
+        else:
+            assert motion[:, 1].min() < -0.005
+
+
 def test_head_chains_feed_the_face_rig() -> None:
     head = kata.head_surface(kata.Character(), FACE, design=head_design({"controls": {"eye.tilt": 2}}))
     rig = kata.data("face_rig")

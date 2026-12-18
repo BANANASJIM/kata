@@ -916,6 +916,26 @@ fn retain_skin(prior: &Mesh, mesh: &mut Mesh) -> bool {
     true
 }
 
+fn painted(mesh: &Mesh, steps: &[Arc<Step>]) -> bool {
+    steps.iter().any(|step| {
+        step.params["paint_slot"]
+            .as_str()
+            .is_some_and(|slot| Some(slot) == mesh.material.as_deref())
+    })
+}
+
+fn changed(old: &Step, new: &Step, field: &str) -> bool {
+    (field != "layer" && old.params[field] != new.params[field])
+        || old.params.as_object().is_some_and(|map| {
+            map.iter()
+                .any(|(key, value)| value.get(field) != new.params[key].get(field))
+        })
+}
+
+fn material_changed(old: &Step, new: &Step) -> bool {
+    changed(old, new, "material") || changed(old, new, "materials")
+}
+
 /// Appearance lives on the part, independently of its recipe. Only explicit changes to
 /// generator inputs supersede the part's material and draw order.
 pub(crate) fn rebuild(
@@ -939,22 +959,10 @@ pub(crate) fn rebuild(
     let mut work = run(work, path, steps, report, &context)?;
     let mesh = work.parts.get_mut(path).expect("replayed part");
     if let (Some(old), Some(new)) = (prior.recipe.get(index), steps.first()) {
-        let changed = |field: &str| {
-            (field != "layer" && old.params[field] != new.params[field])
-                || old.params.as_object().is_some_and(|map| {
-                    map.iter()
-                        .any(|(key, value)| value.get(field) != new.params[key].get(field))
-                })
-        };
-        let painted = steps.iter().any(|step| {
-            step.params["paint_slot"]
-                .as_str()
-                .is_some_and(|slot| Some(slot) == prior.material.as_deref())
-        });
-        if !changed("material") && !changed("materials") && (!painted || mesh.material.is_none()) {
+        if !material_changed(old, new) && (!painted(prior, steps) || mesh.material.is_none()) {
             mesh.material.clone_from(&prior.material);
         }
-        if !changed("layer") {
+        if !changed(old, new, "layer") {
             mesh.layer = prior.layer;
         }
     }
@@ -1094,7 +1102,8 @@ fn revise_steps(
             let value = timeline::revise(tree, &key, index, step, start, &mut report)?;
             return Ok((value, report, prior.params.clone()));
         }
-        let (mut base, stages) = timeline::Stages::take(tree, start)?;
+        let (mut base, mut stages) = timeline::Stages::take(tree, start)?;
+        stages.revise_material(&key, prior, &step);
         // A freeze holds the visible output at the time of the request.
         if !step.freeze.is_off() && prior.output.is_none() {
             Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;

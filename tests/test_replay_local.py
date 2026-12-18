@@ -88,6 +88,77 @@ def test_an_unfrozen_snapshot_still_warns_that_it_masks_the_generator(tmp_path: 
         )
 
 
+@pytest.mark.parametrize(
+    ("height", "angle", "scale"),
+    [
+        (None, 0.0, (1, 1, 1)),
+        (0.02, 0.0, (1, 1, 1)),
+        (1.5, 0.0, (1, 1, 1)),
+        (1.5, 0.1, (1, 1, 1)),
+        (1.5, 0.73, (1, 1, 1)),
+        (1.5, 0.0, (1.05, 1.05, 1.05)),
+        (1.5, 0.3, (0.9, 0.9, 0.9)),
+        (1.5, 0.0, (-1, 1, 1)),
+        (1.5, 0.3, (0.9, -0.9, 0.9)),
+    ],
+)
+def test_eye_pivots_rebuild_exactly_from_a_recipe(
+    tmp_path: Path, height: float | None, angle: float, scale: tuple[float, float, float]
+) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design({"ears": {}})).value
+    if height is not None:
+        world = np.eye(4)
+        world[1, 3] = height
+        world[1:3, 1:3] = [[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]
+        world[:3, :3] *= scale
+        rotation = [np.sin(angle / 2), 0, 0, np.cos(angle / 2)]
+        rig = kata.Skeleton(["head"], [-1], [[0, height, 0]], [rotation], [scale], [np.linalg.inv(world)])
+        head = head.with_skeleton(rig)
+    eyes = kata.eye_layers(head, groups=["socket", "optics"], design=eye_design())
+    # An inconsistent rest transform can survive the round trip unchanged.
+    np.testing.assert_allclose(kata.evaluate(eyes)["eye.iris"], eyes.part("eye.iris").positions, rtol=0, atol=1e-6)
+    file = tmp_path / "eyes.json"
+    eyes.save(file)
+    file.with_suffix(".cache.glb").unlink()
+    rebuilt, _ = kata.load(file)
+    assert rebuilt.skeleton is not None
+    assert eyes.skeleton is not None
+    np.testing.assert_array_equal(rebuilt.skeleton.inverse_binds, eyes.skeleton.inverse_binds)
+    np.testing.assert_array_equal(rebuilt.skeleton.scales, eyes.skeleton.scales)
+
+
+@pytest.mark.parametrize("mouth", ["none", "first", "last"])
+def test_full_eye_layers_keep_expression_order_in_a_cold_recipe(tmp_path: Path, mouth: str) -> None:
+    start = kata.data("head_presets")["heads/start"]
+
+    def add_mouth(ch: kata.Character) -> kata.Character:
+        for path, layer in start["mouth"].items():
+            ch = kata.layer_bind(ch, path, layer).value
+        return ch
+
+    ch = kata.head_surface(kata.Character(), FACE, design=start["design"]).value
+    if mouth == "first":
+        ch = add_mouth(ch)
+    ch = kata.eye_layers(ch, design=eye_design()).value
+    if mouth == "last":
+        ch = add_mouth(ch)
+    file = tmp_path / "layers.json"
+    ch.save(file)
+    file.with_suffix(".cache.glb").unlink()
+    rebuilt, _ = kata.load(file)
+    assert rebuilt.mapping == ch.mapping
+
+
+def test_eye_layer_weight_changes_still_fail_the_rebuild_check(tmp_path: Path) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
+    eyes = kata.eye_layers(head, design=eye_design())
+    mapping = eyes.mapping
+    lid = next(b for b in mapping["expressions"]["eye.blink"] if b["part"] == "eye.lid")
+    lid["weight"] = 0.37
+    with pytest.raises(kata.KataError, match="character's mapping"):
+        eyes.with_mapping(mapping).save(tmp_path / "changed.json")
+
+
 def test_eye_paint_reprojects_on_revised_head(tmp_path: Path) -> None:
     head = kata.eye_layers(kata.head_surface(kata.Character(), FACE, design=head_design()), design=eye_design())
     paint = {"paint": {"eye.iris": {"size": [16, 16], "base": [12, 56, 78, 255]}}}
@@ -250,6 +321,39 @@ def test_hair_edit_does_not_cache_the_offset_twice(tmp_path: Path) -> None:
     styled = kata.hair_edit(hand, "bangs", patch)
     assert styled.receipt["replay"]["notes"]["bangs:edit#1"]["applied"] == 1
     np.testing.assert_array_equal(styled.part("bangs").positions[22], hand.part("bangs").positions[22])
+
+
+@pytest.mark.parametrize("paint", [False, True])
+def test_revise_preserves_appearance_after_a_sculpt_checkpoint(tmp_path: Path, *, paint: bool) -> None:
+    head = kata.head_surface(kata.Character(), FACE, design=head_design())
+    moved = kata.sculpt(head, FACE, "place", brush={"grab": [0, 0.1, 0]}, selection={})
+    if paint:
+        moved = kata.feature_recipe(moved, {"paint": {FACE: {"size": [16, 16], "base": [20, 30, 40, 255]}}})
+    painted = moved.with_material("skin", {"doubleSided": True})
+    part = painted.part(FACE).replace(material="skin", layer=3, smooth_grazing=True)
+    ch = painted.with_part(FACE, part)
+    for source in (ch, reload(ch, tmp_path)):
+        revised = kata.revise(source, FACE, "head_surface#0", {"design": {"controls": {"scale": 1.04}}})
+        face = revised.part(FACE)
+        assert (face.material, face.layer, face.smooth_grazing) == ("skin", 3, True)
+        assert f"{FACE}/material" not in revised.receipt.diff.removed
+        assert not np.array_equal(face.positions, part.positions)
+
+
+@pytest.mark.parametrize("sculpt", [False, True])
+def test_explicit_material_revision_allows_a_later_paint_step_to_win(*, sculpt: bool) -> None:
+    ch = kata.hair_layout(kata.Character(), "bangs", pair()).with_material("ink", {"doubleSided": True})
+    ch = ch.with_material("other", {})
+    if sculpt:
+        ch = kata.sculpt(ch, "bangs", "place", brush={"grab": [0, 0.01, 0]}, selection={}).value
+    paint = {"size": [16, 16], "base": [20, 30, 40, 255]}
+    painted = kata.feature_recipe(ch, {"paint": {"bangs": paint}})
+    override = painted.with_part("bangs", painted.part("bangs").replace(material="ink", layer=3))
+    edited = kata.revise(override, "bangs", LAYOUT, {"style": {"material": "other"}})
+    assert edited.part("bangs").material == painted.part("bangs").material == "feature.bangs"
+    assert edited.part("bangs").layer == 3
+    unrelated = kata.revise(override, "bangs", LAYOUT, {"style": {"columns": 9}})
+    assert (unrelated.part("bangs").material, unrelated.part("bangs").layer) == ("ink", 3)
 
 
 def test_appearance_overrides_leave_the_recipe_and_explicit_generator_edits_live(tmp_path: Path) -> None:

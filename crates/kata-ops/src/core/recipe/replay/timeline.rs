@@ -13,6 +13,7 @@ type Parts = BTreeMap<SemanticPath, Vec<Arc<Step>>>;
 pub struct Stages {
     steps: BTreeMap<u64, Parts>,
     changes: articulation::history::Changes,
+    paint_overrides: BTreeMap<SemanticPath, Option<String>>,
 }
 
 pub(super) fn order(step: &Step) -> Option<u64> {
@@ -178,6 +179,10 @@ impl Stages {
             .map(|(path, mesh)| (path.clone(), cut(mesh, start)))
             .collect();
         for (path, mesh) in &tree.parts {
+            let later = &mesh.recipe[cuts[path]..];
+            if later.iter().any(|s| s.params["paint_slot"].is_string()) && !super::painted(mesh, later) {
+                stages.paint_overrides.insert(path.clone(), mesh.material.clone());
+            }
             let mut key = start;
             for (index, s) in mesh.recipe.iter().enumerate().skip(cuts[path]) {
                 if let Some(id) = order(s) {
@@ -220,6 +225,12 @@ impl Stages {
             if until == cut && !started.contains(&path) && cut < mesh.recipe.len() && rewound.insert(path.clone()) {
                 let mut prior = rewind(&base, &path, cut, report)?;
                 super::retain_skin(mesh, &mut prior);
+                // A checkpoint predates appearance overrides made outside the recipe.
+                if !super::painted(mesh, &mesh.recipe[cut..]) {
+                    prior.material.clone_from(&mesh.material);
+                }
+                prior.layer = mesh.layer;
+                prior.smooth_grazing = mesh.smooth_grazing;
                 base.parts.insert(path.clone(), prior);
                 changed.insert(path);
             }
@@ -234,6 +245,12 @@ impl Stages {
             }),
         )?;
         Ok((base, stages))
+    }
+
+    pub(super) fn revise_material(&mut self, path: &SemanticPath, prior: &Step, next: &Step) {
+        if super::material_changed(prior, next) {
+            self.paint_overrides.remove(path);
+        }
     }
 
     /// Recover just the simultaneous write at this cut, excluding later local edits.
@@ -303,6 +320,12 @@ impl Stages {
                 }
             }
         }
+        // Paint must refresh its image even when a later material override hides it.
+        for (path, material) in self.paint_overrides {
+            if let Some(part) = tree.parts.get_mut(&path) {
+                part.material = material;
+            }
+        }
         Ok(tree)
     }
 }
@@ -317,10 +340,12 @@ pub fn revise(
 ) -> Result<PartTree, Error> {
     let mut original = tree.clone();
     original.parts.get_mut(path).expect("selected").recipe[index] = Arc::new(next);
-    let (mut base, stages) = Stages::take(&original, start)?;
+    let (mut base, mut stages) = Stages::take(&original, start)?;
     let prior = &tree.parts[path].recipe[index];
+    let revised = &original.parts[path].recipe[index];
+    stages.revise_material(path, prior, revised);
     if members::is_layout(prior) && prior.reads.is_empty() {
-        articulation::layout::revise(&mut base, prior, &original.parts[path].recipe[index])?;
+        articulation::layout::revise(&mut base, prior, revised)?;
     }
     stages.replay(base, report)
 }
