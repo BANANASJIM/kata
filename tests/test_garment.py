@@ -37,6 +37,7 @@ def gathered() -> dict[str, Any]:
 
 def test_gathered_seam_reports_material_and_projected_lengths() -> None:
     pattern = gathered()
+    pattern["pins"] = ["waist"]
     edit = kata.garment_drape(sample(), "dress", pattern)
     fit = edit.receipt["fit"]
     full = fit["interfaces"]["full"]
@@ -49,6 +50,7 @@ def test_gathered_seam_reports_material_and_projected_lengths() -> None:
     assert fit["panels"]["skirt"]["strain"]["p95"] == pytest.approx(1 / 3, abs=1e-6)
     assert fit["panels"]["skirt"]["area_m2"] == pytest.approx(0.03, rel=1e-5)
     assert edit.receipt["charts"]["band"]["columns"] == 21
+    assert fit["panels"]["band"]["pinned_samples"] == fit["panels"]["skirt"]["pinned_samples"] == 21
     part = edit.part("dress")
     np.testing.assert_array_equal(part.positions[21:42], part.positions[42:63])
     assert part.uvs is not None
@@ -525,9 +527,9 @@ def test_bend_scale_resolves_after_fabric_and_replays(tmp_path: Path) -> None:
     assert stats["fabric"]["bend"] == pytest.approx([2 * k for k in fabric["bend"]])
     assert stats["pinned_samples"] == 21
     assert stats["guide"] == 0
-    assert stats["displacement_p95_m"] > 0
-    low, high = stats["elastic_p05_p95"]
-    assert low <= high
+    placed = np.array([[x, y, 0] for y in np.linspace(0.2, 0.1, 11) for x in np.linspace(-0.1, 0.1, 21)])
+    displacement = np.linalg.norm(first.part("strip").positions - placed, axis=1)
+    assert stats["displacement_p95_m"] == pytest.approx(np.percentile(displacement, 95), abs=1e-7)
     path = tmp_path / "strip.kata"
     first.save(path)
     loaded = kata.load(path)[0]
@@ -537,3 +539,32 @@ def test_bend_scale_resolves_after_fabric_and_replays(tmp_path: Path) -> None:
     np.testing.assert_array_equal(restored.part("strip").positions, first.part("strip").positions)
     with pytest.raises(ValueError, match="bend_scale"):
         kata.garment_edit(first, "strip", {"patch": {"panels": {"strip": {"bend_scale": -1}}}})
+
+
+def test_panel_strain_counts_the_shared_diagonal_once_after_gather_and_shape_rest() -> None:
+    cut = {**panel(), "resolution": [2, 2], "rest": [0.3, 0.1], "shape_rest": [0.25, 0.75]}
+    pattern = {
+        "panels": {"p": cut},
+        "interfaces": {"hem": {**edge("p", "bottom"), "gather": 2}},
+        "solve": {"steps": 0},
+    }
+    stats = kata.garment_drape(sample(), "piece", pattern).receipt["fit"]["panels"]["p"]
+    # The 0.30 m cut spans 0.20 m in placement. Only the hem is gathered to 0.15 m.
+    top = 0.2 / np.sqrt(0.75 * 0.3**2 + 0.25 * 0.2**2) - 1
+    hem = 0.2 / np.sqrt(0.25 * 0.15**2 + 0.75 * 0.2**2) - 1
+    diagonal = np.hypot(0.2, 0.1) / np.sqrt(0.5 * (0.3**2 + 0.2**2) + 0.1**2) - 1
+    expected = np.percentile([top, hem, diagonal, 0, 0], [5, 95])
+    np.testing.assert_allclose(stats["elastic_p05_p95"], expected, atol=1e-6)
+    assert stats["displacement_p95_m"] == pytest.approx(0, abs=1e-7)
+
+
+def test_recipe_before_bend_scale_rebuilds_without_a_cached_mesh() -> None:
+    # Saved by 115ade6 with the CPU solver, with only the cache record removed.
+    path = Path(__file__).with_name("data") / "garment-before-bend-scale.json"
+    old, _ = kata.load(path)
+    points = old.part("sheet").positions
+    np.testing.assert_allclose(
+        points[[45, 87]], [[0.001107, -0.046721, -0.031272], [0.006153, -0.065616, -0.087875]], atol=1e-5
+    )
+    explicit = kata.garment_edit(old, "sheet", {"patch": {"panels": {"a": {"bend_scale": 1}}}})
+    np.testing.assert_array_equal(points, explicit.part("sheet").positions)

@@ -23,7 +23,13 @@ const CHANGES: &[&str] = &[
 pub const DRAPE: OpSpec = op(
     "garment_drape",
     "Sew named material panels and relax a thin shell with offline VBD. Bake a mesh, keeping the editable pattern. \
-     Receipt charts, fit and last_step_m measure the result.",
+     Receipt fit.panels[ID] reports fabric_source (fabrics.<name>, panel.fabric or solve), bend_scale, \
+     fabric after scaling and the effective guide (N/m³). pinned_samples counts panel samples fixed directly \
+     or through a welded seam, counting each panel's side. displacement_p95_m is the 95th percentile of \
+     distances in metres from initial placement to final positions over all panel samples, including pins. \
+     elastic_p05_p95 gives the 5th and 95th percentiles of final length / effective rest length - 1 over \
+     unique undirected panel triangle edges with positive rest length. Divide cut length by gather before \
+     blending squared lengths with placement using shape_rest at the edge midpoint.",
     &[
         CHARACTER,
         PATH,
