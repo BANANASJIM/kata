@@ -44,6 +44,7 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 ## Checks
 
 - `pixi run check` must pass before anything merges: format, strict lints, types, stubs, tests, and the TOML, Markdown, JSON, workflow and spelling checks (`pixi run lint-extra`). The style report it prints is advisory. Read it and fix what applies to your change.
+- `pixi run deny` (part of `check-static`) downloads the RustSec advisory database, so the checks need network.
 - **Documentation-only changes are the one exception.** A change that touches only documentation text needs no `pixi run check`, only `pixi run lint-extra`, and the PR says so. Code, comments in code, config, stubs, schemas and tests still need it.
 - **Land changes through a pull request.** `main` is protected and refuses direct pushes, admins included. Work on a branch in its own worktree, sync with `origin/main` and run the full `pixi run check` on that exact commit. Open a PR that says what changed, how it was checked and what was not.
 - **Merge a PR only after the user has agreed to that merge.** You may then merge it yourself. One approval covers that PR only.

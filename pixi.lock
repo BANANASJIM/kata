@@ -36,6 +36,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/c-ares-1.34.9-hebe6cf0_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/cairo-1.18.6-h9f5ca07_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-deny-0.22.3-hf19af3b_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/clang-format-23-23.1.7-default_h4751824_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/clang-format-23.1.7-default_h1d8f798_0.conda
       - conda: https://conda.anaconda.org/conda-forge/linux-64/cmake-4.5.1-h35f8eb4_1.conda
@@ -296,6 +297,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-64/bzip2-1.0.8-h374f1ed_10.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/c-ares-1.34.9-had63097_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/cairo-1.18.6-h2b6a44a_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-deny-0.22.3-ha493ad3_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/cctools-1030.6.3-llvm21_1_he201b2c_7.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/cctools_impl_osx-64-1030.6.3-llvm21_1_hd9d6719_7.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-64/clang-21-21.1.8-default_haae3e20_8.conda
@@ -467,6 +469,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/bzip2-1.0.8-h4e30115_10.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/c-ares-1.34.9-h74c22ad_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cairo-1.18.6-h659d059_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-deny-0.22.3-h4140662_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cctools-1030.6.3-llvm21_1_h8e84c17_7.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cctools_impl_osx-arm64-1030.6.3-llvm21_1_h2e2604f_7.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/clang-21-21.1.8-default_h42682e2_8.conda
@@ -652,6 +655,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/biome-2.6.9-h5d0c3f9_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/bzip2-1.0.8-h0ad9c76_10.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/cairo-1.18.6-h3b62391_3.conda
+      - conda: https://conda.anaconda.org/conda-forge/win-64/cargo-deny-0.22.3-h5d0c3f9_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/clang-format-23.1.7-default_h552c0b6_0.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/cmake-4.5.1-hfcf3192_1.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/cxx-compiler-2.0.0-h1c1089f_1.conda
@@ -908,6 +912,18 @@ packages:
     - cairo >=1.18.6,<2.0a0
   size: 1010354
   timestamp: 1796840699910
+- conda: https://conda.anaconda.org/conda-forge/linux-64/cargo-deny-0.22.3-hf19af3b_0.conda
+  sha256: f5b357d6e0ad64abfef84ac867776d5009e27f7fe6e6428a3fff8819aab5f748
+  md5: cfd4b82fc25ab76e0d8555f72741e76c
+  depends:
+  - __glibc >=2.17,<3.0.a0
+  - libgcc >=15
+  constrains:
+  - __glibc >=2.17
+  license: Apache-2.0 OR MIT
+  run_exports: {}
+  size: 4587691
+  timestamp: 1796300624988
 - conda: https://conda.anaconda.org/conda-forge/linux-64/clang-format-23-23.1.7-default_h4751824_0.conda
   sha256: d378b045ec24968c2dc74d970a0a7392eb72d6206505516edef76119c96f58f7
   md5: 1549750b9967704e37b4d499753c3fca
@@ -4515,6 +4531,17 @@ packages:
     - cairo >=1.18.6,<2.0a0
   size: 857351
   timestamp: 1796841234168
+- conda: https://conda.anaconda.org/conda-forge/osx-64/cargo-deny-0.22.3-ha493ad3_0.conda
+  sha256: 03aef5b1e765e73070b89c01799b19ad7791f2f27e0ff23089c688df4a0e315b
+  md5: 95366ebd4a0fa195675fdf4b6531de22
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: Apache-2.0 OR MIT
+  run_exports: {}
+  size: 4545709
+  timestamp: 1796300741390
 - conda: https://conda.anaconda.org/conda-forge/osx-64/cctools-1030.6.3-llvm21_1_he201b2c_7.conda
   sha256: 8385fab21db7352d8fba11f41485b14309500cef9202b9b25bf258425dbf1d4b
   md5: 405da78d8007ea245fcb1001054b565e
@@ -6595,6 +6622,17 @@ packages:
     - cairo >=1.18.6,<2.0a0
   size: 840619
   timestamp: 1796840677462
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/cargo-deny-0.22.3-h4140662_0.conda
+  sha256: a372f92d118056d2f03b33413d59adb036a7c1359bb2bdd9f9416b4bfd9216a2
+  md5: 1198d94a1c74c544c931399b82b4995e
+  depends:
+  - __osx >=11.0
+  constrains:
+  - __osx >=11.0
+  license: Apache-2.0 OR MIT
+  run_exports: {}
+  size: 4341624
+  timestamp: 1796300688044
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/cctools-1030.6.3-llvm21_1_h8e84c17_7.conda
   sha256: 83811f72a28c05153156d58433b54777c96f0d6c536f940bf61216a69375cdd7
   md5: 8d33a7160bd06d2a8a92636c13284806
@@ -8944,6 +8982,17 @@ packages:
     - cairo >=1.18.6,<2.0a0
   size: 1537570
   timestamp: 1796840734420
+- conda: https://conda.anaconda.org/conda-forge/win-64/cargo-deny-0.22.3-h5d0c3f9_0.conda
+  sha256: 7bb61039d61a390b43ea122533f0fda3c5d9ee41cd354ae8c591657f274cb6bc
+  md5: 0c6508eea00ceb9c19ac1b3da91ecd32
+  depends:
+  - vc >=14.3,<15
+  - vc14_runtime >=14.44.35211
+  - ucrt >=10.0.20348.0
+  license: Apache-2.0 OR MIT
+  run_exports: {}
+  size: 4565781
+  timestamp: 1796300629790
 - conda: https://conda.anaconda.org/conda-forge/win-64/clang-format-23.1.7-default_h552c0b6_0.conda
   sha256: 1c5aa74f8a6517a106e73e30c4c20ae8af273d00b77931693ff75345f2178f1b
   md5: e9c80a1fcd6d2c65c28edf49d1290019
