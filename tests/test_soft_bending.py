@@ -146,3 +146,11 @@ def test_seam_copies_are_named_before_hinges() -> None:
     copied = kata.Part(np.vstack([points, points[-1:]]), faces, point_ids=[*part.point_ids.tolist(), SPLIT_ID])
     with pytest.raises(kata.KataError, match="weld seam copies"):
         press(film(copied), bending_nm=1e-4)
+
+
+def test_bending_on_a_rigid_part_is_refused() -> None:
+    points, faces, ids = dome()
+    character = kata.Character().with_part("film", kata.Part(points, faces, point_ids=ids))
+    settings = {"bodies": {"film": {"bending_nm": 1e-4}}, "contacts": [], "iterations": 50, "tolerance_n": 1e-6}
+    with pytest.raises(kata.KataError, match="film: bending_nm requires a membrane"):
+        kata.soft_solve(character, settings)

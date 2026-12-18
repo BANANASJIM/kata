@@ -131,13 +131,13 @@ fn bending(mesh: &Mesh, bending_nm: f64, kind: Kind, pinned: bool) -> Result<(),
     if bending_nm.is_nan() || bending_nm < 0. {
         return Err(format!("bending_nm must be nonnegative, got {bending_nm}"));
     }
-    if bending_nm == 0. || pinned {
+    if bending_nm == 0. {
         return Ok(());
     }
     if kind != Kind::Membrane {
         return Err("bending_nm requires a membrane".into());
     }
-    hinges(mesh)
+    if pinned { Ok(()) } else { hinges(mesh) }
 }
 
 /// Refuses a surface whose edges Stark's discrete-shell bending cannot hinge, naming the edges and any points with
