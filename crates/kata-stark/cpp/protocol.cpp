@@ -4,129 +4,128 @@
 #include <iostream>
 #include <stdexcept>
 
-namespace kata
-{
-	namespace
-	{
-		template<typename T>
-		T take(std::FILE* in)
-		{
-			T value;
-			if (std::fread(&value, sizeof(T), 1, in) != 1) {
-				throw std::runtime_error("truncated request");
-			}
-			return value;
-		}
-
-		uint32_t count(std::FILE* in) { return take<uint32_t>(in); }
-
-		std::vector<Eigen::Vector3d> points(std::FILE* in, uint32_t n)
-		{
-			std::vector<Eigen::Vector3d> out(n);
-			for (auto& p : out) {
-				for (int k = 0; k < 3; k++) { p[k] = take<double>(in); }
-			}
-			return out;
-		}
-
-		template<std::size_t N>
-		std::vector<std::array<int, N>> cells(std::FILE* in)
-		{
-			std::vector<std::array<int, N>> out(count(in));
-			for (auto& c : out) {
-				for (auto& i : c) { i = (int)take<uint32_t>(in); }
-			}
-			return out;
-		}
-
-		std::vector<double> floats(std::FILE* in, std::size_t n)
-		{
-			std::vector<double> out(n);
-			for (auto& v : out) { v = take<double>(in); }
-			return out;
-		}
-
-		std::string text(std::FILE* in)
-		{
-			std::string out(count(in), '\0');
-			if (!out.empty() && std::fread(out.data(), 1, out.size(), in) != out.size()) {
-				throw std::runtime_error("truncated request");
-			}
-			return out;
-		}
-
-		Body body(std::FILE* in)
-		{
-			Body b;
-			b.kind = (Kind)take<uint8_t>(in);
-			const uint32_t n = count(in);
-			b.rest = points(in, n);
-			b.start = points(in, n);
-			b.target = points(in, n);
-			b.triangles = cells<3>(in);
-			b.surface_points = (int)count(in);
-			b.thickness = take<double>(in);
-			b.mu = take<double>(in);
-			b.kappa = take<double>(in);
-			b.tets = cells<4>(in);
-			b.shape = floats(in, 9 * b.tets.size());
-			b.volume = floats(in, b.tets.size());
-			b.fixed.resize(count(in));
-			for (auto& i : b.fixed) { i = (int)take<uint32_t>(in); }
-			b.guide = take<double>(in);
-			b.loads.resize(count(in));
-			for (auto& [i, f] : b.loads) {
-				i = (int)take<uint32_t>(in);
-				f = points(in, 1)[0];
-			}
-			return b;
-		}
-
-		template<typename T>
-		void put(std::FILE* out, T value) { std::fwrite(&value, sizeof(T), 1, out); }
-	}
-
-	Request read_request(std::FILE* in)
-	{
-		if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
-			throw std::runtime_error("request is not a kata-stark version 3 request");
-		}
-		Request r;
-		r.tolerance_n = take<double>(in);
-		r.iterations = (int)count(in);
-		r.threads = (int)count(in);
-		r.attempts = (int)count(in);
-		r.halvings = (int)count(in);
-		r.pin_stiffness = take<double>(in);
-		r.pin_tolerance = take<double>(in);
-		r.sweep_reach = take<double>(in);
-		r.codegen_directory = text(in);
-		r.output_directory = text(in);
-		r.bodies.resize(count(in));
-		for (auto& b : r.bodies) { b = body(in); }
-		r.pairs = cells<2>(in);
-		return r;
-	}
-
-	void write_reply(std::FILE* out, const Reply& reply)
-	{
-		put<uint32_t>(out, MAGIC);
-		const std::string commit = KATA_STARK_COMMIT;
-		put<uint32_t>(out, (uint32_t)commit.size());
-		std::fwrite(commit.data(), 1, commit.size(), out);
-		put<uint8_t>(out, reply.converged ? 1 : 0);
-		put<uint8_t>(out, reply.finite ? 1 : 0);
-		put<uint32_t>(out, (uint32_t)reply.newton_steps);
-		put<uint32_t>(out, (uint32_t)reply.retries);
-		put<double>(out, reply.residual_n);
-		put<double>(out, reply.seconds);
-		put<uint32_t>(out, (uint32_t)reply.positions.size());
-		for (const auto& body : reply.positions) {
-			put<uint32_t>(out, (uint32_t)body.size());
-			for (const auto& p : body) {
-				for (int k = 0; k < 3; k++) { put<double>(out, p[k]); }
-			}
-		}
-		std::fflush(out);
-	}
+namespace kata {
+namespace {
+template <typename T> T take(std::FILE* in) {
+    T value;
+    if (std::fread(&value, sizeof(T), 1, in) != 1) {
+        throw std::runtime_error("truncated request");
+    }
+    return value;
 }
+
+uint32_t count(std::FILE* in) { return take<uint32_t>(in); }
+
+std::vector<Eigen::Vector3d> points(std::FILE* in, uint32_t n) {
+    std::vector<Eigen::Vector3d> out(n);
+    for (auto& p : out) {
+        for (int k = 0; k < 3; k++) {
+            p[k] = take<double>(in);
+        }
+    }
+    return out;
+}
+
+template <std::size_t N> std::vector<std::array<int, N>> cells(std::FILE* in) {
+    std::vector<std::array<int, N>> out(count(in));
+    for (auto& c : out) {
+        for (auto& i : c) {
+            i = (int)take<uint32_t>(in);
+        }
+    }
+    return out;
+}
+
+std::vector<double> floats(std::FILE* in, std::size_t n) {
+    std::vector<double> out(n);
+    for (auto& v : out) {
+        v = take<double>(in);
+    }
+    return out;
+}
+
+std::string text(std::FILE* in) {
+    std::string out(count(in), '\0');
+    if (!out.empty() && std::fread(out.data(), 1, out.size(), in) != out.size()) {
+        throw std::runtime_error("truncated request");
+    }
+    return out;
+}
+
+Body body(std::FILE* in) {
+    Body b;
+    b.kind = (Kind)take<uint8_t>(in);
+    const uint32_t n = count(in);
+    b.rest = points(in, n);
+    b.start = points(in, n);
+    b.target = points(in, n);
+    b.triangles = cells<3>(in);
+    b.surface_points = (int)count(in);
+    b.thickness = take<double>(in);
+    b.mu = take<double>(in);
+    b.kappa = take<double>(in);
+    b.tets = cells<4>(in);
+    b.shape = floats(in, 9 * b.tets.size());
+    b.volume = floats(in, b.tets.size());
+    b.fixed.resize(count(in));
+    for (auto& i : b.fixed) {
+        i = (int)take<uint32_t>(in);
+    }
+    b.guide = take<double>(in);
+    b.loads.resize(count(in));
+    for (auto& [i, f] : b.loads) {
+        i = (int)take<uint32_t>(in);
+        f = points(in, 1)[0];
+    }
+    return b;
+}
+
+template <typename T> void put(std::FILE* out, T value) { std::fwrite(&value, sizeof(T), 1, out); }
+} // namespace
+
+Request read_request(std::FILE* in) {
+    if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
+        throw std::runtime_error("request is not a kata-stark version 3 request");
+    }
+    Request r;
+    r.tolerance_n = take<double>(in);
+    r.iterations = (int)count(in);
+    r.threads = (int)count(in);
+    r.attempts = (int)count(in);
+    r.halvings = (int)count(in);
+    r.pin_stiffness = take<double>(in);
+    r.pin_tolerance = take<double>(in);
+    r.sweep_reach = take<double>(in);
+    r.codegen_directory = text(in);
+    r.output_directory = text(in);
+    r.bodies.resize(count(in));
+    for (auto& b : r.bodies) {
+        b = body(in);
+    }
+    r.pairs = cells<2>(in);
+    return r;
+}
+
+void write_reply(std::FILE* out, const Reply& reply) {
+    put<uint32_t>(out, MAGIC);
+    const std::string commit = KATA_STARK_COMMIT;
+    put<uint32_t>(out, (uint32_t)commit.size());
+    std::fwrite(commit.data(), 1, commit.size(), out);
+    put<uint8_t>(out, reply.converged ? 1 : 0);
+    put<uint8_t>(out, reply.finite ? 1 : 0);
+    put<uint32_t>(out, (uint32_t)reply.newton_steps);
+    put<uint32_t>(out, (uint32_t)reply.retries);
+    put<double>(out, reply.residual_n);
+    put<double>(out, reply.seconds);
+    put<uint32_t>(out, (uint32_t)reply.positions.size());
+    for (const auto& body : reply.positions) {
+        put<uint32_t>(out, (uint32_t)body.size());
+        for (const auto& p : body) {
+            for (int k = 0; k < 3; k++) {
+                put<double>(out, p[k]);
+            }
+        }
+    }
+    std::fflush(out);
+}
+} // namespace kata
