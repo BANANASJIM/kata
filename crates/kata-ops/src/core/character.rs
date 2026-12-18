@@ -391,9 +391,7 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
 }
 
 pub fn insert_part(mut tree: PartTree, path: SemanticPath, mesh: Mesh) -> Result<PartTree, Error> {
-    mesh.validate().map_err(input)?;
-    check_skin(&path, &mesh, tree.skeleton.as_ref())?;
-    check_material(&tree, &path, &mesh)?;
+    crate::validate::check_part(&tree, &path, &mesh)?;
     tree.parts.insert(path, mesh);
     Ok(tree)
 }

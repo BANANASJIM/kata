@@ -59,13 +59,13 @@ pub fn reason(step: &Step) -> String {
 // A step's input survives only in memory. A checkpoint must also work after saving.
 pub fn restart(steps: &[Arc<Step>], in_memory: bool) -> Result<usize, String> {
     for (i, step) in steps.iter().enumerate().rev() {
-        if step.output.is_some() {
+        if step.output.is_some() && step.stash[super::KEPT_SAMPLE] != true {
             return Ok(i);
         }
         let Some(rule) = available(step) else {
             return Err(format!("{} cannot run again. {}", step.name(i), reason(step)));
         };
-        if rule.makes(step) || (in_memory && step.before.is_some()) {
+        if rule.makes(step, i) || (in_memory && step.before.is_some()) {
             return Ok(i);
         }
     }
@@ -84,7 +84,7 @@ pub fn origin(mesh: &Mesh, index: usize) -> Result<Origin<'_>, String> {
         return Ok(Origin::Input(before));
     }
     match available(step) {
-        Some(rule) if rule.makes(step) => return Ok(Origin::Input(mesh)),
+        Some(rule) if rule.makes(step, index) => return Ok(Origin::Input(mesh)),
         None if !passes(step) => return Err(format!("{} cannot run again. {}", step.name(index), reason(step))),
         // A numbered retained write has an earlier checkpoint. Using its
         // visible result as the input would repeat the support motion.

@@ -28,6 +28,12 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let path = args.str("path")?;
     let index = replay::find(part(tree, path)?, path, args.str("step")?)?;
     let end = match args.str_opt("when")?.unwrap_or("before") {
+        "before" if index == 0 => {
+            return Err(input(format!(
+                "{path}:{} is the first step; it finds no part. Ask for when='after'",
+                args.str("step")?
+            )));
+        }
         "before" => index,
         "after" => index + 1,
         other => return Err(input(format!("when is before or after, not {other}"))),

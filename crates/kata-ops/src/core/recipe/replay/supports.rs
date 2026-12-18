@@ -143,10 +143,35 @@ pub fn schedule(
 
 /// The segments of the parts that read the changed ones, in order, from the first step of each that runs again.
 pub fn steps(tree: &PartTree, changed: Changed, members: Option<&Members>) -> Result<Vec<Segment>, Error> {
+    steps_after(tree, changed, &BTreeMap::new(), members)
+}
+
+/// As `steps`, with the later segments of a changed part past how far `ran` says it has run.
+pub fn steps_after(
+    tree: &PartTree,
+    changed: Changed,
+    ran: &BTreeMap<SemanticPath, usize>,
+    members: Option<&Members>,
+) -> Result<Vec<Segment>, Error> {
     let roots: BTreeSet<_> = changed.keys().cloned().collect();
-    plan(tree, changed, members, |s| {
+    plan(tree, changed, ran, members, |s| {
         !super::members::is_layout(s) || s.reads.first().is_some_and(|driver| roots.contains(driver))
     })
+}
+
+/// The end of the segment of `path` that holds step `index`: how far `path` runs before parts that read one of
+/// its steps, as `segments` cuts it.
+#[must_use]
+pub fn segment_end(tree: &PartTree, path: &SemanticPath, index: usize) -> usize {
+    let len = tree.parts[path].recipe.len();
+    tree.parts
+        .iter()
+        .filter(|(other, _)| *other != path)
+        .flat_map(|(_, mesh)| mesh.recipe.iter().flat_map(|step| edges(tree, step)))
+        .filter(|(part, at)| part == path && *at >= index && at + 1 < len)
+        .map(|(_, at)| at + 1)
+        .min()
+        .unwrap_or(len)
 }
 
 /// Layout members read the driver's parameters. Moving its geometry
@@ -156,7 +181,10 @@ pub(super) fn motion(
     changed: Changed,
     group: Option<&Members>,
 ) -> Result<Vec<(SemanticPath, usize)>, Error> {
-    plan(tree, changed, group, |s| !super::members::is_layout(s)).map(firsts)
+    plan(tree, changed, &BTreeMap::new(), group, |s| {
+        !super::members::is_layout(s)
+    })
+    .map(firsts)
 }
 
 fn firsts(segments: Vec<Segment>) -> Vec<(SemanticPath, usize)> {
@@ -171,6 +199,7 @@ fn firsts(segments: Vec<Segment>) -> Vec<(SemanticPath, usize)> {
 fn plan(
     tree: &PartTree,
     changed: Changed,
+    ran: &BTreeMap<SemanticPath, usize>,
     members: Option<&Members>,
     include: impl Fn(&Step) -> bool,
 ) -> Result<Vec<Segment>, Error> {
@@ -218,6 +247,12 @@ fn plan(
     let mut order = Vec::new();
     for (path, from, until) in segments(tree, &reached.into_keys().collect())? {
         if roots.contains(&path) {
+            // A changed part has run its own steps as far as `ran` says; the rest runs in its turn.
+            if let Some(&reached) = ran.get(&path)
+                && until > reached
+            {
+                order.push((path, from.max(reached), until));
+            }
             continue;
         }
         let start = match done.get(&path) {

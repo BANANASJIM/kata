@@ -1645,5 +1645,6 @@ fn register_algorithm(name: &str, version: &Bound<'_, PyAny>, run: &Bound<'_, Py
         })
         .map_err(|error| error.to_string())
     };
-    kata_ops::recipe::algorithms::register(name, &version, std::sync::Arc::new(call)).map_err(PyValueError::new_err)
+    kata_ops::recipe::algorithms::register(name, &version, std::sync::Arc::new(call))
+        .map_err(|e| error(kata_ops::input(e)))
 }

@@ -2,6 +2,13 @@ use kata_model::{Mesh, PartTree, SemanticPath, Skeleton};
 
 use crate::Error;
 
+/// A part a character can hold: a valid mesh, skin on the character's joints, a material it has.
+pub fn check_part(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
+    mesh.validate().map_err(crate::input)?;
+    check_skin(path, mesh, tree.skeleton.as_ref())?;
+    check_material(tree, path, mesh)
+}
+
 pub fn check_material(tree: &PartTree, path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     let Some(name) = mesh
         .material

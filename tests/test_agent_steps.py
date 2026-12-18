@@ -119,3 +119,111 @@ def test_a_result_handed_in_by_hand_asks_when_what_it_found_changes() -> None:
     (job,) = requests(revised)
     assert (job["step"], job["changed"]["input"]) == (last["step"], True)
     assert "by hand" in job["why"]
+
+
+def height(part: kata.Part) -> float:
+    return round(float(part.positions[0, 2]) * 1000, 4)
+
+
+def plate(mm: float, **columns: Any) -> kata.Part:  # noqa: ANN401
+    return kata.Part(
+        [[0, 0, mm / 1000], [0.1, 0, mm / 1000], [0, 0.1, mm / 1000]], [[0, 1, 2]], point_ids=[1, 2, 3], **columns
+    )
+
+
+def plates() -> kata.Character:
+    return kata.freeform(kata.Character(), "a", plate(10), source={"name": "start74", "version": 1}).value
+
+
+@pytest.mark.parametrize("writes", [None, ["positions"]])
+def test_a_later_step_runs_on_what_the_steps_before_it_left(writes: list[str] | None) -> None:
+    seen = []
+
+    def add(part: kata.Part | None, _reads: Mapping[str, kata.Part], params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        seen.append(height(part))
+        return plate(height(part) + params["mm"])
+
+    name = f"add-{writes}"
+    source: dict[str, Any] = {"name": name, "version": 1, "params": {"mm": 2}}
+    if writes:
+        source["writes"] = writes
+    made = kata.freeform(plates(), "a", plate(12), step="lift", source=source).value
+    assert requests(made) == []
+    assert height(kata.stage(made, "a", "lift")) == 10
+    moved = kata.deform(made, displacements={"a": [[0, 0, 0.003]] * 3}).value
+    kata.register_algorithm(name, 1, add)
+    taller = kata.revise(moved, "a", "lift", {"params": {"mm": 4}})
+    assert (seen, height(taller.part("a")), requests(taller.value)) == ([10], 17, [])
+
+
+def test_a_step_keeps_its_columns_through_a_passing_topology_change() -> None:
+    uv = np.array([[0.25, 0.1], [0.8, 0.1], [0.7, 0.1]], dtype=np.float32)
+    made = kata.freeform(
+        plates(), "a", plate(10, uvs=uv), step="unwrap", source={"name": "away", "version": 1, "writes": ["uvs"]}
+    )
+    quad = kata.Part(
+        [[0, 0, 0.01], [0.1, 0, 0.01], [0, 0.1, 0.01], [0.1, 0.1, 0.01]], [[0, 1, 2], [1, 3, 2]], point_ids=[1, 2, 3, 4]
+    )
+    changed = kata.freeform(made.value, "a", quad).value
+    assert [job["step"] for job in requests(changed)] == ["unwrap"]
+    restored = kata.freeform(changed, "a", plate(10)).value
+    assert requests(restored) == []
+    np.testing.assert_array_equal(restored.part("a").uvs, uv)
+
+
+def test_steps_of_parts_that_read_each_others_steps_run_in_order() -> None:
+    kata.register_algorithm("double74", 1, lambda _p, reads, _v: plate(2 * height(reads["a:freeform#0"])))
+
+    def total(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        return plate(height(part) + height(reads["b"]))
+
+    kata.register_algorithm("sum74", 1, total)
+    b = kata.freeform(
+        plates(),
+        "b",
+        plate(20),
+        source={"name": "double74", "version": 1, "reads": [{"part": "a", "step": "freeform#0"}]},
+    )
+    c = kata.freeform(
+        b.value,
+        "a",
+        plate(30),
+        step="sum",
+        source={"name": "sum74", "version": 1, "reads": ["b"], "writes": ["positions"]},
+    )
+    out = kata.freeform(c.value, "a", plate(15))
+    assert (height(out.part("a")), height(out.part("b")), requests(out.value)) == (45, 30, [])
+
+
+def test_a_result_from_code_is_checked_like_one_handed_in() -> None:
+    kata.register_algorithm("bad74", 1, lambda _p, _r, _v: plate(20, uvs=[[float("nan"), 0]] * 3))
+    made = kata.freeform(kata.Character(), "a", plate(10), source={"name": "bad74", "version": 1}).value
+    out = kata.revise(made, "a", "freeform#0", {"params": {"mm": 20}})
+    (job,) = requests(out.value)
+    assert height(out.part("a")) == 10
+    assert "uvs" in job["why"]
+
+
+def test_versions_keep_their_type_and_are_whole() -> None:
+    kata.register_algorithm("typed74", 1, lambda _p, _r, _v: plate(20))
+    kata.register_algorithm("typed74", "1", lambda _p, _r, _v: plate(50))
+    for version, mm in [(1, 20), ("1", 50)]:
+        made = kata.freeform(kata.Character(), "a", plate(10), source={"name": "typed74", "version": version}).value
+        assert height(kata.revise(made, "a", "freeform#0", {"params": {"run": True}}).part("a")) == mm
+    with pytest.raises(kata.KataError, match="version"):
+        kata.register_algorithm("typed74", 1.5, lambda _p, _r, _v: plate(20))  # type: ignore[arg-type]
+    with pytest.raises(kata.KataError, match="version"):
+        kata.freeform(kata.Character(), "a", plate(10), source={"name": "typed74", "version": 1.5})
+
+
+def test_writes_names_a_column_and_joint_binds_a_named_step() -> None:
+    with pytest.raises(kata.KataError, match="writes"):
+        kata.freeform(plates(), "a", plate(12), step="none", source={"writes": []})
+    rig = kata.append_chains(kata.Character(), None, [[("head", [0, 0, 0])]])
+    bound = kata.freeform(kata.freeform(rig, "a", plate(10)).value, "a", plate(10), step="bind", joint="head")
+    assert bound.part("a").weights is not None
+    assert requests(bound.value) == []
+    with pytest.raises(kata.KataError, match="first step"):
+        kata.stage(plates(), "a", "freeform#0")

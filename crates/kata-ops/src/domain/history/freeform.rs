@@ -88,7 +88,12 @@ impl Source {
         }
         if self.name.is_some() && algorithms::version_key(&self.version).is_none() {
             return Err(input(
-                "give source.version, an integer or a string, with source.name: it is how Kata finds the code to run again",
+                "give source.version, a whole number or a string, with source.name: it is how Kata finds the code to run again",
+            ));
+        }
+        if self.writes.as_ref().is_some_and(Vec::is_empty) {
+            return Err(input(
+                "source.writes lists at least one column. Omit it for the whole part",
             ));
         }
         if let Some(column) = self.columns().iter().find(|c| !COLUMNS.contains(&c.as_str())) {
@@ -158,7 +163,7 @@ impl Source {
         let Some(name) = &self.name else {
             return Err(algorithms::HAND.into());
         };
-        let version = algorithms::version_key(&self.version).unwrap_or_default();
+        let version = algorithms::version_text(&self.version);
         let run = algorithms::find(name, &self.version).ok_or_else(|| {
             format!(
                 "no algorithm {name} version {version} is registered in this session. Register it with \
@@ -222,6 +227,7 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
         Ok(mesh) => (mesh, None),
         Err(why) => (found.expect("a step that owns columns finds a part").bare(), Some(why)),
     };
+    let mut kept = why.is_some();
     let changed = if crate::recipe::pending::asks(step) {
         crate::recipe::inputs::changed(
             tree,
@@ -236,10 +242,19 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     };
     let mut notes = Value::Null;
     if !changed.is_null() || why.is_some() {
-        match source.rerun(tree, found).and_then(|made| source.merge(found, &made)) {
+        let accepted = |made: Mesh| -> Result<Mesh, String> {
+            let mut made = source.merge(found, &made)?;
+            source.bind(tree, &mut made).map_err(|e| e.to_string())?;
+            check_sample(path, &made)
+                .and_then(|()| crate::validate::check_part(tree, path, &made))
+                .map_err(|e| format!("the result cannot go in the character: {e}"))?;
+            Ok(made)
+        };
+        match source.rerun(tree, found).and_then(accepted) {
             Ok(made) => {
                 mesh = made;
                 why = None;
+                kept = false;
                 notes = json!({"ran": {"name": source.name, "version": source.version}});
             }
             Err(error) => why = why.or(Some(error)),
@@ -252,7 +267,7 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
     {
         job["changed"] = changed;
         job["why"] = json!(why);
-        notes = json!({"request": job, "blocked": format!("waiting for the caller: {why}")});
+        notes = json!({"request": job, "blocked": format!("waiting for the caller: {why}"), "kept": kept});
     }
     ran.notes = notes;
     Ok(ran)
@@ -291,11 +306,9 @@ pub const REPLAY: Replay = Replay {
     describe: Some(describe),
     version: VERSION,
     ..Replay::new(SPEC.name, replay_sample)
-        .starts_when(|step| {
-            step.params["writes"]
-                .as_array()
-                .is_none_or(|w| w.iter().any(|c| c == "*"))
-        })
+        // A first step makes the part; any later one finds the part the steps before it made.
+        .starts_when(|_, index| index == 0)
+        .apply(bind_morphs)
         .reads(|step| {
             let reads: Vec<Read> = serde_json::from_value(step.params["reads"].clone()).unwrap_or_default();
             reads
@@ -307,6 +320,33 @@ pub const REPLAY: Replay = Replay {
                 .collect()
         })
 };
+
+/// After a replay, the part's morphs keep their expressions: one that is gone loses its bindings, and one
+/// without any binding binds to the like-named expression. Custom bindings stay.
+#[expect(clippy::unnecessary_wraps, reason = "the signature of a replay's apply hook")]
+fn bind_morphs(tree: &mut PartTree, path: &SemanticPath, _: &Step) -> Result<Option<String>, Error> {
+    let morphs: Vec<String> = tree.parts[path].morphs.iter().map(|(name, _)| name.clone()).collect();
+    let expressions = &mut tree.mapping.expressions;
+    expressions.retain(|_, binds| {
+        let empty = binds.is_empty();
+        binds.retain(|b| b.part != *path || morphs.contains(&b.morph));
+        empty || !binds.is_empty()
+    });
+    for name in morphs {
+        if !expressions
+            .values()
+            .flatten()
+            .any(|b| b.part == *path && b.morph == name)
+        {
+            expressions.entry(name.clone()).or_default().push(MorphBind {
+                part: path.clone(),
+                morph: name,
+                weight: 1.0,
+            });
+        }
+    }
+    Ok(None)
+}
 
 fn expressions(tree: &mut PartTree, path: &SemanticPath, prior: Option<&Mesh>) {
     let morphs = &tree.parts[path].morphs;
@@ -406,24 +446,11 @@ fn inputs(tree: &PartTree, rest: bool) -> Result<(PartTree, replay::timeline::St
     )
 }
 
-// A generator refresh samples the current inputs. A replacement changes
-// the starting mesh and replays its readers before the later fields.
-fn followers(
-    tree: &PartTree,
-    value: PartTree,
-    path: &SemanticPath,
-    refresh: bool,
-    report: &mut Replayed,
-) -> Result<PartTree, Error> {
-    let roots = BTreeSet::from([path.clone()]);
-    if refresh {
-        replay::timeline::Placements::default().advance(tree, value, roots, report)
-    } else {
-        replay::downstream(value, roots, report)
-    }
+// A generator refresh samples the current inputs: readers follow by placement.
+fn followers(tree: &PartTree, value: PartTree, path: &SemanticPath, report: &mut Replayed) -> Result<PartTree, Error> {
+    replay::timeline::Placements::default().advance(tree, value, BTreeSet::from([path.clone()]), report)
 }
 
-/// The step for this sample, with what it was computed from.
 /// The step for this sample at position `index` of `path`, with what it was computed from.
 fn new_step(
     tree: &PartTree,
@@ -447,6 +474,25 @@ fn new_step(
     let changed = crate::recipe::inputs::changed(tree, path, index, &step, &stale, true)?;
     crate::recipe::pending::settle(&mut step, &changed);
     Ok(step)
+}
+
+/// The source this call gives, checked, or else the one `previous` recorded; and whether it was inherited.
+fn given_source(
+    args: &Args<'_>,
+    tree: &PartTree,
+    path: &SemanticPath,
+    previous: Option<&Step>,
+) -> Result<(Source, bool), Error> {
+    let declared = args.json_opt::<Value>("source")?;
+    let inherited = declared.is_none();
+    let source: Source = declared
+        .or_else(|| previous.map(|s| s.params.clone()))
+        .as_ref()
+        .map(|v| typed("source", v))
+        .transpose()?
+        .unwrap_or_default();
+    source.check(tree, path, true)?;
+    Ok((source, inherited))
 }
 
 /// Adds the step `name` after the part's last step, or updates the step of that name past the first, then
@@ -478,36 +524,44 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
             "replace and mapping apply to the first step. Omit step, or omit them",
         ));
     }
-    let declared = args.json_opt::<Value>("source")?;
-    let source: Source = declared
-        .clone()
-        .or_else(|| previous.map(|s| s.params.clone()))
-        .as_ref()
-        .map(|v| typed("source", v))
-        .transpose()?
-        .unwrap_or_default();
-    source.check(tree, path, true)?;
+    let (mut source, inherited) = given_source(args, tree, path, previous)?;
     let sample = args.part("part")?;
     check_sample(path, sample)?;
+    let joint = args.str_opt("joint")?;
+    let columns = source.columns();
+    if joint.is_some() && !(columns.is_empty() || ["joints", "weights"].iter().all(|c| columns.iter().any(|w| w == c)))
+    {
+        return Err(input(format!(
+            "{path}:{name}: joint sets the skin, which this step does not write. Add joints and weights to source.writes, or omit joint"
+        )));
+    }
+    source.select_joint(sample, joint, previous);
     let found = replay::rewind(tree, path, index, &mut Replayed::scratch())?;
     let mut mesh = source
         .merge(Some(&found), sample)
         .map_err(|why| input(format!("{path}:{name}: {why}")))?;
+    source.bind(tree, &mut mesh)?;
     let mut step = new_step(tree, path, index, &source, sample, false)?;
     step.id = Some(name.to_owned());
     step.output = Some(Arc::new(mesh.bare()));
-    let answering = declared.is_none() && previous.is_some_and(crate::recipe::pending::waiting);
+    let answering = inherited && previous.is_some_and(crate::recipe::pending::waiting);
     let unchanged = previous.is_some_and(|prev| prev.output.as_deref() == Some(&mesh.bare()));
     let mut report = Replayed::default();
     report.rebuilt.push(format!("{path}:{name}"));
-    mesh.recipe = found.recipe.iter().cloned().chain([Arc::new(step)]).collect();
+    // Keep what the step found, in memory and as a checkpoint a reopened file can start from.
+    let mut steps = found.recipe.clone();
+    crate::recipe::edit::checkpoint(&mut steps, &found);
+    step.before = Some(Arc::new(found.bare()));
+    steps.push(Arc::new(step));
+    mesh.recipe = steps;
     mesh.material.clone_from(&prior.material);
     mesh.layer = prior.layer;
     mesh.smooth_grazing = prior.smooth_grazing;
     let tail = prior.recipe[index + usize::from(existing.is_some())..].to_vec();
+    let at = mesh.recipe.len() - 1;
     let value = insert_part(tree.clone(), path.clone(), mesh)?;
-    let value = replay::extend(value, path, &tail, &mut report)?;
-    let value = replay::downstream(value, BTreeSet::from([path.clone()]), &mut report)?;
+    let mut value = replay::run_from(value, path, at, &tail, &mut report)?;
+    expressions(&mut value, path, Some(prior));
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
     if answering && unchanged {
@@ -530,15 +584,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let replace: bool = args.json("replace")?;
     let ids: Option<Vec<u64>> = args.json_opt("mapping")?;
     let previous = previous_source(&path, prior, replace, ids.is_some())?;
-    let declared = args.json_opt::<Value>("source")?;
-    let inherited = declared.is_none();
-    let mut source: Source = declared
-        .or_else(|| previous.map(|s| s.params.clone()))
-        .as_ref()
-        .map(|v| typed("source", v))
-        .transpose()?
-        .unwrap_or_default();
-    source.check(tree, &path, true)?;
+    let (mut source, inherited) = given_source(args, tree, &path, previous)?;
     let sample = args.part("part")?;
     check_sample(&path, sample)?;
     let mut mesh = sample.bare();
@@ -576,10 +622,19 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     step.output = Some(Arc::new(mesh.bare()));
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
-    let mut value = insert_part(work, path.clone(), mesh)?;
-    value = replay::extend(value, &path, &tail, &mut report)?;
+    let value = insert_part(work, path.clone(), mesh)?;
+    // A refresh from current inputs follows by placement; otherwise readers run in segment order.
+    let mut value = if current {
+        replay::extend(value, &path, &tail, &mut report)?
+    } else {
+        replay::run_from(value, &path, 0, &tail, &mut report)?
+    };
     expressions(&mut value, &path, prior);
-    let value = followers(tree, value, &path, current, &mut report)?;
+    let value = if current {
+        followers(tree, value, &path, &mut report)?
+    } else {
+        value
+    };
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);

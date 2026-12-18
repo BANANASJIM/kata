@@ -38,19 +38,29 @@ pub type Algorithm = Arc<dyn Fn(Input<'_>) -> Result<Mesh, String> + Send + Sync
 
 static REGISTERED: LazyLock<RwLock<HashMap<(String, String), Algorithm>>> = LazyLock::new(RwLock::default);
 
-/// A version as a key: an integer or a string, as the source gives it.
+/// A version as a key: a whole number and a string are different versions, so 1 and "1" do not meet. None
+/// for anything else, such as 1.5.
 #[must_use]
 pub fn version_key(version: &Value) -> Option<String> {
     match version {
-        Value::Number(n) => Some(n.to_string()),
-        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Number(n) if n.is_i64() || n.is_u64() => Some(format!("integer {n}")),
+        Value::String(s) if !s.trim().is_empty() => Some(format!("string {s:?}")),
         _ => None,
+    }
+}
+
+/// A version as messages show it.
+#[must_use]
+pub fn version_text(version: &Value) -> String {
+    match version {
+        Value::String(s) => format!("{s:?}"),
+        other => other.to_string(),
     }
 }
 
 /// Registers `run` as the algorithm `name` at `version`, in place of one registered before.
 pub fn register(name: &str, version: &Value, run: Algorithm) -> Result<(), String> {
-    let version = version_key(version).ok_or("give the algorithm version as an integer or a non-empty string")?;
+    let version = version_key(version).ok_or("give the algorithm version as a whole number or a non-empty string")?;
     REGISTERED
         .write()
         .expect("algorithm table")
@@ -76,7 +86,7 @@ pub fn why_waiting(step: &Step) -> String {
     let Some(name) = p["name"].as_str() else {
         return HAND.into();
     };
-    let version = version_key(&p["version"]).unwrap_or_default();
+    let version = version_text(&p["version"]);
     if find(name, &p["version"]).is_none() {
         return format!(
             "no algorithm {name} version {version} is registered in this session. Register it with \

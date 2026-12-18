@@ -6,7 +6,7 @@ pub(crate) mod members;
 pub(crate) mod shared;
 mod status;
 mod supports;
-pub(crate) use supports::{Changed, ordered, schedule, whole_parts};
+pub(crate) use supports::{Changed, ordered, schedule, segments, whole_parts};
 pub(crate) mod timeline;
 pub(crate) use generator::hold as generator_hold;
 pub use generator::{live, local_edits, reapply};
@@ -135,8 +135,8 @@ pub struct Replay {
     pub geometry_reads: bool,
     /// The step makes the part whatever it found, so nothing below it needs to run.
     pub start: bool,
-    /// For an op whose steps make the part only in some cases: whether this one does.
-    pub starts: Option<fn(&Step) -> bool>,
+    /// For an op whose steps make the part only in some cases: whether this one does, at this position.
+    pub starts: Option<fn(&Step, usize) -> bool>,
     pub undo: Option<Undo>,
     pub reads: Option<Reads>,
     /// JSON pointer to the surface this step attaches its output to, or clears when absent.
@@ -289,17 +289,17 @@ impl Replay {
     }
 
     #[must_use]
-    pub const fn starts_when(self, starts: fn(&Step) -> bool) -> Self {
+    pub const fn starts_when(self, starts: fn(&Step, usize) -> bool) -> Self {
         Self {
             starts: Some(starts),
             ..self
         }
     }
 
-    /// Whether this step makes the part whatever it found.
+    /// Whether this step, at position `index`, makes the part whatever it found.
     #[must_use]
-    pub fn makes(&self, step: &Step) -> bool {
-        self.start || self.starts.is_some_and(|starts| starts(step))
+    pub fn makes(&self, step: &Step, index: usize) -> bool {
+        self.start || self.starts.is_some_and(|starts| starts(step, index))
     }
 
     #[must_use]
@@ -733,6 +733,9 @@ pub fn rewind(tree: &PartTree, path: &SemanticPath, index: usize, report: &mut R
     Ok(tree.parts[path].clone())
 }
 
+/// On a caller's step whose output is its last good sample, not the part it hands on.
+pub const KEPT_SAMPLE: &str = "kept_sample";
+
 pub const KEPT: &str = "kept but not replayable. Unfreezing cannot regenerate this output. Restore the recipe before this step and reapply the local edit with Part.replace";
 
 /// The step hands on the output it keeps rather than running.
@@ -820,6 +823,22 @@ fn record_inputs(view: &PartTree, path: &SemanticPath, index: usize, step: &mut 
     Ok(())
 }
 
+/// A step that keeps its output stores what it made, unless it is a caller's step that kept its last sample.
+fn keep_output(step: &mut Step, mesh: &Mesh, keeps: bool) {
+    if step.output.is_some() && !keeps {
+        step.output = Some(Arc::new(mesh.bare()));
+    }
+    if step.op == super::FREEFORM
+        && let Some(stash) = step.stash.as_object_mut()
+    {
+        if keeps {
+            stash.insert(KEPT_SAMPLE.into(), json!(true));
+        } else {
+            stash.shift_remove(KEPT_SAMPLE);
+        }
+    }
+}
+
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
@@ -841,6 +860,8 @@ fn run(
         step.before = Some(Arc::new(state.bare()));
         let replay = available(&step);
         let name = format!("{path}:{}", step.name(index));
+        // A caller's step that could not take its sample hands on what it found and keeps the sample.
+        let mut keeps = false;
         let mut mesh = match (&step.output, replay) {
             (Some(output), _) if passes(&step) => {
                 if replay.is_none() && step.op != edit::BASE {
@@ -887,6 +908,7 @@ fn run(
                 }
                 .map_err(|error| at_step(&name, error))?;
                 record_inputs(&view, path, index, &mut step, &ran)?;
+                keeps = ran.notes["kept"] == true;
                 let mut mesh = report.record(&name, &mut step, ran);
                 let done = complete(&state, &mut mesh, &step, replay).map_err(|e| input(format!("{name}: {e}")))?;
                 report.completed(&name, done);
@@ -896,9 +918,7 @@ fn run(
                 return Err(input(format!("{name} cannot run again. {}", reason(&step))));
             }
         };
-        if step.output.is_some() {
-            step.output = Some(Arc::new(mesh.bare()));
-        }
+        keep_output(&mut step, &mesh, keeps);
         let step = Arc::new(step);
         mesh.recipe = state.recipe.iter().cloned().chain([step.clone()]).collect();
         tree.parts.insert(path.clone(), mesh);
@@ -1036,17 +1056,67 @@ pub fn downstream(tree: PartTree, changed: BTreeSet<SemanticPath>, report: &mut 
 }
 
 pub(crate) fn propagate(
-    mut tree: PartTree,
+    tree: PartTree,
     changed: Changed,
     report: &mut Replayed,
     members: Option<&Members>,
 ) -> Result<PartTree, Error> {
     let original = tree.clone();
-    for (next, from, until) in supports::steps(&tree, changed, members)? {
-        let steps = original.parts[&next].recipe[from..until].to_vec();
+    propagate_after(tree, &original, changed, &BTreeMap::new(), report, members)
+}
+
+/// After the changed parts ran their own steps as far as `ran` says, the parts that read them and the rest of
+/// each changed part, in segment order. `source` holds the full recipe of each part in `ran`.
+pub(crate) fn propagate_after(
+    mut tree: PartTree,
+    source: &PartTree,
+    changed: Changed,
+    ran: &BTreeMap<SemanticPath, usize>,
+    report: &mut Replayed,
+    members: Option<&Members>,
+) -> Result<PartTree, Error> {
+    // Plan on the parts as the replay left them, with the steps a changed part has still to run.
+    let mut planned = tree.clone();
+    for path in ran.keys() {
+        if let (Some(mesh), Some(full)) = (planned.parts.get_mut(path), source.parts.get(path)) {
+            mesh.recipe.clone_from(&full.recipe);
+        }
+    }
+    for (next, from, until) in supports::steps_after(&planned, changed, ran, members)? {
+        let steps = planned.parts[&next].recipe[from..until].to_vec();
         tree = rebuild(&tree, &next, from, &steps, report)?;
     }
     Ok(tree)
+}
+
+/// After step `changed` of `path` changed, runs `steps`, which follow the steps the tree's part has: as far as
+/// the end of the segment of `changed`, then the parts that read what changed and the rest of `path`, in
+/// segment order.
+pub(crate) fn run_from(
+    tree: PartTree,
+    path: &SemanticPath,
+    changed: usize,
+    steps: &[Arc<Step>],
+    report: &mut Replayed,
+) -> Result<PartTree, Error> {
+    let have = tree.parts[path].recipe.len();
+    let mut source = tree.clone();
+    source
+        .parts
+        .get_mut(path)
+        .expect("the part runs")
+        .recipe
+        .extend(steps.iter().cloned());
+    let end = supports::segment_end(&source, path, changed).max(have);
+    let work = extend(tree, path, &steps[..end - have], report)?;
+    propagate_after(
+        work,
+        &source,
+        Changed::from([(path.clone(), changed)]),
+        &BTreeMap::from([(path.clone(), end)]),
+        report,
+        None,
+    )
 }
 
 /// Frozen steps hide what came before them from what comes after.
@@ -1175,6 +1245,9 @@ fn revise_steps(
         return Ok((value, earlier, was));
     }
     let group = membership(tree, &key, prior, &step)?;
+    // The part runs as far as the end of its segment; the parts that read one of its steps come in between.
+    let mut source = tree.clone();
+    let mut ran = BTreeMap::new();
     let mut work = if let Some(group) = group.as_ref().filter(|g| g.unchanged.contains(&key)) {
         let mut work = tree.clone();
         report
@@ -1185,7 +1258,11 @@ fn revise_steps(
     } else {
         let mut steps = vec![Arc::new(step)];
         steps.extend(mesh.recipe[index + 1..].iter().cloned());
-        rebuild(tree, &key, index, &steps, &mut report)?
+        source.parts.get_mut(&key).expect("revised part").recipe =
+            mesh.recipe[..index].iter().chain(&steps).cloned().collect();
+        let end = supports::segment_end(&source, &key, index);
+        ran.insert(key.clone(), end);
+        rebuild(tree, &key, index, &steps[..end - index], &mut report)?
     };
     if let Some(update) = available(prior).and_then(|op| op.after_revision)
         && !passes(&work.parts[&key].recipe[index])
@@ -1199,7 +1276,14 @@ fn revise_steps(
         let to = crate::typed("layout positions", &group.notes["joints_m"])?;
         articulation::layout::carry(&mut work, &from, &to, prior);
     }
-    let value = propagate(work, Changed::from([(key, index)]), &mut report, group.as_ref())?;
+    let value = propagate_after(
+        work,
+        &source,
+        Changed::from([(key, index)]),
+        &ran,
+        &mut report,
+        group.as_ref(),
+    )?;
     Ok((value, report, prior.params.clone()))
 }
 

@@ -49,8 +49,9 @@ pub fn settle(step: &mut Step, changed: &Value) {
     }
 }
 
+/// A caller's step Kata waits on. A step an earlier freeform version recorded hands on its sample instead.
 pub fn waiting(step: &Step) -> bool {
-    step.op == FREEFORM && step.stash["pending"] == true && step.freeze.is_off()
+    asks(step) && step.stash["pending"] == true
 }
 
 /// The parts with a step that waits for the caller.
@@ -101,15 +102,21 @@ pub fn requests(tree: &PartTree, paths: &[&SemanticPath]) -> Vec<Value> {
             }
         }
     }
-    replay::ordered(tree, &selected)
-        .unwrap_or_else(|_| paths.iter().copied().cloned().collect())
+    // In segment order: a step that reads one step of another part comes after it, even within one part.
+    let order = replay::segments(tree, &selected).unwrap_or_else(|_| {
+        paths
+            .iter()
+            .map(|p| ((*p).clone(), 0, tree.parts[*p].recipe.len()))
+            .collect()
+    });
+    order
         .into_iter()
-        .filter(|p| paths.contains(&p))
-        .flat_map(|p| {
+        .filter(|(p, _, _)| paths.contains(&p))
+        .flat_map(|(p, from, until)| {
             let steps = &tree.parts[&p].recipe;
-            let waits = steps.iter().enumerate().filter(|(_, step)| waiting(step));
-            waits
-                .filter_map(|(index, step)| request(&p, index, step))
+            (from..until)
+                .filter(|&index| waiting(&steps[index]))
+                .filter_map(|index| request(&p, index, &steps[index]))
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -197,8 +204,8 @@ pub fn recheck(tree: &mut PartTree) -> Result<(), crate::Error> {
         return Ok(());
     }
     let stale = super::stale::Stale::new(BTreeMap::new());
-    for path in replay::ordered(tree, &tree.parts.keys().cloned().collect())? {
-        for index in 0..tree.parts[&path].recipe.len() {
+    for (path, from, until) in replay::segments(tree, &tree.parts.keys().cloned().collect())? {
+        for index in from..until {
             if asks(&tree.parts[&path].recipe[index]) {
                 check(tree, &path, index, &stale)?;
             }
