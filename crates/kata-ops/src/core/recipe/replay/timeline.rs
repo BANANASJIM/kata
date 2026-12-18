@@ -270,6 +270,7 @@ impl Stages {
 
     pub fn replay(self, mut tree: PartTree, report: &mut Replayed) -> Result<PartTree, Error> {
         let mut placements = Placements::default();
+        let rewinding = self.rewinding;
         for (at, mut parts) in self.steps {
             let before = tree.clone();
             let rig_edit = prepare_inputs(&before, &mut tree, &mut parts)?;
@@ -330,6 +331,19 @@ impl Stages {
         for (path, material) in self.paint_overrides {
             if let Some(part) = tree.parts.get_mut(&path) {
                 part.material = material;
+            }
+        }
+        // Steps that waited for the rewind run once, on their final input, when the outermost one ends.
+        let waited = rewinding.as_ref().and_then(|_| crate::recipe::pending::finishing());
+        drop(rewinding);
+        for (path, index) in waited.into_iter().flatten() {
+            if let Some(steps) = tree
+                .parts
+                .get(&path)
+                .and_then(|mesh| mesh.recipe.get(index..))
+                .map(<[_]>::to_vec)
+            {
+                tree = super::replay(&tree, &path, index, &steps, report)?;
             }
         }
         Ok(tree)

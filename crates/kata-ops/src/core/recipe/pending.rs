@@ -14,6 +14,87 @@ pub const UNSUPPORTED: &str = "automatic rerun with connections or timed edits i
 
 thread_local! {
     static REWINDING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// For each op running on this thread, the parts of the character it was given that take part in a
+    /// built-in connection: a replay sees a part only as far as it has run, the op its whole recipe.
+    static GIVEN: std::cell::RefCell<Vec<BTreeSet<SemanticPath>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Steps that read only their own part and waited for a rewind to finish, by part and position.
+    static DEFERRED: std::cell::RefCell<Vec<(SemanticPath, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes that the step at `index` of `path` waited for the rewind to finish: it runs once on its final input.
+pub fn defer(path: &SemanticPath, index: usize) {
+    DEFERRED.with(|d| d.borrow_mut().push((path.clone(), index)));
+}
+
+/// When the outermost rewind is about to end, the steps that waited for it, earliest first per part.
+#[must_use]
+pub fn finishing() -> Option<BTreeMap<SemanticPath, usize>> {
+    (REWINDING.with(std::cell::Cell::get) == 1).then(|| {
+        let mut first = BTreeMap::new();
+        for (path, index) in DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut())) {
+            first
+                .entry(path)
+                .and_modify(|at: &mut usize| *at = (*at).min(index))
+                .or_insert(index);
+        }
+        first
+    })
+}
+
+/// While it exists, the op that made it is running on the character it was given.
+pub struct Scope(());
+
+impl Scope {
+    #[must_use]
+    pub fn enter(given: &PartTree) -> Self {
+        let linked = given
+            .parts
+            .keys()
+            .filter(|path| connected_in(given, path))
+            .cloned()
+            .collect();
+        GIVEN.with(|g| g.borrow_mut().push(linked));
+        Self(())
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        GIVEN.with(|g| g.borrow_mut().pop());
+    }
+}
+
+/// While it exists, a caller's code runs: an op it calls on another character starts from no rewind and no
+/// scope of the op that called the code.
+pub struct Isolated {
+    rewinding: usize,
+    given: Vec<BTreeSet<SemanticPath>>,
+    deferred: Vec<(SemanticPath, usize)>,
+}
+
+impl Isolated {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            rewinding: REWINDING.with(|n| n.replace(0)),
+            given: GIVEN.with(|g| std::mem::take(&mut *g.borrow_mut())),
+            deferred: DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut())),
+        }
+    }
+}
+
+impl Default for Isolated {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Isolated {
+    fn drop(&mut self) {
+        REWINDING.with(|n| n.set(self.rewinding));
+        GIVEN.with(|g| *g.borrow_mut() = std::mem::take(&mut self.given));
+        DEFERRED.with(|d| *d.borrow_mut() = std::mem::take(&mut self.deferred));
+    }
 }
 
 /// While one exists on this thread, a replay rewinds timed edits and re-applies them: a caller's step that
@@ -36,7 +117,9 @@ impl Default for Rewinding {
 
 impl Drop for Rewinding {
     fn drop(&mut self) {
-        REWINDING.with(|n| n.set(n.get() - 1));
+        if REWINDING.with(|n| n.replace(n.get() - 1)) == 1 {
+            DEFERRED.with(|d| d.borrow_mut().clear());
+        }
     }
 }
 
@@ -48,8 +131,13 @@ fn built_in_link(step: &Step) -> bool {
         || replay::members::grouped(step)
 }
 
-/// Whether `path` takes part in a built-in connection, following one or as the support of one.
+/// Whether `path` takes part in a built-in connection, following one or as the support of one, anywhere in the
+/// recipes of the character the op was given or of `tree`.
 fn connected(tree: &PartTree, path: &SemanticPath) -> bool {
+    connected_in(tree, path) || GIVEN.with(|g| g.borrow().iter().any(|linked| linked.contains(path)))
+}
+
+fn connected_in(tree: &PartTree, path: &SemanticPath) -> bool {
     tree.parts.iter().any(|(other, mesh)| {
         mesh.recipe.iter().any(|step| {
             built_in_link(step) && (other == path || step.reads.contains(path) || replay::reads(step).contains(path))
@@ -57,20 +145,37 @@ fn connected(tree: &PartTree, path: &SemanticPath) -> bool {
     })
 }
 
-/// The one boundary of automatic reruns: why Kata does not rerun this caller's step of `path` itself, when it
-/// reads another part and either part takes part in a built-in connection, or the replay rewinds timed edits.
-/// None when Kata may rerun it.
+/// A step that reads only its own part, while a rewind of timed edits replays the connection the part follows
+/// before it: its input passes through temporary placements, so it waits and runs once the rewind is over.
+#[must_use]
+pub fn defers(tree: &PartTree, path: &SemanticPath, step: &Step) -> bool {
+    step.op == FREEFORM
+        && replay::reads(step).is_empty()
+        && REWINDING.with(std::cell::Cell::get) > 0
+        && tree
+            .parts
+            .get(path)
+            .is_some_and(|mesh| mesh.recipe.iter().any(|s| built_in_link(s)))
+}
+
+/// The one boundary of automatic reruns: why Kata does not rerun this caller's step of `path` itself. A step
+/// that reads another part stops when either part takes part in a built-in connection anywhere in its recipe, or
+/// while the replay rewinds timed edits. A step that reads only its own part stops while the replay rewinds
+/// timed edits, when the part follows a built-in connection before it: its input then passes through temporary
+/// placements. None when Kata may rerun it.
 #[must_use]
 pub fn unsupported(tree: &PartTree, path: &SemanticPath, step: &Step) -> Option<&'static str> {
     if step.op != FREEFORM {
         return None;
     }
-    let reads = replay::reads(step);
-    if reads.is_empty() {
-        return None;
-    }
     let rewinding = REWINDING.with(std::cell::Cell::get) > 0;
-    (rewinding || connected(tree, path) || reads.iter().any(|read| connected(tree, read))).then_some(UNSUPPORTED)
+    let reads = replay::reads(step);
+    let stops = if reads.is_empty() {
+        defers(tree, path, step)
+    } else {
+        rewinding || connected(tree, path) || reads.iter().any(|read| connected(tree, read))
+    };
+    stops.then_some(UNSUPPORTED)
 }
 
 /// What Kata asks the caller for step `index` of `path`: the step, its algorithm and inputs, what changed and,
@@ -198,8 +303,16 @@ pub fn check(
     let beyond = unsupported(tree, path, &tree.parts[path].recipe[index]);
     let step = Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]);
     settle(step, &changed);
-    if waiting(step) && step.stash["why"].is_null() {
-        step.stash["why"] = json!(beyond.map_or_else(|| super::algorithms::why_waiting(step), str::to_owned));
+    if waiting(step) {
+        let old = step.stash["why"].as_str().map(str::to_owned);
+        // Where the boundary applies, its guidance comes first; an earlier reason may follow.
+        // Where the boundary applies, its guidance replaces an earlier reason, which is about running code.
+        let why = match (beyond, old) {
+            (Some(beyond), _) => beyond.to_owned(),
+            (None, Some(old)) => old,
+            (None, None) => super::algorithms::why_waiting(step),
+        };
+        step.stash["why"] = json!(why);
     }
     Ok(())
 }

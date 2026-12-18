@@ -592,3 +592,66 @@ def test_a_binding_whose_morph_is_gone_goes(tmp_path: Path) -> None:
     assert "wave" not in out.part("b").morphs
     assert binds_of(out, "b") == []
     checked(out, tmp_path)
+
+
+def test_a_connection_after_the_step_keeps_it_from_rerunning(tmp_path: Path) -> None:
+    seen: list[float] = []
+
+    def mark(part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        seen.append(height(reads["a"]))
+        return part.replace(uvs=[[height(reads["a"]) / 1000, 0.2]] * 3)
+
+    ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
+    ch = kata.freeform(ch, "other", plate(5)).value
+    source = {"name": "late-link", "version": 1, "reads": ["a"], "writes": ["uvs"]}
+    ch = kata.freeform(ch, "b", mark(ch.part("b"), {"a": ch.part("a")}, {}), step="uv", source=source).value
+    linked = kata.edit_connection(ch, "b", {"support": "other", "id": "link", "point_ids": [1, 2, 3]})
+    seen.clear()
+    kata.register_algorithm("late-link", 1, mark)
+    out = lift(linked.value, "a", 5)
+    part = out.part("b")
+    assert part.uvs is not None
+    assert (seen, round(float(part.uvs[0, 0]) * 1000, 4), waits(out)) == ([], 10, [("b", "uv", UNSUPPORTED)])
+    checked(out, tmp_path)
+
+
+def test_a_step_that_reads_its_own_part_keeps_its_joint_through_a_no_op_revise(tmp_path: Path) -> None:
+    seen: list[float] = []
+
+    def observe(part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        assert part is not None
+        seen.append(height(part))
+        if height(part) < 23:
+            return plate(height(part), joints=[[0, 1]] * 3, weights=[[0.8, 0.2]] * 3)
+        return plate(height(part))
+
+    ch = kata.freeform(kata.freeform(rig(), "a", plate(10)).value, "b", plate(20)).value
+    ch = lift(kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value, "a", 3)
+    source = {"name": "self-joint", "version": 1, "writes": ["joints", "weights"]}
+    ch = kata.freeform(ch, "b", plate(23), step="observe", joint="tip", source=source).value
+    kata.register_algorithm("self-joint", 1, observe)
+    out = kata.revise(ch, "a", "freeform#0").value
+    assert (seen, joint(out.part("b")), kata.recipe(out, "b")["steps"][-1]["params"]["joint"]) == ([], 1, "tip")
+    ch.save(tmp_path / "saved.json")
+    assert seen == []
+    checked(out, tmp_path)
+
+
+def test_a_waiting_step_that_crosses_the_boundary_says_so_first() -> None:
+    def fail(_part: kata.Part | None, _reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        message = "old reason"
+        raise RuntimeError(message)
+
+    kata.register_algorithm("crossing", 1, fail)
+    ch = kata.freeform(kata.Character(), "a", plate(10)).value
+    ch = kata.freeform(ch, "b", plate(20), source={"name": "crossing", "version": 1, "reads": ["a"]}).value
+    ch = lift(ch, "a", 5)
+    assert "old reason" in waits(ch)[0][2]
+    kata.register_algorithm("crossing", 1, lambda _p, reads, _v: plate(2 * height(reads["a"])))
+    ch = kata.freeform(ch, "other", plate(5)).value
+    ch = kata.edit_connection(ch, "other", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    out = kata.freeform(ch, "z", plate(80)).value
+    ((path, step, why),) = waits(out)
+    assert (path, step) == ("b", "freeform#0")
+    assert why.startswith(UNSUPPORTED)
