@@ -51,11 +51,12 @@ fn source() -> String {
 }
 
 fn solve(spec: &Glide, points: &[[f32; 4]]) -> Result<[Quat; 2], String> {
-    static PROGRAM: OnceLock<Result<Program, String>> = OnceLock::new();
-    let program = PROGRAM
-        .get_or_init(|| Program::new(&source(), &["scan", "step_rotations", "bind_clearance", "project"]))
-        .as_ref()
-        .map_err(Clone::clone)?;
+    static PROGRAM: OnceLock<Program> = OnceLock::new();
+    let program = Program::shared(
+        &PROGRAM,
+        source,
+        &["scan", "step_rotations", "bind_clearance", "project"],
+    )?;
     let ctx = gpu::context()?;
     let triangles: Vec<_> = spec
         .indices

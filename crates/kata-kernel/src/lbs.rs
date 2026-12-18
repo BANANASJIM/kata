@@ -12,11 +12,8 @@ pub fn entries(j: &kata_model::SkinRows<u16>, v: &kata_model::SkinRows<f32>) -> 
         .collect()
 }
 fn program() -> Result<&'static Program, String> {
-    static CACHE: OnceLock<Result<Program, String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| Program::new(&source(), &["skin", "pull", "morph"]))
-        .as_ref()
-        .map_err(Clone::clone)
+    static CACHE: OnceLock<Program> = OnceLock::new();
+    Program::shared(&CACHE, source, &["skin", "pull", "morph"])
 }
 
 fn source() -> String {

@@ -7,6 +7,7 @@ use crate::Error;
 
 pub struct Drawn {
     pub adapter: Adapter,
+    pub fallback: Option<String>,
     pub id: Vec<[u32; 2]>,
     pub surface: Vec<[f32; 4]>,
     pub linear: Vec<[f32; 4]>,
@@ -60,6 +61,7 @@ pub(super) fn read_images(
                 .collect()
         },
         adapter: context.adapter.clone(),
+        fallback: context.fallback.clone(),
     })
 }
 

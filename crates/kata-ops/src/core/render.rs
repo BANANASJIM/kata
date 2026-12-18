@@ -130,7 +130,9 @@ pub fn render(
     let mut render = kata_view::render(tree, &geometry, &camera, &recipe, &options, &frames)?;
     defaults.append(&mut render.defaults);
     render.defaults = defaults;
-    (render.pending, render.warnings) = status;
+    let (pending, mut warnings) = status;
+    warnings.append(&mut render.warnings);
+    (render.pending, render.warnings) = (pending, warnings);
     Ok(render)
 }
 

@@ -15,6 +15,8 @@ pub(super) struct Context {
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
     pub(super) adapter: Adapter,
+    /// Why an automatic backend is drawing on the software adapter instead of the GPU.
+    pub(super) fallback: Option<String>,
 }
 
 pub(super) fn gpu<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, Error> {
@@ -23,9 +25,17 @@ pub(super) fn gpu<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<T, Er
 
 /// The shared hardware GPU, or the software adapter when the recipe asks for the CPU or there is no GPU.
 pub(super) fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Result<T, Error>) -> Result<T, Error> {
-    let shared = match backend {
-        Backend::Cpu => kata_gpu::software(),
-        Backend::Auto => kata_gpu::hardware().or_else(|_| kata_gpu::software()),
+    let (shared, fallback) = match backend {
+        Backend::Cpu => (kata_gpu::software(), None),
+        Backend::Auto => match kata_gpu::hardware() {
+            Ok(gpu) => (Ok(gpu), None),
+            Err(hardware) => {
+                let software = kata_gpu::software().map_err(|software| {
+                    kata_gpu::Error(format!("{hardware}; the software adapter failed too: {software}"))
+                });
+                (software, Some(hardware.0))
+            }
+        },
     };
     let shared = gpu(shared)?;
     let info = &shared.adapter;
@@ -38,5 +48,6 @@ pub(super) fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Re
             kind: format!("{:?}", info.device_type),
             backend: format!("{:?}", info.backend),
         },
+        fallback,
     })
 }

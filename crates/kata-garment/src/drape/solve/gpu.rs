@@ -365,15 +365,15 @@ impl Scene<'_> {
     }
 
     pub fn run(&self, x: &[Vec3]) -> Result<Option<Bake>, String> {
-        static GPU: OnceLock<Result<Context, String>> = OnceLock::new();
+        static GPU: OnceLock<Context> = OnceLock::new();
         let backend = self.cloth.backend;
         if backend == Backend::Cpu {
             return Ok(None);
         }
-        let context = match GPU.get_or_init(init) {
+        let context = match kata_gpu::kept(&GPU, init) {
             Ok(context) => context,
             Err(_) if backend == Backend::Auto => return Ok(None),
-            Err(e) => return Err(e.clone()),
+            Err(e) => return Err(e),
         };
         self.record(context, x).map(Some)
     }

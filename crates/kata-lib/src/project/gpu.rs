@@ -106,8 +106,8 @@ impl Context {
 
 impl Batch {
     pub(crate) fn new(mesh: &Mesh, targets: &[Projector]) -> Result<Self, String> {
-        static CTX: OnceLock<Result<Context, String>> = OnceLock::new();
-        let ctx = CTX.get_or_init(init).as_ref().map_err(Clone::clone)?;
+        static CTX: OnceLock<Context> = OnceLock::new();
+        let ctx = kata_gpu::kept(&CTX, init)?;
         let tris: Vec<_> = mesh
             .indices
             .iter()

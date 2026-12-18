@@ -10,28 +10,24 @@ pub fn index(n: usize) -> u32 {
     u32::try_from(n).expect("index in a GPU storage buffer")
 }
 
+#[derive(Clone, Copy)]
 pub struct Context {
-    pub name: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub name: &'static str,
+    device: &'static wgpu::Device,
+    queue: &'static wgpu::Queue,
 }
 
-fn init() -> Result<Context, String> {
+pub fn context() -> Result<Context, String> {
     let gpu = kata_gpu::hardware().map_err(|error| error.to_string())?;
     Ok(Context {
-        name: gpu.adapter.name.clone(),
-        device: gpu.device.clone(),
-        queue: gpu.queue.clone(),
+        name: &gpu.adapter.name,
+        device: &gpu.device,
+        queue: &gpu.queue,
     })
 }
 
-pub fn context() -> Result<&'static Context, String> {
-    static GPU: OnceLock<Result<Context, String>> = OnceLock::new();
-    GPU.get_or_init(init).as_ref().map_err(Clone::clone)
-}
-
 pub struct Program {
-    context: &'static Context,
+    context: Context,
     kernels: BTreeMap<&'static str, wgpu::ComputePipeline>,
 }
 
@@ -64,6 +60,15 @@ pub fn wgsl(source: &[&str]) -> String {
 }
 
 impl Program {
+    /// The program kept in `cache`, compiled on first success.
+    pub fn shared(
+        cache: &'static OnceLock<Self>,
+        source: impl FnOnce() -> String,
+        names: &[&'static str],
+    ) -> Result<&'static Self, String> {
+        kata_gpu::kept(cache, || Self::new(&source(), names))
+    }
+
     pub fn new(source: &str, names: &[&'static str]) -> Result<Self, String> {
         let context = context()?;
         let device = &context.device;

@@ -65,10 +65,7 @@ pub const ERRORS: &[(&str, &str)] = &[
         "solver_failed",
         "the soft-body solver stopped; the message carries its last output",
     ),
-    (
-        "render",
-        "rendering failed: no usable Vulkan adapter, or image encoding",
-    ),
+    ("render", "rendering failed: the render pipeline or image encoding"),
     (
         "gpu",
         "the GPU work behind the call could not run: Kata needs a hardware Vulkan GPU; the message says what failed",
@@ -166,9 +163,8 @@ impl From<import::Error> for Error {
 impl From<kata_view::Error> for Error {
     fn from(error: kata_view::Error) -> Self {
         match error {
-            kata_view::Error::Png(_) | kata_view::Error::Gpu(_) | kata_view::Error::Pipeline(_) => {
-                Self::Render(error.to_string())
-            }
+            kata_view::Error::Gpu(message) => kata_gpu::Error(message).into(),
+            kata_view::Error::Png(_) | kata_view::Error::Pipeline(_) => Self::Render(error.to_string()),
             kata_view::Error::Shading { ref name, ref known } => {
                 Self::unknown("unknown_name", name, known.split(", "), error.to_string())
             }

@@ -291,7 +291,16 @@ pub fn render(
     let depth = pick::depths(&camera, size, &surfaces, &id);
     Ok(Render {
         pending: Vec::new(),
-        warnings: Vec::new(),
+        warnings: drawn
+            .fallback
+            .iter()
+            .map(|why| {
+                format!(
+                    "drawn on the software adapter {} because the GPU was not available: {why}",
+                    drawn.adapter.name
+                )
+            })
+            .collect(),
         size,
         camera,
         recipe: recipe.clone(),
