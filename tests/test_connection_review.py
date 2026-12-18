@@ -346,6 +346,7 @@ def clashing(*, both: bool) -> kata.Character:
 def test_a_second_clash_is_refused_and_old_ones_can_be_removed_one_at_a_time() -> None:
     with pytest.raises(kata.KataError, match="smile"):
         kata.edit_connection(clashing(both=False), "end", {"id": "base", "morphs": True})
-    fixed = kata.edit_connection(clashing(both=True), "end", {"id": "tip", "morphs": ["smile"]})
-    assert any("inherit morph smile" in w for w in fixed.receipt.warnings)
-    assert not any("inherit morph wave" in w for w in fixed.receipt.warnings)
+    for dry in (False, "exact"):
+        fixed = kata.edit_connection(clashing(both=True), "end", {"id": "tip", "morphs": ["smile"]}, dry_run=dry)
+        assert any("inherit morph smile" in w for w in fixed.receipt.warnings)
+        assert not any("inherit morph wave" in w for w in fixed.receipt.warnings)

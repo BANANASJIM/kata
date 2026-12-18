@@ -436,12 +436,14 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     };
     let added = expressions::reconcile(&mut value);
     let before = expressions::conflicts(tree);
-    let new: Vec<String> = expressions::conflicts(&value)
-        .difference(&before)
-        .map(ToString::to_string)
-        .collect();
+    let after = expressions::conflicts(&value);
+    let new: Vec<String> = after.difference(&before).map(ToString::to_string).collect();
     if !new.is_empty() {
         return Err(input(new.join("; ")));
+    }
+    if preview {
+        // The applied edit lists the clashes still present when it returns; a preview says the same.
+        receipt.warnings.extend(after.iter().map(ToString::to_string));
     }
     if !added.is_empty() {
         receipt.extras.insert("expressions".into(), json!(added));
