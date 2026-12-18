@@ -71,7 +71,10 @@ pub const EDIT: OpSpec = op(
              either on an existing connection. kind: stick (default) follows the support's triangles; pivot keeps \
              the points on their place on the support without its turning; slide keeps their distance from the \
              support surface and lets them move along it, walking across neighbouring triangles. {id, kind} \
-             changes it. {id, meet: {a, b, at, gap_m, fade_m, morph}} makes two lines of \
+             changes it. Each replay's notes list in slide_cancelled, per sliding connection, how far it now \
+             holds its points along the support normal from where the part's other connections and earlier \
+             steps alone would put them under the current follow (max_m, with point_ids and normals); it is \
+             measured afresh each time, not motion since some earlier state. {id, meet: {a, b, at, gap_m, fade_m, morph}} makes two lines of \
              stable IDs on this part meet at fraction at (default 0.5) between a and b, pairing points by arc-length \
              fraction, leaving gap_m along a to b and fading over fade_m of surface. It recomputes on every replay \
              from the part as its connections leave it, in the rest shape or in the named morph. \
@@ -356,9 +359,6 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         let retain = saved
             .change(change, &rest, &current, &rows, visible, resolve)
             .map_err(input)?;
-        // Slide references this change made fresh (a bind, a rebind or a switch; not a repeat)
-        // record where the other connections alone put their points.
-        follow::record_unslid(&view, path, (&tree.parts[path], &rest), &mut saved)?;
         if retain {
             release(&mut saved)?;
         }

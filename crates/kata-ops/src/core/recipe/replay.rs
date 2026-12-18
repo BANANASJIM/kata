@@ -413,6 +413,10 @@ pub struct Replayed {
     /// The step whose parameters a revision changed, as `path:step`; replays may start earlier.
     #[serde(skip)]
     pub revised: Option<String>,
+    /// What that step did to each point before the revision (its output less its input), by
+    /// stable ID, when the part kept both.
+    #[serde(skip)]
+    pub revised_effect: Option<BTreeMap<u64, [f32; 3]>>,
     /// Steps that ran again, as `path:step`.
     pub rebuilt: Vec<String>,
     /// Steps that passed their kept output on instead, because they are frozen or cannot run.
@@ -1074,6 +1078,29 @@ pub fn revise(
     Ok((value, report, prior))
 }
 
+// What step `index` of a part did to each point the last time it ran: the next step's input (the
+// part as it stands, for the last) less its own input.
+fn effect(mesh: &Mesh, index: usize) -> Option<BTreeMap<u64, [f32; 3]>> {
+    let before = mesh.recipe[index].before.as_deref()?;
+    let after = mesh
+        .recipe
+        .get(index + 1)
+        .map_or(Some(mesh), |next| next.before.as_deref())?;
+    let at = |m: &Mesh| -> BTreeMap<u64, glam::Vec3> {
+        m.point_keys()
+            .iter()
+            .zip(m.positions.iter())
+            .map(|(&id, &p)| (id, glam::Vec3::from(p)))
+            .collect()
+    };
+    let (a, b) = (at(before), at(after));
+    Some(
+        a.iter()
+            .filter_map(|(id, p)| Some((*id, (*b.get(id)? - *p).to_array())))
+            .collect(),
+    )
+}
+
 fn revise_steps(
     tree: &PartTree,
     path: &str,
@@ -1092,6 +1119,7 @@ fn revise_steps(
     let mut report = Replayed {
         measurements: crate::core::connections::Measurements::Later(BTreeMap::new()),
         revised: (step.params != prior.params).then(|| format!("{key}:{name}")),
+        revised_effect: (step.params != prior.params).then(|| effect(mesh, index)).flatten(),
         ..Replayed::default()
     };
     if !step.freeze.is_off() && step.output.is_none() {

@@ -25,14 +25,6 @@ pub struct Reference {
     pub base: [f64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<[f64; 3]>,
-    /// Where the part's other connections alone put it then under a rigid or translating
-    /// follow, from which their later motion is measured for receipts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unslid: Option<[f64; 3]>,
-    /// The follow (mode and primary) `unslid` was measured under, as a stable hash of its name;
-    /// it compares only with that one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fit: Option<u64>,
 }
 
 impl Reference {
@@ -560,8 +552,6 @@ fn capture_reference(
         offset: (point - foot).to_array(),
         base: base.to_array(),
         input: (input != base).then_some(input.to_array()),
-        unslid: None,
-        fit: None,
     }
 }
 
@@ -608,43 +598,6 @@ pub fn reference_free(sample: &Sample, start: Vec3) -> Vec3 {
 pub fn rest_place(sample: &Sample, start: Vec3) -> DVec3 {
     let r = reference(sample, start);
     DVec3::from(r.foot) + DVec3::from(r.offset) + start.as_dvec3() - r.input()
-}
-
-/// A sliding point's free motion since its reference, split into what earlier steps of its part
-/// moved its start and what the part's other connections add, each since the reference.
-#[must_use]
-pub fn free_motion(sample: &Sample, start: Vec3, free: Vec3) -> (DVec3, DVec3) {
-    let r = reference(sample, start);
-    let earlier = start.as_dvec3() - r.input();
-    let others = (free.as_dvec3() - start.as_dvec3()) - (DVec3::from(r.base) - r.input());
-    (earlier, others)
-}
-
-/// The motion a rigid fit's other connections alone have given a sliding point since they were
-/// recorded (`unslid`) under the same follow `fit`; `now` is where they put it now. Earlier
-/// steps' motion since the reference is left out. None when there is no such record.
-#[must_use]
-pub fn unslid_motion(sample: &Sample, start: Vec3, now: DVec3, fit: &str) -> Option<DVec3> {
-    let r = reference(sample, start);
-    if r.fit != Some(fit_key(fit)) {
-        return None;
-    }
-    Some(now - DVec3::from(r.unslid?) - (start.as_dvec3() - r.input()))
-}
-
-// FNV-1a: the same follow name gives the same key in every build and on every machine.
-fn fit_key(fit: &str) -> u64 {
-    fit.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// Records where a rigid fit's other connections alone put a sliding point, under `fit`.
-pub fn record_unslid(sample: &mut Sample, place: DVec3, fit: &str) {
-    if let Some(r) = &mut sample.landed {
-        r.unslid = Some(place.to_array());
-        r.fit = Some(fit_key(fit));
-    }
 }
 
 /// Where a sliding point is with only its free motion, as when its support cannot be traced.

@@ -197,14 +197,13 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
     warnings
 }
 
-/// A slide's warning that it removes motion along its support's normal names the part's earlier
-/// steps only generically. Here the earlier steps of the part that ran again in this replay and
-/// move a row's sliding points (`point_ids`) along the support's normal there (`normals`) are its
-/// `earlier_candidates`. Steps keep no record of what they did when the slide's reference was
-/// taken, so the size of their motion names nothing. A candidate is named, in `earlier_steps` and
-/// as described in `earlier_drivers`, only when its change is known: the step this replay's
-/// revision changed, or a layer that ran again with no revision elsewhere than in its driver.
-/// Otherwise the warning keeps the generic wording. The warnings are written again from the rows.
+/// A slide's row (`slide_cancelled`) says how far it holds its points off where the part's other
+/// drivers would put them; this adds which earlier steps may be involved. The earlier steps that
+/// ran again in this replay and move the row's points (`point_ids`) along the support's normal
+/// there (`normals`) are its `earlier_candidates`. A step is named, in `earlier_steps` and
+/// `earlier_drivers`, only when this edit revised it (`revised`) and what it does to those points
+/// along the normal changed: its effect now against its effect before the edit, which the
+/// revision keeps (`revised_effect`). The warnings are written again from the rows.
 pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, report: &Replayed) {
     let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
         return;
@@ -212,7 +211,7 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
     // While replaying, the part's recipe holds only the steps before the connection step.
     let bound = super::binding(mesh).map_or(mesh.recipe.len(), |(i, _, _)| i);
     let recipe = &mesh.recipe[..bound];
-    for row in rows.iter_mut().filter(|r| r["from_earlier_steps"] == true) {
+    for row in rows.iter_mut() {
         let normals: BTreeMap<u64, glam::DVec3> = row["point_ids"]
             .as_array()
             .into_iter()
@@ -225,40 +224,33 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
                 ))
             })
             .collect();
-        let rebuilt = &report.rebuilt;
-        let (mut candidates, mut steps, mut drivers) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut candidates, mut steps) = (Vec::new(), Vec::new());
         for (i, step) in recipe.iter().enumerate() {
             let name = step.name(i);
             let key = format!("{path}:{name}");
-            if !rebuilt.contains(&key) {
+            if !report.rebuilt.contains(&key) {
                 continue;
             }
-            // What the step does to the points along the normal: its input against the next
-            // step's input (the part as it stands, for the last).
+            // What the step does to the points: its input against the next step's input (the
+            // part as it stands, for the last).
             let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
-            let along = step
-                .before
-                .as_deref()
-                .zip(after)
-                .map_or(0., |(a, b)| along_normal(a, b, &normals));
-            if along <= 1e-6 {
+            let Some(now) = step.before.as_deref().zip(after).map(|(a, b)| effect(a, b, &normals)) else {
+                continue;
+            };
+            if now.values().any(|d| d.abs() > 1e-6) {
+                candidates.push(name.clone());
+            }
+            if report.revised.as_deref() != Some(key.as_str()) {
                 continue;
             }
-            candidates.push(name.clone());
-            let layer = step.params["layer"]["driver"]
-                .as_str()
-                .filter(|_| step.op == LAYER_BIND);
-            // Known to have changed: the revised step, or a layer that ran again when no step of
-            // another part than its driver was revised (its driver moved).
-            let changed = report.revised.as_deref() == Some(key.as_str())
-                || layer.is_some_and(|driver| {
-                    report
-                        .revised
-                        .as_deref()
-                        .is_none_or(|r| r.starts_with(&format!("{driver}:")))
-                });
+            // What the same step did to the points before this edit, as the revision kept it.
+            let changed = report.revised_effect.as_ref().is_some_and(|was| {
+                now.iter().any(|(id, d)| {
+                    was.get(id)
+                        .is_some_and(|w| (d - glam::Vec3::from(*w).as_dvec3().dot(normals[id])).abs() > 1e-6)
+                })
+            });
             if changed {
-                drivers.push(layer.map_or_else(|| name.clone(), |driver| format!("layer_bind from {driver} ({name})")));
                 steps.push(name);
             }
         }
@@ -267,14 +259,14 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
         }
         if !steps.is_empty() {
             row["earlier_steps"] = json!(steps);
-            row["earlier_drivers"] = json!(drivers);
+            row["earlier_drivers"] = json!(steps);
         }
     }
     rewrite_cancelled(notes);
 }
 
-// The most any of the points moved along its normal between two states of a part.
-fn along_normal(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>) -> f64 {
+// What one step does to each of the points along its normal, between two states of a part.
+fn effect(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>) -> BTreeMap<u64, f64> {
     let at = |mesh: &Mesh| -> BTreeMap<u64, glam::DVec3> {
         mesh.point_keys()
             .iter()
@@ -286,6 +278,6 @@ fn along_normal(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3
     let (a, b) = (at(before), at(after));
     normals
         .iter()
-        .filter_map(|(id, n)| a.get(id).zip(b.get(id)).map(|(a, b)| (*b - *a).dot(*n).abs()))
-        .fold(0., f64::max)
+        .filter_map(|(id, n)| Some((*id, (*b.get(id)? - *a.get(id)?).dot(*n))))
+        .collect()
 }

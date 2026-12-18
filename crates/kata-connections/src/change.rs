@@ -498,7 +498,6 @@ impl Connections {
                 let point = base + Vec3::from(sample.shift.unwrap_or_default());
                 let rest = sample.rest;
                 crate::slide::record(sample, rest, point, (base, base));
-                self.fresh.insert(id);
             }
         }
     }
@@ -529,7 +528,6 @@ impl Connections {
             {
                 let now = sample.position(support, &keys)?;
                 crate::slide::record(sample, now, output.positions[row].into(), (base, input));
-                self.fresh.insert(id);
             }
         }
         Ok(())
