@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pytest
 
 import kata
 
@@ -218,6 +219,8 @@ def run(command: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def validate(file: Path) -> dict[str, Any]:
+    if not (TOOLS / "vrm-validator" / "node_modules" / "vrm-validator").is_dir():
+        pytest.skip("the VRM validator is not installed: run `pixi run vrm-validator` first")
     result = run(["node", str(TOOLS / "vrm-validator" / "validate.mjs"), str(file)])
     report: dict[str, Any] = json.loads(result.stdout)
     assert result.returncode == 0, [m for m in report["issues"]["messages"] if m["severity"] == 0]

@@ -39,4 +39,5 @@ mypy_path = "python:board"
 testpaths = ["tests"]
 pythonpath = ["board"]
 addopts = "-m 'not local_resource'"
+timeout = 300
 markers = ["local_resource: needs a local file named by an environment variable; excluded from the default run"]
