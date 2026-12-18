@@ -18,7 +18,7 @@ LIST_LIMIT = 8
 CJK = re.compile("[\u3000-\u303f\u3040-\u30ff\u4e00-\u9fff\uff00-\uffef]")
 ATTRIBUTION = re.compile(r"co-authored-by|generated with|claude|anthropic", re.IGNORECASE)
 SOURCE_SUFFIXES = {".rs": "//", ".py": "#", ".wgsl": "//"}
-SKIP_DIRS = {"target", ".pixi", ".git", ".cache", "node_modules", "dist", ".venv"}
+SKIP_DIRS = {"target", ".pixi", ".git", ".cache", "node_modules", "dist", ".venv", "third_party"}
 
 
 def sources() -> list[Path]:
