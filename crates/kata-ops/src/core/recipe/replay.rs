@@ -1183,10 +1183,13 @@ fn check_names(step: &Step, changes: &Value) -> Result<(), Error> {
     } else {
         let params = crate::lookup(replay.op).map_or(&[][..], |op| op.spec.params);
         let recorded = params.iter().filter(|param| !matches!(param.ty, Ty::Value(_)));
-        let names: Vec<_> = recorded
+        let mut names: Vec<_> = recorded
             .map(|param| param.name)
             .filter(|name| *name != "path")
             .collect();
+        if replay.connections.is_some() {
+            names.push("connections");
+        }
         // Only the op can check a step that records more than its contract.
         if held
             .keys()

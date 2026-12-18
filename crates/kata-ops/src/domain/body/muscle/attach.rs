@@ -78,15 +78,6 @@ fn supports<'a>(tree: &'a PartTree, path: &SemanticPath, settings: &Settings) ->
 }
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step
-        .params
-        .as_object()
-        .and_then(|p| p.keys().find(|k| *k != "settings" && *k != "connections"))
-    {
-        return Err(input(format!(
-            "unknown muscle_attach parameter {name}. Revise controls under settings"
-        )));
-    }
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let source = &tree.parts[path];
     let rows = rows_by_id(source);

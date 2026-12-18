@@ -100,15 +100,6 @@ fn solvable(pointer: &str) -> bool {
 }
 
 fn rebuild_profile(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step
-        .params
-        .as_object()
-        .and_then(|p| p.keys().find(|k| *k != "profile" && *k != "keep"))
-    {
-        return Err(input(format!(
-            "unknown muscle_profile parameter {name}. Revise controls under profile"
-        )));
-    }
     let profile: Profile = typed("profile", &step.params["profile"])?;
     let source = &tree.parts[path];
     let (mesh, notes) = profile.edit(source, &rows_by_id(source)).map_err(input)?;
@@ -137,15 +128,6 @@ pub const REPLAY: Replay = Replay {
 };
 
 fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> {
-    if let Some(name) = step
-        .params
-        .as_object()
-        .and_then(|p| p.keys().find(|k| *k != "shape" && *k != "connections"))
-    {
-        return Err(input(format!(
-            "unknown muscle_shape parameter {name}; revise controls under shape"
-        )));
-    }
     let shape: Shape = typed("shape", &step.params["shape"])?;
     let source = &tree.parts[path];
     let rows = rows_by_id(source);

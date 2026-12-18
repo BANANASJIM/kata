@@ -73,15 +73,6 @@ fn rebuild(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
 }
 
 fn solve(tree: &PartTree, path: &SemanticPath, step: &Step, measure: bool) -> Result<Ran, Error> {
-    if let Some(name) = step
-        .params
-        .as_object()
-        .and_then(|params| params.keys().find(|key| *key != "settings"))
-    {
-        return Err(input(format!(
-            "unknown body_cover parameter {name}; revise controls under settings"
-        )));
-    }
     let settings: Settings = typed("settings", &step.params["settings"])?;
     let mut mesh = tree.parts[path].clone();
     let binding: kata_anatomy::cover::Binding = typed("cover binding", &step.stash)?;
