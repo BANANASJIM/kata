@@ -1391,8 +1391,22 @@ fn numeric<'a>(name: &str, dtype: &str, value: &Bound<'_, PyAny>) -> PyResult<ka
     let shape: Vec<usize> = given.getattr("shape")?.extract()?;
     let tail = shape.get(1..).unwrap_or_default();
     let dtype = match dtype {
-        "any" if given.getattr("dtype")?.str()?.to_str()? == "uint8" => "uint8",
-        "any" => "float32",
+        "any" => {
+            let given_dtype = given.getattr("dtype")?;
+            match (
+                given_dtype.getattr("kind")?.extract::<String>()?.as_str(),
+                given_dtype.str()?.to_str()?,
+            ) {
+                (_, "uint8") => "uint8",
+                ("f", _) => "float32",
+                (_, other) => {
+                    return Err(PyValueError::new_err(format!(
+                        "{name} is {other}; give uint8 display values like Render.color, or floats in linear light \
+                         like Render.linear"
+                    )));
+                }
+            }
+        }
         dtype => dtype,
     };
     Ok(match dtype {

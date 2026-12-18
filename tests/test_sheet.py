@@ -98,3 +98,11 @@ def test_bad_layouts_say_what_to_do(tmp_path: Path, kwargs: dict[str, Any], mess
         kwargs["out"] = tmp_path / kwargs["out"]
     with pytest.raises(ValueError, match=message):
         kata.sheet([blank, blank], **kwargs)
+
+
+@pytest.mark.parametrize("kind", ["int64", "int16", "uint16", "bool"])
+def test_images_of_other_types_are_refused_with_what_to_give(kind: str) -> None:
+    with pytest.raises(ValueError, match=f"is {kind}; give uint8 display values"):
+        kata.sheet([np.zeros((4, 4, 3), kind)])
+    with pytest.raises(ValueError, match="is int64"):
+        kata.sheet([[[[0, 0, 0]] * 4] * 4])
