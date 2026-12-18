@@ -73,6 +73,9 @@ struct Source {
     /// The asset's content hash, which Kata records when the step is made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
+    /// The Python packages the asset needs, by name and exact version, which Kata records with the hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requires: Option<BTreeMap<String, String>>,
     #[serde(default)]
     reads: Vec<Read>,
     #[serde(default)]
@@ -143,6 +146,7 @@ impl Source {
         let located = crate::core::resources::algorithm::locate(id, wanted)?;
         self.version = json!(located.version);
         self.sha256 = Some(located.sha256.clone());
+        self.requires = Some(located.requires.clone());
         Ok(Some(json!({
             "asset": id, "version": located.version, "sha256": located.sha256, "license": located.license,
             "author": located.author, "source": located.source, "public": located.public, "uses": located.uses,
@@ -150,9 +154,13 @@ impl Source {
         })))
     }
 
-    /// What a run of this step used, for its replay note: the algorithm and, for an asset, its hash and license.
+    /// What a run of this step used, for its replay note: the algorithm and, for an asset, its hash, the packages
+    /// it needs and its license.
     fn ran(&self) -> Value {
         let mut ran = json!({"name": self.name, "asset": self.asset, "version": self.version, "sha256": self.sha256});
+        if let Some(requires) = &self.requires {
+            ran["requires"] = json!(requires);
+        }
         if let Some(id) = &self.asset
             && let Some(version) = self.version.as_u64().and_then(|v| u32::try_from(v).ok())
             && let Ok(located) = crate::core::resources::algorithm::locate(id, Some(version))

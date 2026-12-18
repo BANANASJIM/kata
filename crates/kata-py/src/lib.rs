@@ -1692,14 +1692,25 @@ fn load_algorithm(
     Python::attach(|py| {
         let name = format!("kata_algorithm_{}", &sha256[..16.min(sha256.len())]);
         let builtins = py.import("builtins")?;
+        // Compiled with no __future__ flags of the caller's frame: the same bytes give the same code on every path.
         let code = builtins.call_method1(
             "compile",
-            (pyo3::types::PyBytes::new(py, bytes), file.display().to_string(), "exec"),
+            (
+                pyo3::types::PyBytes::new(py, bytes),
+                file.display().to_string(),
+                "exec",
+                0,
+                true,
+            ),
         )?;
         let module = PyModule::new(py, &name)?;
         module.setattr("__file__", file.display().to_string())?;
-        py.import("sys")?.getattr("modules")?.set_item(&name, &module)?;
-        builtins.call_method1("exec", (code, module.dict()))?;
+        let modules = py.import("sys")?.getattr("modules")?;
+        modules.set_item(&name, &module)?;
+        if let Err(error) = builtins.call_method1("exec", (code, module.dict())) {
+            modules.del_item(&name)?;
+            return Err(error);
+        }
         let Ok(run) = module.getattr("run") else {
             return Ok(Err(format!("{} defines no run(part, reads, params)", file.display())));
         };

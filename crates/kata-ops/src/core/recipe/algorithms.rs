@@ -58,26 +58,44 @@ pub fn set_loader(loader: Loader, packages: Packages) {
     *PACKAGES.write().expect("package check") = Some(packages);
 }
 
-/// The bytes of algorithm asset `id` at `version` with content `sha256`, after checking the index entry, the
-/// file and the packages it needs; else why it cannot run.
-fn checked(id: &str, version: u32, sha256: &str) -> Result<(PathBuf, Vec<u8>), String> {
+/// What a step pins of an algorithm asset: id, version, content hash and the packages it needs.
+pub struct Pin<'a> {
+    pub id: &'a str,
+    pub version: u32,
+    pub sha256: &'a str,
+    pub requires: BTreeMap<String, String>,
+}
+
+/// The bytes of the pinned algorithm asset, after checking the index entry against the pin, the file and the
+/// installed packages; else why it cannot run.
+fn checked(pin: &Pin<'_>) -> Result<(PathBuf, Vec<u8>), String> {
+    let (id, version) = (pin.id, pin.version);
     let located = crate::core::resources::algorithm::locate(id, Some(version)).map_err(|e| {
         format!("{e}. Put the algorithm asset back in the local index, or return the new Part with freeform")
     })?;
-    let bytes = crate::core::resources::algorithm::check(id, &located, sha256)?;
+    let bytes = crate::core::resources::algorithm::check(id, &located, pin.sha256)?;
+    if located.requires != pin.requires {
+        return Err(format!(
+            "the index gives algorithm asset {id}@{version} requires {}, but this step was made with {}. Restore the \
+             entry, or register the new requirements as another version and revise the step to it",
+            serde_json::json!(located.requires),
+            serde_json::json!(pin.requires)
+        ));
+    }
     let packages = PACKAGES
         .read()
         .expect("package check")
         .clone()
         .ok_or("no front end checks packages here")?;
-    packages(&located.requires).map_err(|e| format!("algorithm asset {id}@{version}: {e}"))?;
+    packages(&pin.requires).map_err(|e| format!("algorithm asset {id}@{version}: {e}"))?;
     Ok((located.file, bytes))
 }
 
-/// The code of algorithm asset `id` at `version` with content `sha256`. The entry, the file and the packages
-/// are checked on every run; the code made from those bytes is kept for the session.
-pub fn load(id: &str, version: u32, sha256: &str) -> Result<Algorithm, String> {
-    let (file, bytes) = checked(id, version, sha256)?;
+/// The code of the pinned algorithm asset. The entry, the file and the packages are checked on every run; the
+/// code made from those bytes is kept for the session.
+pub fn load(pin: &Pin<'_>) -> Result<Algorithm, String> {
+    let (id, version, sha256) = (pin.id, pin.version, pin.sha256);
+    let (file, bytes) = checked(pin)?;
     if let Some(run) = LOADED.read().expect("loaded algorithms").get(sha256) {
         return Ok(run.clone());
     }
@@ -138,14 +156,11 @@ pub fn find(name: &str, version: &Value) -> Option<Algorithm> {
 /// The code a caller's step names: registered under its name and version, or its algorithm asset; else why
 /// Kata cannot run it.
 pub fn code(step_params: &Value) -> Result<Algorithm, String> {
-    match pinned(step_params)? {
-        Some((id, version, sha256)) => load(id, version, sha256),
-        None => registered(step_params),
-    }
+    pinned(step_params)?.map_or_else(|| registered(step_params), |pin| load(&pin))
 }
 
-/// The algorithm asset a step pins: id, version and hash; None for a step that names no asset.
-fn pinned(p: &Value) -> Result<Option<(&str, u32, &str)>, String> {
+/// The algorithm asset a step pins; None for a step that names no asset.
+fn pinned(p: &Value) -> Result<Option<Pin<'_>>, String> {
     let Some(id) = p["asset"].as_str() else {
         return Ok(None);
     };
@@ -161,7 +176,14 @@ fn pinned(p: &Value) -> Result<Option<(&str, u32, &str)>, String> {
                 version_text(&p["version"])
             )
         })?;
-    Ok(Some((id, version, sha256)))
+    let requires = serde_json::from_value(p["requires"].clone())
+        .map_err(|_| format!("algorithm asset {id} step has no requires: the packages it was made with"))?;
+    Ok(Some(Pin {
+        id,
+        version,
+        sha256,
+        requires,
+    }))
 }
 
 fn registered(p: &Value) -> Result<Algorithm, String> {
@@ -182,7 +204,7 @@ fn registered(p: &Value) -> Result<Algorithm, String> {
 #[must_use]
 pub fn why_waiting(step: &Step) -> String {
     let available = match pinned(&step.params) {
-        Ok(Some((id, version, sha256))) => checked(id, version, sha256).map(|_| ()),
+        Ok(Some(pin)) => checked(&pin).map(|_| ()),
         Ok(None) => registered(&step.params).map(|_| ()),
         Err(why) => Err(why),
     };

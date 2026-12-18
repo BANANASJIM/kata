@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import sys
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -139,3 +141,25 @@ def test_a_rerun_and_a_request_name_the_pinned_content(tmp_path: Path, monkeypat
     index.write_text(json.dumps({"resources": []}))
     (job,) = requests(lift(edit.value))
     assert job["sha256"] == edit.receipt["algorithm"]["sha256"]
+
+
+def test_the_packages_are_pinned_with_the_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    numpy = {"numpy": version("numpy")}
+    register(tmp_path, monkeypatch, requires=numpy)
+    edit = made({"asset": "test/band"})
+    assert kata.recipe(edit.value, BAND)["steps"][0]["params"]["requires"] == numpy
+    moved = kata.deform(edit.value, displacements={BASE: [[0, 0, 0.002]] * 3})
+    assert moved.receipt["replay"]["notes"][f"{BAND}:freeform#0"]["ran"]["requires"] == numpy
+    register(tmp_path, monkeypatch, requires={})
+    (job,) = requests(lift(edit.value))
+    assert "requires" in job["why"]
+    assert "another version" in job["why"]
+    assert job["requires"] == numpy
+
+
+def test_a_failed_import_leaves_no_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    register(tmp_path, monkeypatch, code=CODE + "\nraise ImportError('top level')\n")
+    (job,) = requests(lift(made({"asset": "test/band"}).value))
+    assert "top level" in job["why"]
+    sha = hashlib.sha256((tmp_path / "band.py").read_bytes()).hexdigest()
+    assert f"kata_algorithm_{sha[:16]}" not in sys.modules

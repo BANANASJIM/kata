@@ -24,13 +24,13 @@ pub fn effective(step: &Step) -> (Value, Value) {
     )
 }
 
-/// The algorithm a caller's step names (its key or asset, version, parameters, reads and the columns it
-/// writes) and the reads themselves.
+/// The algorithm a caller's step names (its key, or its asset with the pinned hash and packages, version,
+/// parameters, reads and the columns it writes) and the reads themselves.
 fn source(step: &Step) -> (Value, Vec<Read>) {
     let (params, reads) = effective(step);
     let p = &step.params;
     let algorithm = json!({
-        "name": p["name"], "asset": p["asset"], "sha256": p["sha256"], "version": p["version"],
+        "name": p["name"], "asset": p["asset"], "sha256": p["sha256"], "requires": p["requires"], "version": p["version"],
         "params": params, "reads": reads, "writes": p["writes"],
     });
     (algorithm, serde_json::from_value(reads).unwrap_or_default())
