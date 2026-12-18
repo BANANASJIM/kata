@@ -1,4 +1,6 @@
-//! Body structure and soft tissue: skeleton and muscles under a skin, soft-body equilibrium, muscle shaping, covers and proportions.
+//! Anatomy read from an annotated character (landmarks, curves, sections, volumes and metrics), and body
+//! structure and soft tissue: skeleton and muscles under a skin, soft-body equilibrium, muscle shaping, covers and
+//! proportions.
 pub mod cover;
 mod frame;
 pub mod muscle;
