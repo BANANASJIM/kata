@@ -18,6 +18,10 @@ ffmpeg = "==9.1.0"
 jsonschema = ">=4.26.0,<5"
 types-jsonschema = ">=4.26.0.20261006,<5"
 cmake = "==4.5.1"
+taplo = "==0.10.0"
+typos = "==1.53.0"
+markdownlint-cli2 = "==0.24.2"
+actionlint = "==1.7.12"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"
@@ -32,7 +36,14 @@ types = { cmd = "mypy", depends-on = ["develop"] }
 stubtest = { cmd = "python -m mypy.stubtest kata._kata", depends-on = ["develop"] }
 stubs = { cmd = "python tools/stubs.py", depends-on = ["develop"] }
 test = { cmd = "pytest -q", depends-on = ["develop", "vrm-validator"] }
-check = { depends-on = ["fmt-rs", "clippy", "test-rs", "fmt-check", "lint", "types", "stubtest", "test", "style"] }
+lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn" } }
+lint-spelling = "typos"
+lint-md = "markdownlint-cli2 '**/*.md'"
+lint-actions = "actionlint"
+lint-json = """git ls-files -z '*.json' ':!board/kata_board/web/vendor' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
+lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
+check-static = { depends-on = ["fmt-rs", "clippy", "fmt-check", "lint", "types", "stubtest", "lint-extra"] }
+check = { depends-on = ["check-static", "test-rs", "test", "style"] }
 style = "python tools/style/report.py"
 wheel = "maturin build --release --locked --out dist"
 
