@@ -11,16 +11,26 @@ CENTRE = (SIDE * SIDE) // 2
 SPLIT_ID = 200
 
 
-def dome() -> tuple[np.ndarray, list[list[int]], list[int]]:
-    """A 0.1 m square sheet bulging 1 mm at its centre, two triangles per cell."""
-    xs = np.linspace(0, 0.1, SIDE)
+def dome(side: int = SIDE) -> tuple[np.ndarray, list[list[int]], list[int]]:
+    """A 0.1 m square sheet bulging at its centre, two triangles per cell."""
+    xs = np.linspace(0, 0.1, side)
     points = np.array([[x, y, 0.2 * x * (0.1 - x) + 0.2 * y * (0.1 - y)] for y in xs for x in xs], dtype=np.float32)
     faces = []
-    for j in range(SIDE - 1):
-        for i in range(SIDE - 1):
-            a, b, c, d = j * SIDE + i, j * SIDE + i + 1, (j + 1) * SIDE + i + 1, (j + 1) * SIDE + i
+    for j in range(side - 1):
+        for i in range(side - 1):
+            a, b, c, d = j * side + i, j * side + i + 1, (j + 1) * side + i + 1, (j + 1) * side + i
             faces += [[a, b, c], [a, c, d]]
-    return points, faces, list(range(100, 100 + SIDE * SIDE))
+    return points, faces, list(range(100, 100 + side * side))
+
+
+def split(
+    points: np.ndarray, faces: list[list[int]], ids: list[int], which: int, new_id: int
+) -> tuple[np.ndarray, list[list[int]], list[int]]:
+    """Split face `which` at its middle point; its three new faces go last."""
+    a, b, c = faces.pop(which)
+    middle = len(points)
+    points = np.vstack([points, points[[a, b, c]].mean(0)]).astype(np.float32)
+    return points, [*faces, [a, b, middle], [b, c, middle], [c, a, middle]], [*ids, new_id]
 
 
 def film(part: kata.Part) -> kata.Character:
@@ -43,12 +53,8 @@ def press(character: kata.Character, **body: float) -> dict[str, Any]:
 
 def split_dome() -> kata.Part:
     """The dome with one inside triangle split at its middle point into three faces around a new point."""
-    points, faces, ids = dome()
-    a, b, c = faces.pop(10)
-    middle = len(points)
-    points = np.vstack([points, points[[a, b, c]].mean(0)])
-    faces += [[a, b, middle], [b, c, middle], [c, a, middle]]
-    return kata.Part(points, faces, point_ids=[*ids, SPLIT_ID])
+    points, faces, ids = split(*dome(), 10, SPLIT_ID)
+    return kata.Part(points, faces, point_ids=ids)
 
 
 def apex(result: dict[str, Any]) -> float:
@@ -73,7 +79,8 @@ def test_bending_refuses_caps_until_flip_caps_opens_them() -> None:
         press(film(part), bending_nm=1e-4)
     opened, report = kata.flip_caps(part)
     assert report["caps"] == [SPLIT_ID]
-    assert report["opened"] == report["kept"] == []
+    assert report["kept"] == []
+    assert report["finished"]
     assert report["hinge_faults"] == 0
     [flip] = report["flips"]
     assert flip["cap"] == SPLIT_ID
@@ -108,3 +115,34 @@ def test_bending_needs_a_nonnegative_stiffness_on_a_membrane() -> None:
     }
     with pytest.raises(kata.KataError, match="bending_nm requires a membrane"):
         kata.soft_solve(solid.value, settings | {"tolerance_n": 1e-6})
+
+
+def test_flip_caps_keeps_a_cap_whose_only_flip_would_fold_a_face_over() -> None:
+    # Cap 14 in triangle 11 12 13, whose other sides are boundary; across 11-12, point 15 makes the quad concave.
+    points = np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0], [0.5, 0.3, 0], [2, -0.1, 0]], dtype=np.float32)
+    part = kata.Part(points, [[0, 1, 3], [1, 2, 3], [2, 0, 3], [1, 0, 4]], point_ids=[11, 12, 13, 14, 15])
+    kept, report = kata.flip_caps(part)
+    assert (report["flips"], report["kept"], report["finished"], report["hinge_faults"]) == ([], [14], False, 3)
+    np.testing.assert_array_equal(kept.indices, part.indices)
+
+
+def test_flip_caps_opens_a_triangle_split_twice_beside_the_boundary_in_one_call() -> None:
+    # Face 10 of a 7 x 7 grid has a boundary edge; split it, then split again the new face on that edge.
+    points, faces, ids = split(*dome(7), 10, 10010)
+    points, faces, ids = split(points, faces, ids, len(faces) - 3, 90010)
+    part = kata.Part(points, faces, point_ids=ids)
+    opened, report = kata.flip_caps(part)
+    assert report["caps"] == [90010]
+    assert (report["kept"], report["finished"], report["hinge_faults"]) == ([], True, 0)
+    assert [flip["cap"] for flip in report["flips"]] == [90010, 10010]
+    press(film(opened), bending_nm=1e-4)
+
+
+def test_seam_copies_are_named_before_hinges() -> None:
+    # Give the split dome's middle point a copy on one of its faces: the weld check speaks first.
+    part = split_dome()
+    points, faces = part.positions, part.indices.copy()
+    faces[-1, 2] = len(points)
+    copied = kata.Part(np.vstack([points, points[-1:]]), faces, point_ids=[*part.point_ids.tolist(), SPLIT_ID])
+    with pytest.raises(kata.KataError, match="weld seam copies"):
+        press(film(copied), bending_nm=1e-4)

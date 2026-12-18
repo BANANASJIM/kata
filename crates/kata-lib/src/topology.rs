@@ -39,13 +39,23 @@ impl Opposites {
     }
 }
 
-/// Edges whose ends share a point besides the far corners of their faces, with the points they share.
+/// An edge whose ends share a point besides the far corners of its faces.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HingeFault {
+    pub edge: (u32, u32),
+    /// Every point both ends share.
+    pub shared: Vec<u32>,
+    /// How many faces the edge has.
+    pub faces: usize,
+}
+
+/// Edges whose ends share a point besides the far corners of their faces.
 ///
 /// Discrete-shell bending (Stark) takes the shared neighbours of an edge's ends as its hinge, so each edge may share
 /// only its far corners, at most two. A triangle split at a middle point (an inside point with three faces) breaks
-/// this on its three outer edges.
+/// this on its three outer edges; a hole of three edges breaks it on its sides.
 #[must_use]
-pub fn hinge_faults(triangles: &[[u32; 3]]) -> Vec<((u32, u32), Vec<u32>)> {
+pub fn hinge_faults(triangles: &[[u32; 3]]) -> Vec<HingeFault> {
     let mut neighbours: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
     let mut tips: BTreeMap<(u32, u32), BTreeSet<u32>> = BTreeMap::new();
     for &[a, b, c] in triangles {
@@ -57,7 +67,12 @@ pub fn hinge_faults(triangles: &[[u32; 3]]) -> Vec<((u32, u32), Vec<u32>)> {
     tips.into_iter()
         .filter_map(|((i, j), tips)| {
             let shared: Vec<u32> = neighbours[&i].intersection(&neighbours[&j]).copied().collect();
-            (shared.len() > tips.len() || shared.len() > 2).then_some(((i, j), shared))
+            let faulty = shared.len() > tips.len() || shared.len() > 2;
+            faulty.then_some(HingeFault {
+                edge: (i, j),
+                shared,
+                faces: tips.len(),
+            })
         })
         .collect()
 }
@@ -93,9 +108,9 @@ mod tests {
         // A square of two triangles has no fault; split the first at a middle point 4 and its three outer edges do.
         assert_eq!(hinge_faults(&[[0, 1, 2], [0, 2, 3]]), []);
         let split = hinge_faults(&[[0, 1, 4], [1, 2, 4], [2, 0, 4], [0, 2, 3]]);
-        let edges: Vec<_> = split.iter().map(|(edge, _)| *edge).collect();
+        let edges: Vec<_> = split.iter().map(|f| f.edge).collect();
         assert_eq!(edges, [(0, 1), (0, 2), (1, 2)]);
-        assert_eq!(split[1].1, [1, 3, 4]);
+        assert_eq!((split[1].shared.as_slice(), split[1].faces), ([1, 3, 4].as_slice(), 2));
         assert_eq!(caps(&[[0, 1, 2], [0, 2, 3]]), [] as [u32; 0]);
         let closed = [[0, 1, 4], [1, 2, 4], [2, 0, 4], [0, 2, 1]];
         assert_eq!(caps(&closed), [0, 1, 2, 4]);

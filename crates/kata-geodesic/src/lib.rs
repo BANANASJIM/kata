@@ -4,7 +4,7 @@
 #![allow(unsafe_code)] // The FFI boundary to the C++ shims; every call is wrapped below.
 
 mod flip;
-pub use flip::{Cap, Flipped, flip_caps};
+pub use flip::{Flip, Flipped, flip_caps};
 
 use std::ffi::{CStr, c_char};
 
