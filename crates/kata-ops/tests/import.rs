@@ -404,7 +404,12 @@ mod pmx {
         let secret = encoded(ImageFormat::Png);
         std::fs::write(dir.path().join("outside/secret.png"), &secret).expect("write");
         std::fs::write(model_dir.join("fine.png"), &secret).expect("write");
-        std::os::unix::fs::symlink(dir.path().join("outside/secret.png"), model_dir.join("link.png")).expect("link");
+        if let Err(error) =
+            std::os::unix::fs::symlink(dir.path().join("outside/secret.png"), model_dir.join("link.png"))
+        {
+            eprintln!("skipped: the temporary directory's filesystem has no symbolic links ({error})");
+            return;
+        }
         let file = model_dir.join("character.bin");
         for (textures, dropped) in [
             (

@@ -25,6 +25,7 @@ actionlint = "==1.7.12"
 biome = "==2.6.9"
 clang-format = "==23.1.7"
 cargo-deny = "==0.22.3"
+pytest-timeout = "==2.4.0"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"

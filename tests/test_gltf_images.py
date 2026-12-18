@@ -3,6 +3,8 @@ from base64 import b64encode
 from pathlib import Path
 from urllib.parse import quote
 
+import pytest
+
 import kata
 from tests.helpers import PNG
 
@@ -44,7 +46,10 @@ def test_load_reads_images_beside_the_file_elsewhere_and_inline(tmp_path: Path) 
     model.mkdir()
     (model / "a b.png").write_bytes(PNG)
     (tmp_path / "up.png").write_bytes(PNG)
-    (model / "link.png").symlink_to(tmp_path / "up.png")
+    try:
+        (model / "link.png").symlink_to(tmp_path / "up.png")
+    except OSError:
+        pytest.skip("the temporary directory's filesystem has no symbolic links")
     inline = [f"data:image/png;base64,{b64encode(PNG).decode()}", f"data:image/png,{quote(PNG)}"]
     absolute = [str(tmp_path / "up.png"), (tmp_path / "up.png").as_uri()]
     uris = ["a%20b.png", "../up.png", "link.png", *absolute, *inline]
