@@ -931,6 +931,7 @@ name = "kata-stark"
 version = "0.1.0"
 dependencies = [
  "cmake",
+ "rustix",
  "serde",
  "tempfile",
  "thiserror",

@@ -62,18 +62,19 @@ pub(super) fn body(
     }
     let triangles: Vec<[u32; 3]> = mesh.indices.to_vec();
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
-    let (solver, note) = if rigid {
-        let (points, faces, merged) = weld::merge(&start, &triangles, weld_m);
+    // A part with every point fixed only takes part in contact, whatever its material.
+    let (solver, note) = if fixed.iter().all(|f| *f) {
+        let (points, faces, merged) = weld::merge(&start[..surface], &triangles, weld_m);
         let n = u32_index(points.len());
         let note = (merged > 0).then(|| format!("{merged} points within {weld_m} m welded for contact"));
         let pinned = kata_stark::Body {
-            kind,
+            kind: Kind::Pinned,
             rest: to_array(&points),
             start: to_array(&points),
             triangles: faces,
             surface_points: n,
             thickness_m: body.thickness_m,
-            moduli,
+            moduli: [0., 0.],
             tets: vec![],
             shape: vec![],
             volume: vec![],

@@ -1,9 +1,9 @@
 //! The byte layout read by `cpp/protocol.cpp`: little-endian, counts as u32.
-use crate::{Config, Error, Kind, Reply, Request};
+use crate::{COMMIT, Config, Error, Kind, Reply, Request};
 use std::path::Path;
 
 const MAGIC: u32 = 0x4B53_544B;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 struct Writer(Vec<u8>);
 
@@ -46,8 +46,10 @@ pub fn encode(request: &Request, config: &Config, codegen: &Path, output: &Path)
     w.u32(request.iterations);
     w.u32(config.threads);
     w.u32(config.attempts);
+    w.u32(config.halvings);
     w.f64(config.pin_stiffness_n_m);
     w.f64(config.pin_tolerance_m);
+    w.f64(config.step_reach_m);
     w.text(codegen);
     w.text(output);
     w.len(request.bodies.len());
@@ -95,6 +97,14 @@ impl Reader<'_> {
         self.0 = rest;
         Ok(*head)
     }
+    fn bytes(&mut self, n: usize) -> Result<Vec<u8>, Error> {
+        if self.0.len() < n {
+            return Err(Error::Failed("Stark's reply ended early".into()));
+        }
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        Ok(head.to_vec())
+    }
     fn u32(&mut self) -> Result<u32, Error> {
         self.take().map(u32::from_le_bytes)
     }
@@ -108,8 +118,16 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
     if r.u32()? != MAGIC {
         return Err(Error::Failed("Stark's reply is not a kata-stark reply".into()));
     }
+    let n = r.u32()? as usize;
+    let commit = String::from_utf8_lossy(&r.bytes(n)?).into_owned();
+    if commit != COMMIT {
+        return Err(Error::Unavailable(format!(
+            "the Stark helper was built from Stark {commit}, but Kata expects {COMMIT}; rebuild it or point KATA_STARK at a matching one"
+        )));
+    }
     let converged = r.take::<1>()?[0] == 1;
-    let newton_iterations = r.u32()?;
+    let finite = r.take::<1>()?[0] == 1;
+    let newton_steps = r.u32()?;
     let retries = r.u32()?;
     let residual_n = r.f64()?;
     let seconds = r.f64()?;
@@ -123,6 +141,13 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
         for _ in 0..n {
             points.push([r.f64()?, r.f64()?, r.f64()?]);
         }
+        if !finite || points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Failed(
+                "Stark's forces or positions became non-finite (NaN or infinite); \
+                 check for parts touching at the start, flattened cells or extreme materials"
+                    .into(),
+            ));
+        }
         positions.push(points);
     }
     if positions.len() != request.bodies.len() {
@@ -130,10 +155,64 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
     }
     Ok(Reply {
         converged,
-        newton_iterations,
+        newton_steps,
         retries,
         residual_n,
         seconds,
         positions,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Body, Kind};
+
+    fn reply(finite: bool, x: f64) -> Vec<u8> {
+        let mut w = Writer(vec![]);
+        w.u32(MAGIC);
+        w.len(COMMIT.len());
+        w.0.extend(COMMIT.as_bytes());
+        w.u8(1);
+        w.u8(u8::from(finite));
+        w.u32(3);
+        w.u32(0);
+        w.f64(0.);
+        w.f64(0.);
+        w.u32(1);
+        w.u32(1);
+        w.points(&[[x, 0., 0.]]);
+        w.0
+    }
+
+    #[test]
+    fn a_non_finite_reply_is_a_failure() {
+        let body = Body {
+            kind: Kind::Membrane,
+            rest: vec![[0.; 3]],
+            start: vec![[0.; 3]],
+            triangles: vec![],
+            surface_points: 1,
+            thickness_m: 0.,
+            moduli: [1., 1.],
+            tets: vec![],
+            shape: vec![],
+            volume: vec![],
+            fixed: vec![],
+            guide_n_m: 0.,
+            loads: vec![],
+        };
+        let request = Request {
+            tolerance_n: 1.,
+            iterations: 1,
+            bodies: vec![body],
+            pairs: vec![],
+        };
+        assert!(decode(&reply(true, 1.), &request).is_ok());
+        assert!(matches!(decode(&reply(false, 1.), &request), Err(Error::Failed(_))));
+        assert!(matches!(
+            decode(&reply(true, f64::NAN), &request),
+            Err(Error::Failed(_))
+        ));
+    }
 }

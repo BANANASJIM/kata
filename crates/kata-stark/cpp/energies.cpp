@@ -9,6 +9,16 @@ using namespace symx;
 
 namespace kata
 {
+	namespace
+	{
+		// Zero with zero slope at j = 1, curvature kappa there, convex, and unbounded as j goes to zero, for any
+		// positive kappa; with the isochoric shear term the energy is never negative.
+		Scalar volumetric(const Scalar& j, const Scalar& kappa)
+		{
+			return 0.5 * kappa * (0.5 * (j.powN(2) - 1.0) - log(j));
+		}
+	}
+
 	Energies::Energies(stark::Stark& stark, stark::spPointDynamics dyn)
 		: dyn(dyn)
 	{
@@ -22,11 +32,12 @@ namespace kata
 				Matrix shape = mws.make_matrix(this->shape, { 3, 3 }, conn["idx"]);
 				Scalar volume = mws.make_scalar(this->volume, conn["idx"]);
 				Scalar mu = mws.make_scalar(this->solid_mu, conn["group"]);
-				Scalar lambda = mws.make_scalar(this->solid_lambda, conn["group"]);
+				Scalar kappa = mws.make_scalar(this->solid_kappa, conn["group"]);
 
 				Matrix F = stark::tet_jacobian(x1) * shape;
-				Scalar log_j = log(F.det());
-				return volume * (0.5 * mu * (F.frobenius_norm_sq() - 3.0) - mu * log_j + 0.5 * lambda * log_j.powN(2));
+				Scalar j = F.det();
+				Scalar isochoric = exp(log(j) * (-2.0 / 3.0));  // j^(-2/3); SymX differentiates exp and log, not powF
+				return volume * (0.5 * mu * (isochoric * F.frobenius_norm_sq() - 3.0) + volumetric(j, kappa));
 			});
 
 		stark.global_potential->add_potential("KataMembrane", this->membranes,
@@ -38,13 +49,13 @@ namespace kata
 				std::vector<Vector> X = mws.make_vectors(this->dyn->X.data, tri);
 				std::vector<Vector> x1 = stark::time_integration(x0, v1, mws.make_scalar(stark.dt));
 				Scalar mu = mws.make_scalar(this->membrane_mu, conn["group"]);
-				Scalar lambda = mws.make_scalar(this->membrane_lambda, conn["group"]);
+				Scalar kappa = mws.make_scalar(this->membrane_kappa, conn["group"]);
 
 				Scalar rest_area = 0.5 * (X[0] - X[2]).cross3(X[1] - X[2]).norm();
 				Matrix edges = Matrix(collect_scalars({ x1[1] - x1[0], x1[2] - x1[0] }), { 2, 3 }).transpose();
 				Matrix F = edges * stark::triangle_jacobian(X).inv();
-				Scalar log_j = log(0.5 * (x1[0] - x1[2]).cross3(x1[1] - x1[2]).norm() / rest_area);
-				return rest_area * (0.5 * mu * ((F.transpose() * F).trace() - 2.0) - mu * log_j + 0.5 * lambda * log_j.powN(2));
+				Scalar j = 0.5 * (x1[0] - x1[2]).cross3(x1[1] - x1[2]).norm() / rest_area;
+				return rest_area * (0.5 * mu * ((F.transpose() * F).trace() / j - 2.0) + volumetric(j, kappa));
 			});
 
 		// Rejecting a step that flips a cell keeps every line search inside the energy's domain.
@@ -59,7 +70,7 @@ namespace kata
 	{
 		const int group = (int)this->solid_mu.size();
 		this->solid_mu.push_back(mu);
-		this->solid_lambda.push_back(kappa - 2.0 * mu / 3.0);
+		this->solid_kappa.push_back(kappa);
 		for (std::size_t c = 0; c < tets.size(); c++) {
 			std::array<double, 9> m;
 			std::copy_n(shape.begin() + 9 * c, 9, m.begin());
@@ -77,7 +88,7 @@ namespace kata
 	{
 		const int group = (int)this->membrane_mu.size();
 		this->membrane_mu.push_back(mu);
-		this->membrane_lambda.push_back(kappa - mu);
+		this->membrane_kappa.push_back(kappa);
 		for (const auto& tri : triangles) {
 			const auto g = set.get_global_indices(tri);
 			this->membranes.numbered_push_back({ group, g[0], g[1], g[2] });

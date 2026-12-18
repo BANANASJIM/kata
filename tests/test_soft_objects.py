@@ -1,4 +1,5 @@
 import stat
+import time
 from pathlib import Path
 from typing import Any
 
@@ -368,3 +369,92 @@ def test_baked_rotation_replays_in_kata(tmp_path: Path) -> None:
         "morphs": [{"part": "film", "morph": "tip", "weight": 1.0}],
     }
     np.testing.assert_allclose(kata.evaluate(kata.pose(loaded, pose))["film"], target, atol=1e-6)
+
+
+PLANE = [[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.0, 0.1, 0.0]]
+TET = [[0, 1, 2], [0, 3, 1], [1, 3, 2], [0, 2, 3]]
+
+
+def film_over(
+    lower: list[list[float]],
+    *,
+    z: float = 0.003,
+    load: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    upper: list[list[float]] | None = None,
+    contact: bool = True,
+) -> tuple[kata.Character, dict[str, Any]]:
+    upper = upper or [[-0.01, -0.01, z], [0.012, -0.01, z], [0.0, 0.01, z]]
+    c = kata.Character().with_part("a", kata.Part(upper, [[0, 1, 2]], point_ids=[0, 1, 2]))
+    c = c.with_part("b", kata.Part(lower, [[0, 1, 2]] if len(lower) == 3 else TET))
+    c = kata.soft_body(c, "a", SHEET).value
+    settings = {
+        "bodies": {
+            "a": {"thickness_m": 0.001, "guide_n_m": 10.0, "loads_n": {str(i): list(load) for i in range(3)}},
+            "b": {"thickness_m": 0.001},
+        },
+        "contacts": [["a", "b"]] if contact else [],
+        "iterations": 100,
+        "tolerance_n": 1.0e-7,
+    }
+    return c, settings
+
+
+def test_a_strong_push_cannot_carry_a_film_through_a_closed_body() -> None:
+    closed = [*PLANE, [0.0, 0.0, -0.1]]
+    for force in (-0.04, -0.06, -0.2):
+        result = kata.soft_solve(*film_over(closed, load=(0.0, 0.0, force)))
+        assert result["progress"]["converged"]
+        assert min(p[2] for p in result["bodies"]["a"]["positions_m"]) > 0
+        assert result["geometry"]["crossing_free"]
+
+
+def test_a_touching_start_is_refused_and_a_near_one_slides_freely() -> None:
+    with pytest.raises(kata.KataError, match="touch at the start") as touching:
+        kata.soft_solve(*film_over(PLANE, z=0.0, load=(0.03, 0.0, 0.0)))
+    assert touching.value.code == "invalid_input"
+    c, settings = film_over(PLANE, z=1.0e-6, load=(0.03, 0.0, 0.0))
+    result = kata.soft_solve(c, settings)
+    moved = np.asarray(result["bodies"]["a"]["positions_m"]) - c.part("a").positions
+    assert result["progress"]["converged"]
+    assert moved.mean(axis=0)[0] == pytest.approx(0.003, abs=1.0e-7)
+
+
+def test_distances_count_edge_to_edge_closest_points() -> None:
+    upper = [[-0.1, 0.0, 0.003], [0.1, 0.0, 0.003], [0.1, 0.01, 0.003]]
+    lower = [[0.0, -0.1, 0.0], [0.0, 0.1, 0.0], [-0.01, 0.1, 0.0]]
+    result = kata.soft_solve(*film_over(lower, upper=upper))
+    assert result["geometry"]["distances"][0]["minimum_m"] == pytest.approx(0.003, abs=1.0e-9)
+
+
+def test_residual_and_convergence_describe_the_returned_positions() -> None:
+    c, settings = film_over(PLANE, load=(0.0, 0.0, 0.01), contact=False)
+    for iterations in (1, 2):
+        result = kata.soft_solve(c, settings | {"iterations": iterations})
+        moved = np.asarray(result["bodies"]["a"]["positions_m"]) - c.part("a").positions
+        force = 0.01 - 10.0 * moved[:, 2]
+        assert result["progress"]["residual_n"] == pytest.approx(float(np.abs(force).max()), abs=1.0e-9)
+    c, settings = film_over(PLANE, load=(0.0, 0.0, 5.0e-11), contact=False)
+    tight = kata.soft_solve(c, settings | {"tolerance_n": 1.0e-12})
+    assert not tight["progress"]["converged"] or tight["progress"]["residual_n"] <= 1.0e-12
+
+
+def test_a_crushed_cell_springs_back_for_any_positive_moduli() -> None:
+    c = kata.soft_body(specimen(), "pad", {"kind": "solid", "mu_pa": 800.0, "kappa_pa": 100.0}).value
+    pad = c.part("pad")
+    crushed = pad.positions.copy()
+    crushed[3, 2] = 0.01
+    result = kata.soft_solve(c.with_part("pad", pad.replace(positions=crushed)), solve_settings() | {"contacts": []})
+    assert result["progress"]["converged"]
+    assert apex(result)[2] == pytest.approx(0.1, abs=1.0e-6)
+
+
+def test_a_helper_that_leaves_a_process_holding_its_output_returns_promptly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    body = kata.soft_body(specimen(), "pad", BULK).value
+    monkeypatch.setenv("KATA_STARK", fake_solver(tmp_path, "cat > /dev/null\nsleep 30 &\nexit 3\n"))
+    begin = time.monotonic()
+    with pytest.raises(kata.KataError) as failed:
+        kata.soft_solve(body, solve_settings())
+    assert failed.value.code == "solver_failed"
+    assert time.monotonic() - begin < 3

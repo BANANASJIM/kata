@@ -26,6 +26,7 @@ const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 #[serde(deny_unknown_fields)]
 struct Config {
     weld_m: f64,
+    min_gap_m: f64,
     stark: kata_stark::Config,
 }
 
@@ -125,10 +126,10 @@ impl Settings {
             objects.push(object);
             bodies.push(solver);
         }
+        start::check(&names, &objects, &pairs, weld, config().min_gap_m)?;
         if objects.iter().all(Object::pinned) {
             return Err(Error::Input("select at least one free point on a soft body".into()));
         }
-        start::check(&names, &objects, &pairs, weld)?;
         let request = kata_stark::Request {
             tolerance_n: self.tolerance_n,
             iterations: self.iterations,
@@ -155,8 +156,8 @@ impl Settings {
         }
         if !reply.converged {
             warnings.push(format!(
-                "not converged: force residual {} N after {} Newton iterations; positions are where it stopped",
-                reply.residual_n, reply.newton_iterations
+                "not converged: force residual {} N after {} Newton steps; positions are where it stopped",
+                reply.residual_n, reply.newton_steps
             ));
         }
         let parts: BTreeMap<_, _> = names
@@ -169,7 +170,7 @@ impl Settings {
             "progress": {
                 "converged": reply.converged,
                 "residual_n": reply.residual_n,
-                "newton_iterations": reply.newton_iterations,
+                "newton_steps": reply.newton_steps,
                 "retries": reply.retries,
                 "seconds": reply.seconds,
                 "fixed_drift_m": drift,

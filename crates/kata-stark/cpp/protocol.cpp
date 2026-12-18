@@ -88,15 +88,17 @@ namespace kata
 	Request read_request(std::FILE* in)
 	{
 		if (take<uint32_t>(in) != MAGIC || take<uint32_t>(in) != VERSION) {
-			throw std::runtime_error("request is not a kata-stark version 1 request");
+			throw std::runtime_error("request is not a kata-stark version 2 request");
 		}
 		Request r;
 		r.tolerance_n = take<double>(in);
 		r.iterations = (int)count(in);
 		r.threads = (int)count(in);
 		r.attempts = (int)count(in);
+		r.halvings = (int)count(in);
 		r.pin_stiffness = take<double>(in);
 		r.pin_tolerance = take<double>(in);
+		r.sweep_reach = take<double>(in);
 		r.codegen_directory = text(in);
 		r.output_directory = text(in);
 		r.bodies.resize(count(in));
@@ -108,8 +110,12 @@ namespace kata
 	void write_reply(std::FILE* out, const Reply& reply)
 	{
 		put<uint32_t>(out, MAGIC);
+		const std::string commit = KATA_STARK_COMMIT;
+		put<uint32_t>(out, (uint32_t)commit.size());
+		std::fwrite(commit.data(), 1, commit.size(), out);
 		put<uint8_t>(out, reply.converged ? 1 : 0);
-		put<uint32_t>(out, (uint32_t)reply.newton_iterations);
+		put<uint8_t>(out, reply.finite ? 1 : 0);
+		put<uint32_t>(out, (uint32_t)reply.newton_steps);
 		put<uint32_t>(out, (uint32_t)reply.retries);
 		put<double>(out, reply.residual_n);
 		put<double>(out, reply.seconds);

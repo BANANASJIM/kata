@@ -55,20 +55,28 @@ pub struct Request {
 pub struct Config {
     pub threads: u32,
     pub attempts: u32,
+    /// Line-search halvings allowed when a trial flips a cell or could make a declared pair meet.
+    pub halvings: u32,
     pub timeout_s: f64,
+    /// How long to wait for the output pipes once the helper has ended.
+    pub drain_s: f64,
     pub pin_stiffness_n_m: f64,
     pub pin_tolerance_m: f64,
+    /// Largest point movement in one trial step when contact is declared; longer trials are cut back.
+    pub step_reach_m: f64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Reply {
+    /// The residual at `positions` is within the requested tolerance.
     pub converged: bool,
-    pub newton_iterations: u32,
+    pub newton_steps: u32,
     /// Restarts after Stark stiffened a pin or the contact.
     pub retries: u32,
+    /// Largest point force at `positions`.
     pub residual_n: f64,
     pub seconds: f64,
-    /// Per body, in request order: where the solve ended, or where it stopped.
+    /// Per body, in request order: the last state whose residual was taken.
     pub positions: Vec<Vec<[f64; 3]>>,
 }
 
@@ -83,6 +91,6 @@ pub enum Error {
 pub fn solve(request: &Request, config: &Config) -> Result<Reply, Error> {
     let run = process::Run::prepare()?;
     let bytes = wire::encode(request, config, &run.codegen, &run.output);
-    let reply = run.execute(&bytes, config.timeout_s)?;
+    let reply = run.execute(&bytes, config)?;
     wire::decode(&reply, request)
 }

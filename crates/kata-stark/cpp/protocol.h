@@ -36,8 +36,10 @@ namespace kata
 		int iterations = 0;
 		int threads = 0;
 		int attempts = 0;
+		int halvings = 0;  // line-search halvings allowed for invalid trials (flipped cells, contact on the way)
 		double pin_stiffness = 0.0;
 		double pin_tolerance = 0.0;
+		double sweep_reach = 0.0;  // largest point movement in one trial step near contact
 		std::string codegen_directory;
 		std::string output_directory;
 		std::vector<Body> bodies;
@@ -47,7 +49,8 @@ namespace kata
 	struct Reply
 	{
 		bool converged = false;
-		int newton_iterations = 0;
+		bool finite = true;
+		int newton_steps = 0;
 		int retries = 0;
 		double residual_n = 0.0;
 		double seconds = 0.0;
@@ -55,7 +58,7 @@ namespace kata
 	};
 
 	constexpr uint32_t MAGIC = 0x4B53544B;
-	constexpr uint32_t VERSION = 1;
+	constexpr uint32_t VERSION = 2;
 
 	Request read_request(std::FILE* in);
 	void write_reply(std::FILE* out, const Reply& reply);

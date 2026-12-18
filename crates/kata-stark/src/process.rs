@@ -1,10 +1,13 @@
 //! Finding, starting and watching the helper program.
-use crate::{COMMIT, Error};
+use crate::{COMMIT, Config, Error};
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     env, fs,
     io::{Read, Write},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -44,26 +47,33 @@ impl Run {
         })
     }
 
-    pub fn execute(&self, request: &[u8], timeout_s: f64) -> Result<Vec<u8>, Error> {
+    pub fn execute(&self, request: &[u8], config: &Config) -> Result<Vec<u8>, Error> {
+        // Its own process group, so stopping it also stops what it started (such as the compiler SymX runs).
         let mut child = Command::new(&self.helper)
+            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| Error::Unavailable(format!("cannot start {}: {e}", self.helper.display())))?;
+        let group = Pid::from_child(&child);
         let mut stdin = child.stdin.take().expect("stdin is piped");
         let request = request.to_vec();
         // A helper that exits early closes its stdin; its exit status says why.
-        let writer = thread::spawn(move || stdin.write_all(&request));
-        let stdout = drain(child.stdout.take().expect("stdout is piped"));
-        let stderr = drain(child.stderr.take().expect("stderr is piped"));
-        let finished = wait(&mut child, Duration::from_secs_f64(timeout_s));
-        let _ = writer.join();
-        let stdout = stdout.join().unwrap_or_default();
-        let log = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+        thread::spawn(move || stdin.write_all(&request));
+        let stdout = Drain::start(child.stdout.take().expect("stdout is piped"));
+        let stderr = Drain::start(child.stderr.take().expect("stderr is piped"));
+        let finished = wait(&mut child, group, Duration::from_secs_f64(config.timeout_s));
+        // Anything the helper left running would hold the pipes open. Linux does not hand out a process group ID
+        // while the group still has members, so this reaches only the helper's own group.
+        let _ = kill_process_group(group, Signal::KILL);
+        let grace = Duration::from_secs_f64(config.drain_s);
+        let stdout = stdout.finish(grace);
+        let log = String::from_utf8_lossy(&stderr.finish(grace)).into_owned();
         let status = finished.ok_or_else(|| {
             Error::Failed(format!(
-                "Stark ran longer than {timeout_s} s and was stopped. Last output:\n{}",
+                "Stark ran longer than {} s and was stopped. Last output:\n{}",
+                config.timeout_s,
                 tail(&log)
             ))
         })?;
@@ -77,22 +87,41 @@ impl Run {
     }
 }
 
-fn drain(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = vec![];
-        let _ = stream.read_to_end(&mut bytes);
-        bytes
-    })
+/// Reads a pipe on its own thread; what arrived is available even if the pipe never closes.
+struct Drain {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    closed: mpsc::Receiver<()>,
 }
 
-fn wait(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+impl Drain {
+    fn start(mut stream: impl Read + Send + 'static) -> Self {
+        let bytes = Arc::new(Mutex::new(vec![]));
+        let (done, closed) = mpsc::channel();
+        let sink = Arc::clone(&bytes);
+        thread::spawn(move || {
+            let mut chunk = vec![0; 1 << 16];
+            while let Ok(n @ 1..) = stream.read(&mut chunk) {
+                sink.lock().expect("drain lock").extend_from_slice(&chunk[..n]);
+            }
+            let _ = done.send(());
+        });
+        Self { bytes, closed }
+    }
+
+    fn finish(self, grace: Duration) -> Vec<u8> {
+        let _ = self.closed.recv_timeout(grace);
+        std::mem::take(&mut *self.bytes.lock().expect("drain lock"))
+    }
+}
+
+fn wait(child: &mut Child, group: Pid, limit: Duration) -> Option<std::process::ExitStatus> {
     let begin = Instant::now();
     loop {
         if let Ok(Some(status)) = child.try_wait() {
             return Some(status);
         }
         if begin.elapsed() > limit {
-            let _ = child.kill();
+            let _ = kill_process_group(group, Signal::KILL);
             let _ = child.wait();
             return None;
         }
@@ -126,4 +155,36 @@ fn compiler() -> Result<(), Error> {
          Install g++ or set CXX"
             .into(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_timeout_stops_what_the_helper_started() {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let helper = dir.path().join("helper");
+        fs::write(&helper, "#!/bin/sh\nsleep 30 &\nsleep 30\n").expect("write helper");
+        Command::new("chmod").arg("+x").arg(&helper).status().expect("chmod");
+        let run = Run {
+            helper,
+            codegen: dir.path().into(),
+            output: dir.path().into(),
+            _scratch: tempfile::tempdir().expect("temporary folder"),
+        };
+        let config = Config {
+            threads: 1,
+            attempts: 1,
+            halvings: 1,
+            timeout_s: 0.3,
+            drain_s: 2.,
+            pin_stiffness_n_m: 1.,
+            pin_tolerance_m: 1.,
+            step_reach_m: 1.,
+        };
+        let begin = Instant::now();
+        assert!(matches!(run.execute(b"", &config), Err(Error::Failed(m)) if m.contains("longer than")));
+        assert!(begin.elapsed() < Duration::from_secs(2));
+    }
 }

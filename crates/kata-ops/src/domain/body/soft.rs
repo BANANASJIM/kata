@@ -67,10 +67,11 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
 pub const SOLVE: OpSpec = op(
     "soft_solve",
     "Balance independent posed parts in quasi-static equilibrium with Stark: Newton's method and frictionless \
-     contact that keeps listed pairs apart. Uses stored rest coordinates and material and starts from stored \
-     positions, not live pose overrides; the start must have no crossings in listed pairs. Pure query. Returns \
+     contact; steps that could carry a listed pair through each other are cut back. Uses stored rest coordinates and material and starts from stored \
+     positions, not live pose overrides; the start must have no crossings or touching in listed pairs. Pure query. Returns \
      bodies with positions_m, interior_m, volume_ratio, peak_m, fixed_ids and attachment_ids; progress with \
-     converged, residual_n, newton_iterations, retries, seconds and fixed_drift_m; geometry with crossing pairs, \
+     converged (residual within tolerance_n at the returned positions), residual_n, newton_steps, retries, seconds \
+     and fixed_drift_m; geometry with crossing pairs, \
      inverted_cells and distances between paired parts; solver with the Stark commit; warnings. Stark compiles its \
      energies with a C++ compiler on first use.",
     &[
@@ -78,7 +79,7 @@ pub const SOLVE: OpSpec = op(
         param(
             "settings",
             "{bodies: {path: {optional attachments: true pins active attachment points at their posed coordinates, fixed: extra point IDs, guide_n_m: spring to posed points, loads_n: \
-             point ID to force XYZ, thickness_m: distance kept from other parts (a pair keeps the sum), required in contacts, \
+             point ID to force XYZ, thickness_m: contact cushion (a pair's is the sum; force can press below it, see distances), required in contacts, \
              volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
              stretch: active length ratio, optional interior: [[rest XYZ,current XYZ],...] after surface rows}}}, \
              contacts: [[path, path], ...] pairs that collide, a part paired with itself for self contact, iterations: Newton limit, \

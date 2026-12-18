@@ -4,7 +4,13 @@ use kata_lib::intersect::{intersecting_faces, self_intersecting_faces};
 
 const LISTED: usize = 8;
 
-pub(super) fn check(names: &[&String], objects: &[Object], pairs: &[[u32; 2]], weld_m: f64) -> Result<(), Error> {
+pub(super) fn check(
+    names: &[&String],
+    objects: &[Object],
+    pairs: &[[u32; 2]],
+    weld_m: f64,
+    min_gap_m: f64,
+) -> Result<(), Error> {
     for (name, object) in names.iter().zip(objects) {
         let inverted = audit::inverted_cells(object, &object.start);
         if inverted.is_empty() {
@@ -61,6 +67,17 @@ pub(super) fn check(names: &[&String], objects: &[Object], pairs: &[[u32; 2]], w
                 crossing.len(),
                 &crossing[..crossing.len().min(LISTED)]
             )));
+        }
+        if a != b {
+            let sb = audit::surface(&objects[b], &objects[b].start).map_err(|e| format!("{}: {e}", names[b]))?;
+            let gap = audit::gap(&objects[a], &objects[a].start, &sa, &objects[b], &objects[b].start, &sb)?;
+            if gap <= min_gap_m {
+                return Err(Error::Input(format!(
+                    "contact {} and {} touch at the start ({gap} m apart); contact forces are undefined at zero \
+                     distance: move them at least {min_gap_m} m apart",
+                    names[a], names[b]
+                )));
+            }
         }
     }
     Ok(())

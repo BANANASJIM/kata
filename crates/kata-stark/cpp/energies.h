@@ -14,10 +14,11 @@ namespace kata
 	public:
 		Energies(stark::Stark& stark, stark::spPointDynamics dyn);
 
-		// Compressible neo-Hookean with an active fibre stretch folded into `shape`; unbounded as a cell flattens.
+		// Isochoric neo-Hookean shear plus a volumetric term that grows without bound as a cell flattens; the active
+		// fibre stretch is folded into `shape`.
 		void add_solid(const stark::PointSetHandler& set, const std::vector<std::array<int, 4>>& tets,
 			const std::vector<double>& shape, const std::vector<double>& volume, double mu, double kappa);
-		// In-plane neo-Hookean with a shear and an area modulus.
+		// The same in the plane: area-preserving shear plus the volumetric term on the area ratio.
 		void add_membrane(const stark::PointSetHandler& set, const std::vector<std::array<int, 3>>& triangles,
 			double mu, double kappa);
 
@@ -29,6 +30,6 @@ namespace kata
 		symx::LabelledConnectivity<5> membranes{ { "idx", "group", "i", "j", "k" } };
 		std::vector<std::array<double, 9>> shape;
 		std::vector<double> volume;
-		std::vector<double> solid_mu, solid_lambda, membrane_mu, membrane_lambda;
+		std::vector<double> solid_mu, solid_kappa, membrane_mu, membrane_kappa;
 	};
 }

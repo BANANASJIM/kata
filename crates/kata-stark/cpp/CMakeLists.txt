@@ -15,7 +15,9 @@ set(STARK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(STARK_BUILD_PYTHON_BINDINGS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${STARK_DIR} stark EXCLUDE_FROM_ALL)
 
-add_executable(kata-stark main.cpp protocol.cpp energies.cpp)
+add_executable(kata-stark main.cpp protocol.cpp energies.cpp sweep.cpp)
 target_link_libraries(kata-stark PRIVATE stark)
+# The reply names the Stark this program was built from, so Kata can check it is the one it expects.
+target_compile_definitions(kata-stark PRIVATE KATA_STARK_COMMIT="${KATA_STARK_COMMIT}")
 target_include_directories(kata-stark PRIVATE ${STARK_DIR}/stark/include ${STARK_DIR}/stark/src)
 install(TARGETS kata-stark RUNTIME DESTINATION bin)
