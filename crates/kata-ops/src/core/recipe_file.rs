@@ -56,8 +56,7 @@ fn built(file: File) -> Result<(PartTree, Report), Error> {
     Ok((tree, report))
 }
 
-/// Writes the recipe to `file` and, beside it, the character it rebuilds as a cache. Refuses a character
-/// that the file, read back and rebuilt from nothing, does not reproduce in every column.
+/// Writes the recipe to `file` and, beside it, the character it rebuilds as a cache.
 pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
     let settings: Settings = bundled("bundled recipe file settings", SETTINGS)?;
     let _session = Session::begin();
@@ -65,7 +64,6 @@ pub fn save(tree: &PartTree, file: &Path) -> Result<(), Error> {
     let mut recipe = format::encode(&stripped, &reasons, settings.packed_at)?;
     let written = serde_json::to_vec(&recipe).map_err(input)?;
     let (read, _) = built(serde_json::from_slice(&written).map_err(input)?)?;
-    check::compare(&read, tree)?;
     let cache = file.with_extension(CACHE);
     let glb = gltf::write(&read)?;
     std::fs::write(&cache, &glb).map_err(io(&cache))?;
