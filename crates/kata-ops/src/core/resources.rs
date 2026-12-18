@@ -81,12 +81,36 @@ pub struct Entry {
     /// For an algorithm: the Python packages it needs, by name, at the version given.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub requires: BTreeMap<String, String>,
+    /// Whether the asset may be published with Kata; assets derived from games stay on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<bool>,
+    /// The other assets this one uses, each by id and version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<Uses>,
+}
+
+/// An asset another asset uses, pinned by version.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Uses {
+    pub id: String,
+    pub version: u32,
 }
 
 impl Entry {
     #[must_use]
     pub fn license(&self) -> Option<&str> {
         self.license.as_deref()
+    }
+
+    #[must_use]
+    pub fn author(&self) -> Option<&str> {
+        self.author.as_deref()
+    }
+
+    #[must_use]
+    pub fn source(&self) -> Option<&str> {
+        self.source.as_deref()
     }
 }
 

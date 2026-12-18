@@ -102,3 +102,40 @@ def test_an_asset_not_in_the_index_cannot_be_named(tmp_path: Path, monkeypatch: 
         made({"asset": "test/other"})
     with pytest.raises(kata.KataError, match="name"):
         made({"asset": "test/band", "name": "band", "version": 1})
+
+
+def test_the_checked_bytes_run_and_no_bytecode_is_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dataclass = "from dataclasses import dataclass\n\n@dataclass\nclass Offset:\n    z: float\n\n"
+    code = "from __future__ import annotations\n" + CODE.replace("def run(", dataclass + "def run(")
+    register(tmp_path, monkeypatch, code=code)
+    moved = lift(made({"asset": "test/band"}).value)
+    assert requests(moved) == []
+    assert not (tmp_path / "__pycache__").exists()
+
+
+def test_revise_to_a_new_version_pins_and_runs_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = register(tmp_path, monkeypatch)
+    edit = made({"asset": "test/band", "version": 1})
+    second = tmp_path / "band2.py"
+    second.write_text(CODE.replace('params["height"]', '2 * params["height"]'))
+    rows = json.loads(index.read_text())["resources"]
+    rows.append(
+        {**rows[0], "version": 2, "path": second.name, "sha256": hashlib.sha256(second.read_bytes()).hexdigest()}
+    )
+    index.write_text(json.dumps({"resources": rows}))
+    upgraded = kata.revise(edit.value, BAND, "freeform#0", {"version": 2})
+    step = kata.recipe(upgraded.value, BAND)["steps"][0]["params"]
+    assert (step["version"], step["sha256"]) == (2, rows[1]["sha256"])
+    assert requests(upgraded.value) == []
+    np.testing.assert_allclose(upgraded.part(BAND).positions[:, 2], upgraded.part(BASE).positions[:, 2] + 0.006)
+
+
+def test_a_rerun_and_a_request_name_the_pinned_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index = register(tmp_path, monkeypatch)
+    edit = made({"asset": "test/band"})
+    moved = kata.deform(edit.value, displacements={BASE: [[0, 0, 0.002]] * 3})
+    note = moved.receipt["replay"]["notes"][f"{BAND}:freeform#0"]["ran"]
+    assert (note["sha256"], note["license"]) == (edit.receipt["algorithm"]["sha256"], "test")
+    index.write_text(json.dumps({"resources": []}))
+    (job,) = requests(lift(edit.value))
+    assert job["sha256"] == edit.receipt["algorithm"]["sha256"]

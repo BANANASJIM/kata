@@ -15,6 +15,10 @@ pub struct Located {
     pub sha256: String,
     pub requires: BTreeMap<String, String>,
     pub license: Option<String>,
+    pub author: Option<String>,
+    pub source: Option<String>,
+    pub public: Option<bool>,
+    pub uses: Vec<super::Uses>,
 }
 
 /// The algorithm asset `id` at `version`, or at its latest version when none is given.
@@ -66,11 +70,15 @@ pub fn locate(id: &str, version: Option<u32>) -> Result<Located, Error> {
         sha256: digest.to_ascii_lowercase(),
         requires: entry.requires.clone(),
         license: entry.license().map(str::to_owned),
+        author: entry.author().map(str::to_owned),
+        source: entry.source().map(str::to_owned),
+        public: entry.public,
+        uses: entry.uses.clone(),
     })
 }
 
-/// Why the file of `located` cannot be run as the content `pinned`, if it cannot.
-pub fn check(id: &str, located: &Located, pinned: &str) -> Result<(), String> {
+/// The bytes of the file of `located`, when they are the content `pinned`; else why they cannot be run.
+pub fn check(id: &str, located: &Located, pinned: &str) -> Result<Vec<u8>, String> {
     let name = format!("{id}@{}", located.version);
     if located.sha256 != pinned {
         return Err(format!(
@@ -88,5 +96,5 @@ pub fn check(id: &str, located: &Located, pinned: &str) -> Result<(), String> {
             located.file.display()
         ));
     }
-    Ok(())
+    Ok(bytes)
 }

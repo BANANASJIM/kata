@@ -4,7 +4,7 @@
 //! version and content hash. A front end fills the table and loads asset files; the recipe keeps only the name
 //! and version, or the asset id, version and hash, never the code.
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use kata_model::{Mesh, OpSpec, Step, Ty};
@@ -40,30 +40,45 @@ pub struct Input<'a> {
 
 pub type Algorithm = Arc<dyn Fn(Input<'_>) -> Result<Mesh, String> + Send + Sync>;
 
-/// Loads the code in a checked algorithm file, after checking the packages it needs: file, hash, packages.
-pub type Loader = Arc<dyn Fn(&Path, &str, &BTreeMap<String, String>) -> Result<Algorithm, String> + Send + Sync>;
+/// Makes code from the bytes of an algorithm file whose hash Kata checked: the file (for messages), the bytes,
+/// the hash. It runs these bytes and nothing else read from disk.
+pub type Loader = Arc<dyn Fn(&Path, &[u8], &str) -> Result<Algorithm, String> + Send + Sync>;
+/// Checks the Python packages an algorithm needs, by name and version.
+pub type Packages = Arc<dyn Fn(&BTreeMap<String, String>) -> Result<(), String> + Send + Sync>;
 
 static REGISTERED: LazyLock<RwLock<HashMap<(String, String), Algorithm>>> = LazyLock::new(RwLock::default);
 static LOADER: RwLock<Option<Loader>> = RwLock::new(None);
-/// Asset code loaded in this session, by content hash and the packages it needs.
-type Loaded = HashMap<(String, BTreeMap<String, String>), Algorithm>;
-static LOADED: LazyLock<RwLock<Loaded>> = LazyLock::new(RwLock::default);
+static PACKAGES: RwLock<Option<Packages>> = RwLock::new(None);
+/// Asset code loaded in this session, by content hash.
+static LOADED: LazyLock<RwLock<HashMap<String, Algorithm>>> = LazyLock::new(RwLock::default);
 
-/// Sets how algorithm asset files are loaded.
-pub fn set_loader(loader: Loader) {
+/// Sets how algorithm asset files are loaded and how their packages are checked.
+pub fn set_loader(loader: Loader, packages: Packages) {
     *LOADER.write().expect("algorithm loader") = Some(loader);
+    *PACKAGES.write().expect("package check") = Some(packages);
 }
 
-/// The code of algorithm asset `id` at `version` with content `sha256`, after checking the index entry, the
+/// The bytes of algorithm asset `id` at `version` with content `sha256`, after checking the index entry, the
 /// file and the packages it needs; else why it cannot run.
-pub fn load(id: &str, version: u32, sha256: &str) -> Result<Algorithm, String> {
+fn checked(id: &str, version: u32, sha256: &str) -> Result<(PathBuf, Vec<u8>), String> {
     let located = crate::core::resources::algorithm::locate(id, Some(version)).map_err(|e| {
         format!("{e}. Put the algorithm asset back in the local index, or return the new Part with freeform")
     })?;
-    crate::core::resources::algorithm::check(id, &located, sha256)?;
-    // The import is kept for the session; the entry, the file and the packages it needs are checked each time.
-    let key = (sha256.to_owned(), located.requires.clone());
-    if let Some(run) = LOADED.read().expect("loaded algorithms").get(&key) {
+    let bytes = crate::core::resources::algorithm::check(id, &located, sha256)?;
+    let packages = PACKAGES
+        .read()
+        .expect("package check")
+        .clone()
+        .ok_or("no front end checks packages here")?;
+    packages(&located.requires).map_err(|e| format!("algorithm asset {id}@{version}: {e}"))?;
+    Ok((located.file, bytes))
+}
+
+/// The code of algorithm asset `id` at `version` with content `sha256`. The entry, the file and the packages
+/// are checked on every run; the code made from those bytes is kept for the session.
+pub fn load(id: &str, version: u32, sha256: &str) -> Result<Algorithm, String> {
+    let (file, bytes) = checked(id, version, sha256)?;
+    if let Some(run) = LOADED.read().expect("loaded algorithms").get(sha256) {
         return Ok(run.clone());
     }
     let loader = LOADER
@@ -71,9 +86,11 @@ pub fn load(id: &str, version: u32, sha256: &str) -> Result<Algorithm, String> {
         .expect("algorithm loader")
         .clone()
         .ok_or("no front end loads algorithm assets here")?;
-    let run =
-        loader(&located.file, sha256, &located.requires).map_err(|e| format!("algorithm asset {id}@{version}: {e}"))?;
-    LOADED.write().expect("loaded algorithms").insert(key, run.clone());
+    let run = loader(&file, &bytes, sha256).map_err(|e| format!("algorithm asset {id}@{version}: {e}"))?;
+    LOADED
+        .write()
+        .expect("loaded algorithms")
+        .insert(sha256.to_owned(), run.clone());
     Ok(run)
 }
 
@@ -121,35 +138,57 @@ pub fn find(name: &str, version: &Value) -> Option<Algorithm> {
 /// The code a caller's step names: registered under its name and version, or its algorithm asset; else why
 /// Kata cannot run it.
 pub fn code(step_params: &Value) -> Result<Algorithm, String> {
-    let p = step_params;
-    let version = version_text(&p["version"]);
-    if let Some(id) = p["asset"].as_str() {
-        let pinned = p["sha256"]
-            .as_str()
-            .ok_or_else(|| format!("algorithm asset {id} step has no sha256"))?;
-        let version = p["version"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| format!("algorithm asset {id}: the step's version {version} is not a whole number"))?;
-        return load(id, version, pinned);
+    match pinned(step_params)? {
+        Some((id, version, sha256)) => load(id, version, sha256),
+        None => registered(step_params),
     }
+}
+
+/// The algorithm asset a step pins: id, version and hash; None for a step that names no asset.
+fn pinned(p: &Value) -> Result<Option<(&str, u32, &str)>, String> {
+    let Some(id) = p["asset"].as_str() else {
+        return Ok(None);
+    };
+    let sha256 = p["sha256"]
+        .as_str()
+        .ok_or_else(|| format!("algorithm asset {id} step has no sha256"))?;
+    let version = p["version"]
+        .as_u64()
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            format!(
+                "algorithm asset {id}: the step's version {} is not a whole number",
+                version_text(&p["version"])
+            )
+        })?;
+    Ok(Some((id, version, sha256)))
+}
+
+fn registered(p: &Value) -> Result<Algorithm, String> {
     let Some(name) = p["name"].as_str() else {
         return Err(HAND.into());
     };
     find(name, &p["version"]).ok_or_else(|| {
         format!(
-            "no algorithm {name} version {version} is registered in this session. Register it with \
-             register_algorithm, or return the new Part with freeform"
+            "no algorithm {name} version {} is registered in this session. Register it with register_algorithm, or \
+             return the new Part with freeform",
+            version_text(&p["version"])
         )
     })
 }
 
-/// Why a waiting caller's step has no new result yet, from what its source names and what Kata can run.
+/// Why a waiting caller's step has no new result yet, from what its source names and what Kata can run. It
+/// checks an asset without loading its code.
 #[must_use]
 pub fn why_waiting(step: &Step) -> String {
-    match code(&step.params) {
+    let available = match pinned(&step.params) {
+        Ok(Some((id, version, sha256))) => checked(id, version, sha256).map(|_| ()),
+        Ok(None) => registered(&step.params).map(|_| ()),
+        Err(why) => Err(why),
+    };
+    match available {
         Err(why) => why,
-        Ok(_) => "its inputs changed without a replay of this part. revise(character, path, step) runs it now".into(),
+        Ok(()) => "its inputs changed without a replay of this part. revise(character, path, step) runs it now".into(),
     }
 }
 

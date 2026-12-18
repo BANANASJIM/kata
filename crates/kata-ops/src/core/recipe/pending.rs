@@ -253,7 +253,7 @@ pub fn request(path: &SemanticPath, index: usize, step: &Step) -> Option<Value> 
         let p = &step.params;
         let (params, reads) = super::inputs::effective(step);
         let mut job = json!({"path": path, "step": step.name(index), "reads": reads, "params": params});
-        for key in ["name", "asset", "version", "writes"] {
+        for key in ["name", "asset", "version", "sha256", "writes"] {
             if !p[key].is_null() {
                 job[key] = p[key].clone();
             }

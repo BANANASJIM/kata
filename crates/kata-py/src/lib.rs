@@ -1612,7 +1612,7 @@ fn native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     module.add("KataError", kata_error)?;
     module.setattr("_call", wrap_pyfunction!(call, module)?)?;
-    kata_ops::recipe::algorithms::set_loader(std::sync::Arc::new(load_algorithm));
+    kata_ops::recipe::algorithms::set_loader(std::sync::Arc::new(load_algorithm), std::sync::Arc::new(check_packages));
     functions(module)
 }
 
@@ -1659,35 +1659,47 @@ fn algorithm(run: Py<PyAny>) -> kata_ops::recipe::algorithms::Algorithm {
     )
 }
 
-/// Loads an algorithm asset file whose hash Kata checked: the packages it requires at their versions, then its
-/// `run` function.
-fn load_algorithm(
-    file: &std::path::Path,
-    sha256: &str,
-    requires: &std::collections::BTreeMap<String, String>,
-) -> Result<kata_ops::recipe::algorithms::Algorithm, String> {
+/// Checks the Python packages an algorithm asset needs: each installed at the version given.
+fn check_packages(requires: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
     Python::attach(|py| {
         let metadata = py.import("importlib.metadata")?;
         for (package, wanted) in requires {
-            let have = match metadata.call_method1("version", (package,)) {
-                Ok(have) => have.extract::<String>()?,
-                Err(_) => {
-                    return Ok(Err(format!(
-                        "needs Python package {package} {wanted}; it is not installed"
-                    )));
-                }
+            let Ok(have) = metadata.call_method1("version", (package,)) else {
+                return Ok(Err(format!(
+                    "needs Python package {package} {wanted}; it is not installed"
+                )));
             };
+            let have: String = have.extract()?;
             if have != *wanted {
                 return Ok(Err(format!(
                     "needs Python package {package} {wanted}; {have} is installed"
                 )));
             }
         }
-        let util = py.import("importlib.util")?;
-        let module_name = format!("kata_algorithm_{}", &sha256[..16.min(sha256.len())]);
-        let spec = util.call_method1("spec_from_file_location", (module_name, file))?;
-        let module = util.call_method1("module_from_spec", (&spec,))?;
-        spec.getattr("loader")?.call_method1("exec_module", (&module,))?;
+        Ok::<_, PyErr>(Ok(()))
+    })
+    .unwrap_or_else(|error: PyErr| Err(error.to_string()))
+}
+
+/// Makes an algorithm from the bytes of an asset file whose hash Kata checked: compiles exactly those bytes into
+/// a new module, registered under a name from the hash, and takes its `run`. No cached bytecode is read or
+/// written.
+fn load_algorithm(
+    file: &std::path::Path,
+    bytes: &[u8],
+    sha256: &str,
+) -> Result<kata_ops::recipe::algorithms::Algorithm, String> {
+    Python::attach(|py| {
+        let name = format!("kata_algorithm_{}", &sha256[..16.min(sha256.len())]);
+        let builtins = py.import("builtins")?;
+        let code = builtins.call_method1(
+            "compile",
+            (pyo3::types::PyBytes::new(py, bytes), file.display().to_string(), "exec"),
+        )?;
+        let module = PyModule::new(py, &name)?;
+        module.setattr("__file__", file.display().to_string())?;
+        py.import("sys")?.getattr("modules")?.set_item(&name, &module)?;
+        builtins.call_method1("exec", (code, module.dict()))?;
         let Ok(run) = module.getattr("run") else {
             return Ok(Err(format!("{} defines no run(part, reads, params)", file.display())));
         };

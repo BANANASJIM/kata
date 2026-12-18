@@ -145,8 +145,21 @@ impl Source {
         self.sha256 = Some(located.sha256.clone());
         Ok(Some(json!({
             "asset": id, "version": located.version, "sha256": located.sha256, "license": located.license,
+            "author": located.author, "source": located.source, "public": located.public, "uses": located.uses,
             "requires": located.requires,
         })))
+    }
+
+    /// What a run of this step used, for its replay note: the algorithm and, for an asset, its hash and license.
+    fn ran(&self) -> Value {
+        let mut ran = json!({"name": self.name, "asset": self.asset, "version": self.version, "sha256": self.sha256});
+        if let Some(id) = &self.asset
+            && let Some(version) = self.version.as_u64().and_then(|v| u32::try_from(v).ok())
+            && let Ok(located) = crate::core::resources::algorithm::locate(id, Some(version))
+        {
+            ran["license"] = json!(located.license);
+        }
+        ran
     }
 
     /// The columns this step owns; empty for the whole part.
@@ -311,7 +324,7 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
                 why = None;
                 kept = false;
                 fresh = true;
-                notes = json!({"ran": {"name": source.name, "asset": source.asset, "version": source.version}});
+                notes = json!({"ran": source.ran()});
                 if weighted && source.joint.is_some() {
                     let mut without = step.params.clone();
                     without["joint"] = Value::Null;
@@ -374,6 +387,7 @@ pub const REPLAY: Replay = Replay {
         grids,
     }),
     describe: Some(describe),
+    revised: Some(repin),
     version: VERSION,
     ..Replay::new(SPEC.name, replay_sample)
         // A first step makes the part; any later one finds the part the steps before it made.
@@ -389,6 +403,24 @@ pub const REPLAY: Replay = Replay {
                 .collect()
         })
 };
+
+/// A revise that names another algorithm asset or version pins the content the index has for it, unless it
+/// gives the hash itself.
+fn repin(prior: &Step, step: &mut Step, _: Option<&kata_model::Freeze>) -> Result<(), Error> {
+    let moved = ["asset", "version"]
+        .iter()
+        .any(|key| prior.params[key] != step.params[key]);
+    if !moved || step.params["asset"].is_null() || prior.params["sha256"] != step.params["sha256"] {
+        return Ok(());
+    }
+    let mut source: Source = typed("source", &step.params)?;
+    if prior.params["asset"] != step.params["asset"] && prior.params["version"] == step.params["version"] {
+        source.version = Value::Null;
+    }
+    source.resolve()?;
+    step.params = json!(source);
+    Ok(())
+}
 
 fn check_sample(path: &SemanticPath, mesh: &Mesh) -> Result<(), Error> {
     for (name, field) in mesh.fields() {
@@ -493,6 +525,17 @@ fn new_step(
     Ok(step)
 }
 
+/// The asset as the receipt states it and, when it replaces another asset or version, the one it replaced.
+fn upgraded(mut asset: Value, previous: Option<&Step>) -> Value {
+    if let Some(prior) = previous
+        .map(|step| &step.params)
+        .filter(|p| p["asset"].is_string() && ["asset", "version", "sha256"].iter().any(|key| p[key] != asset[key]))
+    {
+        asset["was"] = json!({"asset": prior["asset"], "version": prior["version"], "sha256": prior["sha256"]});
+    }
+    asset
+}
+
 /// The source this call gives, checked and with a named asset resolved, or else the one `previous` recorded;
 /// with the asset as the receipt states it and whether the source was inherited.
 fn given_source(
@@ -580,7 +623,7 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let value = replay::run_from(value, path, at, &tail, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     if let Some(asset) = asset {
-        receipt = receipt.with("algorithm", asset);
+        receipt = receipt.with("algorithm", upgraded(asset, previous));
     }
     report.annotate(&mut receipt);
     note_boundary(&value, path, at, &mut receipt);
@@ -653,7 +696,7 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     if let Some(asset) = asset {
-        receipt = receipt.with("algorithm", asset);
+        receipt = receipt.with("algorithm", upgraded(asset, previous));
     }
     report.annotate(&mut receipt);
     if refreshed {
