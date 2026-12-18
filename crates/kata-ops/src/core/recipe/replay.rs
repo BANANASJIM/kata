@@ -448,9 +448,6 @@ pub struct Replayed {
     /// the recipe, which no earlier segment may take.
     #[serde(skip)]
     pub(crate) outside: BTreeMap<SemanticPath, Mesh>,
-    /// Parts whose caller steps read what timed edits still have to finish: they wait for those edits.
-    #[serde(skip)]
-    pub(crate) held: BTreeSet<SemanticPath>,
 }
 
 impl Replayed {
@@ -847,11 +844,6 @@ fn keep_output(step: &mut Step, mesh: &Mesh, keeps: Option<bool>) {
     }
 }
 
-/// A caller's step that waits for timed edits of what it reads: it hands on its sample until they are back.
-fn held(step: &Step, path: &SemanticPath, report: &Replayed) -> bool {
-    step.op == super::FREEFORM && report.held.contains(path)
-}
-
 /// Runs these steps over the part in the tree, appending each to its recipe.
 fn run(
     mut tree: PartTree,
@@ -877,7 +869,6 @@ fn run(
         // A caller's step that could not take its sample hands on what it found and keeps the sample.
         let mut keeps = None;
         let mut mesh = match (&step.output, replay) {
-            (Some(output), _) if held(&step, path, report) => output.as_ref().clone(),
             (Some(output), _) if passes(&step) => {
                 if replay.is_none() && step.op != edit::BASE {
                     report.notes.insert(name.clone(), json!({"blocked": reason(&step)}));
@@ -1116,10 +1107,6 @@ pub(crate) fn propagate_after(
         }
     }
     for (next, from, until) in supports::steps_after(&planned, changed, ran, members)? {
-        // A part that waits for timed edits runs when they are re-applied.
-        if report.held.contains(&next) && !ran.contains_key(&next) {
-            continue;
-        }
         let steps = planned.parts[&next].recipe[from..until].to_vec();
         tree = rebuild(&tree, &next, from, &steps, report)?;
     }
@@ -1237,7 +1224,7 @@ pub fn revise(
     } else {
         std::borrow::Cow::Owned(bound::remember(tree, &key, index))
     };
-    let (mut value, mut report, prior) = revise_steps(&marked, path, name, changes, freeze, &BTreeSet::new())?;
+    let (mut value, mut report, prior) = revise_steps(&marked, path, name, changes, freeze)?;
     if changes["samples"].is_array() {
         let index = find(&value.parts[&key], path, name)?;
         super::samples::refresh(&mut value, &key, index);
@@ -1269,14 +1256,12 @@ fn effect(mesh: &Mesh, index: usize) -> Option<BTreeMap<u64, [f32; 3]>> {
     )
 }
 
-/// `held` names the parts that wait for timed edits the replay re-applies afterwards.
 fn revise_steps(
     tree: &PartTree,
     path: &str,
     name: &str,
     changes: &Value,
     freeze: Option<Freeze>,
-    held: &BTreeSet<SemanticPath>,
 ) -> Result<(PartTree, Replayed, Value), Error> {
     let key = parse(path)?;
     let mesh = part(tree, path)?;
@@ -1290,7 +1275,6 @@ fn revise_steps(
         measurements: crate::core::connections::Measurements::Later(BTreeMap::new()),
         revised: (step.params != prior.params).then(|| format!("{key}:{name}")),
         revised_effect: (step.params != prior.params).then(|| effect(mesh, index)).flatten(),
-        held: held.clone(),
         ..Replayed::default()
     };
     if !step.freeze.is_off() && step.output.is_none() {
@@ -1306,20 +1290,14 @@ fn revise_steps(
             return Ok((value, report, prior.params.clone()));
         }
         let (mut base, mut stages) = timeline::Stages::take(tree, start)?;
-        let waiting = stages.held(tree);
-        // A caller's step that reads what timed edits finish, on a part without timed steps of its own, runs on
-        // the finished character instead.
-        if !waiting.contains(&key) || stages.cuts(&key) {
-            stages.revise_material(&key, prior, &step);
-            // A freeze holds the visible output at the time of the request.
-            if !step.freeze.is_off() && prior.output.is_none() {
-                Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;
-            }
-            let (value, mut earlier, was) = revise_steps(&base, path, name, changes, freeze, &waiting)?;
-            earlier.held.clear();
-            let value = stages.replay(value, &mut earlier)?;
-            return Ok((value, earlier, was));
+        stages.revise_material(&key, prior, &step);
+        // A freeze holds the visible output at the time of the request.
+        if !step.freeze.is_off() && prior.output.is_none() {
+            Arc::make_mut(&mut base.parts.get_mut(&key).expect("part").recipe[index]).output = step.output;
         }
+        let (value, mut earlier, was) = revise_steps(&base, path, name, changes, freeze)?;
+        let value = stages.replay(value, &mut earlier)?;
+        return Ok((value, earlier, was));
     }
     let group = membership(tree, &key, prior, &step)?;
     // The part runs as far as the end of its segment; the parts that read one of its steps come in between.

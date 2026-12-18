@@ -213,6 +213,15 @@ def test_bindings_follow_the_finished_part(tmp_path: Path) -> None:
     checked(out, tmp_path)
 
 
+UNSUPPORTED = (
+    "automatic rerun with connections or timed edits is not supported yet; hand the result in with freeform(..., step=)"
+)
+
+
+def waits(ch: kata.Character) -> list[tuple[str, str, str]]:
+    return [(job["path"], job["step"], job.get("why", "")) for job in kata.recipe(ch)["requests"]]
+
+
 def first_of(part: str) -> dict[str, str]:
     return {"part": part, "step": "freeform#0"}
 
@@ -382,7 +391,7 @@ def test_skin_a_later_step_writes_stays_out_of_earlier_steps(via: str, tmp_path:
 
 
 @pytest.mark.parametrize("change", ["replace", "noop"])
-def test_a_whole_part_reader_waits_for_the_later_timed_edits(change: str, tmp_path: Path) -> None:
+def test_a_reader_behind_rewound_timed_edits_waits_with_the_reason(change: str, tmp_path: Path) -> None:
     tag = f"timed-{change}-"
     seen: list[float] = []
 
@@ -400,37 +409,47 @@ def test_a_whole_part_reader_waits_for_the_later_timed_edits(change: str, tmp_pa
     )
     ch = lift(made.value, "a", 3)
     ch = kata.freeform(ch, "b", plate(14), source={"name": tag + "watch", "version": 1, "reads": ["a"]}).value
+    # Revising A's first step rewinds A's later deform: B does not rerun in that replay; it keeps its sample.
     if change == "replace":
         out = kata.revise(ch, "a", "freeform#0", {"params": {"mm": 15}}).value
-        expected = ([18], 18, 14, [("b", "freeform#0")])
+        expected: tuple[list[float], float, float, list[tuple[str, str, str]]] = (
+            [],
+            18,
+            14,
+            [("b", "freeform#0", UNSUPPORTED)],
+        )
     else:
         out = kata.revise(ch, "a", "freeform#0").value
         expected = ([], 13, 14, [])
-    jobs = [(job["path"], job["step"]) for job in kata.recipe(out)["requests"]]
-    assert (seen, height(out.part("a")), height(out.part("b")), jobs) == expected
-    seen.clear()
+    assert (seen, height(out.part("a")), height(out.part("b")), waits(out)) == expected
     checked(out, tmp_path)
-    # A waiting step whose code is registered tries again on each replay, on the finished part only.
-    assert set(seen) <= {18}
+    assert seen == []
 
 
-def test_a_read_of_a_connection_step_follows_the_connection(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read", ["none", "link", "whole"])
+def test_a_reader_of_a_connected_part_waits_and_does_not_change_it(read: str, tmp_path: Path) -> None:
     seen: list[float] = []
 
     def twice(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
-        seen.append(height(reads["b:edit_connection#1"]))
+        seen.append(height(next(iter(reads.values()))))
         return plate(2 * seen[-1])
 
-    kata.register_algorithm("read-link", 1, twice)
+    name = f"read-link-{read}"
+    kata.register_algorithm(name, 1, twice)
     ch = kata.freeform(kata.freeform(kata.Character(), "a", plate(10)).value, "b", plate(20)).value
     ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
     ch = lift(ch, "b", 3)
-    source = {"name": "read-link", "version": 1, "reads": [{"part": "b", "step": "edit_connection#1"}]}
-    ch = kata.freeform(ch, "c", plate(40), source=source).value
+    if read != "none":
+        reads = [{"part": "b", "step": "edit_connection#1"}] if read == "link" else ["b"]
+        made = kata.freeform(ch, "c", plate(40), source={"name": name, "version": 1, "reads": reads})
+        assert any(UNSUPPORTED in warning for warning in made.receipt["warnings"])
+        ch = made.value
     out = lift(ch, "a", 5)
     linked = kata.stage(out, "b", "edit_connection#1", when="after")
-    assert (seen, height(linked), height(out.part("b")), height(out.part("c"))) == ([25], 25, 28, 50)
-    assert kata.recipe(out)["requests"] == []
+    assert (seen, height(linked), height(out.part("b"))) == ([], 25, 28)
+    assert rows(out.part("b").positions) == rows(plate(28).positions)
+    if read != "none":
+        assert (height(out.part("c")), waits(out)) == (40, [("c", "freeform#0", UNSUPPORTED)])
     checked(out, tmp_path)
 
 
@@ -497,4 +516,79 @@ def test_reading_a_part_whole_or_its_last_step_is_the_same(read: str) -> None:
     reads = ["a"] if read == "whole" else [{"part": "a", "step": "deform#1"}]
     ch = kata.freeform(ch, "b", plate(14), source={"name": tag + "watch", "version": 1, "reads": reads}).value
     out = kata.revise(ch, "a", "freeform#0", {"params": {"mm": 15}}).value
-    assert (seen, height(out.part("b"))) == ([18], 19)
+    assert (seen, height(out.part("b")), waits(out)) == ([], 14, [("b", "freeform#0", UNSUPPORTED)])
+
+
+def morphed(mm: float, wave_mm: float) -> kata.Part:
+    if not wave_mm:
+        return plate(mm)
+    return plate(mm, morphs={"wave": kata.Morph(np.array([[0, 0, wave_mm / 1000]] * 3, dtype=np.float32))})
+
+
+def test_a_support_made_by_code_waits_and_a_hand_in_reaches_its_follower(tmp_path: Path) -> None:
+    kata.register_algorithm("support-code", 1, lambda _p, reads, _v: morphed(height(reads["outer"]), 1))
+    ch = kata.freeform(kata.Character(), "outer", plate(10)).value
+    ch = kata.freeform(ch, "a", morphed(10, 1), source={"name": "support-code", "version": 1, "reads": ["outer"]}).value
+    ch = kata.freeform(ch, "b", plate(20)).value
+    link = {"support": "a", "id": "link", "point_ids": [1, 2, 3], "morphs": True}
+    ch = lift(kata.edit_connection(ch, "b", link).value, "b", 3)
+    moved = lift(ch, "outer", 5)
+    assert (height(moved.part("a")), waits(moved)) == (10, [("a", "freeform#0", UNSUPPORTED)])
+    out = kata.freeform(moved, "a", morphed(15, 2)).value
+    played = kata.pose(out, {"name": "play", "expressions": {"wave": 1}}).value
+    assert (height(out.part("b")), height(played.part("b")), waits(out)) == (28, 30, [])
+    checked(out, tmp_path)
+
+
+def test_a_no_op_revise_through_two_timed_edits_calls_nothing(tmp_path: Path) -> None:
+    seen: list[float] = []
+
+    def bind(_part: kata.Part | None, reads: Mapping[str, kata.Part], _params: Mapping[str, Any]) -> kata.Part:
+        seen.append(height(reads["a"]))
+        return plate(height(reads["a"]) + 1)
+
+    kata.register_algorithm("two-timed", 1, bind)
+    ch = lift(lift(kata.freeform(rig(), "a", plate(10)).value, "a", 3), "a", 4)
+    ch = kata.freeform(
+        ch, "b", plate(18), joint="tip", source={"name": "two-timed", "version": 1, "reads": ["a"]}
+    ).value
+    out = kata.revise(ch, "a", "freeform#0").value
+    assert (seen, height(out.part("b")), joint(out.part("b")), waits(out)) == ([], 18, 1, [])
+    assert kata.recipe(out, "b")["steps"][0]["params"]["joint"] == "tip"
+    checked(out, tmp_path)
+
+
+def test_a_frozen_step_after_a_connection_lets_the_connection_follow(tmp_path: Path) -> None:
+    kata.register_algorithm("frozen-uv", 1, lambda part, _r, _v: part or plate(0))
+    kata.register_algorithm("frozen-make", 1, lambda _p, _r, params: plate(params["mm"]))
+    made = kata.freeform(
+        kata.Character(), "a", plate(10), source={"name": "frozen-make", "version": 1, "params": {"mm": 10}}
+    )
+    ch = kata.freeform(made.value, "b", plate(20)).value
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3]}).value
+    ch = lift(kata.freeform(ch, "other", plate(10)).value, "other", 2)
+    source = {"name": "frozen-uv", "version": 1, "reads": ["other"], "writes": ["uvs"]}
+    ch = kata.freeform(ch, "b", ch.part("b"), step="uv", source=source).value
+    ch = kata.revise(ch, "b", "uv", freeze=True).value
+    out = kata.revise(ch, "a", "freeform#0", {"params": {"mm": 15}}).value
+    states = [kata.stage(out, "b", "edit_connection#1", when="after"), kata.stage(out, "b", "uv"), out.part("b")]
+    assert [height(part) for part in states] == [25, 25, 20]
+    checked(out, tmp_path)
+
+
+def test_a_binding_whose_morph_is_gone_goes(tmp_path: Path) -> None:
+    ch = kata.freeform(kata.Character(), "a", wave(10)).value
+    ch = kata.freeform(ch, "b", wave(20)).value
+    ch = ch.with_mapping(
+        {
+            "expressions": {
+                "wave": [{"part": "a", "morph": "wave", "weight": 1.0}],
+                "local": [{"part": "b", "morph": "wave", "weight": 0.5}],
+            }
+        }
+    )
+    ch = kata.edit_connection(ch, "b", {"support": "a", "id": "link", "point_ids": [1, 2, 3], "morphs": True}).value
+    out = kata.freeform(ch, "b", plate(20), step="strip", source={"writes": ["morphs"]}).value
+    assert "wave" not in out.part("b").morphs
+    assert binds_of(out, "b") == []
+    checked(out, tmp_path)

@@ -12,8 +12,9 @@ type Parts = BTreeMap<SemanticPath, Vec<Arc<Step>>>;
 #[derive(Default)]
 pub struct Stages {
     steps: BTreeMap<u64, Parts>,
-    /// Where each part with timed steps from the start is cut.
-    cuts: BTreeMap<SemanticPath, usize>,
+    /// Held while timed steps are cut away, until they are re-applied: no caller's step that reads another part
+    /// reruns meanwhile.
+    rewinding: Option<crate::recipe::pending::Rewinding>,
     changes: articulation::history::Changes,
     paint_overrides: BTreeMap<SemanticPath, Option<String>>,
 }
@@ -155,45 +156,6 @@ impl Stages {
     pub fn take(tree: &PartTree, start: u64) -> Result<(PartTree, Self), Error> {
         Self::split(tree, start, &BTreeSet::new(), false, &mut Replayed::scratch())
     }
-    /// The parts with a caller's step that reads a part whose timed steps were cut, as a whole or at or after the
-    /// cut, or reads such a part: run on the cut part, it would see a result the character never had.
-    #[must_use]
-    pub fn held(&self, tree: &PartTree) -> BTreeSet<SemanticPath> {
-        let mut held = BTreeSet::new();
-        loop {
-            let unfinished = |read: &SemanticPath, at: Option<usize>| {
-                held.contains(read) || self.cuts.get(read).is_some_and(|&cut| at.is_none_or(|at| at >= cut))
-            };
-            let waits = |step: &Step| {
-                step.op == crate::recipe::FREEFORM
-                    && (supports::inputs(step).iter().any(|read| unfinished(read, None))
-                        || super::pinned(step).iter().any(|(read, name)| {
-                            let at = tree
-                                .parts
-                                .get(read)
-                                .and_then(|m| super::find(m, read.as_str(), name).ok());
-                            unfinished(read, Some(at.unwrap_or(usize::MAX)))
-                        }))
-            };
-            let more: Vec<SemanticPath> = tree
-                .parts
-                .iter()
-                .filter(|(path, mesh)| !held.contains(*path) && mesh.recipe.iter().any(|s| waits(s)))
-                .map(|(path, _)| path.clone())
-                .collect();
-            if more.is_empty() {
-                return held;
-            }
-            held.extend(more);
-        }
-    }
-
-    /// Whether `path` has timed steps from the start.
-    #[must_use]
-    pub fn cuts(&self, path: &SemanticPath) -> bool {
-        self.cuts.contains_key(path)
-    }
-
     /// Editing a layer may need to run older steps to recover its input
     /// after loading. Their warnings belong in the receipt.
     pub fn before_edit(tree: &PartTree, start: u64, report: &mut Replayed) -> Result<(PartTree, Self), Error> {
@@ -219,14 +181,9 @@ impl Stages {
             .iter()
             .map(|(path, mesh)| (path.clone(), cut(mesh, start)))
             .collect();
-        stages.cuts = cuts
-            .iter()
-            .filter(|(path, at)| **at < tree.parts[*path].recipe.len())
-            .map(|(path, at)| (path.clone(), *at))
-            .collect();
-        // A caller's step that reads what the timed steps finish does not run on the unfinished part: it hands on
-        // its sample here, and runs when they are re-applied.
-        let outer = std::mem::replace(&mut report.held, stages.held(tree));
+        if cuts.iter().any(|(path, at)| *at < tree.parts[path].recipe.len()) {
+            stages.rewinding = Some(crate::recipe::pending::Rewinding::new());
+        }
         for (path, mesh) in &tree.parts {
             let later = &mesh.recipe[cuts[path]..];
             if later.iter().any(|s| s.params["paint_slot"].is_string()) && !super::painted(mesh, later) {
@@ -284,7 +241,6 @@ impl Stages {
                 changed.insert(path);
             }
         }
-        report.held = outer;
         stages.changes = articulation::history::rewind(
             &mut base,
             stages.steps.iter_mut().flat_map(|(&at, parts)| {
@@ -499,7 +455,7 @@ impl Placements {
         let mut started = BTreeSet::new();
         let mut carried = BTreeSet::new();
         for (path, from, until) in supports::following(&planned, changed, ran, group)? {
-            if carried.contains(&path) || (report.held.contains(&path) && !ran.contains_key(&path)) {
+            if carried.contains(&path) {
                 continue;
             }
             let steps = &planned.parts[&path].recipe;
@@ -538,17 +494,7 @@ impl Placements {
         // A caller's step computes its result from its input: run it and the edits after it again on the new
         // input, as recorded, rather than carry a placement offset onto the part.
         let computed = steps.iter().any(|s| s.op == crate::recipe::FREEFORM);
-        // A step another part reads needs its own output on the new input, which a carried offset does not give.
-        let read = tree
-            .parts
-            .iter()
-            .filter(|(other, _)| *other != path)
-            .flat_map(|(_, other)| other.recipe.iter().flat_map(|s| super::pinned(s)))
-            .any(|(part, name)| part == *path && super::find(mesh, path.as_str(), &name).is_ok_and(|at| at >= index));
-        if computed
-            || read
-            || (head.len() == steps.len() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s)))
-        {
+        if computed || (head.len() == steps.len() && !mesh.recipe[..index].iter().any(|s| members::is_layout(s))) {
             return Ok(None);
         }
         let mut scratch = Replayed::scratch();
@@ -576,6 +522,13 @@ impl Placements {
         let b = &new.parts[path];
         if a.point_keys() != b.point_keys() || b.point_keys() != mesh.point_keys() {
             // A generator resampled. Let the recipe transfer local edits by ID.
+            return Ok(None);
+        }
+        // A carried offset moves points; a placement that also changed other columns, such as the morphs a
+        // connection inherits, runs the steps again so they reach the part.
+        if (&a.uvs, &a.joints, &a.weights, &a.attributes, &a.morphs)
+            != (&b.uvs, &b.joints, &b.weights, &b.attributes, &b.morphs)
+        {
             return Ok(None);
         }
         self.0.insert(key, b.bare());

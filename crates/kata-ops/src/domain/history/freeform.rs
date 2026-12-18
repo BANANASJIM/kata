@@ -274,7 +274,9 @@ fn replay_sample(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ra
                 .map_err(|e| format!("the result cannot go in the character: {e}"))?;
             Ok((made, weighted))
         };
-        match source.rerun(tree, found).and_then(accepted) {
+        let run = crate::recipe::pending::unsupported(tree, path, step)
+            .map_or_else(|| source.rerun(tree, found), |why| Err(why.to_owned()));
+        match run.and_then(accepted) {
             Ok((made, weighted)) => {
                 mesh = made;
                 why = None;
@@ -547,6 +549,7 @@ fn install(args: &Args<'_>, tree: &PartTree, path: &SemanticPath, name: &str) ->
     let value = replay::run_from(value, path, at, &tail, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
+    note_boundary(&value, path, at, &mut receipt);
     if answering && unchanged {
         receipt.warnings.push(format!(
             "{path}:{name}: accepted an unchanged sample. Check that it was computed from the current inputs"
@@ -607,15 +610,12 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     report.rebuilt.push(format!("{path}:{}", step.name(0)));
     mesh.recipe.push(Arc::new(step));
     let value = insert_part(work, path.clone(), mesh)?;
-    // The rest of the part and its readers run in segment order; a reader of what the timed edits finish runs
-    // when they are re-applied.
-    report.held = stages.held(tree);
+    // The rest of the part and its readers run in segment order.
     let value = if current {
         replay::follow(tree, value, &path, &tail, &mut report)?
     } else {
         replay::run_from(value, &path, 0, &tail, &mut report)?
     };
-    report.held.clear();
     let value = stages.replay(value, &mut report)?;
     let mut receipt = Receipt::new(SPEC.name, tree, &value);
     report.annotate(&mut receipt);
@@ -650,8 +650,25 @@ pub fn run(args: &Args<'_>) -> Result<Out, Error> {
     if let Some(charts) = sample.params(crate::recipe::SHEETS) {
         receipt = receipt.with("charts", &charts["charts"]);
     }
+    note_boundary(&value, &path, 0, &mut receipt);
     check_asset(&path, &value, &mut receipt);
     Ok(Out::edit(receipt.into_edit(value)))
+}
+
+/// Says so when Kata will not rerun the step at `index` itself, though the session may register its code.
+fn note_boundary(tree: &PartTree, path: &SemanticPath, index: usize, receipt: &mut Receipt) {
+    let Some(step) = tree.parts.get(path).and_then(|mesh| mesh.recipe.get(index)) else {
+        return;
+    };
+    if crate::recipe::pending::asks(step)
+        && (step.params["name"].is_string() || step.params["asset"].is_string())
+        && let Some(why) = crate::recipe::pending::unsupported(tree, path, step)
+    {
+        receipt.warnings.push(format!(
+            "{path}:{}: Kata will not rerun this step itself: {why}",
+            step.name(index)
+        ));
+    }
 }
 
 fn check_asset(path: &SemanticPath, tree: &PartTree, receipt: &mut Receipt) {

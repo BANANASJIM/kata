@@ -8,6 +8,71 @@ use serde_json::{Value, json};
 use super::{FREEFORM, replay};
 use crate::core::diff::part_signature;
 
+/// Why Kata does not rerun a caller's step itself here, though it may have the code.
+pub const UNSUPPORTED: &str = "automatic rerun with connections or timed edits is not supported yet; hand the \
+                               result in with freeform(..., step=)";
+
+thread_local! {
+    static REWINDING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// While one exists on this thread, a replay rewinds timed edits and re-applies them: a caller's step that
+/// reads another part does not rerun in it. The timeline's stages hold one.
+pub struct Rewinding(());
+
+impl Rewinding {
+    #[must_use]
+    pub fn new() -> Self {
+        REWINDING.with(|n| n.set(n.get() + 1));
+        Self(())
+    }
+}
+
+impl Default for Rewinding {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Rewinding {
+    fn drop(&mut self) {
+        REWINDING.with(|n| n.set(n.get() - 1));
+    }
+}
+
+/// A step that ties a part to another by a built-in rule: a connection, a layer binding or a layout.
+fn built_in_link(step: &Step) -> bool {
+    crate::core::connections::is_link(step)
+        || step.op == super::LAYER_BIND
+        || replay::members::is_layout(step)
+        || replay::members::grouped(step)
+}
+
+/// Whether `path` takes part in a built-in connection, following one or as the support of one.
+fn connected(tree: &PartTree, path: &SemanticPath) -> bool {
+    tree.parts.iter().any(|(other, mesh)| {
+        mesh.recipe.iter().any(|step| {
+            built_in_link(step) && (other == path || step.reads.contains(path) || replay::reads(step).contains(path))
+        })
+    })
+}
+
+/// The one boundary of automatic reruns: why Kata does not rerun this caller's step of `path` itself, when it
+/// reads another part and either part takes part in a built-in connection, or the replay rewinds timed edits.
+/// None when Kata may rerun it.
+#[must_use]
+pub fn unsupported(tree: &PartTree, path: &SemanticPath, step: &Step) -> Option<&'static str> {
+    if step.op != FREEFORM {
+        return None;
+    }
+    let reads = replay::reads(step);
+    if reads.is_empty() {
+        return None;
+    }
+    let rewinding = REWINDING.with(std::cell::Cell::get) > 0;
+    (rewinding || connected(tree, path) || reads.iter().any(|read| connected(tree, read))).then_some(UNSUPPORTED)
+}
+
 /// What Kata asks the caller for step `index` of `path`: the step, its algorithm and inputs, what changed and,
 /// when Kata could not run the algorithm itself, why.
 pub fn request(path: &SemanticPath, index: usize, step: &Step) -> Option<Value> {
@@ -130,10 +195,11 @@ pub fn check(
     stale: &super::stale::Stale,
 ) -> Result<(), crate::Error> {
     let changed = super::inputs::changed(tree, path, index, &tree.parts[path].recipe[index], stale, true)?;
+    let beyond = unsupported(tree, path, &tree.parts[path].recipe[index]);
     let step = Arc::make_mut(&mut tree.parts.get_mut(path).expect("part").recipe[index]);
     settle(step, &changed);
     if waiting(step) && step.stash["why"].is_null() {
-        step.stash["why"] = json!(super::algorithms::why_waiting(step));
+        step.stash["why"] = json!(beyond.map_or_else(|| super::algorithms::why_waiting(step), str::to_owned));
     }
     Ok(())
 }

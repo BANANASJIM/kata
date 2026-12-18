@@ -42,9 +42,9 @@ fn morph_names(tree: &PartTree, path: &SemanticPath) -> (BTreeSet<String>, BTree
     (mesh.morphs.iter().map(|(name, _)| name.clone()).collect(), inherited)
 }
 
-/// After an op, the expressions of each part with a caller's step follow its own morphs from the character the
-/// op was given to the one it returns: a morph that is gone loses its bindings, and a new one that nothing binds
-/// binds to the like-named expression. A name that comes or goes through a connection is the connection's to
+/// After an op, the expressions of each part with a caller's step follow its morphs from the character the op
+/// was given to the one it returns: a binding whose morph the finished part lacks goes, and a new morph that
+/// nothing binds binds to the like-named expression. A name that comes or goes through a connection is the connection's to
 /// bind, so turning inheritance on or off leaves a morph of the same name, its custom bindings and explicit
 /// unbinds as they were. Running it again changes nothing. Returns whether the mapping changed.
 pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
@@ -58,12 +58,15 @@ pub fn follow_morphs(before: &PartTree, after: &mut PartTree) -> bool {
     for path in paths {
         let (now, inherited_now) = morph_names(after, &path);
         let (was, inherited_was) = morph_names(before, &path);
-        let gone: BTreeSet<&String> = was.difference(&now).filter(|m| !inherited_was.contains(*m)).collect();
-        let new: Vec<&String> = now.difference(&was).filter(|m| !inherited_now.contains(*m)).collect();
+        let new: Vec<&String> = now
+            .difference(&was)
+            .filter(|m| !inherited_now.contains(*m) && !inherited_was.contains(*m))
+            .collect();
+        // A binding whose morph the finished part no longer has plays nothing: it goes.
         let expressions = &mut after.mapping.expressions;
         expressions.retain(|_, binds| {
             let empty = binds.is_empty();
-            binds.retain(|b| b.part != path || !gone.contains(&b.morph));
+            binds.retain(|b| b.part != path || now.contains(&b.morph));
             empty || !binds.is_empty()
         });
         for name in new {
