@@ -79,6 +79,8 @@ def test_a_head_names_its_version_and_the_start_head_is_data() -> None:
             kata.head_surface(kata.Character(), FACE, design=given)  # type: ignore[arg-type]
         assert caught.value.suggestion == "kata.data('head_presets')['heads/start']['design']"
     start = kata.data("head_presets")["heads/start"]
+    assert isinstance(start["version"], int)
+    assert start["version"] == 2
     assert start["design"]["version"] == kata.data("head_surface")["version"]
     head = kata.head_surface(kata.Character(), FACE, design=start["design"])
     assert head.receipt["design"]["controls"] == kata.data("head_surface")["controls"]

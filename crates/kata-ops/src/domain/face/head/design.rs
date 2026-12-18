@@ -70,6 +70,7 @@ pub(super) struct Layout {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Preset {
+    pub version: u32,
     pub description: String,
     pub design: Value,
     pub mouth: BTreeMap<String, Value>,

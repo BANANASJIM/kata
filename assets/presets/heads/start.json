@@ -1,4 +1,5 @@
 {
+  "version": 2,
   "description": "The shared starting head, without ears. Pass design to head_surface, then pass each desired mouth entry to layer_bind. Set its driver to the head path if different. The lining spans the lips, the upper teeth stay with the skull and the tongue follows the lower lip. Offsets are in metres at the default scale.",
   "design": {
     "version": "kata.head@2"
