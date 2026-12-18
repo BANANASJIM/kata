@@ -34,7 +34,8 @@ clippy = "cargo clippy --workspace --all-targets --locked -- -D warnings"
 test-rs = "cargo test --workspace --locked"
 develop = "maturin develop --locked --release"
 vrm-validator = "npm ci --ignore-scripts --prefix tools/vrm-validator"
-watch = { cmd = "python -m kata_board", env = { PYTHONPATH = "board" } }
+board-deps = "npm ci --ignore-scripts --prefix board/kata_board/web"
+watch = { cmd = "python -m kata_board", env = { PYTHONPATH = "board" }, depends-on = ["board-deps"] }
 fmt-check = "ruff format --check ."
 lint = "ruff check ."
 types = { cmd = "mypy", depends-on = ["develop"] }
@@ -45,7 +46,7 @@ lint-toml = { cmd = "taplo fmt --check && taplo lint", env = { RUST_LOG = "warn"
 lint-spelling = "typos"
 lint-md = "markdownlint-cli2 '**/*.md'"
 lint-actions = "actionlint"
-lint-json = """git ls-files -z '*.json' ':!board/kata_board/web/vendor' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
+lint-json = """git ls-files -z '*.json' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 lint-board = "biome ci"
 fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h crates/kata-geodesic/cpp/*.cpp"

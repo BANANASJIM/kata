@@ -1,6 +1,6 @@
 # Fast checks on the files being committed. Install once per clone: pixi run prek install
 # The full gate is still pixi run check.
-exclude: ^(board/kata_board/web/vendor/|third_party/)
+exclude: ^third_party/
 repos:
   - repo: builtin
     hooks:

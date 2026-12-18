@@ -3,5 +3,5 @@
     "MD013": false
   },
   "gitignore": true,
-  "ignores": ["board/kata_board/web/vendor/**", "third_party/**"]
+  "ignores": ["third_party/**"]
 }
