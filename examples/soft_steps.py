@@ -10,6 +10,9 @@ from typing import Any
 
 import kata
 
+# The smallest step, as a share of the whole motion, this walk tries before giving up.
+SMALLEST = 1.0 / 64
+
 
 def passed(result: dict[str, Any], reach_m: float) -> bool:
     progress, geometry = result["progress"], result["geometry"]
@@ -37,12 +40,21 @@ def walk(
     settings: dict[str, Any],
     stops: list[float],
     *,
+    start: dict[str, Any] | None = None,
     reach_m: float = 1.0e-6,
-    smallest: float = 1.0 / 64,
 ) -> list[tuple[float, dict[str, Any]]]:
-    """Solve at each stop in turn, each from the last good result; return every accepted (fraction, result)."""
+    """Solve at each stop in turn, each from the last good result; return every accepted (fraction, result).
+
+    The walk starts from `start` (a previous result's bodies), or else from a solve at the rest pose, `pose(0)`.
+    """
     done: list[tuple[float, dict[str, Any]]] = []
-    start: dict[str, Any] | None = None
+    if start is None:
+        rest = attempt(pose(0.0), settings, None, reach_m)
+        if rest is None:
+            message = "the rest pose does not solve; fix it before walking"
+            raise RuntimeError(message)
+        start = rest["bodies"]
+        done.append((0.0, rest))
     at = 0.0
     for stop in stops:
         while at < stop:
@@ -50,7 +62,7 @@ def walk(
             result = attempt(pose(at + step), settings, start, reach_m)
             while result is None:
                 step /= 2
-                if step < smallest:
+                if step < SMALLEST:
                     message = f"no step from {at} toward {stop} passed"
                     raise RuntimeError(message)
                 result = attempt(pose(at + step), settings, start, reach_m)

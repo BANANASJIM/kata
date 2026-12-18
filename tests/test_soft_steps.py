@@ -140,10 +140,45 @@ def test_the_example_walk_turns_the_pad_in_accepted_steps() -> None:
     steps = soft_steps.walk(
         lambda t: posed(c, turn(CORNERS.astype(float), 40.0 * t, (0.0, 0.0, 0.0))), settings([21, 22, 23]), [0.5, 1.0]
     )
+    assert steps[0][0] == 0.0
     assert steps[-1][0] == 1.0
+    assert [r["progress"]["start"] for _, r in steps[1:]] == ["given"] * (len(steps) - 1)
     end = steps[-1][1]
     assert end["progress"]["converged"]
     assert end["progress"]["reached"]["pad"]["max_m"] <= 1.0e-6
+
+
+def test_a_fixed_part_with_a_dropped_face_reaches_its_targets_when_stepped() -> None:
+    plane = [[-0.1, -0.1, 0.0], [0.1, -0.1, 0.0], [0.0, 0.1, 0.0]]
+    b = kata.Part([*plane, [0.0, -0.1, 0.0], [0.1, -0.1, 0.0]], [[0, 1, 2], [0, 3, 4]])
+    film = kata.Part([[-0.01, -0.01, 0.003], [0.012, -0.01, 0.003], [0.0, 0.01, 0.003]], [[0, 1, 2]])
+    c = kata.soft_body(kata.Character().with_part("a", film).with_part("b", b), "a", SHEET).value
+    request = {
+        "bodies": {"a": {"thickness_m": 0.001, "guide_n_m": 10.0}, "b": {"thickness_m": 0.001}},
+        "contacts": [["a", "b"]],
+        "iterations": 200,
+        "tolerance_n": 1.0e-7,
+    }
+    shift = np.array([0.01, 0.0, 0.0], np.float32)
+    first = kata.soft_solve(c, request)
+    moved = c.with_part("b", b.replace(positions=b.positions + shift))
+    step = kata.soft_solve(moved, request | {"start": first["bodies"]})
+    miss = np.linalg.norm(np.asarray(step["bodies"]["b"]["positions_m"]) - moved.part("b").positions, axis=1)
+    assert miss.max() <= 1.0e-6
+    assert step["progress"]["reached"]["b"]["max_m"] <= 1.0e-6
+    assert not step["warnings"] or all("from their targets" not in w for w in step["warnings"])
+    walked = soft_steps.walk(
+        lambda t: c.with_part("b", b.replace(positions=b.positions + shift * t)), request, [0.5, 1.0]
+    )
+    assert walked[-1][0] == 1.0
+
+
+def test_an_inverted_given_start_asks_for_an_earlier_result() -> None:
+    c = pad()
+    first = kata.soft_solve(c, settings([21, 22, 23]))
+    bad = first["bodies"]["pad"] | {"positions_m": (CORNERS * np.array([1, 1, -1])).tolist()}
+    with pytest.raises(kata.KataError, match="step from an earlier accepted result"):
+        kata.soft_solve(c, settings([21, 22, 23]) | {"start": {"pad": bad}})
 
 
 def test_one_thread_by_default_repeats_exactly() -> None:

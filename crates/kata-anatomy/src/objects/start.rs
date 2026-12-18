@@ -11,8 +11,8 @@ pub(super) fn check(
     names: &[&String],
     objects: &[Object],
     pairs: &[[u32; 2]],
-    near_m: f64,
-    min_gap_m: f64,
+    (near_m, min_gap_m): (f64, f64),
+    given: bool,
 ) -> Result<(), Error> {
     for (name, object) in names.iter().zip(objects) {
         let inverted = audit::inverted_cells(object, &object.start);
@@ -24,7 +24,9 @@ pub(super) fn check(
             .filter(|&&c| object.cells[c].ids.iter().all(|&i| object.fixed[i]))
             .take(LISTED)
             .collect();
-        let advice = if pinned.is_empty() {
+        let advice = if given {
+            "step from an earlier accepted result".to_owned()
+        } else if pinned.is_empty() {
             "pose in smaller steps".to_owned()
         } else {
             format!("cells {pinned:?} have all four corners fixed, so no solve can restore them: release a corner")

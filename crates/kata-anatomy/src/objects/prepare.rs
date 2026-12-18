@@ -71,7 +71,7 @@ pub(super) fn body(
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     // A part with every point fixed only takes part in contact, whatever its material.
     let mut solver_points: Vec<Option<usize>> = (0..start.len()).map(Some).collect();
-    let mut solver_start = start.clone();
+    let mut pinned_target = None;
     let mut faces = mesh.indices.to_vec();
     let mut face_ids: Vec<u32> = (0..).take(faces.len()).collect();
     let (solver, note) = if fixed.iter().all(|f| *f) {
@@ -81,7 +81,7 @@ pub(super) fn body(
             .collect();
         faces = welded.face_ids.iter().map(|&f| mesh.indices[f as usize]).collect();
         face_ids = welded.face_ids;
-        solver_start = pinned.start.iter().map(|p| DVec3::from(*p)).collect();
+        pinned_target = Some(pinned.target.iter().map(|p| DVec3::from(*p)).collect());
         (pinned, note)
     } else {
         let soft = kata_stark::Body {
@@ -110,7 +110,7 @@ pub(super) fn body(
         fixed,
         cells,
         solver_points,
-        solver_start,
+        pinned_target,
         faces,
         face_ids,
         rest_digest: material::rest_digest(mesh),

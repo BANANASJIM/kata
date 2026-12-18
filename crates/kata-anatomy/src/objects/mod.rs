@@ -122,7 +122,8 @@ struct Object {
     /// For each point, its point in the body Stark solves (pinned parts are welded), and where that solver point
     /// started.
     solver_points: Vec<Option<usize>>,
-    solver_start: Vec<DVec3>,
+    /// For a fully fixed part, the welded points' targets.
+    pinned_target: Option<Vec<DVec3>>,
     /// The faces that take part in contact, the start checks and the receipt, in the part's point indices, and
     /// each one's index among the part's triangles.
     faces: Vec<[u32; 3]>,
@@ -164,7 +165,13 @@ impl Settings {
         let names: Vec<&String> = self.bodies.keys().collect();
         let pairs = self.pairs(&names)?;
         let (objects, bodies, mut warnings) = self.prepare(meshes, &names, &pairs)?;
-        start::check(&names, &objects, &pairs, config().near_m, config().min_gap_m)?;
+        start::check(
+            &names,
+            &objects,
+            &pairs,
+            (config().near_m, config().min_gap_m),
+            self.start.is_some(),
+        )?;
         if objects.iter().all(Object::pinned) {
             return Err(Error::Input("select at least one free point on a soft body".into()));
         }
@@ -190,13 +197,14 @@ impl Settings {
             .iter()
             .zip(&objects)
             .map(|(solved, object)| {
-                // Pins are stiff springs, so fixed points end slightly off. Report Stark's displacement of each
-                // point, so a welded point keeps its own position.
+                // Pins are stiff springs, so fixed points end slightly off. A fully fixed part is reported at its
+                // targets plus how far Stark left each welded point from its own, so welded copies keep their own
+                // positions and points no contact face uses sit at their targets.
                 (0..object.start.len())
-                    .map(|i| {
-                        object.solver_points[i].map_or(object.start[i], |s| {
-                            object.start[i] + DVec3::from(solved[s]) - object.solver_start[s]
-                        })
+                    .map(|i| match (&object.pinned_target, object.solver_points[i]) {
+                        (Some(welded), Some(s)) => object.target[i] + DVec3::from(solved[s]) - welded[s],
+                        (Some(_), None) => object.target[i],
+                        (None, s) => s.map_or(object.start[i], |s| DVec3::from(solved[s])),
                     })
                     .collect()
             })
