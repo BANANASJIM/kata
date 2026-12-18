@@ -23,6 +23,7 @@ typos = "==1.53.0"
 markdownlint-cli2 = "==0.24.2"
 actionlint = "==1.7.12"
 biome = "==2.6.9"
+clang-format = "==23.1.7"
 
 [tasks]
 fmt-rs = "cargo fmt --all --check"
@@ -44,6 +45,7 @@ lint-actions = "actionlint"
 lint-json = """git ls-files -z '*.json' ':!board/kata_board/web/vendor' | xargs -0 python -c 'import json, sys; [json.load(open(f, encoding="utf-8")) for f in sys.argv[1:]]'"""
 lint-extra = { depends-on = ["lint-toml", "lint-spelling", "lint-md", "lint-actions", "lint-json"] }
 lint-board = "biome ci"
+fmt-cpp = "clang-format --dry-run --Werror crates/kata-stark/cpp/*.cpp crates/kata-stark/cpp/*.h"
 check-static = { depends-on = [
     "fmt-rs",
     "clippy",
@@ -53,6 +55,7 @@ check-static = { depends-on = [
     "stubtest",
     "lint-extra",
     "lint-board",
+    "fmt-cpp",
 ] }
 check = { depends-on = ["check-static", "test-rs", "test", "style"] }
 style = "python tools/dev/style/report.py"

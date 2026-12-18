@@ -1,0 +1,6 @@
+# Close to rustfmt: 4 spaces, 120 columns, braces on the same line.
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 120
+PointerAlignment: Left
+SortIncludes: Never
