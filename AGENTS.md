@@ -49,6 +49,7 @@ Kata is an agent-native toolkit for game-quality anime characters. Its user is a
 - **Land changes through a pull request.** `main` is protected and refuses direct pushes, admins included. Work on a branch in its own worktree, sync with `origin/main` and run the full `pixi run check` on that exact commit. Open a PR that says what changed, how it was checked and what was not.
 - **Merge a PR only after the user has agreed to that merge.** You may then merge it yourself. One approval covers that PR only.
 - The local `pixi run check` is the gate. CI runs the no-GPU checks (`pixi run check-static`) once enabled on GitHub.
+- Install the pre-commit hook once, from the main clone: `pixi run prek install`. It runs the fast format and lint checks on the files being committed; `pixi run check` stays the gate.
 - Regenerate stubs with `pixi run stubs`, then `pixi run ruff check --fix python/kata/_kata.pyi`.
 - In a worktree, run tests with `PYTEST_ADDOPTS=--basetemp=$PWD/.cache/pytest TMPDIR=$PWD/.cache/tmp` (create both directories first). `/tmp` is shared. Keep both on a filesystem with symbolic links (not NTFS or FAT): some tests make them.
 - Never use `pkill -f`. Stop only processes you started, by PID.
