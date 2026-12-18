@@ -238,7 +238,7 @@ pub const CONVENTION: Convention = Convention {
     quaternion: "x, y, z, w",
     matrix: "row-major, acting on column vectors (m @ v)",
     part_paths: "dot-separated segments of letters, digits and _, like hair.bangs.L; load derives them from glTF node \
-                 names (part_path shows how) and reports each one that differs",
+                 names (other characters become _) and reports each one that differs",
     joint_names: "any strings, unique within the skeleton; load keeps glTF node names as they are; the character's \
                   mapping names them in the Kata standard (data('standard'))",
 };

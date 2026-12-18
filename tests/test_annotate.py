@@ -149,6 +149,8 @@ def test_local_assets_get_landmarks_on_the_right_sides_and_the_standard_rest(nam
 
 @pytest.mark.local_resource
 def test_local_vrm_keeps_authored_humanoid_and_expressions_and_exports_again(tmp_path: Path) -> None:
+    if "shino" not in EXPECTED:
+        pytest.skip("list annotate-expected as test_data in the KATA_LOCAL_INDEX file")
     character = loaded("shino")
     annotated, report = kata.annotate(character)
     authored = {item["name"] for item in report["joints"] if item["status"] == "authored"}

@@ -356,8 +356,9 @@ def test_reversed_vroid_needs_a_turn(name: str) -> None:
 @pytest.mark.local_resource
 @pytest.mark.parametrize("degrees", [-10, 10])
 def test_belle_moved_and_pitched(degrees: int) -> None:
+    if not ASTRA["bases"]:
+        pytest.skip("list anatomy-astra as test_data in the KATA_LOCAL_INDEX file")
     assert MATURE
-    assert ASTRA["bases"], "list anatomy-astra as test_data in the KATA_LOCAL_INDEX file"
     character = annotated(MATURE / "belle.glb")
     raw = character.part("head.face")
     binds = character.mapping["expressions"]["eye.blink"]
