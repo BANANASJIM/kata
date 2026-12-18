@@ -187,3 +187,93 @@ def test_names_are_shared_and_one_lost_meet_does_not_block_another() -> None:
     assert sum("does not apply" in w for w in lost.receipt.warnings) == 2
     fixed = kata.edit_connection(lost, face, {"id": "edge1", "detach": True})
     assert [r["id"] for r in kata.connections(fixed, face)["relations"]] == ["edge2"]
+
+
+def chain(mid: str, tip: str) -> kata.Edit:
+    c = kata.freeform(kata.Character(), "base", plate()).value
+    c = c.with_part(mid, plate(y=0.005)).with_part(tip, plate(y=0.01))
+    for path, owner in ((mid, "base"), (tip, mid)):
+        ids = c.part(path).point_ids.tolist()
+        c = kata.edit_connection(c, path, {"id": owner, "support": owner, "point_ids": ids, "morphs": True}).value
+    return kata.freeform(c, "base", plate().replace(morphs={"wave": kata.Morph(WAVE)}))
+
+
+@pytest.mark.parametrize(("mid", "tip"), [("end", "tip"), ("tip", "end")])
+def test_a_chain_of_inherited_morphs_plays_whatever_the_part_names(mid: str, tip: str) -> None:
+    c = chain(mid, tip)
+    played = kata.evaluate(kata.pose(c, {"name": "trial", "expressions": {"wave": 1}}))
+    np.testing.assert_allclose(played[tip][:, 1], 0.02, atol=1e-7)
+    preview = kata.edit_connection(c, mid, {"id": "base", "weight": 0.8}, dry_run="exact")
+    assert not kata.diff(c, preview).changed
+
+
+def test_a_preview_reports_the_binds_it_would_add_without_adding_them() -> None:
+    c = support()
+    change = {"id": "tab", "support": "base", "point_ids": c.part("end").point_ids.tolist(), "morphs": True}
+    predicted = kata.edit_connection(c, "end", change, dry_run="exact")
+    applied = kata.edit_connection(c, "end", change)
+    assert not kata.diff(c, predicted).changed
+    assert predicted.receipt["expressions"] == applied.receipt["expressions"] == ["play"]
+
+
+def test_one_morph_name_from_two_supports_played_differently_is_refused() -> None:
+    c = support()
+    c = c.with_part("tip", c.part("tip").replace(morphs={"wave": kata.Morph(2 * WAVE)}))
+    mapping = c.mapping
+    mapping["expressions"]["second"] = [{"part": "tip", "morph": "wave", "weight": 1.0}]
+    c = c.with_mapping(mapping)
+    ids = c.part("end").point_ids.tolist()
+    c = kata.edit_connection(c, "end", {"id": "base", "support": "base", "point_ids": ids[:2], "morphs": True}).value
+    with pytest.raises(kata.KataError, match="different expressions play"):
+        kata.edit_connection(c, "end", {"id": "tip", "support": "tip", "point_ids": ids[2:], "morphs": True})
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_a_declared_zero_share_morph_keeps_its_channel(policy: str) -> None:
+    c = kata.set_follow(link(support(), morphs={"wave": 0}), ["end"], policy).value
+    ids = c.part("end").point_ids
+    meet = {"a": ids[:2].tolist(), "b": ids[[3, 2]].tolist(), "gap_m": 0.002, "morph": "wave"}
+    met = kata.edit_connection(c, "end", {"id": "j", "meet": meet}).value
+    played = kata.evaluate(kata.pose(met, {"name": "trial", "expressions": {"play": 1}}))["end"]
+    np.testing.assert_allclose(np.ptp(played[:, 0]), 0.002, atol=1e-7)
+
+
+@pytest.mark.parametrize(("gap", "height"), [(2, 18), (-2, 2)])
+def test_a_gap_crossing_to_the_wrong_side_is_reported(gap: float, height: float) -> None:
+    points = np.array([[-10, 0, 0], [10, 0, 0], [-10, 10, 0], [0, height, 0], [10, 10, 0]]) * 0.001
+    part = kata.Part(points, [[0, 1, 3], [0, 3, 2], [1, 4, 3]])
+    ids = part.point_ids.tolist()
+    m = kata.edit_connection(
+        kata.Character().with_part("zip", part),
+        "zip",
+        {"id": "j", "meet": {"a": ids[:2], "b": ids[2:], "gap_m": gap * 0.001}},
+    )
+    y = m.part("zip").positions[:, 1]
+    signed = y[2:] - np.array([y[0], y[:2].mean(), y[1]])
+    np.testing.assert_allclose(
+        note(m, "zip:edit_connection#1", "j")["gap_error_m"], np.max(abs(signed - gap * 0.001)), atol=1e-8
+    )
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_follow_misses_are_measured_after_the_meets(policy: str) -> None:
+    c, a, b = held()
+    placed = kata.set_follow(c, ["zip"], policy).value
+    m = kata.edit_connection(placed, "zip", {"id": "m", "meet": {"a": a, "b": b, "gap_m": 0.002}})
+    notes = m.receipt["replay"]["notes"]["zip:edit_connection#1"]
+    moved = np.abs(m.part("zip").positions[:5, 2] - placed.part("zip").positions[:5, 2]).max()
+    np.testing.assert_allclose(notes["miss_m"]["low"], moved, atol=1e-7)
+    assert notes["placed_miss_m"]["low"] < 1e-7
+    assert any("misses its target" in w for w in m.receipt.warnings)
+
+
+def test_later_meets_report_the_final_gap_of_earlier_ones() -> None:
+    c, a, b = held()
+    z = c.part("zip").point_ids[-5:].tolist()
+    first = kata.edit_connection(c, "zip", {"id": "first", "meet": {"a": a, "b": b, "gap_m": 0.002}}).value
+    last = kata.edit_connection(first, "zip", {"id": "next", "meet": {"a": b, "b": z, "gap_m": 0.002}})
+    y = last.part("zip").positions[::5, 2]
+    np.testing.assert_allclose(
+        note(last, "zip:edit_connection#1", "first")["gap_error_m"], abs(y[1] - y[0] - 0.002), atol=1e-8
+    )
+    assert any("misses its gap" in w for w in last.receipt.warnings)

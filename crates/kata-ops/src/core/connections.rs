@@ -421,11 +421,18 @@ pub fn run_edit(args: &Args<'_>) -> Result<Out, Error> {
     if let Some(target) = change["support"].as_str() {
         part(tree, target)?;
     }
-    let (value, mut receipt) = if change.get("cover").is_some() {
+    let (mut value, mut receipt) = if change.get("cover").is_some() {
         cover::update(tree, &key, &change)?
     } else {
         update(tree, &key, &change)?
     };
+    if let Some(conflict) = expressions::conflict(&value, &key) {
+        return Err(input(conflict));
+    }
+    let added = expressions::reconcile(&mut value);
+    if !added.is_empty() {
+        receipt.extras.insert("expressions".into(), json!(added));
+    }
     receipt.repeat_with(json!({"path":path,"change":change,"dry_run":dry_run}));
     if preview {
         receipt.mode = Mode::Exact;

@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 
 pub struct End {
     pub name: String,
+    /// The stable ID of each pair's point.
+    pub ids: Vec<u64>,
     pub pairs: Vec<(glam::DVec3, glam::DVec3)>,
 }
 
@@ -54,6 +56,7 @@ impl Connections {
             }
             result.push(End {
                 name: g.id.clone(),
+                ids: g.point_ids.clone(),
                 pairs,
             });
         }

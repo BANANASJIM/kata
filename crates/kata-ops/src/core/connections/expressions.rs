@@ -9,8 +9,55 @@ use std::sync::Arc;
 
 type Bind = (String, String);
 
-/// Brings every part's generated expression binds in step. Returns the expressions that gained one.
+/// Brings every part's generated expression binds in step. A part that inherits from a part
+/// that itself inherits needs that part's binds first, so passes repeat until nothing changes.
+/// Returns the expressions that gained a bind.
 pub fn reconcile(tree: &mut PartTree) -> Vec<String> {
+    let mut added = Vec::new();
+    for _ in 0..=tree.parts.len() {
+        let before = tree.mapping.expressions.clone();
+        added.extend(pass(tree));
+        if tree.mapping.expressions == before {
+            break;
+        }
+    }
+    added.sort();
+    added.dedup();
+    added
+}
+
+/// Two supports' morphs of one name that different expressions play would merge into one
+/// morph on the driven part and play together, so such a connection is refused.
+pub fn conflict(tree: &PartTree, path: &SemanticPath) -> Option<String> {
+    let (_, step, _) = binding(tree.parts.get(path)?)?;
+    let saved = resolved(step).ok()??;
+    let inherited = saved.inherited(|s| support(tree, path, s)).ok()?;
+    let plays = |owner: &str, morph: &str| -> BTreeSet<(String, String)> {
+        tree.mapping
+            .expressions
+            .iter()
+            .flat_map(|(e, binds)| {
+                binds
+                    .iter()
+                    .filter(|b| b.part.as_str() == owner && b.morph == morph)
+                    .map(move |b| (e.clone(), b.weight.to_string()))
+            })
+            .collect()
+    };
+    for (i, (owner, morph)) in inherited.iter().enumerate() {
+        for (other, same) in &inherited[i + 1..] {
+            if same == morph && other != owner && plays(owner, morph) != plays(other, morph) {
+                return Some(format!(
+                    "{path} would inherit morph {morph} from both {owner} and {other}, which different expressions play. \
+                     Inherit it from one support, or rename one of the morphs"
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn pass(tree: &mut PartTree) -> Vec<String> {
     let paths: Vec<SemanticPath> = tree.parts.keys().cloned().collect();
     let mut added = Vec::new();
     for path in paths {

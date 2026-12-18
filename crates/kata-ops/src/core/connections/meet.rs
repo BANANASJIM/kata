@@ -39,6 +39,7 @@ fn close_morph(mesh: &mut Mesh, name: &str, shifts: &[Vec3]) {
 /// Applies each meet in order to the part as the follow left it. A meet whose lines are lost
 /// leaves the part as it was and says so in its notes and in `warnings`.
 pub fn apply(saved: &Connections, mut mesh: Mesh, warnings: &mut Vec<Value>) -> Result<(Mesh, Value), Error> {
+    let original = mesh.clone();
     let mut notes = Map::new();
     for meet in saved.meets() {
         let lookup = rows_by_id(&mesh);
@@ -67,7 +68,30 @@ pub fn apply(saved: &Connections, mut mesh: Mesh, warnings: &mut Vec<Value>) -> 
             }
         }
     }
+    // Later meets can move the lines of earlier ones, so every gap is measured again at the end.
+    let lookup = rows_by_id(&mesh);
+    for meet in saved.meets() {
+        let Some(note) = notes.get_mut(&meet.id).filter(|n| n["state"] == "recomputed") else {
+            continue;
+        };
+        let Some(gap) = meet.measure(&original, &lookup, &closed(&mesh, meet).map_err(input)?) else {
+            continue;
+        };
+        note["solved_gap_error_m"] = note["gap_error_m"].clone();
+        note["gap_error_m"] = json!(gap);
+        if f64::from(gap) > settled(meet) {
+            warnings.push(json!(format!(
+                "meet {} misses its gap by up to {gap} m after the step",
+                meet.id
+            )));
+        }
+    }
     Ok((mesh, Value::Object(notes)))
+}
+
+// Positions are rounded to f32, so a gap within a few ulps of the line size counts as met.
+fn settled(meet: &Meet) -> f64 {
+    4. * f64::from(f32::EPSILON) * f64::from(meet.gap_m.abs().max(1.))
 }
 
 /// Handles `{id, meet: {...}}` and `{id, detach: true}` for a meet. Returns false for other changes.

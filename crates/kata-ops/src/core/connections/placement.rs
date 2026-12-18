@@ -93,7 +93,28 @@ pub fn run_link(
         let mut ran = solve(rule)(tree, path, step)?;
         follow::constrain(tree, path, step, rule, &mut ran, None)?;
         super::relate(step, &mut ran)?;
+        follow::measure(tree, path, step, rule, &mut ran, None)?;
         return Ok(ran);
+    };
+    combine(tree, path, (step, rule), (j, peer), report)
+}
+
+/// An explicit attachment and a cover on one part solve one placement together.
+fn combine(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (step, rule): (&Step, &Replay),
+    (j, peer): (usize, &Arc<Step>),
+    report: &mut Replayed,
+) -> Result<Ran, Error> {
+    let mesh = &tree.parts[path];
+    let quick = !matches!(report.measurements, Measurements::Now);
+    let solve = |rule: &Replay| {
+        if quick {
+            rule.unmeasured.unwrap_or(rule.run)
+        } else {
+            rule.run
+        }
     };
     let peer_rule = replay::available(peer).ok_or_else(|| input("unavailable attachment"))?;
     let (link, lr, surface, sr) = if step.op == COVER {
@@ -122,6 +143,21 @@ pub fn run_link(
         attachment.mesh = m;
     }
     follow::constrain(tree, path, link, lr, &mut attachment, Some(extra))?;
+    let placed = keys
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| sites.contains(id))
+        .map(|(i, _)| at(i).distance(glam::Vec3::from(attachment.mesh.positions[i])))
+        .fold(0f32, f32::max);
+    super::relate(link, &mut attachment)?;
+    follow::measure(
+        tree,
+        path,
+        link,
+        lr,
+        &mut attachment,
+        Some(follow::coverage(mesh, &covered.mesh, &remaining)),
+    )?;
     let miss = keys
         .iter()
         .enumerate()
@@ -131,6 +167,10 @@ pub fn run_link(
     let skipped = sites.len() - remaining.len();
     covered.notes["suppressed"] = json!(skipped);
     covered.notes["miss_m"] = json!({COVER:miss});
+    covered.notes["placed_miss_m"] = json!({COVER:placed});
+    if miss > 4. * f32::EPSILON && !covered.notes["warnings"].is_array() {
+        covered.notes["warnings"] = json!([]);
+    }
     if let Some(warnings) = covered.notes["warnings"].as_array_mut() {
         if skipped > 0 {
             warnings.push(json!(format!(
@@ -146,7 +186,6 @@ pub fn run_link(
             )));
         }
     }
-    super::relate(link, &mut attachment)?;
     let (own, other) = if step.op == COVER {
         (covered.notes, attachment.notes)
     } else {

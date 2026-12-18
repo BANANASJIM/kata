@@ -203,7 +203,8 @@ impl Meet {
         Ok(moves.into_iter().map(|(r, (sum, n))| (r, sum / n)).collect())
     }
 
-    // Measured at every sample of both lines, against the other line at the same fraction.
+    // Measured at every sample of both lines: the separation from the other line at the same
+    // fraction against the signed gap along the direction the lines had at rest.
     fn gap_error(&self, a: &Line, b: &Line, shifts: &[Vec3]) -> f32 {
         let after = |line: &Line| -> Vec<Vec3> {
             line.rows
@@ -213,16 +214,36 @@ impl Meet {
                 .collect()
         };
         let (a_after, b_after) = (after(a), after(b));
-        let miss = |line: &Line, points: &[Vec3], other: &Line, others: &[Vec3]| {
+        let miss = |line: &Line, points: &[Vec3], other: &Line, others: &[Vec3], side: f32| {
             line.fractions
                 .iter()
-                .zip(points)
-                .zip(&line.rows)
-                .filter(|(_, row)| !other.rows.contains(*row))
-                .map(|((&t, &p), _)| (other.at(others, t).distance(p) - self.gap_m.abs()).abs())
+                .enumerate()
+                .filter(|(k, _)| !other.rows.contains(&line.rows[*k]))
+                .map(|(k, &t)| {
+                    let separation = (other.at(others, t) - points[k]) * side;
+                    let direction = ((other.at(&other.open, t) - line.open[k]) * side).normalize_or_zero();
+                    separation.distance(direction * self.gap_m)
+                })
                 .fold(0_f32, f32::max)
         };
-        miss(a, &a_after, b, &b_after).max(miss(b, &b_after, a, &a_after))
+        miss(a, &a_after, b, &b_after, 1.).max(miss(b, &b_after, a, &a_after, -1.))
+    }
+
+    /// The gap error as the part stands now: `open` holds the rest positions from before the
+    /// meets, `closed` the positions now (rest or the morph's target).
+    #[must_use]
+    pub fn measure(&self, open: &Mesh, lookup: &Rows, closed: &[Vec3]) -> Option<f32> {
+        let used = referenced(open);
+        if [&self.a, &self.b]
+            .iter()
+            .any(|ids| !absent(ids, &used, lookup).is_empty())
+        {
+            return None;
+        }
+        let rest: Vec<Vec3> = open.positions.iter().copied().map(Vec3::from).collect();
+        let a = Line::new(&self.a, &used, lookup, &rest, closed).ok()?;
+        let b = Line::new(&self.b, &used, lookup, &rest, closed).ok()?;
+        Some(self.gap_error(&a, &b, &vec![Vec3::ZERO; closed.len()]))
     }
 
     // Each point near the lines takes the move of the line point it is nearest to across the

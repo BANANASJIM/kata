@@ -357,12 +357,16 @@ pub enum Out {
 
 impl Out {
     #[must_use]
+    /// A preview returns its input untouched; any other edit has its generated expression binds
+    /// brought in step before it is returned.
     pub fn edit(mut edit: Edit) -> Self {
-        let added = crate::core::connections::expressions::reconcile(&mut edit.value);
-        if !added.is_empty() {
-            edit.receipt
-                .extras
-                .insert("expressions".into(), serde_json::json!(added));
+        if edit.receipt.mode != crate::Mode::Exact {
+            let added = crate::core::connections::expressions::reconcile(&mut edit.value);
+            if !added.is_empty() {
+                edit.receipt
+                    .extras
+                    .insert("expressions".into(), serde_json::json!(added));
+            }
         }
         Self::Edit(Box::new(edit))
     }
