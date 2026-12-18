@@ -1,3 +1,9 @@
 [submodule "third_party/stark"]
 	path = third_party/stark
 	url = https://github.com/InteractiveComputerGraphics/stark.git
+[submodule "third_party/tight-inclusion"]
+	path = third_party/tight-inclusion
+	url = https://github.com/Continuous-Collision-Detection/Tight-Inclusion.git
+[submodule "third_party/spdlog"]
+	path = third_party/spdlog
+	url = https://github.com/gabime/spdlog.git

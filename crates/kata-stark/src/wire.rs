@@ -153,6 +153,12 @@ pub fn decode(bytes: &[u8], request: &Request) -> Result<Reply, Error> {
     if positions.len() != request.bodies.len() {
         return Err(Error::Failed("Stark's reply does not match the request".into()));
     }
+    if !residual_n.is_finite() || (converged && residual_n > request.tolerance_n) {
+        return Err(Error::Failed(format!(
+            "Stark's reply is inconsistent: residual {residual_n} N with converged {converged} against tolerance {} N",
+            request.tolerance_n
+        )));
+    }
     Ok(Reply {
         converged,
         newton_steps,

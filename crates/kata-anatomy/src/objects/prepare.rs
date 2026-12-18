@@ -14,6 +14,7 @@ pub(super) fn body(
     body: &Body,
     touches: bool,
     weld_m: f64,
+    weld_share: f64,
 ) -> Result<(Object, kata_stark::Body, Option<String>), String> {
     let mat = Material::read(mesh)?;
     let rigid = matches!(mat, Material::Rigid);
@@ -63,25 +64,12 @@ pub(super) fn body(
     let triangles: Vec<[u32; 3]> = mesh.indices.to_vec();
     let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
     // A part with every point fixed only takes part in contact, whatever its material.
+    let mut solver_points: Vec<usize> = (0..start.len()).collect();
+    let mut solver_start = start.clone();
     let (solver, note) = if fixed.iter().all(|f| *f) {
-        let (points, faces, merged) = weld::merge(&start[..surface], &triangles, weld_m);
-        let n = u32_index(points.len());
-        let note = (merged > 0).then(|| format!("{merged} points within {weld_m} m welded for contact"));
-        let pinned = kata_stark::Body {
-            kind: Kind::Pinned,
-            rest: to_array(&points),
-            start: to_array(&points),
-            triangles: faces,
-            surface_points: n,
-            thickness_m: body.thickness_m,
-            moduli: [0., 0.],
-            tets: vec![],
-            shape: vec![],
-            volume: vec![],
-            fixed: (0..n).collect(),
-            guide_n_m: 0.,
-            loads: vec![],
-        };
+        let (pinned, note, map) = pinned_body(mesh, &start[..surface], body, touches, (weld_m, weld_share))?;
+        solver_points = map;
+        solver_start = pinned.start.iter().map(|p| DVec3::from(*p)).collect();
         (pinned, note)
     } else {
         let soft = kata_stark::Body {
@@ -107,8 +95,63 @@ pub(super) fn body(
         start,
         fixed,
         cells,
+        solver_points,
+        solver_start,
     };
     Ok((object, solver, note))
+}
+
+/// A fully fixed part as Stark sees it: welded for contact, every point pinned.
+fn pinned_body(
+    mesh: &Mesh,
+    surface: &[DVec3],
+    body: &Body,
+    touches: bool,
+    (weld_m, weld_share): (f64, f64),
+) -> Result<(kata_stark::Body, Option<String>, Vec<usize>), String> {
+    let welded = weld::merge(surface, &mesh.indices, weld_m);
+    let keys = mesh.point_keys();
+    let refuse = |a: usize, b: usize, d: f64, why: &str| {
+        format!(
+            "points {} and {} are {d} m apart: {why}; weld or move them",
+            keys[a], keys[b]
+        )
+    };
+    if let Some((d, [a, b])) = welded.moved
+        && touches
+        && d > weld_share * body.thickness_m
+    {
+        return Err(refuse(
+            a,
+            b,
+            d,
+            &format!("welding them would move the surface more than {weld_share} of thickness_m"),
+        ));
+    }
+    let n = u32_index(welded.points.len());
+    let note = welded.moved.map(|(d, _)| {
+        format!(
+            "{} points welded for contact, each moved at most {d} m",
+            surface.len() - welded.points.len()
+        )
+    });
+    let points: Vec<[f64; 3]> = welded.points.iter().map(DVec3::to_array).collect();
+    let pinned = kata_stark::Body {
+        kind: Kind::Pinned,
+        rest: points.clone(),
+        start: points,
+        triangles: welded.faces,
+        surface_points: n,
+        thickness_m: body.thickness_m,
+        moduli: [0., 0.],
+        tets: vec![],
+        shape: vec![],
+        volume: vec![],
+        fixed: (0..n).collect(),
+        guide_n_m: 0.,
+        loads: vec![],
+    };
+    Ok((pinned, note, welded.renumber.iter().map(|&i| i as usize).collect()))
 }
 
 type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);

@@ -1,6 +1,7 @@
 #pragma once
 // Continuous collision check for a Newton step: Stark only tests the end of a step for crossings, so one step
-// could carry a surface clean through another. A trial is rejected when any declared pair could meet on the way.
+// could carry a surface clean through another. Candidates come from Stark's TMCD broad phase, the check from
+// Tight-Inclusion; a trial is rejected when any declared pair could meet on the way.
 #include <array>
 #include <vector>
 
@@ -28,7 +29,6 @@ namespace kata
 			std::vector<int32_t> triangles;
 			std::vector<int32_t> edges;
 			std::vector<double> x0, x1;
-			Eigen::Vector3d move(int i) const;
 		};
 		std::vector<Surface> surfaces;
 		tmcd::BroadPhasePTEE broad;

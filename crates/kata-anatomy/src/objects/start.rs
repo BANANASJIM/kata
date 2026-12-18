@@ -1,6 +1,9 @@
 //! Starts Stark cannot solve from, refused with the cells, points or faces named.
 use super::{Error, Object, audit, weld};
-use kata_lib::intersect::{intersecting_faces, self_intersecting_faces};
+use kata_lib::{
+    distance,
+    intersect::{intersecting_faces, self_intersecting_faces},
+};
 
 const LISTED: usize = 8;
 
@@ -68,9 +71,17 @@ pub(super) fn check(
                 &crossing[..crossing.len().min(LISTED)]
             )));
         }
-        if a != b {
-            let sb = audit::surface(&objects[b], &objects[b].start).map_err(|e| format!("{}: {e}", names[b]))?;
-            let gap = audit::gap(&objects[a], &objects[a].start, &sa, &objects[b], &objects[b].start, &sb)?;
+        if a == b {
+            let o = &objects[a];
+            if let Some((faces, gap)) = distance::self_touching(&o.start[..o.surface], &o.mesh.indices, min_gap_m) {
+                return Err(Error::Input(format!(
+                    "{}: faces {faces:?} touch at the start ({gap} m apart) under self contact; contact forces are \
+                     undefined at zero distance: separate them by at least {min_gap_m} m",
+                    names[a]
+                )));
+            }
+        } else {
+            let gap = audit::gap(&objects[a], &objects[a].start, &objects[b], &objects[b].start)?;
             if gap <= min_gap_m {
                 return Err(Error::Input(format!(
                     "contact {} and {} touch at the start ({gap} m apart); contact forces are undefined at zero \

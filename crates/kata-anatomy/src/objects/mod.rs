@@ -26,6 +26,8 @@ const CONFIG: &str = include_str!("../../../../assets/soft_solve.json");
 #[serde(deny_unknown_fields)]
 struct Config {
     weld_m: f64,
+    /// Largest weld move, as a share of the part's contact thickness.
+    weld_share: f64,
     min_gap_m: f64,
     stark: kata_stark::Config,
 }
@@ -78,6 +80,10 @@ struct Object {
     start: Vec<DVec3>,
     fixed: Vec<bool>,
     cells: Vec<volume::Cell>,
+    /// For each point, its point in the body Stark solves (pinned parts are welded), and where that solver point
+    /// started.
+    solver_points: Vec<usize>,
+    solver_start: Vec<DVec3>,
 }
 
 impl Object {
@@ -121,7 +127,7 @@ impl Settings {
             let mesh = meshes.get(name).ok_or_else(|| format!("missing body {name}"))?;
             let touches = pairs.iter().flatten().any(|&i| i as usize == index);
             let (object, solver, note) =
-                prepare::body(mesh, body, touches, weld).map_err(|e| format!("{name}: {e}"))?;
+                prepare::body(mesh, body, touches, weld, config().weld_share).map_err(|e| format!("{name}: {e}"))?;
             warnings.extend(note.map(|n| format!("{name}: {n}")));
             objects.push(object);
             bodies.push(solver);
@@ -142,11 +148,15 @@ impl Settings {
             .iter()
             .zip(&objects)
             .map(|(solved, object)| {
-                if object.pinned() {
-                    object.start.clone()
-                } else {
-                    solved.iter().map(|p| DVec3::from(*p)).collect()
-                }
+                // Pins are stiff springs, so fixed points end slightly off. Report Stark's displacement of each
+                // point, so a welded point keeps its own position.
+                (0..object.start.len())
+                    .map(|i| {
+                        object.solver_points.get(i).map_or(object.start[i], |&s| {
+                            object.start[i] + DVec3::from(solved[s]) - object.solver_start[s]
+                        })
+                    })
+                    .collect()
             })
             .collect();
         let geometry = audit::geometry(&names, &objects, &pairs, &x)?;

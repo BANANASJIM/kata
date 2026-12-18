@@ -91,7 +91,8 @@ def test_pressure_is_shared_and_skin_slides() -> None:
     pressed = apex(rigid)[2]
     assert 0.1 < pressed < FILM_Z - 0.001
     assert rigid["geometry"]["distances"][0]["minimum_m"] > 0.001
-    np.testing.assert_allclose(rigid["bodies"]["film"]["positions_m"], body.part("film").positions)
+    held = np.asarray(rigid["bodies"]["film"]["positions_m"]) - body.part("film").positions
+    assert np.abs(held).max() <= rigid["progress"]["fixed_drift_m"] <= 1.0e-6
     flexible = kata.soft_body(body, "film", SHEET).value
     settings["bodies"]["film"] |= {"guide_n_m": 30.0}
     shared = kata.soft_solve(flexible, settings)
@@ -458,3 +459,81 @@ def test_a_helper_that_leaves_a_process_holding_its_output_returns_promptly(
         kata.soft_solve(body, solve_settings())
     assert failed.value.code == "solver_failed"
     assert time.monotonic() - begin < 3
+
+
+def walled_body(layers: int, depth: float, *, reverse: bool) -> tuple[list[list[float]], list[list[int]]]:
+    """A closed body whose top face sits on a wall of thin rows, each row one band of triangles."""
+    heights = np.linspace(-depth, 0.0, layers + 1)
+    points = [[x, y, float(z)] for z in heights for x, y, _ in PLANE] + [[0.0, 0.0, -0.1]]
+    tip = len(points) - 1
+    faces = [[3 * layers, 3 * layers + 1, 3 * layers + 2], [0, tip, 1], [1, tip, 2], [0, 2, tip]]
+    for row in range(0, 3 * layers, 3):
+        for i in range(3):
+            j, k = row + i, row + (i + 1) % 3
+            faces += [[j, k, k + 3], [j, k + 3, j + 3]]
+    if reverse:
+        points.reverse()
+        faces = [[tip - i for i in face] for face in faces]
+    return points, faces
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_pinned_wall_of_hair_thin_rows_never_lets_the_film_in(reverse: bool) -> None:  # noqa: FBT001
+    c, settings = film_over(PLANE, load=(0.0, 0.0, -0.06))
+    points, faces = walled_body(300, 0.0024, reverse=reverse)
+    # Welding moves no point more than weld_m, so the top stays put; Stark's collision octree then gives up on
+    # 150 rows packed 16 micrometres apart, which is reported rather than solved wrongly.
+    with pytest.raises(kata.KataError) as stopped:
+        kata.soft_solve(c.with_part("b", kata.Part(points, faces)), settings)
+    assert stopped.value.code == "solver_failed"
+    points, faces = walled_body(1, 0.0024, reverse=reverse)
+    held = kata.soft_solve(c.with_part("b", kata.Part(points, faces)), settings)
+    assert min(p[2] for p in held["bodies"]["a"]["positions_m"]) > 0
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_forces_balance_at_the_returned_positions_in_contact(closed: bool) -> None:  # noqa: FBT001
+    load = -0.06
+    c, settings = film_over([*PLANE, [0.0, 0.0, -0.1]] if closed else PLANE, load=(0.0, 0.0, load))
+    result = kata.soft_solve(c, settings)
+    a, b = (np.asarray(result["bodies"][k]["positions_m"]) for k in ("a", "b"))
+    normal = np.cross(b[1] - b[0], b[2] - b[0])
+    normal /= np.linalg.norm(normal)
+    # Stark's contact force inside the 2 mm cushion; the film's internal forces cancel in the mean.
+    contact = 1.0e6 * np.maximum(0.002 - (a - b[0]) @ normal, 0.0) ** 2 * normal[2]
+    mean = np.mean(contact + load - 10.0 * (a - c.part("a").positions)[:, 2])
+    assert result["progress"]["converged"]
+    assert abs(mean) <= settings["tolerance_n"]
+
+
+def test_distances_hold_micrometres_far_from_the_origin() -> None:
+    lower = [[-0.125, -0.125, 1.0], [0.125, -0.125, 1.0], [0.0, 0.125, 1.0]]
+    c, settings = film_over(lower, z=1.0 + 1.0e-6, load=(0.0, 0.0, 5.0e-7))
+    for body in settings["bodies"].values():
+        body["thickness_m"] = 2.0e-8
+    result = kata.soft_solve(c, settings | {"tolerance_n": 1.0e-11})
+    expected = min(p[2] - 1.0 for p in result["bodies"]["a"]["positions_m"])
+    assert result["progress"]["converged"]
+    assert result["geometry"]["distances"][0]["minimum_m"] == pytest.approx(expected, abs=1.0e-10)
+
+
+def test_faces_touching_under_self_contact_are_refused() -> None:
+    sheet = kata.Part(
+        np.array(
+            [[0, 0, 0], [0.01, 0, 0], [0, 0.01, 0], [0.02, 0, 0], [0.03, 0, 0], [0.02, 0.01, 0]], dtype=np.float32
+        ),
+        [[0, 1, 2], [3, 4, 5]],
+        point_ids=list(range(6)),
+    )
+    c = kata.soft_body(kata.Character().with_part("s", sheet), "s", SHEET).value
+    overlap = [[0, 0, 0], [0.01, 0, 0], [0, 0.01, 0], [0.002, 0.002, 0], [0.02, 0.002, 0], [0.002, 0.02, 0]]
+    touching = c.part("s").replace(positions=np.array(overlap, dtype=np.float32))
+    settings = {
+        "bodies": {"s": {"thickness_m": 0.001, "fixed": [0]}},
+        "contacts": [["s", "s"]],
+        "iterations": 50,
+        "tolerance_n": 1.0e-7,
+    }
+    with pytest.raises(kata.KataError, match="touch at the start") as refused:
+        kata.soft_solve(c.with_part("s", touching), settings)
+    assert refused.value.code == "invalid_input"

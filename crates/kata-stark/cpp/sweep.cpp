@@ -1,81 +1,34 @@
 #include "sweep.h"
 
+#include <tight_inclusion/ccd.hpp>
+#include "utils/mesh_utils.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <set>
 
 namespace kata
 {
 	namespace
 	{
-		// Additive CCD (Li, Kaufman and Jiang 2021): advance by steps no pair can cross, keeping a share of the
-		// starting gap. `gap(t)` is the primitive distance at fraction t of the step, `speed` bounds how fast it
-		// can shrink. Returns the first fraction at which the pair could meet, or 1 when it stays apart.
-		constexpr double KEEP = 0.1;
-		constexpr int ADVANCES = 1000;
+		// Tight-Inclusion's suggested precision and iteration cap; its error filters are computed per query.
+		constexpr double PRECISION = 1e-6;
+		constexpr long ITERATIONS = 10000000;
 		constexpr int32_t LEAF_BOXES = 20000;
 
-		template<typename Gap>
-		double first_contact(Gap gap, double speed)
+		Eigen::Vector3d at(const std::vector<double>& x, int i)
 		{
-			if (speed <= 0.0) {
-				return 1.0;
-			}
-			const double start = gap(0.0);
-			const double floor = KEEP * start;
-			double t = 0.0;
-			double step = (1.0 - KEEP) * start / speed;
-			for (int i = 0; i < ADVANCES; i++) {
-				const double d = gap(t + step);
-				if (d < floor) {
-					return t;
-				}
-				t += step;
-				if (t >= 1.0) {
-					return 1.0;
-				}
-				step = 0.9 * d / speed;
-			}
-			return t;
+			return Eigen::Vector3d(x[3 * i], x[3 * i + 1], x[3 * i + 2]);
 		}
-
-		tmcd::Vec3d at(const std::vector<double>& x0, const std::vector<double>& x1, int i, double t)
-		{
-			return tmcd::Vec3d(x0[3 * i] + t * (x1[3 * i] - x0[3 * i]), x0[3 * i + 1] + t * (x1[3 * i + 1] - x0[3 * i + 1]),
-				x0[3 * i + 2] + t * (x1[3 * i + 2] - x0[3 * i + 2]));
-		}
-
-		// How fast the gap of a pair can shrink: the largest movement on each side, after removing the common one.
-		double reach(std::array<Eigen::Vector3d, 4> moves, std::array<int, 4> side)
-		{
-			const Eigen::Vector3d mean = (moves[0] + moves[1] + moves[2] + moves[3]) / 4.0;
-			std::array<double, 2> most = { 0.0, 0.0 };
-			for (int k = 0; k < 4; k++) { most[side[k]] = std::max(most[side[k]], (moves[k] - mean).norm()); }
-			return most[0] + most[1];
-		}
-	}
-
-	Eigen::Vector3d Sweep::Surface::move(int i) const
-	{
-		return Eigen::Vector3d(x1[3 * i] - x0[3 * i], x1[3 * i + 1] - x0[3 * i + 1], x1[3 * i + 2] - x0[3 * i + 2]);
 	}
 
 	void Sweep::add_surface(const std::vector<int>& points, const std::vector<std::array<int, 3>>& triangles)
 	{
 		Surface s;
 		s.points = points;
-		std::set<std::pair<int, int>> edges;
-		for (const auto& t : triangles) {
-			for (int k = 0; k < 3; k++) {
-				s.triangles.push_back(t[k]);
-				const int a = t[k], b = t[(k + 1) % 3];
-				edges.insert({ std::min(a, b), std::max(a, b) });
-			}
-		}
-		for (const auto& [a, b] : edges) {
-			s.edges.push_back(a);
-			s.edges.push_back(b);
+		for (const auto& t : triangles) { s.triangles.insert(s.triangles.end(), t.begin(), t.end()); }
+		for (const auto& e : stark::find_edges_from_simplices(triangles, (int)points.size())) {
+			s.edges.insert(s.edges.end(), e.begin(), e.end());
 		}
 		s.x0.resize(3 * points.size());
 		s.x1.resize(3 * points.size());
@@ -136,17 +89,14 @@ namespace kata
 			return false;
 		}
 		const auto& candidates = this->broad.run(farthest);
+		const ticcd::Array3 err = ticcd::Array3::Constant(-1.0);
+		double toi = 0.0, reached = 0.0;
 		for (const auto& [p, t] : candidates.point_triangle) {
 			const auto& sp = this->surfaces[p.set];
 			const auto& st = this->surfaces[t.set];
-			const int* tri = &st.triangles[3 * t.idx];
-			auto gap = [&](double f) {
-				tmcd::PointTriangleDistanceType type;
-				return std::sqrt(tmcd::point_triangle_sq_distance(type, at(sp.x0, sp.x1, p.idx, f),
-					at(st.x0, st.x1, tri[0], f), at(st.x0, st.x1, tri[1], f), at(st.x0, st.x1, tri[2], f)));
-			};
-			const double r = reach({ sp.move(p.idx), st.move(tri[0]), st.move(tri[1]), st.move(tri[2]) }, { 0, 1, 1, 1 });
-			if (first_contact(gap, r) < 1.0) {
+			const int* f = &st.triangles[3 * t.idx];
+			if (ticcd::vertexFaceCCD(at(sp.x0, p.idx), at(st.x0, f[0]), at(st.x0, f[1]), at(st.x0, f[2]), at(sp.x1, p.idx),
+					at(st.x1, f[0]), at(st.x1, f[1]), at(st.x1, f[2]), err, 0.0, toi, PRECISION, 1.0, ITERATIONS, reached)) {
 				return false;
 			}
 		}
@@ -155,13 +105,8 @@ namespace kata
 			const auto& sb = this->surfaces[eb.set];
 			const int* a = &sa.edges[2 * ea.idx];
 			const int* b = &sb.edges[2 * eb.idx];
-			auto gap = [&](double f) {
-				tmcd::EdgeEdgeDistanceType type;
-				return std::sqrt(tmcd::edge_edge_sq_distance(type, at(sa.x0, sa.x1, a[0], f), at(sa.x0, sa.x1, a[1], f),
-					at(sb.x0, sb.x1, b[0], f), at(sb.x0, sb.x1, b[1], f)));
-			};
-			const double r = reach({ sa.move(a[0]), sa.move(a[1]), sb.move(b[0]), sb.move(b[1]) }, { 0, 0, 1, 1 });
-			if (first_contact(gap, r) < 1.0) {
+			if (ticcd::edgeEdgeCCD(at(sa.x0, a[0]), at(sa.x0, a[1]), at(sb.x0, b[0]), at(sb.x0, b[1]), at(sa.x1, a[0]),
+					at(sa.x1, a[1]), at(sb.x1, b[0]), at(sb.x1, b[1]), err, 0.0, toi, PRECISION, 1.0, ITERATIONS, reached)) {
 				return false;
 			}
 		}
