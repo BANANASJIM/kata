@@ -245,6 +245,49 @@ pub fn constrain(
     Ok(())
 }
 
+/// For a connection just bound or switched to slide under a rigid or translating follow (the
+/// latest `set_follow` on `part`), records where the part's other connections alone put its
+/// points now, with the same primary rule as the fit, so receipts measure their later motion
+/// from there. `source` is the part's input; `tree` holds its supports.
+pub fn record_unslid(
+    tree: &PartTree,
+    path: &SemanticPath,
+    (part, source): (&Mesh, &Mesh),
+    saved: &mut Connections,
+    id: &str,
+) -> Result<(), Error> {
+    let Some(settings) = part.step(SPEC.name) else {
+        return Ok(());
+    };
+    let policy: Policy = typed("follow", &settings.params)?;
+    if policy.mode == Response::Soft {
+        return Ok(());
+    }
+    let resolve = |s: &str| super::support(tree, path, s);
+    let ends = saved
+        .rigid_ends(source, &edit::rows_by_id(source), resolve)
+        .map_err(input)?;
+    let chosen: Vec<&End> = ends
+        .iter()
+        .filter(|end| policy.primary.as_ref().is_none_or(|p| *p == end.name))
+        .collect();
+    let mut others: Vec<&End> = chosen.iter().copied().filter(|e| e.kind != Kind::Slide).collect();
+    if others.is_empty() {
+        others = ends.iter().filter(|e| e.kind != Kind::Slide).collect();
+    }
+    let alone = saved
+        .fit_rigid(&others, policy.mode == Response::Translate, resolve)
+        .map_err(input)?;
+    let places: Vec<(u64, DVec3)> = ends
+        .iter()
+        .filter(|end| end.name == id && end.kind == Kind::Slide)
+        .flat_map(|end| end.ids.iter().zip(&end.pairs))
+        .map(|(&point, &(x, _))| (point, x + alone.delta(x)))
+        .collect();
+    saved.record_unslid(&places);
+    Ok(())
+}
+
 /// Measures how far the part as it finally stands, after its meets, misses each connection's
 /// targets under a rigid or translating follow, and warns where it misses.
 /// `target` is the follow's result before the rigid fit, which a cover alone aims at.

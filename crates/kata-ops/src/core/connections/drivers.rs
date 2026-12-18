@@ -199,10 +199,11 @@ pub fn stacked(tree: &PartTree, path: &SemanticPath, selection: Option<&BTreeSet
 /// A slide's warning that it removes motion along its support's normal names the part's earlier
 /// steps only generically. Here a row that has motion from earlier steps names the steps that
 /// ran again in this replay (`rebuilt`, as `path:step`) and move that row's sliding points
-/// (`point_ids`) along the support's normal there (`normals`): `earlier_steps` by step,
-/// `earlier_drivers` as described (a layer by its driver). Steps keep no history of what they did
-/// when the slide's reference was taken, so a step undone to zero cannot be told apart; a row
-/// where no step qualifies keeps the generic wording. The warnings are written again from the rows.
+/// (`point_ids`) along the support's normal there (`normals`) are its `earlier_candidates`. Steps
+/// keep no history of what they did when the slide's reference was taken, so a candidate is
+/// named, in `earlier_steps` and as described in `earlier_drivers` (a layer by its driver), only
+/// when it alone moves the points along the normal by at least what was removed. Otherwise the
+/// warning keeps the generic wording. The warnings are written again from the rows.
 pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, rebuilt: &[String]) {
     let Some(rows) = notes.get_mut("slide_cancelled").and_then(Value::as_array_mut) else {
         return;
@@ -223,28 +224,40 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
                 ))
             })
             .collect();
-        let (mut steps, mut drivers) = (Vec::new(), Vec::new());
+        let removed = row["max_m"].as_f64().unwrap_or(0.);
+        let (mut candidates, mut steps, mut drivers) = (Vec::new(), Vec::new(), Vec::new());
         for (i, step) in recipe.iter().enumerate() {
             let name = step.name(i);
             if !rebuilt.contains(&format!("{path}:{name}")) {
                 continue;
             }
-            // What the step does to the points: its input against the next step's input (the
-            // part as it stands, for the last).
+            // What the step does to the points along the normal: its input against the next
+            // step's input (the part as it stands, for the last).
             let after = recipe.get(i + 1).map_or(Some(mesh), |next| next.before.as_deref());
-            if !step
+            let Some(along) = step
                 .before
                 .as_deref()
                 .zip(after)
-                .is_some_and(|(a, b)| moves_along(a, b, &normals))
-            {
+                .map(|(a, b)| along_normal(a, b, &normals))
+            else {
+                continue;
+            };
+            if along <= 1e-6 {
                 continue;
             }
-            drivers.push(match step.params["layer"]["driver"].as_str() {
-                Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
-                _ => name.clone(),
-            });
-            steps.push(name);
+            candidates.push(name.clone());
+            // Named only when it alone gives at least what was removed; otherwise it may be
+            // what removed motion came from, but that cannot be told.
+            if along + 1e-9 >= removed {
+                drivers.push(match step.params["layer"]["driver"].as_str() {
+                    Some(driver) if step.op == LAYER_BIND => format!("layer_bind from {driver} ({name})"),
+                    _ => name.clone(),
+                });
+                steps.push(name);
+            }
+        }
+        if !candidates.is_empty() {
+            row["earlier_candidates"] = json!(candidates);
         }
         if !steps.is_empty() {
             row["earlier_steps"] = json!(steps);
@@ -254,8 +267,8 @@ pub fn name_earlier_steps(mesh: &Mesh, path: &SemanticPath, notes: &mut Value, r
     rewrite_cancelled(notes);
 }
 
-// Whether any of the points moved along its normal between two states of a part.
-fn moves_along(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>) -> bool {
+// The most any of the points moved along its normal between two states of a part.
+fn along_normal(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>) -> f64 {
     let at = |mesh: &Mesh| -> BTreeMap<u64, glam::DVec3> {
         mesh.point_keys()
             .iter()
@@ -265,9 +278,8 @@ fn moves_along(before: &Mesh, after: &Mesh, normals: &BTreeMap<u64, glam::DVec3>
             .collect()
     };
     let (a, b) = (at(before), at(after));
-    normals.iter().any(|(id, n)| {
-        a.get(id)
-            .zip(b.get(id))
-            .is_some_and(|(a, b)| (*b - *a).dot(*n).abs() > 1e-6)
-    })
+    normals
+        .iter()
+        .filter_map(|(id, n)| a.get(id).zip(b.get(id)).map(|(a, b)| (*b - *a).dot(*n).abs()))
+        .fold(0., f64::max)
 }

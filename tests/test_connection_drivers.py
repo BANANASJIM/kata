@@ -197,3 +197,20 @@ def test_a_slide_does_not_name_a_step_that_moves_its_point_only_along_the_suppor
         notes = revised.receipt["replay"]["notes"]
         [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
         assert row.get("earlier_steps", []) == named
+
+
+def test_a_step_too_small_to_explain_the_removed_motion_is_only_a_candidate() -> None:
+    def offset(height: float) -> dict[str, list[list[float]]]:
+        return {"end": [[0, height, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]}
+
+    c = kata.deform(assembly(), displacements=offset(0.01)).value
+    c = kata.deform(c, displacements=offset(0.0002)).value
+    ids = c.part("end").point_ids[:1].tolist()
+    c = kata.edit_connection(c, "end", {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide"}).value
+    steps = [s["step"] for s in kata.recipe(c, "end")["steps"] if s["step"].startswith("deform")]
+    revised = kata.revise(c, "end", steps[0], {"displacements": offset(0)})
+    notes = revised.receipt["replay"]["notes"]
+    [row] = next(v for k, v in notes.items() if k.startswith("end:edit_connection"))["slide_cancelled"]
+    assert row["earlier_candidates"] == [steps[1]]
+    assert "earlier_steps" not in row
+    assert not any(steps[1] in w for w in revised.receipt.warnings if "slide_cancelled" in w)

@@ -532,3 +532,30 @@ def test_a_slide_left_out_of_the_fit_removes_nothing(policy: str) -> None:
     moved = kata.deform(c, field(["pin"], move=[0, 0, 0.01]))
     rows = moved.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_cancelled", [])
     assert all(row["connection"] != "passenger" for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("primary", "own", "both", "removed"),
+    [("joint", 0, 0.004, 0.004), (None, 0, 0.004, 0.004 / 3), ("joint", 0.01, 0, 0.0)],
+)
+def test_a_switch_beside_offset_supports_reports_what_the_fit_removed(
+    primary: str | None, own: float, both: float, removed: float
+) -> None:
+    # Three points on three plates; the other two plates are 3 mm apart when the first link switches.
+    c = flat_pair().with_part("left", strip([(-0.1, 0), (0.1, 0)])).with_part("right", strip([(-0.1, 0), (0.1, 0)]))
+    ids = c.part("end").point_ids
+    for i, (name, plate) in enumerate([("joint", "base"), ("one", "left"), ("two", "right")]):
+        c = kata.edit_connection(c, "end", {"id": name, "support": plate, "point_ids": ids[[i]].tolist()}).value
+    c = kata.set_follow(c, ["end"], "translate", **({"primary": primary} if primary else {})).value
+    c = kata.deform(kata.deform(c, field(["left"], move=[0, 0, 0.003])), field(["right"], move=[0, 0, -0.003])).value
+    c = kata.edit_connection(c, "end", {"id": "joint", "kind": "slide"}).value
+    if own:
+        c = kata.deform(c, field(["base"], move=[0, 0, own]))
+    else:
+        c = kata.deform(kata.deform(c, field(["left"], move=[0, 0, both])), field(["right"], move=[0, 0, both]))
+    rows = c.receipt["replay"]["notes"]["end:edit_connection#1"].get("slide_cancelled", [])
+    if removed == 0:
+        assert not rows
+    else:
+        [row] = rows
+        np.testing.assert_allclose(row["max_m"], removed, atol=1e-6)

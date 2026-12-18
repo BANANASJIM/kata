@@ -439,7 +439,8 @@ impl Connections {
                 // Both since the reference: a switch to slide records where the other connections
                 // had put the point, so their motion back from there counts too.
                 let unslid = without(end, k) + self.baseline(id).as_dvec3();
-                let (earlier, others) = crate::slide::free_motion(sample, start, unslid.as_vec3());
+                let (earlier, from_free) = crate::slide::free_motion(sample, start, unslid.as_vec3());
+                let others = crate::slide::unslid_motion(sample, start, unslid).unwrap_or(from_free);
                 let given = along(earlier) + along(others);
                 let removed = along(without(end, k) - moved).min(given);
                 if removed <= CANCELLED_M {
@@ -580,6 +581,22 @@ impl Connections {
             .flatten()
             .map(|i| ids[i])
             .collect())
+    }
+
+    /// Records, for sliding points just bound or switched, where a rigid fit's other connections
+    /// alone put them (`places`, as the fit's sources moved), so their cancelled motion is
+    /// measured from there.
+    pub fn record_unslid(&mut self, places: &[(u64, glam::DVec3)]) {
+        for &(id, place) in places {
+            let at = place + self.baseline(id).as_dvec3();
+            if let Some(crate::Site {
+                capture: Capture::Sample(sample),
+                ..
+            }) = self.sites.get_mut(&id)
+            {
+                crate::slide::record_unslid(sample, at);
+            }
+        }
     }
 
     #[must_use]

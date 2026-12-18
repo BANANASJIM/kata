@@ -25,6 +25,10 @@ pub struct Reference {
     pub base: [f64; 3],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<[f64; 3]>,
+    /// Where the part's other connections alone put it then under a rigid or translating
+    /// follow, from which their later motion is measured for receipts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unslid: Option<[f64; 3]>,
 }
 
 impl Reference {
@@ -552,6 +556,7 @@ fn capture_reference(
         offset: (point - foot).to_array(),
         base: base.to_array(),
         input: (input != base).then_some(input.to_array()),
+        unslid: None,
     }
 }
 
@@ -608,6 +613,22 @@ pub fn free_motion(sample: &Sample, start: Vec3, free: Vec3) -> (DVec3, DVec3) {
     let earlier = start.as_dvec3() - r.input();
     let others = (free.as_dvec3() - start.as_dvec3()) - (DVec3::from(r.base) - r.input());
     (earlier, others)
+}
+
+/// The motion a rigid fit's other connections alone have given a sliding point since its
+/// reference, when the reference recorded where they put it then (`unslid`); `now` is where they
+/// put it now. Earlier steps' motion since is left out.
+#[must_use]
+pub fn unslid_motion(sample: &Sample, start: Vec3, now: DVec3) -> Option<DVec3> {
+    let r = reference(sample, start);
+    Some(now - DVec3::from(r.unslid?) - (start.as_dvec3() - r.input()))
+}
+
+/// Records where a rigid fit's other connections alone put a sliding point at its reference.
+pub const fn record_unslid(sample: &mut Sample, place: DVec3) {
+    if let Some(r) = &mut sample.landed {
+        r.unslid = Some(place.to_array());
+    }
 }
 
 /// Where a sliding point is with only its free motion, as when its support cannot be traced.

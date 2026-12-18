@@ -356,6 +356,11 @@ fn update(tree: &PartTree, path: &SemanticPath, change: &Value) -> Result<(PartT
         let retain = saved
             .change(change, &rest, &current, &rows, visible, resolve)
             .map_err(input)?;
+        if change["kind"] == "slide"
+            && let Some(id) = change["id"].as_str()
+        {
+            follow::record_unslid(&view, path, (&tree.parts[path], &rest), &mut saved, id)?;
+        }
         if retain {
             release(&mut saved)?;
         }
