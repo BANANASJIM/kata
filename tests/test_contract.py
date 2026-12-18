@@ -119,7 +119,7 @@ def test_errors_are_data(sample_glb: Path) -> None:
     assert error.suggestion == "character.parts()"
     with pytest.raises(kata.KataError) as caught:
         character.part("hair")
-    assert caught.value.suggestion == "did you mean hair.bangs?"
+    assert caught.value.suggestion == "did you mean hair.tail?"
     with pytest.raises(kata.KataError) as caught:
         kata.pose(character, {"name": 3})
     assert (caught.value.code, caught.value.target) == ("invalid_input", "pose.name")
