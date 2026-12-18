@@ -161,6 +161,21 @@ impl Receipt {
         self.warnings.retain(|warning| !said.contains(warning));
         self.extras.shift_remove("pending");
         let listed = self.extras.shift_remove("requests").is_some();
+        if let Some(Value::Object(notes)) = self.extras.get_mut("replay").and_then(|replay| replay.get_mut("notes")) {
+            let mut current = Vec::new();
+            for (key, note) in notes.iter_mut() {
+                if crate::recipe::pending::settle_note(after, key, note) == Some(false) {
+                    current.push(key.clone());
+                }
+            }
+            for key in current {
+                if notes[&key].as_object().is_some_and(serde_json::Map::is_empty) {
+                    notes.shift_remove(&key);
+                }
+                self.scope.blocked.remove(&key);
+                self.scope.kept.retain(|kept| *kept != key);
+            }
+        }
         let pending = crate::recipe::pending::paths(after);
         if !pending.is_empty() {
             self.warnings.extend(crate::recipe::pending::warnings(&pending));

@@ -438,6 +438,9 @@ impl Replayed {
             .get("request")
             .map_or(Value::Null, |request| request["changed"].clone());
         super::pending::settle(step, &changed);
+        if let Some(stash) = step.stash.as_object_mut() {
+            stash.shift_remove(super::pending::UNREPLAYED);
+        }
         if changed.is_null() {
             // An earlier pass of this replay may have asked before the step's inputs were final.
             self.kept.retain(|kept| kept != name);
@@ -474,6 +477,25 @@ impl Replayed {
                 keep["error_m3"]
             );
             self.warnings.push(warning);
+        }
+    }
+
+    /// Brings the caller's requests in the notes in line with the finished character.
+    pub fn settle(&mut self, tree: &PartTree) {
+        let mut current = Vec::new();
+        for (key, note) in &mut self.notes {
+            if super::pending::settle_note(tree, key, note) == Some(false) {
+                current.push(key.clone());
+            }
+        }
+        for key in current {
+            self.kept.retain(|kept| *kept != key);
+            if !self.rebuilt.contains(&key) {
+                self.rebuilt.push(key.clone());
+            }
+            if self.notes[&key].as_object().is_some_and(serde_json::Map::is_empty) {
+                self.notes.remove(&key);
+            }
         }
     }
 

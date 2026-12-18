@@ -83,7 +83,7 @@ pub fn clearance(
     append(&mut cleared, CLEARANCE.name, params);
     let mut edited = tree.clone();
     edited.parts.insert(key.clone(), cleared);
-    crate::recipe::pending::invalidate(&mut edited, key)?;
+    crate::recipe::pending::invalidate(&mut edited, tree, &key)?;
     let receipt = Receipt::new(CLEARANCE.name, tree, &edited).with("moved", crate::reshape::moved(tree, &edited)?);
     Ok(receipt.into_edit(edited))
 }

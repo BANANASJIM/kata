@@ -30,14 +30,14 @@ fn source(step: &Step) -> (Value, Vec<Read>) {
     (algorithm, serde_json::from_value(reads).unwrap_or_default())
 }
 
-/// How many steps of the read part a read sees: up to the named step, or all of them. None while the part
-/// does not have that step.
-fn seen(tree: &PartTree, read: &Read) -> Result<Option<usize>, Error> {
-    let mesh = part(tree, read.part().as_str())?;
-    Ok(match read {
+/// How many steps of the read part a read sees: up to the named step, or all of them. None while the
+/// character does not have the part, or the part does not have that step.
+fn seen(tree: &PartTree, read: &Read) -> Option<usize> {
+    let mesh = tree.parts.get(read.part())?;
+    match read {
         Read::Part(_) => Some(mesh.recipe.len()),
         Read::Step { part, step } => find(mesh, part.as_str(), step).ok().map(|i| i + 1),
-    })
+    }
 }
 
 fn read_signature(tree: &PartTree, read: &Read, end: usize) -> Result<String, Error> {
@@ -54,7 +54,8 @@ pub fn signatures(tree: &PartTree, step: &Step) -> Result<Value, Error> {
     let (algorithm, reads) = source(step);
     let mut now = Map::new();
     for read in &reads {
-        let end = seen(tree, read)?
+        part(tree, read.part().as_str())?;
+        let end = seen(tree, read)
             .ok_or_else(|| crate::input(format!("{} has no step for read {}", read.part(), read.key())))?;
         now.insert(read.key(), json!(read_signature(tree, read, end)?));
     }
@@ -76,7 +77,7 @@ pub fn changed(
     let algorithm = step.inputs[ALGORITHM] != json!(value_signature(&algorithm));
     let mut differ = Vec::new();
     for read in &reads {
-        let Some(end) = seen(tree, read)? else {
+        let Some(end) = seen(tree, read) else {
             if !complete {
                 return Ok(if waiting(step) {
                     step.stash["changed"].clone()
@@ -102,18 +103,19 @@ pub fn changed(
     })
 }
 
-/// The reads of one step whose part does not have that step, as `(part, step)`.
-pub fn missing(tree: &PartTree, step: &Step) -> Vec<(SemanticPath, String)> {
+/// The reads the character cannot give: a part it does not have, as `(part, None)`, or a step the part does not
+/// have, as `(part, Some(step))`.
+pub fn missing(tree: &PartTree, step: &Step) -> Vec<(SemanticPath, Option<String>)> {
     source(step)
         .1
         .into_iter()
-        .filter_map(|read| match read {
-            Read::Step { part, step } => tree
-                .parts
-                .get(&part)
-                .is_none_or(|mesh| find(mesh, part.as_str(), &step).is_err())
-                .then_some((part, step)),
-            Read::Part(_) => None,
+        .filter(|read| seen(tree, read).is_none())
+        .map(|read| match read {
+            Read::Part(part) => (part, None),
+            Read::Step { part, step } => {
+                let has = tree.parts.contains_key(&part);
+                (part, has.then_some(step))
+            }
         })
         .collect()
 }

@@ -285,10 +285,15 @@ pub fn load_with(file: &Path, options: ImportOptions) -> Result<(PartTree, Repor
         && super::recipe_file::is_recipe_file(&value)
     {
         let mut loaded = super::recipe_file::load(&value, file)?;
-        crate::recipe::pending::recheck(&mut loaded.0)?;
         let pending = crate::recipe::pending::paths(&loaded.0);
         loaded.1.warnings.extend(crate::recipe::pending::warnings(&pending));
-        loaded.1.warnings.extend(crate::recipe::pending::dangling(&loaded.0));
+        // The file's own check names reads of missing steps; add only reads of missing parts.
+        let said = loaded.1.warnings.clone();
+        loaded.1.warnings.extend(
+            crate::recipe::pending::dangling(&loaded.0)
+                .into_iter()
+                .filter(|w| !said.contains(w)),
+        );
         return Ok(loaded);
     }
     let mut loaded = import::read(&bytes, file.parent(), options)?;
@@ -352,7 +357,7 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
     if old.is_none() && mesh.recipe.iter().any(|s| members::grouped(s)) {
         if let Some(mut restored) = members::rejoin(tree, &path, &mesh)? {
             restored = insert_part(restored, path.clone(), mesh)?;
-            crate::recipe::pending::invalidate(&mut restored, path)?;
+            crate::recipe::pending::invalidate(&mut restored, tree, &path)?;
             return Ok(restored);
         }
         mark_edited(&mut mesh);
@@ -377,7 +382,7 @@ pub fn with_part(tree: &PartTree, path: &str, mut mesh: Mesh) -> Result<PartTree
     }
     let mut result = insert_part(result, path.clone(), mesh)?;
     if changed {
-        crate::recipe::pending::invalidate(&mut result, path)?;
+        crate::recipe::pending::invalidate(&mut result, tree, &path)?;
     }
     Ok(result)
 }
@@ -403,6 +408,7 @@ pub fn without_part(tree: &PartTree, path: &str) -> Result<PartTree, Error> {
         binds.retain(|bind| bind.part != path);
         before == 0 || !binds.is_empty()
     });
+    crate::recipe::pending::recheck(&mut result)?;
     Ok(result)
 }
 

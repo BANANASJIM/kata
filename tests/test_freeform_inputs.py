@@ -236,3 +236,41 @@ def test_a_read_of_a_step_the_part_lost_is_named(tmp_path: Path, monkeypatch: py
     lost.save(tmp_path / "lost.glb")
     _, report = kata.load(tmp_path / "lost.glb")
     assert any(f"reads step {step} of {CAP}" in warning for warning in report.warnings)
+
+
+def test_a_skipped_follower_keeps_its_reader_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = start(tmp_path, monkeypatch)
+    pad = kata.layer_bind(lift(ch, "accessory.pad", 16, [], {}), "accessory.pad", {"driver": CAP}).value
+    made = band(pad, 0.001, reads=["accessory.pad"])
+    cap = made.part(CAP)
+    moved = made.with_part(CAP, cap.replace(positions=cap.positions + 0.005))
+    waiting = [(BAND, {"algorithm": False, "reads": ["accessory.pad"]})]
+    assert changes(moved) == waiting
+    other = kata.freeform(moved, "extra", kata.Part(ABOVE, [[0, 1, 2]])).value
+    assert changes(other) == waiting
+    assert requests(other.with_part(CAP, cap)) == []
+
+
+def test_receipt_notes_follow_the_final_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    moved = kata.deform(start(tmp_path, monkeypatch), displacements={CAP: [[0, 0, 0.002]] * 3}).value
+    cap = moved.part(CAP)
+    made = band(moved.with_part(CAP, cap.replace(positions=cap.positions + 0.001)), 0.001)
+    for mode in (False, "exact"):
+        same = kata.revise(made, BAND, "freeform#0", {"params": {"height": 0.001}}, dry_run=mode).receipt
+        key = f"{BAND}:freeform#0"
+        assert same["requests"] == []
+        assert "request" not in same["replay"]["notes"].get(key, {})
+        assert key not in same["scope"]["blocked"]
+
+
+@pytest.mark.parametrize("read", ["whole", "step"])
+def test_a_removed_input_does_not_block_other_edits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: str) -> None:
+    ch = start(tmp_path, monkeypatch)
+    first = kata.recipe(ch, CAP)["steps"][0]["step"]
+    made = band(ch, 0.001, reads=[CAP if read == "whole" else {"part": CAP, "step": first}])
+    lost = made.without_part(CAP)
+    key = CAP if read == "whole" else f"{CAP}:{first}"
+    assert changes(lost) == [(BAND, {"algorithm": False, "reads": [key]})]
+    added = kata.freeform(lost, "extra", kata.Part(ABOVE, [[0, 1, 2]]))
+    assert any(CAP in warning and ("with_part" in warning or "revise" in warning) for warning in added.receipt.warnings)
+    assert requests(added.value.with_part(CAP, made.part(CAP))) == []

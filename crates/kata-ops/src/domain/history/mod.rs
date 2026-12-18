@@ -227,11 +227,10 @@ pub fn revise_edit(
     if exact_preview {
         repeat["args"]["dry_run"] = json!("exact");
     }
-    let (mut value, report, was) = revise(tree, path, step, changes, freeze)?;
-    if exact_preview {
-        // The caller receives the original character, so decide samples on the one this preview computed.
-        crate::recipe::pending::recheck(&mut value)?;
-    }
+    let (mut value, mut report, was) = revise(tree, path, step, changes, freeze)?;
+    // Decide samples on the finished character before the receipt explains the replay.
+    crate::recipe::pending::recheck(&mut value)?;
+    report.settle(&value);
     let index = replay::find(&value.parts[&parse(path)?], path, step)?;
     let resolved = &value.parts[&parse(path)?].recipe[index];
     let now = &resolved.params;
