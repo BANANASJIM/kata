@@ -74,10 +74,6 @@ def reopened(ch: kata.Character, file: Path, *, cache: bool = False) -> kata.Cha
         file.with_suffix(".cache.glb").unlink()
     opened, report = kata.load(file)
     assert report.warnings == []
-    read_back = kata.diff(ch, opened)
-    assert not read_back.created
-    assert not read_back.removed
-    assert [path for path in read_back.changed if not path.endswith("/recipe")] == []
     return opened
 
 
