@@ -49,6 +49,9 @@ struct Surface<'a> {
     traced: Result<kata_geodesic::Surface, String>,
     /// Faces whose winding was turned to orient the support consistently for geometry-central.
     flipped: Vec<bool>,
+    /// Each face's welded corners, and the faces around each welded corner.
+    welded: Vec<[u32; 3]>,
+    around: Vec<Vec<u32>>,
     projector: Option<Projector>,
 }
 
@@ -70,8 +73,17 @@ impl<'a> Surface<'a> {
                 })
             })
             .collect();
+        let mut around = vec![Vec::new(); positions.len()];
+        for (f, t) in triangles.iter().enumerate() {
+            for &v in t {
+                around[v as usize].push(u32::try_from(f).expect("face count fits u32"));
+            }
+        }
+        let welded = triangles.clone();
         let flipped = orient(&mut triangles);
         Self {
+            welded,
+            around,
             traced: flipped
                 .clone()
                 .and_then(|_| kata_geodesic::Surface::new(&positions, &triangles)),
@@ -144,58 +156,151 @@ impl<'a> Surface<'a> {
         (other != face && 1e-6_f32.mul_add(own.max(1e-3), theirs) < own).then_some((other, theirs))
     }
 
-    // The face a point lies on, if it is on the surface.
-    fn under(&self, point: DVec3, tiny: f64) -> Option<u32> {
-        let face = self.projector.as_ref()?.closest(point.as_vec3().to_array()).anchor.face;
-        let w = self.weights(face, point);
-        let off = (point - self.point(face, w)).length();
-        (w.iter().all(|&x| x >= -1e-9) && off <= tiny).then_some(face)
+    // The face a point lies on, searched only through faces joined corner to corner with `from`
+    // and within `reach` of the point, so a point past an edge never lands on a separate sheet.
+    fn under(&self, from: u32, point: DVec3, reach: f64, tiny: f64) -> Option<u32> {
+        let near = |f: u32| {
+            let corners = self.corners(f).map(DVec3::as_vec3);
+            let w = triangle_weights(corners, point.as_vec3());
+            f64::from((corners[0] * w[0] + corners[1] * w[1] + corners[2] * w[2]).distance(point.as_vec3()))
+        };
+        let mut seen = std::collections::HashSet::from([from]);
+        let mut queue = std::collections::VecDeque::from([from]);
+        while let Some(f) = queue.pop_front() {
+            let w = self.weights(f, point);
+            if w.iter().all(|&x| x >= -1e-9) && (point - self.point(f, w)).length() <= tiny {
+                return Some(f);
+            }
+            for &v in &self.welded[f as usize] {
+                for &g in &self.around[v as usize] {
+                    if seen.insert(g) && near(g) <= reach {
+                        queue.push_back(g);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// One straightest walk of `step`, a vector in the plane of `face`, from the weights `bary`.
+    /// Past a boundary it goes on in the direction the path arrived in, in the last face's plane,
+    /// and comes back onto the support only through faces joined to that one.
+    fn walk(&self, face: u32, bary: [f64; 3], step: DVec3, tiny: f64) -> Result<Walk, String> {
+        let traced = self.traced.as_ref().map_err(Clone::clone)?;
+        let from = self.point(face, bary);
+        let to = self.weights(face, from + step);
+        let shift = self.oriented(face, [0, 1, 2].map(|k| to[k] - bary[k]));
+        let trace = traced
+            .trace(face, self.oriented(face, bary), shift)
+            .ok_or("geometry-central could not trace the path")?;
+        let mut walk = Walk {
+            face: trace.face,
+            foot: DVec3::from(trace.point),
+            fold: trace.fold,
+            beyond: false,
+        };
+        let rest = step.length() - trace.traced;
+        if trace.hit_boundary && rest > tiny {
+            let direction = trace.exit.map_or_else(
+                || DQuat::from_rotation_arc(self.normal(face), self.normal_like(walk.face, face)) * step.normalize(),
+                DVec3::from,
+            );
+            walk.foot += direction * rest;
+            // A path along the boundary itself can stop early and still end on the surface.
+            match self.under(walk.face, walk.foot, rest + tiny, tiny) {
+                Some(on) => walk.face = on,
+                None => walk.beyond = true,
+            }
+        }
+        Ok(walk)
     }
 
     /// The foot walks from the reference by the free motion since, less the support's own motion.
     fn land(&self, r: &Reference, free: DVec3) -> Result<Landing, String> {
-        let traced = self.traced.as_ref().map_err(Clone::clone)?;
+        self.traced.as_ref().map_err(Clone::clone)?;
         let start = self.point(r.face, r.bary);
         let start_normal = self.normal(r.face);
         let wanted = (free - DVec3::from(r.base)) - (start - DVec3::from(r.foot));
         let step = wanted - start_normal * wanted.dot(start_normal);
-        let (mut face, mut foot, mut fold, mut beyond) = (r.face, start, None, false);
         // No free motion along the surface keeps the foot exactly where it is.
         let tiny = 1e-9 * self.size(r.face).max(1.);
-        if step.length() > tiny {
-            let to = self.weights(r.face, start + step);
-            let shift = self.oriented(r.face, [0, 1, 2].map(|k| to[k] - r.bary[k]));
-            let trace = traced
-                .trace(r.face, self.oriented(r.face, r.bary), shift)
-                .ok_or("geometry-central could not trace the path")?;
-            face = trace.face;
-            foot = DVec3::from(trace.point);
-            fold = trace.fold;
-            let rest = step.length() - trace.traced;
-            if trace.hit_boundary && rest > tiny {
-                let turn = DQuat::from_rotation_arc(start_normal, self.normal_like(face, r.face));
-                foot += turn * step.normalize() * rest;
-                // A path along the boundary itself can stop early and still end on the surface.
-                match self.under(foot, tiny) {
-                    Some(on) => face = on,
-                    None => beyond = true,
+        let walk = if step.length() > tiny {
+            self.walk(r.face, r.bary, step, tiny)?
+        } else {
+            Walk {
+                face: r.face,
+                foot: start,
+                fold: None,
+                beyond: false,
+            }
+        };
+        Ok(self.landing(r, free, walk))
+    }
+
+    /// Where a point at `now` sits over the support: from its landing the foot walks on along the
+    /// surface until the point is straight over it (less its offset), so its gap is measured to
+    /// the face actually under it. Past an edge the foot stays in the last face's plane.
+    fn settle(&self, r: &Reference, now: DVec3) -> Result<Landing, String> {
+        let mut landing = self.land(r, now)?;
+        let tiny = 1e-9 * self.size(r.face).max(1.);
+        for _ in 0..SETTLE_ROUNDS {
+            let off = DQuat::from_rotation_arc(DVec3::from(r.normal), landing.normal) * DVec3::from(r.offset);
+            let wanted = now - off - landing.foot;
+            let step = wanted - landing.normal * wanted.dot(landing.normal);
+            if step.length() <= tiny {
+                break;
+            }
+            let bary = self.weights(landing.face, landing.foot);
+            let walk = if landing.beyond {
+                let foot = landing.foot + step;
+                let w = self.weights(landing.face, foot);
+                let back = w.iter().all(|&x| x >= -1e-9);
+                Walk {
+                    face: landing.face,
+                    foot,
+                    fold: None,
+                    beyond: !back,
                 }
+            } else {
+                self.walk(landing.face, bary, step, tiny)?
+            };
+            let fold = landing.fold.or(walk.fold);
+            landing = self.landing(r, now, walk);
+            landing.fold = fold;
+            if landing.beyond {
+                break;
             }
         }
-        let normal = self.normal_like(face, r.face);
+        Ok(landing)
+    }
+
+    fn landing(&self, r: &Reference, free: DVec3, walk: Walk) -> Landing {
+        let normal = self.normal_like(walk.face, r.face);
         let turn = DQuat::from_rotation_arc(DVec3::from(r.normal), normal);
-        Ok(Landing {
-            target: foot + turn * DVec3::from(r.offset),
+        Landing {
+            target: walk.foot + turn * DVec3::from(r.offset),
             placed: r.placed(free),
-            foot,
+            foot: walk.foot,
             normal,
-            face,
-            fold,
-            beyond,
-            rival: self.rival(face, free),
-        })
+            face: walk.face,
+            fold: walk.fold,
+            beyond: walk.beyond,
+            rival: self.rival(walk.face, free),
+        }
     }
 }
+
+/// Where one walk ended.
+#[derive(Clone, Copy)]
+struct Walk {
+    face: u32,
+    foot: DVec3,
+    fold: Option<(u32, u32)>,
+    beyond: bool,
+}
+
+/// Rounds a settling foot may take to come under its point.
+const SETTLE_ROUNDS: usize = 32;
 
 /// Turns faces so that each shared edge runs opposite ways in its two faces, face by face from
 /// the first of each connected piece; returns which faces turned. A piece that cannot be wound
@@ -260,6 +365,15 @@ impl<'a> Surfaces<'a> {
             .or_insert_with(|| Surface::new(support));
         surface.land(&reference(sample, start), free.as_dvec3())
     }
+
+    /// Where a sliding point placed at `now` sits over its support, for a rigid fit and its checks.
+    pub fn settle(&mut self, support: &'a Mesh, sample: &Sample, start: Vec3, now: DVec3) -> Result<Landing, String> {
+        let surface = self
+            .0
+            .entry(std::ptr::from_ref(support))
+            .or_insert_with(|| Surface::new(support));
+        surface.settle(&reference(sample, start), now)
+    }
 }
 
 /// The reference the point was bound against, or its capture when none was recorded.
@@ -305,6 +419,23 @@ pub fn rigid_goal(landing: &Landing, now: DVec3, start: DVec3, share: f64, gap: 
 pub fn gap(sample: &Sample, start: Vec3) -> f64 {
     let r = reference(sample, start);
     DVec3::from(r.offset).dot(DVec3::from(r.normal))
+}
+
+/// The free position a sliding point had at its reference.
+#[must_use]
+pub fn reference_free(sample: &Sample, start: Vec3) -> Vec3 {
+    DVec3::from(reference(sample, start).base).as_vec3()
+}
+
+/// A sliding point's free motion since its reference, split into what earlier steps of its part
+/// moved its start and what the part's other connections add now.
+#[must_use]
+pub fn free_motion(sample: &Sample, start: Vec3, free: Vec3) -> (DVec3, DVec3) {
+    let r = reference(sample, start);
+    (
+        start.as_dvec3() - DVec3::from(r.base),
+        free.as_dvec3() - start.as_dvec3(),
+    )
 }
 
 /// Where a sliding point is with only its free motion, as when its support cannot be traced.

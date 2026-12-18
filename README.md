@@ -5,7 +5,7 @@ Agent-native, headless toolkit for 3D anime-style humanoid characters: modeling,
 ## Build
 
 ```sh
-git submodule update --init   # third_party/stark, the soft-body solver
+git submodule update --init --recursive   # third_party: Stark (soft bodies), geometry-central (sliding points), and theirs
 pixi run develop   # build the extension into the pixi environment
 pixi run check     # every gate: format, lints, types, stubs, tests
 pixi run wheel     # the Python wheel

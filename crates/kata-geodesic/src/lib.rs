@@ -22,6 +22,8 @@ struct RawTrace {
     folded: i32,
     fold_from: u32,
     fold_to: u32,
+    has_exit: i32,
+    exit: [f64; 3],
 }
 
 unsafe extern "C" {
@@ -46,8 +48,11 @@ unsafe extern "C" {
 /// A manifold triangle mesh ready for tracing.
 pub struct Surface(NonNull<Raw>);
 
-/// Where a trace ended: the face and its weights, the point, how far it went along the surface,
-/// whether it stopped at the boundary, and the first fold it walked over as (from, to) faces.
+/// Where a trace ended.
+///
+/// The face and its weights, the point, how far it went along the surface, whether it stopped at
+/// the boundary, the first fold it walked over as (from, to) faces in the order it crossed them,
+/// and the unit direction it arrived in, from its last piece of path.
 pub struct Trace {
     pub face: u32,
     pub bary: [f64; 3],
@@ -55,6 +60,7 @@ pub struct Trace {
     pub traced: f64,
     pub hit_boundary: bool,
     pub fold: Option<(u32, u32)>,
+    pub exit: Option<[f64; 3]>,
 }
 
 impl Surface {
@@ -92,6 +98,7 @@ impl Surface {
             traced: out.traced,
             hit_boundary: out.hit_boundary != 0,
             fold: (out.folded != 0).then_some((out.fold_from, out.fold_to)),
+            exit: (out.has_exit != 0).then_some(out.exit),
         })
     }
 }
@@ -124,6 +131,19 @@ mod tests {
         );
         assert_eq!(trace.face, 1);
         assert!(!trace.hit_boundary);
+        let [dx, dy, dz] = trace.exit.expect("a direction");
+        assert!((dx + 0.6).abs() < 1e-9 && (dy - 0.8).abs() < 1e-9 && dz.abs() < 1e-12);
+    }
+
+    // Two faces folded back on each other along the edge from (0, 0, 0) to (0, 1, 0).
+    #[test]
+    fn a_fold_is_named_in_the_order_it_is_crossed() {
+        let points = [[0., 0., 0.], [0., 1., 0.], [1., 0., 0.], [1., 0., 0.1]];
+        let folded = Surface::new(&points, &[[0, 2, 1], [0, 1, 3]]).expect("a manifold fold");
+        let there = folded.trace(0, [0.4, 0.4, 0.2], [0.4, -0.8, 0.4]).expect("a trace");
+        assert_eq!(there.fold, Some((0, 1)));
+        let back = folded.trace(1, [0.4, 0.2, 0.4], [0.4, 0.4, -0.8]).expect("a trace");
+        assert_eq!(back.fold, Some((1, 0)));
     }
 
     #[test]

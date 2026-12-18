@@ -59,6 +59,12 @@ impl Shares {
                 value => Some(Inherit::parse(&value, ids)?),
             };
         }
+        if group.kind == Kind::Slide && group.morphs.is_some() {
+            return Err(format!(
+                "connection {} slides, and a sliding point does not inherit its support's morphs: set morphs to false, or use kind stick or pivot",
+                group.id
+            ));
+        }
         Ok(())
     }
 }
@@ -202,8 +208,7 @@ impl Connections {
                 let starts = shares.kind == Some(Kind::Slide) && self.groups[i].kind != Kind::Slide;
                 shares.apply(&mut self.groups[i])?;
                 if starts {
-                    let support = resolve(&self.groups[i].support)?;
-                    self.land_where_they_are(i, (input, output), lookup, support)?;
+                    self.land_where_they_are(i, (input, output), lookup, &resolve)?;
                 }
                 Ok(())
             }
@@ -497,22 +502,24 @@ impl Connections {
         }
     }
 
-    /// A connection switched to slide starts from where its points are now on the support as it stands.
-    /// Its free motion is measured from the part's input plus baseline, so only later moves of
-    /// the support count toward its share.
-    fn land_where_they_are(
+    /// A connection switched to slide starts from where its points are now on the support as it
+    /// stands. Its free position is where the part's other connections put it now, as replay
+    /// will compute it, so only later moves of the support count toward its share.
+    fn land_where_they_are<'a>(
         &mut self,
         i: usize,
         (input, output): (&Mesh, &Mesh),
         lookup: &Rows,
-        support: &Mesh,
+        resolve: &impl Fn(&str) -> Result<&'a Mesh, String>,
     ) -> Result<(), String> {
+        let support = resolve(&self.groups[i].support)?;
+        let free = self.free_placement(input, lookup, resolve)?;
         let keys = support.point_keys();
         for id in self.groups[i].point_ids.clone() {
             let Some(&row) = lookup.get(&id).and_then(|rows| rows.first()) else {
                 continue;
             };
-            let base = Vec3::from(input.positions[row]) + self.baseline(id);
+            let base = Vec3::from(free.positions[row]);
             if let Some(Site {
                 capture: Capture::Sample(sample),
                 ..

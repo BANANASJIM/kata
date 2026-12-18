@@ -243,3 +243,105 @@ def test_a_slide_on_a_support_that_is_not_manifold_holds_and_says_why() -> None:
     moved = kata.deform(c, field(["base"], move=[0.01, 0, 0]))
     np.testing.assert_allclose(moved.part("end").positions, c.part("end").positions, atol=1e-7)
     assert any("base cannot be traced" in w for w in moved.receipt.warnings)
+
+
+def flat_pair() -> kata.Character:
+    return pair(strip([(-0.1, 0), (0.1, 0)]), z=0.003)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_switching_to_slide_beside_another_connection_keeps_the_point(policy: str) -> None:
+    c = connect(connect(flat_pair(), "stick", [0], "joint"), "stick", [1], "other")
+    moved = lift(follow(c, policy), [0.015, 0, 0])
+    switched = kata.edit_connection(moved, "end", {"id": "joint", "kind": "slide"}).value
+    np.testing.assert_allclose(switched.part("end").positions, moved.part("end").positions, atol=1e-6)
+
+
+def shelf() -> kata.Character:
+    # A ramp from (40, 0) to (80, 40) mm, then a plateau; a stick on a separate plane steers the part.
+    c = pair(strip([(0, 0), (0.04, 0), (0.08, 0.04), (0.16, 0.04)])).with_part("pin", strip([(-0.1, 0), (0.1, 0)]))
+    c = connect(c, "slide", [0], "joint")
+    ids = c.part("end").point_ids[[1]].tolist()
+    return kata.edit_connection(c, "end", {"id": "goal", "support": "pin", "point_ids": ids}).value
+
+
+@pytest.mark.parametrize("policy", ["rigid", "translate"])
+def test_a_rigid_slide_is_measured_against_the_face_under_it(policy: str) -> None:
+    c = kata.set_follow(shelf(), ["end"], policy, primary="goal").value
+    on = kata.deform(c, field(["pin"], move=[0.07, 0, 0.04]))
+    np.testing.assert_allclose(on.part("end").positions[0], [0.09, -0.003, 0.04], atol=1e-7)
+    assert on.receipt["replay"]["notes"]["end:edit_connection#1"]["miss_m"]["joint"] < 1e-6
+    above = kata.deform(c, field(["pin"], move=[0.07, 0, 0.05]))
+    np.testing.assert_allclose(
+        above.receipt["replay"]["notes"]["end:edit_connection#1"]["miss_m"]["joint"], 0.01, atol=1e-6
+    )
+    # Fitting both goals: the stick is met and the slide sits on the plateau.
+    start = follow(shelf(), policy)
+    both = kata.deform(start, field(["pin"], move=[0.07, 0, 0.04]))
+    moved = both.part("end").positions[1] - start.part("end").positions[1]
+    np.testing.assert_allclose(moved, [0.07, 0, 0.04], atol=1e-6)
+    np.testing.assert_allclose(both.part("end").positions[0, 2], 0.04, atol=1e-6)
+    assert max(both.receipt["replay"]["notes"]["end:edit_connection#1"]["miss_m"].values()) < 1e-6
+
+
+def sheets(*, second: bool) -> kata.Character:
+    first = [[0, -0.016, 0], [0.032, -0.016, 0], [0.032, 0.016, 0], [0, 0.016, 0]]
+    wall = [[0.064, -0.016, -0.016], [0.064, 0.016, -0.016], [0.064, 0.016, 0.016], [0.064, -0.016, 0.016]]
+    faces = [[0, 1, 2], [0, 2, 3]] + ([[4, 5, 6], [4, 6, 7]] if second else [])
+    return pair(kata.Part(np.array(first + (wall if second else [])), faces), 0.016, 0.004)
+
+
+@pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
+def test_past_its_edge_a_slide_never_lands_on_a_separate_sheet(policy: str) -> None:
+    moved = [
+        lift(follow(connect(sheets(second=second), "slide", [0], "joint"), policy), [-0.048, 0, 0])
+        for second in (True, False)
+    ]
+    np.testing.assert_allclose(moved[0].part("end").positions, moved[1].part("end").positions, atol=1e-7)
+
+
+def test_past_its_edge_a_slide_keeps_the_direction_it_arrived_in() -> None:
+    # Three sides of a box: +x turns to +z at the first crease, +y to +x at the second.
+    def bent(end: float) -> kata.Character:
+        points = [[0, -0.03, 0], [0.04, -0.03, 0], [0.04, 0.03, 0], [0, 0.03, 0], [0.04, -0.03, 0.04]]
+        points += [[0.04, 0.03, 0.04], [end, 0.03, 0], [end, 0.03, 0.04]]
+        faces = [[0, 1, 2], [0, 2, 3], [1, 4, 5], [1, 5, 2], [2, 5, 7], [2, 7, 6]]
+        c = connect(pair(kata.Part(np.array(points), faces)), "slide", [0], "joint")
+        return kata.deform(c, field(["base"], move=[-0.05, -0.053, 0]))
+
+    long, short = bent(0.075), bent(0.05)
+    np.testing.assert_allclose(long.part("end").positions[0], [0.01, -0.023, 0.03], atol=1e-7)
+    np.testing.assert_allclose(short.part("end").positions[0], long.part("end").positions[0], atol=1e-7)
+
+
+def test_a_fold_is_named_in_the_direction_it_is_crossed() -> None:
+    folded = strip([(0, 0), (0.04, 0), (0.02, -0.02)])
+    there = kata.deform(connect(pair(folded, 0.03, 0), "slide", [0], "joint"), field(["base"], move=[-0.02, 0, 0]))
+    back = connect(pair(folded, 0.03, -0.01), "slide", [0], "joint")
+    back = kata.deform(back, field(["base"], move=[-0.015, 0, -0.015]))
+    fold = [m.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_folds"][0] for m in (there, back)]
+    assert (fold[0]["from_face"], fold[0]["to_face"]) == (fold[1]["to_face"], fold[1]["from_face"])
+
+
+def test_a_slide_refuses_to_inherit_morphs() -> None:
+    ids = assembly().part("end").point_ids.tolist()
+    change = {"id": "joint", "support": "base", "point_ids": ids, "kind": "slide", "morphs": True}
+    with pytest.raises(kata.KataError, match="does not inherit"):
+        kata.edit_connection(assembly(), "end", change)
+    c = connect(assembly(), "stick", None, "joint")
+    c = kata.edit_connection(c, "end", {"id": "joint", "morphs": True}).value
+    with pytest.raises(kata.KataError, match="does not inherit"):
+        kata.edit_connection(c, "end", {"id": "joint", "kind": "slide"})
+
+
+def test_a_slide_says_when_it_removes_another_drivers_motion() -> None:
+    c = kata.layer_bind(assembly(), "end", {"driver": "tip"}).value
+    c = connect(c, "slide", None, "joint")
+    lifted = kata.deform(c, field(["tip"], move=[0, 0.01, 0]))
+    np.testing.assert_allclose(lifted.part("end").positions, c.part("end").positions, atol=1e-6)
+    [row] = lifted.receipt["replay"]["notes"]["end:edit_connection#1"]["slide_cancelled"]
+    assert (row["connection"], row["count"], row["from_earlier_steps"]) == ("joint", 4, True)
+    np.testing.assert_allclose(row["max_m"], 0.01, atol=1e-6)
+    assert any("connection joint slides on base" in w for w in lifted.receipt.warnings)
+    along = kata.deform(c, field(["tip"], move=[0.01, 0, 0]))
+    assert "slide_cancelled" not in along.receipt["replay"]["notes"]["end:edit_connection#1"]

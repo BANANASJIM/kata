@@ -27,6 +27,8 @@ struct KataTrace {
   int32_t folded;
   uint32_t fold_from;
   uint32_t fold_to;
+  int32_t has_exit;
+  double exit[3];
 };
 
 static void copy_error(const char* text, char* error, size_t length) {
@@ -84,15 +86,33 @@ int32_t kata_geodesic_trace(const KataGeodesic* surface, uint32_t face, const do
     out->hit_boundary = result.hitBoundary ? 1 : 0;
     out->traced = result.length;
     out->folded = 0;
-    // The first edge crossed whose two faces turn back by more than a right angle.
-    for (const SurfacePoint& crossing : result.pathPoints) {
-      if (crossing.type != SurfacePointType::Edge || crossing.edge.isBoundary()) continue;
-      Face a = crossing.edge.halfedge().face();
-      Face b = crossing.edge.halfedge().twin().face();
-      if (dot(surface->geometry->faceNormals[a], surface->geometry->faceNormals[b]) < 0.) {
+    out->has_exit = 0;
+    // Each piece of the path lies in one face; the first change of face between two faces that
+    // turn back by more than a right angle is a fold, from the face the path leaves.
+    const std::vector<SurfacePoint>& path = result.pathPoints;
+    Face before;
+    for (size_t i = 0; i + 1 < path.size(); i++) {
+      Face here = sharedFace(path[i], path[i + 1]);
+      if (here == Face()) continue;
+      if (before != Face() && here != before && !out->folded &&
+          dot(surface->geometry->faceNormals[before], surface->geometry->faceNormals[here]) < 0.) {
         out->folded = 1;
-        out->fold_from = static_cast<uint32_t>(a.getIndex());
-        out->fold_to = static_cast<uint32_t>(b.getIndex());
+        out->fold_from = static_cast<uint32_t>(before.getIndex());
+        out->fold_to = static_cast<uint32_t>(here.getIndex());
+      }
+      before = here;
+    }
+    // The direction the path arrives in, from its last piece of non-zero length.
+    for (size_t i = path.size(); i >= 2; i--) {
+      Vector3 a = path[i - 2].interpolate(surface->geometry->vertexPositions);
+      Vector3 b = path[i - 1].interpolate(surface->geometry->vertexPositions);
+      Vector3 d = b - a;
+      if (norm(d) > 1e-12) {
+        d = d / norm(d);
+        out->has_exit = 1;
+        out->exit[0] = d.x;
+        out->exit[1] = d.y;
+        out->exit[2] = d.z;
         break;
       }
     }
