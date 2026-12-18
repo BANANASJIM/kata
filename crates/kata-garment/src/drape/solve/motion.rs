@@ -198,11 +198,12 @@ fn bake(
         motion: Some(motion),
     };
     let mut out = positions.to_vec();
-    let (backend, lower) = if let Some(bake) = scene.run(&x)? {
-        out.extend(bake.frames.into_iter().map(Into::<[f32; 3]>::into));
-        (bake.name, bake.lower)
-    } else {
-        ("cpu".into(), simulate(&scene, motion, &free, &x, &mut out)?)
+    let (backend, lower) = match scene.run(&x)? {
+        Ok(bake) => {
+            out.extend(bake.frames.into_iter().map(Into::<[f32; 3]>::into));
+            (bake.name, bake.lower)
+        }
+        Err(cpu) => (cpu, simulate(&scene, motion, &free, &x, &mut out)?),
     };
     Ok((
         out,

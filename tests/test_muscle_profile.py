@@ -137,18 +137,23 @@ def test_reject_invalid_profile(override: dict[str, Any], message: str) -> None:
         kata.muscle_profile(scene(), "muscle", PROFILE | override)
 
 
-def test_one_method_per_part_and_same_defaults() -> None:
+def test_profiles_and_a_shape_combine_and_the_shape_binds_once() -> None:
     assert (
         kata.spec("muscle_profile")["input_schema"]["properties"]["profile"]["defaults"]
         == kata.spec("muscle_shape")["input_schema"]["properties"]["shape"]["defaults"]
     )
     local = kata.muscle_profile(scene(), "muscle", PROFILE)
     bound = kata.muscle_shape(scene(), "muscle", shape())
-    for existing, name in [(local, "muscle_profile"), (bound, "muscle_shape")]:
-        with pytest.raises(kata.KataError, match=rf"kata\.revise.*{name}#1"):
-            kata.muscle_profile(existing, "muscle", PROFILE)
-        with pytest.raises(kata.KataError, match=rf"kata\.revise.*{name}#1"):
-            kata.muscle_shape(existing, "muscle", shape())
+    for existing in (local, bound):
+        wider = kata.muscle_profile(existing, "muscle", PROFILE | {"width_scale": 1.2})
+        assert not np.array_equal(wider.part("muscle").positions, existing.part("muscle").positions)
+    shaped = kata.muscle_shape(local, "muscle", shape())
+    assert [step["step"] for step in kata.recipe(shaped, "muscle")["steps"]][-2:] == [
+        "muscle_profile#1",
+        "muscle_shape#2",
+    ]
+    with pytest.raises(kata.KataError, match=r"kata\.revise.*muscle_shape#1"):
+        kata.muscle_shape(bound, "muscle", shape())
     with pytest.raises(kata.KataError, match="under profile"):
         kata.revise(local, "muscle", "muscle_profile#1", {"width_scale": 1.1})
     with pytest.raises(kata.KataError, match="point ID"):

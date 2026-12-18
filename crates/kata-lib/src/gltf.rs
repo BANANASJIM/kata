@@ -19,7 +19,7 @@ use gltf::{Accessor, Document, Gltf, Node};
 use kata_model::{
     Attribute, AttributeExtras, Carry, Column, EXTRAS_SCHEMA, Extras, FileExtras, Image, KataExtras, KataFile, Level,
     MagFilter, Material, Mesh, MinFilter, Morph, PartTree, PathError, Relations, Report, Sampler, SemanticPath,
-    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, recipe, registry,
+    Skeleton, SkinRows, Step, StoredAttribute, ValueType, Values, Wrap, registry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1342,17 +1342,15 @@ impl Stored<'_> {
             .map(|view| ids(self.document, self.buffers, view))
             .transpose()?;
         apply_attributes(part, path, &kata.attributes, self.document, self.buffers)?;
-        part.recipe = match (&kata.recipe, &kata.source) {
-            (Some(steps), _) => steps
-                .iter()
-                .map(|step| {
-                    let output = step.output.map(|mesh| self.output(mesh, path, report)).transpose()?;
-                    Ok(Arc::new(Step::from_file(step.clone(), output.map(Arc::new))))
-                })
-                .collect::<Result<_, Error>>()?,
-            (None, Some(source)) => recipe::flatten(source),
-            (None, None) => Vec::new(),
-        };
+        part.recipe = kata
+            .recipe
+            .iter()
+            .flatten()
+            .map(|step| {
+                let output = step.output.map(|mesh| self.output(mesh, path, report)).transpose()?;
+                Ok(Arc::new(Step::from_file(step.clone(), output.map(Arc::new))))
+            })
+            .collect::<Result<_, Error>>()?;
         Ok(())
     }
 
@@ -1463,7 +1461,6 @@ fn kata_extras_of(path: &SemanticPath, mesh: &Mesh, out: &mut Out) -> KataExtras
     KataExtras {
         schema: EXTRAS_SCHEMA,
         path: path.clone(),
-        source: None,
         recipe: None,
         layer: mesh.layer,
         smooth_grazing: mesh.smooth_grazing,

@@ -460,11 +460,11 @@ impl gpu::Scene<'_> {
             (0., "placement".to_owned())
         } else {
             match self.run(x) {
-                Ok(Some(result)) => {
+                Ok(Ok(result)) => {
                     x.copy_from_slice(&result.frames);
                     (result.residual, result.name)
                 }
-                Ok(None) => (self.relax_cpu(x, free, moving)?, "cpu".into()),
+                Ok(Err(cpu)) => (self.relax_cpu(x, free, moving)?, cpu),
                 Err(e) if s.backend == gpu::Backend::Auto => (self.relax_cpu(x, free, moving)?, format!("cpu: {e}")),
                 Err(e) => return Err(e),
             }

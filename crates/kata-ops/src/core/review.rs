@@ -210,7 +210,7 @@ fn shoot(
     let overrides = sized(request.size, bundle.size, request.backend);
     let target = render(reference, view, request.recipe.clone(), &overrides, None)?;
     let fit = render(tree, &target.camera.into(), request.recipe.clone(), &overrides, None)?;
-    let difference = Difference::new(&target, &fit, &layer_of(request.layers), &bundle.settings)?;
+    let difference = Difference::new(&target, &fit, &layer_of(request.layers), &bundle.settings);
     Ok(Shot {
         target,
         fit,

@@ -14,18 +14,11 @@ def cover(c: kata.Character) -> kata.Character:
 
 
 @pytest.mark.parametrize("key", ["coverage", "connections"])
-@pytest.mark.parametrize("legacy", [True, False])
-def test_kept_displacements_match_the_next_support_move(tmp_path: Path, key: str, *, legacy: bool) -> None:
+def test_kept_displacements_match_the_next_support_move(tmp_path: Path, key: str) -> None:
     c = cover(assembly()) if key == "coverage" else link(assembly(), "end", "base")
     edit = kata.deform(c, displacements={path: [[0, 0.001, 0]] * 4 for path in ("base", "end")})
     file = tmp_path / "kept.kata"
     edit.value.save(file)
-    if legacy:
-        # Older files kept both outputs without recording their shared edit order.
-        order = b'"order":2,'
-        data = file.read_bytes()
-        assert data.count(order) == 2
-        file.write_bytes(data.replace(order, b" " * len(order)))
     saved = kata.load(file)[0]
     step = kata.recipe(saved, "end")["steps"][-1]
     assert step["kept"]
@@ -33,14 +26,14 @@ def test_kept_displacements_match_the_next_support_move(tmp_path: Path, key: str
     assert not step["freeze"]
     moved = kata.deform(saved, field(["base"], move=[0, 0.01, 0]))
     delta = (moved.part("end").positions - saved.part("end").positions)[:, 1]
-    np.testing.assert_allclose(delta, 0 if legacy else 0.01, atol=1e-7)
+    np.testing.assert_allclose(delta, 0.01, atol=1e-7)
     ids = saved.part("end").point_ids.tolist()
     [short] = kata.connections(saved, "base")[key]
-    assert short["frozen_count"] == (len(ids) if legacy else 0)
+    assert short["frozen_count"] == 0
     [picked] = kata.connections(saved, "end", point_ids=ids[1:3])[key]
     assert not picked["paused"]
-    assert picked["frozen"] == (ids[1:3] if legacy else [])
-    assert picked.get("frozen_by", []) == ([step["step"]] if legacy else [])
+    assert picked["frozen"] == []
+    assert picked.get("frozen_by", []) == []
 
 
 @pytest.mark.parametrize("step", ["deform#2", "edit_connection#3"])

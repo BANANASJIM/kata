@@ -215,11 +215,9 @@ def test_welded_ears_preserve_openings_and_ids(tmp_path: Path, *, crown: bool) -
     assert not np.array_equal(revised.part(FACE).positions, cage.positions)
 
 
-def test_skull_contact_and_legacy_design() -> None:
-    old = kata.head_surface(kata.Character(), FACE, design={"version": "kata.head@1"})
+def test_skull_contact() -> None:
     spec = kata.data("head_surface")
     assert spec["skull"]["shifts"].keys().isdisjoint(spec["volumes"])
-    assert "temple.arc" not in old.receipt["design"]["controls"]
     design = head_design({"controls": {"parietal.lateral": -35}})
     head = kata.head_surface(kata.Character(), FACE, design=design, derivatives=True)
     assert head.receipt["vault_contacts"]

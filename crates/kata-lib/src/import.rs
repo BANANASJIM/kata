@@ -320,7 +320,7 @@ fn locate(base: &Path, relative: &str) -> Result<PathBuf, String> {
 }
 
 fn read_image(base: Option<&Path>, relative: &str) -> Result<Vec<u8>, String> {
-    let base = base.ok_or("no directory to look in (the file came from stdin)")?;
+    let base = base.ok_or("no directory to look in")?;
     std::fs::read(locate(base, relative)?).map_err(|error| error.to_string())
 }
 

@@ -217,7 +217,7 @@ def test_a_preview_reports_the_binds_it_would_add_without_adding_them() -> None:
     assert predicted.receipt["expressions"] == applied.receipt["expressions"] == ["play"]
 
 
-def test_one_morph_name_from_two_supports_played_differently_is_refused() -> None:
+def test_one_morph_name_from_two_supports_played_differently_is_reported() -> None:
     c = support()
     c = c.with_part("tip", c.part("tip").replace(morphs={"wave": kata.Morph(2 * WAVE)}))
     mapping = c.mapping
@@ -225,8 +225,8 @@ def test_one_morph_name_from_two_supports_played_differently_is_refused() -> Non
     c = c.with_mapping(mapping)
     ids = c.part("end").point_ids.tolist()
     c = kata.edit_connection(c, "end", {"id": "base", "support": "base", "point_ids": ids[:2], "morphs": True}).value
-    with pytest.raises(kata.KataError, match="different expressions play"):
-        kata.edit_connection(c, "end", {"id": "tip", "support": "tip", "point_ids": ids[2:], "morphs": True})
+    edit = kata.edit_connection(c, "end", {"id": "tip", "support": "tip", "point_ids": ids[2:], "morphs": True})
+    assert any("different expressions play" in w for w in edit.receipt.warnings)
 
 
 @pytest.mark.parametrize("policy", ["soft", "rigid", "translate"])
@@ -280,7 +280,7 @@ def test_later_meets_report_the_final_gap_of_earlier_ones() -> None:
     assert any("misses its gap" in w for w in last.receipt.warnings)
 
 
-def test_a_clash_made_upstream_by_the_last_edit_is_refused() -> None:
+def test_a_clash_made_upstream_by_the_last_edit_is_reported() -> None:
     c = support()
     c = c.with_part("origin", plate(y=0.02).replace(morphs={"wave": kata.Morph(2 * WAVE)}))
     mapping = c.mapping
@@ -292,8 +292,8 @@ def test_a_clash_made_upstream_by_the_last_edit_is_refused() -> None:
         c = kata.edit_connection(c, path, change).value
     last = {"id": "origin", "support": "origin", "point_ids": c.part("tip").point_ids.tolist(), "morphs": True}
     for dry in (False, "exact"):
-        with pytest.raises(kata.KataError, match="different expressions play"):
-            kata.edit_connection(c, "tip", last, dry_run=dry)
+        edit = kata.edit_connection(c, "tip", last, dry_run=dry)
+        assert any("different expressions play" in w for w in edit.receipt.warnings)
 
 
 @pytest.mark.parametrize("policy", ["rigid", "translate"])
@@ -343,9 +343,9 @@ def clashing(*, both: bool) -> kata.Character:
     return gained.value
 
 
-def test_a_second_clash_is_refused_and_old_ones_can_be_removed_one_at_a_time() -> None:
-    with pytest.raises(kata.KataError, match="smile"):
-        kata.edit_connection(clashing(both=False), "end", {"id": "base", "morphs": True})
+def test_a_second_clash_is_reported_and_old_ones_can_be_removed_one_at_a_time() -> None:
+    second = kata.edit_connection(clashing(both=False), "end", {"id": "base", "morphs": True})
+    assert any("inherit morph smile" in w for w in second.receipt.warnings)
     for dry in (False, "exact"):
         fixed = kata.edit_connection(clashing(both=True), "end", {"id": "tip", "morphs": ["smile"]}, dry_run=dry)
         assert any("inherit morph smile" in w for w in fixed.receipt.warnings)

@@ -37,7 +37,7 @@ pub fn selected_rows(used: &[bool], lookup: &Rows, point_ids: &[u64]) -> Result<
 }
 
 pub fn bind_patches(patches: &[Patch], mesh: &Mesh, supports: &[&Mesh], lookup: &Rows) -> Result<Vec<Link>, String> {
-    if patches.is_empty() || patches.len() != supports.len() {
+    if patches.is_empty() {
         return Err("supply one or more attachment patches".into());
     }
     let used = referenced(mesh);

@@ -50,13 +50,16 @@ pub(super) fn card(picked: &Picked, step: &Step) -> Value {
     json!({"guide":name,"points":guide["points"],"width":guide["width"]})
 }
 
-pub(super) fn describe(picked: &Picked, step: &Step, out: &mut Value) -> Option<Value> {
+pub(super) fn describe(picked: &Picked, step: &Step, out: &mut Value) -> Value {
     let live = replay::live(&picked.tree.parts[picked.path]).is_some();
     out["layout_live"] = json!(live);
     out["skin_override"] = json!(step.params["skin_override"] == true);
-    let grids: Vec<Grid> = style(step).ok()?.grids().collect();
     let grab = picked.grab.filter(|_| live);
-    Some(lock(picked, &grids, &step.params["style"], grab, out).unwrap_or_default())
+    let handles = style(step).and_then(|style| {
+        let grids: Vec<Grid> = style.grids().collect();
+        lock(picked, &grids, &step.params["style"], grab, out)
+    });
+    handles.unwrap_or_else(|reason| json!({"unknown":reason.to_string()}))
 }
 
 fn array(value: &Value) -> &[Value] {
@@ -68,13 +71,16 @@ fn array(value: &Value) -> &[Value] {
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation
 )]
-fn lock(picked: &Picked, grids: &[Grid], style: &Value, grab: Option<Vec3>, out: &mut Value) -> Option<Value> {
+/// The lock under the pick, or null where the pick is on no lock of its regions.
+fn lock(picked: &Picked, grids: &[Grid], style: &Value, grab: Option<Vec3>, out: &mut Value) -> Result<Value, Error> {
     let Picked { tree, anchor, .. } = *picked;
     let corners = tree.parts[picked.path].indices[anchor.face as usize].map(|v| v as usize);
-    let (grid, [row, col]) = place(grids, corners, anchor.barycentric)?;
+    let Some((grid, [row, col])) = place(grids, corners, anchor.barycentric) else {
+        return Ok(Value::Null);
+    };
     let id = grid.name.as_str();
     if !picked.regions.contains(&id) {
-        return None;
+        return Ok(Value::Null);
     }
     let rail = &style["locks"][id];
     let n = array(&rail["left"]).len();
@@ -95,14 +101,20 @@ fn lock(picked: &Picked, grids: &[Grid], style: &Value, grab: Option<Vec3>, out:
     let value = if index == n { &rail["tip"] } else { &rail[edge][index] };
     if let Some(grab) = grab {
         let bind = if let Some(name) = style["head"].as_str() {
-            let rig = tree.skeleton.as_ref()?;
-            kata_kernel::matrix(&rig.inverse_binds[rig.index(name)?])
+            let rig = tree
+                .skeleton
+                .as_ref()
+                .ok_or_else(|| input("the hair names a head joint but the character has no skeleton"))?;
+            let joint = rig
+                .index(name)
+                .ok_or_else(|| input(format!("no head joint {name}, name a joint in the skeleton")))?;
+            kata_kernel::matrix(&rig.inverse_binds[joint])
         } else {
             Mat4::IDENTITY
         };
         let mut local = bind.transform_vector3(grab);
         if index == 0 {
-            let radii: [f32; 3] = serde_json::from_value(style["scalp"]["radii"].clone()).ok()?;
+            let radii: [f32; 3] = typed("scalp radii", &style["scalp"]["radii"])?;
             local /= Vec3::from(radii);
         }
         if local.is_finite() {
@@ -113,7 +125,7 @@ fn lock(picked: &Picked, grids: &[Grid], style: &Value, grab: Option<Vec3>, out:
             propose(picked, &json!({"edits":[edit]}), out);
         }
     }
-    Some(json!({"lock":id, "wall":grid.wall,
+    Ok(json!({"lock":id, "wall":grid.wall,
                 "thickness":rail["thickness"].as_f64().unwrap_or(0.),
                 "tip_span":rail.get("tip_span").cloned().unwrap_or_else(|| json!([0.,0.,0.])),
                 "across":u,"control":t,"interval":[t.floor(),t.ceil().min(n as f32)],

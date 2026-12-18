@@ -180,13 +180,13 @@ impl Study {
             .collect()
     }
 
-    fn difference(&self, target: &Render, fit: &Render) -> Result<Difference, Error> {
-        Ok(Difference::new(
+    fn difference(&self, target: &Render, fit: &Render) -> Difference {
+        Difference::new(
             target,
             fit,
             &review::layer_of(self.plan.layers.as_ref()),
             &self.settings,
-        )?)
+        )
     }
 }
 

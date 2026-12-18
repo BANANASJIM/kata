@@ -13,10 +13,10 @@ use image::Rgba;
 use kata_model::{MM_PER_M, SemanticPath, nearest_rank_quantile};
 use serde::{Deserialize, Serialize};
 
+use crate::Render;
 use crate::image::byte;
 use crate::scene::matches_name;
 use crate::sheet::Tile;
-use crate::{Error, Render};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,16 +67,6 @@ pub struct Relief {
     pub tint: [f32; 3],
 }
 
-fn same_camera(target: &Render, fit: &Render) -> Result<(), Error> {
-    if fit.camera == target.camera && fit.size == target.size {
-        Ok(())
-    } else {
-        Err(Error::Review(
-            "the two renders came from different cameras; render both through one camera, as the review ops do".into(),
-        ))
-    }
-}
-
 /// Signed depth difference in millimetres: target depth minus fit depth, so positive is the fit nearer the camera.
 /// NaN where the pixel has no trustworthy pair.
 #[derive(Clone, Debug)]
@@ -88,13 +78,7 @@ pub struct Difference {
 
 impl Difference {
     /// Pairs the pixels both renders cover with the same layer label, facing the camera, within the jump limit.
-    pub fn new(
-        target: &Render,
-        fit: &Render,
-        layer: &dyn Fn(&SemanticPath) -> String,
-        settings: &Settings,
-    ) -> Result<Self, Error> {
-        same_camera(target, fit)?;
+    pub fn new(target: &Render, fit: &Render, layer: &dyn Fn(&SemanticPath) -> String, settings: &Settings) -> Self {
         let labels = |render: &Render| -> Vec<String> { render.parts.iter().map(layer).collect() };
         let (target_labels, fit_labels) = (labels(target), labels(fit));
         let [.., forward] = target.camera.basis();
@@ -117,11 +101,11 @@ impl Difference {
                 }
             })
             .collect();
-        Ok(Self {
+        Self {
             size: target.size,
             signed_mm,
             covered,
-        })
+        }
     }
 
     #[must_use]

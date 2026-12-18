@@ -102,14 +102,6 @@ impl Read {
     }
 }
 
-/// A recipe as files before the step list kept it: each step's predecessor nested under `params.on`. Read only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Source {
-    pub op: String,
-    pub params: Value,
-}
-
 /// A step as files keep it; `output` is the index of a glTF mesh no node uses.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,8 +138,6 @@ const fn first() -> u32 {
 const fn is_first(version: &u32) -> bool {
     *version == 1
 }
-
-const LINK: &str = "on";
 
 impl Step {
     #[must_use]
@@ -211,24 +201,6 @@ impl Step {
             before: None,
         }
     }
-}
-
-/// Steps from a nested source, the innermost first.
-#[must_use]
-pub fn flatten(source: &Source) -> Recipe {
-    let mut steps = Vec::new();
-    let mut next = Some(source.clone());
-    while let Some(Source { op, mut params }) = next.take() {
-        if let Value::Object(map) = &mut params
-            && let Some(inner) = map.get(LINK).and_then(|inner| Source::deserialize(inner).ok())
-        {
-            map.shift_remove(LINK);
-            next = Some(inner);
-        }
-        steps.push(Arc::new(Step::new(&op, params)));
-    }
-    steps.reverse();
-    steps
 }
 
 /// The steps as JSON for a reader. A kept output shows as `true`.
