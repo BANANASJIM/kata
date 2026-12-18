@@ -69,6 +69,12 @@ fn adapter(software: bool) -> Result<wgpu::Adapter, Error> {
             info.name
         )));
     }
+    if !adapter.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
+        return Err(Error(format!(
+            "{} lacks the primitive index feature that Kata's renderer needs",
+            info.name
+        )));
+    }
     Ok(adapter)
 }
 

@@ -31,7 +31,11 @@ pub(super) fn with_context<T>(backend: Backend, run: impl FnOnce(&Context) -> Re
             Ok(gpu) => (Ok(gpu), None),
             Err(hardware) => {
                 let software = kata_gpu::software().map_err(|software| {
-                    kata_gpu::Error(format!("{hardware}; the software adapter failed too: {software}"))
+                    if software == hardware {
+                        software
+                    } else {
+                        kata_gpu::Error(format!("{hardware}; the software adapter failed too: {software}"))
+                    }
                 });
                 (software, Some(hardware.0))
             }
