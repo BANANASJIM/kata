@@ -163,3 +163,25 @@ def test_a_failed_import_leaves_no_module(tmp_path: Path, monkeypatch: pytest.Mo
     assert "top level" in job["why"]
     sha = hashlib.sha256((tmp_path / "band.py").read_bytes()).hexdigest()
     assert f"kata_algorithm_{sha[:16]}" not in sys.modules
+
+
+MIXED = "steps after the first and built-in connections on the same part are not supported yet"
+
+
+def test_an_asset_step_cannot_support_a_connection_by_any_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    register(tmp_path, monkeypatch)
+    edit = made({"asset": "test/band"})
+    other = kata.Part(TRIANGLE + np.array([0, 0, 0.01]), [[0, 1, 2]], point_ids=[40, 41, 42])
+    ch = edit.value.with_part("other", other)
+    link = {"support": BAND, "id": "link", "point_ids": [40, 41, 42]}
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.edit_connection(ch, "other", link, dry_run="exact")
+    with pytest.raises(kata.KataError, match=MIXED):
+        kata.edit_connection(ch, "other", link)
+    plain = kata.Character().with_part(BASE, kata.Part(TRIANGLE, [[0, 1, 2]], point_ids=[10, 11, 12]))
+    plain = plain.with_part(BAND, kata.Part(TRIANGLE + np.array([0, 0, 0.003]), [[0, 1, 2]], point_ids=[30, 31, 32]))
+    linked = kata.edit_connection(plain.with_part("other", other), "other", link).value
+    with pytest.raises(kata.KataError, match=MIXED):
+        ch.with_part("other", linked.part("other"))
