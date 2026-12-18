@@ -1,0 +1,14 @@
+{
+  "near_m": 1e-5,
+  "min_gap_m": 1e-7,
+  "stark": {
+    "threads": 4,
+    "attempts": 30,
+    "halvings": 30,
+    "timeout_s": 1800,
+    "drain_s": 5,
+    "pin_stiffness_n_m": 1e6,
+    "pin_tolerance_m": 1e-6,
+    "step_reach_m": 0.002
+  }
+}

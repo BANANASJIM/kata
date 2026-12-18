@@ -1,122 +1,181 @@
-use super::{Body, Material, Object, Scene, material, shell::normal, volume::boundary};
+use super::{
+    Body, Material, Object, material,
+    volume::{Cell, boundary},
+    weld,
+};
 use glam::{DVec3, Vec3};
 use kata_model::Mesh;
-use std::collections::BTreeMap;
+use kata_stark::Kind;
+use std::collections::{BTreeMap, BTreeSet};
 
-impl Scene {
-    pub(super) fn add(&mut self, name: &str, mesh: &Mesh, body: &Body) -> Result<(), String> {
-        let mat = Material::read(mesh)?;
-        let rigid = matches!(mat, Material::Rigid);
-        if body.guide_n_m < 0. {
-            return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
-        }
-        if rigid && body.guide_n_m > 0. {
-            return Err("guide_n_m requires a soft object".into());
-        }
-        if rigid && !body.loads_n.is_empty() {
-            return Err("loads_n requires a soft object".into());
-        }
-        let start = self.start.len();
-        self.start
-            .extend(mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()));
-        let surface = start..self.start.len();
-        if surface.is_empty() || mesh.indices.is_empty() {
-            return Err("supply a triangle surface".into());
-        }
-        let first = self.tets.len();
-        let mut scale = vec![0.; surface.len()];
-        match (mat, &body.volume) {
-            (Material::Rigid, None) => (),
-            (Material::Solid { mu_pa, kappa_pa }, Some(volume)) => {
-                let mut rest = material::rest(mesh)?;
-                for &[r, p] in &volume.interior {
-                    rest.push(DVec3::from(r));
-                    self.start.push(DVec3::from(p));
-                }
-                scale.resize(rest.len(), 0.);
-                let mut cells = volume.build(&rest, &mut scale, mu_pa.into(), kappa_pa.into())?;
-                check_surface(mesh, &cells)?;
-                for cell in &mut cells {
-                    cell.ids = cell.ids.map(|i| i + start);
-                    if cell.elastic(&self.start).determinant() <= 0. {
-                        return Err(format!(
-                            "inverted initial cell {:?}, reduce the pose step",
-                            cell.ids.map(|i| i - start)
-                        ));
-                    }
-                }
-                self.tets.extend(cells);
-            }
-            (Material::Membrane { tension_n_m, area_n_m }, None) => {
-                self.add_membrane(mesh, start, tension_n_m, area_n_m, &mut scale)?;
-            }
-            _ => return Err("supply volume exactly for solid parts".into()),
-        }
-        let end = self.start.len();
-        self.fixed.resize(end, rigid);
-        self.loads.resize(end, DVec3::ZERO);
-        self.guide.resize(end, body.guide_n_m);
-        let ids: BTreeMap<_, _> = mesh.point_keys().iter().copied().zip(surface.clone()).collect();
-        if !rigid && ids.len() != surface.len() {
-            return Err("weld seam copies to a single simulation point per point ID".into());
-        }
-        let index = |id: &u64| ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"));
-        for id in &body.fixed {
-            self.fixed[index(id)?] = true;
-        }
-        for (id, &load) in &body.loads_n {
-            self.loads[index(id)?] = DVec3::from(load);
-        }
-        for (i, k) in (start..end).zip(scale) {
-            if k <= 0. && !self.fixed[i] {
-                return Err(format!("unconnected node {}", i - start));
-            }
-            self.scale
-                .push(if self.fixed[i] { 1. } else { (k + self.guide[i]).sqrt() });
-        }
-        self.bodies.insert(
-            name.into(),
-            Object {
-                interior: surface.end..end,
-                surface,
-                cells: first..self.tets.len(),
-                mesh: mesh.clone(),
-            },
-        );
-        Ok(())
+/// The body as Kata audits it, the body as Stark solves it, and a note for the receipt.
+pub(super) fn body(
+    mesh: &Mesh,
+    body: &Body,
+    touches: bool,
+) -> Result<(Object, kata_stark::Body, Option<String>), String> {
+    let mat = Material::read(mesh)?;
+    let rigid = matches!(mat, Material::Rigid);
+    if body.guide_n_m.is_nan() || body.guide_n_m < 0. {
+        return Err(format!("guide_n_m must be nonnegative, got {}", body.guide_n_m));
     }
-
-    fn add_membrane(
-        &mut self,
-        mesh: &Mesh,
-        start: usize,
-        tension_n_m: f32,
-        area_n_m: f32,
-        scale: &mut [f64],
-    ) -> Result<(), String> {
-        let rest = material::rest(mesh)?;
-        for tri in &mesh.indices[..] {
-            let ids = tri.map(|i| i as usize);
-            let area = normal(ids, &rest).length() * 0.5;
-            let nodes = ids.map(|i| start + i);
-            if area == 0. || normal(nodes, &self.start).length() == 0. {
-                return Err(format!("degenerate membrane triangle {tri:?}"));
-            }
-            self.triangles.push((nodes, area, area_n_m.into()));
-            let [a, b, c] = ids;
-            for [i, j] in [[a, b], [b, c], [c, a]] {
-                let len = rest[i].distance(rest[j]);
-                let stiffness = f64::from(tension_n_m) * area / (3. * len * len);
-                self.springs.push(([start + i, start + j], len, stiffness));
-                scale[i] += stiffness;
-                scale[j] += stiffness;
-            }
-        }
-        Ok(())
+    if rigid && body.guide_n_m > 0. {
+        return Err("guide_n_m requires a soft object".into());
     }
+    if rigid && !body.loads_n.is_empty() {
+        return Err("loads_n requires a soft object".into());
+    }
+    if touches && (body.thickness_m.is_nan() || body.thickness_m <= 0.) {
+        return Err(format!(
+            "a body in contacts needs a positive thickness_m, got {}",
+            body.thickness_m
+        ));
+    }
+    let positions: Vec<DVec3> = mesh.positions.iter().map(|&p| Vec3::from(p).as_dvec3()).collect();
+    if positions.is_empty() || mesh.indices.is_empty() {
+        return Err("supply a triangle surface".into());
+    }
+    let surface = positions.len();
+    let mut start = positions.clone();
+    let (kind, rest, cells, moduli) = model(mesh, mat, body, positions, &mut start)?;
+    let ids: BTreeMap<_, _> = mesh.point_keys().iter().copied().zip(0..surface).collect();
+    if !rigid && ids.len() != surface {
+        return Err("weld seam copies to a single simulation point per point ID".into());
+    }
+    let index = |id: &u64| ids.get(id).copied().ok_or_else(|| format!("unknown point ID {id}"));
+    let mut fixed = vec![rigid; start.len()];
+    for id in &body.fixed {
+        fixed[index(id)?] = true;
+    }
+    let mut loads = vec![];
+    for (id, load) in &body.loads_n {
+        loads.push((u32_index(index(id)?), *load));
+    }
+    let used: BTreeSet<usize> = if cells.is_empty() {
+        mesh.indices.iter().flatten().map(|&i| i as usize).collect()
+    } else {
+        cells.iter().flat_map(|c| c.ids).collect()
+    };
+    if let Some(i) = (0..start.len()).find(|i| !fixed[*i] && !used.contains(i)) {
+        return Err(format!("unconnected node {i}"));
+    }
+    let triangles: Vec<[u32; 3]> = mesh.indices.to_vec();
+    let to_array = |x: &[DVec3]| x.iter().map(DVec3::to_array).collect::<Vec<_>>();
+    // A part with every point fixed only takes part in contact, whatever its material.
+    let mut solver_points: Vec<usize> = (0..start.len()).collect();
+    let mut solver_start = start.clone();
+    let (solver, note) = if fixed.iter().all(|f| *f) {
+        let (pinned, note, map) = pinned_body(mesh, &start[..surface], body, touches)?;
+        solver_points = map;
+        solver_start = pinned.start.iter().map(|p| DVec3::from(*p)).collect();
+        (pinned, note)
+    } else {
+        let soft = kata_stark::Body {
+            kind,
+            rest: to_array(&rest),
+            start: to_array(&start),
+            triangles,
+            surface_points: u32_index(surface),
+            thickness_m: body.thickness_m,
+            moduli,
+            tets: cells.iter().map(|c| c.ids.map(u32_index)).collect(),
+            shape: cells.iter().map(Cell::row_major).collect(),
+            volume: cells.iter().map(|c| c.volume).collect(),
+            fixed: (0..start.len()).filter(|i| fixed[*i]).map(u32_index).collect(),
+            guide_n_m: body.guide_n_m,
+            loads,
+        };
+        (soft, None)
+    };
+    let object = Object {
+        mesh: mesh.clone(),
+        surface,
+        start,
+        fixed,
+        cells,
+        solver_points,
+        solver_start,
+    };
+    Ok((object, solver, note))
 }
 
-fn check_surface(mesh: &Mesh, cells: &[super::Tet]) -> Result<(), String> {
+/// A fully fixed part as Stark sees it: seam copies merged, every point pinned.
+fn pinned_body(
+    mesh: &Mesh,
+    surface: &[DVec3],
+    body: &Body,
+    touches: bool,
+) -> Result<(kata_stark::Body, Option<String>, Vec<usize>), String> {
+    let welded = weld::seams(surface, &mesh.indices);
+    if touches && welded.faces.is_empty() {
+        return Err("no face is left for contact once coincident points are merged: every face is degenerate".into());
+    }
+    let n = u32_index(welded.points.len());
+    let merged = surface.len() - welded.points.len();
+    let note = (merged > 0).then(|| format!("{merged} seam copies merged for contact"));
+    let points: Vec<[f64; 3]> = welded.points.iter().map(DVec3::to_array).collect();
+    let pinned = kata_stark::Body {
+        kind: Kind::Pinned,
+        rest: points.clone(),
+        start: points,
+        triangles: welded.faces,
+        surface_points: n,
+        thickness_m: body.thickness_m,
+        moduli: [0., 0.],
+        tets: vec![],
+        shape: vec![],
+        volume: vec![],
+        fixed: (0..n).collect(),
+        guide_n_m: 0.,
+        loads: vec![],
+    };
+    Ok((pinned, note, welded.renumber.iter().map(|&i| i as usize).collect()))
+}
+
+type Model = (Kind, Vec<DVec3>, Vec<Cell>, [f64; 2]);
+
+/// The solver's kind, rest positions, cells and moduli; solids append their interior nodes to `start`.
+fn model(
+    mesh: &Mesh,
+    mat: Material,
+    body: &Body,
+    positions: Vec<DVec3>,
+    start: &mut Vec<DVec3>,
+) -> Result<Model, String> {
+    Ok(match (mat, &body.volume) {
+        (Material::Rigid, None) => (Kind::Pinned, positions, vec![], [0., 0.]),
+        (Material::Solid { mu_pa, kappa_pa }, Some(volume)) => {
+            let mut rest = material::rest(mesh)?;
+            for &[r, p] in &volume.interior {
+                rest.push(DVec3::from(r));
+                start.push(DVec3::from(p));
+            }
+            let cells = volume.build(&rest)?;
+            check_surface(mesh, &cells)?;
+            (Kind::Solid, rest, cells, [mu_pa.into(), kappa_pa.into()])
+        }
+        (Material::Membrane { tension_n_m, area_n_m }, None) => {
+            let rest = material::rest(mesh)?;
+            for tri in &mesh.indices[..] {
+                let area = |x: &[DVec3]| {
+                    let [a, b, c] = tri.map(|i| x[i as usize]);
+                    (b - a).cross(c - a).length()
+                };
+                if area(&rest) == 0. || area(start) == 0. {
+                    return Err(format!("degenerate membrane triangle {tri:?}"));
+                }
+            }
+            (Kind::Membrane, rest, vec![], [tension_n_m.into(), area_n_m.into()])
+        }
+        _ => return Err("supply volume exactly for solid parts".into()),
+    })
+}
+
+fn u32_index(i: usize) -> u32 {
+    u32::try_from(i).expect("point counts fit in u32")
+}
+
+fn check_surface(mesh: &Mesh, cells: &[Cell]) -> Result<(), String> {
     let mut faces = boundary(cells.iter().map(|c| c.ids))?;
     let mut supplied: Vec<_> = mesh.indices.iter().map(|f| f.map(|i| i as usize)).collect();
     for tris in [&mut faces, &mut supplied] {

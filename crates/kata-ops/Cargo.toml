@@ -18,6 +18,7 @@ kata-hair.workspace = true
 kata-garment.workspace = true
 kata-face.workspace = true
 kata-anatomy.workspace = true
+kata-stark.workspace = true
 glam.workspace = true
 kata-kernel.workspace = true
 kata-connections.workspace = true

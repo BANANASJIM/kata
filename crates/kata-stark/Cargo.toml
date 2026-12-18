@@ -1,0 +1,23 @@
+[package]
+name = "kata-stark"
+description = "Kata L1: the Stark soft-body solver, run as a separate process"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+build = "build.rs"
+
+[dependencies]
+rustix = { version = "1.1", features = ["process", "std"] }
+serde.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+cmake = "0.1"
+
+[lints]
+workspace = true

@@ -159,6 +159,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -716,7 +725,8 @@ dependencies = [
  "kata-kernel",
  "kata-lib",
  "kata-model",
- "lbfgs",
+ "kata-stark",
+ "rstar",
  "serde",
  "serde_json",
  "thiserror",
@@ -827,6 +837,7 @@ dependencies = [
  "kata-model",
  "meshopt",
  "parry3d",
+ "parry3d-f64",
  "pollster",
  "rayon",
  "robust",
@@ -870,6 +881,7 @@ dependencies = [
  "kata-lib",
  "kata-model",
  "kata-rig",
+ "kata-stark",
  "kata-view",
  "serde",
  "serde_json",
@@ -917,6 +929,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kata-stark"
+version = "0.1.0"
+dependencies = [
+ "cmake",
+ "rustix",
+ "serde",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "kata-view"
 version = "0.1.0"
 dependencies = [
@@ -942,15 +965,6 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
-name = "lbfgs"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fc0f9b082f5ec7327d5092d6617680d0edc657fc7630ec69de3798b7a23b96b"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "libc"
@@ -1361,6 +1375,33 @@ dependencies = [
  "smallvec",
  "spade",
  "static_assertions",
+ "thiserror",
+]
+
+[[package]]
+name = "parry3d-f64"
+version = "0.31.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffb9e04261f1783d8f66f36767b2b73132a63c9b30b12a5ed47e1faa240f7591"
+dependencies = [
+ "approx",
+ "arrayvec",
+ "bitflags",
+ "downcast-rs",
+ "either",
+ "ena",
+ "foldhash",
+ "glamx",
+ "hashbrown 0.17.1",
+ "log",
+ "num-derive",
+ "num-traits",
+ "ordered-float",
+ "rstar",
+ "simba 0.10.2",
+ "slab",
+ "smallvec",
+ "spade",
  "thiserror",
 ]
 

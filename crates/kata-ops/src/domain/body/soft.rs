@@ -4,7 +4,7 @@ use crate::{
     Args, Error, Out, Receipt, input, parse, part,
     recipe::{append, edit::checkpoint},
 };
-use kata_anatomy::objects::{Material, Settings};
+use kata_anatomy::objects::{self, Material, Settings};
 use kata_model::{EDIT_TY, JSON_TY, OpSpec, Ty};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -25,8 +25,8 @@ pub const MATERIAL: OpSpec = op(
         PATH,
         param(
             "material",
-            "{kind: solid, mu_pa, kappa_pa} or {kind: membrane, tension_n_m, area_n_m}, \
-             positive moduli, or {kind: rigid}.",
+            "{kind: solid, mu_pa, kappa_pa} (shear and bulk moduli) or {kind: membrane, tension_n_m, area_n_m} \
+             (in-plane shear and area moduli), positive, or {kind: rigid}.",
         )
         .of(Ty::Object("SoftMaterial")),
         param(
@@ -66,19 +66,24 @@ pub fn run_material(args: &Args<'_>) -> Result<Out, Error> {
 
 pub const SOLVE: OpSpec = op(
     "soft_solve",
-    "Balance independent posed parts with frictionless sliding contact. Uses stored rest coordinates \
-     and material. Reads stored positions, not live pose overrides. Pure query. Returns bodies with positions_m, interior_m, fixed_ids and attachment_ids, progress including force \
-     residual and contact gaps, and geometry crossing pairs. Penalty contact can leave penetration.",
+    "Balance independent posed parts in quasi-static equilibrium with Stark: Newton's method and frictionless \
+     contact; steps that could carry a listed pair through each other are cut back. Uses stored rest coordinates and material and starts from stored \
+     positions, not live pose overrides; the start must have no crossings or touching in listed pairs. Pure query. Returns \
+     bodies with positions_m, interior_m, volume_ratio, peak_m, fixed_ids and attachment_ids; progress with \
+     converged (residual within tolerance_n at the returned positions), residual_n, newton_steps, retries, seconds \
+     and fixed_drift_m; geometry with crossing pairs, \
+     inverted_cells and distances between paired parts; solver with the Stark commit; warnings. Stark compiles its \
+     energies with a C++ compiler on first use.",
     &[
         CHARACTER,
         param(
             "settings",
             "{bodies: {path: {optional attachments: true pins active attachment points at their posed coordinates, fixed: extra point IDs, guide_n_m: spring to posed points, loads_n: \
-             point ID to force XYZ, volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
+             point ID to force XYZ, thickness_m: contact cushion (a pair's is the sum; force can press below it, see distances), required in contacts, \
+             volume for solids: {cells: positive node quadruples, fiber: XYZ or per cell, \
              stretch: active length ratio, optional interior: [[rest XYZ,current XYZ],...] after surface rows}}}, \
-             contacts: [{points, surface: selected paths, inside: bool, gap_m, stiffness_n_m}], iterations, \
-             history, armijo, tolerance_n, barrier}. Unmarked parts stay rigid. Open surfaces use winding, \
-             negative side inside. Sample both directions for separate solids.",
+             contacts: [[path, path], ...] pairs that collide, a part paired with itself for self contact, iterations: Newton limit, \
+             tolerance_n: largest point force at convergence}. Unmarked parts stay rigid.",
         )
         .of(Ty::Object("SoftSolve"))
         .unit("m, N"),
@@ -86,7 +91,27 @@ pub const SOLVE: OpSpec = op(
     &[],
 )
 .returns(JSON_TY)
-.errors(&["invalid_input", "unknown_part"]);
+.errors(&["invalid_input", "unknown_part", "solver_unavailable", "solver_failed"]);
+
+fn solver_error(error: &objects::Error) -> Error {
+    let (code, suggestion) = match error {
+        objects::Error::Input(message) => return input(message),
+        objects::Error::Solver(kata_stark::Error::Unavailable(_)) => (
+            "solver_unavailable",
+            "rebuild Kata with pixi run develop, or set KATA_STARK and CXX",
+        ),
+        objects::Error::Solver(kata_stark::Error::Failed(_)) => (
+            "solver_failed",
+            "read the last output in the message; pose in smaller steps or check the start",
+        ),
+    };
+    Error::Problem(Box::new(crate::Problem {
+        code,
+        message: error.to_string(),
+        suggestion: Some(suggestion.into()),
+        ..crate::Problem::default()
+    }))
+}
 
 pub fn run_solve(args: &Args<'_>) -> Result<Out, Error> {
     let tree = args.character("character")?;
@@ -112,7 +137,7 @@ pub fn run_solve(args: &Args<'_>) -> Result<Out, Error> {
         .keys()
         .map(|path| Ok((path.clone(), part(tree, path)?)))
         .collect::<Result<BTreeMap<_, _>, Error>>()?;
-    let mut result = settings.solve(&meshes).map_err(input)?;
+    let mut result = settings.solve(&meshes).map_err(|e| solver_error(&e))?;
     for (name, body) in settings.bodies {
         let output = &mut result["bodies"][&name];
         output["attachment_ids"] = json!(pins.remove(&name).unwrap_or_default());

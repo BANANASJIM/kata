@@ -1,3 +1,4 @@
+pub mod distance;
 mod fbx;
 pub mod gltf;
 pub mod import;
