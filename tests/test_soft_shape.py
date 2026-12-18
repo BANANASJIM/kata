@@ -68,6 +68,8 @@ def test_keep_solves_the_named_number_for_the_volume_and_again_on_revision(tmp_p
     c = soft()
     keep = {"volume_m3": 0.5, "by": "/profile/depth_scale", "range": [0.3, 1.0]}
     asked = PROFILE | {"width_scale": 1.6, "depth_scale": 1.0}
+    unchanged = kata.muscle_profile(c, "muscle", PROFILE | {"depth_scale": 1.0}, keep=keep)
+    assert unchanged.receipt["profile"]["keep"]["reached"]
     held = kata.muscle_profile(c, "muscle", asked, keep=keep)
     step = kata.recipe(held, "muscle")["steps"][-1]
     note = held.receipt["replay"]["notes"][f"muscle:{step['step']}"]["keep"]
@@ -184,4 +186,10 @@ def test_posing_keeps_rest_and_a_later_shape_edit_reports_the_turn() -> None:
     selection = {"at": {"point": [0.25, 1.0, 0.25]}, "extent": 0.6}
     pushed = kata.sculpt(posed.value, "muscle", "bulge", {"inflate": 0.05}, selection)
     assert pushed.receipt["rest_turned_from_pose"]
+    lift = np.tile([0, 0.01, 0], (12, 1))
+    moved = kata.deform(posed.value, displacements={"muscle": lift})
+    step = kata.recipe(moved, "muscle")["steps"][-1]["step"]
+    again = kata.revise(moved, "muscle", step, {"displacements": {"muscle": (lift * 2).tolist()}})
+    assert again.receipt["rest_turned_from_pose"]
+    assert again.receipt["replay"]["notes"][f"muscle:{step}"]["rest_turned_from_pose"]
     assert not np.array_equal(rest(pushed.value), rest(c))

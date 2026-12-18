@@ -214,5 +214,9 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
         "folds": result.receipt.extras["folds"],
         "transport": result.receipt.extras.get("transport"),
     }));
+    // The write turned the rest shape back already, so the replay loop cannot see it.
+    if result.receipt.extras.contains_key("rest_turned_from_pose") {
+        ran.notes["rest_turned_from_pose"] = json!(true);
+    }
     Ok(ran)
 }

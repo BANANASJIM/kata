@@ -132,8 +132,10 @@ pub fn solve(
             ran,
         })
     };
+    // Positions are single precision, so stop at that resolution.
+    let tolerance = f64::from(f32::EPSILON) * keep.volume_m3.abs();
     let (mut a, mut b) = (trial(low)?, trial(high)?);
-    if a.error != 0. && b.error != 0. && a.error.signum() == b.error.signum() {
+    if a.error.abs() > tolerance && b.error.abs() > tolerance && a.error.signum() == b.error.signum() {
         return Err(input(format!(
             "keep: volume {} m^3 at {}={low} and {} m^3 at {high}. Choose a range that brackets {} m^3",
             a.error + keep.volume_m3,
@@ -143,8 +145,6 @@ pub fn solve(
         )));
     }
     // Illinois false position on weighted residuals; the real errors decide the answer.
-    // Positions are single precision, so stop at that resolution.
-    let tolerance = f64::from(f32::EPSILON) * keep.volume_m3.abs();
     let (mut fa, mut fb) = (a.error, b.error);
     let mut last = 0;
     while a.error.abs() > tolerance && b.error.abs() > tolerance {

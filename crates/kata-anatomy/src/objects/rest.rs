@@ -5,7 +5,7 @@ use kata_kernel::field::polar_rotation;
 use kata_lib::mesh::position_remap;
 use kata_model::{Attribute, Level, Mesh};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The stored rest coordinates, flattened, when they match the part's points.
 #[must_use]
@@ -68,10 +68,24 @@ fn points(rows: &[f32]) -> Vec<DVec3> {
 }
 
 // Rotation of each material point's ring of edges from the rest shape to the pose. Rows split at a
-// seam share one rotation, so the two sides of the seam move alike.
+// seam share one rotation, so the two sides of the seam move alike. Copies of one material point agree
+// in both coordinate sets and in their stable ID; distinct points that only touch keep their own.
 fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
     let posed: Vec<_> = mesh.positions.iter().map(|p| Vec3::from(*p).as_dvec3()).collect();
-    let twins = position_remap(&mesh.positions);
+    let mut first = HashMap::new();
+    let twins: Vec<u32> = (0..posed.len())
+        .map(|row| {
+            let id = mesh.point_ids.as_ref().map(|ids| ids[row]);
+            let key = (
+                mesh.positions[row].map(f32::to_bits),
+                rest[row].to_array().map(f64::to_bits),
+                id,
+            );
+            *first
+                .entry(key)
+                .or_insert_with(|| u32::try_from(row).expect("rows fit u32"))
+        })
+        .collect();
     let mut sums = vec![DMat3::ZERO; posed.len()];
     for face in mesh.indices.iter() {
         for k in 0..3 {
@@ -160,19 +174,26 @@ fn volume(rows: &[[f32; 3]], points: &[DVec3], faces: &[[u32; 3]]) -> Result<f64
     if edges.values().any(|&(ahead, back)| ahead != 1 || back != 1) {
         return Err("not a closed surface with consistently oriented triangles: every edge needs one face each way");
     }
-    let mut shell: Vec<u32> = (0..u32::try_from(rows.len()).expect("rows fit u32")).collect();
-    for f in &welded {
-        for &v in &f[1..] {
-            let (a, b) = (root(&mut shell, f[0]), root(&mut shell, v));
-            shell[a as usize] = b;
+    // Shells are faces joined across edges. Shells that only touch at a point stay apart.
+    let mut shell: Vec<u32> = (0..u32::try_from(welded.len()).expect("faces fit u32")).collect();
+    let mut owner = BTreeMap::<[u32; 2], u32>::new();
+    for (face, f) in (0_u32..).zip(&welded) {
+        for k in 0..3 {
+            let (a, b) = (f[k], f[(k + 1) % 3]);
+            if let Some(&other) = owner.get(&[b, a]) {
+                let (x, y) = (root(&mut shell, face), root(&mut shell, other));
+                shell[x as usize] = y;
+            } else {
+                owner.insert([a, b], face);
+            }
         }
     }
     let corners = f64::from(u32::try_from(3 * welded.len()).expect("faces fit u32"));
     let center = welded.iter().flatten().map(|&v| points[v as usize]).sum::<DVec3>() / corners;
     let mut shells = BTreeMap::<u32, f64>::new();
-    for (face, f) in faces.iter().zip(&welded) {
+    for (index, face) in (0_u32..).zip(faces) {
         let [a, b, c] = face.map(|i| points[i as usize] - center);
-        *shells.entry(root(&mut shell, f[0])).or_default() += a.dot(b.cross(c)) / 6.;
+        *shells.entry(root(&mut shell, index)).or_default() += a.dot(b.cross(c)) / 6.;
     }
     if shells.values().any(|&v| v <= 0.) {
         return Err("a shell faces inward or encloses nothing: flip its triangles");
@@ -289,5 +310,58 @@ mod tests {
         assert!(reshape_rest(&posed, &mut edited));
         let rows = rest_rows(&edited).expect("rest");
         assert_eq!(rows[9..12], rows[12..15]);
+    }
+
+    fn pair(gap: f32, inner_outward: bool) -> Mesh {
+        let big = tetra();
+        let small: Vec<[f32; 3]> = big
+            .positions
+            .iter()
+            .map(|p| (Vec3::from(*p) * -0.5 - Vec3::X * gap).to_array())
+            .collect();
+        let mut positions = big.positions.to_vec();
+        positions.extend(small);
+        let mut indices = big.indices.to_vec();
+        indices.extend(big.indices.iter().map(|f| {
+            let g = f.map(|v| v + 4);
+            // The point reflection turns the copied faces inward unless their order flips.
+            if inner_outward { [g[0], g[2], g[1]] } else { g }
+        }));
+        let rows = positions.as_flattened().to_vec();
+        let mut mesh = Mesh {
+            positions: positions.into(),
+            indices: indices.into(),
+            ..Mesh::default()
+        };
+        mesh.attributes.insert(REST.into(), Attribute::floats(3, rows));
+        mesh
+    }
+
+    #[test]
+    fn shells_touching_at_a_point_are_measured_apart() {
+        for gap in [1e-3, 0.] {
+            assert_eq!(measure(&pair(gap, false)).volume_m3, None);
+            let both = measure(&pair(gap, true)).volume_m3.expect("two outward shells");
+            assert!((both - 1.125 / 6.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn distinct_points_that_touch_in_the_pose_turn_apart() {
+        let quarter = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let rest = pair(1., true);
+        let posed = moved(&rest, |p| if p.x < -0.5 { quarter * (p + Vec3::X) } else { p });
+        let mut edited = moved(&posed, |p| p + Vec3::Y * 0.1);
+        assert!(reshape_rest(&posed, &mut edited));
+        let rows = rest_rows(&edited).expect("rest").as_chunks::<3>().0.to_vec();
+        for (row, (now, was)) in rows
+            .iter()
+            .zip(rest_rows(&rest).expect("rest").as_chunks::<3>().0)
+            .enumerate()
+        {
+            let shift = Vec3::from(*now) - Vec3::from(*was);
+            let expected = if row < 4 { Vec3::Y * 0.1 } else { Vec3::X * 0.1 };
+            assert!(shift.abs_diff_eq(expected, 1e-5), "row {row}: {shift}");
+        }
     }
 }
