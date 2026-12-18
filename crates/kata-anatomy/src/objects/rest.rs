@@ -17,21 +17,32 @@ pub fn rest_rows(mesh: &Mesh) -> Option<&[f32]> {
         .filter(|v| v.len() == 3 * mesh.positions.len())
 }
 
-/// Move the rest shape by the edit from `before` to `after`, once. Returns whether it turned back from a pose.
+/// A rest shape that moved by displacements turned back from a pose.
+#[derive(Debug, Default)]
+pub struct Turned {
+    /// Rows that coincide with others in both coordinate sets where only point IDs could tell whether
+    /// they are one material point. They turned on their own.
+    pub unsure: Vec<u32>,
+}
+
+/// Move the rest shape by the edit from `before` to `after`, once. Says when it turned back from a pose.
 ///
 /// A part at rest takes the new surface. On a posed part each displacement turns back through its
 /// point's pose rotation. A rest shape the edit already set is left alone.
-pub fn reshape_rest(before: &Mesh, after: &mut Mesh) -> bool {
+pub fn reshape_rest(before: &Mesh, after: &mut Mesh) -> Option<Turned> {
     let (Some(old), Some(new)) = (rest_rows(before), rest_rows(after)) else {
-        return false;
+        return None;
     };
     if new != old || before.positions.len() != after.positions.len() || before.positions == after.positions {
-        return false;
+        return None;
     }
-    let turned = before.positions.as_flattened() != old;
-    let values = if turned {
+    let mut turned = None;
+    let values = if before.positions.as_flattened() == old {
+        after.positions.as_flattened().to_vec()
+    } else {
         let rest = points(old);
-        let turns = rotations(before, &rest);
+        let (turns, unsure) = rotations(before, &rest);
+        turned = Some(Turned { unsure });
         rest.iter()
             .zip(&turns)
             .zip(before.positions.iter().zip(after.positions.iter()))
@@ -40,8 +51,6 @@ pub fn reshape_rest(before: &Mesh, after: &mut Mesh) -> bool {
                 (r + turn.transpose() * d).as_vec3().to_array()
             })
             .collect()
-    } else {
-        after.positions.as_flattened().to_vec()
     };
     after.attributes.insert(REST.into(), Attribute::floats(3, values));
     turned
@@ -69,9 +78,9 @@ fn points(rows: &[f32]) -> Vec<DVec3> {
 
 // Rotation of each material point's ring of edges from the rest shape to the pose. Rows that are copies
 // of one material point, as at a seam, turn alike; separate pieces that touch keep their own turns.
-fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
+fn rotations(mesh: &Mesh, rest: &[DVec3]) -> (Vec<DMat3>, Vec<u32>) {
     let posed: Vec<_> = mesh.positions.iter().map(|p| Vec3::from(*p).as_dvec3()).collect();
-    let twins = material_points(mesh, rest);
+    let (twins, unsure) = material_points(mesh, rest);
     let mut sums = vec![DMat3::ZERO; posed.len()];
     for face in mesh.indices.iter() {
         for k in 0..3 {
@@ -82,7 +91,7 @@ fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
             sums[twins[to] as usize] += pair;
         }
     }
-    twins
+    let turns = twins
         .iter()
         .map(|&t| {
             let m = sums[t as usize];
@@ -92,29 +101,33 @@ fn rotations(mesh: &Mesh, rest: &[DVec3]) -> Vec<DMat3> {
                 polar_rotation(m)
             }
         })
-        .collect()
+        .collect();
+    (turns, unsure)
 }
 
-// One representative row per material point. Stable point IDs name the points when the part has them.
-// Without them, rows welded at one position in both coordinate sets are one point only within a single
-// fan of faces joined across edges that exactly two faces share. Points of separate pieces touching at a
-// point, along an edge or over a face sit in different fans and stay apart.
-fn material_points(mesh: &Mesh, rest: &[DVec3]) -> Vec<u32> {
+// One representative row per material point, and the rows left unsure. Stable point IDs name the points
+// when the part has them. Without them, positions only nominate: rows welded at one position in both
+// coordinate sets are one point only within a single fan of faces joined across edges that exactly two
+// faces share. Pieces touching at a point, along an edge or over a face sit in different fans and stay
+// apart, but a seam on such a contact looks the same, so those rows are reported.
+fn material_points(mesh: &Mesh, rest: &[DVec3]) -> (Vec<u32>, Vec<u32>) {
     let rows = u32::try_from(rest.len()).expect("rows fit u32");
     if let Some(ids) = &mesh.point_ids {
         let mut first = HashMap::new();
-        return (0..rows)
+        let points = (0..rows)
             .zip(ids.iter())
             .map(|(row, &id)| *first.entry(id).or_insert(row))
             .collect();
+        return (points, Vec::new());
     }
     let mut first = HashMap::new();
     let welded: Vec<u32> = (0..rows)
         .map(|row| {
             let r = row as usize;
             let key = (
-                mesh.positions[r].map(f32::to_bits),
-                rest[r].to_array().map(f64::to_bits),
+                // Adding zero turns -0 into 0, so equal coordinates weld whatever their sign bit.
+                mesh.positions[r].map(|c| (c + 0.).to_bits()),
+                rest[r].to_array().map(|c| (c + 0.).to_bits()),
             );
             *first.entry(key).or_insert(row)
         })
@@ -139,7 +152,16 @@ fn material_points(mesh: &Mesh, rest: &[DVec3]) -> Vec<u32> {
             }
         }
     }
-    (0..rows).map(|row| root(&mut points, row)).collect()
+    let points: Vec<u32> = (0..rows).map(|row| root(&mut points, row)).collect();
+    let mut point_of = HashMap::<u32, u32>::new();
+    let mut split = std::collections::BTreeSet::new();
+    for (&weld, &point) in welded.iter().zip(&points) {
+        if *point_of.entry(weld).or_insert(point) != point {
+            split.insert(weld);
+        }
+    }
+    let unsure = (0..rows).filter(|&r| split.contains(&welded[r as usize])).collect();
+    (points, unsure)
 }
 
 /// Size of the shape a solve starts from: the rest shape of a soft part, else its positions.
@@ -271,11 +293,11 @@ mod tests {
         let before = tetra();
         assert!((measure(&before).volume_m3.expect("closed") - 1. / 6.).abs() < 1e-9);
         let mut after = moved(&before, |p| p * 2.);
-        assert!(!reshape_rest(&before, &mut after));
+        assert!(reshape_rest(&before, &mut after).is_none());
         assert_eq!(rest_rows(&after), Some(after.positions.as_flattened()));
         assert!((measure(&after).volume_m3.expect("closed") - 8. / 6.).abs() < 1e-6);
         let again = after.clone();
-        reshape_rest(&before, &mut after);
+        assert!(reshape_rest(&before, &mut after).is_none());
         assert_eq!(rest_rows(&after), rest_rows(&again));
     }
 
@@ -284,7 +306,7 @@ mod tests {
         let quarter = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let posed = moved(&tetra(), |p| quarter * p);
         let mut edited = moved(&posed, |p| p + Vec3::Y * 0.1);
-        assert!(reshape_rest(&posed, &mut edited));
+        assert!(reshape_rest(&posed, &mut edited).is_some());
         for (r, c) in rest_rows(&edited)
             .expect("rest")
             .as_chunks::<3>()
@@ -342,7 +364,7 @@ mod tests {
             split.point_ids = ids.then(|| [1, 2, 3, 4, 4].into());
             let posed = moved(&split, |p| Vec3::new(0.3f32.mul_add(p.z, p.x), p.y, p.z));
             let mut edited = moved(&posed, |p| p + Vec3::X * 0.02);
-            assert!(reshape_rest(&posed, &mut edited));
+            assert!(reshape_rest(&posed, &mut edited).is_some());
             let rows = rest_rows(&edited).expect("rest");
             assert_eq!(rows[9..12], rows[12..15], "ids={ids}");
         }
@@ -446,11 +468,12 @@ mod tests {
                 let posed = touching(contact, ids);
                 let edit = |m: &Mesh| moved(m, |p| p + Vec3::Y * 0.1);
                 let mut whole = edit(&posed);
-                assert!(reshape_rest(&posed, &mut whole));
+                let turned = reshape_rest(&posed, &mut whole).expect("turned");
+                assert_eq!(turned.unsure.is_empty(), ids, "{contact} ids={ids}");
                 for second in [false, true] {
                     let alone = piece(&posed, second);
                     let mut apart = edit(&alone);
-                    reshape_rest(&alone, &mut apart);
+                    let _ = reshape_rest(&alone, &mut apart);
                     let got = piece(&whole, second);
                     for (a, b) in rest_rows(&got)
                         .expect("rest")

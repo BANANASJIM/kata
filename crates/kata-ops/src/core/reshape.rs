@@ -246,7 +246,7 @@ fn apply(
         .with("unreachable", info.unreachable)
         .with("joint_skin_mismatch", info.joint_skin_mismatch)
         .with("hints", hints);
-    crate::core::rest::turned(&mut receipt, turned);
+    crate::core::rest::written(&mut receipt, &turned);
     if let Some(transport) = transport {
         receipt = receipt.with("transport", transport);
     }

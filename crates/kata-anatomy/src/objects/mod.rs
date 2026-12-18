@@ -10,7 +10,7 @@ mod volume;
 use glam::DVec3;
 use kata_model::Mesh;
 pub use material::Material;
-pub use rest::{Measures, hold_rest, measure, reshape_rest, rest_rows};
+pub use rest::{Measures, Turned, hold_rest, measure, reshape_rest, rest_rows};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, ops::Range};

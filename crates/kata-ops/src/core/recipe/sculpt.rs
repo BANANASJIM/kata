@@ -188,8 +188,8 @@ pub fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Err
     let mut mesh = work.parts.remove(path).expect("existing part");
     // Finish the rows here, rest shape and frozen points included, so the undo rows match what is written.
     let mut notes = json!({"transport": transport});
-    if kata_anatomy::objects::reshape_rest(original, &mut mesh) {
-        notes["rest_turned_from_pose"] = json!(true);
+    if let Some(turned) = kata_anatomy::objects::reshape_rest(original, &mut mesh) {
+        crate::core::rest::note(&mut notes, &turned);
     }
     if let Some(output) = step.output.as_ref().filter(|_| !step.freeze.is_off()) {
         notes["frozen"] = super::replay::generator_hold(&mut mesh, output, step)?;
@@ -289,8 +289,10 @@ fn replay(tree: &mut PartTree, stacks: &Stacks, reshaped: bool, outer: &mut Repl
                 if !notes["transport"].is_null() {
                     transport[path.as_str()] = notes["transport"].clone();
                 }
-                if notes.get("rest_turned_from_pose").is_some() {
-                    outer.notes.entry(name.clone()).or_insert_with(|| json!({}))["rest_turned_from_pose"] = json!(true);
+                for key in ["rest_turned_from_pose", "rest_unsure_rows"] {
+                    if let Some(value) = notes.get(key) {
+                        outer.notes.entry(name.clone()).or_insert_with(|| json!({}))[key] = value.clone();
+                    }
                 }
             }
         }

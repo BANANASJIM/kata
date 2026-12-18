@@ -403,9 +403,9 @@ impl Replayed {
     }
 
     /// Notes how a step's output was completed, and warns when a keep request missed its volume.
-    fn completed(&mut self, name: &str, (turned, seam): (bool, Option<Value>)) {
-        if turned {
-            self.notes.entry(name.to_owned()).or_insert_with(|| json!({}))["rest_turned_from_pose"] = json!(true);
+    fn completed(&mut self, name: &str, (turned, seam): (Option<kata_anatomy::objects::Turned>, Option<Value>)) {
+        if let Some(turned) = turned {
+            crate::core::rest::note(self.notes.entry(name.to_owned()).or_insert_with(|| json!({})), &turned);
         }
         if let Some(seam) = seam {
             self.notes.entry(name.to_owned()).or_insert_with(|| json!({}))["frozen"] = seam;
@@ -442,11 +442,7 @@ impl Replayed {
 
     pub fn annotate(&self, receipt: &mut crate::Receipt) {
         receipt.extras.entry("requests").or_insert_with(|| json!([]));
-        let turned = self
-            .notes
-            .iter()
-            .filter(|(_, n)| n.get("rest_turned_from_pose").is_some());
-        crate::core::rest::turned(receipt, turned.map(|(name, _)| name.clone()));
+        crate::core::rest::turned(receipt, self.notes.iter().map(|(name, n)| (name.clone(), n)));
         receipt.warnings.extend_from_slice(&self.warnings);
         receipt.losses.extend_from_slice(&self.losses);
         receipt.scope.rebuilt.clone_from(&self.rebuilt);
@@ -664,8 +660,15 @@ fn at_step(name: &str, mut error: Error) -> Error {
 /// Completes a step's output as every replay does: a shape step moves the rest shape, and frozen points
 /// go back to the kept output in both coordinate sets. Returns whether the rest shape turned back from
 /// a pose, and the freeze seam.
-fn complete(state: &Mesh, mesh: &mut Mesh, step: &Step, replay: &Replay) -> Result<(bool, Option<Value>), Error> {
-    let turned = replay.rest == Rest::Moves && kata_anatomy::objects::reshape_rest(state, mesh);
+fn complete(
+    state: &Mesh,
+    mesh: &mut Mesh,
+    step: &Step,
+    replay: &Replay,
+) -> Result<(Option<kata_anatomy::objects::Turned>, Option<Value>), Error> {
+    let turned = (replay.rest == Rest::Moves)
+        .then(|| kata_anatomy::objects::reshape_rest(state, mesh))
+        .flatten();
     let seam = step
         .output
         .as_ref()

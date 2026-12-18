@@ -218,5 +218,13 @@ fn run(tree: &PartTree, path: &SemanticPath, step: &Step) -> Result<Ran, Error> 
     if result.receipt.extras.contains_key("rest_turned_from_pose") {
         ran.notes["rest_turned_from_pose"] = json!(true);
     }
+    if let Some(rows) = result
+        .receipt
+        .extras
+        .get("rest_unsure_rows")
+        .and_then(|r| r.get(path.as_str()))
+    {
+        ran.notes["rest_unsure_rows"] = rows.clone();
+    }
     Ok(ran)
 }

@@ -193,3 +193,21 @@ def test_posing_keeps_rest_and_a_later_shape_edit_reports_the_turn() -> None:
     assert again.receipt["rest_turned_from_pose"]
     assert again.receipt["replay"]["notes"][f"muscle:{step}"]["rest_turned_from_pose"]
     assert not np.array_equal(rest(pushed.value), rest(c))
+
+
+@pytest.mark.parametrize("ids", ["given", "derived"])
+def test_touching_pieces_without_point_ids_are_named(ids: str) -> None:
+    corners = np.vstack([np.zeros(3), 0.05 * np.eye(3)]) + 0.1
+    below = corners * [1, 1, -1] + [0, 0, 0.2]
+    rows = np.vstack([corners, below])
+    tri = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
+    faces = np.vstack([tri, tri[:, ::-1] + 4])
+    part = kata.Part(rows, faces, point_ids=list(range(11, 19)) if ids == "given" else None)
+    c = kata.soft_body(kata.Character().with_part("muscle", part), "muscle", BULK)
+    posed = rows.copy()
+    posed[4:, 0] += 0.5 * (posed[4:, 2] - 0.1)
+    q = c.value.with_part("muscle", c.part("muscle").replace(positions=posed))
+    moved = kata.deform(q, displacements={"muscle": np.tile([0.01, 0, 0], (8, 1))})
+    assert moved.receipt["rest_turned_from_pose"] == ["muscle"]
+    named = [w for w in moved.receipt["warnings"] if "Give point_ids to make this unambiguous" in w]
+    assert bool(named) == (ids == "derived")

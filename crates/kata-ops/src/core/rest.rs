@@ -1,5 +1,5 @@
 //! A shape step moves a soft part's rest shape with it, reports the rest measures and can hold its volume.
-use kata_anatomy::objects::{measure, reshape_rest, rest_rows};
+use kata_anatomy::objects::{Turned, measure, reshape_rest, rest_rows};
 use kata_model::{Mesh, PartTree, SemanticPath, Step, Ty};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -32,28 +32,73 @@ struct Keep {
 
 /// Every part a shape edit wrote, except layers bound to a driver, which follow it. Returns the parts
 /// whose edit turned back from a pose.
-pub fn carry_tree(before: &PartTree, after: &mut PartTree) -> Vec<String> {
+pub fn carry_tree(before: &PartTree, after: &mut PartTree) -> Vec<(String, Turned)> {
     let mut turned = Vec::new();
     for (path, mesh) in &mut after.parts {
         if crate::recipe::layer::active(mesh).is_none()
             && let Some(old) = before.parts.get(path)
-            && reshape_rest(old, mesh)
+            && let Some(turn) = reshape_rest(old, mesh)
         {
-            turned.push(path.to_string());
+            turned.push((path.to_string(), turn));
         }
     }
     turned
 }
 
-/// List where a rest shape turned back from a pose, by part or step, under `rest_turned_from_pose`.
-pub fn turned(receipt: &mut crate::Receipt, names: impl IntoIterator<Item = String>) {
-    let mut names = names.into_iter().map(Value::String).peekable();
-    if names.peek().is_some() {
+/// Notes that the rest shape turned back from a pose, and the rows that turned on their own though they
+/// coincide with others.
+pub fn note(notes: &mut Value, turned: &Turned) {
+    notes["rest_turned_from_pose"] = json!(true);
+    if !turned.unsure.is_empty() {
+        notes["rest_unsure_rows"] = json!(turned.unsure);
+    }
+}
+
+/// Report the parts a direct write turned back from a pose, with any unsure rows by part.
+pub fn written(receipt: &mut crate::Receipt, turned: &[(String, Turned)]) {
+    let notes: Vec<(String, Value)> = turned
+        .iter()
+        .map(|(path, turn)| {
+            let mut notes = json!({});
+            note(&mut notes, turn);
+            (path.clone(), notes)
+        })
+        .collect();
+    self::turned(receipt, notes.iter().map(|(path, n)| (path.clone(), n)));
+    let unsure: Map<String, Value> = notes
+        .into_iter()
+        .filter_map(|(path, n)| Some((path, n.get("rest_unsure_rows")?.clone())))
+        .collect();
+    if !unsure.is_empty() {
+        receipt.extras.insert("rest_unsure_rows".into(), Value::Object(unsure));
+    }
+}
+
+/// The warning for rows that only point IDs could join or keep apart.
+#[must_use]
+pub fn unsure(name: &str, rows: &Value) -> String {
+    format!(
+        "{name}: rows {rows} coincide with other rows in both shapes, and without point_ids the mesh cannot say \
+         whether they are one material point. They turned back from the pose on their own. Give point_ids to \
+         make this unambiguous"
+    )
+}
+
+/// List where a rest shape turned back from a pose, by part or step, under `rest_turned_from_pose`, and
+/// warn about rows only point IDs could decide.
+pub fn turned<'a>(receipt: &mut crate::Receipt, notes: impl IntoIterator<Item = (String, &'a Value)>) {
+    for (name, notes) in notes {
+        if notes.get("rest_turned_from_pose").is_none() {
+            continue;
+        }
         let list = receipt
             .extras
             .entry("rest_turned_from_pose")
             .or_insert_with(|| json!([]));
-        list.as_array_mut().expect("list of names").extend(names);
+        list.as_array_mut().expect("list of names").push(json!(name));
+        if let Some(rows) = notes.get("rest_unsure_rows") {
+            receipt.warnings.push(unsure(&name, rows));
+        }
     }
 }
 
