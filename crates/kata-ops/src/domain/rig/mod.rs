@@ -330,6 +330,7 @@ pub const DOMAIN: crate::Domain = crate::Domain {
     ops: &[
         crate::Op::new(joints::FRAMES, joints::frames),
         crate::Op::new(joints::POSE, joints::pose),
+        crate::Op::new(joints::trace::SPEC, joints::trace::run),
         crate::Op::new(pose::SPEC, pose::run_pose),
         crate::Op::new(APPEND, run_append),
         crate::Op::new(RIG_REFIT, run_refit),
